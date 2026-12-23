@@ -47,19 +47,6 @@ class Codes(unittest.TestCase):
         probed = {"sufficiency": "sufficient", "probes": [{"why": "w"}]}
         self.assertIs(dr.unprobed(probed), probed)
 
-    def test_no_second_copy_of_the_codes_or_owners(self):
-        record = "".join((SCRIPTS / f).read_text() for f in ("record.py", "record_schema.py"))
-        self.assertNotIn('ISSUE_CODES = ("', record)
-        self.assertNotIn('FLIP_OWNER = {"', record)
-        self.assertNotIn("READING_DIMENSIONS", record)
-        diagnose = (SKILLS / "eval-diagnose" / "scripts" / "diagnose.py").read_text()
-        self.assertNotIn("CODE_IN_TABLE", diagnose)
-        self.assertNotIn('OWNERS = ("', diagnose)
-        self.assertNotIn("def validate(", diagnose)
-        triage = (SCRIPTS / "flip_triage.py").read_text()
-        self.assertNotIn('DIMENSIONS = ("', triage)
-        self.assertNotIn("def classify(", triage)
-
     def test_the_speed_findings_write_only_speed_codes(self):
         text = (SKILLS / "eval-diagnose" / "scripts" / "perf_findings.py").read_text()
         written = set(re.findall(r'(?:code, why = |primary_code=)"([A-Z-]+)"', text))
@@ -428,7 +415,7 @@ class FailureGroups(unittest.TestCase):
 
 
 class ToImprove(unittest.TestCase):
-    """Which open issues an improve agent is paid for unasked."""
+    """Which open issues an edit is made for unasked."""
 
     def issue(self, iid, code, subject, qids=("q",), **kw):
         return {"kind": "issue", "issue_id": iid, "qids": list(qids), "owner": "model", "primary_code": code,

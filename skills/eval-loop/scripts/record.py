@@ -117,7 +117,6 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     text of the pull request. Nothing is measured, pushed
                     or published
   R pr --url U [--number N]
-  R candidate-status --candidate C --merged|--published --version V [--target X]
   R end [--status done|stopped|skipped] [--reason CODE] [--why "..."]
                     CODE says why a step stopped or was skipped, as one short
                     code: logs_unreadable, no_questions, budget_reached,
@@ -155,7 +154,6 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     file. With a local or command [storage] R stores them;
                     else it prints them, and a table printed before and not
                     confirmed --loaded prints again
-  R parquet FILE.csv ...      each batch as typed Parquet, with its keyed table and key
   R push            store every CSV not stored yet, with the set's [storage]:
                     merged by key into the local store's Parquet files, or
                     loaded into the hosted keyed tables with the host's append
@@ -269,7 +267,7 @@ from boxes.loop_rules import MAX_CANDIDATES as MAX_TRIES  # noqa: E402
 # Reruns (concepts.md, "The keep rule"): each round reruns the asked
 # questions at most RERUNS times on each model it names, and a candidate gets
 # at most MAX_RERUN_ROUNDS rounds before it is decided on what is there.
-# Decide's numbers (boxes/decide_rules.py), as improve mode reads them.
+# Decide's numbers (boxes/decide_rules.py).
 from boxes.decide_rules import MAX_RERUN_ROUNDS, RERUNS  # noqa: E402
 # The 95% Wilson score interval around a pass rate (concepts.md, "How sure a
 # pass rate is").
@@ -630,7 +628,7 @@ def stopped_after_paying(a, run: pathlib.Path, asked: int) -> tuple[str, str] | 
     return (f"{run.name} stopped before it recorded how it ended, after {answers} answer(s) and {verdicts} "
             f"verdict(s) were paid for and saved in {run}. Measuring it again would pay for them again.",
             f"rebuild the run from what is saved: R exec -- EVAL run --set {shlex.quote(str(a.set_dir))} "
-            f"--label {run.name} --out {shlex.quote(str(run))} {how} --skip-golden-check --no-coverage {CONDUCTED}. "
+            f"--label {run.name} --out {shlex.quote(str(run))} {how} --skip-golden-check {CONDUCTED}. "
             f"{cost}. "
             f"Then the same R measure command again: it records the rebuilt run and asks nothing again. If the "
             f"rebuild stops the same way, the fault is in the scripts: report it, and R check --abandon drops "
@@ -1580,8 +1578,8 @@ def refuse_dangling(a, st: State, local: bool) -> None:
 LOCK_NAME = "eval-loop.lock"
 LOCK_TTL_S = 2 * 3600
 # The verbs that leave the run as it was: any conductor may run them.
-LOCK_FREE = ("show", "unlock", "push", "flush", "parquet", "target", "publish-recording", "set-rows",
-             "review", "override", "redact", "backfill", "candidate-status", "pr")
+LOCK_FREE = ("show", "unlock", "push", "flush", "target", "publish-recording", "set-rows",
+             "review", "override", "redact", "pr")
 
 
 def holder_name() -> str:
@@ -2763,7 +2761,7 @@ def resume(a) -> int:
         st["origin"] = {"check": n, "a": list(ck["a"]), "b": list(ck["b"]), "candidate": top.get("id", "")}
         st["baseline_check"], st["base_labels"] = n, list(ck["a"]) + list(ck["b"])
     rebuild_candidates(st, R, events)
-    restore_copies(a, st, R["run_copy"])
+    restore_copies(st, R["run_copy"])
     restore_spend(st, R["spend"], R["candidate"])
     if kind == "latency":
         rebuild_replays(st, R, events, voided)
@@ -4678,18 +4676,11 @@ def search_tables(base: dict, rid: str, run: pathlib.Path, cases: dict[str, dict
     return {t: [{**base, "run_id": rid, **r} for r in rows] for t, rows in got.items()}
 
 
-def write_searches(out: pathlib.Path, base: dict, rid: str, run: pathlib.Path, cases: dict[str, dict],
-                   batch: str | None = None, blank: set[tuple[str, str]] = frozenset()) -> int:
-    """Write a quality run's search tables; returns the tool_call rows written.
-    The (run, qid) pairs in `blank` were redacted (`R redact`): their text
-    columns (REDACTED) are written blank again, never from the run folder."""
+def write_searches(out: pathlib.Path, base: dict, rid: str, run: pathlib.Path, cases: dict[str, dict]) -> int:
+    """Write a quality run's search tables; returns the tool_call rows written."""
     tables = search_tables(base, rid, run, cases)
-    cols = dict(REDACTED)
     for t, rows in tables.items():
-        if blank and t in cols:
-            rows = [{**r, **{c: "" for c in cols[t]}} if (r.get("run_id"), r.get("qid")) in blank else r
-                    for r in rows]
-        record_io.write(out, t, batch or rid, rows)
+        record_io.write(out, t, rid, rows)
     return len(tables["tool_call"])
 
 
@@ -4828,17 +4819,16 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
     return out
 
 
-def write_host_builds(out: pathlib.Path, base: dict, rid: str, run: pathlib.Path, meta: dict,
-                      batch: str | None = None) -> int:
+def write_host_builds(out: pathlib.Path, base: dict, rid: str, run: pathlib.Path, meta: dict) -> int:
     """A replay's host_build and host_build_unit rows, from its folder's
     host_builds.json (host_build_rows.py). None written without the file."""
     builds, units = host_build_rows.run_rows(run, meta.get("started"),
                                              meta.get("ended") or file_time(run / "run.json"))
     if builds:
-        record_io.write(out, "host_build", batch or rid, [{**base, "run_id": rid, **b,
+        record_io.write(out, "host_build", rid, [{**base, "run_id": rid, **b,
                                                  "error": clip("host_build", "error", b.get("error"), one_line=True)}
                                                 for b in builds])
-        record_io.write(out, "host_build_unit", batch or rid,
+        record_io.write(out, "host_build_unit", rid,
               [{**base, "run_id": rid, **u, "message": clip("host_build_unit", "message", u.get("message"))}
                for u in units])
     return len(builds)
@@ -5936,7 +5926,7 @@ def auto_recover(a, st: State, labels: list[str]) -> None:
         print(f"# {label}: answering {len(todo)} voided answer(s) once more before the check: "
               + named_voided(a, todo, voided), file=sys.stderr)
         call([*eval_run(a, label), "--rebuild", "--recover",
-              "--skip-golden-check", "--no-coverage", "--parallel", "5",
+              "--skip-golden-check", "--parallel", "5",
               "--max-turns", str(meta.get("maxTurns") or 30)], a.env_file)
         # As R check --recover: answers given on another model make the run mixed.
         after = json.loads((run / "run.json").read_text())
@@ -6013,7 +6003,7 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
         routes_before_answers(a, st, cand)
         search_before_answers(a, st, cand)
     words = with_cap(a, [*eval_run(a, label), "--skip-golden-check",
-                         "--no-coverage", "--parallel", "5", "--recover",
+                         "--parallel", "5", "--recover",
                          *(["--slice", a.slice] if a.slice else []),
                          *(["--only", ",".join(p["members"])] if p.get("selection") == "focus" else []), *extra],
                      size)
@@ -8135,7 +8125,7 @@ def measure_rerun(a, st: State, extra: list[str]) -> int:
           file=sys.stderr)
     budget_refusal(a, st, len(qs) * answer_cost(a), f"rerun {i} on the {side}")
     words = with_cap(a, [*eval_run(a, label), "--skip-golden-check",
-                         "--no-coverage", "--parallel", "5", "--recover", "--only", ",".join(qs), *extra],
+                         "--parallel", "5", "--recover", "--only", ",".join(qs), *extra],
                      len(qs))
     rc = 0
     task = st.task()
@@ -8209,7 +8199,7 @@ def proxy_guard(a, role: str) -> None:
 
 # What a latency decision reads of a candidate that is not open in this state: its base replay, the other
 # replays of the unchanged model its noise is measured over, the workload file its base replayed, and the
-# queries it aimed at. `target`, `last` and `kind` are read by R candidate-status and R show.
+# queries it aimed at. `target`, `last` and `kind` are read by R show.
 PIN_FIELDS = ("baseline", "target", "last", "kind", "noise_runs", "workload", "targets")
 # The tables that hold them (rebuild_opened, rebuild_candidates, rebuild_replays).
 PIN_TABLES = ("candidate", "candidate_target", "candidate_event", "candidate_run", "measurement", "decision",
@@ -9149,7 +9139,7 @@ def recover_check(a, st: State, p: dict | None, slices: dict[str, str]) -> dict:
         print(f"# {label}: answering {len(todo)} voided answer(s) once more: "
               + named_voided(a, todo, voided), file=sys.stderr)
         words = [*eval_run(a, label), "--rebuild", "--recover",
-                 "--skip-golden-check", "--no-coverage", "--parallel", "5",
+                 "--skip-golden-check", "--parallel", "5",
                  "--max-turns", str(meta.get("maxTurns") or 30)]
         rc, _ = call(words, a.env_file)
         after = json.loads((run / "run.json").read_text())
@@ -9275,27 +9265,6 @@ def abandon_check(a, st: State, p: dict | None) -> int:
     print(f"# check {p['n']}: abandoned, stored as INVALID (abandoned). Next: R measure starts check "
           f"{int(st.get('check_n', 0)) + 1}", file=sys.stderr)
     return 0
-
-
-def runs_check(set_dir: pathlib.Path, runs: list[pathlib.Path]) -> list[str]:
-    """R check's tests (score_rules.check_failures) on runs of one model read
-    from their folders, for the path with no R state (improve mode). The flip
-    test is not run: flip triage asks an agent, so it is left to R check.
-    Each run's share of unscored answers is its own: the runs may answer
-    different questions."""
-    sums = [{**quality_summary(r, set_dir), "label": r.name} for r in runs]
-    keyless = set(unscorable_in_set(set_dir))
-    worst = max(sums, key=lambda x: (sum(v is None for q, v in x["verdicts"].items()
-                                         if q not in keyless and q not in x["no_golden"])
-                                     / max(len(set(x["verdicts"]) - keyless - set(x["no_golden"])), 1)),
-                default=None)
-    if worst is None:
-        return []
-    asked = set(worst["verdicts"]) - keyless - set(worst["no_golden"])
-    doubted, _ = split_doubts(sums)
-    return score_rules.check_failures(
-        items=len(asked), unscored=sum(worst["verdicts"][q] is None for q in asked), doubted=len(doubted),
-        voided=sum(len(voided_attempts(r)[0]) for r in runs))
 
 
 def split_doubts(runs: list[dict]) -> tuple[list[str], dict[str, list[str]]]:
@@ -11823,7 +11792,7 @@ def confirm_reruns(a, st: State, cf: dict, kept: list[dict], want: dict[str, int
             taken = {r["run_id"] for r in record_io.read_rows(a.out, "measurement", workflow_run_id=st.wf)}
             label = confirm_rerun_label(st.wf, int(cf["check"]), round_, i, taken)
             run = run_dir(a, label)
-            words = with_cap(a, [*eval_run(a, label), "--skip-golden-check", "--no-coverage", "--parallel", "5",
+            words = with_cap(a, [*eval_run(a, label), "--skip-golden-check", "--parallel", "5",
                                  "--recover", "--only", ",".join(qs)], len(qs))
             set_aside_bound(a, label, "R decide again")
             moved_run_guard(a, st, run, label, "R decide again")
@@ -12715,33 +12684,6 @@ def cmd_model_edit(a) -> int:
         edit_id=cid, candidate_id=a.candidate, workflow_run_id=wf, target=target, diff=diff,
         kind="planted" if a.planted else "candidate", base_commit=a.base, commit=a.commit, branch=a.branch,
         pr_url=a.pr_url, undoes=a.undoes, caveat=caveat, at=at)])
-    return 0
-
-
-def cmd_candidate_status(a) -> int:
-    st = State.load(a.out)
-    if not re.fullmatch(r".+_c\d+", a.candidate):
-        raise Refused(f"{a.candidate!r} is not a candidate id.", "--candidate <workflow>_c<n>")
-    known = next((c for c in st.get("candidates", {}).values() if c["id"] == a.candidate), None)
-    # A candidate this state does not hold is read as its confirm reads it: the state's carried copy, else
-    # the record (stored_pin).
-    target = a.target or (st.get("target") if known else
-                          (st.get("known", {}).get(a.candidate) or stored_pin(a, a.candidate)).get("target"))
-    if not target:
-        raise Refused("this candidate is not in the state here, so its target is not known.", "--target <target>")
-    ev = "merged" if a.merged else "published"
-    if known:
-        # A candidate left in the draft for a person (kept, or proposed with
-        # its prediction) is published with no pull request of this run's.
-        need = {"merged": ("pr_opened",), "published": ("merged", "pr_opened", "predicted", "kept")}[ev]
-        if known.get("last") not in need:
-            # Out of order, as far as this state knows: a step may have been
-            # taken where R did not see it. Recorded, with a warning.
-            print(f"# warning: {a.candidate} is {known.get('last')}, and {ev} usually follows {need[0]}. "
-                  f"Recorded anyway; record the step before it too if it happened.", file=sys.stderr)
-        known["last"] = ev
-        st.save()
-    event(a, st, a.candidate, ev, target=target, version=a.version)
     return 0
 
 
@@ -13725,94 +13667,6 @@ def cmd_redact(a) -> int:
     return 0
 
 
-def cmd_backfill(a) -> int:
-    """Store a target's runs again from their run folders, for the columns
-    and tables added since they were recorded. A replay: its Measurement, read
-    again from its folder (boxes/measure_replay.measure_run) under the same
-    name, so a later file wins, and its host builds when its folder has
-    host_builds.json; its Scorecards stay as they were. A quality run: its search tables (tool_call,
-    search_target, search_hit), scored against the set's
-    cases as they are now. A run keeps its workflow run; one whose folder is
-    not here is listed and left as it was. An answer `R redact` blanked
-    (its stored answer text is all blank) keeps its text blank in every
-    table backfill writes again."""
-    st = State.load(a.out)
-    rows_dir = a.rows
-    if rows_dir is None:
-        try:
-            got = storage(a)
-            rows_dir = got["dir"] if got["kind"] == "local" else None
-        except Refused:
-            rows_dir = None
-    if rows_dir is None or not rows_dir.is_dir():
-        raise Refused("backfill reads the stored measurements to find the replays, and none are here.",
-                      "--rows <a folder of the stored rows> (local storage is read by itself)")
-    runs = a.runs or workdir(a) / "runs"
-    # The replays the workflow named: a measurement of the replay instrument
-    # whose name is not its id.
-    stored: dict[str, dict] = {}
-    for r in record_io.read_rows(rows_dir, "measurement", target=a.target):
-        if r.get("instrument") == "replay" and r.get("measurement_id") not in (None, "", r["run_id"]):
-            stored[r["run_id"]] = r
-    n = st.take("backfill_n")
-    done, missing, calls, hosted = [], [], 0, 0
-    answered: dict[str, dict] = {}
-    # An answer `R redact` blanked: its pair's text stays blank here, or the
-    # run folder would put it back.
-    redacted: set[tuple[str, str]] = set()
-    for r in record_io.read_rows(rows_dir, "measurement_item", target=a.target):
-        e = json.loads(r.get("event_json") or "null") or {}
-        if "answer_text" not in e:
-            continue  # an item of another instrument
-        answered.setdefault(r["run_id"], r)
-        if all(not e.get(c) for c in REDACTED_EVENT):
-            redacted.add((r["run_id"], r.get("qid")))
-    import set_store
-    cases = {c["qid"]: c for c in set_store.read_cases(a.set_dir)} if a.set_dir else {}
-    searched, tool_rows = [], 0
-    for rid, r in sorted(answered.items()):
-        run = runs / rid
-        if not (run / "events.jsonl").is_file():
-            missing.append(rid)
-            continue
-        tool_rows += write_searches(a.out, {"workflow_run_id": r.get("workflow_run_id") or None,
-                                            "target": a.target}, rid, run, cases, f"{rid}_bf{n}",
-                                 blank=redacted)
-        searched.append(rid)
-    from boxes import measure_replay, pin_replay, store as box_store
-    for rid, r in sorted(stored.items()):
-        run = runs / rid
-        try:
-            meta = json.loads((run / "run.json").read_text())
-        except (OSError, ValueError):
-            missing.append(rid)
-            continue
-        if meta.get("phase") != "query-replay" or not (run / "results.jsonl").is_file():
-            missing.append(rid)
-            continue
-        w, s = pin_replay.workload_of_run(run), pin_replay.subject_of_run(meta)
-        m = measure_replay.measure_run(run, w, s)
-        bst = box_store.Store(a.out, a.target, quiet=False, workflow_run_id=r.get("workflow_run_id") or "")
-        if not bst.rows("workload", workload_id=w.id):
-            bst.write_workload(w)
-        if not bst.rows("subject", subject_id=s.id):
-            bst.write_subject(s)
-        # Named after the run's own batch, so it sorts after it and wins.
-        bst.write_measurement(m, s, w, run_id=rid, searches=False, batch=f"{rid}_bf{n}",
-                              bookkeeping={k: v for k, v in r.items() if k != "key"})
-        hosted += write_host_builds(a.out, {"workflow_run_id": r.get("workflow_run_id") or None,
-                                            "target": a.target}, rid, run, meta, f"{rid}_bf{n}")
-        done.append(rid)
-        calls += sum(len(it["event"].get("call_log") or []) for it in m.items)
-    st.save()
-    print(f"# backfill: {len(done)} replay(s) stored again, with {calls} call row(s) "
-          f"and {hosted} host build row(s); "
-          f"{len(searched)} quality run(s), with {tool_rows} tool call row(s)"
-          + (f"; not here, left as they were: {', '.join(missing)}" if missing else "")
-          + ". Load them to replace the stored rows.", file=sys.stderr)
-    return 0
-
-
 def cmd_judge_check(a) -> int:
     """Judge a sample of one quality run's answers again (`check_judge.py
     --from-run`), each JUDGE_CHECK_REPEAT times, and store how often a
@@ -14582,20 +14436,10 @@ def map_copies(a, st: State, m: dict[str, str], qids: list[str]) -> None:
         for src, new in fresh.items()])
 
 
-def restore_copies(a, st: State, rows: list[dict]) -> None:
+def restore_copies(st: State, rows: list[dict]) -> None:
     """Put back, on resume, which copy replaces each run (R repair, R candidate --reopen), from the run's
-    `run_copy` rows. A record with none, written before they were stored, is read from the copies' own
-    folders on this machine, by their names (COPY_OF), and says so."""
+    `run_copy` rows."""
     m = {r["run_id"]: r["copy_run_id"] for r in rows if r.get("run_id") and r.get("copy_run_id")}
-    if not m:
-        runs = workdir(a) / "runs"
-        here = sorted(d.name for d in runs.iterdir() if d.is_dir() and COPY_OF.match(d.name)
-                      and (RUN_LABEL.match(d.name) or {"wf": ""})["wf"] == st.wf) if runs.is_dir() else []
-        m = {re.sub(r"-(?:cl|rp|ro|rq)\d+$", "", lab): lab for lab in here}
-        if m:
-            print(f"# the record of workflow run {st.wf} holds no row of the runs judged again (it was written "
-                  f"before they were stored): {len(m)} cop{'y' if len(m) == 1 else 'ies'} read from the run "
-                  f"folders here instead. A copy made on another machine is not known.", file=sys.stderr)
     if m:
         st["rejudged"] = m
 
@@ -14621,7 +14465,7 @@ def rejudge_runs(a, st: State, labels: list[str], qids: list[str], suffix: str) 
         if not dst.exists():
             shutil.copytree(src, dst)
             rc, _ = call([*eval_run(a, new), "--rejudge", "--only",
-                          ",".join(qids), "--skip-golden-check", "--no-coverage"], a.env_file)
+                          ",".join(qids), "--skip-golden-check"], a.env_file)
             if rc != 0:
                 shutil.rmtree(dst, ignore_errors=True)
                 missing.append(lab)
@@ -14727,8 +14571,8 @@ def reanswer_base(a, st: State, qid: str, k: int, reason: str) -> None:
             if task:
                 write_step(a, st, seq, "started", task, command=True, run_id=tiny, label=said)
             try:
-                rc = answer_run(a, st, with_cap(a, [*eval_run(a, tiny), "--only", qid, "--skip-golden-check",
-                                                    "--no-coverage"], 1), t, seq, task, tiny, said,
+                rc = answer_run(a, st, with_cap(a, [*eval_run(a, tiny), "--only", qid,
+                                                    "--skip-golden-check"], 1), t, seq, task, tiny, said,
                                 "measure")
             except Refused as exc:
                 moved.append(str(exc).split("\nFix:")[0].removeprefix("Refused: "))
@@ -15016,16 +14860,6 @@ def missing_columns(stored: list[tuple[str, pathlib.Path]]) -> dict[str, list[st
     return lacks
 
 
-def to_parquet(src: pathlib.Path) -> pathlib.Path:
-    """A CSV batch as typed Parquet beside it, which a keyed load takes."""
-    t = table_of(src)
-    if t is None:
-        raise OSError(f"{src.name} is not a batch of a table record.py declares")
-    dst = src.with_suffix(".parquet")
-    write_parquet([(t, [src], None, dst)])
-    return dst
-
-
 def flush_batch(st: State, n: int, table: str) -> str:
     """A flushed table's batch name: `<wf>_l<n>`."""
     wf = st.get("workflow") or "rows"
@@ -15152,21 +14986,6 @@ def cmd_flush(a) -> int:
     for line in lines:
         print(line, flush=True)
     print(f"# flush {n}: {len(pending)} batch(es) in {len(lines)} table(s) to load", file=sys.stderr)
-    return 0
-
-
-def cmd_parquet(a) -> int:
-    """Each CSV batch as typed Parquet beside it, for a keyed load: one JSON
-    line per file, with the keyed table, its key and the digests a load asks for."""
-    for f in a.files:
-        keyed = keyed_table(f.name)
-        if not keyed:
-            raise Refused(f"{f.name} is not a batch record.py wrote.", "name the CSVs R printed")
-        pq = to_parquet(f)
-        sha, md5 = digests(pq)
-        print(json.dumps({"keyed_table": keyed[0], "load_key": keyed[1].split(","), "dir": str(pq.parent),
-                          "filename": pq.name, "size_bytes": pq.stat().st_size, "sha256": sha,
-                          "content_md5": md5, "batch": f.stem}), flush=True)
     return 0
 
 
@@ -15579,14 +15398,6 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--url", required=True)
     p.add_argument("--number", type=int, default=None)
 
-    cs = P("candidate-status", "a candidate was merged or published")
-    cs.add_argument("--candidate", required=True)
-    g = cs.add_mutually_exclusive_group(required=True)
-    g.add_argument("--merged", action="store_true")
-    g.add_argument("--published", action="store_true")
-    cs.add_argument("--version", required=True)
-    cs.add_argument("--target", default=None)
-
     e = P("end", "end the open step")
     e.add_argument("--status", choices=("done", "stopped", "skipped"), default="done")
     e.add_argument("--reason", default="",
@@ -15641,13 +15452,6 @@ def parser() -> argparse.ArgumentParser:
     rd.add_argument("--run", default=None, help="a measurement's run id")
     rd.add_argument("--rows", type=pathlib.Path, default=None,
                     help="the stored rows to blank; default: local storage's folder")
-
-    bf = P("backfill", "store a target's replays and quality runs again from their run folders, for columns and tables added since")
-    bf.add_argument("--target", required=True)
-    bf.add_argument("--runs", type=pathlib.Path, default=None,
-                    help="the folder of run folders; default: the set's workdir runs/")
-    bf.add_argument("--rows", type=pathlib.Path, default=None,
-                    help="the stored rows; default: local storage's folder")
 
     ov = P("override", "a person's correction of one answer's verdict; the judge's row stays")
     ov.add_argument("--run", required=True, help="the measurement's run id")
@@ -15715,9 +15519,6 @@ def parser() -> argparse.ArgumentParser:
                     help="the tables a load confirmed, a load that reports the table already exists "
                          "included; the rest print again")
 
-    pq = P("parquet", "each CSV as Parquet, for an append to its keyed table")
-    pq.add_argument("files", nargs="+", type=pathlib.Path)
-
     ch = P("model-edit", "store one change to the model's files by hand: an older candidate's, or a planted flaw")
     ch.add_argument("--candidate", default=None, help="the candidate it is; its id names the change")
     ch.add_argument("--id", default=None, help="the change's id, when it is not a candidate (with --planted)")
@@ -15757,9 +15558,9 @@ def parser() -> argparse.ArgumentParser:
 VERBS = {"begin": cmd_begin, "measure": cmd_measure, "check": cmd_check, "candidate": cmd_candidate,
          "decide": cmd_decide, "predict": cmd_predict, "reject": cmd_reject, "pr": cmd_pr,
          "definitions": cmd_definitions,
-         "candidate-status": cmd_candidate_status, "end": cmd_end, "exec": cmd_exec,
+         "end": cmd_end, "exec": cmd_exec,
          "sample-logs": cmd_sample_logs, "options": cmd_options, "push": cmd_push,
-         "set-rows": cmd_set_rows, "target": cmd_target, "parquet": cmd_parquet, "review": cmd_review, "override": cmd_override, "redact": cmd_redact, "backfill": cmd_backfill, "repair": cmd_repair,
+         "set-rows": cmd_set_rows, "target": cmd_target, "review": cmd_review, "override": cmd_override, "redact": cmd_redact, "repair": cmd_repair,
          "flush": cmd_flush, "judge-check": cmd_judge_check, "caveat": cmd_caveat, "model-edit": cmd_model_edit,
          "unlock": cmd_unlock, "show": cmd_show, "publish-recording": cmd_publish_recording, "void": cmd_void}
 
@@ -15769,9 +15570,9 @@ VERBS = {"begin": cmd_begin, "measure": cmd_measure, "check": cmd_check, "candid
 # its own row and what it cost, so a repair agent may store a rubric meanwhile; two of them would write one report.
 ALONGSIDE = ("show", "unlock", "judge-check")
 # The commands that need no workflow run and may write in a new --out folder.
-NEEDS_NO_RUN = ("set-rows", "target", "candidate-status", "redact", "backfill", "model-edit")
+NEEDS_NO_RUN = ("set-rows", "target", "redact", "model-edit")
 # These work on what --out holds, which may be rows and no run (R target, then R push).
-READS_THE_FOLDER = ("push", "flush", "parquet", "publish-recording")
+READS_THE_FOLDER = ("push", "flush", "publish-recording")
 
 
 def new_run(a) -> bool:

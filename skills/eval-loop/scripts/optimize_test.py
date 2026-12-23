@@ -599,10 +599,8 @@ class ModelReadingOptimizeTest(SearchOptimizeBase):
         self.assertIn("the model reading would cost about $0.65", self.err)
 
 
-class SearchRetryOptimizeTest(SearchOptimizeBase):
-    """Unattended, the search phase runs past the bar while a finding is open,
-    a dropped finding is tried again with no reason, and a question in no
-    answer finding is a target of a search candidate."""
+class SearchRetryBase(SearchOptimizeBase):
+    """Two fields for search to find, and an edit for each that is dropped once before one is kept."""
     NEED = {"q1": [SearchOptimizeBase.REGION], "q2": [SearchOptimizeBase.REGION], "q3": [SearchOptimizeBase.CITY]}
 
     def setUp(self):
@@ -611,6 +609,12 @@ class SearchRetryOptimizeTest(SearchOptimizeBase):
         self.fake.edit_verdicts = {}
         # The region's edit reaches the bar (7 -> 9 of 10); the city's (q3, in no answer finding) is tried twice.
         self.edits = [("bad", ["q1"], {}), ("region", ["q1", "q2"], {}), ("bad", ["q3"], {}), ("candidate", ["q3"], {})]
+
+
+class SearchRetryOptimizeTest(SearchRetryBase):
+    """Unattended, the search phase runs past the bar while a finding is open,
+    a dropped finding is tried again with no reason, and a question in no
+    answer finding is a target of a search candidate."""
 
     def test_the_search_phase_runs_on_past_the_bar_and_tries_a_finding_again(self):
         self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
@@ -654,18 +658,11 @@ class SearchRetryOptimizeTest(SearchOptimizeBase):
         self.assertEqual(self.state()["confirmed"], [f"{wf}_c1"])
 
 
-class SearchClimbOptimizeTest(SearchOptimizeBase):
+class SearchClimbOptimizeTest(SearchRetryBase):
     """Unattended, the search phase is driven over the questions the first search did not find, by cause:
     each call hands the conductor the questions that share a cause, the cause and the kinds of edit that
     act on it. It goes on until every such question is found, the phase is stalled, or the budget is
     reached, and only then is the answer phase started."""
-    NEED = SearchRetryOptimizeTest.NEED
-
-    def setUp(self):
-        super().setUp()
-        self.fake.base_verdicts = {"q2": "no_match"}
-        self.fake.edit_verdicts = {}
-        self.edits = [("bad", ["q1"], {}), ("region", ["q1", "q2"], {}), ("bad", ["q3"], {}), ("candidate", ["q3"], {})]
 
     def test_each_search_call_names_the_questions_their_cause_and_the_kinds_of_edit(self):
         self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
@@ -719,6 +716,9 @@ class SearchClimbOptimizeTest(SearchOptimizeBase):
 
 class OptimizeTest(OptimizeBase):
     def test_the_whole_flow_reaches_a_decision_unattended(self):
+        # The eval run writes where it is told (--out), or else under eval.toml's
+        # workdir, which here is not the one --workdir names.
+        self.fake.work = self.tmp / "toml-workdir"
         # A second conductor holds the lock: refused, and told who.
         self.out.mkdir(parents=True)
         lock = {"holder": "conductor-2", "workflow": "261210000000_aaaaaa", "out": str(self.out), "at": record_io.now()}
@@ -767,6 +767,11 @@ class OptimizeTest(OptimizeBase):
         summary = json.loads((self.out / "optimize.json").read_text())
         self.assertEqual((summary["exit"], summary["candidates"]), (0, {f"{wf}_c1": "kept"}))
         self.assertLess(summary["spent_usd"], 100)
+        # Every run landed in the workdir it was given.
+        self.assertFalse((self.fake.work / "runs").exists())
+        diagnose = [w for w in self.fake.calls if w[:2] == ["EVAL", "diagnose"]]
+        self.assertTrue(diagnose and pathlib.Path(diagnose[0][diagnose[0].index("--run") + 1]).parent
+                        == self.work / "runs")
 
     def test_an_unstable_question_is_handed_to_the_conductor_as_a_target(self):
         # q2 is right in run a of the base and wrong in run b: a failure with a finding, not noise.
@@ -824,16 +829,6 @@ class OptimizeTest(OptimizeBase):
                          [("undecided", "more_runs"), ("dropped", "score_rises")])
         (ev,) = [e for e in self.rows("opt_candidate_event__") if e["event"] == "dropped"]
         self.assertEqual(ev["reason"], "score_rises")
-
-    def test_every_run_lands_in_the_workdir_it_was_given(self):
-        # The eval run writes where it is told (--out), or else under eval.toml's
-        # workdir, which here is not the one --workdir names.
-        self.fake.work = self.tmp / "toml-workdir"
-        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
-        self.assertFalse((self.fake.work / "runs").exists())
-        diagnose = [w for w in self.fake.calls if w[:2] == ["EVAL", "diagnose"]]
-        self.assertTrue(diagnose and pathlib.Path(diagnose[0][diagnose[0].index("--run") + 1]).parent
-                        == self.work / "runs")
 
     def test_a_held_out_read_before_the_decision_voids_the_run(self):
         self.read_held_out = True
@@ -991,6 +986,7 @@ class OptimizeTest(OptimizeBase):
         self.assertFalse((self.out / record.LOCK_NAME).exists())
 
     def test_a_failed_push_is_said_and_exits_nonzero(self):
+        self.fake.base_verdicts = {"q1": "match"}  # nothing to fix: the run ends after its base check
         old = record.local_load, record.storage
         record.storage = lambda a: {"kind": "local", "dir": self.tmp / "store"}
 
@@ -1007,6 +1003,7 @@ class OptimizeTest(OptimizeBase):
         self.assertEqual((summary["exit"], summary["reason"]), (optimize.EXIT_REFUSED, "push_failed"))
 
     def test_a_set_audit_skip_reason_is_passed_to_begin(self):
+        self.fake.base_verdicts = {"q1": "match"}  # nothing to fix: the run ends after its base check
         seen = []
 
         def gaps(a):
@@ -1044,7 +1041,7 @@ class OptimizeTest(OptimizeBase):
         self.assertEqual(self.state()["checks"]["1"]["verdict"], "VALID")
 
 
-class UnconfirmedEditsTest(SearchRetryOptimizeTest):
+class UnconfirmedEditsTest(SearchRetryBase):
     """P1-5, for the edits kept at search: their answer check runs inside the same lifecycle. Left any way
     but confirmed (dropped, undecided, the budget, an error), the model served is the one before them."""
 
@@ -1110,18 +1107,9 @@ class UnconfirmedEditsTest(SearchRetryOptimizeTest):
         self.assertNotIn("not confirmed, so the model is back", self.err)
 
 
-class UnconfirmedAtEveryExitTest(SearchOptimizeBase):
+class UnconfirmedBase(SearchRetryBase):
     """An edit kept at search is served and not yet confirmed until its answer check decides. Whichever way
-    the run is left in between, the model served is the one before the first such edit. One test for each
-    way out of optimize.candidates between an edit being kept at search and its confirm check deciding."""
-    NEED = SearchRetryOptimizeTest.NEED
-
-    def setUp(self):
-        super().setUp()
-        self.fake.base_verdicts = {"q2": "no_match"}
-        self.fake.edit_verdicts = {}
-        # The first edit is dropped at search and the region's is kept; so is the last, for the city.
-        self.edits = [("bad", ["q1"], {}), ("region", ["q1", "q2"], {}), ("bad", ["q3"], {}), ("candidate", ["q3"], {})]
+    the run is left in between, the model served is the one before the first such edit."""
 
     def served(self) -> list[str]:
         return [w[2].split()[1] for w in self.fake.calls if w[:2] == ["sh", "-c"] and w[2].startswith("serve ")]
@@ -1150,6 +1138,19 @@ class UnconfirmedAtEveryExitTest(SearchOptimizeBase):
             return world(words, env_file, capture)
         record.call = call
 
+    def confirmed_and_served(self):
+        st = record.State.load(self.out)
+        kept = [c["id"] for c in st["candidates"].values() if c["last"] == "kept"]
+        self.assertTrue(kept, self.err)
+        self.assertEqual(st.get("confirmed"), kept, self.err)
+        self.assertEqual(record.confirm_due(st), [])
+        self.assertNotEqual(self.fake.serving, "baseline")
+
+
+class UnconfirmedEitherRestore:
+    """The ways out that leave different things to put back, so each is run with both ways of putting a model
+    back: the serve command, and R writing the model's files."""
+
     def test_the_budget_runs_out_in_the_search_phase_after_an_edit_was_kept(self):
         """The reviewer's case: the region's edit is kept at search, and the budget is reached at the top
         of the next pass. The run exits 2 with no confirm check; the edited model was still served."""
@@ -1160,17 +1161,6 @@ class UnconfirmedAtEveryExitTest(SearchOptimizeBase):
         with mock.patch.object(record, "spent_usd", over_once_an_edit_is_kept):
             self.assertEqual(self.optimize(), optimize.EXIT_BUDGET, self.err)
         self.assertIn("the budget is reached, so no more search changes are tried", self.err)
-        self.no_unconfirmed_edit_is_served()
-
-    def test_the_budget_runs_out_before_an_answer_candidate_s_check(self):
-        real = optimize.Run.afford
-
-        def afford(run, questions, runs, what):
-            if self.kept_at_search(run) and what.startswith("candidate"):
-                raise optimize.Stop(optimize.EXIT_BUDGET, "budget_reached", f"{what} would cost too much")
-            return real(run, questions, runs, what)
-        with mock.patch.object(optimize.Run, "afford", afford):
-            self.assertEqual(self.optimize(), optimize.EXIT_BUDGET, self.err)
         self.no_unconfirmed_edit_is_served()
 
     def test_the_budget_runs_out_inside_an_answer_candidate_s_check(self):
@@ -1195,35 +1185,6 @@ class UnconfirmedAtEveryExitTest(SearchOptimizeBase):
         self.assertTrue([d for d in record_io.read_rows(self.out, "decision")
                          if d["candidate_id"] == ended[0]["candidate_id"] and d["reason"] == "run_ended"])
 
-    def test_a_refusal_between_two_candidates(self):
-        real = record.show_report
-
-        def show_report(a, st, *args, **kw):
-            if record.confirm_due(st):
-                raise refusals.Refused("the model server is not the one the run began on.", "serve it again")
-            return real(a, st, *args, **kw)
-        with mock.patch.object(record, "show_report", show_report):
-            self.assertEqual(self.optimize(), optimize.EXIT_REFUSED, self.err)
-        self.no_unconfirmed_edit_is_served()
-
-    def test_a_safety_refusal_between_two_candidates(self):
-        real = record.loop_phase
-
-        def loop_phase(a, st):
-            if record.confirm_due(st):
-                raise optimize.Stop(optimize.EXIT_SAFETY, "golden_read", "a held-out golden was read")
-            return real(a, st)
-        with mock.patch.object(record, "loop_phase", loop_phase):
-            self.assertEqual(self.optimize(), optimize.EXIT_SAFETY, self.err)
-        self.no_unconfirmed_edit_is_served()
-
-    def test_an_error_in_the_diagnose_step(self):
-        with mock.patch.object(optimize, "diagnose", side_effect=RuntimeError("a bug in the loop")), \
-                mock.patch.object(record, "undiagnosed_check", lambda a, st: 1):
-            self.assertEqual(self.optimize(), optimize.EXIT_REFUSED, self.err)
-        self.assertIn("a bug in the loop", self.err)
-        self.no_unconfirmed_edit_is_served()
-
     def test_the_conductor_s_next_call_raises(self):
         real = record.run_agent
 
@@ -1236,18 +1197,6 @@ class UnconfirmedAtEveryExitTest(SearchOptimizeBase):
         record.run_agent = agent
         self.assertEqual(self.optimize(), optimize.EXIT_REFUSED, self.err)
         self.assertEqual(json.loads((self.out / "optimize.json").read_text())["reason"], "crashed")
-        self.no_unconfirmed_edit_is_served()
-
-    def test_a_keyboard_interrupt_between_two_candidates(self):
-        real = record.loop_phase
-
-        def loop_phase(a, st):
-            if record.confirm_due(st):
-                raise KeyboardInterrupt()
-            return real(a, st)
-        with mock.patch.object(record, "loop_phase", loop_phase):
-            with self.assertRaises(KeyboardInterrupt):
-                self.optimize()
         self.no_unconfirmed_edit_is_served()
 
     def test_the_search_check_of_the_next_edit_stops_the_run(self):
@@ -1282,32 +1231,11 @@ class UnconfirmedAtEveryExitTest(SearchOptimizeBase):
         self.assertEqual(json.loads((self.out / "optimize.json").read_text())["reason"], "blocked")
         self.assertIn("could not be put back", self.err)
 
-    # ----- the ways out that reach the confirm check: it decides, and a confirmed edit stays
-    def confirmed_and_served(self):
-        st = record.State.load(self.out)
-        kept = [c["id"] for c in st["candidates"].values() if c["last"] == "kept"]
-        self.assertTrue(kept, self.err)
-        self.assertEqual(st.get("confirmed"), kept, self.err)
-        self.assertEqual(record.confirm_due(st), [])
-        self.assertNotEqual(self.fake.serving, "baseline")
-
     def test_the_stall_rule_ends_the_search_phase_and_the_kept_edit_gets_its_answer_check(self):
         self.edits = [("region", ["q1", "q2"], {}), ("bad", ["q3"], {}), ("bad", ["q3"], {})]
         self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
         self.assertIn("the search phase ended: stalled", self.err)
         self.confirmed_and_served()
-
-    def test_the_most_candidates_were_tried_and_the_kept_edit_gets_its_answer_check(self):
-        from boxes import loop_rules
-        # Two calls in all: the bad edit and the region's, kept. The loop ends with the search phase open.
-        with mock.patch.dict(loop_rules.SEARCH, {"max_candidates": 0.5}):
-            self.optimize("--max-candidates", "1")
-        st = record.State.load(self.out)
-        self.assertEqual(sum(1 for r in self.agent_calls if r.get("task") == "candidate"), 2)
-        if record.confirm_due(st):
-            self.no_unconfirmed_edit_is_served()
-        else:
-            self.confirmed_and_served()
 
     def test_the_gate_refuses_an_answer_candidate_and_the_kept_edit_still_gets_its_answer_check(self):
         from boxes import propose_rules
@@ -1325,8 +1253,78 @@ class UnconfirmedAtEveryExitTest(SearchOptimizeBase):
         self.confirmed_and_served()
 
 
-class UnconfirmedAtEveryExitFilesTest(UnconfirmedAtEveryExitTest):
-    """The same ways out with no serve command: R writes each model's files back itself, from the trees it
+class UnconfirmedAtEveryExitTest(UnconfirmedEitherRestore, UnconfirmedBase):
+    """The serve command puts the model back. The rest of the ways out of optimize.candidates are here only:
+    each leaves the same edits kept and no candidate open, and how the run stopped does not choose how the
+    model is put back."""
+
+    def test_the_budget_runs_out_before_an_answer_candidate_s_check(self):
+        real = optimize.Run.afford
+
+        def afford(run, questions, runs, what):
+            if self.kept_at_search(run) and what.startswith("candidate"):
+                raise optimize.Stop(optimize.EXIT_BUDGET, "budget_reached", f"{what} would cost too much")
+            return real(run, questions, runs, what)
+        with mock.patch.object(optimize.Run, "afford", afford):
+            self.assertEqual(self.optimize(), optimize.EXIT_BUDGET, self.err)
+        self.no_unconfirmed_edit_is_served()
+
+    def test_a_refusal_between_two_candidates(self):
+        real = record.show_report
+
+        def show_report(a, st, *args, **kw):
+            if record.confirm_due(st):
+                raise refusals.Refused("the model server is not the one the run began on.", "serve it again")
+            return real(a, st, *args, **kw)
+        with mock.patch.object(record, "show_report", show_report):
+            self.assertEqual(self.optimize(), optimize.EXIT_REFUSED, self.err)
+        self.no_unconfirmed_edit_is_served()
+
+    def test_a_safety_refusal_between_two_candidates(self):
+        real = record.loop_phase
+
+        def loop_phase(a, st):
+            if record.confirm_due(st):
+                raise optimize.Stop(optimize.EXIT_SAFETY, "golden_read", "a held-out golden was read")
+            return real(a, st)
+        with mock.patch.object(record, "loop_phase", loop_phase):
+            self.assertEqual(self.optimize(), optimize.EXIT_SAFETY, self.err)
+        self.no_unconfirmed_edit_is_served()
+
+    def test_an_error_in_the_diagnose_step(self):
+        with mock.patch.object(optimize, "diagnose", side_effect=RuntimeError("a bug in the loop")), \
+                mock.patch.object(record, "undiagnosed_check", lambda a, st: 1):
+            self.assertEqual(self.optimize(), optimize.EXIT_REFUSED, self.err)
+        self.assertIn("a bug in the loop", self.err)
+        self.no_unconfirmed_edit_is_served()
+
+    def test_a_keyboard_interrupt_between_two_candidates(self):
+        real = record.loop_phase
+
+        def loop_phase(a, st):
+            if record.confirm_due(st):
+                raise KeyboardInterrupt()
+            return real(a, st)
+        with mock.patch.object(record, "loop_phase", loop_phase):
+            with self.assertRaises(KeyboardInterrupt):
+                self.optimize()
+        self.no_unconfirmed_edit_is_served()
+
+    def test_the_most_candidates_were_tried_and_the_kept_edit_gets_its_answer_check(self):
+        from boxes import loop_rules
+        # Two calls in all: the bad edit and the region's, kept. The loop ends with the search phase open.
+        with mock.patch.dict(loop_rules.SEARCH, {"max_candidates": 0.5}):
+            self.optimize("--max-candidates", "1")
+        st = record.State.load(self.out)
+        self.assertEqual(sum(1 for r in self.agent_calls if r.get("task") == "candidate"), 2)
+        if record.confirm_due(st):
+            self.no_unconfirmed_edit_is_served()
+        else:
+            self.confirmed_and_served()
+
+
+class UnconfirmedAtEveryExitFilesTest(UnconfirmedEitherRestore, UnconfirmedBase):
+    """With no serve command, R writes each model's files back itself, from the trees it
     recorded ([model] repo). The fake's files are one word, the model they hold, and a tree is that word."""
 
     def setUp(self):
@@ -1558,7 +1556,7 @@ class GitOptimizeTest(GitOptimizeBase):
         self.assertEqual(json.loads((self.out / "optimize.json").read_text())["reason"], "blocked")
 
 
-class UnkeptEditTest(GitOptimizeTest):
+class UnkeptEditTest(GitOptimizeBase):
     """P1-5: an edit that was not kept never stays in the model's files, whichever way its candidate ended.
     The conductor writes "edit" into the model; after each exit below the files are the last kept tree
     ("base") again, and the model server was told to load them."""

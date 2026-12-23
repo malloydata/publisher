@@ -698,7 +698,7 @@ export function searchLine(p, noun = 'question') {
 const were = (k) => (k === 1 ? 'was' : 'were')
 /**
  * The first sentence of searchLine: the one sentence of the search measure (searchSentence), from the measurement's
- * own search_tries -> sentence row. With none (a record made before the measure, not converted), it says only that
+ * own search_tries -> sentence row. With none (a record made before the measure), it says only that
  * search was not read: it never counts fields or "things", which is another unit than questions.
  */
 export function searchHead(p, noun = 'question', sentence = null) {
@@ -3364,8 +3364,7 @@ export function searchSentence(c) {
   // Who picked the fields of the answers, after the ranking: the server's model, or nobody (top hits only).
   const who = pickedWords(c?.picked ?? c?.picked_by)
   out += fill(r.sentence.ranked, { ranked: rankedWords(c?.ranked ?? c?.ranked_by), picked: who ? `, ${who}` : '' })
-  // A check converted from an older record says so wherever its sentence shows (rules.json search.sentence.converted).
-  return searchConverted(c) ? `${out} ${searchConvertedLine()}` : out
+  return out
 }
 /** What a route that rests on the judges is called (rules.json search.attested): taken from a right answer, value not checked by a script. */
 export const attestedLabel = () => searchRules().attested
@@ -3459,13 +3458,6 @@ export function keptOffAim(aimed, moves) {
   if (!mine.length || !up.length || mine.some((q) => up.includes(q))) return null
   return `It was kept on ${plural(up.length, 'question')} it did not aim at. The ${mine.length === 1 ? 'question it aimed at' : `${mine.length} questions it aimed at`} stayed the same.`
 }
-/** Whether a sentence row is of a check an older loop's converter made from one stored before this measure. */
-export const searchConverted = (c) => Number(c?.converted_tries ?? 0) > 0
-/** What a converted check is, as a sentence (rules.json search.sentence.converted). */
-export function searchConvertedLine() {
-  const t = searchRules().sentence.converted
-  return `${t.charAt(0).toUpperCase()}${t.slice(1)}.`
-}
 /** The sentences of one check or run, a line per stored try: `rows` are search_tries -> sentence rows of it, in try order. */
 export function searchSentences(rows) {
   const all = (Array.isArray(rows) ? rows : []).slice().sort((a, b) => Number(a.try_n) - Number(b.try_n))
@@ -3514,7 +3506,6 @@ export function searchHeadline(rows, name = () => 'a change', sentences = []) {
   // The one sentence, per stored try of a check (search_tries -> sentence rows, by the check's run).
   const rowsOf = (r) => (Array.isArray(sentences) ? sentences : []).filter((x) => x.check_run === r?.run_id)
   const of = (r) => searchSentences(rowsOf(r))
-  const converted = (r) => rowsOf(r).some(searchConverted)
   const lower = (x) => `${x.charAt(0).toLowerCase()}${x.slice(1)}`
   const two = first && latest && first !== latest
   const said = of(one)
@@ -3524,9 +3515,7 @@ export function searchHeadline(rows, name = () => 'a change', sentences = []) {
     // Two numbers ranked differently are never compared: a page shows them apart, and says so.
     const same = rankedWords(first.ranked_by) === rankedWords(latest.ranked_by)
     lines.push(...of(first).map((x) => `At the first search check, ${lower(x)}`))
-    // A check converted from an older record sent one merged request a question: it is never on the comparing line.
-    if (converted(first) || converted(latest)) lines.push(converted(first) && converted(latest) ? 'Both checks were converted from an older record, so their numbers are not compared.' : 'One of the two checks was converted from an older record, so their numbers are not compared.')
-    else lines.push(same ? `The two checks were made the same way: ${isTrueish(first.is_base) ? 'the model before any change of its run' : name(first.candidate_id)}, then ${isTrueish(latest.is_base) ? 'the base of a later run' : `${name(latest.candidate_id)}, the newest change kept at the search check`}.`
+    lines.push(same ? `The two checks were made the same way: ${isTrueish(first.is_base) ? 'the model before any change of its run' : name(first.candidate_id)}, then ${isTrueish(latest.is_base) ? 'the base of a later run' : `${name(latest.candidate_id)}, the newest change kept at the search check`}.`
       : `The two checks ranked their searches differently (${rankedWords(first.ranked_by)}, then ${rankedWords(latest.ranked_by)}), so their numbers are not compared.`)
   }
   lines.push(`${SEARCH_CHECK_COUNTS} ${SEARCH_NOT_A_LIMIT}`)

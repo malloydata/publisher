@@ -24,7 +24,7 @@ from unittest import mock
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import diagnose  # noqa: E402
-from boxes import diagnose_rules  # noqa: E402
+from boxes import diagnose_rules, propose_rules  # noqa: E402
 
 CLUSTER_REPLY = {
     "clusters": [{
@@ -39,6 +39,11 @@ CLUSTER_REPLY = {
     }],
     "reasoning": "considered merging with the rounding cluster",
 }
+
+
+def to_improve(run):
+    """The run's open issues an edit is made for unasked."""
+    return diagnose_rules.to_improve(propose_rules.open_findings(diagnose.ledger.read_findings(run)))
 
 
 class SalvageClusterShape(unittest.TestCase):
@@ -145,10 +150,9 @@ class ClusterIdNamesTheDefect(unittest.TestCase):
 
 
 class SufficiencyReachesImprove(unittest.TestCase):
-    """The cluster's `sufficiency` is worst case, and improve.py reads it.
+    """The cluster's `sufficiency` is worst case, and whoever edits reads it.
 
-    It used to be `members[0]`, and it stopped at the diagnose step. Both were
-    fine while nothing consumed it; now the improve prompt does, so a cluster
+    It used to be `members[0]`, so a cluster
     whose first member happened to be probed must not read as probed when a
     later one was not."""
 
@@ -224,14 +228,6 @@ class OffVocabularyValuesDoNotLoseTheRun(unittest.TestCase):
         self.assertIn(
             diagnose.worst(["partial"], diagnose.SUFFICIENCY, "unknown"),
             diagnose.SUFFICIENCY)
-
-    def test_improve_passes_sufficiency_to_the_editing_agent(self):
-        # The whole point: the value has to reach the step that acts on it.
-        improve_py = (pathlib.Path(diagnose.__file__).parent.parent.parent
-                      / "eval-improve" / "scripts" / "improve.py").read_text()
-        self.assertIn('"sufficiency"', improve_py)
-        self.assertIn("READ THE CLUSTER'S `sufficiency` BEFORE YOU EDIT",
-                      improve_py)
 
 
 class BehaviourStats(unittest.TestCase):
@@ -1005,8 +1001,7 @@ class ModelGaps(unittest.TestCase):
                 diagnose.say_to_improve(run)
             self.assertIn("1 question(s) in 1 issue(s) are open to improve (model: 1", out.getvalue())
             self.assertIn("3 more open issue(s) left out", out.getvalue())
-            import improve_mode
-            [one] = improve_mode.open_issues(run)
+            [one] = to_improve(run)
         self.assertEqual(one["qids"], ["bad"])
         # The one agent is told of both terms.
         self.assertIn("active user", json.dumps(one))
@@ -1071,11 +1066,10 @@ class ModelGaps(unittest.TestCase):
         self.assertEqual(len({e["issue_id"] for e in issues}), 2)
 
     def test_a_model_mistake_on_right_answers_is_listed_for_a_person_and_not_improved(self):
-        import improve_mode
         for verdict, taken in (("match", 0), ("no_match", 1)):
             with self.subTest(verdict=verdict):
                 run, [issue] = self.checked(["orders.n"], verdict)
-                self.assertEqual(len(improve_mode.open_issues(run)), taken)
+                self.assertEqual(len(to_improve(run)), taken)
                 with contextlib.redirect_stdout(io.StringIO()) as out:
                     diagnose.say_to_improve(run)
                 self.assertIn(f"in {taken} issue(s) are open to improve", out.getvalue())

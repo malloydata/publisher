@@ -6,8 +6,7 @@
   python3 workload_from_logs.py --package storefront --rows executions.jsonl > workload.jsonl
   python3 eval.py query-replay --set <set-dir> --queries workload.jsonl --label perf-01
 
-Step 2 of the optimization loop (reference/optimization-loop.md), for speed:
-the queries people actually ran, each with how often it ran, in the format
+The queries people actually ran, each with how often it ran, in the format
 `query-replay --queries` reads (one JSON object per line: `query`, `count`,
 `modelPath`, `givens`, and `surface` when the rows name one).
 
@@ -237,9 +236,7 @@ def from_records(records: Iterable[dict[str, Any]], package: str,
                  environment: str | None = None) -> Iterable[dict[str, Any]]:
     """Executed queries as items: a refused or failed one (`refusal`), or one
     naming givens without their values, is a left-out item that keeps its
-    time, so the window counts it. build_set.py reads production queries
-    through this too: one rule for what is left out and how the window is
-    counted."""
+    time, so the window counts it."""
     for r in records:
         if r.get("package") != package:
             continue

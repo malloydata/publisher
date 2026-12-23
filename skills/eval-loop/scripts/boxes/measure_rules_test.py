@@ -1,10 +1,7 @@
-"""Tests for boxes/measure_rules.py: Measure's rules, each with one home."""
-import pathlib
+"""Tests for boxes/measure_rules.py: Measure's rules."""
 import unittest
 
 from boxes import measure_rules as M
-
-SCRIPTS = pathlib.Path(__file__).resolve().parent.parent
 
 
 class VoidKind(unittest.TestCase):
@@ -80,26 +77,6 @@ class OverCap(unittest.TestCase):
                               "way and store nothing")
         self.assertEqual(fixes, ["--sample 7", "--max-cost-usd 7"])
         self.assertIsNone(M.over_cap(4.01, 6.03, 15, "answer"))
-
-
-class OneHome(unittest.TestCase):
-    """A second copy of a Measure rule fails here."""
-
-    def test_the_old_copies_are_gone(self):
-        record = "".join((SCRIPTS / f).read_text() for f in ("record.py", "record_schema.py"))
-        for gone in ("CAP_MARGIN = ", "CAP_FLOOR_USD = ", "DEFAULT_ANSWER_USD = 0.25", '"--repeats", "3"',
-                     "VOID_REASONS = "):
-            self.assertNotIn(gone, record, gone)
-        rb = (SCRIPTS / "run_baseline.py").read_text()
-        for gone in ("def voided_reason(", "strikes >= 4", "2 * len(todo) > len(cases)",
-                     'default=30)', "default=900)"):
-            self.assertNotIn(gone, rb, gone)
-        rules = (SCRIPTS / "rules.py").read_text()
-        self.assertNotIn("def weighted_percentile(", rules)
-        qr = (SCRIPTS / "query_replay.py").read_text()
-        self.assertNotIn('summary["errors"] == summary["queries"]', qr)
-        rr = (SCRIPTS / "retrieval_replay.py").read_text()
-        self.assertNotIn('summary["errors"] == summary["cases"]', rr)
 
 
 class QueryRecord(unittest.TestCase):

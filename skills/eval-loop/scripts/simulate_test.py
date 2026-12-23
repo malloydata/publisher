@@ -1212,20 +1212,6 @@ class Local(unittest.TestCase):
         self.assertFalse(sim.local_server("https://acme.example.com"))
 
 
-class HistoryOptions(unittest.TestCase):
-    SIM = {"label": "s", "options": [{"option": "baseline"}, {"option": "fastest", "how_found": "exact"},
-                                    {"option": "rollup-a"}, {"option": "rollup-b"}]}
-
-    def test_keeps_the_baseline_and_the_chooser_picks(self):
-        self.assertEqual(sim.history_options(self.SIM), ["baseline", "fastest"])
-        self.assertEqual(sim.history_options(self.SIM, ["rollup-b"]), ["baseline", "fastest", "rollup-b"])
-
-    def test_an_unknown_option_is_refused(self):
-        with self.assertRaises(SystemExit) as e:
-            sim.history_options(self.SIM, ["nope"])
-        self.assertIn("has no such option", str(e.exception))
-
-
 class CheckAgainstAnotherBuild(unittest.TestCase):
     """A replay of a different build is not evidence about this option."""
 

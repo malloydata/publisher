@@ -11,10 +11,10 @@ server builds its tables (`malloy-pub materialize`) and a confirm replay
 (`R measure --confirm`) measures them (`improve-latency.md`, step 3.7). Over a
 proxy to a host the tables are the host's: the candidate stays `predicted`
 until a person publishes and a confirm replay runs on the host.
-`eval.py publish`, `experiment start` and `experiment sync` refuse when the
+`eval.py publish` refuses when the
 model server reaches its data through a proxy to a host (`type: "publisher"`)
 or its connection list cannot be read; `--allow-proxy-connections` overrides
-both. A quality loop is not affected.
+it. A quality loop is not affected.
 
 ## The commands, start to finish
 
@@ -216,7 +216,7 @@ line.
 | serve the base while a candidate is open (`R measure --rerun` on the base) | check out the base's commit (the branch point, or a kept candidate's commit), rerun, then check the candidate's commit out again |
 | open a pull request | yours to open from that branch, or from the one `R definitions` names; run `R pr --url <url>` once it exists |
 | an editable copy of the history package | `[truth] package_dir` itself; no pull request |
-| the logs query | none locally. For latency, write `workload.jsonl`. For history, `E local-history --set <set> --publisher http://localhost:<port> --out <dir>`, or `--log <server root>/publisher.log` for a server with no logs store (a serve.py model server has none) |
+| the logs query | none locally. For latency, write `workload.jsonl` |
 | a token | none |
 | check a data claim with a query | ask the model server, not the truth server (which answers from the frozen truth model). Use `execute_query` if the `malloy` MCP tools reach the model server, else `curl -s -X POST http://localhost:<port>/api/v0/environments/<env>/packages/<target>/models/<model path>/query -H 'content-type: application/json' -d '{"query":"run: <source> -> { ... }","compactJson":true}' \| jq -r .result` |
 

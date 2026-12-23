@@ -66,10 +66,6 @@ CLONE = pathlib.Path(__file__).resolve().parents[3]
 SCHEMA: dict[str, dict[str, Any]] = {
     "model": {"environment": str, "package": str, "repo": "path",
               "port": int, "mcp_port": int, "publisher": str, "mcp_url": str,
-              # PUBLISHER_PACKAGE_VERSIONING for the model server: true
-              # publishes each edit as the version publisher.json names,
-              # false installs it in place. Unset, the server's default (on).
-              "versioning": bool,
               # A JSON file of the model environment's `connections` and
               # `storageDestinations`, which `eval.py serve model` writes into
               # the server's config: a managed DuckLake connection and its
@@ -185,8 +181,8 @@ SCHEMA: dict[str, dict[str, Any]] = {
                     # Where a materialized table may live: "warehouse" (the
                     # source's own), "lake" (an `#(extract)` in the
                     # managed lake), or "either". `serving` is the newer key,
-                    # "lake" by default. Improve mode refuses an edit that
-                    # puts one anywhere else, and `storage=` everywhere.
+                    # "lake" by default. An option that puts one anywhere
+                    # else is dropped (`R reject --reason serving_rule`).
                     "table_storage": str,
                     # The targets a person sets (eval-loop's domains.py):
                     # how old each domain's data may be, and how slow its
@@ -199,10 +195,6 @@ SCHEMA: dict[str, dict[str, Any]] = {
                     "freshness_hours": "positive", "tail_ms": "positive",
                     "domain": "domains", "serving": str,
                     "lake_slots": "count", "warehouse_slots": "count"},
-    # The optimization package (eval-loop's optimization_package.py): where its
-    # tables, both models and both apps live; the environments whose traffic is
-    # the loop's own and never production (ingest_logs.py); and how many
-    # production turns a night's judging samples (judge_sample.py).
     # The server that holds the target's published version: its address
     # and environment. With it, record.py checks before a baseline that the
     # served model is the published version (a host may hand a run an open
@@ -215,8 +207,6 @@ SCHEMA: dict[str, dict[str, Any]] = {
     # the conductor asks the person which they want.
     "storage": {"kind": str, "dir": "path", "database": str, "append": str, "create": str, "exists": str,
                 "rebuild": str},
-    "optimization": {"package_dir": "path", "production_environment": str,
-                     "exclude_environments": "names", "judge_sample": "count"},
     # Who signs off a change to a golden's fixed part (eval-loop's
     # boxes/golden_rules.signoff): `by` a person (the default) or
     # `review_agent`, which only a person turns on and names in
@@ -269,7 +259,6 @@ BUILTIN: dict[tuple[str, str], Any] = {
     ("performance", "serving"): "lake",
     # A domain's target for its slowest 5% of runs (domains.py), not one query's.
     ("performance", "tail_ms"): 1000.0,
-    ("optimization", "judge_sample"): 25,
 }
 
 
@@ -448,12 +437,6 @@ class Config:
     def truth_package_dir(self) -> pathlib.Path:
         return self.get("truth", "package_dir") or (self.set_dir / "truth-package")
 
-    def optimization_dir(self) -> pathlib.Path:
-        """The optimization package: production history, eval runs, both models
-        and both apps. Never inside the served package: it holds the golden."""
-        return (self.get("optimization", "package_dir")
-                or self.workdir() / "packages" / f"optimization-{self.set_name}")
-
     def workdir(self) -> pathlib.Path:
         """Where runs, built packages and server roots go: never the repository.
 
@@ -483,9 +466,6 @@ class Config:
             return given
         here = CLONE / "packages" / "server"
         return here if (here / "dist" / "server.mjs").exists() else None
-
-    def versioned(self) -> bool:
-        return bool(self.get("model", "versioning"))
 
     def summary(self) -> dict[str, Any]:
         """What run.json records: the file read, and what it said."""

@@ -47,8 +47,9 @@ the fix is `verify_goldens.py --set <set> --promote`.
    the repair is attributable.
 4. **Close the issue as a repair**: `issue_status: fixed`, with a note that
    the golden changed, not the model.
-5. **Open a new run** recording the new `datasetVersion`. It is not
-   comparable with runs on the old version without saying so.
+5. **Open a new run** recording the new `datasetVersion`. A comparison with a
+   run on the old version sets the repaired question aside (`keep-rule.md`,
+   "What is counted").
 6. **Re-score stored queries first**: `skill:eval-answer` with no new
    answerer (saved predictions, a fresh judge, new `golden_revision` stamps).
 7. **Re-answer only if you still need a blind look.**

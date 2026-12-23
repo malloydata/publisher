@@ -237,7 +237,6 @@ source: search_tries is search_try extend {
   #(doc) Of those, the ones that read the missing field's name in a description that came back, or in a package guide the answerer fetched: no search or listing returned the field, and the agent could still use it.
   measure: named_in_description is count() { where: search_outcome = 'never' and (named_in_docs ?? '') != '' }
   #(doc) Tries an older loop's converter made from a search check stored before this measure. Such a check sent one merged request a question, so it cannot show a second search or a listing, and it is not compared with a check made by the measure.
-  measure: converted_tries is count() { where: converted = true }
   #(doc) Questions with no field to search for.
   measure: no_route is count() { where: search_outcome = 'no_route' }
   #(doc) Of those, the ones the model lacks a definition for: a gap in the model, which a define edit fixes.
@@ -259,7 +258,7 @@ source: search_tries is search_try extend {
     where: working
     group_by: scorecard_id, instrument, check_run, workflow_run_id, try_n, run, model_version, started_at
     aggregate: questions, by_first_search, on_first_source, by_later_search, by_listing_only, never_returned,
-      named_in_description, no_route, model_gap, not_judged, converted_tries,
+      named_in_description, no_route, model_gap, not_judged,
       first_call_passed, first_call_judged, first_call_unknown, values_wanted, values_found,
       ranked is string_agg_distinct(ranked_by, ','),
       picked is string_agg_distinct(picked_by, ',')

@@ -1422,10 +1422,8 @@ class SearchFamily(Served):
             self.assertEqual(r["questions"] + r["no_route"] + r["not_judged"], checks[r["check_run"]]["working_items"], r)
             self.assertEqual((r["by_first_search"], r["ranked"]), (checks[r["check_run"]]["working_found"], "lexical"), r)
             self.assertLessEqual(r["on_first_source"], r["by_first_search"], r)
-            # Of the never: those that read the field's name in a description. And a check R made is no
-            # converted one.
+            # Of the never: those that read the field's name in a description.
             self.assertLessEqual(r["named_in_description"], r["never_returned"], r)
-            self.assertEqual(r["converted_tries"], 0, r)
             # Every stored try's one call was a search, so the stricter first-call count is the same here.
             self.assertEqual((r["first_call_passed"], r["first_call_judged"], r["first_call_unknown"]),
                              (r["by_first_search"], r["questions"], 0), r)

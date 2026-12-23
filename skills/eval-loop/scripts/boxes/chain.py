@@ -198,9 +198,7 @@ def confirm_replay(st: box_store.Store, run_dir: pathlib.Path, base: str | None,
                    noise: list[str] | None = None, bookkeeping: dict[str, Any] | None = None, at: str = ""
                    ) -> tuple[values.Comparison | None, values.Decision, dict[str, Any] | None, str | None]:
     """One confirm replay decided, and stored. The one path for a latency
-    decision: `R measure --confirm` and the scheduled routine both call this,
-    so both read the same Comparison with the same rule and store the same
-    Decision.
+    decision (`R measure --confirm`).
 
     Compare: the replay's Scorecard `sc` beside its base replay's
     (replay_comparison), stored with the workflow's names for it

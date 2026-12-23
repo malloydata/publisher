@@ -135,7 +135,7 @@ class NoVerdictIsLostOnTheWay(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), \
                 mock.patch.object(agent_harness, "claude", side_effect=OSError("no judge")):
-            rb.main(["--set", str(self.set), "--out", str(self.run), "--no-coverage", "--environment", "e",
+            rb.main(["--set", str(self.set), "--out", str(self.run), "--environment", "e",
                      "--package", "p", how, "--publisher", F.CLOSED, "--mcp-url", f"{F.CLOSED}/mcp"])
         ledger.update_run(self.run, modelSha="m1", packageSha="m1")
         return out.getvalue(), json.loads((self.run / "run.json").read_text())["judgeErrors"]
