@@ -1,7 +1,11 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+   onlineManager,
+   QueryClient,
+   QueryClientProvider,
+} from "@tanstack/react-query";
 import {
    act,
    fireEvent,
@@ -187,6 +191,59 @@ describe("a search the reader has typed past", () => {
       );
    });
 
+   it("waits for the pause again when a letter is typed and taken back", async () => {
+      const { search, run } = controlledSearch();
+      const { rerender } = renderHook(
+         ({ typed }) => useOptionSearch(search, typed),
+         { initialProps: { typed: "gen" }, wrapper: withClient() },
+      );
+      await waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+      for (let i = 0; i < 4; i++) {
+         rerender({ typed: "gene" });
+         rerender({ typed: "gen" });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(run).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+   });
+
+   it("shows as searching, not failed, while a text that failed is asked again", async () => {
+      let calls = 0;
+      const run = mock(async (_text: string) => {
+         if (++calls === 1) throw new Error("down");
+         return new Promise<OptionPage>(() => {});
+      });
+      const search: OptionSearch = { key: ["k"], run };
+      const { result, rerender } = renderHook(
+         ({ typed }) => useOptionSearch(search, typed),
+         { initialProps: { typed: "gen" }, wrapper: withClient() },
+      );
+      await waitFor(() => expect(result.current.failed).toBe(true));
+      rerender({ typed: "gene" });
+      await waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+      rerender({ typed: "gen" });
+      await waitFor(() => expect(run).toHaveBeenCalledTimes(3));
+      expect(result.current).toMatchObject({ searching: true, failed: false });
+   });
+
+   it("is cancelled while the browser is offline too", async () => {
+      const { search, running } = controlledSearch();
+      onlineManager.setOnline(false);
+      try {
+         const { rerender, unmount } = renderHook(
+            ({ typed }) => useOptionSearch(search, typed),
+            { initialProps: { typed: "g" }, wrapper: withClient() },
+         );
+         await waitFor(() => expect([...running]).toEqual(["g"]));
+         rerender({ typed: "ge" });
+         await waitFor(() => expect([...running]).toEqual(["ge"]));
+         unmount();
+         expect([...running]).toEqual([]);
+      } finally {
+         onlineManager.setOnline(true);
+      }
+   });
+
    it("keeps running while another picker still waits on the same search", async () => {
       const { search, run, answer, running } = controlledSearch();
       const Wrapper = withClient();
@@ -213,7 +270,7 @@ describe("a search the reader has typed past", () => {
       const { result } = renderHook(
          () => useOptionSearch({ key: ["k"], run }, "gen"),
          {
-            // The app's own client retries; a search does not.
+            // A client with react-query's default of three retries.
             wrapper: ({ children }: { children: ReactNode }) => (
                <QueryClientProvider client={new QueryClient()}>
                   {children}

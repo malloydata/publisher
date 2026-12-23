@@ -50,6 +50,9 @@ export function useOptionSearch(
    // Empty at first, so even the first text waits for typing to pause.
    const [debounced, setDebounced] = useState("");
    useEffect(() => {
+      // Forgotten at each keystroke, so a letter typed and taken back waits
+      // for the pause again instead of restarting the search at once.
+      setDebounced("");
       const timer = setTimeout(
          () => setDebounced(text),
          OPTION_SEARCH_DEBOUNCE_MS,
@@ -69,11 +72,16 @@ export function useOptionSearch(
    const asked = debounced === text ? text : "";
    useEffect(() => {
       if (!search || !client || asked === "") return;
+      // An earlier failure of this same text is not this search's answer.
+      setAnswer((last) => (last?.failed ? undefined : last));
       const observer = new QueryObserver<OptionPage>(client, {
          queryKey: [...search.key, asked],
          queryFn: ({ signal }) => search.run(asked, signal),
          staleTime: SEARCH_STALE_MS,
          retry: false,
+         // Offline, a paused search would ignore its cancellation and run on
+         // reconnecting; this one is sent, and fails, like any request.
+         networkMode: "always",
          refetchOnWindowFocus: false,
          refetchOnReconnect: false,
       });
