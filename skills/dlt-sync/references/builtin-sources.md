@@ -39,23 +39,25 @@ The file is downloaded whole, then read in pieces. Only a `200` is the file, aft
 
 ## `rest_api`
 
-A pull lands every row the API gives for the range, or fails, except that `maximum_page` and `maximum_offset` cut it short. A page holds at most 128 MiB decoded. A page or cursor the API repeats, and more than 1,000 empty pages in a row, fail it.
+A pull lands every row the API gives for the range, or fails, except that `maximum_page` and `maximum_offset` cut it short, and except in the cases in the table below. A page holds at most 128 MiB decoded. A page or cursor the API repeats, and more than 1,000 empty pages in a row, fail it.
 
 **However a pull stops, it is held to the newest `total_path` and `has_more_path` the API sent.** That covers a short or empty page, a `204`, a `has_more_path` that reads false, and no next cursor or link. The pull fails `source-error` when `has_more_path` last read true, when the total is above the row or page it reached, and when the total is below the rows read. A page that leaves a value out does not clear it, and an empty page is not one reached, whatever `stop_after_empty_page` says.
 
 `total_path` counts rows under `offset`, and pages under `page_number`, over the whole range and not this page. It is a whole number of zero or more, or text of its digits: anything else fails the pull, `2.5` and a boolean included. Each page must hold it, except that an empty one that ends the pull may leave it out or send `null`. `has_more_path` is true or false, or text such as `"true"`, and never a number. If the API counts one page too many, or rows it does not send, leave `total_path` out. `paginator.offset: 1` means that the API counts rows from 1. A larger one skips the rows before it.
 
-An API can still leave out or get wrong what would show that a pull ended early:
+Rows can still be missed where the API leaves out or gets wrong what would show it, or a setting does not match the API:
 
 | Setting | Rows are missed, and nothing shows it, where |
 |---|---|
-| neither `total_path` nor `has_more_path` | an empty page (a first one whose total is `null` or left out too), no next cursor or link, or a first `offset` page the API caps comes before the end. Give the one the API sends, and set `limit` to its documented maximum |
+| neither `total_path` nor `has_more_path` | an empty page, no next cursor or link, or a first `offset` page the API caps comes before the end. An empty first page that leaves out the total or has_more the settings name, or sends `null` for it, reads as an empty range too. Give the one the API sends, and set `limit` to its documented maximum |
 | `has_more_path` alone | it reads false before the end |
 | `total_path` | the total is not exact: one the API caps, one that counts this page's rows, or a `page_number` total that is the last page's number counted from 0. The pull ends where the total does |
 | `total_path` of one page | the first `page_number` page is empty: that reads as an empty range |
+| `base_page` | it is not the number the API gives its first page, so the total is held to the wrong page. Too low, the total ends the pull a page early. Too high, it starts a page late, and only a total of two pages or more fails it |
 | `offset: 0` | the API counts from 1 and reads 0 as 1, as SCIM does, so each later page starts a row early and the last row can be left out. Set `offset: 1` |
 | `offset` above 1 | the API counts from 1: the total is read as counting from 0, so the last row can be left out |
 | `limit` | the API cuts a later page short, after a full one: the short page is taken as the end, or as rows the API hides. Keep `limit` low enough that it cuts none |
+| `stop_after_empty_page: false` | an empty page comes before the last one: it is read past, and the rows the API left out of it are lost. `cursor` does this by default, and `header_cursor`, `header_link` and `json_link` always do, though you never set it. Under `missing_is_empty`, a `null` list, or an error body that still holds the total or the next cursor or link, is such a page |
 | `missing_is_empty` | the first page is an error body with no list, or a `204`: that reads as an empty range, and can empty a `replace` table. The row allowance (`contract.md`, Commit) refuses that only for a table of over 100 rows |
 
 **`offset` and `page_number` can miss a row that moves to a page already read while they page.** A `total_path` that falls during a pull fails it, and the next run is the retry; nothing else shows it. Under `page_number` the total counts pages, so it falls only when a whole page goes. Use the API's own cursor if it has one. Else sort by what never changes, such as the created time or the id, and never by the time of the last update.

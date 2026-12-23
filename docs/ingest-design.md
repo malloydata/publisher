@@ -1022,8 +1022,8 @@ included, and so does a page that leaves it out or sends `null`, unless it is an
 rows it does not send, leave `total_path` out. One that is not exact ends the pull where it says and can't be told from
 the end: one the API caps, one that counts this page's rows, or a `page_number` total that is the last page's number
 counted from 0.
-`skills/dlt-sync/references/builtin-sources.md` lists, by setting, each way an API can still end a pull early with
-nothing to show it, and the paging table test (`dlt_paging_test.py`) holds that list to what the module does.
+`skills/dlt-sync/references/builtin-sources.md` lists, by setting, each way a pull can still miss rows with nothing to
+show it, and the paging table test (`dlt_paging_test.py`) holds that list to what the module does.
 
 **`offset` and `page_number` can miss a row that moves.** They count from the front, so when a row already read is
 deleted, or sorts later than it did, each row after it moves up one, and one of them moves to a page already read. A
@@ -1041,9 +1041,10 @@ paginator.has_more_path="has_more"`.
 counts from 1 and reads 0 as 1, as SCIM does, needs `offset: 1`: from 0, each later page starts a row early and the last
 row can be missed. With a start above 1 the total is read as counting from 0, so an API that counts from 1 can lose its
 last row. Set `limit` to the API's documented maximum, and give `total_path` or `has_more_path`: without them a page the
-API caps can read as the end. A page under `limit` that comes before any full one, with more rows after it, fails
-`source-error`, so `offset` can't read an API that filters after paging. After a full page, a short one is taken as the
-end, or as rows the API hid.
+API caps can read as the end. A page under `limit` that comes before any full one fails `source-error` where either
+says there are more rows, or where the next page with rows is under `limit` too, so `offset` can't read an API that
+filters after paging. A short page just before a full one, or anywhere after one, is taken as the end, or as rows the
+API hid.
 
 **Writing it as a tag.** A name that is not an identifier takes backticks (``headers.`Notion-Version`="…"``). The tag
 has the annotation's 8,192-character limit, a body cannot say `null` or `{}`, and a backslash inside `"""` is an escape.

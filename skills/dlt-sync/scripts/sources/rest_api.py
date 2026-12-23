@@ -35,7 +35,8 @@ An `offset` of 1 means that the API counts from 1; a larger one skips rows.
 `offset` and `page_number` count from the front, so a row that moves to a page already read is missed: a `total_path`
 that falls fails the pull, and nothing else shows it.
 Under `offset`, set `limit` to the API's documented maximum and give `total_path` or `has_more_path`: a page under
-`limit`, before any full one, fails if another follows it or either says there is more, and else reads as the end.
+`limit`, before any full one, fails if either says there is more, or if the next page with rows is under it too. Else
+nothing shows the rows it lacks.
 """
 
 from __future__ import annotations
@@ -504,7 +505,9 @@ class _Checked(BasePaginator):
         if maximum is not None and pager.current_value >= maximum:
             return
         stopped = f", after {self._row_count} rows), and the paginator stops here"
-        past_empty = "set paginator.stop_after_empty_page: false" if not self._rows and getattr(pager, "stop_after_empty_page", False) else None
+        past_empty = None
+        if not self._rows and getattr(pager, "stop_after_empty_page", False):
+            past_empty = "run again, or, only if the API sends empty pages by design, set paginator.stop_after_empty_page: false: a page that comes back empty by mistake is then skipped without an error"
         if self._more:
             if self._says_more() is None:
                 fix = "run again, or leave paginator.has_more_path out if the API sends true on its last page"
@@ -525,14 +528,15 @@ class _Checked(BasePaginator):
         reached = self._at - pager.base_index + (pager.value_step if self._rows else 0)
         if self._total <= (max(reached, 1) if pages else reached):  # an empty range may count as one page
             return
+        no_total = f"leave paginator.total_path out if the API counts {'one page too many' if pages else 'rows it does not send'}: a pull that ends early then shows nothing"
         if self._rows:
-            fix = "leave out paginator.has_more_path, which reads false there, or paginator.total_path, whichever is wrong"
+            fix = f"leave out paginator.has_more_path, which reads false there, if that is wrong, or {no_total}"
         elif past_empty and self._says_total() is not None and self._total > reached + pager.value_step:
             fix = past_empty
         else:
-            fix = f"run again, or leave paginator.total_path out if the API counts {'one page too many' if pages else 'rows it does not send'}"
+            fix = f"run again, or {no_total}"
         if pages:
-            fix = f"give paginator.total_path a count of pages, not of rows, or {fix}"
+            fix = f"check that paginator.base_page is the number the API gives its first page, and that paginator.total_path counts pages, not rows; if both are right, {fix}"
         raise Refusal(f"total_path says there are more {unit}s ({self._total} in all{stopped}: {fix}", fix)
 
     def _says(self, option: str) -> Any:

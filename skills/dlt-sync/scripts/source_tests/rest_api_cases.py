@@ -28,6 +28,8 @@ START, END = "{incremental.start_value}", "{incremental.end_value}"
 TOKEN = "sekret-0123456789"
 # The option each of these paginators has no default for.
 NEEDED = {"page_number": {"base_page": 0}, "cursor": {"cursor_path": "cursors.next"}, "json_link": {"next_url_path": "next"}}
+PAST_EMPTY = "run again, or, only if the API sends empty pages by design, set paginator.stop_after_empty_page: false: a page that comes back empty by mistake is then skipped without an error"
+CHECK_PAGES = "check that paginator.base_page is the number the API gives its first page, and that paginator.total_path counts pages, not rows; if both are right, "
 # The rules a manifest pattern cannot say, as a case file a server in another language runs too.
 RULES = json.loads((Path(__file__).parent / "rest_api_rules.json").read_text())
 
@@ -141,10 +143,28 @@ class RestApiTests(Support):
                 self.assertEqual(self.pull(self.settings(mock, {"type": "page_number", **options})), rows(1, 2))
                 self.assertEqual(mock.lines, [f"GET /data{line}" for line in lines])
 
-    def test_stop_after_empty_page_off_goes_past_an_empty_page(self):
-        mock = self.pages(page(rows(1), pages=3), page([], pages=3), page(rows(3), pages=3))
-        self.assertEqual(self.pull(self.settings(mock, {"type": "page_number", "total_path": "pages", "stop_after_empty_page": False})), rows(1, 3))
+    @parametrize("paginator", [{"type": "page_number", "total_path": "pages", "stop_after_empty_page": False}, {"type": "cursor", "has_more_path": "more"}, "json_link"])
+    @parametrize("empty", [{"items": []}, {"items": None}, {"error": "no"}])
+    def test_an_empty_page_before_the_last_is_read_past_with_the_stop_off_and_by_default_under_a_cursor_or_link(self, paginator, empty):
+        bodies = [{"items": rows(1), "next": "/data?at=2"}, {**empty, "next": "/data?at=3"}, {"items": rows(3)}]
+        mock = self.pages(*((200, {}, json.dumps({**body, "pages": 3, "more": i < 2, "cursors": {"next": str(i)}}).encode()) for i, body in enumerate(bodies)))
+        self.assertEqual(self.pull(self.settings(mock, paginator, missing_is_empty=True)), rows(1, 3))
         self.assertEqual(len(mock.lines), 3)
+
+    def test_a_base_page_that_is_not_the_apis_first_page_fails_naming_it_where_the_total_shows_it(self):
+        def respond(query, headers, mock):  # 4 pages, counted from 0
+            at = int(query["page"])
+            return page(rows(at) if at < 4 else [], total=4)
+
+        code, cause = self.cause_of(self.settings(self.mock(respond), {"type": "page_number", "base_page": 1, "total_path": "total"}))
+        self.assertEqual(code, "source-error", cause)
+        self.assertTrue(cause.fix.startswith(CHECK_PAGES), cause.fix)
+
+    def test_a_first_offset_page_under_limit_and_then_a_full_one_passes_with_nothing_to_show_the_rows_it_lacks(self):
+        answers = [page(rows(1), total=4), page(rows(3, 4), total=4), page([], total=4)]
+        self.assertEqual(self.pull(self.settings(self.pages(*answers), {"type": "offset", "limit": 2})), rows(1, 3, 4))
+        code, message = self.code_of(self.settings(self.pages(*answers), {"type": "offset", "limit": 2, "total_path": "total"}))
+        self.assertIn("the API returned 1 rows for limit=2; set paginator.limit to 1", message)
 
     def test_offset_steps_by_limit(self):
         mock = self.pages(page(rows(1, 2)), page(rows(3)))
@@ -187,11 +207,11 @@ class RestApiTests(Support):
         "paginator, answers, fix",
         [
             ({"type": "page_number", "total_path": "total"}, [page(rows(1), total=1, more=True)], "fix the paginator's settings"),
-            ({"type": "page_number"}, [page(rows(1), more=True), page([], more=True)], "set paginator.stop_after_empty_page: false"),
+            ({"type": "page_number"}, [page(rows(1), more=True), page([], more=True)], PAST_EMPTY),
             ({"type": "page_number", "maximum_page": 9, "total_path": "total"}, [page(rows(1), total=1, more=True)], "fix the paginator's settings"),
-            ({"type": "offset", "limit": 1, "maximum_offset": 9}, [page(rows(1), more=True), page([], more="true")], "set paginator.stop_after_empty_page: false"),
+            ({"type": "offset", "limit": 1, "maximum_offset": 9}, [page(rows(1), more=True), page([], more="true")], PAST_EMPTY),
             ({"type": "cursor"}, [page(rows(1), more=True)], "fix the paginator's settings"),
-            ({"type": "cursor", "stop_after_empty_page": True}, [page(rows(1), more=True, cursors={"next": "b"}), page([], more=True, cursors={"next": "c"})], "set paginator.stop_after_empty_page: false"),
+            ({"type": "cursor", "stop_after_empty_page": True}, [page(rows(1), more=True, cursors={"next": "b"}), page([], more=True, cursors={"next": "c"})], PAST_EMPTY),
             ({"type": "cursor"}, [page(rows(1), more=True, cursors={"next": "b"}), page([], more=True, cursors={"next": "b"})], "fix the paginator's settings"),
             ({"type": "cursor"}, [page(rows(1), more=True, cursors={"next": "b"}), (204, {}, b"")], "leave paginator.has_more_path out if the API sends true on its last page"),
             ({"type": "page_number"}, [page(rows(1), more=True), page([], more=None)], "leave paginator.has_more_path out if the API sends true on its last page"),
@@ -283,7 +303,7 @@ class RestApiTests(Support):
         mock = self.offset_api(6, hidden={2, 3})
         code, message = self.code_of(self.settings(mock, {"type": "offset", "limit": 2, "total_path": "total", **paginator}))
         self.assertEqual(code, "source-error", message)
-        self.assertTrue(message.endswith("set paginator.stop_after_empty_page: false"), message)
+        self.assertTrue(message.endswith(f"stops here: {PAST_EMPTY}"), message)
 
     @parametrize(
         "paginator, found",
@@ -305,13 +325,13 @@ class RestApiTests(Support):
             code, message = self.code_of(self.settings(mock, paginator))
             self.assertEqual(code, "source-error", message)
             self.assertIn("total_path says there are more pages", message)
-            self.assertTrue(message.endswith("give paginator.total_path a count of pages, not of rows, or set paginator.stop_after_empty_page: false"), message)
+            self.assertTrue(message.endswith(f"stops here: {CHECK_PAGES}{PAST_EMPTY}"), message)
         for stop in (True, False):
             mock = self.pages(page(rows(1), total=2), page([], total=2))
             code, message = self.code_of(self.settings(mock, {**paginator, "stop_after_empty_page": stop}))
             self.assertEqual(code, "source-error", message)
             self.assertIn("total_path says there are more pages (2 in all, after 1 rows)", message)
-            self.assertTrue(message.endswith("run again, or leave paginator.total_path out if the API counts one page too many"), message)
+            self.assertTrue(message.endswith(f"stops here: {CHECK_PAGES}run again, or leave paginator.total_path out if the API counts one page too many: a pull that ends early then shows nothing"), message)
             for total in (0, 1):  # an empty range
                 self.assertEqual(self.pull(self.settings(self.pages(page([], total=total)), {**paginator, "stop_after_empty_page": stop})), [])
 
@@ -322,7 +342,8 @@ class RestApiTests(Support):
         code, cause = self.cause_of(self.settings(mock, {**paginator, "total_path": "total", "has_more_path": "more"}))
         self.assertEqual(code, "source-error", cause)
         self.assertIn(f"total_path says there are more {unit} ({total} in all, after 4 rows)", str(cause))
-        self.assertIn("leave out paginator.has_more_path, which reads false there, or paginator.total_path", cause.fix)
+        self.assertIn("leave out paginator.has_more_path, which reads false there, if that is wrong, or leave paginator.total_path out", cause.fix)
+        self.assertEqual(cause.fix.startswith(CHECK_PAGES), unit == "pages", cause.fix)
 
     @parametrize("limit, total", [(5, 9), (1, 3)])
     def test_an_api_that_counts_from_1_and_reads_0_as_1_fails_naming_the_offset_to_set(self, limit, total):
@@ -371,7 +392,7 @@ class RestApiTests(Support):
                 self.assertIn(f"({total} in all, after {read} rows)", message)
                 self.assertIn("run again", message)
                 self.assertNotIn("stop_after_empty_page", message)  # off, the page would fail for the total it lacks
-                self.assertEqual("pages, not of rows" in message, paginator["type"] == "page_number", message)
+                self.assertEqual(CHECK_PAGES in message, paginator["type"] == "page_number", message)
 
     @parametrize(
         "paginator, answers",
