@@ -293,7 +293,7 @@ function noteLines(lines: string[], line: number): number[] {
 function withoutDescriptionKey(line: string): string {
    let depth = 0;
    return line.replace(
-      /(?<=\s)description\s*=\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s{}"']+)\s*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{}]/g,
+      /(?<=\s)description\s*=\s*(?:"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s{}"']+)\s*|"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{}]/g,
       (token) => {
          if (token === "{") depth++;
          else if (token === "}") depth--;

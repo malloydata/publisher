@@ -76,6 +76,19 @@ describe("deprecatedDescriptionNote", () => {
       expect(deprecatedDescriptionNote(note)).toBe(text);
    });
 
+   it("reads a long run of backslashes after an open quote at once", () => {
+      // Thirty-four took 100 ms, and 2.6 times more with every two more, when
+      // a backslash matched both branches of the quoted text.
+      for (const n of [34, 4000]) {
+         const runs = [1, 2, 3].map(() => {
+            const started = performance.now();
+            deprecatedDescriptionNote(`#(description="${"\\".repeat(n)}`);
+            return performance.now() - started;
+         });
+         expect(Math.min(...runs)).toBeLessThan(50);
+      }
+   });
+
    it.each(["#(doc) Pick one", '# description="Pick one"', "#(secure)"])(
       "leaves %s alone",
       (note) => {

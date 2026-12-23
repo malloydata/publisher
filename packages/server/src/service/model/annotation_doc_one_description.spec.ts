@@ -12,12 +12,14 @@
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
+   Annotations,
    FixedConnectionMap,
    InMemoryURLReader,
    Runtime,
 } from "@malloydata/malloy";
 import { afterAll, describe, expect, it } from "bun:test";
 import { annotationNearMisses, authoredNotes } from "./annotation_near_miss";
+import { nearMissLogMessages } from "../compile/compile_source";
 import {
    findingSeverity,
    PUBLISHER_ROUTES,
@@ -30,7 +32,7 @@ afterAll(async () => {
    await duckdb.close();
 });
 
-async function findings(text: string) {
+async function modelDefOf(text: string) {
    const runtime = new Runtime({
       urlReader: new InMemoryURLReader(
          new Map([[testFileURL("m.malloy"), text]]),
@@ -40,9 +42,12 @@ async function findings(text: string) {
          "duckdb",
       ),
    });
-   const modelDef = (
-      await runtime.loadModel(new URL(testFileURL("m.malloy"))).getModel()
-   )._modelDef;
+   return (await runtime.loadModel(new URL(testFileURL("m.malloy"))).getModel())
+      ._modelDef;
+}
+
+async function findings(text: string) {
+   const modelDef = await modelDefOf(text);
    return annotationNearMisses(authoredNotes(modelDef)).map((f) => ({
       code: f.code,
       severity: findingSeverity(f),
@@ -318,6 +323,216 @@ describe("a rewrite is a line that loads", () => {
          expect((await findings(given(`  ${note}`)))[0]?.rewrite).toBe(
             "write `#(doc) Region` in its place",
          );
+      }
+   });
+});
+
+describe("each given keeps exactly the text it shows, whatever is applied first", () => {
+   /** The helper text each given shows today. */
+   async function shown(text: string) {
+      const { givens } = await modelDefOf(text);
+      return Object.fromEntries(
+         Object.values(givens ?? {}).map((g) => [
+            g.name,
+            readGivenControlSpec(new Annotations(g.annotations).texts())
+               .description,
+         ]),
+      );
+   }
+
+   /** `text` with one finding's rewrite done as it says. */
+   function applied(text: string, line: number, rewrite: string): string {
+      const lines = text.split("\n");
+      const doc = /`(#\(doc\) [^`]*)`/.exec(rewrite)?.[1];
+      const above = /` above ([\w, ]+?) \(/.exec(rewrite)?.[1];
+      if (rewrite.startsWith("no one line")) {
+         for (const [, name] of above!.matchAll(/(\w+)/g)) {
+            const at = lines.findIndex((l) => l.includes(`${name} ::`));
+            lines.splice(at, 0, doc!);
+         }
+      } else if (rewrite.startsWith("remove `description=` from the tag")) {
+         const kept = lines[line].replace(/ description="[^"]*"/, "");
+         lines.splice(
+            line,
+            1,
+            kept,
+            ...(rewrite.includes("write") ? [doc!] : []),
+         );
+      } else if (rewrite.startsWith("write")) lines[line] = doc!;
+      else if (rewrite.startsWith("remove")) lines.splice(line, 1);
+      else throw new Error(rewrite);
+      return lines.join("\n");
+   }
+
+   const A1 = "  A1 :: string is 'x'";
+   const A2 = "  A2 :: string is 'x'";
+   it.each([
+      [
+         "an #(description=) over two givens, one with a #(doc)",
+         `#(description="Both")\ngiven:\n  #(doc) Mine\n${A1}\n${A2}`,
+      ],
+      [
+         "a # description= over two givens, one with a #(doc)",
+         `# description="Both"\ngiven:\n  #(doc) Mine\n${A1}\n${A2}`,
+      ],
+      [
+         "a tag with other keys over two givens, the second with a #(doc)",
+         `# label="L" description="Both"\ngiven:\n${A1}\n  #(doc) Mine\n${A2}`,
+      ],
+      [
+         "a tag with other keys over two givens that both show it",
+         `# label="L" description="Both"\ngiven:\n${A1}\n${A2}`,
+      ],
+      [
+         "a #(doc) over two givens, one with an old tag",
+         `#(doc) Both\ngiven:\n${A1}\n  # description="Old"\n${A2}`,
+      ],
+      [
+         "a #(doc) and an old spelling over two givens",
+         `#(doc) Both\n#(description="Old")\ngiven:\n${A1}\n${A2}`,
+      ],
+      [
+         "an old spelling over two givens, one with its own old tag",
+         `#(description="Both")\ngiven:\n${A1}\n  # description="Old"\n${A2}`,
+      ],
+      [
+         "an old spelling over three givens, one with a #(doc) and one with a tag",
+         `# description="Both"\ngiven:\n  #(doc) Mine\n${A1}\n  # description="Old"\n${A2}\n  A3 :: string is 'x'`,
+      ],
+      [
+         "both old spellings on one given",
+         `given:\n  #(description="A")\n  # description="B"\n${A1}`,
+      ],
+      [
+         "both, the tag first",
+         `given:\n  # description="B"\n  #(description) A\n${A1}`,
+      ],
+      [
+         "two # description= lines",
+         `given:\n  # description="A"\n  # label="L" description="B"\n${A1}`,
+      ],
+      [
+         "two #(description=) lines that say the same",
+         `given:\n  #(description="A")\n  #(description="A")\n${A1}`,
+      ],
+      [
+         "two old spellings over two givens",
+         `# description="A"\n# description="B"\ngiven:\n${A1}\n${A2}`,
+      ],
+   ])("%s", async (_name, notes) => {
+      const start = `${GIVENS}${notes}\n${RAW}\n`;
+      const today = await shown(start);
+      for (const pick of [0, -1]) {
+         let text = start;
+         for (let step = 0; ; step++) {
+            expect(await shown(text)).toEqual(today);
+            const next = annotationNearMisses(
+               authoredNotes(await modelDefOf(text)),
+            ).at(pick);
+            if (!next) break;
+            expect(step).toBeLessThan(8);
+            text = applied(text, next.at!.range.start.line, next.rewrite!);
+         }
+         expect(text).not.toContain("description");
+      }
+      // All of the advice at once, from the bottom up.
+      let text = start;
+      for (const f of annotationNearMisses(
+         authoredNotes(await modelDefOf(start)),
+      ).sort((a, b) => b.at!.range.start.line - a.at!.range.start.line)) {
+         text = applied(text, f.at!.range.start.line, f.rewrite!);
+      }
+      expect(await shown(text)).toEqual(today);
+   });
+
+   it("names each given to describe, and does not say remove, where one line cannot keep every text", async () => {
+      const [finding, ...rest] = await findings(
+         `${GIVENS}#(description="Both")\ngiven:\n  #(doc) Mine\n${A1}\n${A2}\n${RAW}\n`,
+      );
+      expect(rest).toEqual([]);
+      expect(finding.rewrite).toBe(
+         "no one line keeps the text of every given this note is on, so write one `#(doc)` above each given that shows it, not above the `given:`: `#(doc) Both` above A2 (A1 already shows another text)",
+      );
+   });
+
+   it("says which of two old spellings to keep the text of", async () => {
+      expect(
+         (
+            await findings(given(`  #(description="A")\n  # description="B"`))
+         ).map((f) => f.rewrite),
+      ).toEqual([
+         "remove it: the given's helper text is read from another note",
+         "write `#(doc) B` in its place",
+      ]);
+   });
+});
+
+describe("a description beside a governance word does not hide its refusal", () => {
+   it.each([
+      "secure",
+      "authorize",
+      "access_filter",
+      "classification",
+      "carries",
+   ])(
+      '# %s description="…" on a given fails the load, as without the description',
+      async (word) => {
+         const refusals = async (note: string) =>
+            [...nearMissLogMessages(await modelDefOf(given(`  ${note}`)))]
+               .filter((m) => m.severity === "error")
+               .map((m) => m.code);
+         const bare = await refusals(`# ${word}`);
+         expect(bare.length).toBeGreaterThan(0);
+         for (const note of [
+            `# ${word} description="Tenant id"`,
+            `# description="Tenant id" ${word}`,
+         ]) {
+            const found = await findings(given(`  ${note}`));
+            expect(found.map((f) => f.code)).toContain(
+               "description-deprecated",
+            );
+         }
+         expect(await refusals(`# ${word} description="Tenant id"`)).toEqual(
+            bare,
+         );
+      },
+   );
+});
+
+describe("a near miss before a statement that declares two fields", () => {
+   it.each([
+      ["#(markdwon) By a", "write `#(doc) By a` before each field"],
+      ["#(docs) By a", "write `#(doc) By a` before each field"],
+      ["#(text) By a", "write `#(doc) By a` before each field"],
+      ["# doc By a", "write `#(doc) By a` before each field"],
+   ])("%s is written before each field", async (note, rewrite) => {
+      const [finding] = await findings(
+         `${RAW} extend {\n  ${note}\n  dimension: c is a, d is b\n}\n`,
+      );
+      expect(finding?.rewrite).toBe(rewrite);
+   });
+});
+
+describe("a long run of backslashes after an open quote is read at once", () => {
+   // Thirty-four took 100 ms, and 2.6 times more with every two more, when a
+   // backslash matched both branches of the quoted text. Node never gives up
+   // on it (Bun does, past about 36), so the short run is what is timed.
+   it.each([
+      ["#(description=…)", '#(description="', ""],
+      ["#(description) …", '#(description) "', " x"],
+      ["a near miss of #(doc)", '#(docs) "', " x"],
+   ])("%s", (_name, open, close) => {
+      for (const n of [34, 4000]) {
+         const text = open + "\\".repeat(n) + close;
+         const runs = [1, 2, 3].map(() => {
+            const started = performance.now();
+            readGivenControlSpec([text]);
+            annotationNearMisses([
+               { text, placement: "given", subject: "REGION" },
+            ]);
+            return performance.now() - started;
+         });
+         expect(Math.min(...runs)).toBeLessThan(50);
       }
    });
 });

@@ -45,7 +45,9 @@ export function givenHelperText(given: Given): string | undefined {
 export function deprecatedDescriptionNote(note: string): string | undefined {
    const trimmed = note.trim();
    const glued =
-      /^#\(\s*description\s*=\s*(["'])((?:\\.|(?!\1).)*)\1\s*\)/i.exec(trimmed);
+      /^#\(\s*description\s*=\s*(["'])((?:\\.|(?!\1)[^\\\r\n])*)\1\s*\)/i.exec(
+         trimmed,
+      );
    if (glued) return glued[2].replace(/\\(.)/g, "$1").trim();
    const routed = /^#\(\s*description\s*\)(.*)$/is.exec(trimmed);
    return routed?.[1]

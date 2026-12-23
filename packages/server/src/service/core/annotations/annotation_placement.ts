@@ -336,7 +336,9 @@ function aliasRewrite(
          PUBLISHER_ROUTES[as]?.attachesTo.includes(note.placement)
             ? respell(note, route, as)
             : undefined;
-      if (respelled !== undefined) return `write \`${respelled}\``;
+      if (respelled !== undefined) {
+         return `write \`${respelled}\`${beforeEach(note)}`;
+      }
       return `remove it (${target === "markdown" ? "prose" : "it"} belongs on ${listed(attaches)}, as \`${routeSpelling(target)}\`)`;
    }
    const line = note.text.trim().split(/\r?\n/, 1)[0] ?? "";
@@ -391,6 +393,15 @@ function respell(
    const at = line.indexOf(`(${route})`);
    if (at < 0) return undefined;
    return `${line.slice(0, at)}(${to})${line.slice(at + route.length + 2)}`;
+}
+
+/**
+ * Where to write a route's note in place of `note`: before a statement that
+ * declares several fields it fails the load ({@link statementRouteFindings}),
+ * so it goes before each.
+ */
+export function beforeEach(note: PlacedNote): string {
+   return (note.statement?.fields.length ?? 0) > 1 ? " before each field" : "";
 }
 
 /** A block note's opener as written: `#|(markdown)`. */
@@ -448,9 +459,7 @@ export function misplacedRouteFindings(
       const warns =
          isDetached(route, note.placement) &&
          owned.spec.detachedEnforcement === "warn";
-      // Before a statement that declares several, `#(doc)` is each field's.
-      const each =
-         (note.statement?.fields.length ?? 0) > 1 ? " before each field" : "";
+      const each = beforeEach(note);
       findings.push({
          route,
          outcome: warns ? "deprecated" : "malformed",

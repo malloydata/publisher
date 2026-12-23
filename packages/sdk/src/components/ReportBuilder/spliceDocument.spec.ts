@@ -2051,6 +2051,12 @@ given: CATEGORY :: filter<string> is f''`);
 
    it.each([
       [`# bogus=1 description="A b"`, "# bogus=1", "A b"],
+      [`# bogus=1 description="""A b"""`, "# bogus=1", "A b"],
+      [
+         `# bogus="""x "description=no" """ description="A b"`,
+         `# bogus="""x "description=no" """`,
+         "A b",
+      ],
       [
          `# bogus="x description=\\"no\\"" description="A b" other=2`,
          `# bogus="x description=\\"no\\"" other=2`,

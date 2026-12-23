@@ -75,10 +75,14 @@ import {
    type AnnotationFinding,
    type Placement,
 } from "../core/annotations/annotation_reader";
-import { deprecatedDescriptionFinding } from "../core/annotations/description_note";
-import { docOf } from "../core/annotations/doc_note";
+import {
+   deprecatedDescriptionFinding,
+   givenShows,
+   type CoveredGiven,
+} from "../core/annotations/description_note";
 import {
    agentHiddenPlacementFinding,
+   beforeEach,
    deprecatedRouteFinding,
    enforced,
    invalidCode,
@@ -238,6 +242,8 @@ interface ScannedNote extends PlacedNote {
    at?: DocumentLocation;
    /** The source, or `source.field`, the note is on, when known. */
    subject?: string;
+   /** On a given: every given the note describes, and what each shows. */
+   covers?: readonly CoveredGiven[];
    /**
     * On a query's or view's output field, where only the `#(column)` route,
     * a gate (`gateInStageFindings`), retired routes and bare route-word tags
@@ -532,7 +538,7 @@ function nearMissProse(rest: string): string | undefined {
 
 /** A `"…"` or `'…'` prose payload without its quotes; anything else as written. */
 function unquotedProse(text: string): string {
-   const quoted = /^(["'])((?:\\.|(?!\1).)*)\1$/.exec(text.trim());
+   const quoted = /^(["'])((?:\\.|(?!\1)[^\\\r\n])*)\1$/.exec(text.trim());
    return quoted ? quoted[2].replace(/\\(.)/g, "$1") : text.trim();
 }
 
@@ -559,15 +565,6 @@ export function annotationNearMisses(
 ): AnnotationFinding[] {
    const notes = [...scanned];
    const findings: AnnotationFinding[] = [];
-   // The givens a `#(doc)` describes: an older spelling there is only removed.
-   const describedGivens = new Set(
-      notes
-         .filter(
-            ({ placement, text }) =>
-               placement === "given" && docOf([text]) !== undefined,
-         )
-         .map((note) => note.subject),
-   );
    for (const note of notes) {
       const where = {
          ...(note.subject ? { subject: note.subject } : {}),
@@ -598,11 +595,11 @@ export function annotationNearMisses(
          continue;
       }
       if (note.placement === "given") {
-         const description = deprecatedDescriptionFinding(note, {
-            hasDoc: describedGivens.has(note.subject),
-         });
-         if (description) {
-            findings.push({ ...description, ...where });
+         const description = deprecatedDescriptionFinding(note);
+         if (description) findings.push(description);
+         // A `#` tag is still read for its other words: a bare `# secure`
+         // beside `description=` fails the load as it does without it.
+         if (description && publisherRouteOf(note.text.trimStart()) !== "") {
             continue;
          }
       }
@@ -730,13 +727,14 @@ export function annotationNearMisses(
             message:
                `\`${written}\` is a render tag named for \`${spelled}\`, ` +
                `which nothing reads, so it does nothing`,
-            rewrite: bareRouteRewrite(
-               spelled,
-               at,
-               payloadOfNote(note.text.trimStart())
-                  .replace(/^\s*[A-Za-z_]\w*/, "")
-                  .trimEnd(),
-            ),
+            rewrite:
+               bareRouteRewrite(
+                  spelled,
+                  at,
+                  payloadOfNote(note.text.trimStart())
+                     .replace(/^\s*[A-Za-z_]\w*/, "")
+                     .trimEnd(),
+               ) + beforeEach(note),
             ...where,
          });
          continue;
@@ -787,7 +785,7 @@ export function annotationNearMisses(
               `nothing (did you mean \`${intended.spelling}\`?)`,
          rewrite: intended.glued
             ? `put a space after \`${intended.spelling}\``
-            : nearMissRewrite(note.text, intended),
+            : nearMissRewrite(note.text, intended) + beforeEach(note),
          ...where,
       });
    }
@@ -1407,6 +1405,29 @@ function statementFields(
 }
 
 /**
+ * The givens each note in `modelDef` is on, by the note's position, and what
+ * each shows. Malloy puts a note written before a `given:` on every given the
+ * statement declares; each given is judged by all of its notes, inherited
+ * ones included, as `malloyGivenToApi` reads them.
+ */
+function coveredGivens(modelDef: ModelDef): Map<string, CoveredGiven[]> {
+   const covers = new Map<string, CoveredGiven[]>();
+   for (const given of Object.values(modelDef.givens ?? {})) {
+      const notes = new Annotations(given.annotations).forRoute(undefined);
+      const shows = givenShows(notes.map((note) => note.text));
+      notes.forEach((note, i) => {
+         if (!note.at) return;
+         const key = notePositionKey(note.at);
+         const covered = { name: given.name, shows: shows[i] };
+         const on = covers.get(key);
+         if (on) on.push(covered);
+         else covers.set(key, [covered]);
+      });
+   }
+   return covers;
+}
+
+/**
  * Every annotation a model file wrote itself, once each, with the place it
  * was written: its `##` notes, and the notes on each source, field, view,
  * join, named query and given it declares, and on the fields a join's
@@ -1435,6 +1456,7 @@ export function authoredNotes(
       );
    };
    const seen = new Set<string>();
+   const covers = coveredGivens(modelDef);
    const out: ScannedNote[] = [];
    const add = (
       notes: readonly AnnotationNote[],
@@ -1458,6 +1480,9 @@ export function authoredNotes(
             text: note.text,
             ...(note.at ? { at: note.at } : {}),
             ...where,
+            ...(where.placement === "given" && note.at
+               ? { covers: covers.get(key) }
+               : {}),
          });
       }
    };
