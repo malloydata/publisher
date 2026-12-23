@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The evaluation loop's real commands, end to end, for nothing. Stdlib only.
 
-  python3 -m unittest loop_end_to_end_test                                   # all of it
+  python3 -m unittest loop_end_to_end_test                                   # all of it, about four minutes
   python3 -m unittest loop_end_to_end_test.MeasureQuality                    # one workflow, about a minute
 
 Each class starts the servers `eval.py serve` starts, over a copy of the storefront example, and runs the
@@ -25,7 +25,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import tomllib
 import unittest
+import urllib.request
+from collections.abc import Callable
 from typing import Any
 
 import history_server
@@ -120,13 +124,36 @@ append = "{loader} {{database}} {{table}} {{parquet}} --key {{key}}"
         return self.run(sys.executable, HERE / "record.py", verb, "--set", self.set, "--out", self.out,
                         "--env-file", self.home / "env.sh", *words, exits=exits)
 
+    def exec(self, verb: str, *words: object) -> str:
+        """`R exec -- EVAL <verb> --set <set> ...`: a paid step, behind R's gates."""
+        return self.R("exec", "--", sys.executable, HERE / "eval.py", verb, "--set", self.set, *words)
+
     def serve(self, *model: str) -> None:
         self.EVAL("serve", "model", "--set", self.set, *model)
         self.EVAL("serve", "truth", "--set", self.set)
 
+    def content(self) -> str | None:
+        """The hash of the model files the model server answers from."""
+        config = tomllib.loads((self.set / "eval.toml").read_text())["model"]
+        url = (f"http://localhost:{config['port']}/api/v0/environments/{config['environment']}/packages/"
+               f"{config['package']}/status")
+        with urllib.request.urlopen(url, timeout=30) as r:
+            return json.load(r).get("sourceContentSha")
+
+    def until(self, served: Callable[[str | None], bool]) -> None:
+        """Wait for the watching server to load a saved edit: a run begun before it has is refused at its end."""
+        end = time.monotonic() + 60
+        while not served(self.content()):
+            if time.monotonic() > end:
+                raise AssertionError("the model server did not load the edit in 60 s")
+            time.sleep(0.2)
+
     def stop(self) -> None:
         for role in ("model", "truth"):
             self.EVAL("serve", role, "--set", self.set, "--stop")
+
+    def runs(self) -> list[pathlib.Path]:
+        return sorted((self.work / "runs").iterdir())
 
     def agents(self, words: str) -> list[str]:
         """The lines the stand-in for `claude` wrote that hold `words`."""
@@ -225,6 +252,168 @@ class MeasureQuality(EndToEnd):
     def test_the_refused_batch_is_loaded_by_the_next_push(self):
         self.assertRegex(self.pushed, r"load(ed)? into opt\.check\b")
         self.assertEqual(self.rows("run: checks -> { group_by: verdict, flips }"), [{"verdict": "VALID", "flips": 0}])
+
+
+SUMMER = "storefront-tour-summer-sales-2025"
+
+
+class ImproveQuality(EndToEnd):
+    """workflows/improve-quality.md, one candidate: the base check, its diagnosis, `eval.py improve`'s edit,
+    the candidate's own check and `R decide`. Four questions, two of them wrong on the model as it is; the edit
+    defines one of the two terms the model lacks."""
+    QUESTIONS = (SUMMER, "storefront-tour-customer-count-basis", "storefront-tour-top-category",
+                 "storefront-tour-orders-per-customer")
+    MODEL_SERVER = ("--watch-env", "examples")
+
+    @classmethod
+    def workflow(cls, loop: Loop) -> None:
+        loop.R("begin", "--task", "improve-quality", "--target", "storefront", "--skip-set-audit",
+               "four questions of the set are enough for one candidate, and a set this small has gaps")
+        loop.R("measure")
+        loop.R("measure")
+        loop.R("check")
+        loop.R("judge-check")
+        loop.R("measure", "--search")
+        a, b = [r for r in loop.runs() if r.name.startswith("q-")]
+        loop.exec("diagnose", "--run", a, "--compare-run", b, "--both-arms", "--verdicts", "no_match",
+                  "--only", f"{SUMMER},storefront-tour-customer-count-basis")
+        as_it_was = loop.content()
+        cls.improved = loop.exec("improve", "--run", a, "--watch-mode", "--limit", "1")
+        cls.events = [json.loads(x) for x in (a / "events.jsonl").read_text().splitlines()]
+        (patch,) = a.glob("artifacts/clusters/*/edit.patch")
+        loop.R("candidate", "--targets", SUMMER, "--title", "define the summer sales season",
+               "--edit-kind", "define", "--attested-by", "summer",
+               "--why", "what the first search missed is not what made the answer wrong")
+        loop.until(lambda sha: sha == as_it_was)   # improve took its edit back out
+        loop.run("git", "-C", loop.model, "apply", patch)
+        loop.until(lambda sha: sha not in (None, as_it_was))
+        loop.R("measure")
+        loop.R("measure")
+        cls.checked = loop.R("check")
+        cls.decided = loop.R("decide")
+        cls.ended = loop.R("end")
+        loop.R("push")
+
+    def test_the_improver_s_edit_is_in_the_run_s_events_with_its_kind_and_source(self):
+        """The ledger refuses a field its event does not name, so a field improve.py writes and ledger.py does
+        not list stops the command here, after the agent was paid."""
+        (event,) = [e for e in self.events if e["kind"] == "candidate"]
+        self.assertEqual(event["editKind"], "define")
+        self.assertIn("the set's convention summer", event["attestedBy"])
+        self.assertIn("1/1 clusters produced an edit", self.improved)
+
+    def test_the_candidate_is_kept_and_says_why(self):
+        """One question gained on two tries is not enough to decide, so `R decide` runs it again on both models
+        and keeps the change on the second round."""
+        got = self.rows("run: decisions -> by_round")
+        self.assertEqual([{k: d[k] for k in ("round", "result", "gained", "lost", "failed_rules")} for d in got],
+                         [{"round": 0, "result": "undecided", "gained": 1, "lost": 0, "failed_rules": None},
+                          {"round": 1, "result": "kept", "gained": 1, "lost": 0, "failed_rules": None}])
+        self.assertIn(f"solved: {SUMMER}", self.decided)
+
+    def test_the_stored_candidate_holds_the_edit_and_who_attested_it(self):
+        (c,) = self.rows("run: candidates -> candidate_row")
+        self.assertEqual((c["status"], c["edit_kind"], c["target_qids"]), ("kept", "define", SUMMER))
+        self.assertIn("summer", c["attested_source"])
+        (e,) = self.rows("run: model_edits -> every")
+        self.assertIn("is_summer_season", e["diff"])
+
+    def test_the_right_answer_came_from_the_edited_model(self):
+        after = self.rows(f"run: answers -> {{ where: qid = '{SUMMER}', passed; group_by: final_query }}")
+        self.assertTrue(after)
+        for r in after:
+            self.assertIn("is_summer_season", r["final_query"])
+
+    def test_the_run_ends_done_with_the_kept_edit_in_the_model(self):
+        (run,) = self.rows("run: workflows -> run_row")
+        self.assertEqual([(k["kind"], k["status"]) for k in run["kinds"]], [("improve_quality", "done")])
+        self.assertIn("is_summer_season", (self.loop.model / "storefront.malloy").read_text())
+
+
+class ImproveLatency(EndToEnd):
+    """workflows/improve-latency.md, two runs, each to an ending that builds no table. In the first every query
+    is fast already, so the fastest option is the model as it is. The second writes an option down as a real
+    edit, has the server dry-run it, and ends with its forecast. No agent is asked for anything."""
+    QUESTIONS = ("storefront-tour-top-category",)
+    MODEL_SERVER = ("--watch-env", "examples")
+    WORKLOAD = {"by_category": 9, "top_brands": 6, "sales_by_month": 4, "sales_by_region": 3}
+    OPTION = "rollup-order_items-category"
+    MEASURE = "    #(doc) Total revenue\n"
+
+    @classmethod
+    def workflow(cls, loop: Loop) -> None:
+        (loop.set / "workload.jsonl").write_text("".join(json.dumps(
+            {"qid": q, "count": n, "query": f"run: order_items -> {q}", "modelPath": "storefront.malloy"}) + "\n"
+            for q, n in cls.WORKLOAD.items()))
+        # A change under a second is not worth a table, so how fast this machine is never picks the option.
+        with (loop.set / "eval.toml").open("a") as f:
+            f.write('\n[performance]\nserving = "warehouse"\nmin_delta_ms = 1000\n')
+        cls.begin(loop)
+        cls.chosen = cls.options(loop)
+        loop.R("end", "--reason", "nothing_to_do")
+
+        cls.begin(loop)
+        cls.options(loop)
+        # Opened to walk an edit through, not because the forecast chose it: it did not.
+        loop.R("candidate", "--option", cls.OPTION, "--title", "a rollup of revenue by category")
+        model = loop.model / "storefront.malloy"
+        text, as_it_was = model.read_text(), loop.content()
+        assert text.count(cls.MEASURE) == 1, "the example's measure moved"
+        model.write_text(text.replace(cls.MEASURE, cls.MEASURE + '    #(rollup) grain=["category"] freshness.window="24h"\n'))
+        loop.until(lambda sha: sha not in (None, as_it_was))
+        base = cls.base(loop)
+        cls.dry_run = loop.exec("simulate", "--from", base, "--candidate", loop.model, "--count-rows")
+        said = json.loads((loop.work / "simulations" / f"sim-{base.name}" / "options.json").read_text())
+        (cls.forecast,) = [o for o in said["options"] if o["option"] == cls.OPTION]
+        loop.R("predict", "--metric", "p95_ms", "--before", cls.forecast["p95_before_ms"],
+               "--after", cls.forecast["p95_after_ms"], "--basis", "predicted", "--dry-run", "serves")
+        cls.ended = loop.R("end")
+        loop.R("push")
+
+    @staticmethod
+    def begin(loop: Loop) -> None:
+        loop.R("begin", "--task", "improve-latency", "--target", "storefront")
+        loop.R("measure")
+        loop.R("measure")
+
+    @staticmethod
+    def base(loop: Loop) -> pathlib.Path:
+        """The newest replay of the unchanged model."""
+        return max((r for r in loop.runs() if r.name.startswith("l-")), key=lambda r: r.stat().st_mtime)
+
+    @classmethod
+    def options(cls, loop: Loop) -> str:
+        base = cls.base(loop)
+        loop.exec("simulate", "--from", base, "--count-rows")
+        return loop.R("options", "--simulation", loop.work / "simulations" / f"sim-{base.name}")
+
+    def test_every_replay_is_stored_with_every_query_answered(self):
+        got = self.rows("run: measurements -> { group_by: run_id, queries, failed }")
+        self.assertEqual([(r["queries"], r["failed"]) for r in got], [(4, 0)] * 4)
+
+    def test_the_fastest_option_is_the_model_as_it_is(self):
+        self.assertIn("fastest is the model as it is", self.chosen)
+        self.assertEqual(self.rows("run: options -> { where: `option` = 'fastest'; group_by: kind, covered, build_ms }"),
+                         [{"kind": "none", "covered": 0, "build_ms": 0}])
+
+    def test_a_run_with_nothing_to_do_ends_done_and_says_so(self):
+        self.assertEqual(self.rows("run: steps -> { where: reason is not null; group_by: status, reason }"),
+                         [{"status": "done", "reason": "nothing_to_do"}])
+
+    def test_the_server_says_the_edit_s_table_would_serve(self):
+        self.assertIn("dry run: its tables would serve", self.dry_run)
+
+    def test_the_run_with_a_forecast_ends_done_with_its_candidate_predicted(self):
+        self.assertIn("improve-latency ended done", self.ended)
+        (c,) = self.rows("run: candidates -> candidate_row")
+        self.assertEqual({k: c[k] for k in ("status", "option_id", "target_qids", "predicted_metric", "effect_before",
+                                            "effect_after")},
+                         {"status": "predicted", "option_id": self.OPTION, "target_qids": "by_category",
+                          "predicted_metric": "p95_ms", "effect_before": self.forecast["p95_before_ms"],
+                          "effect_after": self.forecast["p95_after_ms"]})
+
+    def test_nothing_was_built(self):
+        self.assertEqual(self.rows("run: built_tables -> { group_by: candidate_id }"), [])
 
 
 if __name__ == "__main__":

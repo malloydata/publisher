@@ -1,5 +1,5 @@
 {
- "source": "Written by hand, not recorded: the replies of the agents the recorded run did not have.",
+ "source": "Written by hand, not recorded: the replies of the agents the recorded run did not have, and one defect of the storefront set from its diagnosis to the answer after the fix, so an improve-quality run has a candidate to decide. The edit is real Malloy and its query runs on the server; only the words are planted.",
  "goldenAgent": {
   "storefront-tour-best-customers": {
    "authority": "nobody",
@@ -17,6 +17,152 @@
      "lacks": "definition"
     }
    ]
+  }
+ },
+ "diagnosis": {
+  "storefront-tour-summer-sales-2025": {
+   "probes": [
+    {
+     "why": "does the model hold a summer window",
+     "query": "get_context: dimension 'summer season'",
+     "result": "no field for a season came back"
+    }
+   ],
+   "reasoning": "The answerer found revenue and the order date. No field or doc of the model says when summer is, so it took June to August.",
+   "component": "get_context/model",
+   "primary_code": "MISSING",
+   "contributing_codes": [],
+   "owner": "model",
+   "sufficiency": "sufficient",
+   "severity": "high",
+   "confidence": "high",
+   "diagnosis": "order_items does not define summer, the company's sales season.",
+   "subject": "summer",
+   "sharedWith": "questions about the summer season"
+  },
+  "storefront-tour-customer-count-basis": {
+   "probes": [
+    {
+     "why": "does the model say who counts as a customer",
+     "query": "get_context: measure 'customers'",
+     "result": "customer_count, documented as distinct customers"
+    }
+   ],
+   "reasoning": "The answerer used customer_count, which counts anyone with an order line. No doc says a customer is someone an order was delivered to.",
+   "component": "get_context/model",
+   "primary_code": "MISSING",
+   "contributing_codes": [],
+   "owner": "model",
+   "sufficiency": "sufficient",
+   "severity": "high",
+   "confidence": "high",
+   "diagnosis": "The model does not say who counts as a customer.",
+   "subject": "customer",
+   "sharedWith": "questions that count customers"
+  }
+ },
+ "clusters": [
+  {
+   "cluster_id": "summer-undefined",
+   "qids": [
+    "storefront-tour-summer-sales-2025"
+   ],
+   "owner": "model",
+   "component": "model",
+   "subject": "summer",
+   "codes": [
+    "MISSING"
+   ],
+   "rootCause": "The model does not say when the summer season is.",
+   "standing": "primary",
+   "evidence": "No field for a season is served.",
+   "confidence": "high"
+  },
+  {
+   "cluster_id": "customer-undefined",
+   "qids": [
+    "storefront-tour-customer-count-basis"
+   ],
+   "owner": "model",
+   "component": "model",
+   "subject": "customer",
+   "codes": [
+    "MISSING"
+   ],
+   "rootCause": "The model does not say who counts as a customer.",
+   "standing": "primary",
+   "evidence": "customer_count counts anyone with an order line.",
+   "confidence": "high"
+  }
+ ],
+ "edit": {
+  "file": "storefront.malloy",
+  "after": "    customer_city is customers.city\n",
+  "insert": "    #(doc) True when the order was placed in the summer sales season: 25 May to 15 September inclusive, every year. \"Summer\" always means this window\n    # label=\"Summer season\"\n    is_summer_season is\n      (month(created_at) = 5 and day(created_at) >= 25)\n      or (month(created_at) > 5 and month(created_at) < 9)\n      or (month(created_at) = 9 and day(created_at) <= 15)\n",
+  "reply": {
+   "files": [
+    "storefront.malloy"
+   ],
+   "probes": [
+    {
+     "why": "the window's sales in 2025",
+     "query": "run: order_items -> {\n  where: created_at ? @2025, is_summer_season\n  aggregate: total_sales\n}",
+     "result": "267422.53"
+    }
+   ],
+   "edit": "define the summer sales season as order_items.is_summer_season",
+   "editTier": 2,
+   "editKind": "define",
+   "attestedBy": "summer",
+   "disagreement": "NONE",
+   "compiled": true,
+   "syncedShaChanged": true,
+   "meaningChanged": [],
+   "goldenSuspect": []
+  }
+ },
+ "after": {
+  "storefront-tour-summer-sales-2025": {
+   "field": "is_summer_season",
+   "source": "order_items",
+   "model": "storefront.malloy",
+   "query": "run: order_items -> {\n  where: created_at ? @2025, is_summer_season\n  aggregate: total_sales\n}",
+   "answer": "**Summer 2025 sales were $267,422.53.** Summer is the company's sales season, 25 May to 15 September 2025, both days included, as the model's `is_summer_season` field defines it.\n\nFinal query:\n\n```malloy\nrun: order_items -> {\n  where: created_at ? @2025, is_summer_season\n  aggregate: total_sales\n}\n```",
+   "judge": {
+    "why": "The answer gives $267,422.53 for 25 May to 15 September 2025, the golden's value and window.",
+    "verdict": "match",
+    "wrong_tag": null,
+    "policy": null,
+    "confidence": 10,
+    "column_pairing": null,
+    "judge_doubt": "verified",
+    "judge_doubt_note": null,
+    "depends_on": [],
+    "model_gap": []
+   },
+   "goldenAgent": {
+    "authority": "business_definition",
+    "definitions": [
+     {
+      "term": "summer",
+      "source": "attested",
+      "convention": "summer"
+     },
+     {
+      "term": "sales",
+      "source": "model",
+      "field": "measure:order_items:total_sales"
+     }
+    ],
+    "routes": [
+     {
+      "query": "run: order_items -> { where: created_at ? @2025, is_summer_season; aggregate: summer_sales is total_sales }",
+      "reading": 0,
+      "why": "the model's own field for the season, over its revenue measure"
+     }
+    ],
+    "missing": []
+   }
   }
  }
 }
