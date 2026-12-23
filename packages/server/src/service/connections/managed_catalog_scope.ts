@@ -37,7 +37,7 @@
  */
 
 import { MAIN_ONLY, type BoundCatalogScope } from "./connection_type";
-import { serializeSQL } from "../duckdb/single_select";
+import { judgeSQL, serializeSQL } from "../duckdb/single_select";
 
 /**
  * The prefixes every relation in DuckDB's `system` catalog (its `main` and
@@ -429,7 +429,7 @@ export async function modelTextOutOfScope(
    alias: string,
    publisherSchemas: ReadonlySet<string>,
 ): Promise<string | undefined> {
-   const parsed = await serializeSQL(sql);
+   const parsed = await judgeSQL(sql);
    if (parsed.error || !Array.isArray(parsed.statements)) return undefined;
    return modelTextOutOfScopeInParse(
       parsed.statements,
@@ -446,7 +446,7 @@ export async function boundCatalogReads(
    sql: string,
    scope: BoundCatalogScope,
 ): Promise<{ refused: string; outOfScope?: true } | { reads: BoundReads }> {
-   const parsed = await serializeSQL(sql);
+   const parsed = await judgeSQL(sql);
    if (parsed.error || !Array.isArray(parsed.statements)) {
       return { refused: "SQL it cannot read as a SELECT" };
    }
@@ -572,7 +572,7 @@ export async function managedCatalogRefusal(
    alias: string,
    schemas: ReadonlySet<string> = MAIN_ONLY,
 ): Promise<string | undefined> {
-   const parsed = await serializeSQL(sql);
+   const parsed = await judgeSQL(sql);
    if (parsed.error || !Array.isArray(parsed.statements)) {
       return "SQL it cannot read as a SELECT";
    }
