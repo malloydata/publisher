@@ -131,6 +131,32 @@ class ServedPackageDirTests(unittest.TestCase):
             self.assertIsNone(got)
             self.assertIn(want, why)
 
+    def test_a_file_an_index_malloy_hides_is_read_when_the_server_shows_it_and_named_when_it_does_not(self):
+        """A run whose model path is a file `index.malloy` imports was told the package has no such file, and none
+        of its queries was run again."""
+        def error(code):
+            return urllib.error.HTTPError("u", code, "no", {}, None)
+        for shows, listed, got, why in ((True, ["index.malloy"], b"source: s is hidden", ""),
+                                        (False, ["index.malloy"], None, "its index.malloy hides it"),
+                                        (False, ["other.malloy"], None, "no such model file")):
+            def fake(base, path, timeout=30):
+                if path.endswith("/models"):
+                    return [{"path": x} for x in listed]
+                if "/models/m.malloy" in path:
+                    if "includeHiddenFilesAndSources=true" not in path:
+                        raise error(404)
+                    if not shows:
+                        raise error(400)
+                    return {"sourceText": "source: s is hidden"}
+                raise OSError(path)
+            with self.subTest(shows=shows, listed=listed), \
+                    unittest.mock.patch.object(publisher_rest, "get_json", side_effect=fake):
+                text, said = publisher_rest.served_model("http://x", "e", "p", "m.malloy")
+                self.assertEqual(text, got)
+                self.assertIn(why, said)
+                if "hides" in why:
+                    self.assertIn('"targetModelPath": "index.malloy"', said)
+
     def test_build_metadata_maps_to_the_server_s_folder_name(self):
         (self.root / "p" / "1.0.0_b1").mkdir()
         d, _ = self.resolve("1.0.0+b1")

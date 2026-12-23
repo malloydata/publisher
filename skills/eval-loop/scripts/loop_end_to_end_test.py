@@ -185,6 +185,16 @@ class EndToEnd(unittest.TestCase):
         """`query` over what the run stored, through the history model as the app reads it."""
         return history_server.model_rows(self.loop.stored, query, refill=False)
 
+    def test_every_answer_s_query_was_run_again_on_the_served_model(self):
+        """The judge reads the rows of a query run again, not the agent's word for them. A run that could not tell
+        what a watching server serves skipped that, and only its run.json said so."""
+        for run in (r for r in self.loop.runs() if (r / "artifacts").is_dir()):
+            with self.subTest(run=run.name.split("-", 2)[-1]):
+                said = json.loads((run / "run.json").read_text())
+                done = said["reExecution"]
+                self.assertIs(said["predictionsReExecuted"], True)
+                self.assertEqual((done["ok"] > 0, done["notReExecuted"], done["failed"]), (True, 0, 0), done)
+
     def test_no_agent_was_asked_for_that_nothing_stands_in_for(self):
         self.assertEqual(self.loop.agents("UNPLAYED ROLE"), [])
 
