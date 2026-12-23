@@ -475,7 +475,7 @@ describe("a package that extracts into a managed DuckLake connection with a stor
       expect(pkg.inputCheckUnfinished()).toBe(false);
    });
 
-   it("stops describing them when the managed connection never opens", async () => {
+   it("stops describing them when the managed connection does not open in time, and drops what that describe finds later", async () => {
       const pkg = await load({ contract, check: "later" });
       const describeOrigins = ExtractBinder.prototype.describeOrigins;
       const describes = spyOn(
@@ -487,15 +487,26 @@ describe("a package that extracts into a managed DuckLake connection with a stor
       describes.mockRestore();
       const opens = binder as unknown as {
          base(name: string): Promise<unknown>;
+         describeScan(scan: unknown): Promise<unknown>;
+         loadDescribes: unknown;
       };
-      const base = opens.base;
-      opens.base = (name) =>
-         name === "lake" ? new Promise(() => {}) : base.call(binder, name);
+      const { base, describeScan } = opens;
+      const { promise: opened, resolve: open } = Promise.withResolvers<void>();
+      opens.base = async (name) => {
+         if (name === "lake") await opened;
+         return base.call(binder, name);
+      };
+      let late: Promise<unknown> | undefined;
+      opens.describeScan = (scan) => (late = describeScan.call(binder, scan));
       expect(
          await describeOrigins.call(binder, 200).catch((e: unknown) => e),
       ).toBeInstanceOf(DescribeTimeoutError);
-      opens.base = base;
+      Object.assign(opens, { base, describeScan });
       expect((await describeOrigins.call(binder))?.findings.size).toBe(1);
+      const newer = opens.loadDescribes;
+      open();
+      await late;
+      expect(opens.loadDescribes).toBe(newer);
    });
 
    it("reads its upstream tables and target containers on the managed connection, not the extract-bound view", async () => {

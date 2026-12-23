@@ -3159,13 +3159,19 @@ export class ExtractBinder {
             Math.ceil(extracts / LOAD_DESCRIBE_CONCURRENCY) *
                DEFAULT_DESCRIBE_TIMEOUT_MS,
          );
-      return new DescribeDeadline(limit).bound(
+      const { findings, memo } = await new DescribeDeadline(limit).bound(
          "the package's extracts",
          this.describeScan(scan),
       );
+      // A compile check describes again only what its text changes. Kept
+      // here, so a describe that ends past its limit replaces no newer one's.
+      this.loadDescribes = memo;
+      return { findings };
    }
 
-   private async describeScan(scan: ExtractScan): Promise<OriginCheck> {
+   private async describeScan(
+      scan: ExtractScan,
+   ): Promise<OriginCheck & Pick<Describes, "memo">> {
       const describes: Describes = {
          whatIf: false,
          memo: new Map(),
@@ -3183,9 +3189,7 @@ export class ExtractBinder {
             findings.set(address, encoding ? [encoding] : described);
          }
       }
-      // A compile check describes again only what its text changes.
-      this.loadDescribes = describes.memo;
-      return { findings };
+      return { findings, memo: describes.memo };
    }
 
    /**
