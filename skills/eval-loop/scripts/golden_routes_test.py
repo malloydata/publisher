@@ -526,7 +526,7 @@ class Rewrite(Checked):
         def agent(text, **kw):
             self.asked.append((text, kw))
             kw["save_transcript"].write_text("{}\n")
-            return mock.Mock(text=json.dumps(self.said), cost_usd=0.83, error=None)
+            return mock.Mock(text=json.dumps(self.said), cost_usd=0.83, cost_estimated_usd=0.0, error=None)
         p = mock.patch.object(gr, "SPAWN", agent)
         p.start()
         self.addCleanup(p.stop)
@@ -633,7 +633,7 @@ class AfterAnEditInTheLoop(Checked):
 
         def agent(text, **kw):
             self.calls.append(kw)
-            return mock.Mock(text=json.dumps(self.reply(count=[self.NEW])), cost_usd=0.83, error=None)
+            return mock.Mock(text=json.dumps(self.reply(count=[self.NEW])), cost_usd=0.83, cost_estimated_usd=0.0, error=None)
         p = mock.patch.object(gr, "SPAWN", agent)
         p.start()
         self.addCleanup(p.stop)

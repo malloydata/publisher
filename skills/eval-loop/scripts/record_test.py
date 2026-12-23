@@ -6314,7 +6314,7 @@ class RoutesForKeysTest(Base):
             qids = [q["qid"] for q in json.loads((kw["cwd"] / "questions.json").read_text())["questions"]]
             self.asked.append(qids)
             said = self.reply or {"questions": [{"qid": q, "routes": [{"query": self.QUERY}]} for q in qids]}
-            return mock.Mock(text=json.dumps(said), cost_usd=0.5, error=None)
+            return mock.Mock(text=json.dumps(said), cost_usd=0.5, cost_estimated_usd=0.0, error=None)
 
         def call(words, env_file, capture=False):
             if len(words) > 1 and str(words[1]).endswith("verify_goldens.py"):
@@ -6323,7 +6323,8 @@ class RoutesForKeysTest(Base):
                 return 0, ""
             got = self.fake(words, env_file, capture)
             if words[:2] == ["SCRIPT", "derive_keys.py"] and not got[0]:
-                (self.logs / "new_cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in self.cases))
+                (self.logs / "new_cases.jsonl").write_text("".join(
+                    json.dumps({**c, "deriveCostUsd": 0.375}) + "\n" for c in self.cases))
             return got
         record.call = call
         path = {"query": {"sourceName": "t", "groupedBy": [], "filteredBy": [], "measures": ["secret_measure"]}}
@@ -6363,7 +6364,8 @@ class RoutesForKeysTest(Base):
         # A held-out question's route is beside its sealed golden, and what the call cost is the run's.
         self.assertNotIn("q-held", (self.set / "routes.jsonl").read_text())
         self.assertIn("q-held", (self.set / ledger_sealed() / "routes.jsonl").read_text())
-        self.assertEqual([(r["what"], float(r["usd"])) for r in self.rows("opt_spend__")], [("golden_routes", 0.5)])
+        self.assertEqual([(r["what"], float(r["usd"])) for r in self.rows("opt_spend__")],
+                         [("derived_goldens", 0.75), ("golden_routes", 0.5)])
         self.assertIn({"step": "the golden agent's routes, for no one candidate", "usd": 0.5},
                       json.loads(self.R("show", "--json")[1])["spend"])
         # Run again, nothing is asked or stored twice.
@@ -6482,7 +6484,7 @@ class FirstRoutesTest(Base):
             self.asked.append(qids)
             return mock.Mock(text=json.dumps({"questions": [{"qid": q, "routes": [
                 {"query": f"run: s -> {{ aggregate: n is total }} // {q}"}]} for q in qids]}),
-                cost_usd=self.cost, error=None)
+                cost_usd=self.cost, cost_estimated_usd=0.0, error=None)
 
         def send(publisher, environment, package, path, query):
             return {"rows": [{"n": self.modelled.get(query.rsplit(" ", 1)[1], 41907)}], "error": None, "path": {
@@ -6581,6 +6583,21 @@ class FirstRoutesTest(Base):
         self.assertIn("not written: the golden agent's routes for 8 question(s)", self.err)
         self.assertIn("The baseline goes on", self.err)
         self.assertEqual((self.asked, len(self.answer_runs())), ([], 2))
+
+    def test_a_call_that_times_out_is_counted_as_an_estimate(self):
+        import agent_harness
+        cut = agent_harness.AgentResult(error="timeout after 900s", cost_usd=0.25, cost_estimated_usd=0.25)
+        self.begin()
+        with mock.patch.object(golden_routes, "SPAWN", lambda *a, **kw: cut):
+            self.assertEqual(self.R("measure")[0], 0)
+        self.assertEqual([(r["what"], float(r["usd"]), float(r["estimated_usd"])) for r in self.rows("opt_spend__")],
+                         [("golden_routes", 0.25, 0.25)])
+        self.assertIn("The call may have been billed: $0.25 is counted for it, as an estimate", self.err)
+        self.assertIn("$0.25 of it is an estimate", json.loads(self.R("show", "--json")[1])["spent"])
+        # A resume counts it, and still knows it for an estimate.
+        before = self.resume()
+        self.assertEqual({k: self.state()[k] for k in ("routes_usd", "estimated_usd")},
+                         {k: before[k] for k in ("routes_usd", "estimated_usd")})
 
     def test_a_turn_with_too_little_time_left_waits_once_and_a_cut_off_call_is_not_paid_again(self):
         self.begin()

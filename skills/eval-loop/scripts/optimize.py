@@ -963,7 +963,8 @@ def agent_main(argv: list[str] | None = None) -> int:
                                   skills_root=agent_harness.skills_roots(), model=model,
                                   save_transcript=a.transcript, **agent_spec(role, req))
     got = r.json if isinstance(r.json, dict) else {}
-    a.response.write_text(json.dumps({**got, "cost_usd": r.cost_usd}))
+    a.response.write_text(json.dumps({**got, "cost_usd": r.cost_usd,
+                                      "cost_estimated_usd": r.cost_estimated_usd}))
     return 0 if got else 1
 
 

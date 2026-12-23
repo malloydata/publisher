@@ -1094,19 +1094,19 @@ def prior_turns(d: pathlib.Path) -> list[list[dict[str, Any]]]:
 
 
 def prior_breaches_and_cost(turns: list[list[dict[str, Any]]], a: argparse.Namespace
-                            ) -> tuple[list[str], float]:
-    """What a follow-up's earlier turns breached and cost. They are never
+                            ) -> tuple[list[str], float, float]:
+    """What a follow-up's earlier turns breached, what they cost, and how much of that is an estimate. They are never
     judged, but they ran in the session the judged turn resumed: what they
     read carries into its answer, and they were paid for."""
-    out, cost = [], 0.0
+    out, cost, estimated = [], 0.0, 0.0
     for n, ev in enumerate(turns, 1):
         out += [f"earlier turn {n}: {b}"
                 for b in isolation_breaches(ev, answer_tools(a))
                 + path_breaches(ev, a.set_dir, getattr(a, "package", None),
                                  getattr(a, "model_path", None))]
-        res = next((e for e in reversed(ev) if e.get("type") == "result"), {})
-        cost += res.get("total_cost_usd") or 0.0
-    return out, cost
+        usd, guess = agent_harness.cost_of(ev)
+        cost, estimated = cost + (usd or 0.0), estimated + guess
+    return out, cost, estimated
 
 
 def prior_cut_off(turns: list[list[dict[str, Any]]]) -> list[int]:
@@ -1149,7 +1149,7 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
     # A follow-up's earlier turns, from beside the transcript (as --rebuild
     # reads it): checked and costed with the judged turn.
     turns = prior_turns(d)
-    prior_breached, prior_cost = prior_breaches_and_cost(turns, a)
+    prior_breached, prior_cost, prior_guess = prior_breaches_and_cost(turns, a)
     prior_cut = prior_cut_off(turns)
 
     calls, answer, queries = [], [], []
@@ -1374,6 +1374,7 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
 
     res = next((e for e in reversed(events) if e.get("type") == "result"), {})
     usage = res.get("usage") or {}
+    paid, guess = agent_harness.cost_of(events)
     text = "\n\n".join(answer).strip()
     (d / "answer.md").write_text(text)
 
@@ -1411,8 +1412,8 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
         "skills_invoked": sorted(set(used_skills)),
         "mcp_tool_uses": n_get + n_exec,
         **usage_fields(usage),
-        "cost_usd": (None if res.get("total_cost_usd") is None and not prior_cost
-                     else (res.get("total_cost_usd") or 0.0) + prior_cost),
+        "cost_usd": None if paid is None and not prior_cost else (paid or 0.0) + prior_cost,
+        **({"cost_estimated_usd": guess + prior_guess} if guess + prior_guess else {}),
         "num_turns": res.get("num_turns"),
         "wall_seconds": elapsed,
         "error": res.get("subtype") if res.get("is_error") else None,

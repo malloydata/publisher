@@ -1378,9 +1378,9 @@ def run_judge(case: dict[str, Any], att: dict[str, Any], a: argparse.Namespace,
                     if c.get("type") == "text":
                         text += c["text"]
         (art / case["qid"] / vote_file(n)).write_text(text)
-        res = next((e for e in reversed(events) if e.get("type") == "result"), {})
-        keep_judge_cost(art / case["qid"], res.get("total_cost_usd"))
-        return {**parse_verdict(text), "judge_cost_usd": res.get("total_cost_usd")}
+        paid, _ = agent_harness.cost_of(events)
+        keep_judge_cost(art / case["qid"], paid)
+        return {**parse_verdict(text), "judge_cost_usd": paid}
 
     try:
         for stale in range(2, JUDGE_VOTES + 1):

@@ -329,6 +329,8 @@ def main(argv: list[str]) -> int:
         # What deriving it cost, kept with the case as provenance.
         cost = getattr(r, "cost_usd", None)
         case["deriveCostUsd"] = round(cost, 4) if isinstance(cost, (int, float)) else None
+        if getattr(r, "cost_estimated_usd", 0):
+            case["deriveCostEstimatedUsd"] = round(r.cost_estimated_usd, 4)
         return case, outcome
 
     counts: dict[str, int] = {}

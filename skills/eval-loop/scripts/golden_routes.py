@@ -938,17 +938,22 @@ def rewrite(set_dir: pathlib.Path, server: Server, qids: list[str], work: pathli
     only_reproducing). One agent call, paid. It never marks or changes a
     golden: the fixed part does not move during a run. Returns {"asked",
     "written": {qid: state}, "not_written": [qid], "flagged", "cost_usd",
-    "transcript", "error"}; the request, the reply and the transcript stay in
+    "cost_estimated_usd", "transcript", "error"}; the request, the reply and the transcript stay in
     `work`."""
     got = ask_agent(set_dir, server, qids, work, model)
+    paid = {k: got[k] for k in ("cost_usd", "cost_estimated_usd", "transcript")}
     reply = {"questions": [q for q in got["reply"].get("questions") or []
                            if isinstance(q, dict) and q.get("qid") in qids]}
     (work / "reply.json").write_text(json.dumps(got["reply"], indent=1))
-    res = check(set_dir, reply, server, mark=False, by=by, only_reproducing=True)
+    try:
+        res = check(set_dir, reply, server, mark=False, by=by, only_reproducing=True)
+    except (SystemExit, OSError, ValueError) as exc:
+        # The call was paid for, whatever stopped its routes being run.
+        return {"asked": list(qids), "written": {}, "not_written": list(qids), "flagged": [], **paid,
+                "error": str(exc).splitlines()[0]}
     written = {q["qid"]: q["state"] for q in res["questions"] if q["kept"]}
     return {"asked": list(qids), "written": written, "not_written": [q for q in qids if q not in written],
-            "flagged": res["flagged"], "cost_usd": got["cost_usd"], "transcript": got["transcript"],
-            "error": got["error"]}
+            "flagged": res["flagged"], **paid, "error": got["error"]}
 
 
 def verify(set_dir: pathlib.Path, server: Server) -> dict[str, Any]:
@@ -1023,7 +1028,8 @@ SPAWN: Callable[..., Any] | None = None
 def ask_agent(set_dir: pathlib.Path, server: Server, qids: list[str] | None, work: pathlib.Path,
               model: str = "opus", timeout: int = 900, retries: int = 2) -> dict[str, Any]:
     """Send the request to the golden agent (role `deriver`): {"reply", what
-    the call cost ("cost_usd", None when the agent reported none), where its
+    the call cost ("cost_usd", and how much of it is an estimate, for a call
+    that was cut off, "cost_estimated_usd"), where its
     transcript is kept ("transcript", in `work`), "error"}. A call that gives
     no reply in `timeout` seconds is made again up to `retries` times."""
     import agent_harness  # noqa: E402
@@ -1036,9 +1042,11 @@ def ask_agent(set_dir: pathlib.Path, server: Server, qids: list[str] | None, wor
               skills_root=agent_harness.skills_roots(), model=model, mcp_url=None,
               tools=("Read", "Grep", "Glob"), builtins=("Read", "Grep", "Glob"),
               blocked=(*agent_harness.NO_EDITS, *agent_harness.NO_SHELL),
-              cwd=work, turns=30, timeout=timeout, retries=retries, save_transcript=transcript)
+              cwd=work, turns=30, timeout=timeout, retries=retries, save_transcript=transcript,
+              estimate_usd=golden_rules.ROUTES_REWRITE_USD)
     return {"reply": agent_harness.last_json_object(getattr(r, "text", "") or "") or {},
-            "cost_usd": getattr(r, "cost_usd", None), "transcript": str(transcript),
+            "cost_usd": getattr(r, "cost_usd", None),
+            "cost_estimated_usd": getattr(r, "cost_estimated_usd", 0.0), "transcript": str(transcript),
             "error": getattr(r, "error", None)}
 
 

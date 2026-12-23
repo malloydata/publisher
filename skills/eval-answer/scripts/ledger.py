@@ -71,6 +71,9 @@ EVENTS: dict[str, dict[str, set[str]]] = {
                      "input_tokens", "output_tokens", "cache_read_tokens",
                      "cache_write_tokens", "skills_invoked",
                      "cost_usd", "num_turns", "wall_seconds", "run_error",
+                     # How much of cost_usd is an estimate: a call that was
+                     # cut off reports no cost (agent_harness.run_cli).
+                     "cost_estimated_usd",
                      "recovered_from",
                      # The earlier turns of a follow-up (1-based) that hit the
                      # turn cap. They are never judged, but the judged turn

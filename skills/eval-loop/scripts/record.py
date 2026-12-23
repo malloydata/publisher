@@ -474,9 +474,9 @@ ISSUE_STATUSES = tuple(sorted(_ISSUE_STATUSES))
 
 
 # What a `spend` row is for (spend).
-SPEND_KINDS = ("judge_check", "golden_routes", "agent_call", "search_probe")
+SPEND_KINDS = ("judge_check", "golden_routes", "agent_call", "search_probe", "derived_goldens")
 # Which total of the state each kind of spend is added to (spend, restore_spend): spend_by_step reads them.
-SPEND_KEY = {"agent_call": "agent_usd", "search_probe": "probe_usd"}
+SPEND_KEY = {"agent_call": "agent_usd", "search_probe": "probe_usd", "derived_goldens": "derived_usd"}
 
 
 def spend_key(what: str, cid: str | None) -> str:
@@ -645,7 +645,8 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
     "spend": (("workflow_run_id", "n"), [
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("n", "integer", V),
         ("what", "varchar", SPEND_KINDS), ("candidate_id", "varchar", V), ("usd", "double", V),
-        ("at", "timestamp", V)]),
+        # How much of `usd` is an estimate: a call that was cut off reports no cost, and may have been billed.
+        ("estimated_usd", "double", V), ("at", "timestamp", V)]),
     # A person's correction of one answer's verdict (`R override`). The
     # judge's answer row stays as it was; the history reads this outcome
     # over it, with `scorer` read as `person`.
@@ -7038,6 +7039,7 @@ def spend_by_step(a, st: State) -> list[tuple[str, float]]:
     add("the agent calls of eval.py optimize", float(st.get("agent_usd") or 0))
     add("the search probe", float(st.get("probe_usd") or 0))
     add("the golden agent's routes, for no one candidate", float(st.get("routes_usd") or 0))
+    add("deriving the sampled questions' goldens", float(st.get("derived_usd") or 0))
     return out
 
 
@@ -7047,7 +7049,9 @@ def spend_words(a, st: State) -> str:
     if not steps:
         return ""
     return (f"${sum(u for _, u in steps):.2f} so far, by step, from what the scripts stored: "
-            + "; ".join(f"{label} ${usd:.2f}" for label, usd in steps))
+            + "; ".join(f"{label} ${usd:.2f}" for label, usd in steps)
+            + (f". ${float(st['estimated_usd']):.2f} of it is an estimate, for agent calls that reported no cost and "
+               f"may have been billed" if st.get("estimated_usd") else ""))
 
 
 def spent_usd(a, st: State) -> float:
@@ -7063,21 +7067,31 @@ def budget_line(a, st: State) -> str:
     return f"${sp:.2f} spent of ${float(b):.2f}, ${max(float(b) - sp, 0):.2f} left"
 
 
-def spend(a, st: State, what: str, usd, cid: str = "") -> None:
+def spend(a, st: State, what: str, usd, cid: str = "", estimated=0.0) -> None:
     """Charge the run for something it paid for that no run folder holds (SPEND_KINDS): added to the
     state's total (spend_key: `routes_usd` for the golden agent's routes on no candidate, `agent_usd` for an agent call of eval.py optimize, `probe_usd` for the search
     probe, else `extra_usd`), which
-    spend_by_step reads, and written as a `spend` row, which is all a resume has of it."""
-    usd = float(usd or 0)
+    spend_by_step reads, and written as a `spend` row, which is all a resume has of it. `estimated` is how
+    much of `usd` is an estimate. A `usd` of None means nobody knows what the call cost, which is not
+    nothing: it is counted at agent_harness.CUT_OFF_USD, all of it an estimate."""
+    if usd is None:
+        import agent_harness
+        usd = estimated = agent_harness.CUT_OFF_USD
+        print(f"# {what.replace('_', ' ')}: no cost was reported, and it may have been billed, so ${usd:.2f} is "
+              f"counted for it, as an estimate.", file=sys.stderr)
+    usd, estimated = float(usd), float(estimated or 0)
     if usd <= 0:
         return
     key = spend_key(what, cid)
     st[key] = round(float(st.get(key) or 0) + usd, 4)
+    if estimated:
+        st["estimated_usd"] = round(float(st.get("estimated_usd") or 0) + estimated, 4)
     if st.get("workflow"):
         n = int(st.get("spend_n") or 0) + 1
         st["spend_n"] = n
         write(a.out, "spend", f"{st.wf}_sp{n}{resumed_tag(st)}", [{
-            **base_row(st), "n": n, "what": what, "candidate_id": cid or None, "usd": round(usd, 4), "at": now()}])
+            **base_row(st), "n": n, "what": what, "candidate_id": cid or None, "usd": round(usd, 4),
+            "estimated_usd": round(estimated, 4), "at": now()}])
     st.save()
 
 
@@ -7093,6 +7107,8 @@ def restore_spend(st: State, rows: list[dict], candidates: list[dict]) -> None:
             continue
         key = spend_key(r.get("what") or "", r.get("candidate_id"))
         st[key] = round(float(st.get(key) or 0) + usd, 4)
+        if float(r.get("estimated_usd") or 0):
+            st["estimated_usd"] = round(float(st.get("estimated_usd") or 0) + float(r["estimated_usd"]), 4)
         st["spend_n"] = max(int(st.get("spend_n") or 0), int(r.get("n") or 0))
         if r.get("what") == "golden_routes" and r.get("candidate_id"):
             routes[r["candidate_id"]] = routes.get(r["candidate_id"], 0.0) + usd
@@ -8481,7 +8497,7 @@ def run_search_probe(a, st: State, server, s, base_run: str) -> dict:
     note = search_probe.probe(items, run_dir(a, label), mcp_url=server.mcp_url, environment=server.environment,
                               package=server.package, model=ran.get("model") or search_probe.MODEL,
                               skills=ran.get("answererSkills") or [])
-    spend(a, st, "search_probe", note.get("cost_usd"))
+    spend(a, st, "search_probe", note.get("cost_usd"), estimated=note.get("cost_estimated_usd"))
     for line in search_probe.lines(note):
         print(f"# {line}", file=sys.stderr)
     if not note["searched"]:
@@ -9146,9 +9162,10 @@ def routes_on_edit(a, st: State, store, base, content_hash: str, publisher: str,
                                         by=f"golden agent, after {cand.get('id') or 'an edit'}")
         except (SystemExit, OSError, ValueError) as exc:
             got = {"asked": res["ask"], "written": {}, "not_written": res["ask"], "flagged": [],
-                   "cost_usd": None, "transcript": "", "error": str(exc).splitlines()[0]}
+                   "cost_usd": 0.0, "transcript": "", "error": str(exc).splitlines()[0]}
         # No run holds this spend, so the run's total adds it from here (spent_usd).
-        spend(a, st, "golden_routes", got.get("cost_usd"), (cand or {}).get("id") or "")
+        spend(a, st, "golden_routes", got.get("cost_usd"), (cand or {}).get("id") or "",
+              estimated=got.get("cost_estimated_usd"))
         res["rewrite"] = got
         if cand:
             earlier = (cand.get("routes") or {}).get("cost_usd") or 0
@@ -12866,7 +12883,8 @@ def agent_call(a, st: State, role: str, request: dict, name: str) -> dict | None
     except (OSError, ValueError):
         got = {}
     st2 = State.load(a.out)
-    spend(a, st2, "agent_call", got.get("cost_usd") if isinstance(got, dict) else 0)
+    said = got if isinstance(got, dict) else {}
+    spend(a, st2, "agent_call", said.get("cost_usd"), estimated=said.get("cost_estimated_usd"))
     if rc != 0 and not got:
         print(f"# the {role} agent exited {rc} with no response ({stem.name})", file=sys.stderr)
     return got if isinstance(got, dict) else {}
@@ -13709,10 +13727,17 @@ def cmd_sample_logs(a) -> int:
     words = ["SCRIPT", "derive_keys.py", "--candidates", str(a.logs / "candidates.jsonl"),
              "--set", str(a.set_dir), "--source", f"logs {sm.get('window_start')}..{sm.get('window_end')}",
              "--minutes", str(a.minutes)] + truth_flags(a.set_dir)
+    import set_store
+    derived = lambda: {c.get("qid"): c for c in (  # noqa: E731
+        set_store.read_jsonl(a.logs / "new_cases.jsonl") if (a.logs / "new_cases.jsonl").is_file() else [])}
+    before = derived()
     rc, _, _ = command_step(a, st, words, label="Derive goldens for the picked questions")
+    # Each new case says what deriving it cost; no run folder holds it.
+    paid = [c for q, c in derived().items() if q not in before]
+    spend(a, st, "derived_goldens", sum(float(c.get("deriveCostUsd") or 0) for c in paid),
+          estimated=sum(float(c.get("deriveCostEstimatedUsd") or 0) for c in paid))
     if rc != 0:
         return rc
-    import set_store
     # The cases to store are fixed before they are appended to the set, and
     # kept in state until their rows are written: a seal that fails after the
     # append must not leave them in <set> and out of storage.
@@ -13825,9 +13850,11 @@ def first_routes(a, st: State, want: list[str], name: str, started: float, whose
             batch["asked"] = True
             st.save()
             got = golden_routes.ask_agent(a.set_dir, server, todo, work, timeout=max(60, int(left)), retries=0)
-            spend(a, st, "golden_routes", got["cost_usd"])
+            spend(a, st, "golden_routes", got["cost_usd"], estimated=got.get("cost_estimated_usd"))
             if not got["reply"].get("questions"):
-                raise ValueError(f"the golden agent gave no routes ({got['error'] or 'its reply holds none'})")
+                raise ValueError(f"the golden agent gave no routes ({got['error'] or 'its reply holds none'})"
+                                 + (f". The call may have been billed: ${got['cost_estimated_usd']:.2f} is counted "
+                                    f"for it, as an estimate" if got.get("cost_estimated_usd") else ""))
             saved.write_text(json.dumps(got["reply"], indent=1))
         out["reply"] = saved
         reply = json.loads(saved.read_text())
@@ -14623,14 +14650,17 @@ def cmd_judge_check(a) -> int:
           f"(cap ${a.max_cost_usd if a.max_cost_usd is not None else default_cap:g}). A later run of this set with "
           f"the same judge and goldens reuses it.", file=sys.stderr)
     report = run / "judge_check.json"
+    report.unlink(missing_ok=True)  # an earlier check's: its spend is charged already
     rc, _ = call(["SCRIPT", "check_judge.py", "--set", str(a.set_dir), "--from-run", str(run),
                   "--sample", str(sample), "--repeat", str(repeat), "--out", str(report),
                   *(["--max-cost-usd", f"{a.max_cost_usd:g}"] if a.max_cost_usd is not None else [])],
                  a.env_file)
-    capped = json.loads(report.read_text()) if rc != 0 and report.is_file() else {}
+    # The judge check writes no run of its own, so spent_usd cannot find its spend in runs/: it is charged
+    # here, once a check, whether or not the check may be stored (a part of a check is no check).
+    paid = json.loads(report.read_text()) if report.is_file() else {}
+    spend(a, st, "judge_check", paid.get("costUsd") or 0)
+    capped = paid if rc != 0 else {}
     if capped.get("notJudged"):
-        # Paid for, so charged, though nothing is stored: a part of a check is no check.
-        spend(a, st, "judge_check", capped.get("costUsd"))
         left = capped["notJudged"]
         raise Refused(f"the judge check stopped at its cost cap (${float(capped.get('costUsd') or 0):.2f} spent, "
                       f"--max-cost-usd {float(capped.get('maxCostUsd') or 0):g}): {len(left)} answer(s) not judged "
@@ -14645,10 +14675,6 @@ def cmd_judge_check(a) -> int:
         "judge_model": r.get("judgeModel"), "repeat": r.get("repeat"), "sampled": r.get("sampled"),
         "sure": r.get("sure"), "sure_changed": r.get("sureChanged"), "changed": r.get("changed"),
         "unstable": r.get("unstable")}])
-    if r.get("costUsd"):
-        # The judge check writes no run of its own, so spent_usd cannot find
-        # its spend in runs/: it is charged here, once per check.
-        spend(a, st, "judge_check", r["costUsd"])
     print(f"# judge check on {label}: {r.get('sureChanged')} of {r.get('sure')} sure verdicts changed, "
           f"{r.get('unstable')} of {r.get('sampled')} split across {r.get('repeat')} judgements"
           + ("" if r.get("costUsd") is None else f", judge spend ${r['costUsd']:.2f}") + ".",
