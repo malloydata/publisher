@@ -202,12 +202,19 @@ export class PackageListRepository {
       });
    }
 
-   /** Forget a failed first publish of the name: the package was deleted. */
+   /**
+    * Forget a failed first publish of the name: the package was deleted.
+    * `within` runs on the same transaction, after the delete.
+    */
    async deleteFailedFirstPublish(
       environmentId: string,
       packageName: string,
+      within?: (tx: CatalogQueries) => Promise<void>,
    ): Promise<void> {
-      await forgetFailedFirstPublish(this.db, environmentId, packageName);
+      await this.db.transaction(async (tx) => {
+         await forgetFailedFirstPublish(tx, environmentId, packageName);
+         await within?.(tx);
+      });
    }
 }
 
@@ -269,11 +276,11 @@ async function updatePackageRow(
 
 /** Remove the failed first publish kept for the name, in whatever case. */
 export async function forgetFailedFirstPublish(
-   q: CatalogQueries,
+   tx: CatalogQueries,
    environmentId: string,
    packageName: string,
 ): Promise<void> {
-   await q.run(
+   await tx.run(
       "DELETE FROM failed_first_publishes WHERE environment_id = ? AND lower(package_name) = lower(?)",
       [environmentId, packageName],
    );

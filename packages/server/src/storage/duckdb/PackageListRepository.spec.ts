@@ -235,6 +235,13 @@ describe("the package lists' rows", () => {
          neverPublished: true,
          package: { location: "/src/again", lastCompile: failed(4) },
       });
+      // What goes with it is on its transaction: both, or neither.
+      await expect(
+         repo.deleteFailedFirstPublish(envId, "sales", async () => {
+            throw new Error("no purge");
+         }),
+      ).rejects.toThrow("no purge");
+      expect(await list()).toHaveLength(1);
       await repo.deleteFailedFirstPublish(envId, "sales");
       expect(await list()).toEqual([]);
    });

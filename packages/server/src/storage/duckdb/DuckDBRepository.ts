@@ -118,8 +118,12 @@ export function createDuckDBRepository(
             compile,
             location,
          ),
-      deleteFailedFirstPublish: (environmentId, packageName) =>
-         packageLists.deleteFailedFirstPublish(environmentId, packageName),
+      deleteFailedFirstPublish: (environmentId, packageName, within) =>
+         packageLists.deleteFailedFirstPublish(
+            environmentId,
+            packageName,
+            within,
+         ),
 
       listPackages: (environmentId) => packages.listPackages(environmentId),
       getPackageById: (id) => packages.getPackageById(id),

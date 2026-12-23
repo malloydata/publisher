@@ -3089,11 +3089,17 @@ export class EnvironmentStore
 
       if (!existingPackage) {
          // No row, but its first publish may have failed and be listed.
-         await repository.deleteFailedFirstPublish(
-            dbEnvironment.id,
-            packageName,
+         await this.deleteRowsWithPurge(
+            "package",
+            { environmentName, packageName },
+            purge,
+            (within) =>
+               repository.deleteFailedFirstPublish(
+                  dbEnvironment.id,
+                  packageName,
+                  within,
+               ),
          );
-         await purgeAlone();
          return [];
       }
       // The package's row and retrieval's rows for it go in one commit: a

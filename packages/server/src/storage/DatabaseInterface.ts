@@ -174,10 +174,14 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
       compile: (LastCompile | ReadOutcome) & { result: "failed" | "unread" },
       location: string | null,
    ): Promise<void>;
-   /** Forget a failed first publish of a package with no row. */
+   /**
+    * Forget a failed first publish of a package with no row. `within` runs on
+    * the same transaction, after the delete.
+    */
    deleteFailedFirstPublish(
       environmentId: string,
       packageName: string,
+      within?: (tx: CatalogQueries) => Promise<void>,
    ): Promise<void>;
 
    // Packages
