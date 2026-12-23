@@ -51,5 +51,395 @@
   "note": "agree on name, value"
  },
  "derivedAt": "2026-12-09",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:40:00Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "2d9939b525247bc2",
+  "query": "run: observations -> { where: season = 2021, species.species_level_code = 'daejun', country = 'US' | 'CA'; group_by: state_province; aggregate: birds_counted; order_by: birds_counted desc; limit: 5 }\n-> { select: `name` is `state_province`, `value` is `birds_counted`; order_by: `value` desc }",
+  "costUsd": 0.2638462,
+  "verdict": "confirmed",
+  "why": "The query uses the model's season, valid-row and full-species definitions, and the five totals hold up. There is no join fan-out or duplicate species row on a checklist, filtering by date gives the same totals, and sixth-place US-MA (44,323) is below CA-BC (44,855).",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: season = 2021, species.common_name ~ \"%Junco%\"; group_by: species_code, species.common_name, species.species_level_code; aggregate: birds_counted, n is count(), nulls is count() { where: bird_count is null }, mx is max(bird_count), d0 is min(observation_date), d1 is max(observation_date); order_by: species_code }",
+    "shows": "In season 2021, the 'daejun' species-level code covers Dark-eyed Junco and its subspecies groups only, with no null counts and a largest single count of 300, so no impossible outliers.",
+    "rows": [
+     {
+      "species_code": "daejun",
+      "common_name": "Dark-eyed Junco",
+      "species_level_code": "daejun",
+      "birds_counted": 897666,
+      "n": 150756,
+      "nulls": 0,
+      "mx": 300,
+      "d0": "2021-11-12T00:00:00.000Z",
+      "d1": "2022-10-31T00:00:00.000Z"
+     },
+     {
+      "species_code": "daejun1",
+      "common_name": "Dark-eyed Junco (cismontanus)",
+      "species_level_code": "daejun",
+      "birds_counted": 13,
+      "n": 13,
+      "nulls": 0,
+      "mx": 1,
+      "d0": "2021-11-24T00:00:00.000Z",
+      "d1": "2022-03-12T00:00:00.000Z"
+     },
+     {
+      "species_code": "gyhjun",
+      "common_name": "Dark-eyed Junco (Gray-headed)",
+      "species_level_code": "daejun",
+      "birds_counted": 930,
+      "n": 252,
+      "nulls": 0,
+      "mx": 30,
+      "d0": "2021-11-13T00:00:00.000Z",
+      "d1": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "orejun",
+      "common_name": "Dark-eyed Junco (Oregon)",
+      "species_level_code": "daejun",
+      "birds_counted": 15507,
+      "n": 2373,
+      "nulls": 0,
+      "mx": 80,
+      "d0": "2021-11-13T00:00:00.000Z",
+      "d1": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "pisjun",
+      "common_name": "Dark-eyed Junco (Pink-sided)",
+      "species_level_code": "daejun",
+      "birds_counted": 862,
+      "n": 366,
+      "nulls": 0,
+      "mx": 18,
+      "d0": "2021-11-13T00:00:00.000Z",
+      "d1": "2022-04-24T00:00:00.000Z"
+     },
+     {
+      "species_code": "rebjun1",
+      "common_name": "Dark-eyed Junco (Red-backed)",
+      "species_level_code": "daejun",
+      "birds_counted": 239,
+      "n": 60,
+      "nulls": 0,
+      "mx": 18,
+      "d0": "2021-11-13T00:00:00.000Z",
+      "d1": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "slcjun",
+      "common_name": "Dark-eyed Junco (Slate-colored)",
+      "species_level_code": "daejun",
+      "birds_counted": 10046,
+      "n": 2151,
+      "nulls": 0,
+      "mx": 52,
+      "d0": "2021-11-13T00:00:00.000Z",
+      "d1": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "whwjun",
+      "common_name": "Dark-eyed Junco (White-winged)",
+      "species_level_code": "daejun",
+      "birds_counted": 60,
+      "n": 34,
+      "nulls": 0,
+      "mx": 6,
+      "d0": "2021-11-13T00:00:00.000Z",
+      "d1": "2022-04-29T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2021, species.species_level_code = \"daejun\"; group_by: checklist_id, state_province, species_code; aggregate: n is count(), b is birds_counted, m is max(bird_count) } -> { group_by: state_province; aggregate: dedup is m.sum(), total is b.sum(), dup_groups is count() { where: n > 1 }, mx is max(m); order_by: total desc, state_province; limit: 10 }",
+    "shows": "No checklist and species code pair repeats, so the join and duplicate rows do not inflate the totals. The top five match the answer, and US-MA is sixth at 44,323.",
+    "rows": [
+     {
+      "state_province": "CA-ON",
+      "dedup": 111786,
+      "total": 111786,
+      "dup_groups": 0,
+      "mx": 85
+     },
+     {
+      "state_province": "US-NY",
+      "dedup": 80050,
+      "total": 80050,
+      "dup_groups": 0,
+      "mx": 60
+     },
+     {
+      "state_province": "US-PA",
+      "dedup": 58506,
+      "total": 58506,
+      "dup_groups": 0,
+      "mx": 90
+     },
+     {
+      "state_province": "US-WA",
+      "dedup": 55349,
+      "total": 55349,
+      "dup_groups": 0,
+      "mx": 108
+     },
+     {
+      "state_province": "CA-BC",
+      "dedup": 44855,
+      "total": 44855,
+      "dup_groups": 0,
+      "mx": 140
+     },
+     {
+      "state_province": "US-MA",
+      "dedup": 44323,
+      "total": 44323,
+      "dup_groups": 0,
+      "mx": 144
+     },
+     {
+      "state_province": "US-OR",
+      "dedup": 37779,
+      "total": 37779,
+      "dup_groups": 0,
+      "mx": 125
+     },
+     {
+      "state_province": "US-WI",
+      "dedup": 34408,
+      "total": 34408,
+      "dup_groups": 0,
+      "mx": 100
+     },
+     {
+      "state_province": "US-VA",
+      "dedup": 31115,
+      "total": 31115,
+      "dup_groups": 0,
+      "mx": 76
+     },
+     {
+      "state_province": "US-MI",
+      "dedup": 30182,
+      "total": 30182,
+      "dup_groups": 0,
+      "mx": 61
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: species -> { where: common_name ~ \"%Junco%\" or species_level_code = \"daejun\"; group_by: species_code, common_name, species_level_code; aggregate: n is count(); order_by: species_code }",
+    "shows": "Each junco code appears once in the species list, so the join cannot fan out. Yellow-eyed Junco, the slash entry and the cross-species hybrid are not counted as 'daejun'.",
+    "rows": [
+     {
+      "species_code": "daejun",
+      "common_name": "Dark-eyed Junco",
+      "species_level_code": "daejun",
+      "n": 1
+     },
+     {
+      "species_code": "daejun1",
+      "common_name": "Dark-eyed Junco (cismontanus)",
+      "species_level_code": "daejun",
+      "n": 1
+     },
+     {
+      "species_code": "daejun4",
+      "common_name": "Dark-eyed Junco (Pink-sided x Gray-headed)",
+      "species_level_code": "daejun",
+      "n": 1
+     },
+     {
+      "species_code": "daejun8",
+      "common_name": "Dark-eyed Junco (Oregon x Gray-headed)",
+      "species_level_code": "daejun",
+      "n": 1
+     },
+     {
+      "species_code": "gyhjun",
+      "common_name": "Dark-eyed Junco (Gray-headed)",
+      "species_level_code": "daejun",
+      "n": 1
+     },
+     {
+      "species_code": "orejun",
+      "common_name": "Dark-eyed Junco (Oregon)",
+      "species_level_code": "daejun",
+      "n": 1
+     },
+     {
+      "species_code": "pisjun",
+      "common_name": "Dark-eyed Junco (Pink-sided)",
+      "species_level_code": "daejun",
+      "n": 1
+     },
+     {
+      "species_code": "rebjun1",
+      "common_name": "Dark-eyed Junco (Red-backed)",
+      "species_level_code": "daejun",
+      "n": 1
+     },
+     {
+      "species_code": "slcjun",
+      "common_name": "Dark-eyed Junco (Slate-colored)",
+      "species_level_code": "daejun",
+      "n": 1
+     },
+     {
+      "species_code": "whwjun",
+      "common_name": "Dark-eyed Junco (White-winged)",
+      "species_level_code": "daejun",
+      "n": 1
+     },
+     {
+      "species_code": "x00039",
+      "common_name": "Dark-eyed Junco x White-throated Sparrow (hybrid)",
+      "species_level_code": null,
+      "n": 1
+     },
+     {
+      "species_code": "y00333",
+      "common_name": "Dark-eyed/Yellow-eyed Junco",
+      "species_level_code": null,
+      "n": 1
+     },
+     {
+      "species_code": "yeejun",
+      "common_name": "Yellow-eyed Junco",
+      "species_level_code": "yeejun",
+      "n": 1
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: species.species_level_code = \"daejun\", observation_date >= @2021-10-01 and observation_date < @2022-07-01; group_by: state_province; aggregate: birds_counted, seasons is count(season), d0 is min(observation_date), d1 is max(observation_date); order_by: birds_counted desc, state_province; limit: 8 }",
+    "shows": "Selecting by observation date (October 2021 to June 2022) instead of the season field gives the same five states and totals, with dates from 2021-11-13 to 2022-04-29.",
+    "rows": [
+     {
+      "state_province": "CA-ON",
+      "birds_counted": 111786,
+      "seasons": 1,
+      "d0": "2021-11-13T00:00:00.000Z",
+      "d1": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-NY",
+      "birds_counted": 80050,
+      "seasons": 1,
+      "d0": "2021-11-13T00:00:00.000Z",
+      "d1": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-PA",
+      "birds_counted": 58506,
+      "seasons": 1,
+      "d0": "2021-11-13T00:00:00.000Z",
+      "d1": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-WA",
+      "birds_counted": 55349,
+      "seasons": 1,
+      "d0": "2021-11-13T00:00:00.000Z",
+      "d1": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "CA-BC",
+      "birds_counted": 44855,
+      "seasons": 1,
+      "d0": "2021-11-13T00:00:00.000Z",
+      "d1": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-MA",
+      "birds_counted": 44323,
+      "seasons": 1,
+      "d0": "2021-11-13T00:00:00.000Z",
+      "d1": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-OR",
+      "birds_counted": 37779,
+      "seasons": 1,
+      "d0": "2021-11-13T00:00:00.000Z",
+      "d1": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-WI",
+      "birds_counted": 34408,
+      "seasons": 1,
+      "d0": "2021-11-13T00:00:00.000Z",
+      "d1": "2022-04-29T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2021, species.species_level_code = \"daejun\"; group_by: site_id, observation_date, state_province, species_code; aggregate: n is count(), b is birds_counted, m is max(bird_count) } -> { group_by: state_province; aggregate: dedup is m.sum(), total is b.sum(), repeats is count() { where: n > 1 }; order_by: total desc, state_province; limit: 8 }",
+    "shows": "Few site, date and species combinations appear on more than one checklist, and collapsing them changes each total by under 0.2% and leaves the top five and their order unchanged.",
+    "rows": [
+     {
+      "state_province": "CA-ON",
+      "dedup": 111600,
+      "total": 111786,
+      "repeats": 16
+     },
+     {
+      "state_province": "US-NY",
+      "dedup": 79999,
+      "total": 80050,
+      "repeats": 8
+     },
+     {
+      "state_province": "US-PA",
+      "dedup": 58493,
+      "total": 58506,
+      "repeats": 5
+     },
+     {
+      "state_province": "US-WA",
+      "dedup": 55314,
+      "total": 55349,
+      "repeats": 3
+     },
+     {
+      "state_province": "CA-BC",
+      "dedup": 44842,
+      "total": 44855,
+      "repeats": 2
+     },
+     {
+      "state_province": "US-MA",
+      "dedup": 44293,
+      "total": 44323,
+      "repeats": 6
+     },
+     {
+      "state_province": "US-OR",
+      "dedup": 37777,
+      "total": 37779,
+      "repeats": 1
+     },
+     {
+      "state_province": "US-WI",
+      "dedup": 34408,
+      "total": 34408,
+      "repeats": 0
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

@@ -88,9 +88,11 @@ definitions and model (`confirm_golden.told_sha`). Name a question with
 `--qid` to have it asked about again. `--minutes` stops starting calls.
 
 The rest cost nothing. A `criteria` golden is settled by its rubric. So is an
-`unanswerable` one, once the queries it carries ran on the truth server, or
-with none on the served model, and gave usable answers over sources that hold
-rows (`refusal_check`). An attested value takes `--attest`, which a person
+`unanswerable` one, once the queries it carries ran on the truth server, or on
+the served model when there is none or it has no such source, and gave usable
+answers over sources that hold rows (`refusal_check`). When one returns rows that
+its evidence does not hold as JSON, the confirming agent decides, a paid call, or
+a person where no agent can. An attested value takes `--attest`, which a person
 gives and the golden records as `verifiedBy: attested: ...`. `invalid` and
 `ambiguous` never promote: they go through the golden side door. Every golden
 left alone is reported with the reason.
@@ -257,8 +259,8 @@ def ask_truth(a: argparse.Namespace, q: str, givens: Any = None) -> tuple[list[d
     return rows, access_refusal(err, sent, *where, version) or err
 
 
-SAID_EMPTY = re.compile(r"\b(?:no|0|zero) (?:\w+ )?(?:rows?|results?|records?|matches)\b|"
-                        r"^\W*(?:no|0|zero|null|none|empty|nothing)?\W*$", re.I)
+# What a compiler says of a source or a field the model it reads does not have.
+NO_SUCH_NAME = re.compile(r"undefined object|is not defined", re.I)
 
 
 def found_nothing(value: Any) -> bool:
@@ -270,15 +272,32 @@ def found_nothing(value: Any) -> bool:
     return value is None or value == "" or (golden_rules.as_number(value) == 0)
 
 
-def expects_nothing(result: Any) -> bool:
-    """Whether an evidence query's recorded result says it found nothing."""
-    text = str(result if result is not None else "").strip()
-    if not text:
-        return False            # nobody wrote what it returned
+MIDNIGHT = re.compile(r"T00:00:00(?:\.0+)?Z?$")
+
+
+def same_rows(recorded: Any, rows: list[dict[str, Any]]) -> bool:
+    """Whether an evidence query's recorded result begins with its rows as JSON, and they are `rows`: the same columns
+    and values, in any order. A number is compared as everywhere (golden_rules.close_enough), and a day is the same
+    with or without its midnight."""
+    text = str(recorded if recorded is not None else "").strip()
     try:
-        return found_nothing(json.loads(text))
+        said = json.JSONDecoder().raw_decode(text)[0]
     except ValueError:
-        return bool(SAID_EMPTY.search(text))
+        return False
+    said = said if isinstance(said, list) else [said]
+    if len(said) != len(rows) or not all(isinstance(r, dict) for r in said):
+        return False
+
+    def cell(v: Any) -> Any:
+        return MIDNIGHT.sub("", v) if isinstance(v, str) else v
+    left = list(rows)
+    for r in said:
+        hit = next((n for n in left if n.keys() == r.keys()
+                    and all(close_enough(cell(r[k]), cell(n[k]), written=False) for k in r)), None)
+        if hit is None:
+            return False
+        left.remove(hit)
+    return True
 
 
 Ask = Callable[[str], tuple[list[dict[str, Any]], str | None]]
@@ -313,42 +332,74 @@ def model_asker(set_dir: pathlib.Path, givens: Any = None) -> tuple[Ask | None, 
         return None, why
     golden_routes.pin_server(server)
 
+    return asker(lambda q: golden_routes.send(server, golden_routes.route_path(server), q, givens)), ""
+
+
+def asker(send: Callable[[str], dict[str, Any]]) -> Ask:
+    """`send`, whose answer is timed_query's, as refusal_check takes it. A cut result is an error."""
     def ask(q: str) -> tuple[list[dict[str, Any]], str | None]:
-        got = golden_routes.send(server, golden_routes.route_path(server), q, givens)
+        got = send(q)
         return got.get("rows") or [], got.get("error") or (capped_said(got["rowsCapped"]) if got.get("rowsCapped") else None)
-    return ask, ""
+    return ask
 
 
-def refusal_check(g: dict[str, Any], ask: Ask | None, unasked: str = "") -> tuple[str | None, str]:
-    """Run the queries an `unanswerable` golden carries: (why it may not be verified or None, what was run).
-    `ask` runs one query; None when no server can, with why in `unasked`.
+def raw_or_model(a: argparse.Namespace, set_dir: pathlib.Path, givens: Any = None, model: Ask | None = None) -> Ask:
+    """How a set with a truth package runs a refusal's queries: there, and one that names a source or a field the
+    truth package does not have on the model, where its deriver ran it. Any other failure there stands. `model`: how
+    the model is asked, when the caller knows (default: model_asker)."""
+    def ask(q: str) -> tuple[list[dict[str, Any]], str | None]:
+        rows, err = truth_rows(a, q, givens)
+        if err and outcome({"error": err}) == REFUSED and NO_SUCH_NAME.search(err) \
+                and (on_model := model or model_asker(set_dir, givens)[0]):
+            rows, failed = on_model(q)
+            err = err if failed else None
+        return rows, err
+    return ask
 
-    Each query must give a usable answer, and two rules hold for one that finds nothing. The source it reads
-    holds rows (no_data_behind). And a query meant to find nothing did: a `canonicalQuery` looks for what the
-    golden says is missing, so it is; an evidence query is when its recorded `result` says so. Any other
-    evidence query (the range the data covers) only has to run.
+
+class Refusal(NamedTuple):
+    """What came of running a refusal's queries. `why` it is not verified, or None; `ran`, in words; `evidence`: each
+    query that ran, what was recorded of it and its rows now; `unclear`: only that rows came back, which a confirming
+    agent or a person must read."""
+    why: str | None
+    ran: str = ""
+    evidence: list[dict[str, Any]] = []
+    unclear: bool = False
+
+
+def refusal_check(g: dict[str, Any], ask: Ask | None, unasked: str = "") -> Refusal:
+    """Run the queries an `unanswerable` golden carries. `ask` runs one query; None when no server can, with why in
+    `unasked`.
+
+    Each query must give a usable answer. One that finds nothing shows the gap when the source it reads holds rows
+    (no_data_behind). One that finds rows may be the range the data covers, or the answer the golden says is missing.
+    A script settles it only by comparing data: the evidence's `result` holds those rows (same_rows). It judges no
+    words: any other result leaves the golden `unclear`.
     """
-    queries = [("canonicalQuery", str(g["canonicalQuery"]), True)] if str(g.get("canonicalQuery") or "").strip() else []
-    queries += [(f"evidence query {i}", str(e["query"]), expects_nothing(e.get("result")))
+    queries = [("canonicalQuery", str(g["canonicalQuery"]), None)] if str(g.get("canonicalQuery") or "").strip() else []
+    queries += [(f"evidence query {i}", str(e["query"]), e.get("result"))
                 for i, e in enumerate(g.get("evidence") or [], 1)
                 if isinstance(e, dict) and str(e.get("query") or "").strip()]
     if not queries:
-        return ("it carries no query that shows the gap, so nothing confirms it. Fix: give it `evidence`, two "
-                "queries with what each returned (eval-import's deriving-a-golden.md)"), ""
+        return Refusal("it carries no query that shows the gap, so nothing confirms it. Fix: give it `evidence`, two "
+                       "queries with what each returned (eval-import's deriving-a-golden.md)")
     if ask is None:
-        return f"its {len(queries)} query(s) could not be run, so the gap is not confirmed: {unasked}", ""
-    for name, q, empty in queries:
+        return Refusal(f"its {len(queries)} query(s) could not be run, so the gap is not confirmed: {unasked}")
+    evidence, unclear = [], None
+    for name, q, said in queries:
         rows, err = ask(q)
         if err:
-            return f"its {name} failed, so the gap is not confirmed: {err[:160]}", ""
-        if empty and not found_nothing(rows):
-            return (f"its {name} should find nothing and returned {len(rows)} row(s) with a value, which "
-                    f"contradicts that the data cannot answer it. Fix: derive a golden with a value, or correct "
-                    f"the query"), ""
-        why = no_data_behind(q, ask) if found_nothing(rows) else None
-        if why:
-            return f"its {name} {why}", ""
-    return None, f"its {len(queries)} query(s) ran and none contradicts it"
+            return Refusal(f"its {name} failed, so the gap is not confirmed: {err[:160]}")
+        evidence.append({"query": q, "said": said, "rowsNow": rows})
+        if not found_nothing(rows):
+            if not same_rows(said, rows):
+                unclear = unclear or (f"its {name} returned {len(rows)} row(s) with a value, which are not the rows its "
+                                      f"`result` holds as JSON, so a confirming agent or a person decides whether they "
+                                      f"answer the question")
+        elif why := no_data_behind(q, ask):
+            return Refusal(f"its {name} {why}")
+    return Refusal(unclear, "" if unclear else f"its {len(queries)} query(s) ran and none contradicts it", evidence,
+                   bool(unclear))
 
 
 def check_value(case: dict[str, Any], a: argparse.Namespace
@@ -1574,6 +1625,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
     # put in one.
     value_free_reasons: list[str] = []
     no_rubric: list[str] = []  # qids only, so they print with no golden text
+    refusals: dict[str, Refusal] = {}  # those a script did not settle
     if promote:
         for c in keyed:
             g = c["golden"]
@@ -1591,11 +1643,16 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
                     continue
                 ran = ""
                 if g["kind"] == "unanswerable":
-                    ask, unasked = (lambda q: truth_rows(a, q, c.get("givens")), "") if not server_absent \
-                        else model_asker(set_dir, c.get("givens"))
-                    why, ran = refusal_check(g, ask, unasked)
-                    if why:
-                        promotion_notes.append(f"{c['qid']}: not promoted, {why}")
+                    ask, unasked = model_asker(set_dir, c.get("givens")) if server_absent else \
+                        (raw_or_model(a, set_dir, c.get("givens")), "")
+                    came = refusal_check(g, ask, unasked)
+                    ran = came.ran
+                    if came.why:
+                        refusals[c["qid"]] = came
+                        if cases_file != "cases.jsonl":   # no agent is asked about another file's goldens
+                            promotion_notes.append(f"{c['qid']}: not promoted, {came.why}")
+                            if came.unclear:
+                                g.update(status="needs_review", needsReviewBecause=golden_rules.UNCHECKED)
                         continue
                 had_status = g.get("status") is not None
                 g["status"] = "verified"
@@ -1687,7 +1744,8 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
 
     if held_tally and not quiet:
         print("  held out: " + ", ".join(f"{k} {v}" for k, v in sorted(held_tally.items())))
-    rewritten = set(refreshed) | set(promoted)
+    rewritten = set(refreshed) | set(promoted) | {c["qid"] for c in keyed if c["qid"] in refusals
+                                                  and golden_rules.status_of(c["golden"]) == "needs_review"}
     if rewritten:
         by_qid = {c["qid"]: c for c in cases}
         out = []
@@ -1708,6 +1766,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
                             and golden_rules.authority_of(c["golden"]) == "attested_value"]
     if promote and cases_file == "cases.jsonl":
         import confirm_golden  # noqa: E402  (eval-loop's scripts are on the path; it imports this file)
+        import golden_routes  # noqa: E402
         again = bool(qids) and for_run is None
         waiting = confirm_golden.awaiting({c["qid"]: c for c in keyed}, again=again)
         if again and waiting and not quiet:
@@ -1720,10 +1779,17 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
             left = "not asked yet: the time or the calls this pass may take were used up. Run --promote again"
         except SystemExit as exc:
             left = str(exc).removeprefix("Refused: ")
+            golden_routes.rewrite_cases(set_dir, {   # no agent can look at these
+                q: {**c["golden"], "status": "needs_review", "needsReviewBecause": golden_rules.UNCHECKED}
+                for c in keyed if (q := c["qid"]) in refusals and refusals[q].unclear}, revised=False)
         for q in waiting:
             came = confirmed.get(q)
+            if q in no_rubric:
+                continue   # said below
             if came is None:
-                promotion_notes.append(f"{q}: not promoted, {left}")
+                promotion_notes.append(f"{q}: not promoted, "
+                                       + (f"{refusals[q].why}: " if q in refusals and refusals[q].unclear else "")
+                                       + (refusals[q].why if q in refusals and not refusals[q].unclear else left))
             elif came["outcome"] == "verified":
                 promoted.append(q)
             else:

@@ -17,5 +17,82 @@
   "note": "11.293634496919918 vs 11.293634496919918"
  },
  "derivedAt": "2026-09-21",
- "truthPackage": "storefront-tour-truth"
+ "truthPackage": "storefront-tour-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:14:09Z",
+  "model": "e21b3803bc01250e973bc8d626670eaec82175562051e44dff5e5218035db575",
+  "toldSha": "721a166782343918",
+  "query": "run: order_items -> { aggregate: orders_per_customer }",
+  "costUsd": 0.21234920000000002,
+  "verdict": "confirmed",
+  "why": "The model defines this metric as orders_per_customer (\"Average orders placed per customer\"): 11,000 distinct orders / 974 distinct ordering customers = 11.29. Averaging each customer's own order count gives the same number, with no nulls, unmatched customers, or orders shared between customers. The average covers customers with at least one order; 26 of the 1,000 customers on file have none, and including them would give 11.0.",
+  "modelFinding": {
+   "field": "customers.customer_count",
+   "what": "The customers source is documented as \"People who have placed orders\", but it has 1,000 rows and only 974 of them have an order. So customers.customer_count run on that source (1,000) disagrees with order_items.customer_count (974), and the doc should say it includes customers with no orders."
+  },
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: order_items -> { aggregate: r is count(), ids is count(id), o is count(order_id), cust is count(customer_id), joined is customers.count(), nullc is count() {where: customer_id is null}, unm is count() {where: customers.customer_id is null}, nullo is count() {where: order_id is null}, r2 is count(order_id)/count(customer_id) }",
+    "shows": "25,356 lines with unique ids hold 11,000 distinct orders and 974 distinct customers, with no null order or customer ids and no unmatched customers, so the ratio is 11.2936.",
+    "rows": [
+     {
+      "r": 25356,
+      "ids": 25356,
+      "o": 11000,
+      "cust": 974,
+      "joined": 974,
+      "nullc": 0,
+      "unm": 0,
+      "nullo": 0,
+      "r2": 11.293634496919918
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: order_items -> { group_by: order_id; aggregate: u is count(customer_id), n is count() } -> { aggregate: orders is count(), multi is count() {where: u > 1}, mxu is max(u), pairs is u.sum(), line_rows is n.sum() }",
+    "shows": "Each of the 11,000 order ids belongs to exactly one customer, so no order is shared or merged across customers.",
+    "rows": [
+     {
+      "orders": 11000,
+      "multi": 0,
+      "mxu": 1,
+      "pairs": 11000,
+      "line_rows": 25356
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: order_items -> { group_by: customer_id; aggregate: o is count(order_id) } -> { aggregate: custs is count(), avg_o is o.avg(), mn is min(o), mx is max(o), tot is o.sum() }",
+    "shows": "Counting orders per customer first and then averaging gives 11.2936 over 974 customers (min 1, max 43, total 11,000).",
+    "rows": [
+     {
+      "custs": 974,
+      "avg_o": 11.293634496919918,
+      "mn": 1,
+      "mx": 43,
+      "tot": 11000
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: customers -> { aggregate: n is count(), ids is count(customer_id), names is count(full_name) }",
+    "shows": "The customers table has 1,000 rows with 1,000 unique ids, so there are no duplicate keys, and 26 of those customers do not appear in order_items.",
+    "rows": [
+     {
+      "n": 1000,
+      "ids": 1000,
+      "names": 769
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 3
+ }
 }

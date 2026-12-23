@@ -18,5 +18,475 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-09",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:40:30Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "52035c5961677104",
+  "query": "run: observations -> { where: season = 2022 aggregate: first_count_date is observation_date.min() }\n-> { select: `value` is cast(`first_count_date`::date as string) }",
+  "costUsd": 0.23447819999999997,
+  "verdict": "confirmed",
+  "why": "Season 2022 is labelled 2022-23, and its earliest valid count starts on 2022-11-01, with 2,231 checklists from 63 states and provinces that day, so the date is not a stray outlier. The only nearby earlier row is a single checklist on 2022-10-31, which FeederWatch assigns to 2021-22 and which falls outside the defined November to April season.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: observation_date >= @2022-04-01 and observation_date < @2022-11-16 group_by: observation_date, season, season_label aggregate: observation_count, checklist_count, site_count, state_count order_by: observation_date, season limit: 100 }",
+    "shows": "Between April and mid-November 2022, 2022-11-01 is the first date with season 2022 rows (23,182 observations, 2,231 checklists); the lone 2022-10-31 checklist belongs to season 2021.",
+    "rows": [
+     {
+      "observation_date": "2022-04-01T00:00:00.000Z",
+      "season": 2021,
+      "season_label": "2021-22",
+      "observation_count": 7254,
+      "checklist_count": 593,
+      "site_count": 592,
+      "state_count": 52
+     },
+     {
+      "observation_date": "2022-04-02T00:00:00.000Z",
+      "season": 2021,
+      "season_label": "2021-22",
+      "observation_count": 45897,
+      "checklist_count": 3532,
+      "site_count": 3532,
+      "state_count": 64
+     },
+     {
+      "observation_date": "2022-04-03T00:00:00.000Z",
+      "season": 2021,
+      "season_label": "2021-22",
+      "observation_count": 13328,
+      "checklist_count": 1044,
+      "site_count": 1043,
+      "state_count": 60
+     },
+     {
+      "observation_date": "2022-04-04T00:00:00.000Z",
+      "season": 2021,
+      "season_label": "2021-22",
+      "observation_count": 14563,
+      "checklist_count": 1149,
+      "site_count": 1149,
+      "state_count": 58
+     },
+     {
+      "observation_date": "2022-04-05T00:00:00.000Z",
+      "season": 2021,
+      "season_label": "2021-22",
+      "observation_count": 10279,
+      "checklist_count": 834,
+      "site_count": 834,
+      "state_count": 57
+     },
+     {
+      "observation_date": "2022-04-06T00:00:00.000Z",
+      "season": 2021,
+      "season_label": "2021-22",
+      "observation_count": 7421,
+      "checklist_count": 604,
+      "site_count": 603,
+      "state_count": 53
+     },
+     {
+      "observation_date": "2022-04-07T00:00:00.000Z",
+      "season": 2021,
+      "season_label": "2021-22",
+      "observation_count": 7177,
+      "checklist_count": 590,
+      "site_count": 589,
+      "state_count": 53
+     },
+     {
+      "observation_date": "2022-04-08T00:00:00.000Z",
+      "season": 2021,
+      "season_label": "2021-22",
+      "observation_count": 7228,
+      "checklist_count": 579,
+      "site_count": 579,
+      "state_count": 52
+     },
+     {
+      "observation_date": "2022-04-09T00:00:00.000Z",
+      "season": 2021,
+      "season_label": "2021-22",
+      "observation_count": 43732,
+      "checklist_count": 3339,
+      "site_count": 3339,
+      "state_count": 64
+     },
+     {
+      "observation_date": "2022-04-10T00:00:00.000Z",
+      "season": 2021,
+      "season_label": "2021-22",
+      "observation_count": 12243,
+      "checklist_count": 955,
+      "site_count": 954,
+      "state_count": 58
+     },
+     {
+      "observation_date": "2022-04-11T00:00:00.000Z",
+      "season": 2021,
+      "season_label": "2021-22",
+      "observation_count": 13770,
+      "checklist_count": 1083,
+      "site_count": 1082,
+      "state_count": 55
+     },
+     {
+      "observation_date": "2022-04-12T00:00:00.000Z",
+      "season": 2021,
+      "season_label": "2021-22",
+      "observation_count": 9722,
+      "checklist_count": 775,
+      "site_count": 775,
+      "state_count": 56
+     },
+     {
+      "observation_date": "2022-04-13T00:00:00.000Z",
+      "season": 2021,
+      "season_label": "2021-22",
+      "observation_count": 7200,
+      "checklist_count": 582,
+      "site_count": 582,
+      "state_count": 54
+     },
+     {
+      "observation_date": "2022-04-14T00:00:00.000Z",
+      "season": 2021,
+      "season_label": "2021-22",
+      "observation_count": 6664,
+      "checklist_count": 546,
+      "site_count": 545,
+      "state_count": 54
+     },
+     {
+      "observation_date": "2022-04-15T00:00:00.000Z",
+      "season": 2021,
+      "season_label": "2021-22",
+      "observation_count": 7469,
+      "checklist_count": 585,
+      "site_count": 585,
+      "state_count": 54
+     },
+     {
+      "observation_date": "2022-04-16T00:00:00.000Z",
+      "season": 2021,
+      "season_label": "2021-22",
+      "observation_count": 39899,
+      "checklist_count": 2992,
+      "site_count": 2992,
+      "state_count": 62
+     },
+     {
+      "observation_date": "2022-04-17T00:00:00.000Z",
+      "season": 2021,
+      "season_label": "2021-22",
+      "observation_count": 11666,
+      "checklist_count": 869,
+      "site_count": 869,
+      "state_count": 57
+     },
+     {
+      "observation_date": "2022-04-18T00:00:00.000Z",
+      "season": 2021,
+      "season_label": "2021-22",
+      "observation_count": 13991,
+      "checklist_count": 1080,
+      "site_count": 1080,
+      "state_count": 59
+     },
+     {
+      "observation_date": "2022-04-19T00:00:00.000Z",
+      "season": 2021,
+      "season_label": "2021-22",
+      "observation_count": 9760,
+      "checklist_count": 764,
+      "site_count": 764,
+      "state_count": 57
+     },
+     {
+      "observation_date": "2022-04-20T00:00:00.000Z",
+      "season": 2021,
+      "season_label": "2021-22",
+      "observation_count": 7297,
+      "checklist_count": 588,
+      "site_count": 588,
+      "state_count": 56
+     },
+     {
+      "observation_date": "2022-04-21T00:00:00.000Z",
+      "season": 2021,
+      "season_label": "2021-22",
+      "observation_count": 6854,
+      "checklist_count": 539,
+      "site_count": 539,
+      "state_count": 53
+     },
+     {
+      "observation_date": "2022-04-22T00:00:00.000Z",
+      "season": 2021,
+      "season_label": "2021-22",
+      "observation_count": 7080,
+      "checklist_count": 551,
+      "site_count": 551,
+      "state_count": 54
+     },
+     {
+      "observation_date": "2022-04-23T00:00:00.000Z",
+      "season": 2021,
+      "season_label": "2021-22",
+      "observation_count": 36255,
+      "checklist_count": 2699,
+      "site_count": 2698,
+      "state_count": 63
+     },
+     {
+      "observation_date": "2022-04-24T00:00:00.000Z",
+      "season": 2021,
+      "season_label": "2021-22",
+      "observation_count": 10282,
+      "checklist_count": 750,
+      "site_count": 750,
+      "state_count": 56
+     },
+     {
+      "observation_date": "2022-04-25T00:00:00.000Z",
+      "season": 2021,
+      "season_label": "2021-22",
+      "observation_count": 13108,
+      "checklist_count": 963,
+      "site_count": 963,
+      "state_count": 56
+     },
+     {
+      "observation_date": "2022-04-26T00:00:00.000Z",
+      "season": 2021,
+      "season_label": "2021-22",
+      "observation_count": 9422,
+      "checklist_count": 691,
+      "site_count": 691,
+      "state_count": 58
+     },
+     {
+      "observation_date": "2022-04-27T00:00:00.000Z",
+      "season": 2021,
+      "season_label": "2021-22",
+      "observation_count": 7957,
+      "checklist_count": 599,
+      "site_count": 599,
+      "state_count": 55
+     },
+     {
+      "observation_date": "2022-04-28T00:00:00.000Z",
+      "season": 2021,
+      "season_label": "2021-22",
+      "observation_count": 8490,
+      "checklist_count": 622,
+      "site_count": 622,
+      "state_count": 55
+     },
+     {
+      "observation_date": "2022-04-29T00:00:00.000Z",
+      "season": 2021,
+      "season_label": "2021-22",
+      "observation_count": 19249,
+      "checklist_count": 1406,
+      "site_count": 1404,
+      "state_count": 59
+     },
+     {
+      "observation_date": "2022-10-31T00:00:00.000Z",
+      "season": 2021,
+      "season_label": "2021-22",
+      "observation_count": 8,
+      "checklist_count": 1,
+      "site_count": 1,
+      "state_count": 1
+     },
+     {
+      "observation_date": "2022-11-01T00:00:00.000Z",
+      "season": 2022,
+      "season_label": "2022-23",
+      "observation_count": 23182,
+      "checklist_count": 2231,
+      "site_count": 2226,
+      "state_count": 63
+     },
+     {
+      "observation_date": "2022-11-02T00:00:00.000Z",
+      "season": 2022,
+      "season_label": "2022-23",
+      "observation_count": 9067,
+      "checklist_count": 881,
+      "site_count": 879,
+      "state_count": 57
+     },
+     {
+      "observation_date": "2022-11-03T00:00:00.000Z",
+      "season": 2022,
+      "season_label": "2022-23",
+      "observation_count": 8767,
+      "checklist_count": 882,
+      "site_count": 882,
+      "state_count": 59
+     },
+     {
+      "observation_date": "2022-11-04T00:00:00.000Z",
+      "season": 2022,
+      "season_label": "2022-23",
+      "observation_count": 7319,
+      "checklist_count": 729,
+      "site_count": 727,
+      "state_count": 56
+     },
+     {
+      "observation_date": "2022-11-05T00:00:00.000Z",
+      "season": 2022,
+      "season_label": "2022-23",
+      "observation_count": 31858,
+      "checklist_count": 3050,
+      "site_count": 3049,
+      "state_count": 62
+     },
+     {
+      "observation_date": "2022-11-06T00:00:00.000Z",
+      "season": 2022,
+      "season_label": "2022-23",
+      "observation_count": 8455,
+      "checklist_count": 854,
+      "site_count": 851,
+      "state_count": 57
+     },
+     {
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "season": 2022,
+      "season_label": "2022-23",
+      "observation_count": 10421,
+      "checklist_count": 1031,
+      "site_count": 1030,
+      "state_count": 59
+     },
+     {
+      "observation_date": "2022-11-08T00:00:00.000Z",
+      "season": 2022,
+      "season_label": "2022-23",
+      "observation_count": 15198,
+      "checklist_count": 1440,
+      "site_count": 1439,
+      "state_count": 61
+     },
+     {
+      "observation_date": "2022-11-09T00:00:00.000Z",
+      "season": 2022,
+      "season_label": "2022-23",
+      "observation_count": 9282,
+      "checklist_count": 931,
+      "site_count": 931,
+      "state_count": 58
+     },
+     {
+      "observation_date": "2022-11-10T00:00:00.000Z",
+      "season": 2022,
+      "season_label": "2022-23",
+      "observation_count": 8260,
+      "checklist_count": 820,
+      "site_count": 818,
+      "state_count": 57
+     },
+     {
+      "observation_date": "2022-11-11T00:00:00.000Z",
+      "season": 2022,
+      "season_label": "2022-23",
+      "observation_count": 10160,
+      "checklist_count": 980,
+      "site_count": 978,
+      "state_count": 60
+     },
+     {
+      "observation_date": "2022-11-12T00:00:00.000Z",
+      "season": 2022,
+      "season_label": "2022-23",
+      "observation_count": 37231,
+      "checklist_count": 3429,
+      "site_count": 3426,
+      "state_count": 63
+     },
+     {
+      "observation_date": "2022-11-13T00:00:00.000Z",
+      "season": 2022,
+      "season_label": "2022-23",
+      "observation_count": 11084,
+      "checklist_count": 1062,
+      "site_count": 1061,
+      "state_count": 58
+     },
+     {
+      "observation_date": "2022-11-14T00:00:00.000Z",
+      "season": 2022,
+      "season_label": "2022-23",
+      "observation_count": 12028,
+      "checklist_count": 1145,
+      "site_count": 1143,
+      "state_count": 58
+     },
+     {
+      "observation_date": "2022-11-15T00:00:00.000Z",
+      "season": 2022,
+      "season_label": "2022-23",
+      "observation_count": 17083,
+      "checklist_count": 1582,
+      "site_count": 1581,
+      "state_count": 62
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { group_by: season, season_label aggregate: observation_count, checklist_count, lo is observation_date.min(), hi is observation_date.max(), null_dates is count() { where: observation_date is null } order_by: season, season_label limit: 100 }",
+    "shows": "Season 2022 is the only season labelled 2022-23, its dates run from 2022-11-01 to 2023-04-29, and no observation date is null.",
+    "rows": [
+     {
+      "season": 2020,
+      "season_label": "2020-21",
+      "observation_count": 2940981,
+      "checklist_count": 253167,
+      "lo": "2020-11-07T00:00:00.000Z",
+      "hi": "2021-04-30T00:00:00.000Z",
+      "null_dates": 0
+     },
+     {
+      "season": 2021,
+      "season_label": "2021-22",
+      "observation_count": 2635275,
+      "checklist_count": 234659,
+      "lo": "2021-11-12T00:00:00.000Z",
+      "hi": "2022-10-31T00:00:00.000Z",
+      "null_dates": 0
+     },
+     {
+      "season": 2022,
+      "season_label": "2022-23",
+      "observation_count": 2842952,
+      "checklist_count": 249604,
+      "lo": "2022-11-01T00:00:00.000Z",
+      "hi": "2023-04-29T00:00:00.000Z",
+      "null_dates": 0
+     },
+     {
+      "season": 2023,
+      "season_label": "2023-24",
+      "observation_count": 2566366,
+      "checklist_count": 233750,
+      "lo": "2023-11-01T00:00:00.000Z",
+      "hi": "2024-04-29T00:00:00.000Z",
+      "null_dates": 0
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

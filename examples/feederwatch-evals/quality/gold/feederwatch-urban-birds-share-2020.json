@@ -17,5 +17,149 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-09",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:33:19Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "5c92005c6eaeab80",
+  "query": "run: observations -> { where: season = 2020; aggregate: urban_fraction is birds_counted { where: sites.housing_density_label = 'Urban' } / birds_counted }\n-> { select: `value` is `urban_fraction` }",
+  "costUsd": 0.2728474,
+  "verdict": "confirmed",
+  "why": "Urban sites account for 453,448 of the 10,804,099 valid birds counted in season 2020 (2020-21), which is 0.04197. The question says \"all birds counted\", so birds at sites with no housing description belong in the denominator, and I found no fan-out, duplicate rows, null counts or season error.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: season = 2020; group_by: sites.housing_density_label, sites.housing_density_code, no_site is sites.site_id is null; aggregate: birds_counted, n is count(), max_count is bird_count.max(), d0 is observation_date.min(), d1 is observation_date.max(), checklist_count }",
+    "shows": "The housing-density groups, including the two with no density recorded, add up to 10,804,099 birds; Urban (code 4) is the only urban label, with 453,448, and dates run from November 2020 to April 2021.",
+    "rows": [
+     {
+      "housing_density_label": "Suburban",
+      "housing_density_code": 3,
+      "no_site": false,
+      "birds_counted": 3041869,
+      "n": 923742,
+      "max_count": 1000,
+      "d0": "2020-11-13T00:00:00.000Z",
+      "d1": "2021-04-29T00:00:00.000Z",
+      "checklist_count": 80010
+     },
+     {
+      "housing_density_label": "Rural",
+      "housing_density_code": 1,
+      "no_site": false,
+      "birds_counted": 2563812,
+      "n": 575964,
+      "max_count": 5000,
+      "d0": "2020-11-14T00:00:00.000Z",
+      "d1": "2021-04-29T00:00:00.000Z",
+      "checklist_count": 47719
+     },
+     {
+      "housing_density_label": null,
+      "housing_density_code": null,
+      "no_site": true,
+      "birds_counted": 2367556,
+      "n": 659402,
+      "max_count": 5000,
+      "d0": "2020-11-07T00:00:00.000Z",
+      "d1": "2021-04-30T00:00:00.000Z",
+      "checklist_count": 59442
+     },
+     {
+      "housing_density_label": "Rural/suburban",
+      "housing_density_code": 2,
+      "no_site": false,
+      "birds_counted": 2355905,
+      "n": 646684,
+      "max_count": 1500,
+      "d0": "2020-11-14T00:00:00.000Z",
+      "d1": "2021-04-29T00:00:00.000Z",
+      "checklist_count": 51592
+     },
+     {
+      "housing_density_label": "Urban",
+      "housing_density_code": 4,
+      "no_site": false,
+      "birds_counted": 453448,
+      "n": 128965,
+      "max_count": 350,
+      "d0": "2020-11-14T00:00:00.000Z",
+      "d1": "2021-04-29T00:00:00.000Z",
+      "checklist_count": 13876
+     },
+     {
+      "housing_density_label": null,
+      "housing_density_code": null,
+      "no_site": false,
+      "birds_counted": 21509,
+      "n": 6224,
+      "max_count": 100,
+      "d0": "2020-11-14T00:00:00.000Z",
+      "d1": "2021-04-29T00:00:00.000Z",
+      "checklist_count": 528
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: sites -> { group_by: site_id, season; aggregate: n is count() } -> { group_by: season, n; aggregate: site_keys is count() }",
+    "shows": "Every site and season pair has exactly one site description, so the join to sites cannot count an observation twice.",
+    "rows": [
+     {
+      "season": 2022,
+      "n": 1,
+      "site_keys": 19347
+     },
+     {
+      "season": 2023,
+      "n": 1,
+      "site_keys": 16864
+     },
+     {
+      "season": 2020,
+      "n": 1,
+      "site_keys": 13462
+     },
+     {
+      "season": 2021,
+      "n": 1,
+      "site_keys": 11709
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2020; group_by: checklist_id, species_code; aggregate: n is count(), b is bird_count.sum(), mx is bird_count.max() } -> { group_by: n; aggregate: pairs is count(), birds is b.sum(), birds_max is mx.sum() }",
+    "shows": "Every checklist and species pair in the season appears once, so no duplicate rows inflate the 10,804,099 total.",
+    "rows": [
+     {
+      "n": 1,
+      "pairs": 2940981,
+      "birds": 10804099,
+      "birds_max": 10804099
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: observation_date >= @2020-11-01 and observation_date < @2021-05-01; group_by: season, season_label; aggregate: birds_counted, n is count(), null_counts is count() { where: bird_count is null }, urban_birds is bird_count.sum() { where: sites.housing_density_code = 4 }, described_birds is bird_count.sum() { where: sites.housing_density_code is not null } }",
+    "shows": "Selecting by dates from November 2020 to April 2021 instead of by season gives only season 2020-21, with the same 10,804,099 total and 453,448 urban birds and no null counts.",
+    "rows": [
+     {
+      "season": 2020,
+      "season_label": "2020-21",
+      "birds_counted": 10804099,
+      "n": 2940981,
+      "null_counts": 0,
+      "urban_birds": 453448,
+      "described_birds": 8415034
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

@@ -18,6 +18,8 @@ the golden.
   each reading, with its value and query where you have them. The data
   lacks what the question asks: reply `not_answerable`, with two queries by different routes that confirm
   the gap. Take each `expectedEntities` id from the model text.
+  With `--rewrite` the questions are those of an existing set, and you write each golden on the model under
+  test, without being shown the one there is ("Write a set's goldens again", below).
 - `golden_routes.py ask`: write the routes for goldens that exist (section "Write the routes"). Your folder
   holds the whole model under test and `questions.json` with each golden's fixed part.
 
@@ -156,7 +158,7 @@ For a golden with a value it does this:
 | authority `attested_value` | a person, not the agent: `--promote --attest "<who vouched, when and how>"` |
 | authority `nobody`, with a value | a person: no query settles a term nobody defines |
 | `kind: criteria` | its `golden.rubric`, which says what a passing answer says |
-| `kind: unanswerable` | the rubric, and `evidence`: two different queries, run on the truth server (or, with no truth package, on a merged model). Each gives a usable answer, one that finds nothing reads a source that holds rows, and none contradicts the gap |
+| `kind: unanswerable` | the rubric, and `evidence`: two different queries, run on the truth server (or, for one written on the model, on a merged model). Each gives a usable answer, one that finds nothing reads a source that holds rows, and one that finds rows holds the same rows in its `result`, as JSON. With any other `result` the confirming agent reads the rows and decides, or a person where no agent can |
 
 A golden that states no authority is never promoted. Nothing an import does verifies a value.
 
@@ -169,6 +171,26 @@ approved the model, the confirmation records its approval as `unknown`, and the 
 **What a golden rests on.** `verifiedBy` says which queries gave the value: the model only, the raw data only,
 or both (`golden_rules.VERIFIED_BY_CONFIRMED`). Every printed score counts the ones that rest on the model
 only. For those, the score shows that the agent uses the model, not that the model is right.
+
+## Write a set's goldens again
+
+For a set whose goldens were written another way, or before the model settled:
+
+```bash
+D=skills/eval-loop/scripts/derive_keys.py
+python3 $D --set <set> --rewrite <work folder> --max-usd 30 --minutes 60 [--qid <qid> ...]    # paid: one call a question
+python3 skills/eval-import/scripts/import_cases.py --set <set> --stamp    # which goldens rest on each convention
+python3 skills/eval-answer/scripts/verify_goldens.py --set <set> --promote
+```
+
+The model server `eval.toml` names must be up. The script runs each new query and compares what it gives with
+the golden's value. The same value: the golden keeps all it says and its raw query, gains the new query, the
+authority and the definitions, and is `provisional` until `--promote`. Another value: it keeps its own, goes to
+`needs_review`, and the new one is kept beside it. Each golden goes into the set when its reply arrives. Run
+the same command again to go on after a stop: it pays for no reply twice, and leaves the goldens it wrote as
+they are now. It prints counts, the ids of working questions, and no value. A held-out question's reply is in
+`held-out/` in the work folder, which you do not open. A convention in `set.json` with no `id` or `means` is
+refused before any call.
 
 ## When the model and the raw data disagree
 

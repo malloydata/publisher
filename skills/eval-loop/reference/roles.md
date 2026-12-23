@@ -16,7 +16,7 @@ not need it.
 | Blind answerer | `run_baseline.py` | sonnet (`--model`) | answer with `get_context` and `execute_query`; end with the number and the final query | the analysis skills and the package's skills; no eval file |
 | Judge | `run_baseline.py run_judge`; `check_judge.py` | sonnet (`--judge-model`) | the case, the reply format, and follow skill:eval-judge | eval-judge `SKILL.md` and its `reference/` |
 | Flip classifier | `flip_triage.py`, inside `R check` | opus (`--model`), 4 turns | four classes and two tie-breaks, complete in the prompt | nothing (no skill is installed) |
-| Golden deriver (the golden agent) | `derive_keys.py` (`R sample-logs keys`, judge-sample, build-set); `golden_routes.py ask` for routes | opus (`--model`) | follow eval-import `reference/deriving-a-golden.md`; reply in one of three shapes, or with the routes `golden_routes.REQUEST` shows | eval-import `reference/deriving-a-golden.md`, `reference/framework.md` |
+| Golden deriver (the golden agent) | `derive_keys.py` (`R sample-logs keys`, judge-sample, build-set; `--rewrite` for an existing set's goldens); `golden_routes.py ask` for routes | opus (`--model`) | follow eval-import `reference/deriving-a-golden.md`; reply in one of three shapes, or with the routes `golden_routes.REQUEST` shows | eval-import `reference/deriving-a-golden.md`, `reference/framework.md` |
 | Confirming agent | `confirm_golden.py`, started by `verify_goldens.py --promote`, `R sample-logs keys` and `R measure`, one per golden | opus (`--confirm-model`), 40 turns; Read, Grep and Glob in its own folder, and the script's `query` command | the question, the golden's query and value, and the model's files, never what its writer reasoned; reply confirmed, wrong or cannot tell, with the checks it ran | malloy-analysis and malloy-queries `SKILL.md` |
 | Second deriver | the repair agent, with its own agent tool | the repair agent's choice | only the question and the raw tables (`reference/repair-agent.md` step 4.1) | nothing |
 | Repair agent | `optimize.py agent` (role `repair`), asked by `R repair` | `--model` in `$OPTIMIZE_CLAUDE_FLAGS`, else opus | follow `reference/repair-agent.md`; do not run `R repair`; reply with its JSON | `reference/repair-agent.md`, `workflows/concepts.md` "Who reads which golden", `reference/set-states.md` |
@@ -47,7 +47,7 @@ this file must agree; the prompt should only point here.
 - Judge: eval-judge `SKILL.md` (prompt: `boxes/score_answer.py` `JUDGE_PROMPT`).
 - Flip classifier: its prompt only (`flip_triage.py` `PROMPT`); the classes are `diagnose_rules.FLIP_CLASSES`.
 - Golden deriver: eval-import `reference/deriving-a-golden.md` (prompt: `derive_keys.py` `PROMPT`).
-- Confirming agent: its prompt (`confirm_golden.py` `PROMPT`) and malloy-analysis; what its reply comes to is `golden_rules.confirm_outcome`.
+- Confirming agent: its prompt (`confirm_golden.py` `FRAME`, with `VALUE` or `REFUSAL`) and malloy-analysis; what its reply comes to is `golden_rules.confirm_outcome`.
 - Second deriver: `reference/repair-agent.md` step 4.1, which the repair agent passes on.
 - Repair agent: `reference/repair-agent.md` (prompt: `optimize.py` `PROMPTS`).
 - Coverage checker: its prompt only (`check_coverage.py` `PROMPT`).
