@@ -906,6 +906,17 @@ ROUTE_STATE_ORDER = ("reproduces", "runs", "differs", "fails")
 ROUTE_STATES_READ = ("reproduces", "runs")
 # The states a rewrite after a model change keeps a question's new routes for.
 ROUTES_STATES_KEPT = ROUTE_STATES_READ
+# A route whose query the server gave no usable answer to (golden_routes.no_evidence): a timeout, a server or
+# database fault, a refusal for access, a result cut off before the comparison could be made, or another model
+# answering. The word a copy has for it (COPY_STATES). It is none of ROUTE_STATES, because each of those says
+# something of the model, and nothing may follow from this one.
+UNCHECKED = "unchecked"
+
+
+def unsettled(states: list[str]) -> bool:
+    """Whether a question's routes say nothing yet: none gives the value, and one could not be checked, which
+    may be the one that does. Such a question is run again, free. Nothing is asked and no golden changes."""
+    return UNCHECKED in states and not any(s in ROUTE_STATES_READ for s in states)
 
 
 # A question the model cannot answer as its authority asks has no route (GO6):

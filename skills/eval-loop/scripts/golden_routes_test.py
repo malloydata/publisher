@@ -400,6 +400,17 @@ class Undefined(UndefinedBase):
         self.look()
         self.assertEqual(self.golden(), before)
 
+    def test_a_look_the_server_did_not_answer_is_no_look(self):
+        """It was kept as "still undefined on this version", so nobody looked again."""
+        self.publish("total_sales")
+        good, self.answers[self.BEST] = self.answers[self.BEST], {"rows": [], "error": "timed out", "path": None}
+        before = self.golden()
+        res = self.look()
+        self.assertEqual((res["moved"], res["questions"][0]["state"], self.golden()), ([], "unchecked", before))
+        self.assertEqual(gr.routes_for(self.set, "hash-1"), {})
+        self.answers[self.BEST] = good
+        self.assertEqual(self.look()["moved"], ["best"])
+
     def test_what_cannot_be_known_new_needs_a_person(self):
         self.lacks()
         (self.set / gr.VERSIONS_FILE).unlink()   # pulled from a record that holds no fields
@@ -793,6 +804,83 @@ class Rerun(Checked):
         lines = gr.routes_for(self.set, "hash-3")
         self.assertEqual((lines["rev"]["routes"][0]["query"], lines["rev"]["by"]), (newer, "rerun from hash-2"))
         self.assertEqual(lines["count"]["by"], "rerun from hash-1")
+
+
+TIMED_OUT = {"rows": [], "error": "timed out", "path": None}
+
+
+class NoUsableAnswer(Checked):
+    """The server gave no usable answer to a route's query: nothing follows for the golden, the route or who is
+    asked, and the route is run again. Read as "does not run" or "gives another value" before."""
+
+    def line(self, qid="rev"):
+        return gr.routes_for(self.set, self.hash)[qid]
+
+    def status(self, qid="rev"):
+        return gr.cases_by_qid(self.set)[qid]["golden"]["status"]
+
+    def test_a_route_that_timed_out_is_not_written_again_and_runs_free_the_next_time(self):
+        good = self.answers[self.q_rev]
+        for err in (TIMED_OUT, {"rows": [], "error": "HTTP 503: down", "httpStatus": 503, "path": None},
+                    {"rows": [], "error": "HTTP 502: database down", "httpStatus": 502, "path": None}):
+            self.answers[self.q_rev] = err
+            res = gr.rerun(self.set, self.server)
+            self.assertEqual((res["unsettled"], res["ask"], res["actions"].get("rev")), (["rev"], [], None))
+            self.assertIn("could not be checked", res["flagged"][0])
+            [r] = self.line()["routes"]
+            # What it read when it last ran stays, so Score says a try cannot be judged and not that it missed.
+            self.assertEqual((r["state"], r["source"], r["fields"]), ("unchecked", "order_items", ["total_sales"]))
+            self.assertEqual(self.line()["state"], "none")
+        self.answers[self.q_rev] = good
+        res = gr.rerun(self.set, self.server)
+        self.assertEqual((res["carried"], res["unsettled"], self.line()["state"]), (["rev"], [], "reproduces"))
+
+    def test_a_route_that_differs_beside_one_that_timed_out_settles_nothing(self):
+        other = self.q_rev + " // b"
+        self.answers[other] = answer([{"revenue": 11.0}], measures=["total_sales"])
+        self.answers[self.q_rev] = TIMED_OUT
+        res = gr.check(self.set, self.reply(rev=[self.q_rev, other]), self.server)
+        self.assertEqual(([q["state"] for q in res["questions"]], self.line()["state"], self.status()),
+                         (["unchecked"], "none", "verified"))
+
+    def test_an_answer_from_another_model_is_not_read(self):
+        def moved(*a):
+            self.hash = "somebody-else"      # its port was taken, or it loaded other files, during the query
+            return answer([{"revenue": 11.0}], measures=["total_sales"])
+        with mock.patch.object(gr, "SEND", moved):
+            res = gr.check(self.set, self.reply(rev=[self.q_rev]), self.server)
+        self.assertEqual((res["questions"][0]["state"], self.status()), ("unchecked", "verified"))
+        self.assertIn("serves model version somebody-els", res["flagged"][0])
+
+    def cut(self, value, rows):
+        cases = [{**c, "golden": {**c["golden"], "kind": "rows", "value": value}} if c["qid"] == "rev" else c
+                 for c in CASES]
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+        self.answers[self.q_rev] = {**answer(rows, measures=["total_sales"]), "rowsCapped": len(rows)}
+        return gr.check(self.set, self.reply(rev=[self.q_rev]), self.server)["questions"][0]["state"]
+
+    def test_a_cut_result_does_not_put_the_golden_up_for_review(self):
+        three = [{"revenue": float(i)} for i in range(3)]
+        self.assertEqual((self.cut(three, three[:2]), self.status()), ("unchecked", "verified"))
+        # As many rows as the golden holds, and more may follow: not proven either.
+        self.assertEqual((self.cut(three, three), self.status()), ("unchecked", "verified"))
+        # More rows than the golden holds is another answer, whatever was left out.
+        self.assertEqual((self.cut(three[:1], three), self.status()), ("differs", "needs_review"))
+
+    def test_routes_written_again_that_could_not_be_run_are_kept_and_not_called_written(self):
+        self.answers[self.q_rev] = TIMED_OUT
+        agent = lambda text, **kw: mock.Mock(text=json.dumps(self.reply(rev=[self.q_rev])),  # noqa: E731
+                                             cost_usd=0.2, cost_estimated_usd=0.0, error=None)
+        with mock.patch.object(gr, "SPAWN", agent):
+            res = gr.rewrite(self.set, self.server, ["rev"], self.root / "w")
+        self.assertEqual((res["written"], res["not_written"]), ({}, ["rev"]))
+        self.assertTrue(gr.line_unsettled(self.line()))
+
+    def test_verify_counts_a_route_nobody_could_run_apart(self):
+        self.hash = "hash-1"
+        self.answers[self.q_rev] = TIMED_OUT
+        res = gr.verify(self.set, self.server)
+        self.assertEqual((res["changed"], len(res["unchecked"])), ([], 1))
 
 
 class Rewrite(Checked):
@@ -1696,8 +1784,9 @@ class Givens(Base):
             json.dumps({k: v for k, v in c.items() if k != "givens"}) + "\n" for c in cases))
         res = gr.check(self.set, self.reply(rev=[self.Q]), self.server)
         [said] = res["flagged"]
-        self.assertIn("rev: no route runs on this model: access to the source order_items was refused, so this says "
-                      "nothing of the value: the question sends no value for the given STORES.", said)
+        self.assertIn("rev: its routes could not be checked, which says nothing of them or of the golden: access to the "
+                      "source order_items was refused, so this says nothing of the value: the question sends no value "
+                      "for the given STORES.", said)
         self.assertEqual(gr.cases_by_qid(self.set)["rev"]["golden"]["status"], "verified")
 
     def test_a_changed_given_makes_a_stored_route_stale(self):

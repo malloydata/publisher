@@ -14395,15 +14395,16 @@ def first_routes(a, st: State, want: list[str], name: str, started: float, whose
     Returns None when too little of the turn's --minutes is left to start the call: the next turn makes
     it, and waits no further. Else {"want", "model": the served model's content hash, "why": what stopped
     it, "reply": the agent's saved reply, "carried": how many an earlier version's line settled, "actions":
-    {qid: what golden_rules.after_change says of its earlier routes}, "moved": the goldens whose undefined
+    {qid: what golden_rules.after_change says of its earlier routes}, "unsettled": the goldens whose routes the
+    server gave no usable answer to (golden_rules.unsettled): nobody is asked about them, "moved": the goldens whose undefined
     term the model now defines, "review": those of them a person must accept, "waiting": the goldens only a
     merged model can settle (golden_routes.awaits_merge) while the one served is not, "unmerged": why it is
     not}. Nobody is asked about those that wait, so nothing is paid for them. Nothing that goes wrong here
     stops the step."""
     from boxes import golden_rules
     import golden_routes
-    out: dict = {"want": want, "model": "", "why": "", "reply": None, "carried": 0, "actions": {}, "moved": [],
-                 "review": [], "waiting": [], "unmerged": None}
+    out: dict = {"want": want, "model": "", "why": "", "reply": None, "carried": 0, "actions": {}, "unsettled": [],
+                 "moved": [], "review": [], "waiting": [], "unmerged": None}
     if not want:
         return out
     store_first = lambda: store_set_routes(a, a.set_dir, st["target"], st.wf, only=want)  # noqa: E731
@@ -14428,13 +14429,17 @@ def first_routes(a, st: State, want: list[str], name: str, started: float, whose
         def without() -> list[str]:
             have = golden_routes.routes_for(a.set_dir, out["model"])
             return [q for q in want if q not in have or have[q].get("action") == golden_rules.AWAITING_REWRITE
-                    or (q in undefined and golden_rules.STILL_UNDEFINED not in have[q])]
+                    or (q in undefined and golden_rules.STILL_UNDEFINED not in have[q])
+                    or golden_routes.line_unsettled(have[q])]
         todo = without()
         if set(todo) & set(golden_routes.latest_routes(a.set_dir)):
             # What moved since is a model a person merged or published: no edit of this run is served here.
-            out["actions"] = golden_routes.rerun(a.set_dir, server, changed_by="person")["actions"]
+            again = golden_routes.rerun(a.set_dir, server, changed_by="person")
             left_ = without()
-            out["carried"], todo = len(todo) - len(left_), left_
+            out["actions"], out["carried"] = again["actions"], len(todo) - len(left_)
+            # Routes the server could not run are there already: writing them again would be paid for nothing.
+            out["unsettled"] = [q for q in left_ if q in again["unsettled"]]
+            todo = [q for q in left_ if q not in out["unsettled"]]
         if not todo:
             store_first()   # nothing to store twice: a turn cut off before it stored them is made good here
             return out
@@ -14466,7 +14471,8 @@ def first_routes(a, st: State, want: list[str], name: str, started: float, whose
         got = golden_routes.check(
             a.set_dir, {"questions": [q for q in reply["questions"] if isinstance(q, dict) and q.get("qid") in todo]},
             server, by=f"golden agent, for {whose}")
-        out.update(moved=got["moved"], review=got["review"])
+        out.update(moved=got["moved"], review=got["review"], unsettled=out["unsettled"] + [
+            q["qid"] for q in got["questions"] if q["kept"] and q["state"] == golden_rules.UNCHECKED])
         store_first()
     except (Exception, SystemExit) as exc:  # noqa: BLE001 -- the step goes on whatever fails here
         out["why"] = clip_line(str(exc) or type(exc).__name__).removeprefix("Refused: ")
@@ -14492,6 +14498,11 @@ def note_looked_fields(a, st: State, qids: list[str]) -> None:
 def first_routes_later(a, res: dict, qids: list[str]) -> str:
     """The command that has the routes of `qids` written or run later (qid_words)."""
     at = shlex.quote(str(a.set_dir))
+    if set(qids) & set(res["unsettled"]):
+        # Their routes are written and were not run: running them again is free.
+        rest = [q for q in qids if q not in res["unsettled"]]
+        return f"R exec -- SCRIPT golden_routes.py rerun --set {at} (free)" + (
+            f", and for the other {len(rest)}: {first_routes_later(a, {**res, 'unsettled': []}, rest)}" if rest else "")
     paid = {q.get("qid") for q in json.loads(res["reply"].read_text()).get("questions") or []
             if isinstance(q, dict)} if res["reply"] else set()
     # A saved reply is already paid for: `check` runs it for free.
@@ -14526,7 +14537,7 @@ def routes_before_baseline(a, st: State, started: float) -> bool:
         print(f"# a term a golden calls undefined stays so on the model served: {res['unmerged']}, then measure",
               file=sys.stderr)
     want = res["want"]
-    if not want or not (res["why"] or res["carried"] or res["reply"]):
+    if not want or not (res["why"] or res["carried"] or res["reply"] or res["unsettled"]):
         return True   # every golden has its line on this version already
     goldens = {c["qid"]: c.get("golden") or {} for c in set_store.read_cases(a.set_dir)}
     lines = golden_routes.routes_for(a.set_dir, res["model"]) if res["model"] else {}
@@ -14564,10 +14575,14 @@ def routes_before_baseline(a, st: State, started: float) -> bool:
             print(f"#   {q}: its earlier route gives another value on this model version. "
                   f"{golden_rules.CHANGE_ACTIONS[res['actions'][q]]}", file=sys.stderr)
     if by.get("none"):
-        print(f"#   not written: {res['why'].rstrip('.') or 'the golden agent gave no route that runs'}. The baseline goes on, "
+        why = res["why"].rstrip(".") or (UNSETTLED_WHY if res["unsettled"] else "the golden agent gave no route that runs")
+        print(f"#   {'not checked' if res['unsettled'] else 'not written'}: {why}. The baseline goes on, "
               f"and what search did for these reads undecided. To have them written later: "
               f"{first_routes_later(a, res, by['none'])}", file=sys.stderr)
     return True
+
+
+UNSETTLED_WHY = "the model server gave no usable answer for them, which says nothing of the goldens"
 
 
 def clip_line(text: str) -> str:
@@ -14616,7 +14631,7 @@ def routes_for_keys_words(a, res: dict) -> list[str]:
            + (f", {n('held back')} with a route that gives the value but not promoted (verify_goldens.py says why "
               f"above)" if n("held back") else "")]
     if by.get("unchecked"):
-        out += [f"not checked: {res['why'] or 'no route the golden agent wrote runs on the served model'}",
+        out += [f"not checked: {res['why'] or (UNSETTLED_WHY if res['unsettled'] else '') or 'no route the golden agent wrote runs on the served model'}",
                 f"to run them later: {later(by['unchecked'])}"]
     return out
 

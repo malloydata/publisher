@@ -154,6 +154,10 @@ A question has several routes (`golden_routes.py`): the golden agent's, a publis
 route's source where the same query gives the golden's value, and the source and fields a right answer's
 final query read. The last `reproduces` when a script finds the value, else it `runs`, marked
 `attested_by: judges`, and `R show` lists it. The same name on another source is not the field.
+A route is `unchecked` when the server gave no usable answer to its query: a timeout, a server or database
+fault, a refusal for access, a result cut off before it could be compared, or another model answering
+(`publisher_rest.outcome` tells them apart). That says nothing of the golden or the route. No golden changes,
+nobody is asked to write the route again because of it, and `golden_routes.py rerun` runs it again, free.
 
 The number is said in one sentence, per stored try (`score_rules.search_sentence`). The answer run's Score
 reads the same measure off its own agent's calls (`score_search.reading`), and reads a right try by its

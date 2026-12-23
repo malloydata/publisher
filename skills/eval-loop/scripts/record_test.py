@@ -7112,6 +7112,24 @@ class FirstRoutesTest(Base):
         self.assertEqual(self.asked, [self.want[-1:]])
         self.assertEqual(set(golden_routes.routes_for(self.set, "c0ffee")), set(self.want))
 
+    def test_routes_the_server_could_not_run_are_not_paid_for_again(self):
+        by = golden_routes.cases_by_qid(self.set)
+        for q in self.want:
+            golden_routes.write_line(self.set, by[q], {"qid": q, "model": "older", "state": "reproduces", "missing": [],
+                                                       "routes": [{"query": f"run: s -> {{ aggregate: n is total }} // {q}",
+                                                                   "state": "reproduces"}]})
+        self.begin()
+        with mock.patch.object(golden_routes, "SEND", lambda *a: {"rows": [], "error": "timed out", "path": None}):
+            self.assertEqual(self.R("measure")[0], 0)
+        self.assertEqual(self.asked, [])
+        self.assertIn("not checked: the model server gave no usable answer", self.err)
+        self.assertIn("golden_routes.py rerun --set", self.err)
+        # Each golden keeps its place in the score: nothing was learned about it.
+        self.assertEqual({c["golden"]["status"] for q, c in golden_routes.cases_by_qid(self.set).items()
+                          if q in self.want}, {"verified"})
+        golden_routes.rerun(self.set, golden_routes.Server(self.set), changed_by="person")
+        self.assertEqual({x["state"] for x in golden_routes.routes_for(self.set, "c0ffee").values()}, {"reproduces"})
+
     def test_routes_checked_against_a_golden_repaired_since_are_written_again(self):
         by = golden_routes.cases_by_qid(self.set)
         for q in self.want:
