@@ -1161,14 +1161,15 @@ paths:
         the newest materialization rolls a package back to the one before it,
         which reads nothing once its snapshot is expired.
 
-        Three warnings. On a catalog others write, a list of every snapshot your
+        Some warnings. On a catalog others write, a list of every snapshot your
         manifests do not name holds theirs, so own that catalog's retention.
         And a build in flight has committed a snapshot no manifest names yet, so
         take the list from the snapshots older than any running build. That
         build also reads snapshots, which can be older: never list the
         `extract.snapshot` of an entry it starts from (its base generation's, or
-        an upstream extract's), even once no manifest names it. A listed snapshot may carry a load's record and idempotency
-        key, which end with it.
+        an upstream extract's), even once no manifest names it. A listed
+        snapshot may carry a load's record and idempotency key, which end with
+        it.
 
         Repeating a call is safe: a listed id that is already expired comes back
         in `notFound`.

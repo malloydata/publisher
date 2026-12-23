@@ -596,6 +596,10 @@ reclaimed until their chain goes.
 On an admin-only server, beyond those two rules, the host's list is the only guard: it reads no manifest,
 so a snapshot a server still reads is protected only by not being listed. Before expiring:
 
+- Leave off the list every snapshot a stored or bound manifest names, and the `snapshot` each serving
+  replica's `/status` reports ([extracts.md](extracts.md)).
+- Leave off the snapshot with an address's newest fence epoch while an older owner may still run, or that
+  owner's build is no longer refused ([the fence](host-integration.md#the-fence-an-epoch-per-placement)).
 - After the last rebind, wait out running queries: the larger of `query.maxTimeoutMs`, `query.timeoutMs`
   and one hour. Keep the previous generation if you want to roll back to it.
 - Take the list from the snapshots older than any running build, which has committed one no manifest names

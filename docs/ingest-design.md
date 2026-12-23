@@ -339,12 +339,12 @@ sequenceDiagram
   - Every cut-off path (the catalog file cleanup, and `olderThan`, by that route or its deprecated
     `DELETE …/snapshots` alias) spares them, one function recognising an extract's tag or a pipeline record for both
     paths. DuckLake itself protects neither. Other snapshots may expire, since it keeps every file a remaining
-    snapshot references. The route ships today without either protection of pipeline snapshots; D1 adds both.
+    snapshot references. The route protects no pipeline snapshot today; D1 adds that.
   - The host alone decides what is in use, and its list must not race a publish, a bind, or a run whose manifest it has
     not stored yet; a snapshot that a running build's input manifest names stays off it too. A replica may still read
     the snapshot an entry has just left, and a snapshot's age is its commit's, so the host keeps that one off the list
     for as long as a replica may read it.
-  - The snapshot list pages with `before=<snapshot id>` (proposed), so the host reaches every snapshot and not only the
+  - The snapshot list pages with `before=<snapshot id>`, so the host reaches every snapshot and not only the
     newest 1,000. A listed snapshot that a load wrote carries its load record's `table` (proposed), so the host can tell
     which table's next snapshot replaced it from one read of the catalog. A table's own load list would take a call per
     table, and can't say whose snapshot an unknown one is.
