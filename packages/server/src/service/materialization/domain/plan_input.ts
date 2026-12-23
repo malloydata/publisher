@@ -124,6 +124,12 @@ export interface BuildPlanPackage {
    /** The stored sources over extract readers its scan found; none when absent. */
    extractReaderStored?(): Promise<readonly ExtractReaderStoredSource[]>;
    getModelPaths(): string[];
+   /**
+    * The model files a published version refused because they did not
+    * compile: each answers 409, so the plan leaves its sources out
+    * (`model_refused`) and never compiles it. Absent: none.
+    */
+   refusedModelPaths?(): ReadonlySet<string>;
    getPackagePath(): string;
    getMalloyConfig(): MalloyConfig;
    /**

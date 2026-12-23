@@ -29,7 +29,10 @@ import type { ExtractReaderStoredSource } from "../domain/plan_input";
 import { namesExtractAddress } from "../domain/extract_generation";
 import { refusalKey } from "./refusal";
 import { isFailedRead, type RefusedReason } from "../domain/types";
+import { withheldFatalMessage } from "../../../duckdb_fatal";
 import { errorCodeOf } from "../../../error_code";
+import { errMessage } from "../../../utils";
+import { BuildCancelledError } from "../domain/build_cancelled";
 import { stepsOutside } from "../../../path_safety";
 import type { KeyCheckCompiler } from "../domain/key_check";
 import {
@@ -251,6 +254,8 @@ import {
 } from "../domain/target_containers";
 import {
    edgesBySourceID,
+   EVERY_SOURCE,
+   type FailedModelPlan,
    materializePlansOf,
    type CompiledBuildPlan as PlannedBuild,
    type ServedThroughFreshness,
@@ -295,6 +300,7 @@ import {
 } from "./plan_layers";
 import {
    finalizeOmissions,
+   omittedFromFile,
    type Omission,
    type OmittedSourceReason,
    UPSTREAM_CHECK_INCOMPLETE,
@@ -552,6 +558,8 @@ export interface BuildPlanParts {
    servedThroughFreshness: Record<string, ServedThroughFreshness>;
    /** See {@link CompiledBuildPlan.addressReads}: every model's. */
    addressReads: Record<string, AddressReads>;
+   /** See {@link CompiledBuildPlan.failedModels}. */
+   failedModels?: FailedModelPlan[];
 }
 
 export function emptyBuildPlanParts(): BuildPlanParts {
@@ -596,6 +604,9 @@ export function mergeBuildPlanParts(
    Object.assign(into.servedThroughFreshness, from.servedThroughFreshness);
    for (const [sourceID, reads] of Object.entries(from.addressReads)) {
       into.addressReads[sourceID] ??= reads;
+   }
+   if (from.failedModels) {
+      into.failedModels = [...(into.failedModels ?? []), ...from.failedModels];
    }
 }
 
@@ -1562,6 +1573,160 @@ export async function collectModelBuildPlan(
 type CollectArgs = Parameters<typeof collectModelBuildPlan>[1];
 
 /**
+ * One model's plan parts, a failure outside its contained legs
+ * (leg_containment.ts) included: it costs that file's sources, which are
+ * reported as omitted, and never the other files' plan, unless keeping those
+ * could answer wrongly ({@link assertRestCanBeKept}). A cancelled build is
+ * no failure: it propagates.
+ */
+export async function collectContainedModelPlan(
+   args: CollectArgs,
+): Promise<BuildPlanParts> {
+   const parts = emptyBuildPlanParts();
+   try {
+      await collectModelBuildPlan(parts, args);
+      return parts;
+   } catch (error) {
+      if (error instanceof BuildCancelledError) throw error;
+      return failedModelParts(parts, args, error);
+   }
+}
+
+/**
+ * What a model file whose planning threw leaves in the plan: no table, its
+ * files omitted, and the facts other files' answers depend on. Those are the
+ * invalid annotations it was found to carry, which still fail the load; what
+ * its access decisions read, every stored source when that cannot be told;
+ * and the files it imports, for {@link assertRestCanBeKept}.
+ */
+function failedModelParts(
+   collected: BuildPlanParts,
+   args: CollectArgs,
+   error: unknown,
+): BuildPlanParts {
+   const { modelPath } = args;
+   const parts = emptyBuildPlanParts();
+   parts.modelGateLines = collected.modelGateLines;
+   for (const finding of [
+      ...collected.annotationFindings.filter((f) => f.outcome === "malformed"),
+      ...invalidIncrementalFindings(collected.tables),
+   ]) {
+      addAnnotationFinding(parts, finding);
+   }
+   try {
+      addAccessReads(parts, args.malloyModel);
+   } catch {
+      parts.accessReads = [EVERY_SOURCE];
+   }
+   parts.omittedSources.push(
+      ...modelFileOmissions(authorModelHref(args), "model_plan_failed"),
+   );
+   const imports = importedFilesOf(args.malloyModel);
+   parts.failedModels = [
+      {
+         modelPath,
+         message: withheldFatalMessage(error) ?? errMessage(error),
+         ...(imports ? { imports } : {}),
+      },
+   ];
+   // Its shared companion is kept as it is: a downstream in another file
+   // reads its edge to this file's table there, and is refused for the
+   // omission (`overMissingUpstreams`), whichever file is collected first.
+   reportPlanDiagnostic(
+      "error",
+      "model_plan_failed",
+      "Planning a model file failed; its sources are left out of the build plan",
+      { modelPath, code: errorCodeOf(error) },
+   );
+   return parts;
+}
+
+/**
+ * The omissions that stand for every source of the model file at `href`: the
+ * file, and its generated persisted-view and rollup files.
+ */
+export function modelFileOmissions(
+   href: string,
+   reason: Extract<OmittedSourceReason, "model_plan_failed" | "model_refused">,
+): Omission[] {
+   return [href, persistedViewCompanionHref(href), rollupFileOf(href)].flatMap(
+      (file) => omittedFromFile(file, undefined, reason),
+   );
+}
+
+/** The URL of the generated rollup file of the model file at `href`. */
+function rollupFileOf(href: string): string {
+   return (
+      rollupCompanionURLOf(href)?.href ?? `${href}${ROLLUP_COMPANION_SUFFIX}`
+   );
+}
+
+/**
+ * The `overlayKey` of every file `model` imports, at any depth, from the
+ * `{url: subtree}` tree its compile records; undefined when it records none
+ * that can be read.
+ */
+function importedFilesOf(model: MalloyModel): string[] | undefined {
+   const out = new Set<string>();
+   const visit = (tree: unknown): void => {
+      for (const [url, imported] of Object.entries(tree as object)) {
+         out.add(overlayKey(url));
+         if (imported && typeof imported === "object") visit(imported);
+      }
+   };
+   try {
+      const tree: unknown = modelDefOfModel(model).dependencies;
+      if (!tree || typeof tree !== "object") return undefined;
+      visit(tree);
+   } catch {
+      return undefined;
+   }
+   return [...out].sort();
+}
+
+/**
+ * Throw, naming the file, when a model file's failed planning cannot be
+ * contained to it. The file compiled, so it is still served, and a source of
+ * it that extends a stored source of a file it imports is answered from that
+ * table; whether the freshness it declares allows that was not checked
+ * ({@link recordServedThroughFreshness}). So the rest of the plan is kept
+ * only when no file it imports plans a table: a wrong answer is worse than
+ * no table.
+ */
+function assertRestCanBeKept(parts: BuildPlanParts): void {
+   if (!parts.failedModels?.length) return;
+   const planned = Object.keys(parts.tables).flatMap((sourceID) => {
+      const url = parseSourceID(sourceID)?.url;
+      return url === undefined ? [] : [overlayKey(url)];
+   });
+   for (const { modelPath, message, imports } of parts.failedModels) {
+      // A table of a generated file (`<model>.preaggregate.malloy`) is its
+      // model file's.
+      const reached =
+         imports === undefined
+            ? planned.length > 0
+            : imports.some((file) =>
+                 planned.some(
+                    (url) => url === file || url.startsWith(`${file}.`),
+                 ),
+              );
+      if (!reached) continue;
+      reportPlanFailedOnModel(modelPath);
+      throw new Error(`${modelPath}: ${message}`);
+   }
+}
+
+/** Name, for the log and the caller, the one model file a whole plan failed on. */
+export function reportPlanFailedOnModel(modelPath: string): void {
+   reportPlanDiagnostic(
+      "error",
+      "plan_failed_on_model",
+      "The build plan could not be derived because of one model file",
+      { modelPath },
+   );
+}
+
+/**
  * The model file's own `## freshness` group (or
  * `## materialization.freshness`), which is no longer read: a table's
  * freshness is its own declaration, else the package default
@@ -2344,9 +2509,7 @@ async function collectGeneratedTables(
          run,
       );
    const viewFile = persistedViewCompanionHref(modelHref);
-   const rollupFile =
-      rollupCompanionURLOf(modelHref)?.href ??
-      `${modelHref}${ROLLUP_COMPANION_SUFFIX}`;
+   const rollupFile = rollupFileOf(modelHref);
    let materialized: MaterializedBases | undefined;
    {
       const mat = await leg("materialize", modelHref, () =>
@@ -3350,6 +3513,7 @@ export async function finishPackagePlan(
       storedAddressPort,
       ...finish
    } = ctx;
+   assertRestCanBeKept(parts);
    const connections = await resolvePackageConnections(
       { getMalloyConnection },
       parts.builds.map((b) => b.connectionName),
@@ -3573,6 +3737,13 @@ export function derivePackagePlan(
       persistedQueries: compiled.persistedQueries ?? {},
       refusalNotices,
       neverLiveUnknown,
+      ...(compiled.failedModels?.length
+         ? {
+              failedModels: compiled.failedModels.map(
+                 ({ modelPath, message }) => ({ modelPath, message }),
+              ),
+           }
+         : {}),
       refusedRollups: refusedRollupsOf(plan, compiled.tables),
       databaseSourceEligibility: collectDatabaseSourceEligibility(
          compiled,

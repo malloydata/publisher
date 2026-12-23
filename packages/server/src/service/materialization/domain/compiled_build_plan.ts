@@ -194,6 +194,25 @@ export interface CompiledBuildPlan<Finding = unknown> {
     * them (`freshness-key-on-follower`). Absent: none.
     */
    servedThroughFreshness?: Readonly<Record<string, ServedThroughFreshness>>;
+   /**
+    * The model files whose planning failed outside its contained legs, in
+    * model order: each one's sources are in `omittedSources`, and the rest
+    * of the plan is kept. Absent: none.
+    */
+   failedModels?: readonly FailedModelPlan[];
+}
+
+/** One {@link CompiledBuildPlan.failedModels} entry. */
+export interface FailedModelPlan {
+   /** The package-relative model path. */
+   modelPath: string;
+   /** The failure's message; a DuckDB crash's text is withheld. */
+   message: string;
+   /**
+    * The URL (`overlayKey`) of every file it imports, at any depth;
+    * undefined when that could not be read.
+    */
+   imports?: readonly string[];
 }
 
 /** One {@link CompiledBuildPlan.servedThroughFreshness} entry. */

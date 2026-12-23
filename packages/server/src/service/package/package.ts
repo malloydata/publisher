@@ -529,6 +529,12 @@ export const MODEL_RECOMPILE_FAILED = "model-recompile-failed";
  */
 export const PLAN_REDERIVE_FAILED = "materialization-plan-rederive-failed";
 
+/** The code of the finding for a build plan that could not be derived. */
+const BUILD_PLAN_UNAVAILABLE_CODE = "build-plan-unavailable";
+
+/** The code of the finding for a build plan that left model files out. */
+const BUILD_PLAN_INCOMPLETE_CODE = "build-plan-incomplete";
+
 /**
  * How long after a failed {@link Package.replanWhereDefinitionChanged} the
  * same addresses wait before they are re-derived again, doubling with each
@@ -3151,7 +3157,7 @@ export class Package implements LoadGatedPackage {
          (f) => f.code !== "load-nothing-servable",
       );
       if (
-         (this.refusedInputCount() > 0 || this.refusedModelCount() > 0) &&
+         (this.refusedInputCount() > 0 || this.refusedModelPaths().size > 0) &&
          this.servesNothing()
       ) {
          this.inputFindings.push(
@@ -3170,12 +3176,14 @@ export class Package implements LoadGatedPackage {
    }
 
    /** The model files an accepted version's load refused (`MODEL_REFUSED`). */
-   private refusedModelCount(): number {
-      let n = 0;
-      for (const model of this.models.values()) {
-         if (model.getCompilationError() instanceof ModelRefusedError) n++;
+   public refusedModelPaths(): ReadonlySet<string> {
+      const refused = new Set<string>();
+      for (const [modelPath, model] of this.models) {
+         if (model.getCompilationError() instanceof ModelRefusedError) {
+            refused.add(modelPath);
+         }
       }
-      return n;
+      return refused;
    }
 
    /**
@@ -3201,7 +3209,7 @@ export class Package implements LoadGatedPackage {
             }
          }
       }
-      if (total === 0) return this.refusedModelCount() > 0;
+      if (total === 0) return this.refusedModelPaths().size > 0;
       return this.refusedSources().length >= total;
    }
 
@@ -4241,7 +4249,7 @@ export class Package implements LoadGatedPackage {
             }),
          ),
          ...this.mz.warnings(this.annotationNearMissWarnings()),
-         ...this.planUnavailableWarnings(),
+         ...this.planFailureWarnings(),
          ...this.definitionReplanWarnings(),
          // Not in exploresWarnings: an import-only file must not block publish.
          ...this.emptyDiscoveryWarnings(),
@@ -4526,52 +4534,109 @@ export class Package implements LoadGatedPackage {
    }
 
    /**
-    * The warning of a package whose build plan could not be derived, at load
-    * or after a connection edit, so it never reads as one with nothing to
-    * build. `model` is the file it failed on, when the failure names one. A
-    * version holding a refused file (`refuseFailedModels`) fails on that
-    * file's compile error, which quotes its source: fixed words then, as its
-    * `inputFindings` are.
+    * The findings of a build plan that could not be derived, or that left
+    * model files out, at load or after a connection edit, so neither reads
+    * as a package with nothing to build:
+    *
+    *  - `build-plan-unavailable` (`error`): there is no plan. `model` is
+    *    the file it failed on, when the failure names one.
+    *  - `build-plan-incomplete`: the plan lacks a file's sources. One
+    *    `error` per file whose planning failed; one `warn` for the files a
+    *    version refused, in fixed words, since `inputFindings` reports each.
+    *
+    * None names or quotes what the package does not publish
+    * ({@link visiblePlanFailure}).
     */
-   private planUnavailableWarnings(): ApiPackageWarning[] {
-      if (!this.mz.plan.failed) return [];
-      const unknown =
-         "The package's build plan could not be derived, so what it stores " +
-         "is unknown, not empty: ";
-      if (this.refusedModelCount() > 0) {
+   private planFailureWarnings(): ApiPackageWarning[] {
+      const version = this.getVersionId() !== undefined;
+      const again = version
+         ? "A connection edit that fixes the cause derives it again; " +
+           "for any other cause, publish a new version."
+         : "It is derived again when a connection edit fixes the " +
+           "cause, or when you reload the package.";
+      if (this.mz.plan.failed) {
+         const { model, text } = this.visiblePlanFailure(
+            this.mz.plan.lastDerivationError() ?? "its cause is unknown",
+         );
          return [
             {
+               ...(model !== undefined ? { model } : {}),
+               code: BUILD_PLAN_UNAVAILABLE_CODE,
                message:
-                  `${unknown}a model file did not compile and was refused, as ` +
-                  `inputFindings reports on the publish answer and on ` +
-                  `GET /status. A published version never changes: publish a ` +
-                  `new version in which every file compiles.`,
-               severity: "warn",
+                  "The package's build plan could not be derived, so what it " +
+                  `stores is unknown, not empty: ${text}. ${again}`,
+               severity: "error",
             },
          ];
       }
-      const error = callerVisibleText(
-         redactSecrets(
-            this.mz.plan.lastDerivationError() ?? "its cause is unknown",
-         ),
-         this.packagePath,
-      );
-      const model = [...this.models.keys()].find((modelPath) =>
-         error.startsWith(`${modelPath}: `),
-      );
-      return [
-         {
-            ...(model !== undefined ? { model } : {}),
-            message:
-               `${unknown}${error.replace(/\.$/, "")}. ` +
-               (this.getVersionId() !== undefined
-                  ? "A connection edit that fixes the cause derives it again; " +
-                    "for any other cause, publish a new version."
-                  : "It is derived again when a connection edit fixes the " +
-                    "cause, or when you reload the package."),
-            severity: "warn",
+      const warnings = this.mz.plan.failedModels.map(
+         ({ modelPath, message }): ApiPackageWarning => {
+            const { model, text } = this.visiblePlanFailure(
+               `${modelPath}: ${message}`,
+               modelPath,
+            );
+            return {
+               ...(model !== undefined ? { model } : {}),
+               code: BUILD_PLAN_INCOMPLETE_CODE,
+               message:
+                  "The package's build plan leaves out the sources of a model " +
+                  "file that could not be planned, so they are answered live " +
+                  `and not built: ${text}. The rest of the plan is kept. ${again}`,
+               severity: "error",
+            };
          },
-      ];
+      );
+      if (this.refusedModelPaths().size > 0) {
+         warnings.push({
+            code: BUILD_PLAN_INCOMPLETE_CODE,
+            message:
+               "The package's build plan leaves out every model file that did " +
+               "not compile and was refused, as inputFindings reports on the " +
+               "publish answer and on GET /status. The rest of the plan is " +
+               "kept. A published version never changes: publish a new " +
+               "version in which every file compiles.",
+            severity: "warn",
+         });
+      }
+      return warnings;
+   }
+
+   /**
+    * What a caller may read of `error`, a plan derivation's failure, which
+    * starts with `<model path>: ` when it is one file's. Any error text can
+    * name or quote any file of the package, so it is shown only when the
+    * package publishes every file; with a surface (`index.malloy`, or the
+    * deprecated `explores`), only a published file is named. The rest is in
+    * the server log.
+    */
+   private visiblePlanFailure(
+      error: string,
+      failed: string | undefined = [...this.models.keys()].find((modelPath) =>
+         error.startsWith(`${modelPath}: `),
+      ),
+   ): { model?: string; text: string } {
+      if (!this.exploreSet()) {
+         return {
+            ...(failed !== undefined ? { model: failed } : {}),
+            text: callerVisibleText(
+               redactSecrets(error),
+               this.packagePath,
+            ).replace(/\.$/, ""),
+         };
+      }
+      if (failed === undefined) {
+         return { text: "the server log has the error's code" };
+      }
+      return this.isListedModelPath(failed) || this.isServedReport(failed)
+         ? {
+              model: failed,
+              text: `${failed} failed; the server log has the error's code`,
+           }
+         : {
+              text:
+                 "a model file the package does not publish failed; the " +
+                 "server log names it",
+           };
    }
 
    /**
@@ -4591,7 +4656,7 @@ export class Package implements LoadGatedPackage {
                `A run found ${failure.sources.join(", ")} compiling to another ` +
                `address than the build plan names (what it reads changed at ` +
                `its origin), and the plan could not be derived again: ` +
-               `${failure.error.replace(/\.$/, "")}. The plan in force ` +
+               `${this.visiblePlanFailure(failure.error).text}. The plan in force ` +
                `keeps serving, so runs ` +
                `dispatched from it fail definition_changed until a reload, or ` +
                `a later such run, derives it.`,

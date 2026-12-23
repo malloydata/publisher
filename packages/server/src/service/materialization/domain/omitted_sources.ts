@@ -41,6 +41,10 @@ export const OMITTED_SOURCE_REASONS = [
    "rollup_companion_blanking_failed",
    "materialize_companion_failed",
    "persisted_view_companion_failed",
+   // Planning a model file failed outside its companions.
+   "model_plan_failed",
+   // A published version refused the model file: it did not compile.
+   "model_refused",
    // No content address: a source on another connection compiles to it.
    "address_shared_across_connections",
    // No content address: it reads a source left out for that.

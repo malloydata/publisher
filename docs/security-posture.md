@@ -489,8 +489,10 @@ Concretely:
   itself. The full text, bucket and path included, is in the server
   log.
 - **A package's warnings can quote its model source.** Some `warnings` on the package read carry a
-  compile error's text, which can quote the line of the model it is about. The warning that the build
-  plan could not be derived is one of them; when a model file was refused, it uses fixed words instead.
+  compile error's text, which can quote the line of the model it is about. The findings that the
+  build plan could not be derived, or leaves a model file out, are among them; when a model file was
+  refused, or the package has a published surface, they use fixed words instead and name no file the
+  package does not publish.
   A gateway that lets a user query a package but not read its models should withhold the package's
   `warnings` from that user.
 - **A storage destination keeps signed request headers in DuckDB's in-memory log by default.** To

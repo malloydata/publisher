@@ -137,7 +137,7 @@ import { recordConnectionType } from "../../connections/connection_type";
 import type { EligibilityRefusals } from "../../materialization/domain/package_plan";
 import type { PlanDiagnostic } from "../../materialization/domain/plan_diagnostic";
 import {
-   collectModelBuildPlan,
+   collectContainedModelPlan,
    modelPlanArgs,
    collectPlanDiagnostics,
    derivePackagePlan,
@@ -1556,16 +1556,8 @@ interface LoadContext {
     * package's plan and shared by every model it collects.
     */
    crossFileCompanions?: CrossFileCompanions;
-   /** Each model's position in the package's model order. */
-   modelOrder: Map<string, number>;
    /** A model failed in a load that wants a plan, which fails anyway; stop the work. */
    failed: boolean;
-   /**
-    * The first model, in model order, whose plan parts could not be
-    * collected. Earlier models keep collecting so the reported failure is the
-    * one the main thread's model-by-model derivation would report.
-    */
-   planError?: { order: number; message: string };
    /** When the first model's plan collection started. */
    planStart?: number;
    /** A model reached its plan parts past the soft deadline; the main thread derives the plan. */
@@ -1819,12 +1811,10 @@ async function prepareForMainThread(
          ? digestRenderTagResults(renderTagResults)
          : undefined;
 
-   const order = load.modelOrder.get(modelPath) ?? 0;
    let wantsPlan =
       load.planParts !== undefined &&
       !load.failed &&
-      !load.planLeftToMainThread &&
-      !(load.planError && load.planError.order < order);
+      !load.planLeftToMainThread;
    if (wantsPlan && pastDeadline()) {
       load.planLeftToMainThread = true;
       wantsPlan = false;
@@ -1851,37 +1841,34 @@ async function prepareForMainThread(
    } else if (wantsPlan) {
       load.planStart ??= performance.now();
       try {
-         const parts = emptyBuildPlanParts();
-         await collectPlanDiagnostics((load.planDiagnostics ??= []), () =>
-            collectModelBuildPlan(
-               parts,
-               modelPlanArgs(
-                  {
-                     modelPath,
-                     packagePath: job.packagePath,
-                     materializer,
-                     malloyModel: model.model,
-                     runtime: model.runtime,
-                     getRuntime: companionRuntime,
-                  },
-                  // A load has no bind, so it has no bound inputs: what an
-                  // absent one means is the plan's (`BuildPlanPackage`).
-                  {},
-                  {
-                     crossFileCompanions: (load.crossFileCompanions ??=
-                        newCrossFileCompanions()),
-                  },
+         // A failure to plan the file is contained in its parts.
+         const parts = await collectPlanDiagnostics(
+            (load.planDiagnostics ??= []),
+            () =>
+               collectContainedModelPlan(
+                  modelPlanArgs(
+                     {
+                        modelPath,
+                        packagePath: job.packagePath,
+                        materializer,
+                        malloyModel: model.model,
+                        runtime: model.runtime,
+                        getRuntime: companionRuntime,
+                     },
+                     // A load has no bind, so it has no bound inputs: what an
+                     // absent one means is the plan's (`BuildPlanPackage`).
+                     {},
+                     {
+                        crossFileCompanions: (load.crossFileCompanions ??=
+                           newCrossFileCompanions()),
+                     },
+                  ),
                ),
-            ),
          );
          load.planParts?.set(modelPath, parts);
-      } catch (error) {
-         if (!load.planError || order < load.planError.order) {
-            load.planError = {
-               order,
-               message: `${modelPath}: ${errMessage(error)}`,
-            };
-         }
+      } catch {
+         // Not contained: the main thread derives the plan, and reports it.
+         load.planLeftToMainThread = true;
       } finally {
          sendPlanFindings(job.requestId, load);
       }
@@ -2119,7 +2106,6 @@ async function loadPackage(
       planParts: job.computeBuildPlan
          ? new Map<string, BuildPlanParts>()
          : undefined,
-      modelOrder: new Map(modelPaths.map((modelPath, i) => [modelPath, i])),
       failed: false,
       planLeftToMainThread: false,
       provisionalEntities: queryBoundaryActive(packageMetadata),
@@ -3104,7 +3090,6 @@ async function finishWorkerBuildPlan(
    // The models' findings, then the tail's.
    const diagnostics = load.planDiagnostics ?? [];
    try {
-      if (load.planError) throw new Error(load.planError.message);
       const parts = emptyBuildPlanParts();
       for (const modelPath of modelPaths) {
          if (!modelPath.endsWith(MODEL_FILE_SUFFIX)) continue;

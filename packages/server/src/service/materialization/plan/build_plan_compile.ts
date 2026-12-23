@@ -20,12 +20,17 @@ import type { PlanDiagnostic } from "../domain/plan_diagnostic";
 import { modelDefOf, primaryKeyOf } from "../../model/ir/compiled_model";
 import { MODEL_FILE_SUFFIX } from "../../../constants";
 import type { PackageAnnotationFinding } from "../../core/annotations/annotation_reader";
+import * as path from "path";
+import { pathToFileURL } from "url";
 import {
-   collectModelBuildPlan,
+   collectContainedModelPlan,
+   mergeBuildPlanParts,
+   modelFileOmissions,
    modelPlanArgs,
    derivePackagePlan,
    emptyBuildPlanParts,
    finishPackagePlan,
+   reportPlanFailedOnModel,
    type BuildPlanParts,
    type FinishedBuildPlan,
    type TargetContainerPlanReader,
@@ -184,7 +189,10 @@ async function compileRunKeyChecks(
 
 /**
  * Collect every `.malloy` model's plan parts on this thread, in model order;
- * with `keyChecks`, also what a run's key checks read.
+ * with `keyChecks`, also what a run's key checks read. A file the package
+ * refused is left out without being compiled. Any other file that does not
+ * compile fails the whole plan, its error as thrown: its last good model may
+ * still be serving, with gates and joins this compile cannot see.
  */
 async function collectPackageParts(
    pkg: BuildPlanPackage,
@@ -195,11 +203,22 @@ async function collectPackageParts(
    const yielder = createEventLoopYielder();
    // One compile of each cross-file parent's file for the whole plan.
    const crossFileCompanions = newCrossFileCompanions();
+   const refused = pkg.refusedModelPaths?.();
    for (const modelPath of pkg.getModelPaths()) {
       // Only `.malloy` models declare persist sources. A `.malloynb` notebook
       // parses as a flat model and throws on its `>>>` cell delimiter, which
       // would abort the whole plan.
       if (!modelPath.endsWith(MODEL_FILE_SUFFIX)) continue;
+      if (refused?.has(modelPath)) {
+         parts.omittedSources.push(
+            ...modelFileOmissions(
+               pathToFileURL(path.resolve(pkg.getPackagePath(), modelPath))
+                  .href,
+               "model_refused",
+            ),
+         );
+         continue;
+      }
       // Each compile below is a long synchronous stretch; give the event loop
       // a turn between models so requests are not held for the whole plan.
       // Checked after the yield, so a cancel that lands during it is seen.
@@ -213,11 +232,20 @@ async function collectPackageParts(
       );
       // The gate classification needs the SAME live materializer that
       // compiled this model (see `classifyPersistSourceGate`).
-      const { runtime, materializer } = await authorFiles.loadModel();
-      const malloyModel = await materializer.getModel();
+      const { runtime, materializer, malloyModel } = await (async () => {
+         try {
+            const loaded = await authorFiles.loadModel();
+            return {
+               ...loaded,
+               malloyModel: await loaded.materializer.getModel(),
+            };
+         } catch (error) {
+            reportPlanFailedOnModel(modelPath);
+            throw error;
+         }
+      })();
       if (keyChecks) addKeyCheckInputs(keyChecks, malloyModel, materializer);
-      await collectModelBuildPlan(
-         parts,
+      const own = await collectContainedModelPlan(
          modelPlanArgs(
             {
                modelPath,
@@ -235,6 +263,7 @@ async function collectPackageParts(
             },
          ),
       );
+      mergeBuildPlanParts(parts, own);
    }
    return parts;
 }
