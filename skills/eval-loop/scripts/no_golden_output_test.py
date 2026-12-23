@@ -52,12 +52,12 @@ CASES = [
      "golden": {"kind": "scalar", "status": "provisional", "value": {"n": SCALAR},
                 "canonicalQuery": "run: s -> { aggregate: n }", "rubric": f"Correct if it says {RUBRIC_FIGURE}.",
                 "verification": {"verifyQuery": "run: s -> { aggregate: n is count() }",
-                                 "primaryAxis": "the measure", "variesAxis": "a count"}}},
+                                 "note": "by the measure"}}},
     {"qid": "q-rows", "question": "Which?", "split": "holdout",
      "golden": {"kind": "rows", "status": "provisional", "value": [{"name": ROW_NAME, "n": ROW_COUNT}],
                 "canonicalQuery": "run: s -> { group_by: name; aggregate: n }",
                 "verification": {"verifyQuery": "run: s -> { group_by: name; aggregate: n is count() }",
-                                 "primaryAxis": "the measure", "variesAxis": "a count"}}},
+                                 "note": "by the measure"}}},
 ]
 
 
@@ -103,9 +103,10 @@ class NoGoldenIsPrinted(unittest.TestCase):
     def test_verify_goldens_prints_statuses_and_ids_only(self):
         r, text = self.verify()
         self.assertNoGolden(text)
-        # It still says what happened to each question, by id.
+        # It still says what happened to each question, by id, and how many held-out ones there were.
         self.assertRegex(text, r"DIFF\s+q-scalar")
-        self.assertRegex(text, r"OK\s+q-rows")
+        self.assertRegex(text, r"held out: ok 1")
+        self.assertNotIn("q-rows", text)
         self.assertEqual(r["drifted"], 1)
 
     def test_verify_goldens_shows_the_values_to_a_person_who_asks(self):
@@ -130,7 +131,7 @@ class NoGoldenIsPrinted(unittest.TestCase):
         answers = iter([{"golden": CASES[0]["golden"]}, {"golden": CASES[1]["golden"]}])
 
         def spawn(prompt, **kw):
-            r = mock.Mock()
+            r = mock.Mock(cost_estimated_usd=0.0)
             r.text = json.dumps(next(answers))
             return r
         served = {"api/v0/environments/demo/packages/t-opt/models": [{"path": "truth/truth.malloy"}],
@@ -139,6 +140,7 @@ class NoGoldenIsPrinted(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if not k.startswith("EVAL_TRUTH_")}
         with mock.patch.object(publisher_rest, "get_json", lambda base, path: served[path]), \
                 mock.patch.object(derive_keys.agent_harness, "spawn_agent", spawn), \
+                mock.patch.object(derive_keys, "split_for", side_effect=["dev", "holdout"] * 4), \
                 mock.patch.dict(os.environ, env, clear=True):
             rc, text = captured(lambda: derive_keys.main([
                 "--candidates", str(self.tmp / "candidates.jsonl"), "--set", str(self.tmp / "out"), "--source", "logs",
@@ -147,6 +149,12 @@ class NoGoldenIsPrinted(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertNoGolden(text)
         self.assertIn('"key": 2', text)
+        # The held-out one is counted: what became of it is never beside its id.
+        by = {c["split"]: c["qid"] for f in self.tmp.rglob("new_cases.jsonl")
+              for c in map(json.loads, f.read_text().splitlines())}
+        self.assertIn(by["dev"], text)
+        self.assertNotIn(by["holdout"], text)
+        self.assertIn("1 held out", text)
         # The goldens were written to the file a person or the next script reads.
         written = "".join(p.read_text() for p in self.tmp.rglob("new_cases.jsonl"))
         self.assertIn(ROW_NAME, written)

@@ -106,13 +106,13 @@ class Mode(unittest.TestCase):
             return improve_exit
 
         def accept(*args):
-            out = self.root / "w" / "acceptances"
-            out.mkdir(parents=True, exist_ok=True)
+            out = pathlib.Path(args[args.index("--result") + 1])
+            out.parent.mkdir(parents=True, exist_ok=True)
             # A whole result, as accept.py writes one: every rule of the keep rule, and the Comparison it read.
             rules = {k: {"ok": True, "detail": "holds"} for k in (
                 "twice", "targets tried", "regressions", "no held-out question broke", "both splits", "one change")}
             rules["score rises"] = {"ok": accepted, "detail": "net +1" if accepted else "net -1"}
-            (out / "1.json").write_text(json.dumps({
+            out.write_text(json.dumps({
                 "result": "kept" if accepted else "dropped",
                 "reason": "keep_rule_held" if accepted else "score_rises",
                 "baseline": "night", "candidates": ["a", "b"],
@@ -157,6 +157,20 @@ class Mode(unittest.TestCase):
         R = FakeRoutine(self.cfg, "night", {**on, "improve": priced, "run": run})
         r = im.improve_quality(R)
         self.assertEqual((r["edits"][0]["costUsd"], r["costUsd"]), (2.5, 2.5))
+
+    def test_a_check_that_wrote_no_result_never_takes_another_edit_s(self):
+        """The newest file in acceptances/ was read in its place, so an edit was committed on another's `kept`."""
+        on = self.steps()
+        other = self.root / "w" / "acceptances" / "other-c1-0.json"
+        on["accept"]("--result", str(other))
+        attempts.path(self.cfg.set_dir).unlink()   # only its result is wanted, not a line in this repository
+        for left in (None, "night-c1-0.json"):   # nothing of this edit's, or what an earlier try of it left
+            with self.subTest(left):
+                if left:
+                    (other.parent / left).write_text(other.read_text())
+                r = im.improve_quality(FakeRoutine(self.cfg, "night", {**on, "accept": lambda *a: 0}))
+                self.assertEqual([e["outcome"] for e in r["edits"]], ["skipped"])
+                self.assertIn("wrote no result for this edit", r["edits"][0]["why"])
 
     def test_a_night_already_at_the_cap_tries_no_edit_and_says_why(self):
         r, R = self.go(cap=2, spent=2.5)

@@ -11,6 +11,8 @@ The prompts now name their section, which is the actual fix. Salvage is the
 belt: it lifts what is present and, deliberately, does not invent `probes`.
 That last part is the one worth a test, because fabricating the record that
 something was checked is how a shape error becomes a false claim."""
+import contextlib
+import io
 import json
 import pathlib
 import shutil
@@ -610,6 +612,12 @@ class SelectingWhatToDiagnose(unittest.TestCase):
         self.assertEqual(excluded_passes, {})
         self.assertEqual(len(f) + sum(len(v) for v in excluded.values()), 0)
 
+    def test_an_unfinished_answer_is_not_diagnosed_and_is_still_counted_as_not_passing(self):
+        events = [{"kind": "score", "qid": "q0", "sample": None, "phase": "baseline", "verdict": "no_match",
+                   "wrong_tag": "unfinished", "reason": "unfinished: ..."}]
+        failed, _, _, excluded = self.select(events, self.cases(1))
+        self.assertEqual((failed, excluded), ([], {"unfinished, the answer was never written": ["q0"]}))
+
     def test_contamination_still_outranks_the_split(self):
         cases = self.cases(1, split="holdout")
         events = [{"kind": "score", "qid": "q0", "sample": None,
@@ -811,6 +819,34 @@ class NarrowCallWritesItsFinding(unittest.TestCase):
         self.assertEqual(rc, 0)
         return grouped
 
+    def test_a_held_out_question_is_counted_and_never_named(self):
+        """The account of what was not diagnosed listed held-out failures and held-out passes in two lines, with
+        --only too, so the conductor read which way each held-out question went."""
+        import contextlib
+        import io
+        splits = {"h-fail": ("holdout", "no_match"), "h-pass": ("holdout", "match"),
+                  "t-fail": ("test", "no_match"), "t-pass": ("test", "match"), "h-void": ("holdout", None)}
+        with (self.set_dir / "cases.jsonl").open("a") as f:
+            f.writelines(json.dumps({"qid": q, "split": s, "question": "x"}) + "\n" for q, (s, _) in splits.items())
+        with (self.run / "events.jsonl").open("a") as f:
+            f.writelines(json.dumps({"kind": "score", "qid": q, "verdict": v, "reason": "answerer_truncated"}) + "\n"
+                         for q, (_, v) in splits.items())
+        for extra in ((), ("--only", "q2", "--no-cluster")):
+            said = io.StringIO()
+            with self.subTest(extra=extra), contextlib.redirect_stderr(said), \
+                    mock.patch.object(diagnose, "diagnose_one", lambda q, *a, **k: {"qid": q, **self.ok()}), \
+                    mock.patch.object(diagnose, "cluster", lambda *a, **k: {"clusters": []}), \
+                    contextlib.redirect_stdout(said):
+                diagnose.main(["--run", str(self.run), "--set", str(self.set_dir), "--no-role-skills",
+                               "--parallel", "1", *extra])
+                for q in splits:
+                    self.assertNotIn(q, said.getvalue())
+                self.assertIn("  1 holdout, withheld from diagnosis: 1 held out", said.getvalue())
+                self.assertIn("1 passing case(s) kept out of diagnosis -- test, never diagnosed: 1 held out",
+                              said.getvalue())
+                if extra:
+                    self.assertIn("  2 not named in --only: q1, q3", said.getvalue())
+
     def open_issues(self):
         import ledger
         sys.path.insert(0, str(pathlib.Path(diagnose.__file__).resolve().parents[2] / "eval-loop" / "scripts"))
@@ -951,6 +987,100 @@ class ModelGaps(unittest.TestCase):
         self.assertEqual((issues[0]["owner"], issues[0]["component"]), ("model", "get_context/model"))
         self.assertTrue(issues[0]["issue_id"].startswith("run1:model-gap-"))
         self.assertIn("UNDEFINED-TERM", diagnose.skill_codes())
+
+    def test_what_improve_takes_is_what_diagnose_counts(self):
+        # Two terms of one question on one source are one piece of work, and a passing question's are none.
+        cases = {q: {"qid": q, "split": "dev"} for q in ("good", "bad")}
+        events = [self.score("good", ["summer, on orders", "season, on orders"]),
+                  self.score("bad", ["active user, on users", "churned, on users"], verdict="no_match")]
+        gaps = diagnose.gap_issues(events, cases, "run1")
+        diagnose.mark_passing(gaps, events)
+        for e in gaps:
+            diagnose.ledger.event(e["kind"], **{k: v for k, v in e.items() if k != "kind"})
+        with tempfile.TemporaryDirectory() as d:
+            run = pathlib.Path(d)
+            (run / "findings.jsonl").write_text("".join(json.dumps(e) + "\n" for e in gaps))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                diagnose.say_to_improve(run)
+            self.assertIn("1 question(s) in 1 issue(s) are open to improve (model: 1", out.getvalue())
+            self.assertIn("3 more open issue(s) left out", out.getvalue())
+            import improve_mode
+            [one] = improve_mode.open_issues(run)
+        self.assertEqual(one["qids"], ["bad"])
+        # The one agent is told of both terms.
+        self.assertIn("active user", json.dumps(one))
+        self.assertIn("churned", json.dumps(one))
+
+    def test_an_unstable_question_or_another_source_is_not_left_out(self):
+        cases = {"q": {"qid": "q", "split": "dev"}}
+        events = [self.score("q", ["summer, on orders", "active, on users"])]
+        gaps = diagnose.gap_issues(events, cases, "run1")
+        diagnose.mark_passing(gaps, events, ["q"])
+        self.assertFalse([e for e in gaps if e.get("passing") or e.get("sameAs")])
+
+    def test_a_mistake_a_golden_s_checker_found_is_filed_once_and_moves_no_score(self):
+        root = pathlib.Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, root)
+        set_dir, run = root / "set", root / "run"
+        (set_dir / "gold").mkdir(parents=True); run.mkdir()
+        (set_dir / "set.json").write_text('{"name": "s"}')
+        (set_dir / "eval.toml").write_text('[model]\nenvironment = "e"\npackage = "p"\n')
+        qids = {"q1": "dev", "q2": "dev", "h": "holdout", "old": "dev", "raw": "dev"}
+        (set_dir / "cases.jsonl").write_text("".join(json.dumps(
+            {"qid": q, "split": s, "golden": {"kind": "scalar", "value": {"n": 41907}}}) + "\n" for q, s in qids.items()))
+        for q in qids:
+            (set_dir / "gold" / f"{q}.json").write_text(json.dumps({"confirmation": {
+                "model": {"old": "m0", "raw": None}.get(q, "m1"),
+                "modelFinding": {"field": f"orders.{'n' if q in ('q1', 'q2') else q}", "what": "counts lines, so 41907"}}}))
+        (run / "run.json").write_text('{"packageSha": "m1"}')
+        events = json.dumps(self.score("q1", [], verdict="no_match")) + "\n"
+        (run / "events.jsonl").write_text(events)
+        for _ in range(2):   # a second pass files it over the first
+            with mock.patch("builtins.print"):
+                self.assertEqual(diagnose.main(["--run", str(run), "--set", str(set_dir), "--no-role-skills",
+                                                "--only", "q2"]), 0)
+        [issue] = [e for l in (run / "findings.jsonl").read_text().splitlines() if (e := json.loads(l))["kind"] == "issue"]
+        self.assertEqual(issue["qids"], ["q2"])
+        [issue, _] = diagnose.checked_model_issues({c["qid"]: c for c in diagnose.ledger.read_cases(set_dir)}, set_dir, run)
+        self.assertEqual((issue["qids"], issue["primary_code"], issue["owner"], issue["subject"]),
+                         (["q1", "q2"], "WRONG-DEFINITION", "model", "orders.n"))
+        self.assertNotIn("41907", json.dumps(issue))
+        self.assertEqual((run / "events.jsonl").read_text(), events)
+
+    def checked(self, fields, verdict="match"):
+        """(run folder, the issues of one run whose goldens' checkers named these fields)."""
+        root = pathlib.Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, root)
+        (root / "set" / "gold").mkdir(parents=True); (root / "run").mkdir()
+        (root / "run" / "run.json").write_text('{"packageSha": "m1"}')
+        cases = {f"q{i}": {"qid": f"q{i}", "split": "dev", "golden": {"kind": "scalar", "value": {"n": 41907}}}
+                 for i in range(len(fields))}
+        for q, field in zip(cases, fields):
+            (root / "set" / "gold" / f"{q}.json").write_text(json.dumps({"confirmation": {
+                "model": "m1", "modelFinding": {"field": field, "what": "counts lines"}}}))
+        out = diagnose.checked_model_issues(cases, root / "set", root / "run")
+        diagnose.mark_passing(out, [self.score(q, [], verdict=verdict) for q in cases])
+        (root / "run" / "findings.jsonl").write_text("".join(json.dumps(e) + "\n" for e in out))
+        return root / "run", [e for e in out if e["kind"] == "issue"]
+
+    def test_one_field_spelled_several_ways_is_one_issue(self):
+        _, issues = self.checked(["Orders.Net Total", "`orders`.`net total`", " orders . net  total ", "orders.n"])
+        self.assertEqual([(e["subject"], e["qids"]) for e in issues],
+                         [("orders.n", ["q3"]), ("Orders.Net Total", ["q0", "q1", "q2"])])
+        self.assertEqual(len({e["issue_id"] for e in issues}), 2)
+
+    def test_a_model_mistake_on_right_answers_is_listed_for_a_person_and_not_improved(self):
+        import improve_mode
+        for verdict, taken in (("match", 0), ("no_match", 1)):
+            with self.subTest(verdict=verdict):
+                run, [issue] = self.checked(["orders.n"], verdict)
+                self.assertEqual(len(improve_mode.open_issues(run)), taken)
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    diagnose.say_to_improve(run)
+                self.assertIn(f"in {taken} issue(s) are open to improve", out.getvalue())
+                self.assertEqual("for a person" in out.getvalue() and issue["issue_id"] in out.getvalue()
+                                 and "orders.n (q0)" in out.getvalue(), not taken)
 
     def test_holdout_test_and_contaminated_are_left_out(self):
         cases = {"h": {"qid": "h", "split": "holdout"}, "t": {"qid": "t", "split": "test"},

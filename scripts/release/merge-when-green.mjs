@@ -24,7 +24,22 @@
 //      Into `release/<minor>` the rules require `DCO` only: no CI runs on its PRs;
 //   4. checks the reviews AT THE PINNED HEAD, by where the PR goes
 //      (docs/release-process.md):
-//      - into `main` (a patch, or anything else): if a changed file matches a
+//      - a PR of ours (opened from this repository by the maintainer's account,
+//        which the agents use, or the author App), into `main` or a release
+//        branch: the maintainer's approval only when it is breaking (a `!`
+//        title, a changeset above `patch`, or a title that cannot be read) or
+//        changes an ASK_PATHS file (security-paths.mjs); an edit to a release
+//        plan does not count when the review marker says `plan: records-only`.
+//        A breaking change
+//        needs none when the PR's body links the maintainer's approval of its
+//        design, in the comment the review marker's `design:` names
+//        (designApproved). Into `main` it also needs the independent
+//        `review` marker at the head, and on a security path, unless the
+//        maintainer approved that head, the `security-review` one. Those two
+//        markers, and any marker's `plan:` and `design:`, count only in an unedited
+//        comment from the maintainer's account or the reviewer App;
+//      - anyone else's PR into a release branch: always the maintainer's approval;
+//      - anyone else's PR into `main`: if a changed file matches a
 //        `.github/CODEOWNERS` pattern (gitignore-style globs, the last match
 //        wins), the owner's approval: an APPROVED review whose commit is the
 //        head, or a PR comment by the owner whose first line is exactly
@@ -32,7 +47,7 @@
 //        for example "Maintainer review (2026-12-20): approved at head a1b2c3d4e5f60718293a4b5c6d7e8f9012345678". The comment
 //        form exists because agents open PRs from the owner's account and GitHub
 //        takes no review from a PR's author;
-//        and, when the PR's diff is platform-sensitive (this runs
+//      - any PR into `main`, when its diff is platform-sensitive (this runs
 //        scripts/ci/cross-platform-match.mjs on it; a diff it cannot read is
 //        refused) or a person added the PLATFORM_LABEL, PLATFORM_CHECK passed AT
 //        THE PINNED HEAD. The label is display only: one the workflow failed to
@@ -43,7 +58,7 @@
 //        Linux CI (without the marker, once the merge needs it), and waits, timed out `--wait-timeout` after the dispatch if
 //        no run starts. A push voids the review and so the run; a pass at an
 //        older head counts for nothing;
-//      - into `release/<minor>`: no human approval. The independent reviewer's
+//      - into `release/<minor>`: the independent reviewer's
 //        marker, review-tier.mjs --run's result block,
 //        `<!-- review: pass @<full sha> tier: <tier> checks: drift=pass,typecheck=pass,lint=pass,spec:<path>=pass -->`,
 //        whose tier is not below what review-tier.mjs computes from the diff
@@ -80,7 +95,7 @@
 //        a changeset it adds or changes is above `patch`. An edited or hidden
 //        approval comment counts for nothing, here and for a code-owned path;
 //   5. runs `gh pr merge <n> --<method> --admin --match-head-commit <sha>`:
-//      `--squash` for a PR, `--merge` for a sync merge (a `sync/<minor>-<sha10>`
+//      `--squash` for a PR, its subject the title checked above, `--merge` for a sync merge (a `sync/<minor>-<sha10>`
 //      branch whose head is a merge of that main commit into
 //      `release/<minor>`: isSyncMerge, realSyncMerge) and
 //      LANDING_METHOD for the landing.
@@ -120,12 +135,17 @@ import {
   gitRepo,
 } from "./review-tier.mjs";
 import { parseChangeset } from "./changesets.mjs";
-import { appsOn, prComments } from "./identities.mjs";
+import { appsOn, IDENTITIES, isAppBot, isMaintainer, prComments } from "./identities.mjs";
 import {
+  designApprovalLinks,
+  designStatement,
   exceptionLogged,
   exceptionPath,
   hasLabel,
+  maintainerMarker,
   maintainerSaid,
+  maintainerStatement,
+  PLAN_RECORDS_ONLY,
   PLATFORM_CHECK,
   PLATFORM_LABEL,
   platformAtHead,
@@ -141,7 +161,7 @@ import {
   snapshot as pollerSnapshot,
   unregister as unregisterWatch,
 } from "./pr-poller.mjs";
-import { ALL_SECURITY_PATHS as SECURITY_PATHS } from "./security-paths.mjs";
+import { ALL_SECURITY_PATHS as SECURITY_PATHS, ASK_PATHS } from "./security-paths.mjs";
 import { parseTitle } from "./titles.mjs";
 import { check as checkUpgradeGuide, gitTree } from "./upgrade-guide.mjs";
 import { fromPullRequestFiles, match as platformRuleMatch } from "../ci/cross-platform-match.mjs";
@@ -318,6 +338,113 @@ export function approvedAtHead({ owners, head, reviews, comments, env = process.
 
 export { exceptionLogged, exceptionPath, markerAtHead, newestMarker };
 
+/** How an approval of `pinned` is written, for a refusal's text. */
+const approvalForm = (pinned) =>
+  `approval at ${pinned.slice(0, 10)} (a review on that commit, or a comment whose first line is ` +
+  `"Maintainer review (YYYY-MM-DD): approved at head ${pinned}")`;
+
+// ---- What the maintainer is asked about --------------------------------------
+
+/**
+ * The PR's `{ title, body, ours }`. It is ours when it is from a branch of this
+ * repository, opened by a maintainer's account (which the agents use) or the
+ * author App; anything else is a contributor's or a colleague's.
+ */
+function readPull(gh, pr, { isCrossRepository }) {
+  const { title, body, author } = view(gh, pr, "title,body,author");
+  const who = login(author?.login).replace(/^app\//, ""); // `gh pr view` names an App `app/<slug>`
+  const ours = author?.is_bot
+    ? isAppBot({ login: who, is_bot: true }, "author")
+    : IDENTITIES.maintainers.some((m) => login(m.login) === who);
+  return { title, body, ours: isCrossRepository === false && ours };
+}
+
+const inPlans = (file) => file.startsWith("docs/plans/");
+
+/**
+ * Why a PR of ours is asked about: `{ breaking, paths }`, both empty when it is
+ * not. `breaking` holds a title with `!`, a changeset above `patch`, and what
+ * cannot be read as either; `paths` the changed files on ASK_PATHS. With
+ * `recordsOnly`, the reviewer's word that the plan edits record what was already
+ * decided, a plan changed where it is does not count; one added, removed or
+ * renamed still does.
+ */
+export function askReasons({ title, changes, tree, recordsOnly = false }) {
+  const unread = parseTitle(String(title ?? "")) ? [] : [`the title "${title}", which does not say whether it is breaking`];
+  return {
+    breaking: [...unread, ...abovePatch({ messages: [String(title ?? "")], changes, tree })],
+    paths: securityFiles([...new Set(
+      changes.filter((c) => !(recordsOnly && c.status === "modified" && inPlans(c.file))).flatMap(rowPaths),
+    )], ASK_PATHS),
+  };
+}
+
+const DESIGN_COMMENT = `query($id: ID!) {
+  node(id: $id) { ... on IssueComment {
+    body isMinimized lastEditedAt editor { login }
+    author { __typename login ... on User { databaseId } }
+    issue { number }
+    pullRequest { number merged baseRefName headRefOid files(first: 100) { nodes { path } } }
+  } }
+}`;
+
+/**
+ * Whether every design approval the PR's body links holds, and there is one:
+ * a comment never edited or hidden, by a maintainer by user id, that is either
+ * a design approval on an issue, or, on a plan's PR merged into main, a design
+ * approval or the maintainer's approval of the head that merged. Whether the PR
+ * is what was approved is the independent reviewer's to say: the review marker
+ * names the same comments (`accepted`), so a link added or changed later never counts.
+ */
+function designApproved(gh, body, accepted = []) {
+  const links = designApprovalLinks(body);
+  const same = (a, b) => [...new Set(a)].sort().join() === [...new Set(b)].sort().join();
+  return links.length > 0 && same(links.map((l) => l?.comment), accepted) && links.every((link) => {
+    if (!link) return false;
+    const id = ghCall(gh, ["api", `repos/{owner}/{repo}/issues/comments/${link.comment}`, "--jq", ".node_id"]);
+    if (id.status !== 0) return false;
+    const c = ghJson(gh, ["api", "graphql", "-f", `id=${id.stdout.trim()}`, "-f", `query=${DESIGN_COMMENT}`, "--jq", ".data.node"]);
+    if (!c || c.isMinimized || c.lastEditedAt || c.editor || !isMaintainer(c.author)) return false;
+    const plan = c.pullRequest;
+    if ((plan ?? c.issue)?.number !== link.number) return false;
+    if (!plan) return designStatement(c.body) !== null;
+    return plan.merged && plan.baseRefName === "main" &&
+      (plan.files?.nodes ?? []).some((f) => inPlans(f.path)) &&
+      (designStatement(c.body) !== null || maintainerStatement(c.body)?.sha === plan.headRefOid);
+  });
+}
+
+/**
+ * Whether a PR waits for the maintainer: `{ approved, hold }`, `hold` the
+ * reason or null. One that is not ours always does. An approval at the head answers everything; a design
+ * approval answers a breaking change, never a changed path.
+ */
+function maintainerAsk({ gh, rules, pr, pinned, pull, changes, comments, env, tree }) {
+  const marker = maintainerMarker({ kind: "review", head: pinned, comments, canWrite: writeAccess(gh), env });
+  const recordsOnly = marker?.verdict === "pass" && marker.plan === PLAN_RECORDS_ONLY;
+  const ask = askReasons({ title: pull.title, changes, tree, recordsOnly });
+  const { reviews } = view(gh, pr, "reviews,comments");
+  const owners = ownersOf(rules, ".github/CODEOWNERS") ?? [];
+  const approved = Boolean(approvedAtHead({ owners, head: pinned, reviews, comments, env }));
+  if (approved || (pull.ours && !ask.breaking.length && !ask.paths.length)) return { approved, hold: null };
+  const byDesign = pull.ours && !ask.paths.length;
+  const accepted = marker?.verdict === "pass" ? marker.design : [];
+  if (byDesign && designApproved(gh, pull.body, accepted)) return { approved, hold: null };
+  const what = [
+    pull.ours ? "" : "a PR that is not ours",
+    ask.breaking.length ? `a breaking change (${ask.breaking.join("; ")})` : "",
+    ask.paths.length ? `changed paths (${ask.paths.slice(0, 3).join(", ")}${ask.paths.length > 3 ? ", ..." : ""})` : "",
+  ].filter(Boolean).join(" and ");
+  return {
+    approved,
+    hold:
+      `asks the maintainer about ${what}: needs their ${approvalForm(pinned)}` +
+      (byDesign ? `, or a "Design approved: <link to their comment>" line in the PR body that holds, with that comment's id as the review marker's "design:"` : "") +
+      (pull.ours && !recordsOnly && ask.paths.some(inPlans) ? `, or, for the plan, a review marker that says "plan: ${PLAN_RECORDS_ONLY}"` : "") +
+      "; not merged",
+  };
+}
+
 /**
  * How a marker's checks differ from the derived list: `{ missing, extra,
  * failed }`, each a list of check names; all empty when they match.
@@ -351,6 +478,7 @@ function defaultRepoAt(sha) {
     exists: (f) => at().exists(f),
     read: (f) => at().read(f),
     grep: (w) => at().grep(w),
+    files: () => at().files(),
   };
 }
 
@@ -715,10 +843,30 @@ export function decide({
   const files = changes.flatMap(rowPaths);
   // Into a release branch its rules require DCO only; the reviews are the reviewer's markers.
   if (isReleaseBranch(now.baseRefName)) {
-    return decideIntoRelease({ gh, pr, pinned, now, files, changes, branchState, clock, repoAt, env, mergeExtra, derived });
+    return decideIntoRelease({ gh, rules, pr, pinned, now, files, changes, branchState, clock, repoAt, env, mergeExtra, derived });
   }
   if (isLanding(now)) return decideLanding({ gh, rules, pr, pinned, now, changes, env, landingTree });
-  const owned = ownedFiles(rules, files);
+  const pull = readPull(gh, pr, now);
+  const owned = pull.ours ? [] : ownedFiles(rules, files);
+  let approved = owned.length ? "; owner approved this head" : "";
+  if (pull.ours) {
+    // The independent review stands in for the owner's, except on what the maintainer is asked about,
+    // so its markers count only from the maintainer's account or the reviewer App (maintainerMarker).
+    const comments = markerSource(gh, pr, env);
+    const canWrite = writeAccess(gh);
+    const ask = maintainerAsk({ gh, rules, pr, pinned, pull, changes, comments, env, tree: repoAt(pinned) });
+    const passed = (kind) => maintainerMarker({ kind, head: pinned, comments, canWrite, env })?.verdict === "pass";
+    const secure = securityFiles(files);
+    const missing = [
+      ...(passed("review") ? [] : [`the independent review's marker "<!-- review: pass @${pinned} -->"`]),
+      ...(!secure.length || ask.approved || passed("security-review") ? [] : [
+        `an agent security review marker "<!-- security-review: pass @${pinned} -->" (security paths: ${secure.slice(0, 3).join(", ")}${secure.length > 3 ? ", ..." : ""})`,
+      ]),
+    ];
+    if (missing.length) return { action: "skip", why: `needs ${missing.join(" and ")}, in an unedited comment from the maintainer's account; not merged` };
+    if (ask.hold) return { action: "skip", why: ask.hold };
+    approved = `; reviewed at this head${ask.approved ? " and approved by the maintainer" : ""}`;
+  }
   if (owned.length) {
     const owners = [...new Set(owned.flatMap((o) => o.owners))];
     const { reviews } = view(gh, pr, "reviews,comments");
@@ -733,12 +881,10 @@ export function decide({
         action: "skip",
         why:
           `touches code-owned paths (${shown}${unapproved.length > 3 ? ", ..." : ""}): needs ${owners.join(" or ")}'s ` +
-          `approval at ${pinned.slice(0, 10)} (a review on that commit, or a comment whose first line is ` +
-          `"Maintainer review (YYYY-MM-DD): approved at head ${pinned}"); not merged`,
+          `${approvalForm(pinned)}; not merged`,
       };
     }
   }
-  const approved = owned.length ? "; owner approved this head" : "";
   // The matcher decides, on the diff itself, not the label: a label the
   // workflow failed to write, or a person removed, skips nothing. A label a
   // person added asks for the run too. A matcher that cannot run refuses.
@@ -753,11 +899,11 @@ export function decide({
     const p = platformDecision({ gh, pinned, now, why });
     if (p) return p;
     return {
-      action: "merge", method: "squash",
+      action: "merge", method: "squash", title: pull.title,
       why: `required checks pass${approved}; macOS and Windows passed at ${pinned.slice(0, 10)}`,
     };
   }
-  return { action: "merge", method: "squash", why: "required checks pass" + approved };
+  return { action: "merge", method: "squash", title: pull.title, why: "required checks pass" + approved };
 }
 
 /**
@@ -893,9 +1039,10 @@ function defaultBranchState(gh) {
 
 /**
  * A PR into release/<minor>: DCO, the independent reviewer's marker with its
- * clean local run, and a branch that is not red. No human approval, no CI.
+ * clean local run, and a branch that is not red. No CI, and the maintainer's
+ * approval only for a PR of ours they are asked about (maintainerAsk).
  */
-function decideIntoRelease({ gh, pr, pinned, now, files, changes, branchState, clock, repoAt, env, mergeExtra, derived = new Map() }) {
+function decideIntoRelease({ gh, rules, pr, pinned, now, files, changes, branchState, clock, repoAt, env, mergeExtra, derived = new Map() }) {
   // The reviewer's checks ran on the head's tree; a squash onto a base tip the
   // head lacks lands another tree. `behind_by` counts the base's commits the
   // head lacks. A sync merge must sit on the tip; any other PR is refused only
@@ -1007,6 +1154,12 @@ function decideIntoRelease({ gh, pr, pinned, now, files, changes, branchState, c
       why: `into ${now.baseRefName}: needs ${missing.join(" and ")} from a member with write access; not merged`,
     };
   }
+  // A clean sync brings only what `main` already took; any other is asked about for its own difference.
+  const pull = cleanSync ? null : readPull(gh, pr, now);
+  if (pull) {
+    const ask = maintainerAsk({ gh, rules, pr, pinned, pull, changes: sync ? extra : changes, comments, env, tree: repoAt(pinned) });
+    if (ask.hold) return { action: "skip", why: `into ${now.baseRefName}: ${ask.hold}` };
+  }
   if (!cleanSync) {
     const b = branchState(now.baseRefName, clock);
     // A branch-fix PR does not merge through it either: telling whether one
@@ -1034,6 +1187,7 @@ function decideIntoRelease({ gh, pr, pinned, now, files, changes, branchState, c
   return {
     action: "merge",
     method: sync ? "merge" : "squash",
+    title: pull?.title,
     why: `required checks (${DCO_CHECK}) pass; ${cleanSync ? "clean sync merge, " : `${sync ? "sync merge, its difference from a clean merge at " : ""}${tier.tier} tier, `}reviewed with a clean local run at this head` +
       (secure.length ? "; security review passed" : ""),
   };
@@ -1553,8 +1707,10 @@ export async function mergeWhenGreen({
         } else if (dryRun) {
           log(`${pr} would merge (--${d.method ?? "squash"}) at ${pinned.get(pr).slice(0, 10)}: ${d.why}`);
         } else {
+          // The squash lands under the title that was checked: GitHub's default for a PR of one commit is that commit's.
+          const subject = (d.method ?? "squash") === "squash" ? ["--subject", `${d.title} (#${pr})`] : [];
           const m = gh([
-            "pr", "merge", String(pr), `--${d.method ?? "squash"}`, "--admin", "--match-head-commit", pinned.get(pr),
+            "pr", "merge", String(pr), `--${d.method ?? "squash"}`, "--admin", ...subject, "--match-head-commit", pinned.get(pr),
           ]);
           if (m.status === 0) {
             log(`${pr} MERGED at ${pinned.get(pr).slice(0, 10)}`);

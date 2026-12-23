@@ -193,9 +193,10 @@ and qids, and say they are not evidence about the model:
 | Harness or server failed | `reason: environment_failure: <what>`, and `run.json` `failed` | fix the environment, then answer them again with `--rebuild --recover` |
 | Golden not established | `reason: golden_provisional` / `_invalid` / `_ambiguous` / `_missing` | derive the golden (the eval-import skill), or the golden side door |
 | Judge reply unreadable | `reason: judge_unparseable` | it already retried; read `artifacts/<qid>/judge.md` |
+| No verdict saved | `reason: judge_error: <what>` or `no_saved_verdict`, and `run.json` `judgeErrors` | judge it again: `eval.py run --set <set> --label <run> --rejudge` |
 | Judge doubted the golden | `judge_doubt` `suspect` / `verified_wrong`, `run.json` `doubtedGoldens` | the repair agent (the eval-loop skill's `reference/repair-agent.md`; for a set kept as files, `reference/golden-side-door.md`), NOT improve |
 | Rubric quoted a stale figure | `verify_goldens.py` check 2 review items | repair the rubric against its own golden rows |
-| Run stopped early | `run.json` `status: aborted`, with `abortReason` | `four_strikes` (answers in a row failed, were cut off or found the server dead) or `max_cost` (the cost cap); fix and re-run |
+| Run stopped early | `run.json` `status: aborted`, with `abortReason` | `four_strikes` (answers in a row failed, were cut off or found the server dead) `max_cost` (the cost cap) or `model_moved` (the served model changed while it ran); fix and re-run |
 
 **If any of the first three occurred and those cases were not answered a second
 time, there is no pass rate to quote.** The run prints `INCOMPLETE` and withholds
@@ -219,8 +220,8 @@ command, so nothing is skipped silently:
 | If the run shows | Then the next step is |
 |---|---|
 | `coverage: unmeasured` | re-run without `--no-coverage`; until then the score cannot tell a model gap from a bad answer |
-| `goldenCheck: skipped`, or no `truthPackage` | build one with `init_truth_package.py`; until then the goldens certify themselves |
-| any golden still `provisional` | derive it and run `verify_goldens.py --promote` |
+| `goldenCheck: skipped`, or no `truthPackage` | build one with `init_truth_package.py` where raw data exists; until then nothing checks the model's own definitions |
+| any golden still `provisional` | run `verify_goldens.py --set <set> --promote` |
 | a stale entity name warning | fix `expectedEntities` (here only, not as a section) |
 | a passing case with recall below 1.0 | check whether `required` over-specifies one path |
 | a golden search target never asked, or asked as the wrong type, on several cases | an `agent-skill` finding for `malloy-phrase-detection` |

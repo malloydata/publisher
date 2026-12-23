@@ -654,11 +654,14 @@ function boundedWait<T>(
 /**
  * Malloy's problem codes for a failure to read what a model reads, rather
  * than a fault in its text: a table's or a `.sql()` source's schema that
- * could not be fetched, and a connection that could not be found.
+ * could not be fetched, and a connection that could not be found. Malloy
+ * gives every failed `.sql()` schema read `invalid-sql-source`, a refused
+ * login and SQL that is wrong in itself alike, so both are here.
  */
 const READ_FAILURE_CODES = new Set([
    "failed-to-fetch-table-schema",
    "failed-to-fetch-sql-source-schema",
+   "invalid-sql-source",
    "invalid-connection-for-table-source",
    "invalid-connection-for-sql-source",
 ]);
@@ -4158,9 +4161,12 @@ export class Package implements LoadGatedPackage {
    }
 
    /** See PlanLifecycle.markStale. */
-   public markBuildPlanStale(changedConnections: Iterable<string> = []): void {
+   public markBuildPlanStale(
+      changedConnections: Iterable<string> = [],
+      movedConnections: Iterable<string> = [],
+   ): void {
       this.connectionEdits++;
-      this.mz.plan.markStale(changedConnections);
+      this.mz.plan.markStale(changedConnections, movedConnections);
    }
 
    /**

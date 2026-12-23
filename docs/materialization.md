@@ -9,6 +9,8 @@ Materialization pre-builds a Malloy source into a physical table so queries read
 
 This doc covers the open-source Publisher's materialization surface — how to declare it, the rules Publisher enforces, how to build on demand or on a schedule, the `malloy-pub` CLI, and how a self-hosted (standalone) deployment differs from a control-plane-driven (hosted) one.
 
+Materialization decides which stored table answers a source. When a table can no longer serve, its source is unbound, and answers live or is refused by its declared fallback ([bindings](design/bindings.md)).
+
 > **How to write it.** Materialize a **source** with `#(materialize)`: the table is built in the source's own warehouse, and `name=` is optional (it sets the start of the table's name, schema or dataset included, the whole name except under `scope: "version"`; without it Publisher names the table). Roll a **measure** up with `#(rollup) grain=[…]` ([preaggregation.md](preaggregation.md)). Store a **view** or a **named query**'s result with `#(materialize)` too ([persisted views](#persisted-views-materialization-v2), [persisted named queries](#persisted-named-queries-materialization-v2)), and `#@ -persist` opts a reader out. Both are always read: there is no server switch. A copy of a source in a lake is an extract, `#(extract) into=` ([extracts.md](extracts.md)). [The served copy](#the-served-copy-materialization-v2) documents how a materialized source is served.
 >
 > **`#@ persist` is retired.** A positive `#@ persist` an author writes, bare or keyed, on a source, a view or a named query, fails the publish and the load as `persist-retired`, and its message is the `#(materialize)` line to write in its place, carrying the same keys (a keyed line on a view or a named query fails as `persist-retired-key`, with the same rewrite). `#@ -persist` stays valid: it opts a reader out. Moving a query-shaped source from `#@ persist` to `#(materialize)` rebuilds it once, under a new entity id; a view or a named query moved builds exactly as before. `#@ preaggregate` and `#(preaggregate)`, the retired spellings of `#(rollup)`, fail the publish and the load as `preaggregate-retired`, naming the exact `#(rollup)` line to write ([preaggregation.md](preaggregation.md#the-retired-spellings)). [materialization-migration.md](materialization-migration.md) is the recipe for moving to `#(materialize)` and `#(rollup)`.
@@ -756,7 +758,11 @@ release notes, is the one way a release rebuilds what it changes. The connection
 the dataset it reaches (host, port, database, path, catalog) and never a credential, the
 principal it runs as, a `setupSQL` or a host's `fingerprint`: rotating a credential, changing the
 principal or setting a fingerprint moves no address ([below](#one-stored-table-serves-every-principal-on-a-connection)). An edit to `setupSQL` that changes the data the connection reads (a different `ATTACH`,
-a secret, a search path) leaves the old tables at their addresses: run a full build after it. Two
+a secret, a search path) leaves the old tables at their addresses: run a full build after it. An edit that does change the
+identity takes every stored table on that connection out of serving at once, before the edited
+connection answers a query: each source answers by its `freshness.fallback` until the build plan is
+made again and holds the table's address, or a build makes the new table. A run in progress during
+such an edit fails and records none of its tables. Two
 definitions of one text share one table; two of different texts are two tables, whatever SQL they
 compile to. A source whose text address cannot be computed is refused, as `address_unresolved`.
 
@@ -1374,7 +1380,7 @@ A `materializationSummary` is `{ mode, counts, items }`. `counts` has `bound`, `
 | `freshnessWindow` | The planned table's freshness window, as declared. Absent with none.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `freshnessOrigin` | Where the window came from: `table` (its own declaration) or `package` (the package default).                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `freshnessState`  | The bound table's state now: `fresh`, `stale` or `expired` ([freshness](freshness.md)). Absent while nothing is bound.                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `nextDueAt`       | When its next refresh is due: under the package schedule, the first fire after it was last built (a missed fire stays past due until a run builds it); else when its data's age reaches its window (in the past when it is due now). Absent with no window and no schedule (built once), or with a schedule this server does not arm: the scheduler off, a host owning the binding, or a policy that disarms it.                                                                                                                                                 |
+| `nextDueAt`       | When its next refresh is due: under the package schedule, the first fire after it was last built (a missed fire stays past due until a run builds it); else when its data's age reaches its window (in the past when it is due now). Absent with no window and no schedule (built once), or with a schedule this server does not arm: the scheduler off, a host owning the binding, or a policy that disarms it. Absent, too, for a [simulated](#simulated-materialization) table.                                                                                                                                                 |
 | `lastSkipReason`  | Why this server's last run skipped its due refresh: `inputs_unchanged`, a table built only from the package's own stored tables, none of which had new data. Cleared once a run builds it; kept in memory.                                                                                                                                                                                                                                                                                                                                                       |
 
 The `/status` digest, `materializationDigest` on each loaded package's entry, is `{ mode, counts,
@@ -2130,8 +2136,10 @@ everything a build makes but the data:
   off the build SQL without running it (`WHERE false`, or a BigQuery dry run), as a build's
   contract capture would record it;
 - **the key checks** a build records on its contract, predicted (below);
-- **a manifest entry** with `mode: "simulated"`, the real address and name, and `builtAt` set to the
-  simulated build's time.
+- **a manifest entry** with `mode: "simulated"`, the real address and name, and `builtAt` and
+  `dataAsOf` set to the simulated build's time. A simulated table never ages: a `freshness.window=` or
+  `freshness.max=` never turns its routing off, however long the session, and its `freshnessState` is
+  `fresh` with no `nextDueAt`.
 
 Nothing is written: no table, no ledger row, no run record, no manifest commit. The reads are the
 metadata reads a bind and a contract capture make, plus one aggregate per key check, on your own

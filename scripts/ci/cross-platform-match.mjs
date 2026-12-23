@@ -20,8 +20,9 @@
 //       arrays `gh api --paginate --slurp` writes)
 //   node scripts/ci/cross-platform-match.mjs --git <base> <head>
 //       the diff between two commits of the current repository (a
-//       release-branch push: the last push run's commit to the new tip). A
-//       base git cannot read (none, all zeros, not fetched) matches.
+//       release-branch push: the commit of the last push run that passed to
+//       the new tip). A base git cannot read (none, all zeros, not fetched)
+//       matches.
 //
 // Prints `match=true|false` and one `reason:` line per rule that matched (at
 // most one file each), and appends `match=` to $GITHUB_OUTPUT when it is set.

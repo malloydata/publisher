@@ -68,6 +68,24 @@ describe("a stored table's freshness status", () => {
       }
    });
 
+   it("is never due when simulated, by its window or the schedule", () => {
+      for (const due of [{ window: "1h" }, { schedule: "0 6 * * *" }]) {
+         expect(
+            tableFreshnessStatus({
+               ...due,
+               simulated: true,
+               bound: { tableName: "t", dataAsOf: hoursAgo(3) },
+               now: NOW,
+            }),
+         ).toEqual({
+            ...(due.window
+               ? { freshnessWindow: "1h", freshnessOrigin: "table" as const }
+               : {}),
+            freshnessState: "fresh",
+         });
+      }
+   });
+
    it("is expired past its bound", () => {
       expect(
          tableFreshnessStatus({ window: "1h", bound: bound(3), now: NOW })

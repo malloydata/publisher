@@ -10,7 +10,9 @@ of how it was served.
 
 It does not decide whether a caller may read a source
 (`service/governance/`, `QueryGovernor.govern()`), build or bind stored
-tables, or define the serving legs (`service/materialization/serve/`). It does
+tables, judge whether one still matches
+([`docs/design/bindings.md`](../../../../../docs/design/bindings.md)), or
+define the serving legs (`service/materialization/serve/`). It does
 not resolve the model either: `Model.runQuery` in `service/package/model.ts`
 owns the model and hands its request here.
 

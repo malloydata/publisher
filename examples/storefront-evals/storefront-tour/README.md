@@ -15,16 +15,12 @@ of this repository (`evals/.gitignore`).
 |---|---|
 | `as-received/questions.md` | the questions as authored, plus the business conventions that arrived with them |
 | `cases.jsonl` | one case per question: the sealed question text, its golden, and the entities its answer depends on |
-| `gold/` | both derivations of every value-bearing golden, and their agreement |
+| `gold/` | the queries behind every value-bearing golden, and the rows they gave |
 | (`examples/storefront-tour-truth/`) | the raw tables the goldens are derived from, with no modelling. It lives OUTSIDE the storefront package on purpose: Publisher serves every `.malloy` under a package directory, so a truth package kept in here is served as one of storefront's own models and the answerer can query the raw tables |
 | `eval.toml` | where each step finds its servers (the model package and its ports, the truth package and the truth server's ports), and where runs and stored rows go: `~/.malloy-eval/storefront-tour`, outside this repository. The truth server serves a copy of the truth package there ("Run it") |
 
-Every golden is `verified`: derived twice in Malloy over the truth package's
-raw tables, by two queries that reach the number by different routes, and
-promoted only where the two agreed. Summer sales, for example, is the season
-window summed directly, and the year's total less every line outside the
-window. Neither derivation is SQL, and neither goes through the model under
-test.
+Every golden is `verified`. Each value was worked out in Malloy over the truth
+package's raw tables, not in SQL and not through the model under test.
 
 ## Some of these SHOULD fail
 

@@ -7,8 +7,8 @@ votes, or the votes saved beside a transcript) and `settle_verdict` (the
 contaminated attempt). `run_baseline.py` is the command over it.
 
 `score` reads the saved votes only, as `run_baseline.py --rebuild` does, so
-it makes no model call. An item with no saved reply is `undecided` (reason
-`no_saved_verdict`). Judging afresh is `run_judge` with `rebuild` unset.
+it makes no model call. An item with no saved reply and no
+script verdict (`code_score.json`) is `undecided` (reason `no_saved_verdict`). Judging afresh is `run_judge` with `rebuild` unset.
 Each verdict stores the judge's replies it was read from (`replies`, first
 vote first) and what judging it cost (`judge.judge_cost_usd`). Made again
 under another tally or veto (box.py redo, `context_of`), Score reads those
@@ -105,7 +105,11 @@ def goldens(set_dir: pathlib.Path, workload_id: str) -> values.Golden:
 # `first_missing` what the first search did not return, `by_listing` what
 # only a listing did, and `fell_short` the search that fell short just
 # before; `ranked_by` how the searches were ranked; `searches` and
-# `listings` how many calls of each kind. `stale_routes` is SC3: a route the
+# `listings` how many calls of each kind; `first_call_complete` whether the
+# very first get_context call was a search that held everything
+# (score_rules.first_call_complete); `stored_values` which of the stored
+# values a right answer filters on came back (score_rules.value_reading),
+# always against the question's stored routes. `stale_routes` is SC3: a route the
 # golden agent wrote for this model version no longer gives the golden's
 # value, or no longer runs (score_rules.stale_routes), with why in
 # `stale_why`. It does not depend on the answer.
@@ -123,12 +127,22 @@ NOT_CHECKABLE = {"entities_required": None, "entities_delivered": None, "retriev
                  "search_outcome": score_rules.SEARCH_UNDECIDED, "source": "", "rank": None, "route": None, "missing": [],
                  "first_missing": [], "by_listing": [], "fell_short": None, "ranked_by": "", "picked_by": "", "searches": 0,
                  "listings": 0, "note": "", "first_search": "", "lacks": "", "hazards": {}, "named": [],
-                 "own_route": False, "search_ordered": False}
+                 "own_route": False, "search_ordered": False, "first_call_complete": None,
+                 "stored_values": None}
 
 
 def call_events(qid: str, att: dict[str, Any]) -> list[dict[str, Any]]:
     """An answer's tool calls as the events the search measure reads."""
     return [{**c, "kind": "tool_call", "qid": qid, "sample": None, "phase": None} for c in att.get("calls") or []]
+
+
+def trace_complete(case: dict[str, Any], att: dict[str, Any]) -> bool:
+    """Is the answer's record known to hold every get_context call it made, so that none recorded means none
+    made? Its transcript is the host's own, reached its end and not in an error, it holds each call the answerer
+    started, and no earlier question of the session (a follow-up's) could have done the searching."""
+    held = sum(1 for c in att.get("calls") or [] if c.get("tool") == "get_context")
+    return (att.get("host_log") is True and att.get("finished") is True and not att.get("error") and att.get("n_get_context") == held
+            and not (case.get("context") or {}).get("priorQuestions"))
 
 
 # What a reading says when the try was read by its own final query's fields (`own_route`).
@@ -163,16 +177,18 @@ def retrieval(case: dict[str, Any], att: dict[str, Any], routes: dict[str, Any] 
     from boxes import score_search
     events = call_events(case["qid"], att)
     guides = att.get("guide_tokens") or []
-    got = score_search.reading(events, routes, guides, joins)
+    whole = trace_complete(case, att)
+    got = score_search.reading(events, routes, guides, joins, whole)
     own = own_route(final, try_out)
     if own and got["search_outcome"] != "first_search" and score_rules.no_route(routes) != "data":
         with_own = {"qid": case["qid"], "missing": (routes or {}).get("missing") or [],
                     "routes": [*((routes or {}).get("routes") or []), own]}
-        mine = score_search.reading(events, with_own, guides, joins)
+        mine = score_search.reading(events, with_own, guides, joins, whole)
         order = (*score_rules.SEARCH_OUTCOMES, score_rules.NO_ROUTE, score_rules.SEARCH_UNDECIDED)
         if order.index(mine["search_outcome"]) < order.index(got["search_outcome"]) or (
                 mine["search_outcome"] == got["search_outcome"] == "never" and mine["route"] == len(with_own["routes"]) - 1):
-            got = {**mine, "note": OWN_ROUTE_NOTE, "own_route": True}
+            # The stored values are the stored routes' alone: this try's own query is no truth for them.
+            got = {**mine, "note": OWN_ROUTE_NOTE, "own_route": True, "stored_values": got["stored_values"]}
     stale = score_rules.stale_routes(routes)
     out = {**NOT_CHECKABLE, **{k: got[k] for k in NOT_CHECKABLE if k in got},
            "stale_routes": bool(stale), "stale_why": "; ".join(stale)}
@@ -264,7 +280,10 @@ def verdict(m_item: dict[str, Any], key: dict[str, Any] | None, w_item: dict[str
     replies = list(saved.get("replies") or []) if saved is not None else \
         reply_texts(pathlib.Path(att["artifacts"]) / qid)
     try:
-        v = run_judge(case, att, a, pathlib.Path(att["artifacts"]), "", "", False, replies=replies,
+        # The first time, run_judge reads the run folder itself (`replies` None): given a list, even
+        # an empty one, it does not look for the code scorer's verdict saved there.
+        v = run_judge(case, att, a, pathlib.Path(att["artifacts"]), "", "", False,
+                      replies=replies if saved is not None else None,
                       code=was if saved is not None and was.get("scorer") == "code" else None)
     except Exception as e:  # the answer run records a judge that raised the same way
         v = {"verdict": None, "reason": f"judge_error: {e}"[:200], "confidence": None}
@@ -380,6 +399,7 @@ def score(m: values.Measurement, k: values.Golden, workload: values.Workload,
                         by.settings, None if saved is None else saved.get(it["qid"], {}), by_route.get(it["qid"]),
                         joins)
                 for it in m.items]
+    from boxes import score_search
     for v in verdicts:
         # An answer whose search was served unpicked, on a server set to pick, is one try measured another
         # way (measure_rules.unpicked): marked, so Compare sets its question aside, and its search reads
@@ -390,9 +410,10 @@ def score(m: values.Measurement, k: values.Golden, workload: values.Workload,
             # Nothing it missed is read as a miss: no need row, no finding, comes of it.
             v["search"] = {**NOT_CHECKABLE, **{k: found.get(k) for k in ("ranked_by", "picked_by", "searches", "listings",
                                                                            "first_search", "stale_routes", "stale_why", "search_ordered")},
-                           "read_as": found.get("search_outcome"), "note": score_rules.UNPICKED_NOTE}
+                           "read_as": found.get("search_outcome"), "note": score_rules.UNPICKED_NOTE,
+                           "first_call_complete": "unknown" if found.get("first_call_complete") else None,
+                           "stored_values": score_search.not_judged(found.get("stored_values"))}
             v["need_rows"] = []
-    from boxes import score_search
     return values.Scorecard(
         instrument=INSTRUMENT, measurement_id=m.id, golden_id=k.id, workload_id=workload.id,
         workload_version=workload.version, subject_id=m.subject_id, search_mode=m.search_mode,
@@ -440,8 +461,7 @@ def score_cli(st: Any, m: values.Measurement, w: values.Workload, by: values.Sco
               ctx: dict[str, Any]) -> values.Scorecard:
     from boxes import pin
     return score(m, goldens(pathlib.Path(ctx["set"]), w.id), w, by, ctx.get("saved"),
-                 st.routes(ctx["routes_id"]) if ctx.get("routes_id") else
-                 pin.routes_for(st, ctx.get("set"), w, m.subject_id),
+                 pin.routes_for(st, ctx.get("set"), w, m.subject_id, named=ctx.get("routes_id")),
                  joins=score_rules.joins_of(st.fields_of_version(m.subject_id)))
 
 
@@ -451,7 +471,7 @@ SEARCH_COLUMNS = ("entities_required", "entities_delivered", "retrieval", "retri
 # The search measure of an answer's own calls, as its verdict's columns: the verdict's `search` key -> the column.
 SEARCH_OUTCOME_COLUMNS = {"search_outcome": "search_outcome", "source": "search_source", "rank": "search_rank",
                   "ranked_by": "search_ranked_by", "picked_by": "search_picked_by", "searches": "searches",
-                  "listings": "listings"}
+                  "listings": "listings", "first_call_complete": "first_call_complete"}
 
 
 def verdict_columns(v: dict[str, Any]) -> dict[str, Any]:
@@ -655,9 +675,40 @@ MODEL THE ANSWERER QUERIED (source, including docs):
 {model}"""
 
 
+# How much model text a judge is shown. It is the largest part of the prompt, it is paid for on every
+# judgement, and no two questions share it (it follows the question, so nothing of it is read from a cache).
+# A package longer than JUDGE_WHOLE_CHARS is shown as the sources this question is about, up to
+# JUDGE_MODEL_CHARS, which also keeps the prompt under Linux's cap on one argument.
+JUDGE_WHOLE_CHARS = 20_000
+JUDGE_MODEL_CHARS = 100_000
+
+
+def model_for_judge(files: dict[str, str], entry: str, about: str, partial: str | None = None,
+                    cap: int = JUDGE_MODEL_CHARS, whole: int = JUDGE_WHOLE_CHARS) -> str:
+    """The model text for one judgement: every file of the package (publisher_rest.served_model_files) when
+    they fit in `whole`. Else the sources `about` names (the question, the golden and the answer's queries;
+    those of the case's own file, `entry`, when it names none), with every source they join or are built on
+    while they fit in `cap` (model_parts.choose). What is left out is named, so the judge never reads its
+    absence as a gap in the model."""
+    import model_parts
+    if sum(map(len, files.values())) <= whole:
+        text, out = "\n\n".join(f"-- {p}\n{t}" for p, t in sorted(files.items())), []
+    else:
+        found = model_parts.pieces(files)
+        wanted = model_parts.named_in(found, about) or [n for p in found if p.file == entry for n in p.names]
+        shown = model_parts.choose(found, wanted, cap) or model_parts.split(found, cap)[0]
+        text = model_parts.render(found, shown)
+        out = model_parts.dropped(found, model_parts.declared(found), shown)
+    missing = "; ".join(x for x in (
+        f"{len(out)} source(s) this question does not name were left out: {', '.join(out[:40])}"
+        f"{', ...' if len(out) > 40 else ''}" if out else "", partial or "") if x)
+    return text + (f"\n\n(Not the whole model: {missing}. A definition you do not see here may be there: "
+                   f"never call it missing.)" if missing and text else "")
+
+
 # Phrases that only appear when the judge has talked itself into agreeing with
 # the answer. If one shows up under a no_match, the verdict contradicts its own
-# reasoning: score_rules.rejudge_reason asks two more judges, and in their
+# reasoning: score_rules.rejudge_reason asks again, and in the
 # tally this vote counts as unsure. Standing alone (--judge-once, or a rebuild
 # of a run that saved one vote) it reads as unsure.
 AGREEMENT = (
@@ -739,7 +790,7 @@ def parse_verdict(text: str) -> dict[str, Any]:
             "raw_verdict": raw, "contradicted": contradicted,
             # How a wrong answer was wrong, and how an unclear question was handled: the judge's words,
             # read by score_rules.try_outcome. Anything else is dropped.
-            **({"wrong_tag": tag} if tag in score_rules.WRONG_TAGS else {}),
+            **({"wrong_tag": tag} if tag in score_rules.WRONG_TAGS and tag != measure_rules.UNFINISHED else {}),
             **({"policy": policy} if policy in score_rules.POLICY_REPLIES else {}),
             "column_pairing": v.get("column_pairing"),
             "judge_doubt": gs, "judge_doubt_note": v.get("judge_doubt_note"),
@@ -1137,7 +1188,8 @@ def code_score(case: dict[str, Any], att: dict[str, Any],
 # says when, and score_rules.JUDGE_VOTES how many votes in all. Judging every
 # answer three times triples the judge's cost for the answers it was sure of;
 # judging only the unsure ones misses a sure verdict that flips, which the
-# previous-run comparison catches.
+# previous-run comparison catches. A vote that can no longer change the verdict is
+# not asked for (`votes_settled`).
 JUDGE_VOTES = score_rules.JUDGE_VOTES
 
 
@@ -1146,7 +1198,7 @@ VOTE_ONLY_KEYS = ("raw_verdict", "contradicted")
 
 
 def wants_rejudge(first: dict[str, Any], previous: str | None) -> str | None:
-    """score_rules.rejudge_reason: why a first vote needs two more, or None."""
+    """score_rules.rejudge_reason: why a first vote is not enough, or None."""
     return score_rules.rejudge_reason(first, previous)
 
 
@@ -1177,7 +1229,19 @@ def tally_votes(votes: list[dict[str, Any]]) -> dict[str, Any]:
     out["judge_votes"] = ",".join(str(s) for s in seen)
     out["judge_agree"] = agree
     out["judge_cost_usd"] = sum((v.get("judge_cost_usd") or 0) for v in votes) or None
-    return out
+    out.pop("judge_cost_estimated_usd", None)
+    guess = sum((v.get("judge_cost_estimated_usd") or 0) for v in votes)
+    return {**out, "judge_cost_estimated_usd": guess} if guess else out
+
+
+def votes_settled(votes: list[dict[str, Any]]) -> bool:
+    """Whether the votes still to come cannot change what `tally_votes` says: more than half of all
+    JUDGE_VOTES already agree, and one of those was sure enough to stand."""
+    said = ["needs_human" if v.get("contradicted") else v.get("raw_verdict") for v in votes]
+    best = max(set(said), key=said.count)
+    sure = any(not isinstance(v.get("confidence"), int) or v["confidence"] > score_rules.UNSURE_CONFIDENCE
+               for v, s in zip(votes, said) if s == best)
+    return best is not None and said.count(best) * 2 > JUDGE_VOTES and (sure or best == "needs_human")
 
 
 def run_judge(case: dict[str, Any], att: dict[str, Any], a: argparse.Namespace,
@@ -1273,6 +1337,13 @@ def run_judge(case: dict[str, Any], att: dict[str, Any], a: argparse.Namespace,
     if hits:
         return vetoed(hits)
 
+    # The answerer promised an answer and stopped, on its second attempt too. Not right, so it stays in the
+    # pass rate, under a tag of its own; no judge is paid to read that nothing was written.
+    if att.get("unfinished"):
+        return {"verdict": "no_match", "wrong_tag": measure_rules.UNFINISHED, "confidence": None, "scorer": "code",
+                "reason": f"{measure_rules.UNFINISHED}: the turn ended before the answer was written",
+                "judge_votes": None, "judge_agree": None}
+
     if a.rebuild and not a.rejudge:
         saved = votes_of(reply_texts(art / case["qid"]) if replies is None else replies)
         if saved:
@@ -1295,6 +1366,11 @@ def run_judge(case: dict[str, Any], att: dict[str, Any], a: argparse.Namespace,
         prediction_for(case, att, a, art, reexec)
         code = code_score(case, att, predicted_rows(case, att, art), a.set_dir)
         if code:
+            # Drop the replies of an earlier judging: a rebuild reads them before
+            # code_score.json, and would bring back the verdict this one replaces.
+            for n in range(1, JUDGE_VOTES + 1):
+                (art / case["qid"] / vote_file(n)).unlink(missing_ok=True)
+            (art / case["qid"] / JUDGE_COST_FILE).unlink(missing_ok=True)
             (art / case["qid"] / "code_score.json").write_text(json.dumps(
                 {k: code[k] for k in ("verdict", "reason")}, indent=2))
             return code
@@ -1352,9 +1428,10 @@ def run_judge(case: dict[str, Any], att: dict[str, Any], a: argparse.Namespace,
                     if c.get("type") == "text":
                         text += c["text"]
         (art / case["qid"] / vote_file(n)).write_text(text)
-        res = next((e for e in reversed(events) if e.get("type") == "result"), {})
-        keep_judge_cost(art / case["qid"], res.get("total_cost_usd"))
-        return {**parse_verdict(text), "judge_cost_usd": res.get("total_cost_usd")}
+        paid, guess = agent_harness.cost_of(events)
+        keep_judge_cost(art / case["qid"], paid, guess)
+        return {**parse_verdict(text), "judge_cost_usd": paid,
+                **({"judge_cost_estimated_usd": guess} if guess else {})}
 
     try:
         for stale in range(2, JUDGE_VOTES + 1):
@@ -1366,7 +1443,11 @@ def run_judge(case: dict[str, Any], att: dict[str, Any], a: argparse.Namespace,
         if not why:
             return {**first, "scorer": "llm",
                     "judge_votes": first.get("raw_verdict"), "judge_agree": None}
-        votes = [first] + [one_vote(n) for n in range(2, JUDGE_VOTES + 1)]
+        votes = [first]
+        for n in range(2, JUDGE_VOTES + 1):
+            if votes_settled(votes):
+                break
+            votes.append(one_vote(n))
     finally:
         shutil.rmtree(work, ignore_errors=True)
     return {**tally_votes(votes), "scorer": "llm", "rejudge_reason": why}
@@ -1380,20 +1461,30 @@ def run_judge(case: dict[str, Any], att: dict[str, Any], a: argparse.Namespace,
 JUDGE_COST_FILE = "judge_cost.json"
 
 
-def keep_judge_cost(case_dir: pathlib.Path, usd: Any) -> None:
-    """Add one vote's cost to what judging this answer cost."""
+def keep_judge_cost(case_dir: pathlib.Path, usd: Any, estimated: float = 0.0) -> None:
+    """Add one vote's cost, and how much of it is an estimate, to what judging this answer cost."""
     if not usd:
         return
-    total = (saved_judge_cost(case_dir) or 0) + float(usd)
-    (case_dir / JUDGE_COST_FILE).write_text(json.dumps({"judge_cost_usd": round(total, 6)}))
+    was, guess = saved_judge_costs(case_dir)
+    guess = (guess or 0) + estimated
+    (case_dir / JUDGE_COST_FILE).write_text(json.dumps({
+        "judge_cost_usd": round((was or 0) + float(usd), 6),
+        **({"judge_cost_estimated_usd": round(guess, 6)} if guess else {})}))
+
+
+def saved_judge_costs(case_dir: pathlib.Path) -> tuple[float | None, float | None]:
+    """(what judging this answer cost, how much of that is an estimate), as kept beside its saved replies; None
+    for each that was not kept."""
+    try:
+        kept = json.loads((case_dir / JUDGE_COST_FILE).read_text())
+        return float(kept["judge_cost_usd"]) or None, float(kept.get("judge_cost_estimated_usd") or 0) or None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None, None
 
 
 def saved_judge_cost(case_dir: pathlib.Path) -> float | None:
-    """What judging this answer cost, as kept beside its saved replies; None when none was kept."""
-    try:
-        return float(json.loads((case_dir / JUDGE_COST_FILE).read_text())["judge_cost_usd"]) or None
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
+    """What judging this answer cost (saved_judge_costs)."""
+    return saved_judge_costs(case_dir)[0]
 
 
 def vote_file(n: int) -> str:

@@ -141,7 +141,7 @@ class DrillDown(History):
         (self.cfg.set_dir / "cases.jsonl").write_text(json.dumps({
             "qid": "a", "question": "A?", "split": "holdout", "golden": {
                 "kind": "scalar", "value": {"v": 1}, "status": "verified", "canonicalQuery": "run: s -> v",
-                "verification": {"verifyQuery": "run: s -> w", "primaryAxis": "one way"}}}) + "\n")
+                "verification": {"verifyQuery": "run: s -> w"}}}) + "\n")
         build_history.build(self.cfg)
         data = self.cfg.optimization_dir() / "data"
         a = [r for r in read(data / "answers.csv") if r["run_id"] == "r4"]
@@ -157,8 +157,8 @@ class DrillDown(History):
         text = [r for r in read(data / "answer_texts.csv") if r["run_id"] == "r4"][0]["transcript"]
         self.assertIn("[cut at", text)
         key = read(data / "questions.csv")[0]
-        self.assertEqual((key["qid"], key["golden_status"], key["verify_query"], key["derived_first"]),
-                         ("a", "verified", "run: s -> w", "one way"))
+        self.assertEqual((key["qid"], key["golden_status"], key["verify_query"]),
+                         ("a", "verified", "run: s -> w"))
 
     def test_options_and_their_per_query_forecasts(self):
         sim = self.root / "w" / "simulations" / "s1"

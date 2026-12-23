@@ -19,7 +19,7 @@ CASES = [
     {"qid": "t-scalar", "question": "How many?", "questionSha": "s1", "split": "dev", "state": "selected",
      "source": "authored", "tags": ["count"], "paraphrases": ["how many"], "goldenRevision": 2,
      "golden": {"kind": "scalar", "value": {"n": 3}, "status": "verified", "canonicalQuery": "run: a",
-                "mustState": "3", "verification": {"verifyQuery": "run: b", "primaryAxis": "x", "variesAxis": "y"},
+                "mustState": "3", "verification": {"verifyQuery": "run: b"},
                 "verifiedBy": "verify_goldens.py --promote"}},
     {"qid": "t-rows", "question": "Which?", "split": "holdout", "weight": 2,
      "expectedEntities": {"required": ["dimension:s:x"]},
@@ -69,6 +69,19 @@ class RoundTrip(unittest.TestCase):
         sl = json.loads((self.tmp / "b" / "slices.json").read_text())
         self.assertEqual(sorted(sl["half-a"]["qids"] + sl["half-b"]["qids"]), sorted(c["qid"] for c in CASES))
 
+    def test_a_record_of_another_query_comes_back_saying_so(self):
+        """The record's truthQuery was dropped when stored and read back as the golden's current one, so a record of
+        an older query came back as evidence of the new one."""
+        for query in ("run: older", None):
+            make_set(self.tmp / "a")
+            rec = {k: v for k, v in {**RECORD, "truthQuery": query}.items() if v is not None}
+            (self.tmp / "a" / "gold" / "t-scalar.json").write_text(json.dumps(rec))
+            set_store.write_set("t", set_store.rows_from_set(self.tmp / "a", "t", "w", "2026-12-02T00:00:00"),
+                                self.tmp / "b")
+            back = json.loads((self.tmp / "b" / "gold" / "t-scalar.json").read_text())
+            self.assertEqual(back.get("truthQuery"), query)
+            shutil.rmtree(self.tmp / "a"), shutil.rmtree(self.tmp / "b")
+
     def test_a_stored_qid_that_would_leave_the_set_is_refused(self):
         make_set(self.tmp / "a")
         rows = set_store.rows_from_set(self.tmp / "a", "t", "w", "2026-12-02T00:00:00")
@@ -116,7 +129,11 @@ class RoundTrip(unittest.TestCase):
         self.assertNotIn("keySealed", back["t-gap"])
         self.assertEqual(set_store.ledger.gold_record(b, "t-gap"), b / "held-out" / "gold" / "t-gap.json")
         unsealed = "".join(set_store.ledger.json.dumps(c, ensure_ascii=False) + "\n" for c in set_store.read_cases(b))
-        self.assertEqual(set_store.ledger.cases_bytes(b), unsealed.encode())
+        plain = self.tmp / "plain"
+        plain.mkdir()
+        (plain / "cases.jsonl").write_text(unsealed)
+        shutil.copy(b / "set.json", plain / "set.json")
+        self.assertEqual(set_store.ledger.dataset_sha(b), set_store.ledger.dataset_sha(plain))
         # Sealing again changes nothing.
         before = (b / "cases.jsonl").read_bytes()
         self.assertEqual(set_store.ledger.seal_set(b), 0)
@@ -134,10 +151,25 @@ class RoundTrip(unittest.TestCase):
         before = led.dataset_sha(d)
         self.assertGreater(led.seal_set(d), 0)
         self.assertNotIn('"value": 2', (d / "cases.jsonl").read_text())
-        self.assertEqual(led.cases_bytes(d), text.encode())
         self.assertEqual(led.dataset_sha(d), before)
         self.assertEqual(led.seal_set(d), 0)
         self.assertEqual(led.dataset_sha(d), before)
+
+    def test_an_empty_field_does_not_change_the_version(self):
+        def sha(golden=None, **case):
+            (self.tmp / "cases.jsonl").write_text(json.dumps({
+                "qid": "q", "question": "?", "split": "dev", **case,
+                "golden": {"kind": "scalar", "status": "verified", **(golden or {})}}))
+            return set_store.ledger.dataset_sha(self.tmp)
+        plain = sha()
+        for case in ({"tags": []}, {"patterns": []}, {"source": ""}, {"golden": {"verification": {}}},
+                     {"golden": {"verification": {"verifyQuery": ""}}}, {"golden": {"value": None}},
+                     {"golden": {"mustState": ""}}):
+            self.assertEqual(sha(**case), plain, case)
+        # 0, false and "no rows" are values.
+        for case in ({"weight": 0}, {"weight": False}, {"golden": {"value": 0}}, {"golden": {"value": []}},
+                     {"golden": {"strict": False}}):
+            self.assertNotEqual(sha(**case), plain, case)
 
     def test_a_held_out_question_moved_to_dev_gets_its_key_back(self):
         make_set(self.tmp / "a")

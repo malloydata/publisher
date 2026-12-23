@@ -306,6 +306,15 @@ class Kinds(unittest.TestCase):
         self.assertEqual((code, ran), (routine.CANNOT_START, []))
         self.assertIn("improve mode cannot start: the repository at /r", result["reason"])
 
+    def test_improve_mode_over_a_proxied_connection_stops_before_anything_runs(self):
+        (self.set / "eval.toml").write_text(
+            (self.set / "eval.toml").read_text().replace('package = "p"', 'package = "p"\nrepo = "."'))
+        with mock.patch("improve_mode.repo_not_ready", return_value=None), \
+                mock.patch("publish.proxy_connections", return_value=["wh"]):
+            code, ran, result, _ = self.go("quality", None, None, "--mode", "improve")
+        self.assertEqual((code, ran), (routine.CANNOT_START, []))
+        self.assertIn("--allow-proxy-connections", result["reason"])
+
     def test_improve_mode_with_no_repo_named_cannot_start(self):
         code, ran, result, _ = self.go("quality", None, None, "--mode", "improve")
         self.assertEqual((code, ran), (routine.CANNOT_START, []))

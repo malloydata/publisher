@@ -341,10 +341,52 @@ export class VersionStore {
       );
    }
 
-   /** Remove every version folder of a package, with the package folder. */
+   /** Whether anything is at a package's folder. */
+   async hasPackageFolder(packageName: string): Promise<boolean> {
+      assertSafePackageName(packageName);
+      return exists(safeJoinUnderRoot(this.environmentPath, packageName));
+   }
+
+   /**
+    * Remove a package's folder only if it is an empty directory. rmdir refuses
+    * one with files, but on Windows it would remove a junction (an older
+    * release's link), so what is there is read first.
+    */
+   async removeEmptyPackageFolder(packageName: string): Promise<void> {
+      assertSafePackageName(packageName);
+      const target = safeJoinUnderRoot(this.environmentPath, packageName);
+      const stat = await fs.promises.lstat(target).catch(() => undefined);
+      if (!stat?.isDirectory()) return;
+      await fs.promises.rmdir(target).catch(() => {});
+   }
+
+   /**
+    * Remove every version folder of a package, with the package folder. It is
+    * renamed into `.staging/` first, which startup sweeps, so a remove
+    * stopped partway never leaves an empty package folder (#3092). One that
+    * cannot be renamed is removed where it is.
+    */
    async removePackage(packageName: string): Promise<void> {
       assertSafePackageName(packageName);
-      await removeQuietly(safeJoinUnderRoot(this.environmentPath, packageName));
+      const packagePath = safeJoinUnderRoot(this.environmentPath, packageName);
+      if (await isAbsent(packagePath)) return;
+      const aside = safeJoinUnderRoot(
+         this.environmentPath,
+         STAGING_DIR_NAME,
+         `${packageName}-${crypto.randomUUID()}`,
+      );
+      try {
+         await fs.promises.mkdir(path.dirname(aside), { recursive: true });
+         await fs.promises.rename(packagePath, aside);
+      } catch (err) {
+         logger.warn("Could not set a package's folder aside to remove it", {
+            packageName,
+            error: err,
+         });
+         await removeQuietly(packagePath);
+         return;
+      }
+      await removeQuietly(aside);
    }
 
    /**

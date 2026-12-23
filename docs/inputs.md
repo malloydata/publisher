@@ -1,6 +1,7 @@
 # Inputs: contracts, providers and one resolution order
 
-> **Status: partly built.** 0.25.0 captures each published version's contract, compiles against
+> **Status: decided, and built in part.** The rule is stated in
+> [bindings](design/bindings.md), with who owns each part and what is not built yet. 0.25.0 captures each published version's contract, compiles against
 > it and checks its inputs (I1 to I6, I12, I14), and enforces it: an input whose check fails
 > refuses the sources that read it (I7, I9, `refuseOnDrift`, on by default). Stored tables under
 > the contract, the per-version push and I16's whole binding record (I8, I13, I16) ship in the same
@@ -15,7 +16,7 @@
 
 ## 1. The rule and its terms
 
-**The rule.** A model depends on contracts, not on tables. Every table a version reads is held to a
+**The rule** ([bindings](design/bindings.md)). A model depends on contracts, not on tables. Every table a version reads is held to a
 contract stored with the version, and the runtime binds every table explicitly. One resolver chooses
 the relation behind each read; one check holds that relation to its contract. The model never
 changes between a test, a dev environment and production. This is dependency injection, or ports
@@ -28,18 +29,19 @@ serving everything that still works. When a database changes under it, only the 
 breaks stop answering, each with an error that names the source, the finding and the fix. When the
 database is put back, those sources serve again, with no republish and no reload.
 
-| Change after publish | Today | Under this design |
+| Change after publish | Before 0.25.0 | Since 0.25.0 |
 | --- | --- | --- |
 | A column a model reads is dropped | every file that reads it fails to compile, and the version stops serving or keeps an old model | only the sources on that table, and what depends on them, answer `409 SOURCE_REFUSED` |
 | A column changes type | adopted silently | detected by the next check and refused (`load-type-field-mismatch`); a query the warehouse rejects with a type error starts that check. A widening warns (`load-type-field-widened`), as does a declared `number` over a bigint (`load-type-field-precision`) |
 | A column nothing in the version depends on changes | unaffected, until an ad-hoc query names it | not drift: nothing happens |
 | A column is added to a table or query the version reads | picked up by the next compile, if a source exposes it | outside the version's contract; reported as `load-input-columns-added` (info), naming the column: publish a new version to serve it. While the check observes, a load still compiles live, so a source that exposes every column may already answer for it |
-| The column comes back | a republish | the source serves again on the next passing check, which Publisher's own timer runs (§4, "When it runs") |
+| The column comes back | a republish | the source serves again on the next passing check. Publisher's own timer runs one (§4, "When it runs"): since 0.25.1 for a missing table, since 0.27.0 for a dropped or retyped column |
 | An author's model | untouched | untouched: the contract is inferred and stored by Publisher, unless the author declares one |
 
-**A word on "binding".** In this page "binding" is prose only: the runtime's choice of a relation
-for one read. No code, route or event this page introduces uses the word, since Publisher's
-`Binding` type and [materialization](materialization.md)'s "bound table" already own it. What a
+**A word on "binding".** In this page "binding" is the runtime's choice of a relation for one read.
+Publisher's `Binding` type and [materialization](materialization.md)'s "bound table" are another
+thing: a stored table as serving sees it, which materialization owns
+([two kinds of binding](design/bindings.md#two-kinds-of-binding)). What a
 version reads is its **inputs**, and the read that lists them is `…/inputs` ([§7](#7-the-read)).
 
 | Term | Meaning |
@@ -368,7 +370,7 @@ provider, the target relation, the reason and the time. The reasons are exactly 
 `provider`, `environment`, `runtime-default`, `refused` and `healed`. Staleness is not a binding: it
 belongs on the serve verdict. Expiry removes the stored table's binding: its record says
 `refused`, with `load-table-expired`, and the source answers per [§5](#5-serving-and-refusal), live
-or refused.
+or refused. (Whether the record holds stored tables is [open](design/bindings.md#open).)
 
 - **Publisher returns its resolution** in the publish load's answer, as an `inputs` array with the
   rows `GET …/versions/{v}/inputs` serves ([§7](#7-the-read)).
@@ -444,7 +446,8 @@ body, and the push after it applies the same flags with no recompile.
   ([Appendix D](#appendix-d-publisher-work-and-malloy-asks)), built in 0.25.0, applies refuse and
   heal without a reload ([the push](#the-binding-record)). Queries already pinned finish as they
   started.
-- **A rebind is treated like a republish.** A `table()` path is fixed at compile, so moving a handle
+- **A rebind is treated like a republish.** (Whether it must recompile is
+  [open](design/bindings.md#open).) A `table()` path is fixed at compile, so moving a handle
   to a different target (an environment binding, a provider, a fixture) recompiles that version
   against the new target, which is checked against the same contract. I13 applies the binding-target
   change without a reload; the target change then starts this recompile, which the host coordinates
@@ -760,7 +763,8 @@ stays loaded, serving nothing, as when every source is refused. A failed `index.
 version whole (422 `VERSION_LOAD_REFUSED`, `load-curation-refused`). Only Malloy's diagnostics of the package's text count: a failure to read
 what a file reads (a table's or a `.sql()` source's schema that could not be fetched, a connection
 that could not be found or answered, an error with no diagnostics) fails the load as before, so the
-next load tries again rather than serving a cached refusal. Built in 0.25.0. A
+next load tries again rather than serving a cached refusal. Malloy does not say why a `.sql()`
+source's schema could not be fetched, so one whose SQL is itself wrong fails the load too. Built in 0.25.0. A
 strict publish still fails on any compile error. Drift never refuses a file: it refuses sources,
 as above.
 
@@ -793,7 +797,7 @@ when the broken binding is upstream, the input a build reads:
     refused. Under `freshness.fallback="refuse"`, the opt-out for a source whose live query costs
     too much, it is refused, `409 SOURCE_REFUSED`, instead of running live: with
     `load-table-unbuilt` before its first build, `load-table-withdrawn` once its table is taken
-    out of serving for drift or an incompatibility, and `load-table-expired` past its bound. The declared fallback alone decides: a fallback a host's
+    out of serving for drift, an incompatibility or an edit that points its connection elsewhere, and `load-table-expired` past its bound. The declared fallback alone decides: a fallback a host's
     manifest entry still carries is ignored (on the bind, the stored-answer retry and a covering
     rollup, view or query alike), as a window or max it carries is. A table
     several sources share takes the strictest fallback: one that declares `refuse` refuses for all
@@ -824,7 +828,7 @@ the table still answers, marked stale past the window ([freshness](freshness.md)
 the load from 0.28.0, which names the fix: write `refuse`. Within the bound the table serves stale
 anyway.
 
-This replaces two behaviours of Publisher on main: a source whose upstream changed under its table
+This replaced two behaviours in 0.25.0: a source whose upstream changed under its table
 no longer answers live while its table is within its bound, and a stale rollup is no longer skipped while it satisfies its contract.
 
 **Before a provider's first build,** a reader answers that provider's awaiting code
@@ -1305,7 +1309,7 @@ code upper-cased.
 | `load-table-unreadable` | error | a declared contract's type check failed other than by a missing field or a type mismatch, or an extract the binder refused with no code of its own. Since 0.25.1 a read the database refused (permission denied, or Snowflake's `does not exist or not authorized`) is no longer reported as it: it is `load-check-incomplete` | the same |
 | `load-connection-unavailable` | error | not reported by the binding check in 0.25.0: a read that fails without saying the table is gone, an unreachable connection included, is `load-check-incomplete` | the same |
 | `load-table-unbuilt` | error | a stored table whose `freshness.fallback` is `refuse` has never been built here, so no stored table satisfies its source's contract | the source, with dependents, and a query a `refuse` rollup, persisted view or named query covers, until a build lands and passes the check: never answered live ([§5](#5-serving-and-refusal)) |
-| `load-table-withdrawn` | error | a stored table whose `freshness.fallback` is `refuse` was built here but taken out of serving for drift or an incompatibility (its table no longer holds what its contract records, or could not be read) | the source, with dependents, and a query a `refuse` rollup, persisted view or named query covers, until a build lands and passes the check, or a read finds it unchanged: never answered live ([§5](#5-serving-and-refusal)) |
+| `load-table-withdrawn` | error | a stored table whose `freshness.fallback` is `refuse` was built here but taken out of serving for drift or an incompatibility (its table no longer holds what its contract records, or could not be read), or because an edit pointed its connection elsewhere and the build plan has not been made again yet | the source, with dependents, and a query a `refuse` rollup, persisted view or named query covers, until a build lands and passes the check, or a read finds it unchanged: never answered live ([§5](#5-serving-and-refusal)) |
 | `load-table-key-conflict` | error | two stored sources with the same SQL share one Malloy build key, and the bound manifest gives them different tables (or binds one and refuses the other), so a query that reads the key would read one source's table for the other. New in 0.26.0. Both tables may be healthy, and a build alone does not clear it: the host must send one, binding a manifest in which a single entry claims the key | a query whose compile reads the key, other than through its own answer's table, until the host binds such a manifest; never answered live |
 | `load-table-entry-missing` | warn | a host's manifest is bound to the version and has no entry for a stored table its build plan holds (the table's serve verdict is `awaiting_build`). New in 0.27.1. On `/status` `inputFindings` with the host-only `manifestEntry` naming the source (`sourceName`), its address (`sourceEntityId`), its connection, and a rollup's authored `name=` (`tableName`); `message` and `why` name nothing. Its `detectedAt` on `/status` is the first read that found it, held across the copies a re-check or sweep loads. Clears once a bound manifest holds an entry for it that this server binds, or the manifest is cleared. Never on a standalone server's own run store, which binds what it has built | nothing itself: the source answers by its `freshness.fallback`, live, or `load-table-unbuilt` under `refuse` |
 | `load-table-entry-declined` | warn | as `load-table-entry-missing`, but the bound manifest does hold an entry for the table and this server declined it; `manifestEntry.declineReason` says why (`no_table_name`, `unusable_name`, `storage_destination`, `refused`, `address_moved`, `connection_mismatch`, `connection_unresolved`, `unquotable_name`, `build_plan_unavailable`). New in 0.27.1. Sending the same entry again does not clear it: correct the entry, or what the reason names | the same |
@@ -1333,7 +1337,7 @@ the extract's own `extract-*` code, or `load-table-expired`); 0.26.0 removed the
 freshness bound answers `SOURCE_REFUSED` with `load-table-expired`; a warehouse-backed source answers live under `live` with a healthy upstream, and is refused under `refuse` or with a broken upstream ([§5](#5-serving-and-refusal),
 "Expiry is a contract break"); in 0.25.0 this replaces `409 EXTRACT_EXPIRED` and its retry on
 another replica. Load answers: [§4](#4-the-binding-check). "Binding" already names
-other things in Publisher, so it appears in no code. Provider codes (`ingest-*`, `dbt-*`,
+other things in Publisher, so of these codes only `load-binding-record-passed-over` uses it. Provider codes (`ingest-*`, `dbt-*`,
 `extract-*`) cover only a provider's own declaration and build failures, and `fixture-*` a
 fixture's own check. A dbt binding reports the `load-*` codes with `detail.provider: "dbt"`.
 

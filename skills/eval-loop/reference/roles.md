@@ -12,10 +12,12 @@ not need it.
 | Conductor | a person, through skill:eval-loop | the session's | nothing | eval-loop `SKILL.md`, `workflows/concepts.md`, `reference/recording.md`, and the workflow it runs |
 | Conductor, unattended edit | `optimize.py agent` (role `conductor`, `candidate`) | `--model` in `$OPTIMIZE_CLAUDE_FLAGS`, else opus | do steps 2.1 and 2.3; reply with its JSON (`"search": false` for an edit search cannot test); which files it may never open is in `workflows/concepts.md` | `workflows/improve-quality.md` step 2, skill:eval-improve |
 | Conductor, unattended reason | `optimize.py agent` (role `conductor`, `explain`), asked by `R decide` | same | give the reason the keep rule asks for, or reject | `reference/keep-rule.md` "When it asks for your judgement" |
+| Conductor, definitions | `optimize.py agent` (role `conductor`, `define`), asked by `R definitions` | same; Read, Grep, Glob in a copy of the package, `get_context`, `execute_query` and `compile_model`, and no other tool | propose a definition, or a question for a person, for each term nobody defined; reply with its JSON | eval-improve `SKILL.md` "Propose a definition for a person" |
 | Blind answerer | `run_baseline.py` | sonnet (`--model`) | answer with `get_context` and `execute_query`; end with the number and the final query | the analysis skills and the package's skills; no eval file |
 | Judge | `run_baseline.py run_judge`; `check_judge.py` | sonnet (`--judge-model`) | the case, the reply format, and follow skill:eval-judge | eval-judge `SKILL.md` and its `reference/` |
 | Flip classifier | `flip_triage.py`, inside `R check` | opus (`--model`), 4 turns | four classes and two tie-breaks, complete in the prompt | nothing (no skill is installed) |
 | Golden deriver (the golden agent) | `derive_keys.py` (`R sample-logs keys`, judge-sample, build-set); `golden_routes.py ask` for routes | opus (`--model`) | follow eval-import `reference/deriving-a-golden.md`; reply in one of three shapes, or with the routes `golden_routes.REQUEST` shows | eval-import `reference/deriving-a-golden.md`, `reference/framework.md` |
+| Confirming agent | `confirm_golden.py`, started by `verify_goldens.py --promote`, `R sample-logs keys` and `R measure`, one per golden | opus (`--confirm-model`), 40 turns; Read, Grep and Glob in its own folder, and the script's `query` command | the question, the golden's query and value, and the model's files, never what its writer reasoned; reply confirmed, wrong or cannot tell, with the checks it ran | malloy-analysis and malloy-queries `SKILL.md` |
 | Second deriver | the repair agent, with its own agent tool | the repair agent's choice | only the question and the raw tables (`reference/repair-agent.md` step 4.1) | nothing |
 | Repair agent | `optimize.py agent` (role `repair`), asked by `R repair` | `--model` in `$OPTIMIZE_CLAUDE_FLAGS`, else opus | follow `reference/repair-agent.md`; do not run `R repair`; reply with its JSON | `reference/repair-agent.md`, `workflows/concepts.md` "Who reads which golden", `reference/set-states.md` |
 | Coverage checker | `check_coverage.py` | sonnet (`--agent-model`), 2 turns | its four verdicts, complete in the prompt | nothing (its skill tools are blocked) |
@@ -40,10 +42,12 @@ this file must agree; the prompt should only point here.
 - Conductor, attended: `workflows/concepts.md`, with the steps in the workflow it runs.
 - Conductor, unattended edit: `workflows/improve-quality.md` step 2 (prompt: `optimize.py` `PROMPTS`).
 - Conductor, unattended reason: `reference/keep-rule.md` "When it asks for your judgement".
+- Conductor, definitions: eval-improve `SKILL.md` "Propose a definition for a person".
 - Blind answerer: its prompt only (`run_baseline.py` `ANSWER_PROMPT`, `PLATFORM_PROMPT`, `SCOPE_LINE`).
 - Judge: eval-judge `SKILL.md` (prompt: `boxes/score_answer.py` `JUDGE_PROMPT`).
 - Flip classifier: its prompt only (`flip_triage.py` `PROMPT`); the classes are `diagnose_rules.FLIP_CLASSES`.
 - Golden deriver: eval-import `reference/deriving-a-golden.md` (prompt: `derive_keys.py` `PROMPT`).
+- Confirming agent: its prompt (`confirm_golden.py` `PROMPT`) and malloy-analysis; what its reply comes to is `golden_rules.confirm_outcome`.
 - Second deriver: `reference/repair-agent.md` step 4.1, which the repair agent passes on.
 - Repair agent: `reference/repair-agent.md` (prompt: `optimize.py` `PROMPTS`).
 - Coverage checker: its prompt only (`check_coverage.py` `PROMPT`).
@@ -61,7 +65,9 @@ of edit. Each role reads only the sections named here. The page names three role
 
 - **Golden agent**: derives a golden, states its authority and definitions, and writes its routes (the
   queries that answer it on this model). It is the golden deriver above; `golden_routes.py` asks it for
-  routes and checks its reply. After an edit that changed the model's fields, `R measure` has it write
+  routes and checks its reply. Before run a of a baseline check, `R measure` has it write the first routes
+  of scored goldens with a value that have none on the served model, and look again at a term nobody
+  defined when a new model is merged (`record.first_routes`), in the same call. After an edit that changed the model's fields, `R measure` has it write
   again the routes of the questions the edit aims at, before the edit is scored, and keeps a route only
   when it gives the golden's value (`workflows/improve-quality.md`, step 2.4). For a question the model
   cannot answer as its authority asks it writes no route: it names the definition the model lacks, and
@@ -139,8 +145,9 @@ step changes the model's code, an agent makes the change and a script checks it.
 | Collect | Sort logged texts into questions and the rest (labels, instructions, discovery, follow-ups) | Script, by regular expressions (`collect_rules.kind_of`) | A first pass. A person or the conductor reviews what was set aside in `set_aside.jsonl` and adds one back with `sample_logs.py add-back`. |
 | Collect | Merge near-duplicates; drop a question the set already covers | Script, by word overlap (`collect_rules.near_duplicate`) | A first pass. A false match drops a real question without a trace. |
 | Collect | Sample size, window, draw, group (working, holdout, test), set audit | Script (`collect_rules`, `set_audit.py`) | Rules over stored data. |
-| Golden | Derive a golden: query, value, second query | Agent (`derive_keys.py`, or the importer by hand) | What a question means is judgement. |
-| Golden | Promote a golden to verified when its two queries return the same rows | Script (`verify_goldens.py --promote`, `golden_rules.rows_agree`) | Row comparison. Both queries come from one agent, so they agree with each other, not with an independent reading. |
+| Golden | Derive a golden: query and value | Agent (`derive_keys.py`, or the importer by hand) | What a question means is judgement. |
+| Golden | Compare a golden's value with what its queries give, on the model and on the raw data | Script (`confirm_golden.py`, `golden_rules.rows_disagreement`) | Row comparison. Where the two differ, a person decides. |
+| Golden | Verify a golden's value | Agent that did not write it (`confirm_golden.py`); script runs its checks again | What could make an answer wrong is judgement. Whether a check still gives its rows is not. |
 | Golden | What search must find (`expectedEntities`) | Agent writes it; script checks it against the compiled model (`check_findable`, `run_baseline.expected_entity_lint`) | The agent types what the golden query already names. |
 | Golden | Search targets (`searchTargets`) | Agent (the importer); or a script copies one blind run's searches (`targets_from_run.py`) | How a question splits into searches is judgement. The copy is a replay fixture only. |
 | Golden | Re-derive values, find drift, check rubric numbers and names | Script (`verify_goldens.py`) | Row and text checks. |
@@ -152,7 +159,7 @@ step changes the model's code, an agent makes the change and a script checks it.
 | Measure | Voids, contamination, re-running the final query, retries, timing | Script (`measure_rules`, `check_contamination.py`, `measure_replay.py`) | Facts about the attempt. |
 | Score | A golden of a few plain numbers | Script (`run_baseline.code_score`): it can only pass; a miss goes to the judge | Number comparison. |
 | Score | Every other answer | Agent (the judge, with votes) | Judgement. |
-| Score | Ask two more judges when a fail's reason reads as agreement | Script, by six fixed phrases (`score_answer.contradicts`, `score_rules.rejudge_reason`); the majority decides | The phrases only choose who is asked again. |
+| Score | Ask up to two more judges when a fail's reason reads as agreement | Script, by six fixed phrases (`score_answer.contradicts`, `score_rules.rejudge_reason`); the majority decides | The phrases only choose who is asked again. |
 | Score | Pass, fail or neither; pass rate; what search delivered; the mustNotUse veto; replay rows; simulation | Script (`score_rules`, `check_must_not_use.py`, `score_replay`, `score_simulation`) | Rules over stored verdicts and rows. |
 | Score | Check the judge | Script runs the fixtures and re-judging (`check_judge.py`); the judge is an agent | |
 | Diagnose | Why one answer failed | Agent per failure (`diagnose.py`); script checks its codes and owner (`diagnose_rules`) | Judgement. |

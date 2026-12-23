@@ -12,6 +12,10 @@ for stored tables and [`docs/extracts.md`](../../../../../docs/extracts.md)
 for extracts. This file is the domain model of record and the map of the
 subdirectories.
 
+This module owns the bindings of stored tables and extracts: it alone decides
+whether a table still serves a source, and unbinds one that cannot. The rule
+is [`docs/design/bindings.md`](../../../../../docs/design/bindings.md).
+
 An author's positive `#@ persist` is retired: it fails the publish and the
 load as `persist-retired`, naming the `#(materialize)` line to write.
 `storage=` on a source or a rollup fails the load as `storage-retired`

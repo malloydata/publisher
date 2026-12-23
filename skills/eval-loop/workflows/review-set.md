@@ -34,7 +34,7 @@ Before step 1, your host's setup has pulled the set into `<set>`
    with: turned on during a run, it takes effect at the next run, and until
    then a person signs. The review agent then signs with
    `--signer review_agent --reviewer <its name>`, and only a repair, or a new
-   value where the data or the model is the authority and the derivations
+   value where the data or the model is the authority and the repair's derivations
    agree. A value or a definition a person vouched for, a define edit with no
    source, the set's policy and the setting itself always wait for a person
    (`../reference/framework.md`, "Who signs off"). The review agent sees

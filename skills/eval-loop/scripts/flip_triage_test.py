@@ -90,6 +90,9 @@ class ModelInThePromptTest(unittest.TestCase):
             (run / "events.jsonl").write_text(
                 json.dumps({"kind": "attempt", "qid": "q1", "final_query": "run: x"}) + "\n"
                 + json.dumps({"kind": "score", "qid": "q1", "verdict": verdict}) + "\n")
+        # A record that holds only what a confirming agent found does not stand in for the golden.
+        (self.set / "gold").mkdir()
+        (self.set / "gold" / "q1.json").write_text(json.dumps({"confirmation": {"why": "CONFIRMING"}}))
         seen = []
 
         def agent(prompt, **kw):
@@ -106,7 +109,8 @@ class ModelInThePromptTest(unittest.TestCase):
         (prompt, kw), = seen
         self.assertEqual(list(kw["skills"]), [])
         self.assertIn("- golden_wrong: the golden is wrong.", prompt)
-        self.assertIn('"golden": {', prompt)
+        self.assertIn('"value": {', prompt)
+        self.assertNotIn("CONFIRMING", prompt)
         self.assertNotIn("key_wrong", prompt)
         row = json.loads((self.tmp / "b" / "flips.jsonl").read_text())
         self.assertEqual((row["class"], row["owner"]), ("golden_wrong", "dataset"))
@@ -114,9 +118,10 @@ class ModelInThePromptTest(unittest.TestCase):
 
 class HeldOutFlipTest(ModelInThePromptTest):
     """Paid run 9, item 7: nothing the conductor runs says how a held-out question was answered. R check
-    prints this script's table, so a held-out flip is named there and no more."""
+    prints this script's table, so a held-out flip is counted there and never named: that it flipped is itself
+    how it was answered."""
 
-    def test_a_held_out_flip_is_named_without_its_verdicts_or_its_class(self):
+    def test_a_held_out_flip_is_counted_and_never_named(self):
         import contextlib
         import io
         from unittest import mock
@@ -130,19 +135,17 @@ class HeldOutFlipTest(ModelInThePromptTest):
             (run / "events.jsonl").write_text("".join(
                 json.dumps({"kind": "attempt", "qid": q, "final_query": "run: x"}) + "\n"
                 + json.dumps({"kind": "score", "qid": q, "verdict": verdict}) + "\n" for q in ("q-dev", "q-held")))
-        out = io.StringIO()
+        out, err = io.StringIO(), io.StringIO()
         agent = lambda prompt, **kw: agent_harness.AgentResult(  # noqa: E731
             text='{"class": "golden_wrong", "dimension": "grain"}')
-        with mock.patch.object(agent_harness, "spawn_agent", agent), contextlib.redirect_stderr(io.StringIO()), \
+        with mock.patch.object(agent_harness, "spawn_agent", agent), contextlib.redirect_stderr(err), \
                 contextlib.redirect_stdout(out):
             ft.main(["--a", str(self.tmp / "a"), "--b", str(self.tmp / "b"), "--set", str(self.set)])
         dev, held = out.getvalue().splitlines()
         self.assertIn("match -> no_match", dev)
         self.assertIn("golden_wrong", dev)
-        self.assertEqual(held.split()[:2], ["q-held", "holdout"])
-        self.assertIn("held out: its verdicts and class are not shown", held)
-        for word in ("match", "golden_wrong", "dataset"):
-            self.assertNotIn(word, held.replace("held out", ""))
+        self.assertEqual(held, "1 held out moved too: never named, and neither verdict nor class is shown")
+        self.assertNotIn("q-held", out.getvalue() + err.getvalue())
         # The file R check reads holds both, classified.
         rows = [json.loads(x) for x in (self.tmp / "b" / "flips.jsonl").read_text().splitlines()]
         self.assertEqual([(r["qid"], r["class"]) for r in rows], [("q-dev", "golden_wrong"), ("q-held", "golden_wrong")])

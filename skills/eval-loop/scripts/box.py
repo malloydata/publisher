@@ -306,7 +306,7 @@ def compare_line(c: values.Comparison) -> str:
 
 def cmd_decide(a: argparse.Namespace) -> int:
     st = store_for(a)
-    c = st.comparison(a.comparison)
+    c = st.comparison_to_decide(a.comparison)
     cand = st.candidate(a.candidate)
     st.target = st.subject(c.base_subject_id).package
     if cand.base_subject_id != c.base_subject_id:
