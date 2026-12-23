@@ -3751,12 +3751,14 @@ function textsOfFiles(
       givensByUrl.set(url, held);
       return held;
    };
+   type Defined = { file: FileStatements; def: Definition; name: string };
+   const definitionsByModel = new Map<string, Map<string, Defined>>();
    /** A model's definitions by key: of two under one name, the last. */
-   const definitionsOf = (
-      modelPath: string,
-   ): Map<string, { file: FileStatements; def: Definition; name: string }> => {
+   const definitionsOf = (modelPath: string): Map<string, Defined> => {
+      const read = definitionsByModel.get(modelPath);
+      if (read) return read;
       const file = byUrl.get(urlOf.get(modelPath) ?? "");
-      return new Map(
+      const definitions = new Map(
          (file?.definitions ?? []).map((def) => {
             const name =
                def.kind === "view" && def.parent
@@ -3768,6 +3770,8 @@ function textsOfFiles(
             ];
          }),
       );
+      definitionsByModel.set(modelPath, definitions);
+      return definitions;
    };
    const held = new Map<string, StoredDeclarationText | undefined>();
    return {
