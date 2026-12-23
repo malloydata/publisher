@@ -1382,9 +1382,10 @@ paths:
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
 
-  # NOTE: The GET …/connections/{connectionName}/queryData endpoint
-  # was removed alongside the operational-guards changes. Use the
-  # POST …/sqlQuery endpoint above instead — it accepts the SQL in
+  # NOTE: There is no GET …/connections/{connectionName}/queryData
+  # endpoint. It left this surface with the operational-guards changes,
+  # and its legacy `/api/v0/projects/…` form was removed in 0.30.0. Use
+  # the POST …/sqlQuery endpoint above instead — it accepts the SQL in
   # the request body and obeys the row, byte, and timeout caps from
   # the OOM-mitigation work.
 
@@ -1951,9 +1952,9 @@ paths:
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
 
-  # NOTE: The GET …/packages/{packageName}/connections/{connectionName}/queryData
-  # endpoint was removed alongside the operational-guards changes.
-  # Use the matching POST …/sqlQuery endpoint instead.
+  # NOTE: There is no GET …/packages/{packageName}/connections/{connectionName}/queryData
+  # endpoint, here or (since 0.30.0) under the legacy `/api/v0/projects/…`
+  # prefix. Use the matching POST …/sqlQuery endpoint instead.
 
   /environments/{environmentName}/packages:
     get:

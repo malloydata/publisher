@@ -328,26 +328,7 @@ export function registerLegacyRoutes(
             ),
          ),
       );
-      // queryData (GET) was removed from the modern surface.
-      app.get(
-         `${prefix}/queryData`,
-         querySlots.middleware,
-         querySlots.guard(
-            apiRoute((req, res) =>
-               connectionController.getConnectionQueryData(
-                  req.params.projectName,
-                  req.params.connectionName,
-                  req.query.sqlStatement as string,
-                  req.query.options as string,
-                  packageName(req),
-                  undefined,
-                  undefined,
-                  accessIdentityOf(req.headers),
-                  disconnectSignal(res),
-               ),
-            ),
-         ),
-      );
+      // No GET queryData: POST sqlQuery takes the SQL in the body.
       app.post(
          `${prefix}/sqlQuery`,
          querySlots.middleware,
