@@ -118,6 +118,7 @@ import {
    flushDuckDBAllocator,
    openSqueezeTargets,
    releaseDuckDBMemory,
+   startPeriodicDuckDBFlush,
 } from "../service/duckdb/duckdb_memory_release";
 import {
    backgroundWorkInFlight,
@@ -491,6 +492,10 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    );
    resourceSampler.start();
    onShutdownBegin(() => resourceSampler.stop());
+   // Only Linux builds of DuckDB have an allocator to flush.
+   if (process.platform === "linux") {
+      onShutdownBegin(startPeriodicDuckDBFlush());
+   }
    environmentStore.setResourceSampler(resourceSampler);
    // Not stopped when a shutdown begins: scrapes go on through the drain, and
    // its unref'd timer holds no exit.

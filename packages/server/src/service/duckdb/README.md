@@ -77,8 +77,9 @@ Other files are imported from outside only on allowlisted edges.
   one storage destination's instance, so reads over it run side by side.
 - **Memory**: each instance's `memory_limit` cap
   ([`duckdb_instance_caps.ts`](./duckdb_instance_caps.ts)), their sum against
-  the ceiling (`DuckDBMemoryCommitment`, `DuckDBMemoryOvercommit`), and the
-  buffer manager's own reading (`DuckDBMemorySnapshot`).
+  the ceiling (`DuckDBMemoryCommitment`, `DuckDBMemoryOvercommit`), the
+  buffer manager's own reading (`DuckDBMemorySnapshot`), and the allocator's
+  flush while queries run (`startPeriodicDuckDBFlush`).
 - **Statement timing** and **storage read** (`StatementTiming`,
   `StorageRead`): where a metered statement's time went, and the bytes, files
   and row groups a query read from a destination, for the

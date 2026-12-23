@@ -326,8 +326,46 @@ const liveStreams = new WeakMap<object, Set<LiveStream>>();
 /** Who hears of each native call a wrapper starts (a session pool's picks). */
 const enterListeners = new WeakMap<object, Set<() => void>>();
 
+/** Every native call of this thread, on any wrapper, as it starts and as it settles. */
+class DuckDBActivity {
+   private readonly listeners = new Set<() => void>();
+
+   listen(listener: () => void): () => void {
+      const subscription = () => listener();
+      this.listeners.add(subscription);
+      return () => {
+         this.listeners.delete(subscription);
+      };
+   }
+
+   /** Runs in a call's own path, so a listener that throws is ignored. */
+   notify(): void {
+      for (const listener of this.listeners) {
+         try {
+            listener();
+         } catch (error) {
+            logger.debug("A DuckDB activity listener failed", {
+               errorCode: errorCodeOf(error),
+            });
+         }
+      }
+   }
+}
+
+const activity = new DuckDBActivity();
+
+/**
+ * Call `listener` synchronously each time a native call starts, and each time
+ * one settles, on any connection of this thread: queries, builds and drift
+ * checks alike. Returns the unsubscribe. Never called when the count is off.
+ */
+export function onDuckDBActivity(listener: () => void): () => void {
+   return activity.listen(listener);
+}
+
 function enter(connection: object): void {
    inFlight.set(connection, (inFlight.get(connection) ?? 0) + 1);
+   activity.notify();
    const listeners = enterListeners.get(connection);
    if (listeners) for (const listener of [...listeners]) listener();
 }
@@ -396,6 +434,7 @@ export function onDuckDBCallStart(
 function exit(connection: object): void {
    const count = (inFlight.get(connection) ?? 1) - 1;
    inFlight.set(connection, count);
+   activity.notify();
    if (count > 0) return;
    // Held only for an in-flight call's catch: a closed wrapper a model keeps must not keep its handle, and so its instance, alive.
    lastDetachedHandle.delete(connection);

@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Give memory back under pressure, before the memory governor's refusals
- * have to hold for long (package_memory_governor.ts calls this).
+ * Give memory back: DuckDB's allocator flushed while queries run and once they
+ * stop ({@link startPeriodicDuckDBFlush}), and more under pressure, before the
+ * memory governor's refusals have to hold for long (package_memory_governor.ts
+ * calls {@link releaseDuckDBMemory}).
  *
  * DuckDB keeps what it has read and built up to each instance's
  * `memory_limit`, and on Linux its bundled jemalloc keeps what DuckDB frees
@@ -40,6 +42,7 @@
  *    next request for it loads it again, once the governor admits loads.
  */
 
+import { AsyncResource } from "node:async_hooks";
 import {
    DuckDBInstance,
    type DuckDBConnection as NativeConnection,
@@ -54,6 +57,7 @@ import {
    instanceIdOf,
    isDeadDuckDBInstance,
    isStrandedDuckDBInstance,
+   onDuckDBActivity,
    withFreshDuckDBConnection,
 } from "./duckdb_hard_close";
 import {
@@ -79,10 +83,10 @@ export const UNLOAD_IDLE_MS = 5 * 60_000;
 /** The janitor's own `memory_limit`: it holds nothing. */
 const JANITOR_MEMORY_LIMIT = "32MB";
 
-/** Label: action ('flush'|'squeeze'|'unload'). */
+/** Label: action ('periodic_flush'|'flush'|'squeeze'|'unload'). */
 const releases = lazyCounter(
    "publisher_memory_releases_total",
-   "Memory releases the memory governor made under pressure. Label: action ('flush': the process's allocator flushed, once a pass; 'squeeze': an idle unlocked DuckDB instance's memory_limit lowered and restored; 'unload': a least recently used package version unloaded).",
+   "Memory releases. Label: action ('periodic_flush': the process's DuckDB allocator flushed while queries run and once after, governor or not. The rest the memory governor makes under pressure: 'flush': the same allocator flushed, once a pass; 'squeeze': an idle unlocked DuckDB instance's memory_limit lowered and restored; 'unload': a least recently used package version unloaded).",
 );
 
 /** DuckDB's own accounting before and after a squeeze; `partial` when it could not reach its target. */
@@ -447,13 +451,15 @@ async function openJanitor(): Promise<JanitorConnection> {
  * open that failed). Each flush sets the janitor's `memory_limit` to the
  * value it has, which ends in DuckDB's `Allocator::FlushAll`, purging every
  * jemalloc arena in the process; a no-op where DuckDB uses the system
- * allocator (macOS, Windows).
+ * allocator (macOS, Windows). One runs at a time: a caller that comes while
+ * one runs gets that one.
  */
 export function allocatorFlusher(
    open: () => Promise<JanitorConnection>,
 ): () => Promise<void> {
    let janitor: Promise<JanitorConnection> | undefined;
-   return async () => {
+   let running: Promise<void> | undefined;
+   const flush = async (): Promise<void> => {
       janitor ??= open();
       let connection: JanitorConnection;
       try {
@@ -466,6 +472,10 @@ export function allocatorFlusher(
          `SET memory_limit = '${escapeSQL(JANITOR_MEMORY_LIMIT)}'`,
       );
    };
+   return () =>
+      (running ??= flush().finally(() => {
+         running = undefined;
+      }));
 }
 
 /** The real janitor opener, for specs that stub the native instance. */
@@ -476,6 +486,90 @@ export function openJanitorForTesting(): Promise<JanitorConnection> {
 
 /** Flush the process's allocator through the janitor ({@link allocatorFlusher}). */
 export const flushDuckDBAllocator = allocatorFlusher(openJanitor);
+
+/** While DuckDB queries run, the allocator is flushed at most this often. */
+export const DUCKDB_FLUSH_INTERVAL_MS = 5_000;
+
+/** What the periodic flush runs on; injectable for tests. */
+interface PeriodicFlushDeps {
+   flush(): Promise<void>;
+   onActivity(listener: () => void): () => void;
+   setTimer(run: () => void, ms: number): { unref(): void; cancel(): void };
+}
+
+/**
+ * Flush DuckDB's allocator every {@link DUCKDB_FLUSH_INTERVAL_MS} while
+ * queries run, and once more a whole interval after the last. DuckDB 2.0's
+ * idle workers no longer give back what others freed, as 1.5's did: idle after
+ * a burst on Linux, the server held 864 to 1166 MiB without this and 732 to
+ * 739 with it, at the same speed (docs/performance.md).
+ *
+ * The last flush waits, since DuckDB's workers hand over their own caches only
+ * after half a second idle: one right behind the last query leaves about 50
+ * MiB. So each query owes two, the next and the one after it. With none owed
+ * there is no timer and no native call. Nothing waits for a flush, which runs
+ * on a native worker through an instance of its own; a failed one is
+ * logged once, and the next tries again. Returns the stop.
+ */
+export function startPeriodicDuckDBFlush(
+   deps: PeriodicFlushDeps = {
+      flush: flushDuckDBAllocator,
+      onActivity: onDuckDBActivity,
+      setTimer: (run, ms) => {
+         const timer = setTimeout(run, ms);
+         return {
+            unref: () => void timer.unref(),
+            cancel: () => clearTimeout(timer),
+         };
+      },
+   },
+): () => void {
+   // Timers are set in this context, not in that of the query that called, so
+   // they keep nothing of a request alive and hold none of its locks.
+   const context = new AsyncResource("DuckDBPeriodicFlush");
+   let owed = 0;
+   let timer: { cancel(): void } | undefined;
+   let flushing = false;
+   let stopped = false;
+   let failing = false;
+   const arm = (): void => {
+      if (stopped || flushing || timer || owed === 0) return;
+      const set = context.runInAsyncScope(() =>
+         deps.setTimer(() => void run(), DUCKDB_FLUSH_INTERVAL_MS),
+      );
+      set.unref();
+      timer = set;
+   };
+   const run = async (): Promise<void> => {
+      timer = undefined;
+      owed--;
+      flushing = true;
+      try {
+         await deps.flush();
+         releases().add(1, { action: "periodic_flush" });
+         failing = false;
+      } catch (error) {
+         if (!failing) {
+            logger.warn("Could not flush DuckDB's allocator", {
+               errorCode: errorCodeOf(error),
+            });
+         }
+         failing = true;
+      }
+      flushing = false;
+      arm();
+   };
+   const unsubscribe = deps.onActivity(() => {
+      owed = 2;
+      arm();
+   });
+   return () => {
+      stopped = true;
+      unsubscribe();
+      timer?.cancel();
+      timer = undefined;
+   };
+}
 
 /** A loaded version memory pressure might unload. */
 export interface UnloadCandidate {
