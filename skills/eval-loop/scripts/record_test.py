@@ -10854,7 +10854,7 @@ class ReopenTest(Base):
                 record.rejudge_reopened(record.argparse.Namespace(set_dir=self.set), record.State.load(self.out),
                                         self.state()["candidates"]["1"], ["q1", "q9"], 2)
         self.assertIn("q1 passed 0 of 2 before, 2 of 2 after", said.getvalue())
-        self.assertIn("1 held-out", said.getvalue())
+        self.assertIn("1 held out", said.getvalue())
         self.assertNotIn("q9", said.getvalue())
         self.assertNotIn("2 of 2 before", said.getvalue())
         # A repair before the decision is no reason.
