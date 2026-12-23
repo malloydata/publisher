@@ -25,6 +25,7 @@ LOCK = ".state.lock"  # in the out folder; the system lets go of it when its pro
 TOTALS = ("extra_usd", "agent_usd", "definitions_usd", "repair_usd", "probe_usd", "routes_usd", "derived_usd",
           "confirmed_usd", "estimated_usd", "repair_n")
 HOLD = ".running.lock"  # in the out folder: held by the command that works on the run (held)
+JUDGE_HOLD = ".judge-check.lock"  # in the out folder: held by `R judge-check`, which runs beside another command
 GONE = object()  # merge: the key is not there
 WORKFLOW = r"\d{12}_[0-9a-f]{6}"  # record.workflow_id
 
@@ -67,7 +68,7 @@ class Busy(Exception):
 def held(out: pathlib.Path, command: str, at: str, name: str = HOLD):
     """Hold the run in `out` for the whole of one command, or raise Busy at once. The system lets go when the
     process ends, however it ends. A command that this one starts, in its process or as a child, goes on under
-    its hold: $R_HELD names the hold, and the lock file says whose it is. The folder must be there: a command that
+    its holds: $R_HELD names them, and the lock file says whose it is. The folder must be there: a command that
     may open a run in a new one makes it first."""
     import fcntl
     with (out / name).open("a+") as f:
@@ -79,7 +80,7 @@ def held(out: pathlib.Path, command: str, at: str, name: str = HOLD):
                 who = json.loads(f.read())
             except ValueError:
                 who = {}
-            if who.get("hold") and who["hold"] == os.environ.get("R_HELD"):
+            if who.get("hold") and who["hold"] in os.environ.get("R_HELD", "").split():
                 yield
                 return
             raise Busy(who) from None
@@ -87,7 +88,7 @@ def held(out: pathlib.Path, command: str, at: str, name: str = HOLD):
         f.truncate(0)
         f.write(json.dumps({"command": command, "pid": os.getpid(), "at": at, "hold": hold}))
         f.flush()
-        os.environ["R_HELD"] = hold
+        os.environ["R_HELD"] = f"{was or ''} {hold}".strip()
         try:
             yield
         finally:

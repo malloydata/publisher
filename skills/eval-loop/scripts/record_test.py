@@ -1682,6 +1682,37 @@ class TwoCommandsAtOnceTest(Base):
         self.assertEqual(rc, 0, err)
         self.assertEqual(self.state()["workflow_row"]["caveat"], "by a child")
 
+    def test_nothing_ends_or_replaces_a_run_while_its_judge_check_works(self):
+        import check_judge
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.R("flush")
+        wf, inner, said = self.state()["workflow"], record.call, {}
+        verbs = {"end": ("end",), "new": ("begin", "--task", "improve-quality", "--target", TARGET, "--new"),
+                 "resume": ("begin", "--resume", wf, "--rows", str(self.out)), "mark": ("begin", "--mark"),
+                 "caveat": ("caveat", "--text", "beside it")}
+
+        def call(words, env_file, capture=False):
+            if "check_judge.py" not in words:
+                return inner(words, env_file, capture)
+            said.update({k: self.said(*argv, R_HELD="") for k, argv in verbs.items()})
+            pathlib.Path(words[words.index("--out") + 1]).write_text(json.dumps(
+                {"costUsd": 1.0, "judgeModel": "j", "repeat": 3, "sampled": 4, "sure": 4, "sureChanged": 0,
+                 "changed": 0, "unstable": 0, "items": []}))
+            return 0, ""
+        with mock.patch.multiple(check_judge, sample_answers=lambda run, n: list(range(4)),
+                                 judge_cost_per_answer=lambda run: 0.05, estimate=lambda *a, **k: (0.4, 2.0)), \
+                mock.patch.object(record, "call", call):
+            self.R("judge-check")
+        for k in ("end", "new", "resume"):
+            self.assertEqual(said[k][1], 1, said[k])
+            self.assertIn(f"R judge-check is running on this run (process {os.getpid()}, since ", said[k][0])
+        self.assertEqual([said[k][1] for k in ("mark", "caveat")], [0, 0], said)
+        st = self.state()
+        self.assertEqual((st["workflow"], st["extra_usd"], bool(st["step"])), (wf, 1.0, True))
+        self.assertEqual(len(record_io.read_rows(self.out, "judge_check", workflow_run_id=wf)), 1)
+        self.assertEqual(self.said("end")[1], 0)
+
     def test_a_folder_with_no_run_is_refused_and_not_made(self):
         self.out = self.tmp / "typo"
         needs = [("measure",), ("check",), ("decide",), ("end",), ("exec", "--", "true"), ("definitions",),

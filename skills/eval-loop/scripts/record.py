@@ -15807,8 +15807,27 @@ def hold_run(a):
     need_run(a)
     if not out.is_dir():
         return contextlib.nullcontext()
-    name = f".{a.command}.lock" if a.command in ALONGSIDE else run_state.HOLD
-    return run_state.held(out, a.command, now(), name)
+    if a.command == "end" or new_run(a):
+        # They close or replace the run a judge check is still to store its row and its cost in.
+        return hold_all(out, f"R {a.command}")
+    return run_state.held(out, f"R {a.command}", now(),
+                          run_state.JUDGE_HOLD if a.command == "judge-check" else run_state.HOLD)
+
+
+@contextlib.contextmanager
+def hold_all(out: pathlib.Path, command: str):
+    """Hold the run against every other command, `R judge-check` included."""
+    with run_state.held(out, command, now()), run_state.held(out, command, now(), run_state.JUDGE_HOLD):
+        yield
+
+
+def busy_words(busy: run_state.Busy, command: str) -> tuple[str, str]:
+    """(why `command` was refused, what to do)."""
+    who = busy.who
+    return (f"{who.get('command') or 'another command'} is running on this run"
+            + (f" (process {who['pid']}, since {who['at']})" if who.get("pid") else "")
+            + f", so {command} did nothing: one command at a time works on a run.",
+            f"wait until it ends, then {command} again")
 
 
 def need_duckdb(a) -> None:
@@ -15887,11 +15906,7 @@ def main(argv: list[str]) -> int:
         with hold_run(a):
             return run_verb(a)
     except run_state.Busy as busy:
-        who = busy.who
-        raise Refused(f"R {who.get('command') or '(another command)'} is running on this run"
-                      + (f" (process {who['pid']}, since {who['at']})" if who.get("pid") else "")
-                      + f", so R {a.command} did nothing: one command at a time works on a run.",
-                      f"wait until it ends, then R {a.command} again") from None
+        raise Refused(*busy_words(busy, f"R {a.command}")) from None
 
 
 def run_verb(a) -> int:
