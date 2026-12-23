@@ -181,9 +181,9 @@ class RestApiTests(Support):
         "paginator, answers, fix",
         [
             ({"type": "page_number", "total_path": "total"}, [page(rows(1), total=1, more=True)], "fix the paginator's settings"),
-            ({"type": "page_number"}, [page(rows(1), more=True), page([], more=True)], "set paginator.stop_after_empty_page: false with a maximum"),
+            ({"type": "page_number"}, [page(rows(1), more=True), page([], more=True)], "set paginator.stop_after_empty_page: false"),
             ({"type": "page_number", "maximum_page": 9, "total_path": "total"}, [page(rows(1), total=1, more=True)], "fix the paginator's settings"),
-            ({"type": "offset", "limit": 1, "maximum_offset": 9}, [page(rows(1), more=True), page([], more="true")], "set paginator.stop_after_empty_page: false with a maximum"),
+            ({"type": "offset", "limit": 1, "maximum_offset": 9}, [page(rows(1), more=True), page([], more="true")], "set paginator.stop_after_empty_page: false"),
             ({"type": "cursor"}, [page(rows(1), more=True)], "fix the paginator's settings"),
             ({"type": "cursor", "stop_after_empty_page": True}, [page(rows(1), more=True, cursors={"next": "b"}), page([], more=True, cursors={"next": "c"})], "set paginator.stop_after_empty_page: false"),
             ({"type": "cursor"}, [page(rows(1), more=True, cursors={"next": "b"}), page([], more=True, cursors={"next": "b"})], "fix the paginator's settings"),
@@ -254,12 +254,30 @@ class RestApiTests(Support):
         found = self.pull(self.settings(mock, {"type": "offset", "limit": 5, "total_path": "total"}))
         self.assertEqual(found, [row for answer in answers for row in json.loads(answer[2])["items"]])
 
+    @parametrize(
+        "paginator",
+        [
+            {"type": "page_number", "stop_after_empty_page": False, "has_more_path": "more"},
+            {"type": "cursor", "cursor_path": "nxt"},
+        ],
+    )
+    def test_pages_with_no_rows_end_the_pull_only_past_the_most_in_a_row(self, paginator):
+        self.monkeypatch().setattr(rest_api, "EMPTY_PAGES_MAX", 2)
+        gap = [page(rows(1), more=True, nxt="b"), page([], more=True, nxt="c"), page([], more=True, nxt="d")]
+        two_gaps = [*gap, page(rows(2), more=True, nxt="e"), page([], more=True, nxt="f"), page([], more=True, nxt="g"), page(rows(3), more=False)]
+        self.assertEqual(self.pull(self.settings(self.pages(*two_gaps), paginator)), rows(1, 2, 3))
+        mock = self.pages(*gap, page([], more=True, nxt="e"), page(rows(2), more=False))
+        code, message = self.code_of(self.settings(mock, paginator))
+        self.assertEqual(code, "source-error", message)
+        self.assertIn("paginator reads 3 pages in a row with no rows", message)
+        self.assertEqual(len(mock.lines), 4)
+
     @parametrize("paginator", [{}, {"maximum_offset": 4}])
     def test_an_empty_offset_page_below_total_fails_naming_the_stop_to_turn_off(self, paginator):
         mock = self.offset_api(6, hidden={2, 3})
         code, message = self.code_of(self.settings(mock, {"type": "offset", "limit": 2, "total_path": "total", **paginator}))
         self.assertEqual(code, "source-error", message)
-        self.assertTrue(message.endswith("set paginator.stop_after_empty_page: false with a maximum"), message)
+        self.assertTrue(message.endswith("set paginator.stop_after_empty_page: false"), message)
 
     @parametrize(
         "paginator, found",
@@ -495,6 +513,7 @@ class RestApiTests(Support):
             ("data.edges[*].node", {"data": {"edges": []}}, []),
             ("data.edges[*].node", {"data": {"edges": [{"node": {"id": 1}}]}}, rows(1)),
             ("$[*]", [], []),
+            ("[*]", [], []),
         ],
     )
     def test_an_empty_list_passes(self, selector, body, found):

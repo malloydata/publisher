@@ -6,7 +6,8 @@
               params, headers   optional: names to strings; no two settings send one query parameter
               json              optional, with POST: the body
               data_selector     the JSONPath to a page's rows: `$`, keys and single indexes, with at most one `[*]`. A page fails where it
-                                finds nothing, not even an empty list, or not one row in each element of the `[*]` list
+                                finds nothing, not even an empty list, or not one row in each element of the `[*]` list; an index
+                                reads that one element and no other
               missing_is_empty  optional: a page that holds the selector's parent but not its last key is empty
               columns           optional: column to the JSONPath of its field in a row; else the field whose snake_case name matches
               primary_key       optional: the merge key with a cursor, else the key of the replace
@@ -21,9 +22,9 @@ The bounds may also stand in a string of `params`, `headers` or `json` as `{incr
 as text drops rows; the child drops the rows outside a range itself. Every other brace is sent as written.
 
 A pull lands every row the API has for the range or fails: each row is an object that holds a declared column, and a
-paginator that would loop, or stop while `has_more_path` reads true, fails it. So does `offset` where a page under
-`limit`, before any full one, is followed by another or has more after it by `has_more_path` or `total_path`, and where
-an empty page ends the pull below `total_path`.
+paginator that would loop, read more than EMPTY_PAGES_MAX pages in a row with no rows, or stop while `has_more_path`
+reads true, fails it. So does `offset` where a page under `limit`, before any full one, is followed by another or has
+more after it by `has_more_path` or `total_path`, and where an empty page ends the pull below `total_path`.
 Under `offset`, set `limit` to the API's documented maximum and give `total_path` or `has_more_path`: without them a page the API caps or empties can read as the end.
 A page the API cuts short after a full one, for its size say, reads as hidden rows, so the rows it left out are not read: keep `limit` low enough that it cuts none.
 """
@@ -65,6 +66,8 @@ _PLACEHOLDER = re.compile(f"({re.escape(START)}|{re.escape(END)})")
 _STRAY = ("{incremental.", "{resources.")
 # The most a page may hold once decoded: it is parsed whole.
 PAGE_MAX_BYTES = 128 << 20
+# The most pages in a row that may hold no rows: a source that always says there are more would else not end.
+EMPTY_PAGES_MAX = 1000
 # A bound written inside a request cannot be left out, so a pull with no boundary starts here.
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
@@ -236,7 +239,7 @@ def pull(request: dlt_sync_support.PullRequest) -> Iterator[Any]:
     _refuse_what_the_credential_sends(settings, _paginator_options(paginator), credential.sends)
     params = dict(settings.get("params", {}))
     text, typed = _bounds(request, params)
-    selector = _jsonpath(settings["data_selector"], "data_selector")
+    selector = _jsonpath(settings.get("data_selector", "$"), "data_selector")
     endpoint = {
         "path": f"{settings['base_url'].rstrip('/')}/{settings['path'].lstrip('/')}",
         "method": settings.get("method", _SETTINGS["method"]["default"]),
@@ -388,6 +391,7 @@ class _Checked(BasePaginator):
         self._read: set[bytes] = set()
         self._response: Any = None
         self._rows = 0  # in the last page
+        self._empty = 0  # pages in a row with no rows
         self._short: int | None = 0  # the rows of an offset page under `limit`; None once a page holds `limit`
 
     @property
@@ -400,6 +404,9 @@ class _Checked(BasePaginator):
 
     def update_state(self, response: Any, data: list[Any] | None = None) -> None:
         self._response, self._rows = response, len(data or ())
+        self._empty = 0 if data else self._empty + 1
+        if self._empty > EMPTY_PAGES_MAX:
+            raise Refusal(f"paginator reads {self._empty} pages in a row with no rows, so the pull may not end", "check the paginator's settings against what the API sends")
         counts = isinstance(self.paginator, RangePaginator)
         if counts and data and not self._new(self._read, data):
             raise self._repeats()
@@ -443,10 +450,8 @@ class _Checked(BasePaginator):
         if said is None and not self._rows and isinstance(self.paginator, OffsetPaginator) and self._total_past(self.paginator.current_value):
             said = "total_path"
         if said:
-            fix = "fix the paginator's settings"
-            if not self._rows and getattr(self.paginator, "stop_after_empty_page", False):
-                # Without a maximum, a source that always says there are more would then not end.
-                fix = "set paginator.stop_after_empty_page: false" + (" with a maximum" if isinstance(self.paginator, RangePaginator) else "")
+            after_empty = not self._rows and getattr(self.paginator, "stop_after_empty_page", False)
+            fix = "set paginator.stop_after_empty_page: false" if after_empty else "fix the paginator's settings"
             raise Refusal(f"{said} says there are more rows, and the paginator stops here: {fix}", fix)
 
     def _says(self, option: str) -> Any:
@@ -557,7 +562,7 @@ def _leaves_out_the_list(path: Any, body: Any) -> bool:
     if isinstance(path, Child) and isinstance(path.right, Wildcard):
         path = path.left
     parent, key = (path.left, path.right) if isinstance(path, Child) else (Root(), path)
-    if not isinstance(key, Fields) or len(key.fields) != 1:
+    if not isinstance(key, Fields):
         return False
     found = [match.value for match in parent.find(body)]
     return bool(found) and all(isinstance(value, dict) and key.fields[0] not in value for value in found)
