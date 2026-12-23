@@ -281,7 +281,7 @@ def explain_failure(chain: Sequence[tuple[str, str]]) -> Refusal:
 
 CHILD_PROTOCOL = 3
 SECRET_VARIABLE = re.compile(r"DLT_SECRET_[0-9]+")  # where the host sets a secret's value; the request names it, never carries it
-CURSOR_TYPES = support.CURSOR_TYPES
+CURSOR_TYPES = ("number", "date", "timestamp", "timestamptz")
 CHILD_RANGES = 8
 BACKFILL_GAP = timedelta(days=7)
 # The host's text for each code (child_protocol.ts CHILD_MESSAGES): a message here never carries a row or a secret.

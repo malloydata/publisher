@@ -38,13 +38,6 @@ def rows(*ids):
     return [{"id": i} for i in ids]
 
 
-def wrapped(selector, group, at):
-    """A body in the shape `selector` walks: orders numbered from `at`, each holding the line ids of one entry of `group`."""
-    lines = (lambda ids: [{"item": row} for row in rows(*ids)]) if selector.endswith(".item") else (lambda ids: rows(*ids))
-    orders = [{"order": at + n, "lines": lines(ids)} for n, ids in enumerate(group)]
-    return orders if selector.startswith("$") else {"orders": orders}
-
-
 def query_of(line: str) -> dict:
     return {name: values[0] if len(values) == 1 else values for name, values in parse_qs(urlsplit(line.split(" ", 1)[1]).query, keep_blank_values=True).items()}
 
@@ -188,9 +181,9 @@ class RestApiTests(Support):
         "paginator, answers, fix",
         [
             ({"type": "page_number", "total_path": "total"}, [page(rows(1), total=1, more=True)], "fix the paginator's settings"),
-            ({"type": "page_number"}, [page(rows(1), more=True), page([], more=True)], "set paginator.stop_after_empty_page: false"),
+            ({"type": "page_number"}, [page(rows(1), more=True), page([], more=True)], "set paginator.stop_after_empty_page: false with a maximum"),
             ({"type": "page_number", "maximum_page": 9, "total_path": "total"}, [page(rows(1), total=1, more=True)], "fix the paginator's settings"),
-            ({"type": "offset", "limit": 1, "maximum_offset": 9}, [page(rows(1), more=True), page([], more="true")], "set paginator.stop_after_empty_page: false"),
+            ({"type": "offset", "limit": 1, "maximum_offset": 9}, [page(rows(1), more=True), page([], more="true")], "set paginator.stop_after_empty_page: false with a maximum"),
             ({"type": "cursor"}, [page(rows(1), more=True)], "fix the paginator's settings"),
             ({"type": "cursor", "stop_after_empty_page": True}, [page(rows(1), more=True, cursors={"next": "b"}), page([], more=True, cursors={"next": "c"})], "set paginator.stop_after_empty_page: false"),
             ({"type": "cursor"}, [page(rows(1), more=True, cursors={"next": "b"}), page([], more=True, cursors={"next": "b"})], "fix the paginator's settings"),
@@ -266,7 +259,7 @@ class RestApiTests(Support):
         mock = self.offset_api(6, hidden={2, 3})
         code, message = self.code_of(self.settings(mock, {"type": "offset", "limit": 2, "total_path": "total", **paginator}))
         self.assertEqual(code, "source-error", message)
-        self.assertTrue(message.endswith("set paginator.stop_after_empty_page: false"), message)
+        self.assertTrue(message.endswith("set paginator.stop_after_empty_page: false with a maximum"), message)
 
     @parametrize(
         "paginator, found",
@@ -284,56 +277,46 @@ class RestApiTests(Support):
         mock = self.pages(page(rows(1), total=30), page([], total=30))
         self.assertEqual(self.pull(self.settings(mock, {"type": "page_number", "total_path": "total"})), rows(1))
 
-    # --- a data_selector that walks a list inside a list
+    # --- a data_selector walks one list, one row per element
 
-    @parametrize("selector", ["orders[*].lines[*]", "orders[0:5].lines[*]", "orders[*].lines[*].item", "$[*].lines[*]"])
-    def test_a_nested_selector_pages_by_its_first_list(self, selector):
-        orders = [[], [], [1, 2, 3], [4], [], [], [5]]
-        for paginator in ({"type": "page_number"}, {"type": "offset", "limit": 2}):
-            with self.subTest(paginator["type"]):
+    def test_a_selector_that_walks_a_second_list_is_refused_and_says_what_to_write(self):
+        for selector in ("results[*].hits[*]", "orders[*]..lines[*]", "orders[0,1].lines"):
+            with self.subTest(selector):
+                with self.assertRaises(dlt_sync.Refusal) as refused:
+                    rest_api.plan({"base_url": "https://api.example.com", "path": "x", "data_selector": selector, "paginator": {"type": "page_number"}})
+                self.assertIn("results[0].hits[*]", refused.exception.fix)
+                self.assertIn("column", refused.exception.fix)
 
-                def respond(query, headers, mock):
-                    at = int(query["offset"]) if "offset" in query else 2 * int(query["page"])
-                    return 200, {}, json.dumps(wrapped(selector, orders[at : at + 2], at)).encode()
+    @parametrize("paginator", ["page_number", {"type": "offset", "limit": 2}])
+    def test_a_key_after_the_list_pages_to_the_end(self, paginator):
+        edges = [{"node": row} for row in rows(1, 2, 3, 4, 5)]
 
-                mock = self.mock(respond)
-                self.assertEqual(self.pull(self.settings(mock, paginator, data_selector=selector)), rows(1, 2, 3, 4, 5))
+        def respond(query, headers, mock):
+            at = int(query["offset"]) if "offset" in query else 2 * int(query["page"])
+            return 200, {}, json.dumps({"data": {"edges": edges[at : at + 2]}}).encode()
 
-    def test_two_like_pages_of_no_rows_fail_only_where_nothing_bounds_the_pull(self):
-        orders = [[], [], [], [], [1]]
-        body = lambda at: (200, {}, json.dumps({"orders": [{"lines": rows(*ids)} for ids in orders[at : at + 2]]}).encode())
-        mock = self.mock(lambda query, headers, mock: body(2 * int(query["page"])))
-        code, message = self.code_of(self.settings(mock, "page_number", data_selector="orders[*].lines[*]"))
-        self.assertEqual(code, "source-error", message)
-        self.assertIn("paginator.total_path, has_more_path or a maximum", message)
-        bounded = {"type": "page_number", "maximum_page": 9}
-        self.assertEqual(self.pull(self.settings(mock, bounded, data_selector="orders[*].lines[*]")), rows(1))
+        settings = self.settings(self.mock(respond), paginator, data_selector="data.edges[*].node")
+        self.assertEqual(self.pull(settings), rows(1, 2, 3, 4, 5))
 
-    def test_missing_is_empty_pages_by_the_list_before_the_key_that_is_left_out(self):
-        edges = [{}, {}, {"node": {"id": 1}}, {}]
-        mock = self.mock(lambda query, headers, mock: (200, {}, json.dumps({"data": {"edges": edges[int(query["offset"]) :][:2]}}).encode()))
-        settings = self.settings(mock, {"type": "offset", "limit": 2}, data_selector="data.edges[*].node", missing_is_empty=True)
-        self.assertEqual(self.pull(settings), rows(1))
-
-    def test_missing_is_empty_does_not_pass_a_page_that_leaves_out_the_outer_list(self):
-        mock = self.pages((200, {}, b'{"orders": [{"lines": [{"id": 1}]}]}'), (200, {}, b"{}"))
-        code, message = self.code_of(self.settings(mock, "page_number", data_selector="orders[*].lines[*]", missing_is_empty=True))
-        self.assertEqual(code, "source-error", message)
-        self.assertIn("data_selector", message)
-
-    def test_outer_elements_that_differ_may_hold_the_same_rows(self):
-        bodies = [(200, {}, json.dumps({"items": [{"order": n, "tags": [{"id": 7}]}]}).encode()) for n in (1, 2)]
-        mock = self.pages(*bodies)
-        self.assertEqual(self.pull(self.settings(mock, "page_number", data_selector="items[*].tags[*]")), rows(7, 7))
-
-    def test_a_wrapper_of_one_element_is_named_by_its_index_and_else_fails_instead_of_looping(self):
-        hits = lambda query, headers, mock: (200, {}, json.dumps({"results": [{"hits": rows(1) if query["page"] == "0" else []}]}).encode())
-        mock = self.mock(hits)
-        code, message = self.code_of(self.settings(mock, "page_number", data_selector="results[*].hits[*]"))
-        self.assertEqual(code, "source-error", message)
-        self.assertIn("data_selector", message)
-        self.assertEqual(len(mock.lines), 3)
-        self.assertEqual(self.pull(self.settings(mock, "page_number", data_selector="results[0].hits[*]")), rows(1))
+    @parametrize(
+        "selector, body",
+        [
+            ("data.edges[*].node", {"data": {"edges": [{"node": {"id": 1}}, {}]}}),  # an element without the key would be dropped
+            ("data.edges[*].node", {"data": {"edges": [{}]}}),
+            ("orders[*].lines", {"orders": [{"lines": [{"id": 1}, {"id": 2}]}]}),  # dlt would take the lone list for the page
+            ("orders[*].lines", {"orders": [{"lines": [{"id": 1}]}, {"lines": [{"id": 2}]}]}),
+            ("data.*", {"data": {"a": {"id": 1}, "b": {"id": 2}}}),  # `.*` reads as `[*]`, and a map is no list
+            ("items[*]", {"items": {"id": {"id": 1}}}),
+        ],
+    )
+    def test_a_page_without_one_row_in_each_element_of_the_list_fails(self, selector, body):
+        mock = self.pages((200, {}, json.dumps(body).encode()))
+        for missing_is_empty in (False, True):
+            with self.subTest(missing_is_empty=missing_is_empty):
+                mock.lines.clear()
+                code, message = self.code_of(self.settings(mock, data_selector=selector, missing_is_empty=missing_is_empty))
+                self.assertEqual(code, "source-error", message)
+                self.assertTrue(message.startswith("data_selector does not find one row in each element of a list"), message)
 
     def test_the_authors_maximum_may_stop_a_pull_the_source_has_more_of(self):
         for paginator in ({"type": "page_number", "maximum_page": 2}, {"type": "offset", "limit": 1, "maximum_offset": 2}):
@@ -511,8 +494,7 @@ class RestApiTests(Support):
             ("data.items[*]", {"data": {"items": []}}, []),
             ("data.edges[*].node", {"data": {"edges": []}}, []),
             ("data.edges[*].node", {"data": {"edges": [{"node": {"id": 1}}]}}, rows(1)),
-            ("items[0:2]", {"items": []}, []),
-            ("groups[*].items[*]", {"groups": [{"items": []}, {"items": []}]}, []),
+            ("$[*]", [], []),
         ],
     )
     def test_an_empty_list_passes(self, selector, body, found):
@@ -521,7 +503,7 @@ class RestApiTests(Support):
 
     @parametrize(
         "selector, body",
-        [("items", {}), ("data.items", {"data": {}}), ("data.items[*]", {"data": {"other": 1}}), ("$.items", {"total": 0}), ("data[*].items", {"data": [{}, {}]})],
+        [("items", {}), ("data.items", {"data": {}}), ("data.items[*]", {"data": {"other": 1}}), ("$.items", {"total": 0})],
     )
     def test_missing_is_empty_passes_a_page_that_leaves_out_the_list_and_holds_its_parent(self, selector, body):
         mock = self.pages((200, {}, json.dumps(body).encode()))
@@ -538,7 +520,6 @@ class RestApiTests(Support):
             ("data", {"data": None}),
             ("$", None),
             ("data[*].items", {"data": [{}, 5]}),
-            ("data.items,other", {"data": {}}),
         ],
     )
     def test_missing_is_empty_still_fails_a_null_or_a_page_without_the_parent(self, selector, body):
@@ -854,8 +835,7 @@ class RestApiTests(Support):
             ("items", {"items": [None, {"id": 1}]}, "data_selector"),
             ("items", {"items": [1, 2]}, "data_selector"),
             ("items", {"items": "none"}, "data_selector"),
-            ("items", {"items": [[{"id": 1}], [{"id": 2}]]}, "[*]"),
-            ("data[*].items", {"data": [{"items": [{"id": 1}]}, {"items": [{"id": 2}]}]}, "[*]"),
+            ("items", {"items": [[{"id": 1}], [{"id": 2}]]}, "point data_selector at the rows"),
         ],
     )
     def test_a_selected_value_that_is_no_object_is_a_type_mismatch(self, selector, body, advice):

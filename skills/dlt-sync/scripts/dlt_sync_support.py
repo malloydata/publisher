@@ -30,7 +30,6 @@ NESTED_SLICE_BYTES = 1 << 20
 MAX_NESTED_ROW_BYTES = 16 << 20
 MIN_SECRET_SCAN = 8  # a shorter secret would refuse an id it merely happens to be inside
 MAX_PRINTED = 2000  # one message, fix or sample row
-CURSOR_TYPES = ("number", "date", "timestamp", "timestamptz")
 
 
 def escapes(text: str) -> set[str]:
@@ -281,7 +280,7 @@ def rule_breach(rule: Mapping[str, Any], value: Any, path: str) -> str | None:
 def changed_defaults(older: Mapping[str, Any], current: Mapping[str, Any]) -> list[str]:
     """Each setting, nested ones included, that both manifests have and whose default the current one changes, drops or adds, as `<source>.<setting>`.
 
-    A `default` moved into `defaults` cases that all give it, and that cover every condition, is no change; neither is a case added to a setting that has some."""
+    A `default` moved into `defaults` is reported, as a condition can be unset; a case added to a setting that has some is no change."""
 
     def defaults_of(rule: Mapping[str, Any]) -> dict[tuple, str]:
         """The default under each combination of conditions, `()` for an unconditional one; as text, so False is not 0."""
@@ -292,32 +291,20 @@ def changed_defaults(older: Mapping[str, Any], current: Mapping[str, Any]) -> li
                 found[conditions] = outcome
         return found
 
-    def covers(rule: Mapping[str, Any], siblings: Mapping[str, Any]) -> bool:
-        """Whether the cases conditioned on one name alone list every value it can take."""
-        listed: dict[str, set] = {}
-        for case in rule.get("defaults", ()):
-            if len(case["when"]) == 1:
-                ((name, allowed),) = case["when"].items()
-                listed.setdefault(name, set()).update(allowed or ())
-        domains = {name: CURSOR_TYPES if name == "$cursorType" else siblings.get(name, {}).get("enum") for name in listed}
-        return any(domains[name] and set(domains[name]) <= values for name, values in listed.items())
-
-    def defaults(manifest: Mapping[str, Any]) -> dict[str, tuple[dict[tuple, str], bool]]:
-        found: dict[str, tuple[dict[tuple, str], bool]] = {}
+    def defaults(manifest: Mapping[str, Any]) -> dict[str, dict[tuple, str]]:
+        found: dict[str, dict[tuple, str]] = {}
         pending = [(entry["name"], entry.get("settings", {})) for entry in manifest["builtins"]]
         while pending:
             path, settings = pending.pop()
             for name, rule in settings.items():
-                found[f"{path}.{name}"] = (defaults_of(rule), covers(rule, settings))
+                found[f"{path}.{name}"] = defaults_of(rule)
                 pending.append((f"{path}.{name}", rule.get("properties", {})))
         return found
 
-    def kept(old: dict[tuple, str], new: dict[tuple, str], covered: bool) -> bool:
+    def kept(old: dict[tuple, str], new: dict[tuple, str]) -> bool:
         if not old:
             return not new  # gaining one changes what a sync that left the setting out reads
-        if () in old and () not in new:
-            return covered and set(new.values()) == {old[()]}
         return all(new.get(key) == value for key, value in old.items())
 
     before, after = defaults(older), defaults(current)
-    return sorted(path for path, (found, _) in before.items() if path in after and not kept(found, *after[path]))
+    return sorted(path for path, found in before.items() if path in after and not kept(found, after[path]))
