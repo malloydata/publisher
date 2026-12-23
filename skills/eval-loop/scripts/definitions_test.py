@@ -42,7 +42,7 @@ class DefinitionsTest(optimize_test.GitOptimizeBase):
         super().setUp()
         self.fake.finding_code = "MISSING"  # a definition the model lacks
         self.git("checkout", "-q", "-b", "work")
-        for name, text in (("m.malloy", "source: s\nbase\n"), ("guide.md", "Here,  active is\n90 days.\n")):
+        for name, text in (("m.malloy", "source: s\n// base\n"), ("guide.md", "Here,  active is\n90 days.\n")):
             (self.repo / name).write_text(text)
         self.git("add", "-A")
         self.git("commit", "-qm", "model")
@@ -92,7 +92,7 @@ class DefinitionsTest(optimize_test.GitOptimizeBase):
             self.measured_before = len(self.fake.calls)
             resp = {"terms": self.reply, "cost_usd": 0.7}
         elif req.get("task") == "candidate" and not any(r.get("task") == "candidate" for r in self.agent_calls):
-            (self.repo / "m.malloy").write_text("source: s\nedit\n")
+            (self.repo / "m.malloy").write_text("source: s\n// edit\n")
             self.agent_calls.append(req)
             resp = {"action": "edit", "targets": self.edit_targets, "title": "say what q1 counts", "kind": "describe"}
         else:
@@ -116,12 +116,12 @@ class DefinitionsTest(optimize_test.GitOptimizeBase):
         self.assertEqual(d["branch"], f"eval/{wf}")
         new, kept, start = self.git("rev-list", "-3", d["branch"]).split()
         self.assertEqual((new, kept, start), (d["proposed"][0]["commit"], d["kept_commit"], self.head))
-        self.assertEqual(self.git("show", f"{kept}:m.malloy"), "source: s\nedit")
+        self.assertEqual(self.git("show", f"{kept}:m.malloy"), "source: s\n// edit")
         self.assertIn("dimension: is_active", self.git("show", f"{new}:m.malloy"))
         self.assertEqual((self.git("rev-parse", "HEAD"), self.git("branch", "--show-current")), (self.head, "work"))
         # It was served for its checks, and the kept model is what the run leaves in the files and on the server.
         self.assertTrue([t for t in self.served if "is_active" in t])
-        self.assertEqual((self.text(), self.served[-1]), ("source: s\nedit\n",) * 2)
+        self.assertEqual((self.text(), self.served[-1]), ("source: s\n// edit\n",) * 2)
         # Nothing was measured with it, and the record's model of the kept edit is without it.
         self.assertEqual([c for c in self.fake.calls[self.measured_before:] if c[:1] == ["EVAL"]], [])
         [edit] = self.rows("opt_model_edit__")
@@ -151,7 +151,7 @@ class DefinitionsTest(optimize_test.GitOptimizeBase):
         self.assertTrue(os.WIFSIGNALED(os.waitpid(pid, 0)[1]))
         self.assertIn("is_active", self.text())
 
-    KEPT = "source: s\nedit\n"
+    KEPT = "source: s\n// edit\n"
 
     def back(self):
         self.assertEqual((self.text(), self.served[-1], self.state().get("owed")), (self.KEPT, self.KEPT, None), self.err)
@@ -175,14 +175,14 @@ class DefinitionsTest(optimize_test.GitOptimizeBase):
     def test_a_kill_with_no_edit_kept_puts_the_first_model_back_or_begins_nothing(self):
         self.edit_targets = ["no-such-question"]
         self.killed("checked")
-        (self.repo / "m.malloy").write_text("source: s\nmine\n")   # an edit made since: never written over
+        (self.repo / "m.malloy").write_text("source: s\n// mine\n")   # an edit made since: never written over
         begin = ("begin", "--task", "improve-quality", "--target", optimize_test.TARGET, "--new")
         with self.assertRaises(record.Refused) as e:
             self.R(*begin)
         self.assertIn("the model's files have changed since", str(e.exception))
         self.git("checkout", "--", "m.malloy")
         self.R(*begin)
-        self.assertEqual((self.text(), self.state().get("owed")), ("source: s\nbase\n", None))
+        self.assertEqual((self.text(), self.state().get("owed")), ("source: s\n// base\n", None))
 
     def test_a_kill_between_two_files_says_so_and_names_the_command_that_restores_them(self):
         (self.repo / "n.malloy").write_text("source: z\n")
@@ -293,7 +293,7 @@ class DefinitionsTest(optimize_test.GitOptimizeBase):
         record.reload_target = reload
         self.assertEqual(self.optimize(), optimize.EXIT_REFUSED, self.err)
         self.assertEqual(json.loads((self.out / "optimize.json").read_text())["reason"], "blocked")
-        self.assertEqual(self.text(), "source: s\nedit\n")
+        self.assertEqual(self.text(), "source: s\n// edit\n")
 
     def test_definitions_with_no_kept_edit_are_a_pull_request_of_their_own(self):
         self.edit_targets = ["no-such-question"]  # never opened, so the files go back to the base
@@ -315,8 +315,35 @@ class DefinitionsTest(optimize_test.GitOptimizeBase):
         self.assertIn("R definitions", record.end_steps(a, record.State.load(self.out), "done")[0])
         self.R("definitions")
         self.assertIn("a pull request of branch eval/", record.end_steps(a, record.State.load(self.out), "done")[0])
-        self.assertEqual(self.text(), "source: s\nbase\n")
+        self.assertEqual(self.text(), "source: s\n// base\n")
         self.assertIn("tries no more", self.refused("candidate", "--targets", "q1", "--title", "t"))
+
+    def test_an_edit_made_after_the_last_confirmed_one_is_not_put_on_the_branch(self):
+        """The run began on clean files and kept an edit, so the files' other change went out as measured."""
+        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        kept, st = self.text(), record.State.load(self.out)
+        a = record.argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None)
+        repo = definitions.Repo(record, a)
+
+        def model():
+            return definitions.kept_model(record, a, st, repo, record.snapshot_tree(a), self.git("rev-parse", "HEAD"))
+        self.assertEqual(model()[0], "candidate")
+        for name, text in (("m.malloy", kept + "// later\n"), ("other.malloy", "source: o\n")):
+            with self.subTest(name):
+                was = (self.repo / name).read_text() if (self.repo / name).exists() else None
+                (self.repo / name).write_text(text)
+                with self.assertRaises(record.Refused) as e:
+                    model()
+                self.assertIn(name, str(e.exception))
+                self.assertIn("no answer check confirmed", str(e.exception))
+                # Committed, it is still a change nothing measured.
+                self.git("add", "-A")
+                self.git("commit", "-qm", "later")
+                self.assertRaises(record.Refused, model)
+                self.git("reset", "-q", "--soft", "HEAD~1")
+                self.git("reset", "-q")
+                (self.repo / name).unlink() if was is None else (self.repo / name).write_text(was)
+        self.assertEqual(model()[0], "candidate")
 
     def test_files_that_hold_another_change_are_not_put_on_the_branch(self):
         self.baseline()

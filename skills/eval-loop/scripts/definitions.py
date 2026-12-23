@@ -353,6 +353,20 @@ def kept_model(R, a, st, repo: Repo, kept: str, head: str) -> tuple[str, str]:
             raise R.Refused("the model's files hold a change that is not committed and that no kept edit of this run "
                             "made, so a branch of the kept edits would carry it.", "commit it or put it aside, then "
                                                                                    "R definitions again")
+    # The files must hold the newest edit an answer check confirmed and nothing since: the pull request says
+    # its numbers are about them. Before the newest unconfirmed edits, they hold that same model (above).
+    # The set is left out: it may sit in the model's repository, and it is not the model.
+    if good:
+        last = good[-1][1]
+        moved = repo.git("diff-tree", "-r", "-z", "--no-renames", "--name-only", last.get("cand_tree") or "", kept,
+                         "--", *R.model_paths(a, R.model_repo(a))) if last.get("cand_tree") else None
+        if moved is None or moved.strip("\0"):
+            names = [x for x in (moved or "").split("\0") if x]
+            raise R.Refused("the model's files hold a change made after the newest kept edit, which no answer check "
+                            f"confirmed ({R.some_paths(names)})." if names else
+                            f"nothing says which files the newest kept edit ({last['id']}) was measured with.",
+                            "put those files back to the kept edit (or put the change aside, for a run of its own), "
+                            "then R definitions again")
     return ("candidate", good[-1][1]["id"]) if good else ("baseline", (first or {}).get("id") or "")
 
 
