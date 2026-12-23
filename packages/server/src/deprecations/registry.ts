@@ -441,6 +441,22 @@ export const DEPRECATIONS = [
       docs: "docs/preaggregation.md",
    },
    {
+      id: "legacy-querydata-route",
+      kind: "guard",
+      surface: "api-route",
+      oldForm:
+         "`GET …/connections/{connectionName}/queryData` under `/api/v0/projects/…`, environment- and package-scoped",
+      replacement:
+         "`POST …/connections/{connectionName}/sqlQuery`, with `sqlStatement` and `options` in the body",
+      stage: "refused",
+      deprecatedIn: "0.0.193",
+      removeIn: "1.0.0",
+      uses: [],
+      uncountedBecause:
+         "the route was removed in 0.30.0: a call answers 404, which is its own signal, and `projects_routes` counts it with every other request under `/api/v0/projects`",
+      docs: "docs/upgrading/0.30/2816-querydata-route.md",
+   },
+   {
       id: "permanent-guards",
       kind: "guard",
       surface: "annotation",
