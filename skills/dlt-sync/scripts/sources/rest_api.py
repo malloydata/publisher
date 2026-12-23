@@ -25,16 +25,16 @@ module fills them in and gives dlt no `incremental`, whose comparison of a row's
 drops the rows outside a range itself. Every other brace is sent as written.
 
 A pull lands every row the API gives for the range or fails: each row is an object that holds a declared column, and a
-paginator that would loop, read more than EMPTY_PAGES_MAX pages in a row with no rows, or stop while `has_more_path`
-reads true, fails it. So does an empty page that ends the pull below the newest `total_path`, which counts rows under
-`offset` and pages under `page_number`, a total below what is already read, and `offset` where a page under `limit`,
-before any full one, is followed by another or has more after it by `has_more_path` or `total_path`.
+paginator that would loop, or read more than EMPTY_PAGES_MAX pages in a row with no rows, fails it. However it stops, a
+pull is held to the newest `has_more_path` and `total_path` the API sent: a true, a total above the position reached, or
+one below the rows read fails it. `total_path` counts rows under `offset` and pages under `page_number`; leave it out if
+the API counts one page too many. `maximum_page` and `maximum_offset` truncate: a pull that reaches one passes, with the
+rows after it left out. `references/builtin-sources.md` lists what an API can leave out or get wrong and not be caught.
 An `offset` of 1 means that the API counts from 1; a larger one skips rows.
 `offset` and `page_number` count from the front, so a row that moves to a page already read is missed: a `total_path`
 that falls fails the pull, and nothing else shows it.
-Under `offset`, set `limit` to the API's documented maximum and give `total_path` or `has_more_path`: without them a page the API caps or empties can read as the end.
-A page the API cuts short after a full one, for its size say, reads as hidden rows, so the rows it left out are not read: keep `limit` low enough that it cuts none.
-`maximum_page` and `maximum_offset` truncate: a pull that reaches one passes, with the rows after it left out.
+Under `offset`, set `limit` to the API's documented maximum and give `total_path` or `has_more_path`: a page under
+`limit`, before any full one, fails if another follows it or either says there is more, and else reads as the end.
 """
 
 from __future__ import annotations
@@ -421,7 +421,9 @@ class _Checked(BasePaginator):
         self._row_count = 0  # in every page
         self._empty = 0  # pages in a row with no rows
         self._short: int | None = 0  # the rows of an offset page under `limit`; None once a page holds `limit`
+        self._at = 0  # the offset or number of the last page
         self._total: int | None = None  # what `total_path` last read
+        self._more: bool | None = None  # what `has_more_path` last read
 
     @property
     def has_next_page(self) -> bool:
@@ -437,17 +439,19 @@ class _Checked(BasePaginator):
         self._empty = 0 if data else self._empty + 1
         if self._empty > EMPTY_PAGES_MAX:
             raise Refusal(f"paginator reads {self._empty} pages in a row with no rows, so the pull may not end", "check the paginator's settings against what the API sends")
-        counts = isinstance(self.paginator, RangePaginator)
-        if counts and data and not self._new(self._read, data):
-            raise self._repeats()
+        if isinstance(self.paginator, RangePaginator):
+            if data and not self._new(self._read, data):
+                raise self._repeats()
+            self._at = self.paginator.current_value
+        more, total = self._says_more(), self._says_total()
+        if more is not None:
+            self._more = more
+        if total is not None:
+            self._check_fall(total)
+            self._total = total
         if isinstance(self.paginator, JSONResponseCursorPaginator) and response.status_code == 204:  # no body to hold a cursor or a has_more
             self._has_next_page = False
             return
-        offset = self.paginator.current_value if isinstance(self.paginator, OffsetPaginator) else None
-        total = self._says("total_path", int)
-        if total is not None:
-            self._check_total(total, offset)
-            self._total = total
         try:
             self.paginator.update_state(response, data)
         except ValueError:  # a total or a has_more dlt cannot read, whose message quotes the page
@@ -455,88 +459,110 @@ class _Checked(BasePaginator):
             if getattr(self.paginator, option, None) is None:
                 raise
             raise self._unreadable(option) from None
-        if offset is not None and data:
-            self._check_limit(offset)
+        if isinstance(self.paginator, OffsetPaginator) and data:
+            self._check_limit()
         if isinstance(self.paginator, BaseReferencePaginator) and not self.paginator._next_reference:
             self._has_next_page = False
-        maximum = self.paginator.maximum_value if counts else None
-        if not self.has_next_page and (maximum is None or self.paginator.current_value < maximum):
-            self._refuse_more()
 
     def update_request(self, request: Any) -> None:
-        if not self.has_next_page:
-            return
-        self.paginator.update_request(request)
-        if not self._new_request(request):
+        """dlt calls this after each page, the last one too, before it hands over the page's rows."""
+        if self.has_next_page:
+            self.paginator.update_request(request)
+            if self._new_request(request):
+                return
             if self._rows:
                 raise self._repeats()
-            self._refuse_more()
             self._has_next_page = False
+        self._check_end()
 
-    def _check_total(self, total: int, offset: int | None) -> None:
-        """Fails a total that fell, or that is below what is already read, which would end the pull short."""
-        if self._total is not None and total < self._total:
-            fell = f"total_path fell from {self._total} to {total} during the pull"
-            if offset is None and not self._rows:  # a count of rows reads 0 past the last page
-                raise Refusal(f"{fell}, on a page with no rows, so it may count rows", "give paginator.total_path a count of pages, not of rows, or run again if it is one")
-            raise Refusal(f"{fell}, so a row not yet read may have moved to a page already read", "run again; if it keeps falling, use the API's own cursor, or sort by a field that never changes")
-        unit, read = ("page", 1) if offset is None else ("row", offset - self.paginator.initial_value + min(self._rows, self.paginator.limit))
-        if self._rows and total < read:
-            raise Refusal(
-                f"total_path reads {total} and the pull is already at {unit} {read}, so it probably points at the wrong field",
-                f"point paginator.total_path at the count of all the range's {unit}s, or run again if it is there: rows may have been deleted during the pull",
-            )
+    def _check_fall(self, total: int) -> None:
+        if self._total is None or total >= self._total:
+            return
+        fell = f"total_path fell from {self._total} to {total} during the pull"
+        if isinstance(self.paginator, PageNumberPaginator) and not self._rows:  # a count of rows reads 0 past the last page
+            raise Refusal(f"{fell}, on a page with no rows, so it may count rows", "give paginator.total_path a count of pages, not of rows, or run again if it is one")
+        raise Refusal(f"{fell}, so a row not yet read may have moved to a page already read", "run again; if it keeps falling, use the API's own cursor, or sort by a field that never changes")
 
-    def _check_limit(self, offset: int) -> None:
+    def _check_limit(self) -> None:
         """Fails a short page that may be the API's own cap, past which stepping by `limit` would skip rows."""
         limit = self.paginator.limit
         if self._short is None:
             return
         if self._rows >= limit:  # only this shows the API takes the limit: a longer short page may be a cap less hidden rows
             self._short = None
-        elif self._short or self._says_more() or (self._total or 0) + self.paginator.base_index > offset + self._rows:
+        elif self._short or self._more or (self._total or 0) + self.paginator.base_index > self._at + self._rows:
             most = max(self._short, self._rows)
             raise Refusal(f"the API returned {most} rows for limit={limit}; set paginator.limit to {most}", "set paginator.limit to at most what the API returns")
         else:
             self._short = self._rows
 
-    def _refuse_more(self) -> None:
-        """Fails a stop the source says is short of its rows."""
-        pager, unit = self.paginator, "rows"
-        after_empty = not self._rows and getattr(pager, "stop_after_empty_page", False)
-        fix = "set paginator.stop_after_empty_page: false" if after_empty else "fix the paginator's settings"
-        said = "has_more_path" if self._says_more() else None
-        if not said and not self._rows and self._total is not None:  # the newest total sent, as the last page may leave it out
-            if self._says("total_path", int) is None:  # with the stop off, a page must hold the total
-                fix = "run again, as rows may have been deleted during the pull"
-            # An empty page is short of a count of rows where it starts below it, and of a count of pages where it is not the last.
-            if isinstance(pager, OffsetPaginator):
-                said = "total_path" if self._total + pager.base_index > pager.current_value else None
-            elif self._total > pager.current_value - pager.base_index + 1:
-                said, unit, fix = "total_path", "pages", f"give paginator.total_path a count of pages, not of rows, or {fix}"
-        if said:
-            total = f" ({self._total} in all, after {self._row_count} rows)" if said == "total_path" else ""
-            raise Refusal(f"{said} says there are more {unit}{total}, and the paginator stops here: {fix}", fix)
+    def _check_end(self) -> None:
+        """Holds a pull that stops, however it does, to the newest `has_more_path` and `total_path` the API sent; only the author's maximum may cut it short."""
+        pager = self.paginator
+        maximum = getattr(pager, "maximum_value", None)
+        if maximum is not None and pager.current_value >= maximum:
+            return
+        stopped = f", after {self._row_count} rows), and the paginator stops here"
+        past_empty = "set paginator.stop_after_empty_page: false" if not self._rows and getattr(pager, "stop_after_empty_page", False) else None
+        if self._more:
+            if self._says_more() is None:
+                fix = "run again, or leave paginator.has_more_path out if the API sends true on its last page"
+            else:
+                fix = past_empty or "fix the paginator's settings"
+            raise Refusal(f"has_more_path says there are more rows (true{stopped}: {fix}", fix)
+        if self._total is None:
+            return
+        pages = isinstance(pager, PageNumberPaginator)
+        unit = "page" if pages else "row"
+        read = self._at - pager.initial_value + min(self._rows, pager.value_step)
+        if self._total < read:
+            raise Refusal(
+                f"total_path reads {self._total} and the pull is already at {unit} {read}, so it probably points at the wrong field",
+                f"point paginator.total_path at the count of all the range's {unit}s, or run again if it is there: rows may have been deleted during the pull{self._counts_from_1()}",
+            )
+        # A page with rows is read whole, as rows it lacks are ones the API hides; an empty one is not read.
+        reached = self._at - pager.base_index + (pager.value_step if self._rows else 0)
+        if self._total <= (max(reached, 1) if pages else reached):  # an empty range may count as one page
+            return
+        if self._rows:
+            fix = "leave out paginator.has_more_path, which reads false there, or paginator.total_path, whichever is wrong"
+        elif past_empty and self._says_total() is not None and self._total > reached + pager.value_step:
+            fix = past_empty
+        else:
+            fix = f"run again, or leave paginator.total_path out if the API counts {'one page too many' if pages else 'rows it does not send'}"
+        if pages:
+            fix = f"give paginator.total_path a count of pages, not of rows, or {fix}"
+        raise Refusal(f"total_path says there are more {unit}s ({self._total} in all{stopped}: {fix}", fix)
 
-    def _says(self, option: str, kind: Any = lambda value: value) -> Any:
-        """What the paginator's `option` path finds in the last page as `kind`, or None where it finds nothing that is one."""
+    def _says(self, option: str) -> Any:
+        """What the paginator's `option` path finds in the last page, or None where it finds nothing."""
         path = getattr(self.paginator, option, None)
-        found = next(iter(jsonpath.find_values(path, self._response.json())), None) if path else None
+        return next(iter(jsonpath.find_values(path, self._response.json())), None) if path else None
+
+    def _says_total(self) -> int | None:
+        total = self._says("total_path")
+        if isinstance(total, bool):  # which int() and dlt read as 0 or 1
+            raise self._unreadable("total_path")
         try:
-            return None if found is None else kind(found)
+            return None if total is None else int(total)
         except (TypeError, ValueError):
             return None
 
-    def _says_more(self) -> bool:
+    def _says_more(self) -> bool | None:
         more = self._says("has_more_path")
         try:
-            return more is not None and str2bool(str(more))
+            return None if more is None else str2bool(str(more))
         except ValueError:  # which quotes it
             raise self._unreadable("has_more_path") from None
 
     @staticmethod
     def _unreadable(option: str) -> Exception:
         return Refusal(f"paginator.{option} finds no {'number' if option == 'total_path' else 'true or false'} in a page", f"point paginator.{option} at a field every page holds")
+
+    def _counts_from_1(self) -> str:
+        """What to add to a fix where an API that counts from 1 and reads 0 as 1 gives its first row twice."""
+        zero = isinstance(self.paginator, OffsetPaginator) and self.paginator.initial_value == 0
+        return "; if the API counts from 1, as SCIM does, set paginator.offset: 1" if zero else ""
 
     def _new_request(self, request: Any) -> bool:
         return self._new(self._sent, [request.url, request.params or None, request.json])  # a followed link leaves None where the first sent {}
@@ -549,9 +575,8 @@ class _Checked(BasePaginator):
         seen.add(digest)
         return True
 
-    @staticmethod
-    def _repeats() -> Exception:
-        return Refusal("the source repeats a next link, a cursor or a page, so the pull would not end", "check the paginator's settings against what the API sends")
+    def _repeats(self) -> Exception:
+        return Refusal("the source repeats a next link, a cursor or a page, so the pull would not end", f"check the paginator's settings against what the API sends{self._counts_from_1()}")
 
 
 # ---------------------------------------------------------------------------- the page

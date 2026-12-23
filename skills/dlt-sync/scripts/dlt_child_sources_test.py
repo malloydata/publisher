@@ -285,6 +285,21 @@ class SourceContractTests(ChildCase):
             self.assert_clean(events, stderr)
             self.assertEqual(self.rows_and_codes(events), ([], []))
 
+    def test_a_rest_api_pull_the_api_ends_early_fails_and_stages_nothing(self):
+        full = {"items": [{"id": 1}, {"id": 2}]}
+        for label, answers, paginator, said in (
+            ("has_more false below the total", [(200, {**full, "total": 4, "more": False})], {"type": "offset", "limit": 2, "total_path": "total", "has_more_path": "more"}, "total_path says there are more rows (4 in all, after 2 rows)"),
+            ("an empty last page", [(200, {**full, "total": 2}), (200, {"error": "no"})], {"type": "page_number", "base_page": 0, "total_path": "total"}, "total_path says there are more pages (2 in all, after 2 rows)"),
+            ("a 204 after has_more true", [(200, {**full, "more": True, "next": "b"}), (204, b"")], {"type": "cursor", "cursor_path": "next", "has_more_path": "more"}, "has_more_path says there are more rows (true, after 2 rows)"),
+        ):
+            with self.subTest(label):
+                mock = self.api(lambda _query, _headers, mock, answers=answers: (answers[len(mock.lines) - 1][0], {}, answers[len(mock.lines) - 1][1]))
+                events, stderr = self.rest_run(mock, {"paginator": paginator, "missing_is_empty": True}, [("id", "number")])
+                self.assertEqual(self.rows_and_codes(events), ([], ["source-error"]), stderr)
+                self.assertIn(said, stderr)
+                self.assertEqual(list(self.out.iterdir()), [])
+                self.assertEqual(len(mock.lines), len(answers))
+
     def test_the_contracts_name_pattern_is_the_childs(self):
         stream = schemas()["RunInputStream"]["properties"]
         for name in (stream["name"], stream["type"]["items"]["properties"]["name"]):

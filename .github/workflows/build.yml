@@ -407,7 +407,7 @@ jobs:
           }
 
           python_at_pins -c 'import dlt'  # builds the environment, so the modules do not race to
-          modules=(dlt_child_sources_test dlt_builtin_sources_test dlt_child_preview_test dlt_child_contract_test dlt_child_secrets_test dlt_run_test dlt_check_test dlt_credentials_test dlt_sync_test dlt_behavior_test dlt_lock_test)
+          modules=(dlt_child_sources_test dlt_builtin_sources_test dlt_child_preview_test dlt_child_contract_test dlt_child_secrets_test dlt_run_test dlt_check_test dlt_credentials_test dlt_paging_test dlt_sync_test dlt_behavior_test dlt_lock_test)
           started=0
           for module in "${modules[@]}"; do
             if [ "$started" -ge 4 ]; then wait -n || true; fi  # each start past the fourth waits for one module to end
