@@ -157,8 +157,6 @@ repo        = "<path to the model package>"   # relative to this file
 port        = 4811
 mcp_port    = 4812
 
-versioning  = true     # only a server older than 0.18.8 reads this; later ones always publish versions
-
 [truth]                  # only with a truth package; an empty [truth] takes 4881/4882
 environment = "truth"
 package_dir = "<path to the truth package>"
@@ -166,7 +164,7 @@ port        = 4881
 mcp_port    = 4882
 
 [paths]
-publisher_version = "0.12.6"   # the server npx runs when there is no built clone
+publisher_version = "0.29.2"   # the server npx runs when there is no built clone
 publisher_dir = "<clone>/packages/server"  # optional: a built server (dist/server.mjs) to run
                                            # instead; default this clone's, when it is built
 
@@ -174,11 +172,12 @@ publisher_dir = "<clone>/packages/server"  # optional: a built server (dist/serv
 path = "<a shared folder outside the repository>"
 ```
 
-The package is published as the version its `publisher.json` names, and
-`eval.py versions` lines runs up by it. An edit is then a version bump and
-`eval.py publish`. A package the server watches (`--watch-env`) is read from
-your files instead, and its version is recorded as "unpublished". `[store]` is
-in `sharing-runs.md`.
+Started without `--watch-env`, the server answers from a published version, and
+an edit reaches it by a version bump and `eval.py publish` (`team-workflow.md`,
+"A record"). Started with it, the server reads your files: saving is enough,
+publishing is refused, and runs record the version as "unpublished".
+`eval.py versions` lines runs up by version. `[store]` is in
+`sharing-runs.md`.
 
 `package` here and `targetPackage` in `set.json` must agree; `check` refuses
 the set until they do.

@@ -145,8 +145,8 @@ says so when it finds none. `R pr` stores the pull request. Write no
 4. Confirm `git status` is clean for the model files.
 
 To restore: `git checkout <sha> -- <model files>` (or `git revert` the
-checkpoint commits), then `eval.py publish` (bump the package's version first
-if the server publishes versions), then append a `checkpoint` event with
+checkpoint commits). Unless the server watches the package, bump its version
+and run `eval.py publish`. Then append a `checkpoint` event with
 `action: restored` and the sha. If a reload reports `mode: reinstalled`, the
 package was fetched again and may have overwritten the restored files; use a
 watched package for this loop.

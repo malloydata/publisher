@@ -67,8 +67,14 @@ $E routine --kind quality --set <set> # check, verify, run, diagnose, package, s
 $E routine --kind speed --set <set>   # time the stored queries, diagnose, package, share
 ```
 
-`publish` publishes the package as the version its publisher.json names,
-confirms it loaded, and builds what it persists.
+`publish` publishes the package as the version its `publisher.json` names,
+reads that version back to confirm it loaded, builds what it persists, and
+warms the search index when an embedding key is set. A published version never
+changes: bump `version` before each publish, or an edited package is refused.
+It warns when `latest` is another version, because an answer run answers from
+`latest`, and prints the request that moves it. A server that watches the
+package refuses a publish. There, saving the file is enough, except that a save
+builds no table (`../workflows/improve-latency.md`, step 3.7, has the build).
 
 `--kind quality` answers and scores the whole set; its number is the pass rate.
 `--kind speed` times the stored queries against the last record replay; its
