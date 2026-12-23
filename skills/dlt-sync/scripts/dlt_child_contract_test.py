@@ -172,7 +172,13 @@ COLUMNS = {
 }
 
 
+class Coded(Exception):
+    child_code = "stream-too-large"
+
+
 def pull(request):
+    if request.settings.get("shape") == "coded":
+        raise Coded("the source's own verdict") from dlt_sync_support.Refusal("the source's reason", "the source's fix")
     session = request.session.open()
     answer = session.get(request.session.address(request.settings.get("base")))
     sent = answer.request
@@ -1376,6 +1382,11 @@ class ChildContractTests(unittest.TestCase):
                     self.assertIn("***", stderr, "the error did not quote the secret, so this proves nothing")
                     self.assert_not_said(stderr, secrets)
 
+    def test_a_sources_own_code_over_a_refusal_it_wraps_is_the_streams(self):
+        events, stderr = self.leaky(self.echo_server(), "bearer", {"token": TOKEN}, shape="coded")
+        self.assertEqual([e.get("code") for e in events if e["type"] == "stream_failed"], ["stream-too-large"], stderr)
+        self.assertIn("the source's reason (fix: the source's fix)", stderr)
+
     def assert_no_piece(self, text, secret):
         self.assertEqual([i for i in range(len(secret) - 7) if secret[i : i + 8] in text][:1], [], f"a piece of the secret is printed: {text[:2000]}")
 
@@ -1402,7 +1413,8 @@ class ChildContractTests(unittest.TestCase):
                         mock.issued = secret
                         events, stderr = self.leaky(mock, kind, secrets, **options)
                         self.assertEqual([e.get("code") for e in events if e["type"] == "stream_failed"], [code], stderr)
-                        self.assertIn("***", stderr, "the error did not quote the secret, so this proves nothing")
+                        unquoted = length > 2000 and code == "type-mismatch"  # too long to print, so its length stands for it
+                        self.assertIn("a text of " if unquoted else "***", stderr, "the error did not quote the secret, so this proves nothing")
                         self.assert_no_piece(stderr, secret)
 
     def test_a_refused_hosts_detail_that_holds_a_secret_in_any_case_is_not_sent(self):

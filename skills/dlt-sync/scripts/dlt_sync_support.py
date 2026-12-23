@@ -1,4 +1,4 @@
-"""What the skill's own sources share with the runner: what a source's `plan` returns and its `pull` is given, the refusal a value that breaks its type raises, the staging check, the number rule, the manifest's rules, the code of an HTTP answer and the JSON helpers for nested columns.
+"""What the skill's own sources share with the runner: what a source's `plan` returns and its `pull` is given, the refusal a value that breaks its type raises, the staging check, the number rule, the manifest's rules, the forms a secret takes, the code of an HTTP answer and the JSON helpers for nested columns.
 
 Internal to the skill. `dlt_sync.py` runs as `__main__`, so a source cannot import it: it loads this file by path and registers it in
 `sys.modules`, and the skill's sources `import dlt_sync_support`. Nothing here imports `dlt_sync`, and dlt and pyarrow load inside the functions that need them.
@@ -13,6 +13,7 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Callable
+from urllib.parse import quote, quote_plus
 
 INTEGER_TEXT = re.compile(r"[+-]?[0-9]+")
 HEX_TEXT = re.compile(r"0x[0-9a-fA-F]+")
@@ -25,6 +26,23 @@ NESTED_SLICE_BYTES = 1 << 20
 # Arrow bytes of the nested values of one row that can be converted.
 MAX_NESTED_ROW_BYTES = 16 << 20
 MIN_SECRET_SCAN = 8  # a shorter secret would refuse an id it merely happens to be inside
+MAX_PRINTED = 2000  # one message, fix or sample row
+
+
+def escapes(text: str) -> set[str]:
+    """`text` as JSON text or `repr` writes it."""
+    # The second `repr` is what a longer string holding both quotes writes.
+    return {json.dumps(text, ensure_ascii=False)[1:-1], json.dumps(text)[1:-1], repr(text)[1:-1], repr('"' + text)[2:-1]}
+
+
+def encodings(value: str) -> set[str]:
+    """`value` as a row or a message may hold it: raw, percent-encoded, as `escapes` writes any of those, and within the base64 a binary value is staged as."""
+    texts = {value, quote(value), quote(value, safe=""), quote_plus(value)}
+    texts |= {escaped for text in texts for escaped in escapes(text)}
+    data = value.encode()
+    for pad in range(3):  # at each offset in a longer value, less the characters that its neighbours change
+        texts.add(base64.b64encode(bytes(pad) + data).decode()[(0, 2, 3)[pad] : (pad + len(data)) * 4 // 3])
+    return {text for text in texts if len(text) >= MIN_SECRET_SCAN}
 
 
 def causes(error: BaseException | None, *, context: bool = True) -> Iterator[BaseException]:
@@ -121,7 +139,9 @@ def number_of_text(text: str) -> float:
             return exact_fraction(float(trimmed), Decimal(trimmed))
         raise ValueError(trimmed)
     except (ValueError, ArithmeticError):
-        raise mismatch(f"'{text}' is not a number a double holds exactly") from None  # whole and unescaped, so its printer can mask a secret
+        # Whole and unescaped or not at all, so its printer can mask a secret; a huge text would not fit the read's memory limit.
+        named = f"'{text}'" if len(text) <= MAX_PRINTED else f"a text of {len(text)} characters"
+        raise mismatch(f"{named} is not a number a double holds exactly") from None
 
 
 def dense_type(kind: Any) -> Any:

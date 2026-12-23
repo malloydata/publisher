@@ -275,7 +275,8 @@ class CheckTests(unittest.TestCase):
                     code, out, err = self.check(f"{source}:echoing", *flags, SOURCES__ECHOING__TOKEN=token)
                     self.assertEqual(code, 1, out + err)
                     self.assertIn("***", err)
-                    self.assertIn("***", out if not flags else err.split("stream rows", 1)[1])
+                    quoted = "a text of 3000 characters" if flags and len(token) == 3000 else "***"  # too long to print, so its length stands for it
+                    self.assertIn(quoted, out if not flags else err.split("stream rows", 1)[1])
                     text = out + err
                     for line in token.splitlines():
                         self.assertEqual([i for i in range(len(line) - 7) if line[i : i + 8] in text][:1], [], f"a piece of the secret is printed: {text[:3000]}")

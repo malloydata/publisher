@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Tests for dlt_sync's rules and Publisher client. Stdlib only, no dlt or pyarrow: python3 dlt_sync_test.py"""
+import base64
 import contextlib
 import errno
 import http.server
@@ -22,6 +23,7 @@ import unittest.mock
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
+from urllib.parse import quote, quote_plus
 
 import dlt_sync
 from dlt_sync import (
@@ -1584,6 +1586,29 @@ class ScrubTests(unittest.TestCase):
         for cut in secret.strip().splitlines():
             self.assertEqual(dlt_sync.scrub(f"refused {cut.strip()}", [secret]), "refused ***")
 
+    def test_a_secret_is_masked_percent_encoded_in_base64_and_as_repr_writes_it(self):
+        secret = "k3y 0123/+&='abc\""
+        written = (quote(secret), quote(secret, safe=""), quote_plus(secret), base64.b64encode(secret.encode()).decode(), repr(secret), str(KeyError(secret)), repr("it's " + secret))
+        for text in written:
+            self.assertRegex(dlt_sync.scrub(text, [secret]), r"^['\"]?(it\\'s )?\*\*\*.{0,4}$", text)
+
+    def test_a_short_secrets_encodings_do_not_blank_ordinary_text(self):
+        secret = "a b/c"
+        text = f"{quote(secret, safe='')} {quote_plus(secret)} {base64.b64encode(secret.encode()).decode()}"
+        self.assertEqual(dlt_sync.scrub(f"{text} {secret}", [secret]), f"{text} ***")
+
+    def test_a_form_the_child_already_encoded_is_masked_as_it_is(self):
+        form = quote("k3y 0123/+&=abc", safe="")
+        self.assertEqual(dlt_sync.scrub(f"{form} {quote(form)}", [], [form]), f"*** {quote(form)}")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            dlt_sync.say(f"{form} {quote(form)}", types.SimpleNamespace(secrets={}, forms={form}))
+        self.assertEqual(err.getvalue(), f"*** {quote(form)}\n")
+
+    def test_a_control_character_is_escaped_in_what_is_printed_after_the_secrets_are_masked(self):
+        secret = "SEKRET\x1b-0123456789"
+        self.assertEqual(dlt_sync.printable(f"a\x1b[2J\r\x07\x9b\x7f {secret}\n\tb", [secret]), "a\\x1b[2J\\x0d\\x07\\x9b\\x7f ***\n\tb")
+
 
 class PrintedLineTests(unittest.TestCase):
     """Each place a line of free text is printed masks the secrets first and cuts it after, so a cut never leaves part of one."""
@@ -1637,6 +1662,13 @@ class PrintedLineTests(unittest.TestCase):
         with self.assertRaises(Refusal) as raised:
             dlt_sync.support.number_of_text(value)
         self.assertIn(value, str(raised.exception))
+
+    def test_a_number_too_long_to_print_whole_is_named_by_its_length_and_never_in_part(self):
+        most = dlt_sync.MAX_PRINTED
+        for length, named in ((most, "'" + "x" * most + "'"), (most + 1, f"a text of {most + 1} characters")):
+            with self.assertRaises(Refusal) as raised:
+                dlt_sync.support.number_of_text("x" * length)
+            self.assertEqual(str(raised.exception), f"{named} is not a number a double holds exactly")
 
 
 class ManifestCheckTests(unittest.TestCase):

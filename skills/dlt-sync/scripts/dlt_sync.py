@@ -726,23 +726,28 @@ def secret_leaves(values: Iterable[Any]) -> list[str]:
     return leaves
 
 
-def scrub(text: str, secrets: Iterable[Any]) -> str:
+def scrub(text: str, secrets: Iterable[Any], forms: Iterable[str] = ()) -> str:
     """`text` with each secret as `***`, whole or one line of it (a message may have been cut to one), as written or as `json.dumps` escapes it."""
     leaves = secret_leaves(secrets)
     found = set(leaves)
     found.update(line.strip() for leaf in leaves for line in leaf.splitlines() if len(line.strip()) >= support.MIN_SECRET_SCAN)
-    found.update(json.dumps(part, ensure_ascii=ascii_only)[1:-1] for part in tuple(found) for ascii_only in (True, False))
+    for part in tuple(found):
+        found |= support.escapes(part)
+        if len(part) >= support.MIN_SECRET_SCAN:  # a short secret's encodings would blank ordinary text
+            found |= support.encodings(part)
+    found.update(forms)  # already encoded
     for secret in sorted(found, key=len, reverse=True):
         text = text.replace(secret, "***")
     return text
 
 
-MAX_PRINTED = 2000  # one message, fix or sample row
+MAX_PRINTED = support.MAX_PRINTED
+CONTROL_CHARACTERS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")  # all but newline and tab
 
 
-def printable(text: str, secrets: Iterable[Any], limit: int = MAX_PRINTED) -> str:
+def printable(text: str, secrets: Iterable[Any], limit: int = MAX_PRINTED, forms: Iterable[str] = ()) -> str:
     """`text` as it may be printed: masked, then cut, since a cut made first can leave part of a secret."""
-    text = scrub(text, secrets)
+    text = CONTROL_CHARACTERS.sub(lambda found: f"\\x{ord(found[0]):02x}", scrub(text, secrets, forms))
     return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
@@ -1206,11 +1211,6 @@ def source_of(module: Any, attribute: str, target: str) -> Any:
     return source
 
 
-def load_source(target: str) -> Any:
-    module, attribute = load_module(target)
-    return source_of(module, attribute, target)
-
-
 @dataclass
 class Facts:
     table: Mapping[str, Any]
@@ -1554,11 +1554,12 @@ def extract_stream(
         causes = list(support.causes(error, context=False))  # a `from None` cause keeps a context that says nothing
         inner = causes[-1]
         if type(inner) is Refusal and inner.code != "type-mismatch":  # raised while dlt pulled: its own message and fix stand
-            raise inner from None
-        refusal = explain_failure([(type(cause).__name__, str(cause)) for cause in causes])
-        fix = next((found for cause in reversed(causes) if (found := getattr(cause, "fix", None))), None)
-        if isinstance(fix, str) and refusal.fix == RERUN_FIX:  # a source that knows the cause says what fixes it
-            refusal.fix = fix
+            refusal = Refusal(str(inner), inner.fix)
+        else:
+            refusal = explain_failure([(type(cause).__name__, str(cause)) for cause in causes])
+            fix = next((found for cause in reversed(causes) if (found := getattr(cause, "fix", None))), None)
+            if isinstance(fix, str) and refusal.fix == RERUN_FIX:  # a source that knows the cause says what fixes it
+                refusal.fix = fix
         refusal.code, refusal.detail = child_code(error), refused_detail(error)  # the refusal drops the causes, which say what failed
         raise refusal from None
     if sink.refusal or (info is not None and info.has_failed_jobs):  # a run that did not raise can still have lost a file
@@ -1692,8 +1693,10 @@ Pull = Callable[[Pullable, tuple[Any, Any] | None, str], list[Staged]]
 
 def say(message: str, run: ChildRun | None, fix: str | None = None) -> None:
     """A line on stderr, which the host discards or keeps in its debug log; a secret never reaches it. `fix` is cut apart, so a long message keeps it."""
-    secrets = [*run.secrets.values(), *run.forms] if run else []
-    print(printable(message, secrets) + (f" (fix: {printable(fix, secrets)})" if fix else ""), file=sys.stderr)
+    def shown(text: str) -> str:
+        return printable(text, run.secrets.values(), forms=run.forms) if run else printable(text, ())
+
+    print(shown(message) + (f" (fix: {shown(fix)})" if fix else ""), file=sys.stderr)
 
 
 def read_source(run: ChildRun, on_module: Callable[[Any, str], None] | None = None) -> Any:

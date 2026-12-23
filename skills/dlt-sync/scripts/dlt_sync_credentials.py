@@ -8,12 +8,11 @@ Loaded by path as `dlt_sync_support.py` is, and kept apart from it because it im
 from __future__ import annotations
 
 import contextlib
-import json
 import os
 from base64 import b64encode
 from collections.abc import Mapping
 from typing import Any
-from urllib.parse import quote, quote_plus, urljoin, urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import pendulum
 import requests
@@ -29,19 +28,10 @@ import dlt_sync_support
 
 Refusal = dlt_sync_support.Refusal
 TOKEN_TIMEOUT = (10, 60)
+MAX_TOKEN_LIFE = 10**9
 DEFAULT_PORTS = {"http": 80, "https": 443}
 # What `accessTokenRequestData` may not set: dlt spreads it over the grant.
 GRANT_KEYS = frozenset({"grant_type", "client_id", "client_secret"})
-
-
-def _encodings(value: str) -> set[str]:
-    """`value` as a row or a message may hold it: raw, percent-encoded, as JSON text escapes either, and within the base64 a binary value is staged as."""
-    texts = {value, quote(value), quote(value, safe=""), quote_plus(value)}
-    texts |= {json.dumps(text, ensure_ascii=ascii_only)[1:-1] for text in texts for ascii_only in (True, False)}
-    data = value.encode()
-    for pad in range(3):  # at each offset in a longer value, less the characters that its neighbours change
-        texts.add(b64encode(bytes(pad) + data).decode()[(0, 2, 3)[pad] : (pad + len(data)) * 4 // 3])
-    return {text for text in texts if len(text) >= dlt_sync_support.MIN_SECRET_SCAN}
 
 
 def secret_forms(kind: str | None, secrets: Mapping[str, str]) -> set[str]:
@@ -58,7 +48,7 @@ def secret_forms(kind: str | None, secrets: Mapping[str, str]) -> set[str]:
         if kind == "url":  # as the request sends it, which is all a connection error prints
             with contextlib.suppress(requests.RequestException, ValueError):
                 values.append(requests.Request("GET", secrets["url"]).prepare().path_url)
-    return {form for value in values for form in _encodings(value)}
+    return {form for value in values for form in dlt_sync_support.encodings(value)}
 
 
 def parse_address(url: str, schemes: tuple[str, ...] = ("https",)) -> Any:
@@ -187,7 +177,7 @@ class _ClientCredentials(OAuth2ClientCredentials):
             raise rejected from None
         if not isinstance(token, str) or not token:
             raise rejected
-        self.forms.update(_encodings(token))  # before any request carries it
+        self.forms.update(dlt_sync_support.encodings(token))  # before any request carries it
         self.access_token = token
         self.token_expiry = pendulum.now().add(seconds=self.parse_expiration_in_seconds(body))
 
@@ -200,6 +190,7 @@ class _ClientCredentials(OAuth2ClientCredentials):
             life = 0
         if life <= 0:
             life = int(self.default_token_expiration)
+        life = min(life, MAX_TOKEN_LIFE)  # a longer one overflows the clock
         return life - min(30, life // 2)
 
 

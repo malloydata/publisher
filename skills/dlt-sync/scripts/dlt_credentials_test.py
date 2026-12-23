@@ -330,6 +330,15 @@ class TokenTests(Transport):
         get()
         self.assertEqual(sent, ["1", "1", "2"])
 
+    @parametrize("expires_in", [10**12, 10**30, "9" * 30])
+    def test_a_life_too_long_for_a_clock_is_capped(self, expires_in):
+        at = self.clock()
+        get, sent, _ = self.tokens(expires_in)
+        get()
+        at(365 * 86400)
+        get()
+        self.assertEqual(sent, ["1", "1"])
+
 
 @unittest.skipUnless(AT_PINS, "needs dlt and pyarrow at the script's pins")
 class RedirectTests(Transport):
