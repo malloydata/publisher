@@ -174,6 +174,7 @@ export const ANNOTATION_FINDING_CODES = [
    "deprecated-filter",
    "annotation-near-miss",
    "annotation-access-near-miss",
+   "annotation-rule-in-text",
    "agent-hidden-deprecated",
    "annotation-malformed-route",
    "annotation-gate-near-miss",

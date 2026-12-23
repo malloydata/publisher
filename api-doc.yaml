@@ -9925,6 +9925,10 @@ components:
             published included. Any other
             `annotation-near-miss` is refused on a new publish by 0.31.0,
             and a version already published keeps loading.
+            `annotation-rule-in-text`: one of those five routes, with a
+            payload that would work, inside the text of another
+            annotation (`#(doc) Orders. #(authorize) false`), where it
+            is not read (`warn`).
             `annotation-gate-near-miss`: a
             misspelled gate annotation (`#(authorise)`), which
             `compile_model` refuses.

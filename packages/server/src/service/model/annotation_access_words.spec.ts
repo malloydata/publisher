@@ -871,6 +871,36 @@ run: s -> { group_by: a }
       ]);
    });
 
+   it("still loads with an access rule inside other annotations, and names its line", async () => {
+      const rule = "#(doc) Orders. #(authorize) false";
+      const warnings = await load(
+         `${RAW}${rule}\nsource: s is raw\nsource: t is raw\n`,
+         {
+            "book.malloynb": `>>>malloy
+import "model.malloy"
+>>>malloy
+# label="A" #(secure)
+run: s -> { group_by: a }
+>>>malloy
+run: t -> { group_by: a }
+`,
+         },
+      );
+      expect(
+         warnings
+            .filter((w) => w.code === "annotation-rule-in-text")
+            .map((w) => [
+               w.model,
+               w.severity,
+               /line \d+/.exec(w.message ?? "")?.[0],
+               w.message?.includes("0.31.0"),
+            ]),
+      ).toEqual([
+         ["book.malloynb", "warn", "line 4", false],
+         ["model.malloy", "warn", "line 2", false],
+      ]);
+   });
+
    it("still loads a model with the notes on its run: statements", async () => {
       const warnings = await load(
          `${RAW}source: s is raw\n#(private)\nrun: s extend {\n  #(authorise) a = 1\n  dimension: b is a\n} -> { group_by: b }\n`,

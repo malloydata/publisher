@@ -420,6 +420,9 @@ with the line and the spelling it meant:
   model declares, on a query's output, and on a `run:` statement, a notebook cell's included. One of
   those five routes spelled right has these codes too when it is written inside a query, where it is
   not read (`#(secure)` in a view's stage): the warning says where to write it.
+- `annotation-rule-in-text` (a `warn`): one of those five routes, with a payload that would work, inside
+  the text of another annotation (`#(doc) Orders. #(authorize) false`), where it is not read. Put it on
+  a line of its own. Text that only names a rule keeps it in backticks and does not warn.
 - `materialization-near-miss` (a load failure): a near miss of a materialization route or directive,
   `#@ persist`, `#(materialize)`, `#(rollup)`, `#(extract)` and `#(column)`, so `#(materialise)`, `#(Materialize)`, `#(rollups)` and `#(colum)` are caught, and so is one of these routes with its payload glued on (`#(extract)into="…"`), which Malloy routes nowhere: put a space after the route. A
   declaration that silently builds nothing is a mistake in the model, so it fails the publish and

@@ -442,6 +442,17 @@ function lexProseRanges(text: string): [number, number][] | undefined {
    }
 }
 
+/** Whether `body` is one the gate `route` accepts, whatever its givens' types. */
+export function isGateBody(body: string, route: string): boolean {
+   try {
+      parseAuthorizeGrammarBody("", body, new Map(), route);
+      return true;
+   } catch (error) {
+      if (error instanceof AuthorizeGrammarError) return false;
+      throw error;
+   }
+}
+
 /**
  * What the load's gate grammar check (`parseAuthorizeGrammarBody`) would say
  * of each gate note in `text`, read from the text alone: one refusal message

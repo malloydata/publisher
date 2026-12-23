@@ -148,6 +148,7 @@ import {
    securePayloadFindings,
 } from "../core/annotations/note_shape_findings";
 import { filterNoteFindings } from "../governance/filter";
+import { ruleInTextFindings } from "./rule_in_text";
 
 /** The code of a finding for an annotation that was reaching for one of Publisher's routes. */
 export const ANNOTATION_NEAR_MISS_CODE = "annotation-near-miss";
@@ -1007,7 +1008,7 @@ export function annotationNearMisses(
          !note.unread && !note.accessOnly && !isRetiredPreaggregate(note.text),
    );
    const declared = read.filter((note) => !note.output);
-   return enforced([
+   const judged = enforced([
       ...findings,
       ...misplacedRouteFindings(declared),
       ...unparseableRouteFindings(declared),
@@ -1045,6 +1046,18 @@ export function annotationNearMisses(
       ...oldKeyFormFindings(read),
       ...deletedKeyResetFindings(read),
    ]);
+   // A note the load refuses has that finding, not a warning beside it.
+   const refused = noteKeys(judged.filter((f) => f.outcome === "malformed"));
+   return [
+      ...judged,
+      ...ruleInTextFindings(
+         notes.filter(
+            (note) =>
+               !note.unread &&
+               !(note.at && refused.has(notePositionKey(note.at))),
+         ),
+      ),
+   ];
 }
 
 /**
@@ -1277,7 +1290,7 @@ export function withRunFindings(
 
 /**
  * The notes on `modelDef`'s `run:` statements an author may take for
- * protection ({@link accessNearMiss}), warnings only. A note on what a
+ * protection ({@link accessNearMiss}, {@link ruleInTextFindings}), warnings only. A note on what a
  * `run:` reuses is its declaration's to report. `unrefused` is for a
  * `run:` {@link gateBeforeRunFindings} does not read, an earlier notebook
  * cell's: a route it would refuse warns.
@@ -1288,7 +1301,8 @@ export function runAccessFindings(
 ): AnnotationFinding[] {
    const queries = Array.isArray(modelDef.queryList) ? modelDef.queryList : [];
    if (queries.length === 0) return [];
-   const found = runNotes(modelDef, queries).flatMap((note) => {
+   const notes = runNotes(modelDef, queries);
+   const found = notes.flatMap((note) => {
       const beforeRun = note.placement === "query";
       const unreadIn = beforeRun
          ? "before a `run:` statement"
@@ -1313,9 +1327,19 @@ export function runAccessFindings(
       );
       return access ? [access] : [];
    });
-   if (found.length === 0) return [];
+   const holding = notes.filter(
+      (note) => ruleInTextFindings([note]).length > 0,
+   );
+   if (found.length === 0 && holding.length === 0) return [];
    const declared = noteKeys(authoredNotes(modelDef));
-   return found.filter((f) => !f.at || !declared.has(notePositionKey(f.at)));
+   const isRuns = ({ at }: { at?: DocumentLocation }) =>
+      !at || !declared.has(notePositionKey(at));
+   return [
+      ...found.filter(isRuns),
+      ...ruleInTextFindings(
+         holding.filter(isRuns).map(({ text, at }) => ({ text, at })),
+      ),
+   ];
 }
 
 /** Where each of `notes` was written. */
