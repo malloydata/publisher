@@ -28,6 +28,7 @@ import {
 import { ms, table } from "./report.ts";
 import type { FleetEntry } from "./fleet.ts";
 import { BASELINE_BARS } from "./lib/drive.ts";
+import { JUDGES_MEMORY } from "./lib/load-context.ts";
 
 const K6_DIR = path.resolve(import.meta.dir, "..");
 export const DEFAULT_BASELINE = "0.25.5";
@@ -111,7 +112,24 @@ function compareFigures(old: LoadedRun, cur: LoadedRun): Compared[] {
    const [before, after] = [old, cur].map(
       (run) => new Map(run.checks.flatMap((c) => Object.entries(c.figures))),
    ) as [Map<string, number>, Map<string, number>];
-   return [...new Set([...after.keys(), ...before.keys()])].map((figure) => {
+   const figures = new Set([...after.keys(), ...before.keys()]);
+   // A bar whose check ran and that neither side has a figure for is no data,
+   // not a pass. Off Linux no memory is read (lib/proc.ts), so none is missing.
+   const ran = new Set(
+      [...old.checks, ...cur.checks]
+         .filter((c) => c.outcome !== "pending")
+         .map((c) => c.id),
+   );
+   for (const [bar] of BASELINE_BARS) {
+      if (
+         ran.has(bar.split(" ")[0]!) &&
+         (JUDGES_MEMORY || !bar.includes("MiB")) &&
+         ![...figures].some((f) => f.startsWith(bar))
+      ) {
+         figures.add(bar);
+      }
+   }
+   return [...figures].map((figure) => {
       const was = before.get(figure);
       const now = after.get(figure);
       const bar = BASELINE_BARS.find(([p]) => figure.startsWith(p))?.[1];

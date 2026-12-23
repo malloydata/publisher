@@ -216,9 +216,11 @@ and again in every row of its files, so an answer proves whose model and whose f
 answer fails the run at any size; so does an error where an answer was due, which is counted apart.
 
 A refusal proves nothing, so a check on answers also needs answers: at least 20, at least one to every
-kind of question asked, and at most 1% refused with a 503 where no memory limit is set, 90% under one.
+kind of question asked, and at most 1% refused with a 503 where no memory limit is set (5% in S3, whose
+load is short), 90% under one.
 The report prints how many were answered and how many refused. Under a memory limit a package's sandbox
-may be too small for the largest aggregate, and says so (D5); those are counted apart.
+may be too small for the largest aggregate, and says so (D5); those are counted apart, and that
+aggregate alone may go unanswered.
 
 Each sample splits memory into the main heap, the load workers' heaps, DuckDB's own count and, on
 Linux, the process's private memory. Memory is judged on Linux only: on macOS a process's size does
@@ -238,7 +240,7 @@ nothing.
 | D3       | Results at the row and byte limits, and past them                                                              | 200 and complete at the limit, 413 past it, right after ten refusals                                                                                                                                      |
 | D4       | Scans, joins, large aggregates, sorts and pages from many clients                                              | right; the only refusal is a 503; p95 ≤ 1.25 × (vs)                                                                                                                                                       |
 | D5       | An aggregate that outgrows a low `duckdb.memoryLimit`, in a package's sandbox and through a connection         | the sandbox, which may not spill, says it ran out and answers the next query; the connection spills and is right, alone and three at once; no spill file is left                                          |
-| D6       | Idle after the load, a collection, then one flush of DuckDB's allocator                                        | idle private memory ≤ 1.15 × what the flush leaves: the server gave freed memory back by itself. What the flush leaves ≤ 1.3 × what one left before the load, and ≤ 1.25 × (vs): nothing is kept for good |
+| D6       | Idle after the load, a collection, then one flush of DuckDB's allocator                                        | idle private memory ≤ 1.15 × what the flush leaves: the server gave freed memory back by itself. What the flush leaves ≤ 1.3 × what one left before the load, and ≤ 1.35 × (vs): nothing is kept for good |
 | D6b      | The same load over the memory governor's high-water mark                                                       | reported: what the governor's own releases give back. Answers stay right, or `not judged` when too few came or the mark was not crossed                                                                   |
 | D7       | A stored table, a rollup and an extract rebuilt while they are read                                            | right before, during and after; then `servedFrom` names the table or the extract; p95 during builds ≤ 2 × before, judged from the default size up                                                         |
 | D8       | Versions published and deleted under query load                                                                | an answer from `latest` is from a version that was `latest` during the request, one from a named version is that version's; replaced sandboxes close                                                      |

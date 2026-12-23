@@ -28,6 +28,7 @@ import {
    askTag,
    Checks,
    Client,
+   FEW,
    freshGauge,
    held,
    load,
@@ -506,6 +507,7 @@ export async function runStorage(x: LoadContext): Promise<Check[]> {
          "killed under load, a server comes back with every published version, each right",
          [r],
          {
+            floor: FEW,
             wrong:
                wrong ??
                (lost.length ? `lost ${lost.map(idOf).join(", ")}` : undefined),

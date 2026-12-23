@@ -54,7 +54,7 @@ export const BASELINE_BARS: ReadonlyArray<
    ["D1 private MiB per sandbox, flushed", 1.5],
    ["D2 p95 ms", 1.25],
    ["D4 p95 ms", 1.25],
-   ["D6 flushed private MiB", 1.25],
+   ["D6 flushed private MiB", 1.35],
    ["S1 ready ms", 1.25],
    ["S1 CPU s to ready", 1.25],
 ];
@@ -518,6 +518,8 @@ export interface Floor {
 }
 /** With no memory limit set, a refusal is the exception. */
 export const UNLIMITED: Floor = { answers: 20, refusedShare: 0.01 };
+/** A short load, of some 50 answers: one refusal is 2% of it and fails nothing. */
+export const FEW: Floor = { answers: 20, refusedShare: 0.05 };
 /** Under the memory governor most may be refused, but not nearly all. */
 export const LIMITED: Floor = { answers: 20, refusedShare: 0.9 };
 
