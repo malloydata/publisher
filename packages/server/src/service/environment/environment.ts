@@ -13595,7 +13595,11 @@ const AWAITED_TRIGGERS: ReadonlySet<RecheckTrigger> = new Set([
 ]);
 
 /** The most background checks at once, per environment and per connection of it. */
-const BACKGROUND_CHECK_LIMITS = { total: 4, perConnection: 2 };
+const BACKGROUND_CHECK_LIMITS = {
+   total: 4,
+   perConnection: 2,
+   overdueMs: 30_000,
+};
 
 function intersects(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
    for (const name of a) if (b.has(name)) return true;

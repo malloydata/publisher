@@ -6,8 +6,12 @@ import { backgroundWorkInFlight } from "../core/background_work";
 import { InputCheckQueue } from "./input_check_queue";
 
 /** Queues checks that run until `end`, and records the order they start in. */
-function queueOf(limits: { total: number; perConnection: number }) {
-   const queue = new InputCheckQueue(limits);
+function queueOf(limits: {
+   total: number;
+   perConnection: number;
+   overdueMs?: number;
+}) {
+   const queue = new InputCheckQueue({ overdueMs: 60_000, ...limits });
    const started: string[] = [];
    const ends = new Map<string, () => void>();
    return {
@@ -59,6 +63,26 @@ describe("the queue of background input checks", () => {
       await end("b");
       await end("c");
       expect(backgroundWorkInFlight()).toBe(before);
+   });
+
+   it("keeps a place on each connection for a check that has waited long, and leaves the others the rest", async () => {
+      const { started, add, end } = queueOf({
+         total: 8,
+         perConnection: 2,
+         overdueMs: 0,
+      });
+      for (const key of ["a1", "a2"]) add(key, "a");
+      add("both", "a", "b");
+      for (const key of ["b1", "b2"]) add(key, "b");
+      add("a3", "a");
+      await Bun.sleep(0);
+      // "b" still serves one other check while "a" is full.
+      expect(started).toEqual(["a1", "a2", "b1"]);
+      await end("a1");
+      // Its place, not a3's, which came later.
+      expect(started).toEqual(["a1", "a2", "b1", "both"]);
+      await end("a2");
+      expect(started).toEqual(["a1", "a2", "b1", "both", "a3"]);
    });
 
    it("holds one check per version", async () => {

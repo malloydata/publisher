@@ -6,7 +6,9 @@
  * (docs/inputs.md, §4): which versions wait, and how many are checked at
  * once, in all and per connection, so versions reading a connection that
  * does not answer leave the others a place. In arrival order among those
- * that can start. It takes no lock, and nothing in it outlives the process:
+ * that can start, and one that has waited long has a place kept for it on
+ * each connection it reads, so a backlog on two of them does not pass it
+ * over for good. It takes no lock, and nothing in it outlives the process:
  * a restart checks each version once it is loaded.
  */
 
@@ -19,12 +21,21 @@ interface WaitingCheck {
    run: () => Promise<void>;
 }
 
+interface InputCheckLimits {
+   /** The most checks at once. */
+   total: number;
+   /** The most of them that read one connection. */
+   perConnection: number;
+   /** How long a check waits, in ms, before places are kept for it. */
+   overdueMs: number;
+}
+
 export class InputCheckQueue {
-   readonly #waiting = new Map<string, WaitingCheck>();
+   readonly #waiting = new Map<string, WaitingCheck & { since: number }>();
    readonly #reading = new Map<string, number>();
    #running = 0;
 
-   constructor(readonly limits: { total: number; perConnection: number }) {}
+   constructor(readonly limits: InputCheckLimits) {}
 
    isWaiting(key: string): boolean {
       return this.#waiting.has(key);
@@ -33,21 +44,26 @@ export class InputCheckQueue {
    /** Queue a check under `key`; one already waiting under it stands for both. */
    add(key: string, check: WaitingCheck): void {
       if (this.#waiting.has(key)) return;
-      this.#waiting.set(key, check);
+      this.#waiting.set(key, { ...check, since: performance.now() });
       // Never inside the caller, which may still be installing the copy.
       void Promise.resolve().then(() => this.#startNext());
    }
 
    #startNext(): void {
+      // One place on each connection an overdue check reads, for those before
+      // the one asked about: the rest stay in use, should one not answer.
+      const kept = new Set<string>();
+      const full = (name: string) =>
+         (this.#reading.get(name) ?? 0) + (kept.has(name) ? 1 : 0) >=
+         this.limits.perConnection;
       for (const [key, check] of this.#waiting) {
          if (this.#running >= this.limits.total) return;
          const connections = [...check.connections()];
-         if (
-            connections.some(
-               (name) =>
-                  (this.#reading.get(name) ?? 0) >= this.limits.perConnection,
-            )
-         ) {
+         if (connections.some(full)) {
+            const waited = performance.now() - check.since;
+            if (waited >= this.limits.overdueMs) {
+               for (const name of connections) kept.add(name);
+            }
             continue;
          }
          this.#waiting.delete(key);

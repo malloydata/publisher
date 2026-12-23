@@ -683,8 +683,9 @@ a source that should not answer schema questions to outsiders wants a lock as we
   ([inputs.md](inputs.md#4-the-binding-check)). Until the first check after a load ends, a gate, an
   `#(access_filter)` or a classification over a column that changed type while the version was not
   loaded is applied as the contract describes the column. Drift an earlier check found is refused
-  from the first answer. The check normally takes one schema read per table, after a wait for its turn;
-  one that cannot finish is stopped after the load time limit (`packageLoad.jobTimeoutMs`, two
+  from the first answer. The check normally takes one schema read per table, after a wait for its turn.
+  At most four checks run at once in an environment, and two that read one connection, so after a restart
+  the wait grows with the number of versions loaded, most of all when many read the same connection. One that cannot finish is stopped after the load time limit (`packageLoad.jobTimeoutMs`, two
   minutes by default) and runs again, first about two minutes later and then less often, up to every 30
   minutes. To admit no query before the check, have an operator call `POST …/versions/{versionId}/checks`,
   or reload the version, before the gateway routes queries to it, and see that no input is reported as
