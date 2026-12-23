@@ -82,6 +82,10 @@ class ToCase(unittest.TestCase):
         self.assertIn("Wrong if it gives a figure", g["rubric"]["notes"])
         self.assertEqual(g["authority"], "data")
         self.assertEqual(len(g["evidence"]), 2)
+        rows = [{"last": 2017, "x": None}]
+        ev = [{"query": "run: a", "result": rows}, {"query": "run: b", "result": "no rows"}]
+        self.assertEqual([e["result"] for e in derive_keys.refusal_golden({"missing": "2019", "evidence": ev})["evidence"]],
+                         [json.dumps(rows), "no rows"])
 
     def test_a_gap_seen_once_is_only_counted(self):
         one = {"query": "run: r -> { where: season = 2019; aggregate: n is count() }", "result": "0"}

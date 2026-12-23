@@ -7044,6 +7044,21 @@ class RoutesForKeysTest(ConfirmBase):
         self.verdict = "confirmed"
         self.assertEqual(self.confirm_in("w2"), ([], 2, 0.25))
 
+    def test_a_refusal_the_script_settles_beside_a_golden_it_cannot_reach_does_not_ask_for_another_turn(self):
+        import confirm_golden
+        self.confirmable("q-dev")
+        gap = {**self.case("q-gap", "dev"), "golden": {
+            "authority": "data", "kind": "unanswerable", "status": "provisional", "rubric": "names the gap",
+            "evidence": [{"query": "run: a -> n", "result": "no rows"}]}}
+        with (self.set / "cases.jsonl").open("a") as f:
+            f.write(json.dumps(gap) + "\n")
+        with mock.patch.object(confirm_golden, "sides_of", side_effect=SystemExit("Refused: no server")), \
+                mock.patch.object(confirm_golden.verify_goldens, "refusal_check", return_value=(
+                    confirm_golden.verify_goldens.Refusal(None, "ran", [], False))):
+            self.assertEqual(self.confirm_in("w1", ("q-dev", "q-gap"))[:2], ([], 0))
+        self.assertEqual({c["qid"]: c["golden"]["status"] for c in golden_routes.cases_by_qid(self.set).values()},
+                         {"q-dev": "provisional", "q-gap": "verified"})
+
     def test_a_golden_no_agent_was_asked_about_is_looked_at_again(self):
         self.confirmable("q-dev")
         with mock.patch.object(golden_routes, "SEND", lambda *a: {"rows": None, "error": "timed out"}):

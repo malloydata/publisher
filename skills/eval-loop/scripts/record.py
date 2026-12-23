@@ -14568,8 +14568,8 @@ def confirm_goldens(a, st: State, qids: list[str], started: float, reserve_usd: 
         if unasked:
             print(f"# {len(unasked)} golden(s) not confirmed, so not scored: {broke}", file=sys.stderr)
         return []
-    # With none of them looked at it was not the time: it refused, and said why.
-    return unasked if len(unasked) < len(waits) else []
+    # With none of them looked at it was not the time: it refused, and said why. A refusal may be settled before that.
+    return unasked if any(found(q).get("by") == st.wf for q in waits) else []
 
 
 def routes_for_keys(a, st: State, qids: list[str], started: float) -> dict | None:

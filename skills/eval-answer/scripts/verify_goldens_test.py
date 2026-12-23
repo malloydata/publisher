@@ -764,31 +764,41 @@ class AValueFreeSetNeedsNoTruthServer(unittest.TestCase):
                 self.assertEqual(got, [])
                 self.assertIn(why, said)
 
-    def test_a_query_that_finds_rows_contradicts_the_refusal_unless_its_result_states_them(self):
-        one, many = [{"n": 12}], [{"n": 12}] * 12
-        for said, rows, held in (
-                ("1 record checked: no rows", many, True), ("0 rows; the source has 3 records", one, True),
-                ("No matching rows in 5 records", one, True), ("5 birds, no rows for the family column", one, True),
-                ("nothing came back", one, True), ("", one, True), (None, one, True), ("no rows", one, True),
-                ("[]", one, True), ('[{"n": 0}]', one, True), ("One row: n 0", one, True), ("One row", one, True),
-                ("12 rows checked, none match", many, True), ("One row: 12 lists", many, True),
-                ("1950 to 2017", [{"first": 1950, "last": 2017}], True), ("One row: 112 lists", one, True),
-                ('[{"n": 12}]', one, False), ('[{"n": 12}]: none of the 12 has a family', one, False),
-                ("One row: 12 lists, and none names a family", one, False), ("1 row: n 12", one, False),
-                ("2 rows only: 2020 with 2,940,981, and 2021", [{"y": 2020, "n": 2940981}, {"y": 2021, "n": 5}], False),
-                ("One row, with every field: name 'Wren'. There is no family field.", [{"name": "Wren"}], False),
-                ("first 1950, last 2017 is what there is", [{"first": 1950, "last": 2017}], False),
-                ("first 1950 is what there is", [{"first": 1950, "last": 2017}], True),
-                ("1 record checked: no rows", [{"n": 1}], True), ("n 0", one, True), ("n 120", one, True),
-                ("1 record checked: no rows", [], False), ("One row: n 12", [{"n": 0}], False)):
-            with self.subTest(said=said, rows=len(rows)):
-                why, _ = verify_goldens.refusal_check(
+    def test_rows_a_refusal_s_query_finds_are_settled_by_comparing_data_and_never_by_words(self):
+        one, years = [{"n": 12}], [{"first": 1950, "last": 2017}]
+        for said, rows, settled in (
+                ('[{"n": 12}]', one, True), ('{"n": 12}', one, True), ('[{"n": "12"}]', one, True),
+                ('[{"n": 12}]: none of the 12 has a family', one, True), ('[{"first": 1950, "last": 2017}]', years, True),
+                ('[{"d": "2019-05-01"}]', [{"d": "2019-05-01T00:00:00.000Z"}], True),
+                ('[{"b": "Wren"}, {"b": "Junco"}]', [{"b": "Junco"}, {"b": "Wren"}], True),
+                ('[{"b": "Wren", "x": null}]', [{"b": "Wren", "x": None}], True),
+                ('[{"d": "2019-05-01"}]', [{"d": "2019-05-01T10:00:00.000Z"}], False),
+                ('[{"name": null}]', [{"name": "Wren"}], False), ('[{"last": 2017}]', years, False),
+                ('[{"first": 1950, "last": 2017}]', [{"first": 1950, "last": 2019}], False),
+                ('[{"n": 12, "x": 1}]', one, False), ('[{"m": 12}]', one, False), ('[{"n": 12}, {"n": 12}]', one, False),
+                ('[{"b": "Wren"}, {"b": "Wren"}]', [{"b": "Junco"}, {"b": "Wren"}], False),
+                ("[]", one, False), ('[{"n": 0}]', one, False), ("[12]", one, False), ("12", one, False), ("[{", one, False),
+                ("One row: 0 of 12", one, False), ("One row: n 12", one, False), ("n = 12", one, False),
+                ("1 record checked: no rows", one, False), ("no rows", one, False), ("", one, False), (None, one, False),
+                ("One row: n 12", [{"n": 0}], True), ("anything", [], True)):
+            with self.subTest(said=said, rows=rows):
+                got = verify_goldens.refusal_check(
                     {"evidence": [{"query": "run: a -> n", "result": said}]},
                     lambda q: ([{"rows__": 5}] if "rows__" in q else rows, None))
-                self.assertEqual(bool(why), held, why)
-                if held:
-                    self.assertIn(f"returned {len(rows)} row(s) with a value", why)
-                    self.assertIn("Fix: ", why)
+                self.assertEqual((bool(got.why), got.unclear), (not settled, not settled), got.why)
+                self.assertEqual(got.evidence, [{"query": "run: a -> n", "said": said, "rowsNow": rows}])
+
+    def test_a_refusal_no_agent_can_look_at_goes_to_a_person_and_a_verified_one_is_left_alone(self):
+        years = {"run: range": ([{"last": 2017}], None)}
+        words = [{"query": "run: range", "result": "One row: last 2017"}]
+        promoted, _, said = self.refuse(years, evidence=words)
+        self.assertEqual(promoted, [])
+        self.assertIn("evidence query 1 returned 1 row(s) with a value", said)
+        g = json.loads((self.tmp / "cases.jsonl").read_text().splitlines()[0])["golden"]
+        self.assertEqual((g["status"], g["needsReviewBecause"]), ("needs_review", "unchecked"))
+        promoted, ran, _ = self.refuse(years, evidence=words, status="verified")
+        g = json.loads((self.tmp / "cases.jsonl").read_text().splitlines()[0])["golden"]
+        self.assertEqual((promoted, ran, g["status"]), ([], [], "verified"))
 
     def test_a_value_free_set_is_not_reported_as_a_skipped_check(self):
         # There is nothing a truth server would have re-derived, so a missing

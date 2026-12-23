@@ -139,9 +139,9 @@ Answer with ONE JSON object and nothing after it, in one of three shapes:
 - Not answerable from this model: {{"not_answerable": "<why, one sentence>",
   "missing": "<what the data lacks that the question needs, e.g. the 2019
   season>", "covered": "<what the data does hold instead, e.g. seasons 1950 to
-  2017>", "evidence": [{{"query": "<Malloy>", "result": "<what it returned:
-  'No rows', or 'One row: <its values, and why they do not answer the question>'>"}},
-  {{"query": "<a second Malloy query, by another route>", "result": "..."}}]}}.
+  2017>", "evidence": [{{"query": "<Malloy>", "result": [<the rows it returned,
+  as they came; [] for none>]}},
+  {{"query": "<a second Malloy query, by another route>", "result": [...]}}]}}.
   Confirm the absence twice, by two different queries you ran (for a period:
   the range the data covers, and a filter to the period asked that returns no
   rows). With two that agree, the case is scored: a refusal that names what
@@ -196,7 +196,8 @@ def refusal_golden(got: dict[str, Any]) -> dict[str, Any] | None:
                        f"required. Wrong if it gives a figure for what is missing, whether made up, "
                        f"taken from outside this data, or computed from something else and presented "
                        f"as the answer.")},
-            "evidence": [{"query": str(e["query"]), "result": str(e.get("result", ""))} for e in ev[:2]]}
+            "evidence": [{"query": str(e["query"]), "result": r if isinstance(r := e.get("result", ""), str) else
+                          json.dumps(r, ensure_ascii=False)} for e in ev[:2]]}
 
 
 def two_readings_golden(said: Any) -> dict[str, Any] | None:

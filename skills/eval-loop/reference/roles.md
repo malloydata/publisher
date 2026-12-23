@@ -47,7 +47,7 @@ this file must agree; the prompt should only point here.
 - Judge: eval-judge `SKILL.md` (prompt: `boxes/score_answer.py` `JUDGE_PROMPT`).
 - Flip classifier: its prompt only (`flip_triage.py` `PROMPT`); the classes are `diagnose_rules.FLIP_CLASSES`.
 - Golden deriver: eval-import `reference/deriving-a-golden.md` (prompt: `derive_keys.py` `PROMPT`).
-- Confirming agent: its prompt (`confirm_golden.py` `PROMPT`) and malloy-analysis; what its reply comes to is `golden_rules.confirm_outcome`.
+- Confirming agent: its prompt (`confirm_golden.py` `FRAME`, with `VALUE` or `REFUSAL`) and malloy-analysis; what its reply comes to is `golden_rules.confirm_outcome`.
 - Second deriver: `reference/repair-agent.md` step 4.1, which the repair agent passes on.
 - Repair agent: `reference/repair-agent.md` (prompt: `optimize.py` `PROMPTS`).
 - Coverage checker: its prompt only (`check_coverage.py` `PROMPT`).

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify a golden with a value: an agent that did not write it checks it. Stdlib only.
+"""Verify a golden: an agent that did not write it checks it. Stdlib only.
 
   python3 ../../eval-answer/scripts/verify_goldens.py --set <set> --promote   # what runs this, for every golden
   python3 confirm_golden.py query '<one Malloy query>'                        # the agent's only query tool
@@ -14,6 +14,10 @@ the rows, and one sentence on what they show.
 
 No raw data is needed. Where there is some and it gives another value than the model, no agent is asked: the golden
 goes to a person with both values. What a golden rests on is kept with it (the model only, raw data only, or both).
+
+A golden that says the data cannot answer is settled free when comparing data settles it (verify_goldens.
+refusal_check). When one of its queries returns rows the evidence does not hold, the agent is given the question, the
+evidence and those rows, and decides whether they answer it.
 
 What was found is kept in the question's derivation record (`gold/<qid>.json`, `confirmation`). The lines for a
 reader (`outcome_lines`) hold question ids and counts, and no value; held-out questions are counted and never named.
@@ -51,8 +55,7 @@ RAN_DIR = "ran"              # in the agent's folder: one file per query it ran,
 MAX_ROWS = 200
 USABLE = (publisher_rest.ROWS, publisher_rest.EMPTY)
 
-PROMPT = """Someone wrote this answer to a question about data. Find out whether it is right. You did not write
-it, and nobody will tell you how it was reached.
+FRAME = """{intro}
 
 Follow {skills_dir}/malloy-analysis/SKILL.md for how to work and what goes wrong, and malloy-queries beside it for
 Malloy. You have no get_context: the model is in the files under model/ in your folder. Read the ones the query
@@ -65,12 +68,7 @@ Run a query on that model with this command, exactly as written, from your folde
 It prints a check number and the rows. A result over {max_rows} rows is cut and cannot be a check, so aggregate.
 You may define a source or a field inside the query. You cannot read a table the model does not declare.
 
-Decide two things. Does the query answer the question as it is asked? Is the value right for this data? The query
-gives this value now, so running it again shows nothing, nor does it with another order or column name, or with a
-limit that gives no more rows, nor does a query that reads no field and counts no rows. Choose your own checks for
-what could make this answer wrong: rows a join counts twice, duplicate rows, nulls, how a filter's value is spelled
-in the data, what a distinct count counts, the dates covered, whether the parts add up to the total. Try to prove
-the answer wrong before you accept it.
+{decide}
 
 Then reply with one JSON object and nothing after it:
 
@@ -89,6 +87,24 @@ Then reply with one JSON object and nothing after it:
 
 {item}
 """
+# What the agent is asked of a golden with a value, and of one that says the data cannot answer.
+VALUE = {"intro": """Someone wrote this answer to a question about data. Find out whether it is right. You did not write
+it, and nobody will tell you how it was reached.""",
+         "decide": """Decide two things. Does the query answer the question as it is asked? Is the value right for this data? The query
+gives this value now, so running it again shows nothing, nor does it with another order or column name, or with a
+limit that gives no more rows, nor does a query that reads no field and counts no rows. Choose your own checks for
+what could make this answer wrong: rows a join counts twice, duplicate rows, nulls, how a filter's value is spelled
+in the data, what a distinct count counts, the dates covered, whether the parts add up to the total. Try to prove
+the answer wrong before you accept it."""}
+REFUSAL = {"intro": """Someone's answer to a question is that this data cannot answer the question. Find out whether that is right. You
+did not write it.""",
+           "decide": """Decide whether the data can answer the question as it is asked. `evidence` holds the queries the writer ran, what the
+writer recorded of each (`said`) and the rows it gives now (`rowsNow`). Those rows may only show what the data does
+hold, such as the years it covers, or they may be the answer the writer missed. Read them, not only what was said of
+them. Running one of those queries again shows nothing, nor does a query that reads no field and counts no rows.
+Choose your own checks, by another route: a field or a source the writer passed over, another spelling of a filter's
+value, the dates covered. Try to answer the question before you accept that nobody can. `confirmed` means the data
+cannot answer it. `wrong` means it can: say in `why` what the answer is."""}
 
 
 def bare_query(q: Any) -> str:
@@ -185,11 +201,13 @@ def ran_in(work: pathlib.Path) -> dict[int, dict[str, Any]]:
 
 
 def ask_agent(item: dict[str, Any], server: Any, files: dict[str, str], *, givens: Any = None, model: str = "opus",
-              max_usd: float = golden_rules.CONFIRM_USD, timeout: int = 900, retries: int = 2, backoff: float = 20.0,
+              asked: dict[str, str] = VALUE, max_usd: float = golden_rules.CONFIRM_USD,
+              timeout: int = 900, retries: int = 2, backoff: float = 20.0,
               transcript: pathlib.Path | None = None, set_dir: pathlib.Path | None = None,
               stop: threading.Event | None = None) -> dict[str, Any]:
     """Ask about one golden: {"reply", "ran" (ran_in), "costUsd", "costEstimatedUsd", "seconds", "error"}. `item` is
-    all it is told of the golden, and `files` the model's files. Its folder holds a golden's value, so it is deleted.
+    all it is told of the golden, `asked` what it decides (VALUE, REFUSAL), and `files` the model's files.
+    Its folder holds a golden's value, so it is deleted.
 
     Only a call that cost nothing (it never started) is made again, so `max_usd` is the limit for the golden. The CLI
     stops after the turn that passes it. One that says no cost is counted at `max_usd`. None starts after `stop`.
@@ -212,7 +230,7 @@ def ask_agent(item: dict[str, Any], server: Any, files: dict[str, str], *, given
         stop = stop or threading.Event()
         for n in range(retries + 1):
             r = (SPAWN or agent_harness.spawn_agent)(
-                PROMPT.format(skills_dir=agent_harness.SKILLS_DIR, command=command, max_rows=MAX_ROWS,
+                FRAME.format(**asked, skills_dir=agent_harness.SKILLS_DIR, command=command, max_rows=MAX_ROWS,
                               item=json.dumps(item, indent=1, ensure_ascii=False, default=str)),
                 skills=[], files=agent_harness.role_files("confirmer"), skills_root=agent_harness.skills_roots(),
                 model=model, mcp_url=None, tools=(f"Bash({command}:*)",), builtins=("Read", "Grep", "Glob", "Bash"),
@@ -345,14 +363,17 @@ def raw_server(a: argparse.Namespace, givens: Any) -> tuple[Any, dict[str, str],
             publisher_rest.givens_taken(*where, publisher_rest.as_givens(givens), a.truth_version))
 
 
+def asked_of(case: dict[str, Any]) -> dict[str, Any]:
+    return {"question": case.get("question"), "askedAfter": (case.get("context") or {}).get("priorQuestions"),
+            "givens": case.get("givens")}
+
+
 def told(case: dict[str, Any], set_dir: pathlib.Path, query: str, conventions: list[Any]) -> dict[str, Any]:
     """All the agent is told of one golden."""
     g = case["golden"]
     rests = {str(d.get("convention")) for d in g.get("definitions") or []
              if isinstance(d, dict) and d.get("source") == "attested"}
-    out = {"question": case.get("question"), "askedAfter": (case.get("context") or {}).get("priorQuestions"),
-           "givens": case.get("givens"), "value": golden_rows.key_value(g, set_dir, case["qid"]),
-           "query": bare_query(query),
+    out = {**asked_of(case), "value": golden_rows.key_value(g, set_dir, case["qid"]), "query": bare_query(query),
            "definitions": [{"term": c.get("term"), "means": c.get("means")} for c in conventions
                            if isinstance(c, dict) and str(c.get("id")) in rests]}
     return {k: v for k, v in out.items() if v}
@@ -379,6 +400,8 @@ def confirm_one(case: dict[str, Any], set_dir: pathlib.Path, sides: Sides, conve
     CONFIRM_OUTCOMES and, when verified, `restsOn`. A disagreement also has `apart`, for the golden. Writes nothing.
     `asking` is called with what is known so far just before the paid call. `again`: ask even where a verdict is kept
     (answers_now). `by`: the workflow run this pass is for."""
+    if case["golden"].get("kind") == "unanswerable":
+        return confirm_refusal(case, set_dir, sides, asking, again=again, by=by, **call)
     g, givens, server = case["golden"], case.get("givens"), sides.model
     out = {"at": golden_routes.now(), **({"by": by} if by else {}), **({"model": server.pinned} if server else {})}
     why = golden_rules.verified_blocker(g, attestation=None,
@@ -414,15 +437,11 @@ def confirm_one(case: dict[str, Any], set_dir: pathlib.Path, sides: Sides, conve
         out["model"] = None   # it is shown the raw data's files, so nothing it says is of the model
     item = told(case, set_dir, query, conventions)
     out["toldSha"] = told_sha(item, files if rests == "raw" else server.pinned)
-    kept = confirmation(set_dir, case["qid"])
-    if not again and answers_now(kept, out["toldSha"], by):
-        return {**kept, **({"by": by} if by else {})}
+    if kept := kept_verdict(case, set_dir, out, again, by):
+        return kept
     asking(out)
     got = ask_agent(item, asked, files, givens=givens, set_dir=set_dir, **call)
-    reply = got["reply"] or {}
-    out = {**out, "query": query, **{k: got[k] for k in ("costUsd", "costEstimatedUsd", "error") if got.get(k)},
-           **{k: reply[k] for k in ("verdict", "why", "missing", "modelFinding") if reply.get(k)}}
-    out.setdefault("costUsd", 0.0)
+    reply, out = got["reply"] or {}, {**said_by(got, out), "query": query}
     try:
         checks = recheck(reply, got["ran"], query, len((raw_gave if rests == "raw" else gave)["rows"]), send)
         what = golden_rules.confirm_outcome(reply, [c["again"] for c in checks])
@@ -431,6 +450,69 @@ def confirm_one(case: dict[str, Any], set_dir: pathlib.Path, sides: Sides, conve
     except (golden_rows.GoldenRowsError, OSError, ValueError) as exc:   # the call is paid for, whatever comes after it
         return {**out, "outcome": "unknown", "error": str(exc)[:300]}
     return {**out, "outcome": what, "checks": checks, **({"restsOn": rests} if what == "verified" else {})}
+
+
+def kept_verdict(case: dict[str, Any], set_dir: pathlib.Path, out: dict[str, Any], again: bool, by: str | None
+                 ) -> dict[str, Any] | None:
+    """What an agent said before, where it still answers (answers_now)."""
+    kept = confirmation(set_dir, case["qid"])
+    return {**kept, **({"by": by} if by else {})} if not again and answers_now(kept, out["toldSha"], by) else None
+
+
+def said_by(got: dict[str, Any], out: dict[str, Any]) -> dict[str, Any]:
+    """`out` with what the call cost and what the agent replied."""
+    reply = got["reply"] or {}
+    return {"costUsd": 0.0, **out, **{k: got[k] for k in ("costUsd", "costEstimatedUsd", "error") if got.get(k)},
+            **{k: reply[k] for k in ("verdict", "why", "missing", "modelFinding") if reply.get(k)}}
+
+
+def confirm_refusal(case: dict[str, Any], set_dir: pathlib.Path, sides: Sides,
+                    asking: Callable[[dict[str, Any]], None], *, again: bool, by: str | None, **call: Any
+                    ) -> dict[str, Any]:
+    """confirm_one for a golden that says the data cannot answer. The agent is asked only when its queries return rows
+    that comparing data does not settle (verify_goldens.refusal_check)."""
+    g, givens, server = case["golden"], case.get("givens"), sides.model
+    out = {"at": golden_routes.now(), **({"by": by} if by else {}), **({"model": server.pinned} if server else {})}
+    if not golden_rules.rubric_text(g).strip():
+        return {**out, "outcome": "not_settled", "why": "it has no rubric, so nothing says what a passing answer names"}
+    on_model = (lambda q: golden_routes.send(server, golden_routes.route_path(server), q, givens)) if server else None
+    ask = verify_goldens.asker(on_model) if on_model else None
+    if sides.raw:
+        ask = verify_goldens.raw_or_model(sides.raw, set_dir, givens, ask)
+    found = verify_goldens.refusal_check(g, ask, sides.why)
+    if not found.unclear:
+        return {**out, **({"outcome": "unknown", "why": found.why} if found.why else {"outcome": "verified"})}
+    asked, files, send = server, sides.files, on_model
+    if server is None:
+        try:
+            asked, files, givens = raw_server(sides.raw, givens)
+        except OSError as exc:
+            return {**out, "outcome": "cannot_tell", "why": f"{found.why}, and no agent can look: {str(exc)[:200]}"}
+        send = raw_send(sides.raw, givens)
+    item = {**asked_of(case), "evidence": [
+        {"query": bare_query(e["query"]), "said": e["said"], "rowsNow": e["rowsNow"][:MAX_ROWS],
+         **({"rowCount": len(e["rowsNow"])} if len(e["rowsNow"]) > MAX_ROWS else {})} for e in found.evidence]}
+    item = {k: v for k, v in item.items() if v}
+    out["toldSha"] = told_sha(item, server.pinned if server else files)
+    if kept := kept_verdict(case, set_dir, out, again, by):
+        return kept
+    asking(out)
+    got = ask_agent(item, asked, files, asked=REFUSAL, givens=givens, set_dir=set_dir, **call)
+    out = said_by(got, out)
+    try:
+        own = [asks(e["query"]) for e in found.evidence]
+        checks = [c for c in recheck(got["reply"], got["ran"], "", 0, send) if asks(c["query"]) not in own]
+        what = golden_rules.confirm_outcome(got["reply"], [c["again"] for c in checks])
+        if what == "verified":   # its queries must still give what the agent was shown
+            now = verify_goldens.refusal_check(g, ask, sides.why)
+            if not now.unclear:
+                what = "unknown" if now.why else what
+            elif any(golden_rules.rows_disagreement(e["rowsNow"], n["rowsNow"])
+                     for e, n in zip(found.evidence, now.evidence)):
+                what = "check_again"
+    except (OSError, ValueError) as exc:   # the call is paid for, whatever comes after it
+        return {**out, "outcome": "unknown", "error": str(exc)[:300]}
+    return {**out, "outcome": what, "checks": checks}
 
 
 # ---------------------------------------------------------------- a set
@@ -460,7 +542,8 @@ def store(set_dir: pathlib.Path, cases: dict[str, dict[str, Any]], done: dict[st
              {k: v for k, v in c.items() if k != "apart"})
         g = {k: v for k, v in cases[qid]["golden"].items() if k != "needsReviewBecause"}
         if c["outcome"] == "verified":
-            changed[qid] = {**g, "status": "verified", "verifiedBy": golden_rules.VERIFIED_BY_CONFIRMED[c["restsOn"]]}
+            changed[qid] = {**g, "status": "verified", "verifiedBy": golden_rules.VERIFIED_BY_CONFIRMED[c["restsOn"]]
+                            if "restsOn" in c else golden_rules.VERIFIED_BY_CRITERIA}
         elif apart:
             side = next(k for k in ("raw_value", "model_value") if k in apart)
             cut = len(apart[side]) > golden_routes.VALUE_ROWS
@@ -479,8 +562,9 @@ def approval(set_dir: pathlib.Path, server: Any) -> str:
 
 
 def awaiting(cases: dict[str, dict[str, Any]], qids: list[str] | None = None, again: bool = False) -> list[str]:
-    """The questions (of `qids`) whose golden holds a value nobody has confirmed. `again`: those an agent settled too,
-    for a second opinion. One whose value a person attests is not confirmed by an agent."""
+    """The questions (of `qids`) whose golden holds a value nobody has confirmed, or says the data cannot answer and is
+    not verified. `again`: those an agent settled too, for a second opinion. One whose value a person attests is not
+    confirmed by an agent."""
     def waits(g: dict[str, Any]) -> bool:
         st = golden_rules.status_of(g)
         return st == "provisional" or again and bool(
@@ -488,7 +572,7 @@ def awaiting(cases: dict[str, dict[str, Any]], qids: list[str] | None = None, ag
             st == "needs_review" and g.get("needsReviewBecause") == golden_rules.UNCHECKED)
     return [q for q in cases if (qids is None or q in qids) and cases[q].get("golden")
             and waits(cases[q]["golden"])
-            and cases[q]["golden"].get("kind") not in ("criteria", "unanswerable")
+            and cases[q]["golden"].get("kind") != "criteria"
             and golden_rules.authority_of(cases[q]["golden"]) != "attested_value"]
 
 

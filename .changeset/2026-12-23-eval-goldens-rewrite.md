@@ -9,7 +9,7 @@ Eval skills: write the goldens of an existing question set again
 Fixes:
 
 - The query behind an unanswerable golden runs on the model when it was written on the model. It used to run only on the raw data.
-- Such a query that reports one row is no longer read as finding none.
+- When such a query returns rows, the script settles it only if the golden holds the same rows. Otherwise the agent that checks goldens reads the rows and decides, which is a paid call. The words written beside the query are no longer read for whether it found anything.
 - A convention in `set.json` written as plain text is refused before any paid call. It used to be left out without a word.
 - Dates, months and seasons written in another format are no longer counted as different values.
 - The agent that checks a golden is told that a limit which cuts between tied rows makes its check unusable.
