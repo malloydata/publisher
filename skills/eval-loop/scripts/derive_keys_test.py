@@ -133,6 +133,30 @@ class GrownSet(unittest.TestCase):
         self.assertEqual(len(grown), 1)
 
 
+class TwoReadings(unittest.TestCase):
+    """A question whose term nobody defines is scored: its golden holds every reading, and none is picked."""
+
+    def case(self, said):
+        return derive_keys.to_case({"question": "who are our best customers?"}, {"two_readings": said}, "logs")
+
+    def test_it_is_a_golden_the_policy_decides(self):
+        from boxes import golden_rules
+        case, outcome = self.case({"term": "best", "readings": [
+            {"reading": "by spend", "value": {"id": 1}, "query": "run: a"}, {"reading": "by orders"}]})
+        g = case["golden"]
+        self.assertEqual((outcome, g["authority"], g["kind"], g["status"], "value" in g),
+                         ("two_readings", "nobody", "criteria", "provisional", False))
+        self.assertEqual(g["definitions"], [{"term": "best", "source": "nobody"}])
+        self.assertEqual(g["rubric"]["readings"], [{"reading": "by spend", "value": {"id": 1}}, {"reading": "by orders"}])
+        self.assertTrue(golden_rules.policy_applies(g, golden_rules.DEFAULT_UNCLEAR_POLICY))
+
+    def test_no_term_or_one_reading_is_no_golden(self):
+        for said in (["a", "b"], {"term": "best", "readings": [{"reading": "by spend"}]},
+                     {"readings": [{"reading": "a"}, {"reading": "b"}]}):
+            case, outcome = self.case(said)
+            self.assertEqual((outcome, "golden" in case), ("failed", False))
+
+
 class TruthMode(unittest.TestCase):
     """With --truth-url the deriver works on <target>-opt's truth model, over
     REST: no Publisher MCP, and one shell command, truth_query.py."""
@@ -159,7 +183,7 @@ class TruthMode(unittest.TestCase):
 
         def spawn(prompt, **kw):
             spawned.append(kw)
-            r = mock.Mock()
+            r = mock.Mock(cost_estimated_usd=0.0)
             r.text = json.dumps({"two_readings": ["a", "b"]})
             r.cost_usd = 0.4213
             return r
@@ -206,7 +230,7 @@ class TruthMode(unittest.TestCase):
             return served[path]
 
         def spawn(prompt, **kw):
-            r = mock.Mock()
+            r = mock.Mock(cost_estimated_usd=0.0)
             r.text = json.dumps({"two_readings": ["a", "b"]})
             r.cost_usd = None
             return r
@@ -318,7 +342,7 @@ class JsonAndCost(unittest.TestCase):
         served = {base: [{"path": "truth.malloy"}], f"{base}/truth.malloy": {"sourceText": truth_text}}
 
         def spawn(prompt, **kw):
-            r = mock.Mock()
+            r = mock.Mock(cost_estimated_usd=0.0)
             r.text = json.dumps({"two_readings": ["a", "b"]})
             r.cost_usd = 0.25
             return r

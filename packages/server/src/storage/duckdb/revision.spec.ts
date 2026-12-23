@@ -36,7 +36,6 @@ describe("revision (v1's ETag and If-Match)", () => {
       const pkg = await repo.createPackage({
          environmentId: env.id,
          name: "p",
-         manifestPath: "/tmp/p",
       });
       expect(pkg.revision).toBe(1);
       expect(
@@ -138,7 +137,6 @@ describe("revision (v1's ETag and If-Match)", () => {
       const pkg = await repo.createPackage({
          environmentId: env.id,
          name: "p",
-         manifestPath: "/tmp/p",
       });
       await expect(
          repo.updatePackage(

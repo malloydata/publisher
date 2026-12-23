@@ -116,11 +116,11 @@ older shape is refused, never read in part or converted: start a new record.
 | `option` | `simulation_id` and `option` | 44 |  |
 | `option_query` | `simulation_id` and `option` and `query_id` | 15 |  |
 | `review` | `target` and `qid` and `revision` | 10 |  |
-| `route` | `routes_id` and `qid` and `seq` | 22 |  |
+| `route` | `routes_id` and `qid` and `seq` | 23 |  |
 | `routes` | `routes_id` | 7 |  |
 | `scorecard` | `scorecard_id` | 53 |  |
 | `scorer` | `target` and `scorer_id` | 9 |  |
-| `search_try` | kind and the kind's key | 41 | `search_try`, `search_need`, `try_field` |
+| `search_try` | kind and the kind's key | 46 | `search_try`, `search_need`, `try_field` |
 | `set_member` | `target` and `set_sha` and `qid` | 8 |  |
 | `set_meta` | `target` | 5 |  |
 | `set_version` | `target` and `set_sha` | 8 |  |
@@ -128,9 +128,9 @@ older shape is refused, never read in part or converted: start a new record.
 | `subject` | `subject_id` | 18 |  |
 | `subject_field` | `subject_id` and `source` and `name` | 14 |  |
 | `target` | `environment` and `target` | 9 |  |
-| `verdict` | `scorecard_id` and `qid` | 49 |  |
-| `workflow` | `workflow_run_id` | 83 |  |
-| `workflow_event` | kind and the kind's key | 56 | `step`, `spend`, `golden_pin`, `candidate_event`, `measurement_void`, `run_copy`, `answer_override`, `candidate_run`, `judge_check` |
+| `verdict` | `scorecard_id` and `qid` | 50 |  |
+| `workflow` | `workflow_run_id` | 84 |  |
+| `workflow_event` | kind and the kind's key | 57 | `step`, `spend`, `golden_pin`, `candidate_event`, `measurement_void`, `run_copy`, `answer_override`, `candidate_run`, `judge_check` |
 | `workload` | `workload_id` and `set_sha` | 10 |  |
 | `workload_item` | `workload_id` and `set_sha` and `qid` | 12 |  |
 
@@ -273,7 +273,8 @@ Each workflow row names the skills commit it ran with (`harness_commit`, and
 `logs_unreadable`, `no_questions`, `budget_reached`, `turn_limit`, `refused`,
 `check_invalid`, `nothing_to_do`, `blocked` when it fits; any other
 `lowercase_code` of at most 40 characters is stored too. A sentence is
-refused: put it in your reply. A command `R` runs stores its own exit
+refused: put it in `--why "<text>"`, which the app shows beside the reason
+(always give it with `blocked`). A command `R` runs stores its own exit
 (`exit N`). Always end a step: one never ended shows as "no end recorded".
 
 ## Going on from another machine
@@ -321,6 +322,7 @@ replays, its workload and the queries it aimed at. So it is decided as it
 would be with the state.
 The run's budget (`R begin --budget-usd`) and what it paid for that no run
 folder holds (`workflow_event` rows of kind `spend`) come back too, so the budget does not undercount.
+Its objective comes back from the same row (`workflow.objective`); a row with none is `answer_quality`.
 What the run folders hold is read from them: on another machine, where they
 are gone, their answers are not in the total.
 
@@ -338,6 +340,18 @@ question's newest revision. That is not the model's `questions` source, which
 is the set the latest run measured. The two differ after a repair, or after a
 question is stored, until the next measurement. That is by design: the next
 run must start from the repaired golden.
+
+The stored `routes` and `route` rows come with it, as the set's routes files,
+so the golden agent is not paid for them again. When a package ships the set as
+a folder, `--base <folder>` starts from it and puts the stored rows on top. A
+question or golden edited in that folder since, which storage has never held,
+counts as the newest and is named in the output (`edited_in_base`). The
+folder's `slices.json` and the routes of its current goldens come too. Some
+differences are not applied, and `not_applied_from_base` names each with what
+to do instead: a question or a golden the folder lacks (deleted there, or
+stored since), a split other than the stored one, and a `set.json` other than
+the stored one. The one split change that is applied is from holdout or test
+to dev.
 
 ## Who sees a golden
 

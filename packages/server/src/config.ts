@@ -13,7 +13,6 @@ import {
    PUBLISHER_CONFIG_NAME,
 } from "./constants";
 import { logger } from "./logger";
-import { caseVariantOf } from "./path_safety";
 import {
    describeSource,
    referencedVariable,
@@ -305,8 +304,10 @@ export function cgroupMemoryLimit(
       : undefined;
 }
 
-let containerCeiling: { bytes: number; source: MemoryCeilingSource } | null =
-   null;
+let containerCeiling: {
+   bytes: number;
+   source: "cgroup" | "host";
+} | null = null;
 
 /**
  * The memory files that may bound this process: its own cgroup's and each
@@ -368,7 +369,7 @@ export function tightestCgroupMemoryLimit(
 /** The tightest cgroup memory limit on this process (v2, else v1), else the host's memory; read once a process. */
 function containerMemoryCeiling(): {
    bytes: number;
-   source: MemoryCeilingSource;
+   source: "cgroup" | "host";
 } {
    if (containerCeiling) return containerCeiling;
    const host = os.totalmem();
@@ -399,6 +400,18 @@ function containerMemoryCeiling(): {
  */
 export function detectedMemoryBytes(): number {
    return containerMemoryCeiling().bytes;
+}
+
+/**
+ * The memory the container allows this process, whatever `memory.maxBytes`
+ * says: the tightest cgroup limit, else the host's memory (`/status`
+ * `resourceUsage.memory.limitBytes`).
+ */
+export function containerMemoryLimit(): {
+   bytes: number;
+   source: "cgroup" | "host";
+} {
+   return containerMemoryCeiling();
 }
 
 /**
@@ -1936,34 +1949,11 @@ export const getProcessedPublisherConfig = (
       });
    }
 
-   warnOnCaseVariantEnvironments(validEnvironments.map((env) => env.name));
-
    return {
       ...(rawConfig.theme ? { theme: rawConfig.theme } : {}),
       environments: validEnvironments,
    };
 };
-
-/**
- * Warn for each configured environment whose name differs only in case from
- * an earlier one. Both still load: on a case-sensitive file system they are
- * two directories and load today, and refusing would break that deployment.
- * On a case-insensitive one they resolve to one directory; the API refuses
- * creating such a pair.
- */
-function warnOnCaseVariantEnvironments(names: string[]): void {
-   const seen: string[] = [];
-   for (const name of names) {
-      const variant = caseVariantOf(name, seen);
-      if (variant !== undefined) {
-         logger.warn(
-            `Environment "${name}" in ${PUBLISHER_CONFIG_NAME} differs only in letter case from environment "${variant}". On a case-insensitive file system both resolve to one directory, and "${name}"'s DuckDB connections that share a name with "${variant}"'s fail with DuckDBFileScopeConflictError; rename one of them.`,
-            { code: "ENVIRONMENT_NAME_CASE_VARIANT" },
-         );
-      }
-      seen.push(name);
-   }
-}
 
 /**
  * The instance-wide default theme, which ServerStatus carries so the app shell

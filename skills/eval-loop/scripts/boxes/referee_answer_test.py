@@ -107,11 +107,11 @@ class Referee(unittest.TestCase):
         self.assertEqual((old["result"], d.result), ("dropped", "dropped"))
         self.assertEqual([k for k, r in old["rules"].items() if r["ok"] is False], ["no held-out question broke"])
         self.assertEqual([x["name"] for x in d.conditions if x["held"] is False], ["no_held_out_question_broke"])
-        self.assertIn("a held-out question broke: held (5 of 5 candidate attempts failed)", d.reason)
+        self.assertIn("a held-out question broke: 1 held out; items lost (1): 1 held out", d.reason)
         self.assertEqual(decision_reason(d), "no_held_out_question_broke")
         self.same_reasons(old, d)
-        # The owner's ruling Q3: the decision names the held-out question it
-        # lost by its id. The score's own lost list stays the working questions'.
+        # The reason counts the held-out question, which the agent conducting the run reads; the stored
+        # `lost` names it. The score's own lost list stays the working questions'.
         self.assertEqual((d.lost, old["score"]["lost"]), (["held"], []))
 
     def test_dropped_with_one_candidate_run(self):

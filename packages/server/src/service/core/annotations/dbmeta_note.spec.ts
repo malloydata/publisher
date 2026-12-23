@@ -16,6 +16,7 @@ import {
 import { PUBLISHER_ROUTES } from "./annotation_reader";
 import {
    DBMETA_CONNECTION_NOTE_URL,
+   DBMETA_BAD_VALUE_CODE,
    DBMETA_UNKNOWN_KEY_CODE,
 } from "./dbmeta_note";
 import { nearMissGateLines } from "../../materialization/plan/load_gate_text";
@@ -66,11 +67,24 @@ describe("the #(dbmeta) key check", () => {
    it("loads the one key it reads, glued or spaced, and the note a connection writes", () => {
       expect(shown('#(dbmeta) description="orders"')).toEqual([]);
       expect(shown('#(dbmeta)description="orders"')).toEqual([]);
-      expect(shown("#(dbmeta)")).toEqual([]);
       const written = dbmetaAnnotations({ description: 'a "quoted" table' })
          .annotations?.notes?.[0]?.text;
       expect(written).toBeDefined();
       expect(shown(written ?? "")).toEqual([]);
+   });
+
+   it("fails a note whose description cannot be read (D1)", () => {
+      for (const note of [
+         "#(dbmeta)",
+         "#(dbmeta) description=123",
+         '#(dbmeta) description=["a"]',
+         "#(dbmeta) description",
+         "#(dbmeta) description=@env.X",
+      ]) {
+         expect(shown(note).map(([code]) => code)).toEqual([
+            DBMETA_BAD_VALUE_CODE,
+         ]);
+      }
    });
 
    it("leaves the notes a connection writes to Malloy, whatever keys they carry", () => {

@@ -69,7 +69,7 @@ def open_issues(run: pathlib.Path) -> list[dict[str, Any]]:
     """The clusters an edit to the model's repository can close, largest first.
     Speed issues are the other routine's."""
     # Which findings are open, and which an edit may act on: Propose's rule.
-    got = propose_rules.open_findings(ledger.read_findings(run), kind="quality")
+    got = diagnose_rules.to_improve(propose_rules.open_findings(ledger.read_findings(run), kind="quality"))
     return sorted(got, key=lambda i: (-len(i.get("qids") or []), i["issue_id"]))
 
 

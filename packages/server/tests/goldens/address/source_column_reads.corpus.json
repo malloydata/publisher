@@ -1322,6 +1322,24 @@
          }
       ]
    },
+   "hammer/138-a-stored-view-of-a-source-whose-imported-base-has-a-where-serves/svw/main.malloy": {
+      "obs": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.svw_obs",
+            "columns": ["k", "n", "valid"]
+         }
+      ],
+      "obs_base": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.svw_obs",
+            "columns": ["k", "n", "valid"]
+         }
+      ]
+   },
    "hammer/14-chained-visibility-leak-guard/chv/chv.malloy": {
       "daily": [
          {

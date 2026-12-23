@@ -654,11 +654,14 @@ function boundedWait<T>(
 /**
  * Malloy's problem codes for a failure to read what a model reads, rather
  * than a fault in its text: a table's or a `.sql()` source's schema that
- * could not be fetched, and a connection that could not be found.
+ * could not be fetched, and a connection that could not be found. Malloy
+ * gives every failed `.sql()` schema read `invalid-sql-source`, a refused
+ * login and SQL that is wrong in itself alike, so both are here.
  */
 const READ_FAILURE_CODES = new Set([
    "failed-to-fetch-table-schema",
    "failed-to-fetch-sql-source-schema",
+   "invalid-sql-source",
    "invalid-connection-for-table-source",
    "invalid-connection-for-sql-source",
 ]);
@@ -4097,6 +4100,7 @@ export class Package implements LoadGatedPackage {
             }),
          ),
          ...this.mz.warnings(this.annotationNearMissWarnings()),
+         ...this.planUnavailableWarnings(),
          ...this.definitionReplanWarnings(),
          // Not in exploresWarnings: an import-only file must not block publish.
          ...this.emptyDiscoveryWarnings(),
@@ -4374,6 +4378,55 @@ export class Package implements LoadGatedPackage {
          { ...context, failures },
       );
       return false;
+   }
+
+   /**
+    * The warning of a package whose build plan could not be derived, at load
+    * or after a connection edit, so it never reads as one with nothing to
+    * build. `model` is the file it failed on, when the failure names one. A
+    * version holding a refused file (`refuseFailedModels`) fails on that
+    * file's compile error, which quotes its source: fixed words then, as its
+    * `inputFindings` are.
+    */
+   private planUnavailableWarnings(): ApiPackageWarning[] {
+      if (!this.mz.plan.failed) return [];
+      const unknown =
+         "The package's build plan could not be derived, so what it stores " +
+         "is unknown, not empty: ";
+      if (this.refusedModelCount() > 0) {
+         return [
+            {
+               message:
+                  `${unknown}a model file did not compile and was refused, as ` +
+                  `inputFindings reports on the publish answer and on ` +
+                  `GET /status. A published version never changes: publish a ` +
+                  `new version in which every file compiles.`,
+               severity: "warn",
+            },
+         ];
+      }
+      const error = callerVisibleText(
+         redactSecrets(
+            this.mz.plan.lastDerivationError() ?? "its cause is unknown",
+         ),
+         this.packagePath,
+      );
+      const model = [...this.models.keys()].find((modelPath) =>
+         error.startsWith(`${modelPath}: `),
+      );
+      return [
+         {
+            ...(model !== undefined ? { model } : {}),
+            message:
+               `${unknown}${error.replace(/\.$/, "")}. ` +
+               (this.getVersionId() !== undefined
+                  ? "A connection edit that fixes the cause derives it again; " +
+                    "for any other cause, publish a new version."
+                  : "It is derived again when a connection edit fixes the " +
+                    "cause, or when you reload the package."),
+            severity: "warn",
+         },
+      ];
    }
 
    /**

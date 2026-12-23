@@ -35,7 +35,11 @@ export const MODULE_PUBLIC = {
    mcp: ["server"],
    usecases: ["query", "connections"],
    retrieval: ["service", "registry"],
-   "service/server_root": ["environment_store", "environment_ports"],
+   "service/server_root": [
+      "environment_store",
+      "environment_ports",
+      "resource_sampler",
+   ],
    "service/admin": ["catalog_admin"],
    "service/package": ["package", "model", "load/package_load_pool"],
    "service/compile": ["compile_source"],

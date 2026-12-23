@@ -62,6 +62,7 @@ import argparse
 import concurrent.futures as futures
 import copy
 import hashlib
+import itertools
 import json
 import os
 import pathlib
@@ -152,8 +153,9 @@ import config  # noqa: E402
 import golden_rows  # noqa: E402
 import ledger  # noqa: E402
 import slices  # noqa: E402
+import publisher_rest  # noqa: E402
 from publisher_rest import (package_identity, package_skill_names,  # noqa: E402
-                            package_version, served_model_path,
+                            package_version, served_model_bytes,
                             served_package_dir)
 from score_retrieval import (  # noqa: E402
     cascade, coverage_report_summary, load_coverage_report, score_case,
@@ -167,9 +169,10 @@ from agent_harness import (default_manifest,  # noqa: E402
                            manifest_skills,
                            package_skill_dirs, package_skills_sha,
                            skills_roots)
-from boxes import golden_rules, measure_rules, pin, pin_rules, score_rules  # noqa: E402
-from boxes.measure_answer import (RESOURCE, _strip_v, answer_all, parse_scope,  # noqa: E402
-                                  recover_voided, recovery_marker, resource_json, result_text)
+from boxes import golden_rules, loop_rules, measure_rules, pin, pin_rules, score_rules  # noqa: E402
+from boxes.measure_answer import (RESOURCE, ModelMoved, _strip_v, answer_all, parse_scope,  # noqa: E402
+                                  recover_voided, recovery_marker, resource_json, result_text, served_moved,
+                                  server_alive)
 from boxes import score_answer  # noqa: E402
 from boxes.score_answer import JUDGE_PROMPT, VOTE_ONLY_KEYS, golden_refusal, settle_verdict  # noqa: E402
 
@@ -363,6 +366,22 @@ def transcript_qids(art: pathlib.Path) -> set[str]:
         return set()
     return {d.name for d in art.iterdir()
             if d.is_dir() and (d / "answerer.jsonl").exists()}
+
+
+def models_reported(art: pathlib.Path, qids: Iterable[str]) -> list[str]:
+    """The models the CLI said it answered with, from each saved transcript's
+    init event (its first lines). A logged session has none."""
+    out = set()
+    for q in qids:
+        f = art / q / "answerer.jsonl"
+        if not f.exists():
+            continue
+        with f.open() as fh:
+            events = [json.loads(l) for l in itertools.islice(fh, 5) if l.startswith("{") and '"init"' in l]
+        used = agent_harness.model_reported(events)
+        if used:
+            out.add(used)
+    return sorted(out)
 
 
 # Tools only the open-source Publisher exposes. A skill naming these is a
@@ -600,7 +619,8 @@ def measure_coverage(a: argparse.Namespace) -> str | None:
     cmd = [sys.executable, str(script), "--set", str(a.set_dir),
            "--publisher", a.publisher, "--environment", a.environment,
            "--package", a.package, "--out", str(out),
-           "--parallel", str(a.parallel)]
+           "--parallel", str(a.parallel),
+           *(["--mcp-url", a.mcp_url] if getattr(a, "mcp_url", None) else [])]
     # `--only` narrows the arm, so it must narrow this too: without it a
     # one-case re-run paid a claude -p call for every case in the set.
     if a.only:
@@ -608,15 +628,21 @@ def measure_coverage(a: argparse.Namespace) -> str | None:
     print("measuring coverage: can the model express each answer at all "
           "(reads the model; no answerer, no judge, no warehouse)", flush=True)
     try:
-        r = subprocess.run(cmd, timeout=a.timeout * 2)
+        # A guard against a hang. A model read in parts asks up to about seven times for a gap, not once.
+        r = subprocess.run(cmd, timeout=a.timeout * 6)
     except Exception as e:  # noqa: BLE001 -- any failure is the same call here
+        a.coverage_failed = str(e)
         print(f"  ! coverage not measured ({e}); the covered? step will be "
               f"blank and no failure can be attributed to a model gap",
               flush=True)
         return None
     if r.returncode != 0 or not out.exists():
-        print("  ! coverage not measured (check_coverage.py exited "
-              f"{r.returncode}); the covered? step will be blank and no "
+        try:
+            first = json.loads(out.read_text()).get("firstError")
+        except (OSError, ValueError, AttributeError):
+            first = None
+        a.coverage_failed = f"check_coverage.py exited {r.returncode}" + (f"; its first error: {first}" if first else "")
+        print(f"  ! coverage not measured ({a.coverage_failed}); the covered? step will be blank and no "
               "failure can be attributed to a model gap", flush=True)
         return None
     return str(out)
@@ -648,6 +674,7 @@ def run_retrieval_gate(a: argparse.Namespace) -> str:
     where = (publisher, getattr(a, "environment", None), getattr(a, "package", None))
     model = (pin_rules.model_state(*where)
              if getattr(a, "target", "local") != "platform" and publisher else None)
+    a.boot_id = (model or {}).get("bootId")  # each attempt's check compares it (measure_answer.server_alive)
     ok, said, _ = pin_rules.ready(None, model=model, where=where)
     if not ok:
         raise SystemExit(said)
@@ -928,7 +955,10 @@ def ranking_fallback(attempts) -> int:
                if c.get("tool") == "get_context" and c.get("ranking") == "search")
 
 
-def cascade_lines(c: dict | None) -> list[str]:
+GAP_BY_LABEL = "the set's own `coverage` label says a gap; not measured"
+
+
+def cascade_lines(c: dict | None, measured: bool = True) -> list[str]:
     """The three metrics as a funnel: covered, retrieved, correct.
 
     Each step conditions the next, because three flat percentages read as three
@@ -938,7 +968,8 @@ def cascade_lines(c: dict | None) -> list[str]:
     No step names an owner the run has not established. The retrieval algorithm
     is fixed, so a miss is the docs or the search wording, and only diagnose can
     tell those apart; a delivered-but-wrong answer is the agent's or the docs'
-    for the same reason. An earlier version asserted the docs on a retrieval
+    for the same reason. Without a coverage report (`measured` False) a "no" is
+    the label the set's author wrote on the case, and the line says so. An earlier version asserted the docs on a retrieval
     miss and was wrong on the first real run: the agent had searched only for a
     source and a dimension, so the measure it needed could not come back, and
     the documented measure was blamed. The one mechanical exception is that
@@ -975,8 +1006,8 @@ def cascade_lines(c: dict | None) -> list[str]:
                          f"{anyway_bare(c.get('passed_no_entities_named', 0))}")
     scored_tail = f", {c['not scored']} not scored" if c["not scored"] else ""
     lines = [f"  cascade       {c['total']} cases",
-             f"    covered?      {covered} yes, {c['not covered']} no (model "
-             f"gap{anyway(c.get('passed_not_covered', 0))})" + covered_tail,
+             f"    covered?      {covered} yes, {c['not covered']} no ("
+             f"{'model gap' if measured else GAP_BY_LABEL}{anyway(c.get('passed_not_covered', 0))})" + covered_tail,
              f"    retrieved?    {retrieved} yes, {not_retrieved} no "
              f"(the entity exists and did not come back: the docs, or the "
              f"search wording; diagnose decides"
@@ -1016,6 +1047,27 @@ def skill_lines(skill_uses: dict | None, _unused: int | None = None) -> list[str
                   "this run measures the tools and the model, not the skills. "
                   "A skill edit cannot be credited or blamed from it."]
     return lines
+
+
+def rerun_qids(ap: argparse.ArgumentParser, a: argparse.Namespace) -> str:
+    """--rerun: the questions the acceptance check's result asks to run again on one side, as --only takes them."""
+    if not (a.rerun and a.rerun_side) or a.only or a.slice or a.tag:
+        ap.error("--rerun RESULT and --rerun-side baseline|candidate go together, without --only, --slice or --tag")
+    try:
+        qids = list(json.loads(a.rerun.read_text())["rerunTries"][a.rerun_side])
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        ap.error(f"--rerun: {a.rerun} is not an acceptance check's result ({type(exc).__name__}). Fix: name the "
+                 f"file eval.py accept printed")
+    if not qids:
+        ap.error(f"--rerun: {a.rerun} asks for no rerun on the {a.rerun_side} side")
+    return ",".join(qids)
+
+
+def some(qids: list[str], held: set[str]) -> str:
+    """The first eight questions a line may name, then how many are held out."""
+    from golden_routes import named
+    may = [q for q in qids if q not in held]
+    return named([*may[:8], *(["..."] if len(may) > 8 else []), *(q for q in qids if q in held)], held)
 
 
 def evidence_lines(evidence: dict | None) -> list[str]:
@@ -1099,12 +1151,14 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
                   attempted: int, decided: int, passed: int,
                   human: int, doubted: list, vetoed: list, alt_path: int,
                   unscorable: int, unparseable: list[str] | None = None,
+                  unjudged: list[str] | None = None,
                   truncated: list[str] | None = None,
                   contaminated: list[str] | None = None,
                   aborted: bool = False,
                   failed: list[str] | None = None,
                   left_out: bool = False,
                   recovered: list[str] | None = None,
+                  unfinished: list[str] | None = None,
                   contamination_reasons: dict[str, int] | None = None,
                   max_turns: int | None = None,
                   rerun_flags: str = "",
@@ -1112,20 +1166,26 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
                   answerer_cost: float, judge_cost: float,
                   evidence: dict | None = None,
                   coverage_report: dict | None = None,
+                  coverage_failed: str | None = None,
                   cascade: dict | None = None,
                   skill_uses: dict | None = None,
                   source: str = "spawned",
                   queried: dict[str, int] | None = None,
                   by_tag: dict[str, tuple[int, int]] | None = None,
                   split: dict | None = None,
-                  conducted: bool = False) -> list[str]:
-    """The end-of-run report, in three layers.
+                  not_scored: dict[str, str] | None = None,
+                  conducted: bool = False, held: Iterable[str] = ()) -> list[str]:
+    """The end-of-run report, in three layers. `held`: the held-out questions,
+    counted in it and never named.
 
     `conducted`: the run is one step of a workflow R conducts (`--conducted`,
     which R measure and R decide pass). Its conductor reads the run through R
     show and must not open the run folder or run diagnose and package by hand,
     so the report leaves those out, and it points a doubted golden at what R
     says of it, which depends on the question's other tries.
+
+    `not_scored`: {qid: golden status} for the questions with no scorable
+    golden, answered or not, named beside the score.
 
     A run produces four different kinds of fact and they used to arrive in one
     flat stream, interleaved: the headline number, two alarms that are about
@@ -1164,6 +1224,9 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
     # attempt it is still withheld.
     incomplete = (0 if left_out and not aborted
                   else len(trunc) + len(contam) + len(fail) + bool(aborted))
+    from golden_routes import named
+    held = set(held)
+    who = lambda qids: named(sorted(qids), held)  # noqa: E731
     rate, note = None, ""
     if left_out and (trunc or contam or fail) and not aborted:
         note = (f"  -- {len(trunc) + len(contam) + len(fail)} voided after a second attempt, "
@@ -1178,6 +1241,11 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
     # Score's one line, the same words R check and the history app use.
     score = score_rules.score_line(score_rules.score_parts(
         {"passed": passed, "decided": decided, "unsure": human}, attempted), rate)
+    # The questions of the set this run was about: the ones answered, and the ones left out unanswered.
+    not_scored = not_scored or {}
+    total = attempted + max(len(not_scored) - unscorable, 0)
+    left = golden_rules.not_scored_words(not_scored, total, held)
+    easy = loop_rules.too_easy_words(passed, decided)
     # Retrieval first: whether search found everything each answer needed,
     # then how many of those were right (score_retrieval.split_line). It
     # carries right and wrong counts, so it is withheld with the pass rate.
@@ -1186,7 +1254,8 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
     lines = ["", "=" * 64,
              f"RESULTS  {out.name}  ({attempted} cases)",
              *found,
-             f"  score         {score}{note}",
+             f"  score         {score}{f'; {left}' if left else ''}{note}",
+             *([f"  ! {easy}"] if easy and not incomplete else []),
              # On its own line rather than folded into `neither`: an
              # undecided case is a run result, and a case whose golden
              # nobody has established is a DATASET state that no answerer can
@@ -1201,7 +1270,11 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
              f"  unreadable    {len(unparseable or [])} (the judge's reply "
              f"could not be parsed, after retries)"]
     if unparseable:
-        lines += [f"                {', '.join(sorted(unparseable))}"]
+        lines += [f"                {who(unparseable)}"]
+    if unjudged:
+        lines += [f"  no verdict    {len(unjudged)} (the judge call failed, or a rebuild found "
+                  f"no saved verdict; left out of the rate, --rejudge judges again)",
+                  f"                {who(unjudged)}"]
     # The two harness-owned exclusions, each naming what to do about it. Both
     # were invisible before: a truncated attempt was judged as a wrong answer,
     # and a contaminated one left the denominator with nothing printed at all,
@@ -1210,7 +1283,7 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
         cap = f" at --max-turns {max_turns}" if max_turns else ""
         lines += [f"  truncated     {len(trunc)} (hit the turn cap{cap}; not "
                   f"judged, and not evidence about the model)",
-                  f"                {', '.join(sorted(trunc))}",
+                  f"                {who(trunc)}",
                   *([f"                answer them again in place, at double "
                      f"the cap:",
                      f"                  eval.py run --set {set_dir} --label "
@@ -1221,7 +1294,7 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
     if contam:
         lines += [f"  contaminated  {len(contam)} (isolation breached; the "
                   f"judge's verdict is kept as judge_verdict and withheld)",
-                  f"                {', '.join(sorted(contam))}"]
+                  f"                {who(contam)}"]
         for reason, n in sorted((contamination_reasons or {}).items(),
                                 key=lambda kv: (-kv[1], kv[0])):
             lines += [f"                {n}x {reason}"]
@@ -1229,15 +1302,19 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
         lines += [f"  failed        {len(fail)} (the environment failed under the "
                   f"answer: an error, or the server was not there; not judged, "
                   f"and not evidence about the model)",
-                  f"                {', '.join(sorted(fail))}",
+                  f"                {who(fail)}",
                   *([f"                answer them again in place:",
                      f"                  eval.py run --set {set_dir} --label "
                      f"{out.name} --rebuild --recover"
                      + (f" {rerun_flags}" if rerun_flags else "")] if not left_out else [])]
+    if unfinished:
+        lines += [f"  unfinished    {len(unfinished)} ended the turn on a promise to answer and wrote none. Counted "
+                  f"as not right,",
+                  f"                and not failures of the model: {who(unfinished)}"]
     if recovered:
         lines += [f"  recovered     {len(recovered)} answered a second time "
                   f"(first attempts kept under voided/)",
-                  f"                {', '.join(sorted(recovered))}"]
+                  f"                {who(recovered)}"]
     if by_tag and not incomplete:
         # Per tag, so a slice's movement shows against the kind of question it
         # targets. Withheld with the headline on an incomplete arm, for the
@@ -1261,7 +1338,12 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
         # doubts (in one live run, the golden's date window), and this console is
         # the conductor's, which must never see a golden. The note stays on the
         # score event in events.jsonl, a key file, for the repair agent.
+        sealed = sum(q in held for q, _, _ in doubted)
+        if sealed:
+            lines += [f"    {sealed} held out"]
         for qid, status, declared_by in doubted:
+            if qid in held:
+                continue
             whose = ("the set declares" if declared_by == "set"
                      else "the judge says")
             lines += [f"    {status:15s} {qid}  ({whose})"]
@@ -1278,7 +1360,12 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
         lines += ["", f"! {len(vetoed)} answer(s) used a field the golden "
                       f"forbids (golden.mustNotUse).",
                   "  Scored no_match by the script, not the judge:"]
+        sealed = sum(q in held for q, _ in vetoed)
+        if sealed:
+            lines += [f"    {sealed} held out"]
         for qid, hits in vetoed:
+            if qid in held:
+                continue
             lines += [f"    {qid}: {'; '.join(hits)}"]
 
     if source == "logs":
@@ -1303,7 +1390,7 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
     lines += evidence_lines(evidence)
 
     lines += ["", "COVERAGE & RETRIEVAL"]
-    lines += cascade_lines(cascade)
+    lines += cascade_lines(cascade, bool(coverage_report))
     lines += [f"  retrieval     {retrieval_mode} (semantic {tally['semantic']},"
               f" lexical {tally['lexical']},"
               f" indexing {tally.get('indexing', 0)}, error {tally.get('error', 0)},"
@@ -1369,6 +1456,14 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
             lines += ["                ! undecided cases fell back to the "
                       "authored label, or to nobody; `coverage_source` on "
                       "each retrieval row says which"]
+        if cr.get("modelPartial"):
+            lines += [f"                ! {cr['modelPartial']}, so it names no gap"]
+        if cr.get("errors"):
+            lines += [f"                ! {cr['errors']} of the coverage calls failed, which says nothing about "
+                      f"the model. The first error: {cr.get('firstError')}"]
+    elif coverage_failed:
+        lines += [f"  coverage      FAILED, so no gap above was measured: {coverage_failed}. Fix that, run "
+                  f"check_coverage.py --set {set_dir}, and hand its --out report back with --coverage"]
     else:
         lines += ["  coverage      not measured here: it reads the MODEL, not "
                   "the answers, and asks whether a",
@@ -1430,8 +1525,8 @@ def routes_lint(cases: list[dict[str, Any]], set_dir: pathlib.Path,
         return without, []
     return without, [f"  ! {len(without)} of {len(scored)} question(s) have no route that reproduces "
                      f"their golden on this model version ({content_sha[:12]}), so their route is not "
-                     f"checked and their search is not scored: {', '.join(without[:8])}"
-                     f"{' ...' if len(without) > 8 else ''}",
+                     f"checked and their search is not scored: "
+                     + some(without, {c["qid"] for c in scored if ledger.is_held_out(c)}),
                      f"      {score_rules.NO_ROUTES}"]
 
 
@@ -1629,6 +1724,44 @@ def version_pin(a: argparse.Namespace) -> dict[str, Any] | None:
     return block
 
 
+def judge_all(cases: list[dict[str, Any]], judge: Any, a: argparse.Namespace
+              ) -> tuple[dict[str, dict[str, Any]], str | None]:
+    """Judge every case with `judge(case)`, `a.parallel` at a time. Returns the verdicts, and why judging
+    stopped early when the served model moved (measure_answer.served_moved): the judge reads rows run again
+    on that model, and no verdict is asked for after it. A rebuild reads verdicts already saved and is never
+    stopped."""
+    verdicts: dict[str, dict[str, Any]] = {}
+    moved: str | None = None
+
+    def one(c: dict[str, Any]) -> dict[str, Any]:
+        why = None if a.rebuild else served_moved(a)
+        if why:
+            raise ModelMoved(why)
+        return judge(c)
+    with futures.ThreadPoolExecutor(max_workers=a.parallel) as ex:
+        fut = {ex.submit(one, c): c for c in cases}
+        for i, f in enumerate(futures.as_completed(fut), 1):
+            c = fut[f]
+            try:
+                verdicts[c["qid"]] = f.result()
+            except futures.CancelledError:
+                continue
+            except ModelMoved as exc:
+                if not moved:
+                    moved = str(exc)
+                    ex.shutdown(wait=False, cancel_futures=True)
+                    print(f"  !! {moved} -- no more answers are judged", flush=True)
+                continue
+            except Exception as e:
+                verdicts[c["qid"]] = {"verdict": None,
+                                      "reason": f"judge_error: {e}"[:200],
+                                      "confidence": None}
+            print(f"  [{i}/{len(cases)}] " + (
+                "a held-out question: judged" if ledger.is_held_out(c) else
+                f"{c['qid']} {verdicts[c['qid']].get('verdict')}"), flush=True)
+    return verdicts, moved
+
+
 def version_moved(a: argparse.Namespace, pin: dict[str, Any] | None) -> str | None:
     """The version now serving `latest`, when it is not the one the run started on.
 
@@ -1670,24 +1803,39 @@ def carry_judge_cost(judge_cost: float,
     return judge_cost, False
 
 
-_MODEL_SRC_CACHE: dict[str, str] = {}
+# Beside model.malloy (the one file the run is pinned to): every model file of the package, as the judge
+# read them, so a later re-judge reads the same model.
+MODEL_FILES = "model_files.json"
 
 
-def case_model_src(a, case: dict[str, Any], default: str) -> str:
-    """The model file THIS case's entities live in.
+def judge_model_files(a, default: str, same: bool, folder: pathlib.Path | None) -> tuple[dict[str, str], str | None]:
+    """Every model file the judge may be shown, and what of them is missing. Kept in the run's `folder`. Read
+    from the server only while it serves what the run is pinned to (`same`); else the pinned file alone."""
+    kept = folder / MODEL_FILES if folder else None
+    if kept and kept.is_file():
+        d = json.loads(kept.read_text())
+        return d["files"], d.get("partial")
+    files: dict[str, str] = {}
+    partial = None
+    if same:
+        try:
+            files, partial = publisher_rest.served_model_files(a.publisher, a.environment, a.package)
+        except (OSError, ValueError) as exc:
+            print(f"  ! the package's other model files could not be read ({exc})")
+    if not files:
+        return ({a.model_path: default} if default else {}), f"only {a.model_path} was read"
+    if kept:
+        kept.write_text(json.dumps({"files": files, "partial": partial}))
+    return files, partial
 
-    A package holds many model files and a source does not resolve outside the
-    one that declares it. Handing every judge the run's single --model-path
-    makes it report a perfectly good golden as `suspect` ("no such field in the
-    model") whenever the case belongs to another file.
-    """
-    mp = case.get("modelPath")
-    if not mp or mp == a.model_path:
-        return default
-    if mp not in _MODEL_SRC_CACHE:
-        served = served_model_path(a.publisher, a.environment, a.package, mp)
-        _MODEL_SRC_CACHE[mp] = served.read_text() if served else default
-    return _MODEL_SRC_CACHE[mp]
+
+def case_model_src(a, case: dict[str, Any], attempt: dict[str, Any], files: dict[str, str],
+                   partial: str | None) -> str:
+    """The model text the judge of THIS case is shown (score_answer.model_for_judge). A package holds many
+    model files, and a judge shown one of them reports a good golden as `suspect` ("no such field")."""
+    about = json.dumps([case.get("question"), case.get("golden"), attempt.get("queries"),
+                        attempt.get("final_query")], default=str)
+    return score_answer.model_for_judge(files, case.get("modelPath") or a.model_path, about, partial)
 
 
 def skip_unscorable(cases: list[dict[str, Any]]
@@ -1765,8 +1913,8 @@ def unscorable_preflight(cases: list[dict[str, Any]], set_name: str
         "promote what agrees --\n"
         "      python3 verify_goldens.py --set <set> --publisher <truth> "
         "--promote\n"
-        "    (`--refresh` rewrites a drifted VALUE; it does not change a "
-        "golden's status.)\n"
+        "    (`--refresh` rewrites a drifted VALUE; it does not verify a "
+        "golden.)\n"
         "  - No truth package? Validate the definitions the goldens rest on "
         "instead --\n"
         "      python3 verify_definitions.py --model <model> --publisher "
@@ -2087,9 +2235,11 @@ def attempt_event(c: dict[str, Any], att: dict[str, Any], phase: str | None,
         cache_read_tokens=att.get("cache_read_tokens"),
         cache_write_tokens=att.get("cache_write_tokens"),
         cost_usd=att.get("cost_usd"),
+        **({"cost_estimated_usd": att["cost_estimated_usd"]} if att.get("cost_estimated_usd") else {}),
         num_turns=att.get("num_turns"),
         wall_seconds=att.get("wall_seconds"),
         answer_text=att.get("answer_text"),
+        **({"unfinished": True} if att.get("unfinished") else {}),
         run_error=att.get("error"),
         # Present only on a case answered a second time: why the first attempt
         # was voided, what it cost, and the turn cap this one ran under.
@@ -2282,6 +2432,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--limit", type=int, default=None,
                     help="how many to process; each one spawns a real agent. Omit for no limit. 0 means zero, not unlimited.")
     ap.add_argument("--only", default=None, help="comma-separated qids")
+    ap.add_argument("--rerun", type=pathlib.Path, default=None, metavar="RESULT",
+                    help="answer the questions an acceptance check asked to rerun (eval.py accept writes RESULT): "
+                         "the held-out ones among them are taken from the file and never named")
+    ap.add_argument("--rerun-side", choices=("baseline", "candidate"), default=None,
+                    help="with --rerun: the model that is served, whose reruns these are")
     ap.add_argument("--include-unscorable", action="store_true",
                     help="also answer the cases whose golden cannot be scored (no golden, "
                          "or one that is provisional, invalid, ambiguous or waiting for "
@@ -2323,8 +2478,12 @@ def main(argv: list[str] | None = None) -> int:
                          "commands and the run folder's path, which that workflow's "
                          "conductor does not use, and points a doubted golden at what R "
                          "says of it")
+    ap.add_argument("--served-load", default=None, metavar="REVISION",
+                    help="the load (servedRevision) R checked before it started this run: with another one "
+                         "served, the run stops before its first answer")
     ap.add_argument("--recover", action="store_true",
-                    help="answer each truncated, contaminated or failed case once more "
+                    help="answer each truncated, contaminated or failed case once more (an "
+                         "unfinished one always is, except on a rebuild) "
                          "(a truncated one at double --max-turns), keeping the "
                          "first attempt under voided/. With --rebuild it "
                          "finishes a run that ended incomplete, in place. A run "
@@ -2334,6 +2493,8 @@ def main(argv: list[str] | None = None) -> int:
     a.rerun_flags = rerun_flags(ap, a)
     cfg = resolve_config(a)
     imply_flags(a)
+    if a.rerun or a.rerun_side:
+        a.only = rerun_qids(ap, a)
     # A slice becomes `--only` here, before anything reads `a.only` (the
     # coverage check, the rebuild, the case list), and run.json records it.
     a.slice_used = (slices.narrow(a, a.set_dir, ledger.read_cases(a.set_dir))
@@ -2362,6 +2523,8 @@ def main(argv: list[str] | None = None) -> int:
                         shutil.copy(d / f, a.out / "artifacts" / d.name / f)
         if (a.from_run / "model.malloy").exists():
             shutil.copy(a.from_run / "model.malloy", a.out / "model.malloy")
+        if (a.from_run / MODEL_FILES).exists():
+            shutil.copy(a.from_run / MODEL_FILES, a.out / MODEL_FILES)
         a.rebuild = a.rejudge = True
         print(f"re-scoring {a.from_run.name} into {a.out.name}: answers copied, "
               f"judge and predictions fresh")
@@ -2463,6 +2626,7 @@ def main(argv: list[str] | None = None) -> int:
 
     cases = ledger.read_cases(a.set_dir)
     total_cases = len(cases)
+    held_out = {c["qid"] for c in cases if ledger.is_held_out(c)}
     if a.only:
         want = {q.strip() for q in a.only.split(",")}
         cases = [c for c in cases if c["qid"] in want]
@@ -2480,6 +2644,14 @@ def main(argv: list[str] | None = None) -> int:
                   f"here; the other {len(missing_t)} were not part of this run")
         cases = [c for c in cases if c["qid"] in have]
     skipped_unscorable: dict[str, str] = {}
+    if a.rebuild and (a.out / "run.json").is_file():
+        # The run left these unanswered, and its score is read beside them whoever re-derives it.
+        skipped_unscorable = json.loads((a.out / "run.json").read_text()).get("skippedUnscorable") or {}
+    if not a.rebuild and not a.conducted:
+        # Before anything is paid for. Inside a workflow R says it, once a check (record.cmd_measure).
+        marked = golden_rules.question_at_fault_words(cases, held_out)
+        if marked:
+            print(f"  ! {marked}.")
     if not a.rebuild and not a.include_unscorable:
         cases, skipped_unscorable = skip_unscorable(cases)
         if skipped_unscorable:
@@ -2489,12 +2661,13 @@ def main(argv: list[str] | None = None) -> int:
             ids = sorted(skipped_unscorable)
             print(f"  skipped {len(ids)} case(s) whose golden cannot be scored ("
                   + ", ".join(f"{n} {why.removeprefix('golden_')}" for why, n in sorted(by_why.items()))
-                  + f"): {', '.join(ids[:8])}{' ...' if len(ids) > 8 else ''}. "
+                  + f"): {some(ids, held_out)}. "
                   f"{len(cases)} case(s) will be answered. --include-unscorable answers them too.")
             # Golden's fix for each kind, named once, on its first question.
             for why in sorted(set(skipped_unscorable.values()) - {"golden_missing"}):
-                first = min(q for q, w in skipped_unscorable.items() if w == why)
-                print(f"    {golden_rules.unscorable_message(first, why.removeprefix('golden_'))}")
+                first = min((q for q, w in skipped_unscorable.items() if w == why), key=lambda q: (q in held_out, q))
+                print("    " + golden_rules.unscorable_message("a held-out question" if first in held_out else first,
+                                                               why.removeprefix("golden_")))
     # `is not None`: see diagnose.py's select_cases. 0 means zero cases,
     # not every case -- this one spawns a fresh answerer per case, so the
     # fail-open reading was the most expensive of the three.
@@ -2587,12 +2760,11 @@ def main(argv: list[str] | None = None) -> int:
                             + f"{len(hard)} other finding(s), over {scope}")
             print(f"  {golden_check}")
         if r["drifted"] or hard:
-            for f in r["findings"]:
-                if not f.startswith("review "):
-                    print(f"    {f}")
+            verify_goldens.print_places(hard, False, indent="    ",
+                                        held={c["qid"] for c in cases if ledger.is_held_out(c)})
             raise SystemExit(
                 "the golden check found problems; fix or refresh the goldens "
-                "(verify_goldens.py --refresh) or pass --skip-golden-check to "
+                "(verify_goldens.py --refresh, then --promote) or pass --skip-golden-check to "
                 "run anyway and have run.json say so")
     elif a.skip_golden_check:
         golden_check = "skipped by --skip-golden-check"
@@ -2603,6 +2775,11 @@ def main(argv: list[str] | None = None) -> int:
               "stand")
 
     served_identity = package_identity(a.publisher, a.environment, a.package)
+    # What each paid call is checked against (measure_answer.served_moved).
+    a.served_at_start = served_identity
+    if not a.rebuild and a.served_load and served_identity.get("servedRevision") not in (None, a.served_load):
+        raise SystemExit(f"stopped: the server loaded {a.package} again between R's check of it and this run's "
+                         f"start, so no question was answered and nothing was paid for. Fix: run it again")
     if a.target != "platform" and a.target_version:
         a.target_version, notes = _strip_v(a.target_version, "--target-version")
         for n in notes:
@@ -2669,13 +2846,13 @@ def main(argv: list[str] | None = None) -> int:
               "answer text and the golden alone")
     else:
         snap = a.out / "model.malloy"
-        served = served_model_path(a.publisher, a.environment, a.package,
-                                   a.model_path)
-        served_sha = sha256(served.read_bytes()) if served else None
+        served = served_model_bytes(a.publisher, a.environment, a.package,
+                                    a.model_path)
+        served_sha = sha256(served) if served else None
         if snap.exists():
             model_src, pinned_sha = snap.read_text(), sha256(snap.read_bytes())
         elif served:
-            shutil.copyfile(served, snap)
+            snap.write_bytes(served)
             model_src, pinned_sha = snap.read_text(), served_sha
         else:
             model_src, pinned_sha = "", None
@@ -2686,7 +2863,7 @@ def main(argv: list[str] | None = None) -> int:
                    f"pinned to (served {str(served_sha)[:12]}, pinned "
                    f"{str(pinned_sha)[:12]})"
                    if served_sha and pinned_sha else
-                   "the served model could not be located")
+                   "the served model is unknown (said above)")
             print(f"  ! not re-executing predictions: {why}")
 
     # Lint the set's routes before a dollar is spent: a question with no
@@ -2723,8 +2900,7 @@ def main(argv: list[str] | None = None) -> int:
     if unscorable_goldens:
         print(f"  ! {len(unscorable_goldens)} of {len(cases)} cases will take "
               f"no verdict (no established golden): "
-              f"{', '.join(unscorable_goldens[:8])}"
-              f"{' ...' if len(unscorable_goldens) > 8 else ''}")
+              + some(unscorable_goldens, {c["qid"] for c in cases if ledger.is_held_out(c)}))
         if derivable:
             print(f"    {len(derivable)} of those have no golden at all, which "
                   f"is what this run is for: their answers are what keys get "
@@ -2810,11 +2986,15 @@ def main(argv: list[str] | None = None) -> int:
         # Content hash of the set, beside the human-readable version. A golden
         # repair moves this without anyone remembering to bump anything.
         datasetSha=ledger.dataset_sha(a.set_dir),
+        # The held-out questions it answered: what compares this run later (flip_table.py) counts them and
+        # names none, with no set at hand.
+        heldOut=sorted(c["qid"] for c in cases if ledger.is_held_out(c)),
         # What the SERVER says it served, taken rather than recomputed.
         # packageSha covers every model path, skill and agent in the package, so
         # an edit to an imported file moves it where a sha of --model-path does not.
         packageSha=served_identity.get("sourceContentSha"),
         servedRevision=served_identity.get("servedRevision"),
+        bootId=getattr(a, "boot_id", None),
         environment=a.environment, package=a.package,
         modelPath=a.model_path, modelSha=pinned_sha,
         # The model repo, when the caller names one. It used to be the tree
@@ -2866,12 +3046,17 @@ def main(argv: list[str] | None = None) -> int:
     # Measure is handed the items alone: the answerer never holds a golden.
     items = {c["qid"]: pin.item_of(c) for c in cases}
     attempts, aborted, abort_reason = answer_all(list(items.values()), a, art)
+    if not a.rebuild:
+        server_alive(a)  # once more: the last answers too came from the server the run began with
+    if aborted and not attempts:
+        raise SystemExit("stopped: no question was answered, so nothing was paid for. Fix: run it again once "
+                         "what the line above names is settled")
     if aborted:
         cases = [c for c in cases if c["qid"] in attempts]
 
     recovered = (recover_voided([items[c["qid"]] for c in cases if rejudge_only is None
                                  or c["qid"] in rejudge_only], attempts, a, art)
-                 if a.recover and not aborted else [])
+                 if (a.recover or not a.rebuild) and not aborted else [])
     # A rebuild re-derives each attempt from its transcript, which does not
     # say the case was answered twice. The marker beside the first attempt does.
     for qid, att in attempts.items():
@@ -2898,35 +3083,34 @@ def main(argv: list[str] | None = None) -> int:
                       for e in (ledger.read_jsonl(a.out / "events.jsonl")
                                 if (a.out / "events.jsonl").exists() and not a.from_run else [])
                       if e.get("kind") == "score" and e.get("judge_cost_usd")}
+    old_judge_guess = {e.get("qid"): e.get("judge_cost_estimated_usd")
+                       for e in (ledger.read_jsonl(a.out / "events.jsonl") if old_judge_cost else [])
+                       if e.get("kind") == "score"}
 
     verdicts: dict[str, dict[str, Any]] = {}
     a.previous_outcomes = previous_outcomes(a, cases)
     fresh.previous_outcomes = a.previous_outcomes
     if not a.no_judge:
         print("judging")
-        with futures.ThreadPoolExecutor(max_workers=a.parallel) as ex:
-            fut = {ex.submit(score_answer.run_judge, c, attempts[c["qid"]],
-                             judge_with(c["qid"]), art, rubric,
-                             case_model_src(a, c, model_src), reexec): c
-                   for c in cases}
-            for i, f in enumerate(futures.as_completed(fut), 1):
-                c = fut[f]
-                try:
-                    verdicts[c["qid"]] = f.result()
-                except Exception as e:
-                    verdicts[c["qid"]] = {"verdict": None,
-                                          "reason": f"judge_error: {e}"[:200],
-                                          "confidence": None}
-                print(f"  [{i}/{len(cases)}] {c['qid']} "
-                      f"{verdicts[c['qid']].get('verdict')}", flush=True)
+        model_files, model_partial = (judge_model_files(a, model_src, reexec, a.out) if model_src else ({}, None))
+        if model_partial:
+            print(f"  ! the judge does not see the whole model: {model_partial}")
+        verdicts, moved_judging = judge_all(cases, lambda c: score_answer.run_judge(
+            c, attempts[c["qid"]], judge_with(c["qid"]), art, rubric,
+            case_model_src(a, c, attempts[c["qid"]], model_files, model_partial), reexec), a)
+        if moved_judging and not aborted:
+            aborted, abort_reason = True, "model_moved"
 
     # A run that stopped after judging and before it wrote its ledger has no old ledger: what each
     # verdict cost is kept beside the judge's saved replies (score_answer.saved_judge_cost).
     for q in reused:
         if q in verdicts and not verdicts[q].get("judge_cost_usd"):
-            paid = old_judge_cost.get(q) or score_answer.saved_judge_cost(art / q)
+            paid, guess = ((old_judge_cost[q], old_judge_guess.get(q)) if old_judge_cost.get(q) else
+                           score_answer.saved_judge_costs(art / q))
             if paid:
                 verdicts[q]["judge_cost_usd"] = paid
+            if guess:
+                verdicts[q]["judge_cost_estimated_usd"] = guess
 
     events: list[dict[str, Any]] = []
     vetoed: list[tuple[str, list[str]]] = []
@@ -2978,6 +3162,7 @@ def main(argv: list[str] | None = None) -> int:
     # next agent to fix a model that is already right, and the whole point of
     # asking the judge was to catch that before anyone acts on the run.
     # The judge's doubts, and the goldens the set itself says are wrong.
+    from golden_routes import named
     doubted = sorted((q, v.get("judge_doubt"), "judge") if v.get("judge_doubt") in score_rules.DOUBTED
                      else (q, v.get("golden_status"), "set")
                      for q, v in verdicts.items() if score_rules.golden_doubted(v))
@@ -2986,7 +3171,8 @@ def main(argv: list[str] | None = None) -> int:
     if unknown_doubts:
         print("! the judge wrote a judge_doubt outside its four words (verified, verified_benign, "
               "suspect, verified_wrong), so none was recorded: "
-              + ", ".join(f"{q} ({w})" for q, w in unknown_doubts))
+              + named([f"{q} ({w})" for q, w in unknown_doubts],
+                      {f"{q} ({w})" for q, w in unknown_doubts if q in held_out}))
 
     # Retrieval was always recorded and never read: the entity IDs go onto every
     # tool_call event, but scoring them only happened in build_run_package, so a
@@ -3078,7 +3264,7 @@ def main(argv: list[str] | None = None) -> int:
     # counts them with the voided ones.
     judge_errors = sorted(q for q, v in verdicts.items()
                           if (v.get("reason") or "").startswith("judge_error")
-                          or v.get("reason") == "judge_unparseable")
+                          or v.get("reason") in ("judge_unparseable", "no_saved_verdict"))
 
     # Read off the attempts before the summary, which words its warnings by
     # where the answers came from.
@@ -3093,16 +3279,22 @@ def main(argv: list[str] | None = None) -> int:
             attempted=len(cases), decided=conf, passed=ok,
             human=human, doubted=doubted, vetoed=vetoed, alt_path=alt,
             unscorable=unscorable, unparseable=unparseable,
+            unjudged=sorted(set(judge_errors) - set(unparseable)),
             truncated=truncated, contaminated=contaminated, failed=failed,
+            unfinished=sorted(q for q, v in verdicts.items() if v.get("wrong_tag") == measure_rules.UNFINISHED),
             aborted=aborted,
             left_out=left_out, recovered=recovered_all,
             contamination_reasons=contamination_reasons,
             max_turns=a.max_turns, rerun_flags=a.rerun_flags,
             retrieval_mode=mode, tally=tally, rs=rs, evidence=evidence,
-            coverage_report=coverage_report, cascade=funnel,
+            coverage_report=coverage_report, coverage_failed=getattr(a, "coverage_failed", None), cascade=funnel,
             skill_uses=skill_uses, source=source, queried=queried,
             by_tag=tag_breakdown(cases, verdicts), split=split,
-            answerer_cost=cost, judge_cost=judge_cost, conducted=a.conducted):
+            not_scored={**{q: w.removeprefix("golden_") for q, w in skipped_unscorable.items()},
+                        **{q: v["reason"].removeprefix("golden_") for q, v in verdicts.items()
+                           if (v.get("reason") or "").startswith("golden_")}},
+            answerer_cost=cost, judge_cost=judge_cost, conducted=a.conducted,
+            held=held_out):
         print(line)
 
     # Recorded, not only printed. The next command is usually diagnose, and a
@@ -3161,7 +3353,11 @@ def main(argv: list[str] | None = None) -> int:
               f"this run. Its answers came from two package versions, so its "
               f"scores belong to neither. Re-run with nothing publishing.")
         ledger.update_run(a.out, packageVersionMovedTo=moved)
+    reported = models_reported(art, attempts)
+    for used in [] if answers_exist else reported:   # a re-score asked nothing of the answerer
+        agent_harness.warn_model(a.model, used)
     ledger.update_run(a.out, source=source, sourceTier=tier,
+                      answererModelsReported=reported or None,
                       answererCostUsd=round(cost, 4),
                       answererCostCopiedFrom=copied_from,
                       judgeCostCopiedFrom=copied_from if judge_carried else None,

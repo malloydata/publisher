@@ -56,6 +56,18 @@ class TheCommand(unittest.TestCase):
         self.assertEqual(asked["base"], APP + "&check=1")
         self.assertEqual(out, "==== run/w1\ntext of run/w1\n\n==== candidate/w1_c2\ntext of candidate/w1_c2\n\n")
 
+    def test_a_held_out_question_the_app_names_is_not_named_here(self):
+        """The app names one by its id, for a person. The agent that runs a loop reads this text."""
+        page = {"candidate/w1_c2": {"text": "Broke\nHeld-out question q8\tpassed 3 of 3\nHow many orders? q2",
+                                    "errors": [], "queries": [], "ready": True}}
+        with tempfile.TemporaryDirectory() as t:
+            argv = ["--app", APP, "--page", "candidate/w1_c2"]
+            said = self.main(argv, pages=page)[1]
+            self.main([*argv, "--out", t], pages=page)
+            for text in (said, (pathlib.Path(t) / "candidate_w1_c2.txt").read_text()):
+                self.assertIn("Held-out question\tpassed 3 of 3\nHow many orders? q2", text)
+                self.assertNotIn("q8", text)
+
     def test_out_keeps_one_file_a_page(self):
         with tempfile.TemporaryDirectory() as t:
             code, out, _, _ = self.main(["--app", APP, "--page", "run/w1", "--page", "quality", "--out", t])
