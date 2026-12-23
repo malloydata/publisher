@@ -546,8 +546,8 @@
                "size": 20194
             },
             "scripts/boxes/pin.py": {
-               "digest": "sha256:2640a78ae71b44a77346217c91e6c78e2abd5efef4680eb4c3662fd9899b498f",
-               "size": 24218
+               "digest": "sha256:93a48df337018ae81b11e019187e51f432d16c24760ce996decbb1a747d654b9",
+               "size": 24428
             },
             "scripts/boxes/pin_replay.py": {
                "digest": "sha256:e44e6015e04a79fe2fca48ecdb08ff3bb438e2bf5c34202c50ba1447c52f37eb",
@@ -558,8 +558,8 @@
                "size": 36811
             },
             "scripts/boxes/propose_rules.py": {
-               "digest": "sha256:418bcbc312cde792f1f8d40f39263144d0afecf87049ec46f26bb8116fd75152",
-               "size": 67744
+               "digest": "sha256:b50033b69744f36944ec2a27fa1a90e8418bf995efa382df9078ae33ca3554e9",
+               "size": 67842
             },
             "scripts/boxes/redo.py": {
                "digest": "sha256:f6e3c725648de6fabcef7708b79f2d43b3611944039ae6e85a0cdeb8ae4812d5",
