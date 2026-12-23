@@ -10,7 +10,7 @@ import "candidates.malloy"
 import "checks.malloy"
 import "search.malloy"
 
-#(doc) The Scorecard the workflow made of each answer run it named, as stored on the run's row: `scorecard_id` (measure_rules.run_scorecard: the first of its Measurement's; one box.py made later is its own) and `routes_id`, the Routes value its page reads (pin_rules.routes_read: the one Score read when the record holds it, else the newest stored for the same Subject, so a page never says a question has no route when the record holds one).
+#(doc) The Scorecard the workflow made of each answer run it named, as stored on the run's row: `scorecard_id` (measure_rules.run_scorecard: the first of its Measurement's; one box.py made later is its own) and `routes_id`, the Routes value its page reads (pin_rules.routes_read: the one Score read when the record holds it, else the newest stored for the same Subject whose questions and goldens are the ones scored; none otherwise).
 source: answer_scorecard is measurement extend {
   join_one: sc is scorecard on sc.scorecard_id = scorecard_id
 } -> {

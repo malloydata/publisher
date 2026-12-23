@@ -106,18 +106,13 @@ def route_items(set_dir: pathlib.Path, w: values.Workload, content_hash: str) ->
             for q in sorted(lines) if q in shas]
 
 
-# The fields of an item that make it another question under the same qid. Its split, its tags, whose searches
-# it is measured with and how many tries it takes do not.
-ASKED = tuple(k for k in values.ITEM_FIELDS if k not in ("qid", "split", "tags", "searchesFrom", "tries"))
-
-
 def shared_questions(st: Any, workload_id: str, w: values.Workload) -> set[str]:
-    """The questions of `w` another stored Workload asks too, word for word (ASKED). A qid is unique in one set
+    """The questions of `w` another stored Workload asks too, word for word (pin_rules.asked). A qid is unique in one set
     only: two sets of one package may both have a `q1`. Empty when the record does not hold that Workload:
     nothing then says what its questions were."""
     if workload_id == w.id:
         return {it["qid"] for it in w.items}
-    asked = lambda it: values.sha({k: it[k] for k in ASKED if it.get(k)})  # noqa: E731
+    asked = pin_rules.asked
     theirs = {r["qid"]: asked(json.loads(r["item_json"])) for r in st.rows("workload_item", workload_id=workload_id)}
     return {it["qid"] for it in w.items if theirs.get(it["qid"]) == asked(it)}
 

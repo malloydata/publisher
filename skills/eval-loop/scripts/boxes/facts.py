@@ -222,6 +222,14 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
     for it in read("measurement_item"):
         if it.get("median_ms") not in (None, ""):
             items.setdefault(it["run_id"], []).append(it)
+    # Each question a Scorecard scored, and each a Routes value was checked for: what it asks, and its golden.
+    asks_of = {(x["workload_id"], x["qid"]): pin_rules.asked(json.loads(x["item_json"]))
+               for x in read("workload_item") if x.get("item_json")}
+    wl_of = {**{c["scorecard_id"]: c.get("workload_id") for c in cards},
+             **{r["routes_id"]: r.get("workload_id") for r in routes}}
+    by_question: dict[str, dict[str, tuple[str, str]]] = {}
+    for vid, x in [*((v["scorecard_id"], v) for v in read("verdict")), *((x["routes_id"], x) for x in read("route"))]:
+        by_question.setdefault(vid, {})[x["qid"]] = (asks_of.get((wl_of.get(vid), x["qid"]), ""), x.get("golden_sha") or "")
     made, card_of, usable = {}, {}, {}
     for m in meas:
         r = m["run_id"]
@@ -231,7 +239,8 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
         card_of[r] = card["scorecard_id"] if card else None
         p50 = (totals.get(card_of[r] or "") or {}).get("p50_ms")
         usable[r] = measure_rules.usable_replay(m.get("kind"), m.get("status"), p50, r in voided)
-        read_routes = pin_rules.routes_read(card.get("routes_id"), card.get("subject_id"), routes) if card else None
+        read_routes = pin_rules.routes_read(card.get("routes_id"), card.get("subject_id"), routes,
+                                            by_question.get(card["scorecard_id"], {}), by_question) if card else None
         if read_routes and card and read_routes == card.get("routes_id"):
             out[OWN_ROUTES][(r,)] = {}
         put("measurement", (r,), made_by=made[r], voided=r in voided, scorecard_id=card_of[r], facts_pending=False,
