@@ -474,12 +474,12 @@
                "size": 15071
             },
             "scripts/boxes/compare.py": {
-               "digest": "sha256:858a747628439979ebfa8c89c3b694dbc9ccc276e0cbe250130bad3a83f6a93e",
-               "size": 26167
+               "digest": "sha256:9a2f8cf75a645275a2666418114678e616d821f87cae777624839e4e431a1f90",
+               "size": 26345
             },
             "scripts/boxes/compare_rules.py": {
-               "digest": "sha256:32cf204738370713e432298f2f1915a1c799f626dab52838e04db61c1c4e531c",
-               "size": 37712
+               "digest": "sha256:d1355e802f24836314b31129822a14f514318a3fe7f7831256f779d945425497",
+               "size": 38188
             },
             "scripts/boxes/decide.py": {
                "digest": "sha256:4ef246948abc632a05dba2e1283e4bcd5f4a2a8f129b7a92a8f3ee0c464ef33e",
@@ -502,8 +502,8 @@
                "size": 19393
             },
             "scripts/boxes/facts.py": {
-               "digest": "sha256:eca74564d42b68768f1e754556005075634a9bccdef4c04ddf19e15b4fe90974",
-               "size": 40650
+               "digest": "sha256:6b605dbfca9ff6818711d2f443f47f45022402c33f88e28b40b16ff8c792e49f",
+               "size": 41500
             },
             "scripts/boxes/finish.py": {
                "digest": "sha256:97a214db1602c6b06d805eae22f0bc0fa77cafeb47d9f4df81b9a0bd17cd878e",
@@ -802,8 +802,8 @@
                "size": 31369
             },
             "scripts/record.py": {
-               "digest": "sha256:63548d010310c43f0fa022f691949059e1023ef47eebab156ac50d61cdb44ed4",
-               "size": 1049916
+               "digest": "sha256:ab78b4ed2fde877462660165d95000a3d79a3645dfb00dedf064229ebf72c979",
+               "size": 1053011
             },
             "scripts/retrieval_replay.py": {
                "digest": "sha256:461aea386ae270075c6e41b1ee46c46b7d6a3fed32747c10b81902a6898de196",
@@ -918,8 +918,8 @@
                "size": 6933
             },
             "templates/history-package/changes.malloy": {
-               "digest": "sha256:f27e2524f64baadc09f1bc7c22f23d416c3b907f67bec59f313c1a65f1ee99f1",
-               "size": 40479
+               "digest": "sha256:f5301ec0ce29a42749ec23d00a8c69b3e7070ce04f88b9bcfb2a2802468b725d",
+               "size": 40814
             },
             "templates/history-package/checks.malloy": {
                "digest": "sha256:a2832277880ad2d03a1d78eb28b7d374ca6c617edd223ac726165e4a4e438a9e",
