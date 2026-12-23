@@ -461,8 +461,7 @@ def score_cli(st: Any, m: values.Measurement, w: values.Workload, by: values.Sco
               ctx: dict[str, Any]) -> values.Scorecard:
     from boxes import pin
     return score(m, goldens(pathlib.Path(ctx["set"]), w.id), w, by, ctx.get("saved"),
-                 st.routes(ctx["routes_id"]) if ctx.get("routes_id") else
-                 pin.routes_for(st, ctx.get("set"), w, m.subject_id),
+                 pin.routes_for(st, ctx.get("set"), w, m.subject_id, named=ctx.get("routes_id")),
                  joins=score_rules.joins_of(st.fields_of_version(m.subject_id)))
 
 

@@ -5144,6 +5144,9 @@ def overfit_notes(a, st: State) -> list[dict]:
     store = record_store(a, st)
     final = next((sc for sc in (store.run_scorecard(lab) for lab in reversed(labels)) if sc is not None), None)
     routes = store.routes_of(None, final.subject_id) if final is not None else None
+    if routes is not None:
+        from boxes import pin
+        routes = pin.of_these_goldens(routes, a.set_dir, pin.workload(a.set_dir))
     by_q = {i["qid"]: i for i in routes.items} if routes is not None else {}
     key = lambda fs: {(str(f.get("source")), str(f.get("name"))) for f in fs or []}  # noqa: E731
     out = []
@@ -9348,7 +9351,9 @@ def routes_on_answer_path(a, st: State, store, meta: dict, cand: int | None) -> 
     oc = (st.get("candidates") or {}).get(str(cand)) if cand is not None else None
     lines = golden_routes_routes_for(a.set_dir, s.content_hash)
     waiting = [q for q, x in lines.items() if x.get("action") == golden_rules.AWAITING_REWRITE]
-    if store.routes_of(None, s.id) is not None and not lines:
+    # Routes only the record holds are read, unless each is of a golden repaired since (pin.of_these_goldens).
+    if not lines and store.routes_of(None, s.id) is not None \
+            and pin.routes_now(store, a.set_dir, pin.workload(a.set_dir), s).items:
         return
     try:
         base_run = run_dir(a, base_check(st)[1][0])
@@ -9390,7 +9395,7 @@ def routes_from_right_answers(a, st: State, store, run: pathlib.Path, meta: dict
             return
         w = pin.workload(a.set_dir)
         m, sc, _ = chain.run_scorecard(a.set_dir, run, w, score_answer.goldens(a.set_dir, w.id), s, store)
-        have = store.routes_of(None, s.id) or pin.routes(a.set_dir, w, s)
+        have = pin.routes_now(store, a.set_dir, w, s)
     except (Refused, SystemExit, OSError, ValueError, KeyError, IndexError, AttributeError, pin.PinRefused) as exc:
         print(f"# no route was read from {run.name}'s right answers: {str(exc).splitlines()[0]}", file=sys.stderr)
         return
