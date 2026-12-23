@@ -87,6 +87,7 @@ const READ_KINDS: ReadonlySet<ErrorKind> = new Set<ErrorKind>([
    "connection_failed",
    "connection_not_found",
    "connection_pool_exhausted",
+   "connection_secret_unreadable",
    "connection_setup_crashed",
    "database_busy",
    "duckdb_instance_replacing",

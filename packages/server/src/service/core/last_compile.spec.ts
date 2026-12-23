@@ -4,6 +4,7 @@
 import { describe, expect, it } from "bun:test";
 import {
    ConnectionAuthError,
+   ConnectionSecretUnreadableError,
    DatabaseBusyError,
    ModelCompilationError,
    ServiceUnavailableError,
@@ -93,6 +94,7 @@ describe("a compile that could not read the database", () => {
    it("is told by the error's class when the load stopped at the read", () => {
       for (const error of [
          new ConnectionAuthError("login failed for bob"),
+         new ConnectionSecretUnreadableError("warehouse", "password"),
          new DatabaseBusyError("wh", "canceling statement"),
          new UnconfiguredConnectionError("nope", { known: [] }),
       ]) {
