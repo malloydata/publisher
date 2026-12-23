@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import os
 import socket
 import subprocess
 import unittest
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, quote, quote_plus
 
 from dlt_builtin_testing import AT_PINS, Support, builtin, parametrize
 
@@ -70,6 +71,64 @@ class Transport(Support if AT_PINS else unittest.TestCase):
         with self.assertRaises(dlt_sync_support.Refusal) as raised:
             call()
         return raised.exception
+
+
+@unittest.skipUnless(AT_PINS, "needs dlt and pyarrow at the script's pins")
+class SecretFormTests(Transport):
+    def held(self, forms, text):
+        return any(form in text for form in forms)
+
+    def test_a_value_is_a_form_raw_percent_encoded_each_way_and_as_json_text_escapes_it(self):
+        value = 'a b/c+d&e=f?g"h\\i~\u00e9'
+        forms = credentials.secret_forms("bearer", {"token": value})
+        texts = [value, quote(value), quote(value, safe=""), quote_plus(value), json.dumps(value)[1:-1], json.dumps(value, ensure_ascii=False)[1:-1], json.dumps(quote(value))[1:-1]]
+        for text in texts:
+            self.assertIn(text, forms)
+
+    def test_a_value_inside_a_binary_value_is_found_in_the_base64_it_is_staged_as_at_any_offset(self):
+        for value in ("tok-0123456789abcdef", "tok-0123456789abcde", "tok-0123456789abcd"):
+            forms = credentials.secret_forms("bearer", {"token": value})
+            for before in (b"", b"x", b"xy", b"xyz"):
+                for after in (b"", b"z", b"zz", b"zzz"):
+                    with self.subTest(value=value, before=before, after=after):
+                        self.assertTrue(self.held(forms, base64.b64encode(before + value.encode() + after).decode()))
+
+    def test_a_basic_pair_is_a_form_in_base64_and_the_username_a_name_beside_a_password(self):
+        forms = credentials.secret_forms("http_basic", {"username": USER, "password": PASSWORD})
+        self.assertIn(base64.b64encode(f"{USER}:{PASSWORD}".encode()).decode(), forms)
+        self.assertIn(PASSWORD, forms)
+        self.assertFalse(self.held(forms, f"made by {USER}"))
+        for secrets in ({"username": USER}, {"username": USER, "password": ""}):
+            forms = credentials.secret_forms("http_basic", secrets)
+            self.assertIn(USER, forms)
+            self.assertIn(base64.b64encode(f"{USER}:".encode()).decode(), forms)
+
+    def test_a_client_id_is_a_name(self):
+        forms = credentials.secret_forms("oauth2_client_credentials", {"clientId": CLIENT_ID, "clientSecret": CLIENT_SECRET})
+        self.assertIn(CLIENT_SECRET, forms)
+        self.assertFalse(self.held(forms, CLIENT_ID))
+
+    def test_a_url_secret_is_a_form_whole_and_as_the_path_and_query_the_request_sends(self):
+        url = "https://api.acme.com/d/a b?sig=se cret\u00e9"
+        forms = credentials.secret_forms("url", {"url": url})
+        self.assertIn(url, forms)
+        self.assertIn("/d/a%20b?sig=se%20cret%C3%A9", forms)
+        self.assertFalse(self.held(forms, "https://api.acme.com/other"))
+
+    def test_no_form_is_under_8_characters(self):
+        for kind, secrets in (("bearer", {"token": "abc"}), ("url", {"url": "https://api.acme.com/"}), ("http_basic", {"username": USER, "password": "x"})):
+            forms = credentials.secret_forms(kind, secrets)
+            self.assertEqual([form for form in forms if len(form) < 8], [])
+
+    def test_an_issued_token_joins_the_list_the_session_was_given_when_it_is_issued(self):
+        auth, secrets = auth_of("oauth2_client_credentials")
+        forms: set = set()
+        session = credentials.CredentialSession({"hosts": HOSTS, "auth": auth}, secrets, forms)
+        self.assertIn(CLIENT_SECRET, forms)
+        self.assertNotIn(ISSUED, forms)
+        self.transport(reply(body=b'{"access_token":"%s"}' % ISSUED.encode()), reply())
+        session.open().get("https://api.acme.com/items")
+        self.assertIn(ISSUED, forms)
 
 
 @unittest.skipUnless(AT_PINS, "needs dlt and pyarrow at the script's pins")

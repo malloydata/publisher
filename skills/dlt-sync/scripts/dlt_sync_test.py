@@ -1369,7 +1369,7 @@ class MakePullTests(unittest.TestCase):
             found = dlt_sync.Pullable(None, Spec("orders", "replace", ("id",), None), dlt_sync.Facts({}, None, None))
             pull = dlt_sync.make_pull(run, scratch, dlt_sync.Budget(10**9))
             for outcome in ("returns", "fails"):
-                def extract(resource, stream, out_dir, workdir, budget, prefix, declared, partial, hold):
+                def extract(resource, stream, out_dir, workdir, budget, prefix, declared, partial, hold, secrets):
                     (workdir / "pipelines").mkdir(parents=True)
                     (workdir / "pipelines" / "load.jsonl").write_bytes(b"rows")
                     if outcome == "fails":
@@ -1937,25 +1937,17 @@ class OpenSourceTests(unittest.TestCase):
             del request["credential"]
         return dlt_sync.parse_run_input(request, SECRET_ENV)
 
-    def test_a_credential_or_a_preview_is_refused_before_the_source_is_imported(self):
-        for over in ({"credential": {"hosts": ["a.example.com"], "auth": {"type": "url"}}}, {"preview": True}):
-            with self.subTest(over=over), unittest.mock.patch.object(dlt_sync, "load_builtin", side_effect=AssertionError("imported")):
-                request = {**run_input("/work", secrets={}, **over)}
-                if "credential" in over:
-                    request["secrets"] = {"url": "DLT_SECRET_0"}
-                else:
-                    del request["credential"]
-                run = dlt_sync.parse_run_input(request, SECRET_ENV)
-                with self.assertRaises(Refusal) as refused:
-                    dlt_sync.open_source(run, snake)
-                self.assertEqual(refused.exception.code, "source-error")
-                self.assertNotIn("SEKRET-VALUE", str(refused.exception))
+    def test_a_preview_is_refused_before_the_source_is_imported(self):
+        with unittest.mock.patch.object(dlt_sync, "load_builtin", side_effect=AssertionError("imported")):
+            with self.assertRaises(Refusal) as refused:
+                dlt_sync.open_source(self.run_of(preview=True), snake)
+        self.assertEqual(refused.exception.code, "source-error")
 
     def test_a_credential_of_a_type_the_source_does_not_take_is_refused_before_the_source_is_asked(self):
         asked = []
         module = types.SimpleNamespace(MANIFEST={"auth": ["url"], "settings": {}, "streams": [{"name": "rows"}]}, plan=asked.append)
         request = {**run_input("/work", secrets={"token": "DLT_SECRET_0"}), "credential": {"hosts": ["a.example.com"]}}
-        with unittest.mock.patch.object(dlt_sync, "CREDENTIALS_SUPPORTED", True), unittest.mock.patch.object(dlt_sync, "load_builtin", return_value=module):
+        with unittest.mock.patch.object(dlt_sync, "load_builtin", return_value=module):
             with self.assertRaises(Refusal) as refused:
                 dlt_sync.open_source(dlt_sync.parse_run_input(request, SECRET_ENV), snake)
         self.assertEqual((refused.exception.code, asked), ("source-error", []))

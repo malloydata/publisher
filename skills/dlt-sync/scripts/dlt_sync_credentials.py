@@ -1,15 +1,19 @@
 """A run's credential: the sessions a built-in makes its requests with, and the places its secret may go.
 
 A built-in never reads a secret. It asks its `PullRequest.session`, a `CredentialSession`, for a `requests` session that carries the credential (`open`) and for
-the address to fetch (`address`), and `CheckedAdapter` judges every request such a session sends. Loaded by path as `dlt_sync_support.py` is, and kept apart from
-it because it imports `requests` and dlt, which support cannot.
+the address to fetch (`address`), and `CheckedAdapter` judges every request such a session sends. `secret_forms` lists what the runner keeps out of rows and output.
+
+Loaded by path as `dlt_sync_support.py` is, and kept apart from it because it imports `requests` and dlt, which support cannot.
 """
 from __future__ import annotations
 
+import contextlib
+import json
 import os
+from base64 import b64encode
 from collections.abc import Mapping
 from typing import Any
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import quote, quote_plus, urljoin, urlsplit
 
 import pendulum
 import requests
@@ -26,6 +30,33 @@ TOKEN_TIMEOUT = (10, 60)
 DEFAULT_PORTS = {"http": 80, "https": 443}
 # What `accessTokenRequestData` may not set: dlt spreads it over the grant.
 GRANT_KEYS = frozenset({"grant_type", "client_id", "client_secret"})
+
+
+def _encodings(value: str) -> set[str]:
+    """`value` as a row or a message may hold it: raw, percent-encoded, as JSON text escapes either, and within the base64 a binary value is staged as."""
+    texts = {value, quote(value), quote(value, safe=""), quote_plus(value)}
+    texts |= {json.dumps(text, ensure_ascii=ascii_only)[1:-1] for text in texts for ascii_only in (True, False)}
+    data = value.encode()
+    for pad in range(3):  # at each offset in a longer value, less the characters that its neighbours change
+        texts.add(b64encode(bytes(pad) + data).decode()[(0, 2, 3)[pad] : (pad + len(data)) * 4 // 3])
+    return {text for text in texts if len(text) >= dlt_sync_support.MIN_SECRET_SCAN}
+
+
+def secret_forms(kind: str | None, secrets: Mapping[str, str]) -> set[str]:
+    """Every form the secrets of a `kind` credential take, but for a token issued mid-run: the only list.
+
+    A `clientId`, and a `username` beside a `password`, are names that rows may hold, not secrets."""
+    if kind == "http_basic":
+        username, password = secrets["username"], secrets.get("password", "")
+        values = [password or username, b64encode(f"{username}:{password}".encode()).decode()]
+    elif kind == "oauth2_client_credentials":
+        values = [secrets["clientSecret"]]
+    else:
+        values = list(secrets.values())
+        if kind == "url":  # as the request sends it, which is all a connection error prints
+            with contextlib.suppress(requests.RequestException, ValueError):
+                values.append(requests.Request("GET", secrets["url"]).prepare().path_url)
+    return {form for value in values for form in _encodings(value)}
 
 
 def parse_address(url: str, schemes: tuple[str, ...] = ("https",)) -> Any:
@@ -158,11 +189,12 @@ class _ClientCredentials(OAuth2ClientCredentials):
             raise rejected from None
         if not isinstance(token, str) or not token:
             raise rejected
+        self.forms.update(_encodings(token))  # before any request carries it
         self.access_token = token
         self.token_expiry = pendulum.now().add(seconds=self.parse_expiration_in_seconds(body))
 
 
-def _auth_of(kind: str, auth: Mapping[str, Any], secrets: Mapping[str, str]) -> Any:
+def _auth_of(kind: str, auth: Mapping[str, Any], secrets: Mapping[str, str], forms: set[str]) -> Any:
     """The credential as dlt's auth, marked resolved so dlt never refills a field from a `CREDENTIALS__*` variable; None for a `url` credential, whose secret is the address."""
     if kind == "url":
         return None
@@ -179,6 +211,7 @@ def _auth_of(kind: str, auth: Mapping[str, Any], secrets: Mapping[str, str]) -> 
         url = auth["accessTokenUrl"]
         session = _mounted(requests.Session(), None, CheckedAdapter(only=requests.Request("POST", url).prepare().url))
         made = _ClientCredentials(access_token_url=url, client_id=secrets["clientId"], client_secret=secrets["clientSecret"], access_token_request_data=data, session=session)
+        made.forms = forms
     return made.resolve()
 
 
@@ -187,12 +220,15 @@ class CredentialSession:
 
     There with or without a credential; without one a session carries no auth, and only its `origin` and the child's socket guard hold it."""
 
-    def __init__(self, credential: Mapping[str, Any] | None = None, secrets: Mapping[str, str] | None = None) -> None:
+    def __init__(self, credential: Mapping[str, Any] | None = None, secrets: Mapping[str, str] | None = None, forms: set[str] | None = None) -> None:
+        """`forms` is the run's live set of secret forms, which this session fills: the credential's now, and each issued token's when it is issued."""
         secrets = secrets or {}
+        forms = set() if forms is None else forms
         auth = credential.get("auth", {}) if credential else {}
         self.kind = auth.get("type", "bearer") if credential else None
+        forms.update(secret_forms(self.kind, secrets))
         self._hosts = frozenset(_listed(host) for host in credential["hosts"]) if credential else None
-        self._auth = _auth_of(self.kind, auth, secrets) if credential else None
+        self._auth = _auth_of(self.kind, auth, secrets, forms) if credential else None
         self._url = secrets.get("url")
 
     def address(self, setting: str | None) -> str | None:

@@ -47,7 +47,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, BinaryIO, Callable, Iterable, Iterator, Mapping, Sequence, TextIO
+from typing import Any, BinaryIO, Callable, Collection, Iterable, Iterator, Mapping, Sequence, TextIO
 
 UTC = timezone.utc
 
@@ -311,7 +311,6 @@ AUTH_SECRETS = {
 OPTIONAL_SECRETS = frozenset({"password"})
 CREDENTIAL_HOST = re.compile(r"[^\s/\\?#@*:]+(?::([0-9]+))?")  # an exact host, with or without a port: never a url, a userinfo or a wildcard
 TOKEN_URL = re.compile(r"https://[^\s\\/?#@]+(/[^\s\\?#]*)?")  # https, with no userinfo, query or fragment
-MIN_SECRET_SCAN = 8  # a shorter secret would refuse an id it merely happens to be inside
 GUARD_MESSAGE = "a connection to a non-public address is refused"
 PUBLIC_REFUSAL = (
     "{host} is not a public address; under `network: public` (a build runner, `role: build`) the child reaches only public addresses. "
@@ -719,7 +718,7 @@ def secret_leaves(values: Iterable[Any]) -> list[str]:
             pending.extend((item, credential, False) for item in value)
         elif value is not None and not isinstance(value, bool):
             text = value if isinstance(value, str) else str(value)
-            if text and (top or credential or len(text) >= MIN_SECRET_SCAN):
+            if text and (top or credential or len(text) >= support.MIN_SECRET_SCAN):
                 leaves.append(text)
             if text[:1] in ("{", "["):  # an environment variable holds a table as JSON text: its values are secrets as well as the text
                 with contextlib.suppress(ValueError, RecursionError):
@@ -881,6 +880,7 @@ class ChildRun:
     streams: tuple[ChildStream, ...]
     credential: Mapping[str, Any] | None = None  # its `hosts` and optional `auth`
     preview: bool = False
+    forms: set[str] = field(default_factory=set)  # every form of its secrets, filled by its session; read at each use, since a token is issued mid-run
 
     @property
     def out_dir(self) -> Path:
@@ -1257,6 +1257,7 @@ class Sink:
     budget: Budget | None = None
     declared: Mapping[str, str] | None = None  # the columns a staged file types, and their types; the only ones it may carry unless `partial`
     partial: bool = False  # `declared` types some columns and the rest pass through as their values come
+    secrets: Collection[str] = ()  # the forms a staged value may not hold
     _count: int = 0
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
@@ -1282,11 +1283,22 @@ ARROW_TYPES = {
 }
 
 
-def rewrite_file(path: str, json_columns: set[str], target: Path, declared: Mapping[str, str] | None = None, partial: bool = False) -> Staged:
+def holds_secret(column: Any, pattern: str) -> bool:
+    """Whether a text or binary value of the column matches `pattern`; a type that cannot be read as bytes raises, so none is staged unread."""
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    if pa.types.is_primitive(column.type) or pa.types.is_decimal(column.type) or pa.types.is_null(column.type):  # numbers, booleans and times
+        return False
+    return pc.any(pc.match_substring_regex(column.cast(pa.large_binary()), pattern)).as_py() is True
+
+
+def rewrite_file(path: str, json_columns: set[str], target: Path, declared: Mapping[str, str] | None = None, partial: bool = False, secrets: Collection[str] = ()) -> Staged:
     """The normalized file without dlt's columns, written to its staging path with its JSON columns typed JSON.
 
     Given `declared` (column to Malloy type) it keeps only those columns, or with `partial` every column and types only those; each declared
-    column must already be its declared Arrow type, which `declared_item` and the dlt hints make so, and anything else is a type mismatch (it is never cast here)."""
+    column must already be its declared Arrow type, which `declared_item` and the dlt hints make so, and anything else is a type mismatch (it is never cast here).
+    A value that holds one of `secrets` is refused."""
     import pyarrow as pa
     import pyarrow.parquet as pq
 
@@ -1308,6 +1320,7 @@ def rewrite_file(path: str, json_columns: set[str], target: Path, declared: Mapp
         return pa.field(name, ARROW_TYPES[declared[name]](pa), True)
 
     out_schema = pa.schema([field_of(name) for name in keep])
+    pattern = "|".join(map(re.escape, secrets))
     with pq.ParquetWriter(target, out_schema) as writer:
         for batch in source.iter_batches(batch_size=REWRITE_BATCH_ROWS, columns=keep):
             columns = []
@@ -1317,6 +1330,8 @@ def rewrite_file(path: str, json_columns: set[str], target: Path, declared: Mapp
                     column = pa.ExtensionArray.from_storage(pa.json_(), column)
                 elif column.type != out_schema.field(name).type:
                     raise mismatch(f"column {name!r} holds a {column.type}, not a {declared[name]}")
+                if pattern and holds_secret(column, pattern):
+                    raise Refusal(f"a value of column {name!r} holds the sync's secret", None, "secret-in-rows")
                 columns.append(column)
             writer.write_batch(pa.RecordBatch.from_arrays(columns, schema=out_schema))
     return Staged(target, source.metadata.num_rows, {f.name: describe_type(f.type) for f in out_schema})
@@ -1326,6 +1341,8 @@ def stage_file(sink: Sink, path: str, json_columns: set[str], target: Path, rewr
     """`rewrite_file` under the run's byte budget: the input's size is reserved before the write, and the file's real size replaces it."""
     budget = sink.budget
     kwargs = {} if sink.declared is None else {"declared": sink.declared, **({"partial": True} if sink.partial else {})}
+    if sink.secrets:
+        kwargs["secrets"] = sink.secrets
     if budget is None:
         return rewrite(path, json_columns, target, **kwargs)
     reserved = budget.size_of(path)  # the output is this file less dlt's columns, and the file itself is in scratch until dlt deletes it
@@ -1456,6 +1473,19 @@ def declared_item(item: Any, declared: Mapping[str, str], normalize: Callable[[s
     raise mismatch(f"an item of type {kind.__name__} is not one this child converts to its declared types")
 
 
+def raw_names(item: Any) -> Iterator[str]:
+    """An item's field names as the source gave them; a field nested in one is in its JSON text, which the rows check reads."""
+    import pyarrow as pa
+
+    if isinstance(item, dict):
+        yield from map(str, item)
+    elif isinstance(item, (pa.Table, pa.RecordBatch)):
+        yield from item.schema.names
+    elif isinstance(item, list):
+        for entry in item:
+            yield from raw_names(entry)
+
+
 def extract_stream(
     resource: Any,
     stream: str,
@@ -1466,15 +1496,17 @@ def extract_stream(
     declared: Mapping[str, str] | None = None,
     partial: bool = False,
     hold: Callable[[Any], Any] | None = None,
+    secrets: Collection[str] = (),
 ) -> tuple[list[Staged], set[str]]:
     """Run the resource's items through a bare append resource and the destination; the staged files and the field names seen.
 
-    With `declared` (column name to Malloy type) only those fields are pulled, hinted with their types; with `partial` every field is pulled and only those are typed. `hold` drops rows from each typed item."""
+    With `declared` (column name to Malloy type) only those fields are pulled, hinted with their types; with `partial` every field is pulled and only those are typed. `hold` drops rows from each typed item.
+    A field name or staged value that holds one of `secrets` fails the pull."""
     import dlt
     import pyarrow as pa
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    sink = Sink(out_dir, prefix or stream, budget=budget, declared=declared, partial=partial)
+    sink = Sink(out_dir, prefix or stream, budget=budget, declared=declared, partial=partial, secrets=secrets)
     normalize = snake_case()
     seen: set[str] = set()
     counted = 0
@@ -1483,6 +1515,10 @@ def extract_stream(
     def rows() -> Iterator[Any]:
         nonlocal counted, items
         for item in resource:
+            if secrets:
+                names = "\0".join(raw_names(item))  # here, since dlt has snake-cased them by the time a file is written
+                if any(form in names for form in secrets):
+                    raise Refusal("a field name holds the sync's secret", None, "secret-in-rows")
             if counted < RENAME_SAMPLE_ROWS and isinstance(item, (dict, pa.Table, pa.RecordBatch)):
                 seen.update(item.schema.names if isinstance(item, (pa.Table, pa.RecordBatch)) else item)
                 counted += 1
@@ -1670,7 +1706,7 @@ Pull = Callable[[Pullable, tuple[Any, Any] | None, str], list[Staged]]
 
 def say(message: str, run: ChildRun | None) -> None:
     """A line on stderr, which the host discards or keeps in its debug log; a secret never reaches it."""
-    print(scrub(message, run.secrets.values() if run else ()), file=sys.stderr)
+    print(scrub(message, [*run.secrets.values(), *run.forms] if run else ()), file=sys.stderr)
 
 
 def read_source(run: ChildRun, on_module: Callable[[Any, str], None] | None = None) -> Any:
@@ -1698,21 +1734,16 @@ def plan_stream(name: str, matches: Sequence[Any], normalize: Callable[[str], st
         return error
 
 
-# The child takes a credential only once its rows are checked for the secret; a test sets this to reach the code behind the refusal.
-CREDENTIALS_SUPPORTED = False
-
-
 def open_source(run: ChildRun, normalize: Callable[[str], str]) -> Opened:
     """The run's built-in, its settings checked against its manifest, and its plan of the stream the run declares; the source is asked for nothing yet."""
-    if run.preview or (run.credential is not None and not CREDENTIALS_SUPPORTED):
-        # No secret may leave before the code that keeps it out of rows exists.
-        raise Refusal("this child cannot run a credential or a preview")
+    if run.preview:
+        raise Refusal("this child cannot run a preview")
     module = load_builtin(resolve_builtin(run.source))
     if run.credential is not None:
         kind = run.credential.get("auth", {}).get("type", "bearer")
         if kind not in module.MANIFEST.get("auth", ()):
             raise Refusal(f"{run.source} takes no {kind} credential", "name a credential whose auth.type the source takes")
-    session = load_credentials().CredentialSession(run.credential, run.secrets)
+    session = load_credentials().CredentialSession(run.credential, run.secrets, run.forms)
     settings = check_manifest(module.MANIFEST, run.settings, run.secrets)
     plan = module.plan(settings)
     (declared,) = module.MANIFEST["streams"]
@@ -1747,7 +1778,7 @@ def make_pull(run: ChildRun, workdir: Path, budget: Budget) -> Pull:
             apply_window(found.resource, found.facts.cursor_path, *window)
         # dlt's own directories stay in the workdir (`<staging.dir>/dlt` hosted), no deeper than the host removes.
         try:
-            files, _ = extract_stream(rows, found.spec.stream, run.out_dir, workdir / label, budget, label, stream.columns or None, stream.partial, hold)
+            files, _ = extract_stream(rows, found.spec.stream, run.out_dir, workdir / label, budget, label, stream.columns or None, stream.partial, hold, run.forms)
         finally:
             shutil.rmtree(workdir / label, ignore_errors=True)  # dlt's intermediate files: scratch holds at most one range's
         return files

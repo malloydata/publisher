@@ -5,7 +5,9 @@ present, to start the script from its own header); without them every test skips
 
     uv run --with dlt==1.33.0 --with pyarrow==26.0.1 python -m unittest dlt_child_contract_test
 """
+import base64
 import contextlib
+import functools
 import io
 import json
 import os
@@ -22,6 +24,7 @@ import unittest
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
+from urllib.parse import quote, quote_plus, urlencode
 
 import unittest.mock
 
@@ -60,6 +63,7 @@ def within(window, at):
 '''
 
 BUILTINS = {}
+TOKEN, ISSUED = "tok-0123456789abcdef", "issued-0123456789abcdef"  # a secret, and the access token the echo server issues
 
 BUILTINS["shop"] = '''
 from datetime import datetime, timedelta, timezone
@@ -147,6 +151,46 @@ def pull(request):
     error.response = type("Response", (), {"status_code": 401})()
     raise error
     yield {}
+'''
+
+BUILTINS["leaky"] = '''
+import json
+
+import pyarrow as pa
+
+MANIFEST, plan = source("rows", "replace", base={"type": "string"}, echo={"type": "string"}, shape={"type": "string"})
+MANIFEST["auth"] = ["bearer", "api_key", "http_basic", "oauth2_client_credentials", "url"]
+MANIFEST["secrets"] = {name: {"required": False} for name in ("token", "apiKey", "username", "password", "clientId", "clientSecret", "url")}
+COLUMNS = {
+    "large_string": lambda v: pa.array([v], pa.large_string()),
+    "string_view": lambda v: pa.array([v], pa.string_view()),
+    "dictionary": lambda v: pa.array([v]).dictionary_encode(),
+    "binary": lambda v: pa.array([("<" + v + ">").encode()], pa.binary()),
+    "json": lambda v: pa.ExtensionArray.from_storage(pa.json_(), pa.array([json.dumps({"k": v})])),
+    "struct": lambda v: pa.array([{"k": v}]),
+}
+
+
+def pull(request):
+    session = request.session.open()
+    answer = session.get(request.session.address(request.settings.get("base")))
+    sent = answer.request
+    value = {"auth": sent.headers.get("Authorization"), "key": sent.headers.get("X-Api-Key"), "url": sent.url, "path": sent.path_url, "none": "n"}[request.settings.get("echo", "none")]
+    shape = request.settings.get("shape", "text")
+    if shape == "status":
+        answer.raise_for_status()
+    elif shape == "quote":
+        raise ValueError(f"the paginator found no next page in {answer.text} for {dict(sent.headers)} {sent.url}")
+    elif shape == "next":
+        session.get(answer.json()["next"]).raise_for_status()
+        yield {"id": 2, "note": "n"}
+    elif shape in COLUMNS:
+        yield pa.table({"id": pa.array([1]), "note": COLUMNS[shape](value)})
+    elif shape == "arrow_field":
+        yield pa.table({"id": pa.array([1]), value: pa.array(["n"])})
+    else:
+        row = {"text": {"note": value}, "nested": {"note": {"sent": [value]}}, "nested_key": {"note": {value: 1}}, "field": {"note": "n", value: 1}}
+        yield [{"id": 1, **row["field"]}] if shape == "page" else {"id": 1, **row[shape]}
 '''
 
 BUILTINS["chatty"] = '''
@@ -586,7 +630,7 @@ class ChildContractTests(unittest.TestCase):
         self.assertEqual(products["ranges"], [{"range": 0, "from": None, "to": "2000-03-01T00:00:00Z"}])
         self.assertEqual(sum(o["rows"] for _, o in self.objects(events)), 3)
 
-    def test_a_credential_or_a_preview_fails_the_run_before_any_source_call_and_the_secret_goes_nowhere(self):
+    def test_a_preview_or_a_credential_the_source_takes_none_of_fails_the_run_before_any_source_call(self):
         marker = self.root / "pulled"
         for over in ({"credential": {"hosts": ["api.example.com"]}, "secrets": {"token": "SEKRET-VALUE"}}, {"preview": True}):
             with self.subTest(over=sorted(over)):
@@ -995,10 +1039,15 @@ class ChildContractTests(unittest.TestCase):
         self.addCleanup(mock.stop)
         return mock
 
-    def tls_mock(self, body):
+    def tls_server(self, respond):
         """An https server on loopback whose certificate the child trusts through REQUESTS_CA_BUNDLE."""
         key, cert = self.root / "key.pem", self.root / "cert.pem"
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"], check=True, capture_output=True)
+        mock = self.serve(Served(respond, str(cert), str(key)))
+        self.child_env["REQUESTS_CA_BUNDLE"] = str(cert)
+        return mock
+
+    def tls_mock(self, body):
         hits, queries = [], []
 
         def respond(path, query, headers):
@@ -1008,9 +1057,8 @@ class ChildContractTests(unittest.TestCase):
                 return 302, {"Location": mock.redirect}, b""
             return mock.status, {"Content-Type": "application/octet-stream"}, body
 
-        mock = self.serve(Served(respond, str(cert), str(key)))
+        mock = self.tls_server(respond)
         mock.hits, mock.queries, mock.status, mock.redirect = hits, queries, 200, None
-        self.child_env["REQUESTS_CA_BUNDLE"] = str(cert)
         return mock
 
     def url_files(self):
@@ -1207,6 +1255,114 @@ class ChildContractTests(unittest.TestCase):
         self.assertEqual([e["type"] for e in events], ["started", "finished"], stderr)
         self.assertEqual(events[-1], {"type": "finished", "outcome": "failed", "code": events[-1].get("code")})
         return events[-1]["code"], stderr
+
+    # --- a credential's secret, in what a run stages and what it says
+
+    def echo_server(self):
+        """A TLS server that issues `ISSUED` at /token, answers 400 with the request's headers at /fail, and else links to the next page with the query it was sent."""
+        hits = []
+
+        def respond(path, query, headers):
+            hits.append(path)
+            if path == "/token":
+                return 200, {}, json.dumps({"access_token": ISSUED, "expires_in": 3600}).encode()
+            if path == "/fail":
+                return 400, {}, json.dumps(headers).encode()
+            return 200, {}, json.dumps({} if path == "/page2" else {"next": f"{mock.base}/page2?{urlencode(query)}"}).encode()
+
+        mock = self.tls_server(respond)
+        mock.hits = hits
+        return mock
+
+    def leaky(self, mock, kind, secrets, *, echo="none", shape="text", location="query", path="/data", port=None):
+        auth = {"type": kind}
+        if kind == "api_key":
+            auth.update(name="api_key" if location == "query" else "X-Api-Key", location=location)
+        if kind == "oauth2_client_credentials":
+            auth["accessTokenUrl"] = f"{mock.base}/token"
+        base = f"https://127.0.0.1:{port}" if port else mock.base
+        settings = {"echo": echo, "shape": shape, **({} if kind == "url" else {"base": base + path})}
+        credential = {"hosts": [f"127.0.0.1:{port or mock.port}"], "auth": auth}
+        stream = self.column_stream("rows", [("id", "number"), ("note", "string")])
+        return self.run_to_end(self.run_input("leaky", streams=[stream], settings=settings, credential=credential, secrets=secrets))
+
+    def assert_not_said(self, stderr, secrets):
+        """No secret of the run is in `stderr`, as itself, percent-encoded, in a basic pair or as the token it was issued."""
+        values = [v for name, v in secrets.items() if name not in ("username", "clientId") or len(secrets) == 1]
+        if "username" in secrets:
+            values.append(base64.b64encode(f"{secrets['username']}:{secrets.get('password', '')}".encode()).decode())
+        if "clientSecret" in secrets:
+            values.append(ISSUED)
+        if "url" in secrets:
+            values.append(secrets["url"].split("/", 3)[3])
+        for value in values:
+            for form in (value, quote(value), quote(value, safe=""), quote_plus(value)):
+                self.assertNotIn(form, stderr)
+
+    def assert_secret_in_rows(self, events, stderr, secrets):
+        self.assertEqual([e["type"] for e in events], ["started", "planned", "stream_failed", "finished"], stderr)
+        self.assertEqual(events[2]["code"], "secret-in-rows", stderr)
+        self.assertEqual(list(self.out.iterdir()), [], "a file that holds the secret stays in staging")
+        self.assert_not_said(stderr, secrets)
+
+    def echoed_credentials(self, mock):
+        """Each auth type as (kind, secrets, where the built-in reads what was sent, the key's location)."""
+        return [
+            ("bearer", {"token": TOKEN}, "auth", "query"),
+            ("api_key", {"apiKey": TOKEN}, "key", "header"),
+            ("api_key", {"apiKey": "k3y 0123/+&=abc"}, "url", "query"),
+            ("http_basic", {"username": "user-0123456789", "password": "pass-0123456789"}, "auth", "query"),
+            ("http_basic", {"username": "key-0123456789abc"}, "auth", "query"),
+            ("oauth2_client_credentials", {"clientId": "client-0123456789", "clientSecret": "secret-0123456789"}, "auth", "query"),
+            ("url", {"url": f"{mock.base}/hook/{TOKEN}?sig=s3cret%20sig+x"}, "path", "query"),
+            ("url", {"url": f"{mock.base}/hook/{TOKEN}"}, "url", "query"),
+        ]
+
+    def test_each_auth_types_secret_echoed_in_a_row_fails_the_stream_and_stages_nothing(self):
+        mock = self.echo_server()
+        for kind, secrets, echo, location in self.echoed_credentials(mock):
+            with self.subTest(kind=kind, echo=echo, secrets=sorted(secrets)):
+                events, stderr = self.leaky(mock, kind, secrets, echo=echo, location=location)
+                self.assert_secret_in_rows(events, stderr, secrets)
+
+    def test_a_secret_anywhere_a_row_holds_text_or_in_a_field_name_fails_the_stream(self):
+        mock = self.echo_server()
+        for shape in ("nested", "nested_key", "field", "page", "arrow_field", "large_string", "string_view", "dictionary", "binary", "json", "struct"):
+            with self.subTest(shape=shape):
+                events, stderr = self.leaky(mock, "bearer", {"token": TOKEN}, echo="auth", shape=shape)
+                self.assert_secret_in_rows(events, stderr, {"token": TOKEN})
+        with self.subTest("a secret that JSON text escapes"):
+            secrets = {"token": 'tok"en\\0123456789'}
+            events, stderr = self.leaky(mock, "bearer", secrets, echo="auth", shape="nested")
+            self.assert_secret_in_rows(events, stderr, secrets)
+
+    def test_a_row_without_the_secret_and_a_next_link_that_echoes_it_are_staged(self):
+        mock = self.echo_server()
+        events, stderr = self.leaky(mock, "bearer", {"token": TOKEN})
+        self.assert_clean(events, stderr)
+        self.assertEqual(self.rows_by_stream(events), {"rows": [{"id": 1.0, "note": "n"}]})
+        del mock.hits[:]
+        events, stderr = self.leaky(mock, "api_key", {"apiKey": TOKEN}, shape="next")
+        self.assert_clean(events, stderr)
+        self.assertEqual(mock.hits, ["/data", "/page2"])
+        self.assertEqual(self.rows_by_stream(events), {"rows": [{"id": 2.0, "note": "n"}]})
+
+    def test_no_form_of_a_secret_reaches_stderr_through_an_error(self):
+        mock = self.echo_server()
+        with socket.socket() as closed:  # bound and never listening: a connect is refused
+            closed.bind(("127.0.0.1", 0))
+            port = closed.getsockname()[1]
+            cases = {f"paginator {kind} {location}": (kind, secrets, {"shape": "quote", "location": location}) for kind, secrets, _, location in self.echoed_credentials(mock)}
+            for name, path, extra in (("status", "/fail", {"shape": "status"}), ("refused connect", "/data", {"port": port})):
+                url = f"{mock.base if name == 'status' else f'https://127.0.0.1:{port}'}{'/fail' if name == 'status' else '/hook'}?sig=s3cret%20{TOKEN}"
+                cases[f"{name} api_key"] = ("api_key", {"apiKey": "k3y 0123/+&=abc"}, {"path": path, **extra})
+                cases[f"{name} url"] = ("url", {"url": url}, extra)
+            for name, (kind, secrets, options) in cases.items():
+                with self.subTest(name):
+                    events, stderr = self.leaky(mock, kind, secrets, **options)
+                    self.assertEqual([e.get("code") for e in events if e["type"] == "stream_failed"], ["source-error"], stderr)
+                    self.assertIn("***", stderr, "the error did not quote the secret, so this proves nothing")
+                    self.assert_not_said(stderr, secrets)
 
     def test_a_built_in_whose_setting_the_manifest_refuses_fails_the_run_source_error_naming_the_key_and_never_the_value(self):
         https = "https://127.0.0.1/data"
@@ -1466,6 +1622,35 @@ class RewriteFileTests(unittest.TestCase):
             with self.assertRaises(dlt_sync.Refusal) as raised:
                 dlt_sync.rewrite_file(path, set(), Path(tmp, "out.parquet"), {"flag": "boolean"})
             self.assertEqual(raised.exception.code, "type-mismatch")
+
+    def test_the_rows_check_reads_every_text_and_binary_column_of_every_batch(self):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        secret, rows = "sekret-value-é123", dlt_sync.REWRITE_BATCH_ROWS + 1
+        last = ["clean"] * (rows - 1) + [secret]  # in the second batch only
+        columns = {
+            "string": pa.array(last),
+            "large_string": pa.array(last, pa.large_string()),
+            "string_view": pa.array(last, pa.string_view()),
+            "binary": pa.array([v.encode() for v in last], pa.binary()),
+            "large_binary": pa.array([v.encode() for v in last], pa.large_binary()),
+            "binary_view": pa.array([v.encode() for v in last], pa.binary_view()),
+            "fixed_size_binary": pa.array([v.encode().ljust(len(secret.encode())) for v in last], pa.binary(len(secret.encode()))),
+            "dictionary": pa.array(last).dictionary_encode(),
+            "json": pa.ExtensionArray.from_storage(pa.json_(), pa.array([f'"{v}"' for v in last])),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            for kind, column in columns.items():
+                with self.subTest(kind):
+                    path, out = str(Path(tmp, f"{kind}.in")), Path(tmp, f"{kind}.out")
+                    pq.write_table(pa.table({"id": pa.array([1.0] * rows), "c": column}), path)
+                    check = functools.partial(dlt_sync.rewrite_file, path, set(), out, {"id": "number"}, True)
+                    self.assertEqual(check({"another-secret"}).rows, rows)
+                    with self.assertRaises(dlt_sync.Refusal) as raised:
+                        check({secret})
+                    self.assertEqual(raised.exception.code, "secret-in-rows")
+                    self.assertNotIn(secret, str(raised.exception))
 
 
 @unittest.skipUnless(DLT_AT_PINS, "needs dlt and pyarrow at the script's pins")

@@ -24,6 +24,7 @@ MANIFEST_TYPES = {"string": str, "object": dict, "boolean": bool, "integer": int
 NESTED_SLICE_BYTES = 1 << 20
 # Arrow bytes of the nested values of one row that can be converted.
 MAX_NESTED_ROW_BYTES = 16 << 20
+MIN_SECRET_SCAN = 8  # a shorter secret would refuse an id it merely happens to be inside
 
 
 class Refusal(Exception):
