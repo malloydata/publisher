@@ -8,8 +8,11 @@
 
 `MANIFEST` states the settings and their defaults, `plan` the stream's and `pull` reads it. The stream is always `file`. A query in `settings.url` is refused, since settings are read back and logged. A csv and a json file are read as UTF-8.
 
+A column declared a string is the file's text: a csv field as it is written, a blank one `''`, any other value by `dlt_sync_support.text_of`. Any
+other column has one type over the whole file. An xlsx formula is the value saved beside it, NULL where the program that wrote the file saved none.
+
 Fields that are one column as dlt normalises names (`a__b` and `a_b`, `Amount` and `amount`, `id` twice) are told apart by
-a suffix, and a pull whose type declares that column is refused, so it never picks one of them. A key repeated inside one
+a suffix, and a pull whose type declares that column is refused, so it never picks one of them, as is a file that holds none of the declared columns. A key repeated inside one
 JSON object is its last value, as JSON parsers read it.
 
 The child parses internet bytes so the Publisher server never does; a source parquet is read and re-written, never
@@ -39,6 +42,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path, PurePosixPath
+from types import MappingProxyType
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
@@ -52,6 +56,8 @@ import requests
 from defusedxml import ElementTree as defused_xml
 from defusedxml.common import DefusedXmlException
 from dlt.common.normalizers.naming.snake_case import NamingConvention
+
+Refusal = dlt_sync_support.Refusal
 
 # What `dlt_sync.py manifest` prints and a run's settings are checked against; every default the read applies is stated here.
 # The address is in `settings.url` or, when it needs a token in its query, `secrets.url`.
@@ -133,18 +139,15 @@ TIMEOUT = (10, 60)
 # at most 15 significant digits, which a double always keeps, so only a count at or past it is tested one value at a time.
 _EXACT_TICKS = 10**15
 _EXPONENT = {"s": 0, "ms": 3, "us": 6, "ns": 9}
-# What the child reports for each reason: a size, and a width past the column cap, park, as do a refused credential and a file the source will not serve; an unreadable or unreachable one backs off as source-error.
-CHILD_CODES = {"stream-too-large": "stream-too-large", "CREDENTIAL_REJECTED": "credential-rejected", "SOURCE_INACCESSIBLE": "source-inaccessible"}
 
 
-class StreamFailure(Exception):
-    """The file cannot be read; `code` says why for a test or a log, and the text never carries the URL."""
+def _too_large(message: str, fix: str = "publish a smaller file") -> Refusal:
+    """A file past a cap, which the child parks: the same file is too large next time."""
+    return Refusal(message, fix, "stream-too-large")
 
-    def __init__(self, code: str, detail: str = "", fix: str | None = None) -> None:
-        super().__init__(f"{code}: {detail}" if detail else code)
-        self.code = code
-        self.fix = fix  # what the child prints as the fix, in place of its "run again" for a failure it cannot explain
-        self.child_code = CHILD_CODES.get(code, "source-error")
+
+def _too_wide(most: int) -> Refusal:
+    return _too_large(f"the file has over {most} columns", "publish a file with fewer columns")
 
 
 @dataclass(frozen=True)
@@ -162,7 +165,7 @@ def file_format(url: str, content_type: str) -> str:
     """The format a file with no `settings.format` is read as: by its path's extension, else its content type."""
     kind = _SUFFIXES.get(PurePosixPath(urlsplit(url).path).suffix.lower()) or _CONTENT_TYPES.get(content_type.partition(";")[0].strip().lower())
     if kind is None:
-        raise StreamFailure("SOURCE_UNREADABLE", "the file's format is not in its url or its content type", "set settings.format")
+        raise Refusal("the file's format is not in its url or its content type", "set settings.format")
     return kind
 
 
@@ -171,7 +174,7 @@ def check_url(url: str) -> str:
     try:
         parsed = dlt_sync_credentials.parse_address(url)
     except ValueError:
-        raise StreamFailure("SOURCE_UNREADABLE") from None
+        raise Refusal("the url, or one it redirects to, is not a well-formed https url", "check the url") from None
     return str(parsed.url)
 
 
@@ -179,9 +182,6 @@ def _session(credential: Any = None) -> requests.Session:
     # No status is retried: urllib3 drains a failed body whole before it retries, and a 429 or 5xx is the next run's to retry. Only connects and reads are.
     retries = {"total": 3, "backoff_factor": 1, "allowed_methods": ("GET",), "respect_retry_after_header": False}
     return (credential or dlt_sync_credentials.CredentialSession()).open(retries=retries)
-
-
-_REFUSALS = {"credential-rejected": "CREDENTIAL_REJECTED", "source-inaccessible": "SOURCE_INACCESSIBLE"}
 
 
 def download(url: str, dest: Path, max_bytes: int, session: Any = None, params: Mapping[str, str] | None = None) -> str:
@@ -202,26 +202,24 @@ def download(url: str, dest: Path, max_bytes: int, session: Any = None, params: 
                 if response.is_redirect:
                     location = response.headers.get("Location")
                     if not location:
-                        raise StreamFailure("SOURCE_UNREADABLE")
+                        raise Refusal(f"the source answered {response.status_code}, a redirect that names no url")
                     # The adapter alone leaves Set-Cookie on the response, so the jar takes it as `Session.send` would, for the next hop.
                     requests.cookies.extract_cookies_to_jar(session.cookies, prepared, response.raw)
                     current = urljoin(current, location)
                     continue
                 # A 206 or any other success that is not a 200 is not the whole file.
                 if response.status_code != 200:
-                    code = dlt_sync_support.http_code(response.status_code, response.headers)
-                    transient = response.status_code in (403, 429) or response.status_code >= 500  # a 403 that is no refusal is a rate limit
-                    raise StreamFailure(_REFUSALS.get(code, "TRANSIENT_UPSTREAM" if transient else "SOURCE_UNREADABLE"))
+                    raise Refusal(f"the source answered {response.status_code}, not a 200 with the file", None, dlt_sync_support.http_code(response.status_code, response.headers))
                 declared = response.headers.get("Content-Length") or "0"
                 # A length that is no count of bytes is ignored, as urllib3 does; the byte count below still holds the cap.
                 if declared.isascii() and declared.isdigit() and int(declared) > max_bytes:
-                    raise StreamFailure("stream-too-large")
+                    raise _too_large(f"the file is over {max_bytes >> 20} MiB")
                 written = checked = 0
                 with open(dest, "wb") as out:
                     for chunk in response.iter_content(DOWNLOAD_CHUNK):
                         written += len(chunk)
                         if written > max_bytes or response.raw.tell() > max_bytes:
-                            raise StreamFailure("stream-too-large")
+                            raise _too_large(f"the file is over {max_bytes >> 20} MiB")
                         out.write(chunk)
                         if written - checked >= DOWNLOAD_CHECK_BYTES:
                             out.flush()  # the check counts bytes on disk
@@ -229,9 +227,9 @@ def download(url: str, dest: Path, max_bytes: int, session: Any = None, params: 
                             dlt_sync_support.staging_check()
                 dlt_sync_support.staging_check()  # the bytes since the last check
                 return response.headers.get("Content-Type", "")
-        except requests.RequestException:
-            raise StreamFailure("TRANSIENT_UPSTREAM") from None
-    raise StreamFailure("SOURCE_UNREADABLE")
+        except requests.RequestException as error:  # its text holds the url
+            raise Refusal(f"the file could not be downloaded whole ({type(error).__name__})", "run again: this may pass on its own") from None
+    raise Refusal(f"the url redirects more than {MAX_REDIRECTS} times", "set url to where it ends")
 
 
 def virtual_size() -> int | None:
@@ -283,38 +281,55 @@ def pull(request: dlt_sync_support.PullRequest, limits: Limits = Limits()) -> It
             try:
                 content_type = download(address, path, limits.urlMaxBytes, _session(credential), settings.get("params"))
                 kind = settings.get("format") or file_format(address, content_type)
-                yield from batches(path, {**settings, "format": kind}, limits, request.columns)
+                yield from batches(path, {**settings, "format": kind}, limits, request.columns, request.preview)
             except MemoryError:
-                raise StreamFailure("stream-too-large") from None
+                raise _too_large(f"reading the file takes over {MEMORY_BYTES >> 20} MiB of memory") from None
     finally:
         path.unlink(missing_ok=True)
 
 
-def batches(path: Path, settings: Mapping[str, Any], limits: Limits, declared: Collection[str] = ()) -> Iterator[pa.RecordBatch]:
-    """The file's arrow batches, columns named by `_names`; decoded bytes past `limits.urlMaxBytes` are stream-too-large."""
+def batches(path: Path, settings: Mapping[str, Any], limits: Limits, declared: Mapping[str, str] = MappingProxyType({}), preview: bool = False) -> Iterator[pa.RecordBatch]:
+    """The file's arrow batches, columns named by `_names`; decoded bytes past `limits.urlMaxBytes` are stream-too-large.
+
+    A column `declared` a string is read as text, any other by a type that suits its values. A file with none of the declared columns is refused, but in a `preview`."""
     options = _options(settings)
     decoded = 0
-    for batch in _READERS[settings["format"]](path, options, limits, declared):
+    for batch in _READERS[settings["format"]](path, options, limits, declared, bool(declared) and not preview):
         decoded += batch.nbytes
         if decoded > limits.urlMaxBytes:
-            raise StreamFailure("stream-too-large")
-        yield batch.rename_columns(_names(batch.schema.names, declared))
+            raise _too_large(f"the file's values are over {limits.urlMaxBytes >> 20} MiB decoded")
+        yield batch
 
 
-def _csv(path: Path, options: dict[str, Any], limits: Limits, _declared: Collection[str]) -> Iterator[pa.RecordBatch]:
+def _is_text(name: str, declared: Mapping[str, str]) -> bool:
+    return declared.get(_NAMING.normalize_identifier(name)) == "string"
+
+
+def _require_a_declared(names: Iterable[str], declared: Collection[str], what: str = "the file") -> None:
+    if not any(_NAMING.normalize_identifier(name) in declared for name in names):
+        raise Refusal(f"{what} holds none of the declared columns", "declare columns the file has, and check its format and options", "type-mismatch")
+
+
+def _csv(path: Path, options: dict[str, Any], limits: Limits, declared: Mapping[str, str], must_match: bool) -> Iterator[pa.RecordBatch]:
     header, skip, delimiter = options["header"], options["skip"], options["delimiter"]
-    if _csv_width(path, skip, delimiter) > limits.maxColumns:
-        raise StreamFailure("stream-too-large")
+    width = _csv_width(path, skip, delimiter)
+    if width > limits.maxColumns:
+        raise _too_wide(limits.maxColumns)
+    with open(path, "ab") as file:  # a last row of blank fields for `_csv_strings`: arrow reads on to it only from outside a quoted field
+        file.write(b'\n""' + delimiter.encode() * (width - 1))
     read = pacsv.ReadOptions(block_size=READ_BLOCK, skip_rows=skip, autogenerate_column_names=not header, use_threads=False)
     parse = pacsv.ParseOptions(delimiter=delimiter, newlines_in_values=True)  # else a read block ends at any raw newline, quoted or not
     try:
-        names = _csv_names(path, read, parse)
-        types = _csv_types(path, read, parse, names)
-        for batch in _csv_strings(path, read, parse, names):
-            converted = pa.RecordBatch.from_arrays([c if t is None else _csv_convert(c, t) for c, t in zip(batch.columns, types, strict=True)], names=names)
-            yield converted if header else converted.rename_columns(_names([None] * len(names)))
-    except pa.ArrowInvalid:
-        raise StreamFailure("SOURCE_UNREADABLE") from None
+        written = _csv_names(path, read, parse)
+        names = _names(written if header else [None] * len(written), declared)
+        if must_match:
+            _require_a_declared(names, declared)
+        types = _csv_types(path, read, parse, written, [_is_text(name, declared) for name in names])
+        types = [None if kind == pa.null() and _NAMING.normalize_identifier(name) not in declared else kind for name, kind in zip(names, types, strict=True)]  # a preview shows a blank as text holds it
+        for batch in _csv_strings(path, read, parse, written):
+            yield pa.RecordBatch.from_arrays([c if t is None else _csv_convert(c, t) for c, t in zip(batch.columns, types, strict=True)], names=names)
+    except pa.ArrowInvalid:  # its text quotes the row
+        raise Refusal("the file is not the CSV its options describe: a row is not as wide as the first, a quote is not closed, or a byte is not UTF-8", "check options.delimiter, options.skip and the file") from None
 
 
 def _csv_names(path: Path, read: pacsv.ReadOptions, parse: pacsv.ParseOptions) -> list[str]:
@@ -325,12 +340,22 @@ def _csv_names(path: Path, read: pacsv.ReadOptions, parse: pacsv.ParseOptions) -
 
 
 def _csv_strings(path: Path, read: pacsv.ReadOptions, parse: pacsv.ParseOptions, names: list[str]) -> Iterator[pa.RecordBatch]:
-    """The file's batches with every column as raw text: arrow's first-block guess at a column's type cannot fail a later value."""
+    """The file's batches with every column as raw text: arrow's first-block guess at a column's type cannot fail a later value.
+
+    The last row is the blank one `_csv` added, and is left out; where it is not there, a quoted field the file never closes has taken it."""
     convert = pacsv.ConvertOptions(column_types=dict.fromkeys(names, pa.string()), strings_can_be_null=False)
     with pacsv.open_csv(path, read_options=read, parse_options=parse, convert_options=convert) as reader:
         if any(field.type != pa.string() for field in reader.schema):
             raise RuntimeError("a csv column was left to arrow's inference")
-        yield from reader
+        last = None
+        for batch in reader:
+            if batch.num_rows:
+                if last:
+                    yield last
+                last = batch
+        if last is None or any(column[-1].as_py() for column in last.columns):
+            raise Refusal("the file ends inside a quoted field, so its rows are not all there or a quote is not closed", "close the quote, or run again once the file is whole")
+        yield last.slice(0, last.num_rows - 1)
 
 
 # The types a csv column may take, in the order it takes the first that every value in the file suits; text when none does. A zoned and a naive
@@ -343,9 +368,9 @@ _CSV_TRUE = pa.array(["true", "True", "TRUE", "1"])
 _CSV_FALSE = pa.array(["false", "False", "FALSE", "0"])
 
 
-def _csv_types(path: Path, read: pacsv.ReadOptions, parse: pacsv.ParseOptions, names: list[str]) -> list[pa.DataType | None]:
-    """Each column's type over the whole file, None for text; a candidate falls out at its first batch that does not suit it."""
-    standing = [list(_CSV_TYPES) for _ in names]
+def _csv_types(path: Path, read: pacsv.ReadOptions, parse: pacsv.ParseOptions, names: list[str], texts: list[bool]) -> list[pa.DataType | None]:
+    """Each column's type over the whole file, None for text, which one of `texts` is; a candidate falls out at its first batch that does not suit it."""
+    standing = [[] if text else list(_CSV_TYPES) for text in texts]
     for batch in _csv_strings(path, read, parse, names):
         for i, column in enumerate(batch.columns):
             kept: list[pa.DataType] = []
@@ -423,17 +448,20 @@ def _csv_width(path: Path, skip: int, delimiter: str) -> int:
     csv.field_size_limit(max(csv.field_size_limit(), CSV_PROBE_BYTES))
     rows = list(itertools.islice((row for row in csv.reader(lines, delimiter=delimiter) if row), 2))
     if not rows or (truncated and len(rows) < 2):
-        raise StreamFailure("SOURCE_UNREADABLE")
+        raise Refusal("the file has no first row to count the columns of" if not rows else f"the file's first row is over {CSV_PROBE_BYTES >> 20} MiB", "check options.skip, options.delimiter and the file")
     return len(rows[0])
 
 
-def _parquet(path: Path, _options: dict[str, Any], limits: Limits, _declared: Collection[str]) -> Iterator[pa.RecordBatch]:
+def _parquet(path: Path, _options: dict[str, Any], limits: Limits, declared: Mapping[str, str], must_match: bool) -> Iterator[pa.RecordBatch]:
     if _footer_bytes(path) > PARQUET_FOOTER_MAX_BYTES:
-        raise StreamFailure("stream-too-large")
+        raise _too_large(f"the parquet footer is over {PARQUET_FOOTER_MAX_BYTES >> 20} MiB")
     file = pq.ParquetFile(path)
     # Top-level fields, as the sink counts them: a nested column is one JSON column, not its leaves.
     if len(file.schema_arrow) > limits.maxColumns:
-        raise StreamFailure("stream-too-large")
+        raise _too_wide(limits.maxColumns)
+    names = _names(file.schema_arrow.names, declared)
+    if must_match:
+        _require_a_declared(names, declared)
     pending: list[pa.RecordBatch] = []
     size = rows = 0
     for raw in file.iter_batches(batch_size=PARQUET_DECODE_ROWS, use_threads=False):
@@ -441,18 +469,17 @@ def _parquet(path: Path, _options: dict[str, Any], limits: Limits, _declared: Co
             pending.append(batch)
             size, rows = size + batch.nbytes, rows + batch.num_rows
             if size >= BATCH_BYTES or rows >= BATCH_ROWS:
-                yield pa.concat_batches(pending)
+                yield pa.concat_batches(pending).rename_columns(names)
                 pending, size, rows = [], 0, 0
     if pending:
-        yield pa.concat_batches(pending)
+        yield pa.concat_batches(pending).rename_columns(names)
 
 
 def _seconds_of(ticks: int, exponent: int, name: str) -> float:
     """`ticks / 10**exponent` seconds, refused unless the double's shortest decimal is the duration in the file; `repr` is a function of the double, so no two accepted values share one."""
     seconds = ticks / 10**exponent
     if abs(ticks) >= _EXACT_TICKS and Decimal(repr(seconds)) != Decimal(ticks).scaleb(-exponent):
-        raise StreamFailure(
-            "SOURCE_UNREADABLE",
+        raise Refusal(
             f"column {name!r} holds a duration that a double of seconds cannot hold exactly",
             "store the column in the file as text, or as a whole number of seconds, milliseconds or microseconds",
         )
@@ -485,13 +512,16 @@ def _footer_bytes(path: Path) -> int:
     return int.from_bytes(tail[:4], "little") if tail[4:] == b"PAR1" else 0
 
 
-def _json(path: Path, _options: dict[str, Any], limits: Limits, declared: Collection[str]) -> Iterator[pa.RecordBatch]:
+def _json(path: Path, _options: dict[str, Any], limits: Limits, declared: Mapping[str, str], must_match: bool) -> Iterator[pa.RecordBatch]:
     with open(path, "rb") as probe:
         head = probe.read(DOWNLOAD_CHUNK).removeprefix(codecs.BOM_UTF8).lstrip()
         while not head and (chunk := probe.read(DOWNLOAD_CHUNK)):
             head = chunk.lstrip()
     read = _array_rows if head.startswith(b"[") else _ndjson_rows
-    yield from _row_batches(lambda: read(path), limits.maxColumns, declared)
+    yield from _row_batches(lambda: read(path), limits.maxColumns, declared, must_match)
+
+
+_LARGE_VALUE = f"one JSON object or line is over {MAX_OBJECT_BYTES >> 20} MiB"
 
 
 def _ndjson_rows(path: Path) -> Iterator[tuple[dict[str, Any], int]]:
@@ -499,10 +529,10 @@ def _ndjson_rows(path: Path) -> Iterator[tuple[dict[str, Any], int]]:
     with open(path, "rb") as handle:
         while line := handle.readline(MAX_OBJECT_BYTES + 1):
             if len(line) > MAX_OBJECT_BYTES:
-                raise StreamFailure("stream-too-large")
+                raise _too_large(_LARGE_VALUE)
             if not line.strip():
                 continue
-            row = json.loads(line, parse_float=dlt_sync_support.exact_float)
+            row = json.loads(line, parse_float=dlt_sync_support.exact_float, parse_constant=dlt_sync_support.refuse_constant)
             if not isinstance(row, dict):
                 raise ValueError("a line is not an object")
             yield row, len(line)
@@ -510,7 +540,7 @@ def _ndjson_rows(path: Path) -> Iterator[tuple[dict[str, Any], int]]:
 
 def _array_rows(path: Path) -> Iterator[tuple[dict[str, Any], int]]:
     """The objects of a top-level JSON array with their text sizes, decoded one at a time."""
-    decoder = json.JSONDecoder(parse_float=dlt_sync_support.exact_float)
+    decoder = json.JSONDecoder(parse_float=dlt_sync_support.exact_float, parse_constant=dlt_sync_support.refuse_constant)
     buffer, pos, started = "", 0, False
     with open(path, encoding="utf-8-sig") as handle:
 
@@ -553,14 +583,14 @@ def _array_rows(path: Path) -> Iterator[tuple[dict[str, Any], int]]:
                 # A value cut off by the end of a full buffer is too large; a syntax error before that, or a file that ends first, is malformed.
                 cut_off = error.msg.startswith("Unterminated string") or error.pos >= len(buffer) - 8
                 if len(buffer) - pos >= MAX_OBJECT_BYTES + DOWNLOAD_CHUNK and cut_off:
-                    raise StreamFailure("stream-too-large") from None
+                    raise _too_large(_LARGE_VALUE) from None
                 if not more():
                     raise
                 continue
             if not isinstance(row, dict):
                 raise ValueError("the array holds a value that is not an object")
             if end - pos > MAX_OBJECT_BYTES:
-                raise StreamFailure("stream-too-large")
+                raise _too_large(_LARGE_VALUE)
             yield row, end - pos
             expect, pos = "comma", end
         # Nothing but whitespace may follow the array.
@@ -603,7 +633,7 @@ def _key_types(rows: Iterable[tuple[dict[str, Any], int]], max_columns: int) -> 
             held = kinds.get(key)
             if held is None:
                 if len(kinds) >= max_columns:
-                    raise StreamFailure("stream-too-large")
+                    raise _too_wide(max_columns)
                 held = kinds[key] = set()
             if value is None:
                 continue
@@ -618,10 +648,10 @@ def _key_types(rows: Iterable[tuple[dict[str, Any], int]], max_columns: int) -> 
 
 
 def _key_type(kinds: set[Any], low: int, high: int) -> pa.DataType:
-    """The type of a key from the kinds of value it holds: null for none, JSON for a nested value, and text for a set of kinds no one type holds."""
+    """The type of a key from the kinds of value it holds: null for none, JSON for nested values, and text for a set of kinds no one type holds."""
     if not kinds:
         return pa.null()
-    if dict in kinds or list in kinds:
+    if kinds <= {dict, list}:
         return pa.json_()
     # As the csv reader does: an int a double cannot hold exactly (a declared `number` is one) is an identifier.
     if int in kinds and max(-low, high) > 1 << 53:
@@ -629,30 +659,40 @@ def _key_type(kinds: set[Any], low: int, high: int) -> pa.DataType:
     return _KINDS_TYPES.get(frozenset(kinds), pa.string())
 
 
+def _micros(value: timedelta) -> int:
+    return (value.days * 86400 + value.seconds) * 10**6 + value.microseconds
+
+
 def _column(values: list[Any], kind: pa.DataType, name: str = "") -> pa.Array:
     """The values as `kind`; a value that is not one raises, since the file was walked for the kind."""
     if kind == pa.json_():
         return dlt_sync_support.json_text(values)
     if kind == pa.string():
-        return pa.array([None if v is None else str(v).lower() if type(v) is bool else str(v) for v in values], type=pa.string())
+        values = [_seconds_of(_micros(v), 6, name) if type(v) is timedelta else v for v in values]
+        return pa.array([None if v is None else dlt_sync_support.text_of(v) for v in values], type=pa.string())
     if kind == _TIMESTAMP:
         values = [datetime.combine(v, time()) if type(v) is date else v for v in values]
     if kind == _DURATION:
-        micros = ((v.days * 86400 + v.seconds) * 10**6 + v.microseconds if v is not None else None for v in values)
-        return pa.array([None if n is None else _seconds_of(n, 6, name) for n in micros], pa.float64())
+        return pa.array([None if v is None else _seconds_of(_micros(v), 6, name) for v in values], pa.float64())
     return pa.array(values, type=kind)
 
 
-def _row_batches(rows: Callable[[], Iterable[tuple[dict[str, Any], int]]], max_columns: int, declared: Collection[str]) -> Iterator[pa.RecordBatch]:
-    """Batches of up to BATCH_ROWS rows or BATCH_BYTES of their sizes, each key typed over the whole file.
+def _row_batches(rows: Callable[[], Iterable[tuple[dict[str, Any], int]]], max_columns: int, declared: Mapping[str, str], must_match: bool = False) -> Iterator[pa.RecordBatch]:
+    """Batches of up to BATCH_ROWS rows or BATCH_BYTES of their sizes, each key typed over the whole file, or text where its column is declared a string.
+
+    With `must_match`, a row with none of the declared columns is refused.
 
     `rows` is read twice, once to type the keys and check their count and once to build, so a row late in the file cannot change a column's type.
     """
     types = _key_types(rows(), max_columns)
     named = dict(zip(types, _names(types, declared), strict=True))
+    types = {key: pa.string() if _is_text(named[key], declared) else kind for key, kind in types.items()}
+    wanted = {key for key, name in named.items() if _NAMING.normalize_identifier(name) in declared}
     chunk: list[dict[str, Any]] = []
     size = 0
     for row, nbytes in rows():
+        if must_match and wanted.isdisjoint(row):
+            _require_a_declared((), declared, "a row")
         chunk.append(row)
         size += nbytes
         if len(chunk) >= BATCH_ROWS or size >= BATCH_BYTES:
@@ -667,24 +707,24 @@ def _batch(rows: list[dict[str, Any]], named: dict[str, str], types: dict[str, p
     return pa.RecordBatch.from_arrays([_column([row.get(key) for row in rows], types[key], key) for key in keys], names=[named[key] for key in keys])
 
 
-def _xlsx(path: Path, options: dict[str, Any], limits: Limits, declared: Collection[str]) -> Iterator[pa.RecordBatch]:
+def _xlsx(path: Path, options: dict[str, Any], limits: Limits, declared: Mapping[str, str], must_match: bool) -> Iterator[pa.RecordBatch]:
     import openpyxl
     from openpyxl.xml.constants import ARC_STYLE
 
     # openpyxl parses with defusedxml when it is installed; without it the workbook's XML is not hardened.
     if not openpyxl.DEFUSEDXML:
-        raise StreamFailure("SOURCE_UNREADABLE")
+        raise Refusal("an xlsx is not read without defusedxml", "install the script's pinned dependencies")
     with zipfile.ZipFile(path) as archive:
         members = archive.infolist()
         if sum(member.file_size for member in members) > limits.urlMaxBytes:
-            raise StreamFailure("stream-too-large")
+            raise _too_large(f"the workbook is over {limits.urlMaxBytes >> 20} MiB unzipped")
         whole = _shared_strings_parts(archive) | {ARC_STYLE}
         if any(member.file_size > XLSX_PART_MAX_BYTES for member in members if member.filename in whole):
-            raise StreamFailure("stream-too-large")
-    yield from _row_batches(lambda: _xlsx_rows(path, options, declared), limits.maxColumns, declared)
+            raise _too_large(f"the workbook's shared strings or styles are over {XLSX_PART_MAX_BYTES >> 20} MiB")
+    yield from _row_batches(lambda: _xlsx_rows(path, options, declared, must_match), limits.maxColumns, declared)
 
 
-def _xlsx_rows(path: Path, options: dict[str, Any], declared: Collection[str]) -> Iterator[tuple[dict[str, Any], int]]:
+def _xlsx_rows(path: Path, options: dict[str, Any], declared: Collection[str], must_match: bool) -> Iterator[tuple[dict[str, Any], int]]:
     """The sheet's rows keyed by column name with their sizes; opened afresh by each caller, since a read-only workbook streams its sheet once."""
     import openpyxl
 
@@ -716,6 +756,8 @@ def _xlsx_rows(path: Path, options: dict[str, Any], declared: Collection[str]) -
                     width = len(row) - next(i for i, cell in enumerate(reversed(row)) if cell is not None)
                     names = _names(header + [None] * (width - len(header)), declared)
                 yield dict(zip(names, row, strict=False)), _cells_bytes(row)
+            if must_match:  # here, once the widest row has named every column
+                _require_a_declared(names, declared)
         finally:
             workbook.close()
 
@@ -725,10 +767,10 @@ def _bounded_rows(rows: Iterator[tuple[Any, ...]]) -> Iterator[tuple[Any, ...]]:
     cells = 0
     for count, row in enumerate(rows, 1):
         if count > XLSX_MAX_ROWS:
-            raise StreamFailure("SOURCE_UNREADABLE")
+            raise Refusal(f"the sheet has over {XLSX_MAX_ROWS} rows, more than Excel allows", "publish the file as CSV or Parquet")
         cells += len(row)
         if cells > XLSX_MAX_CELLS:
-            raise StreamFailure("stream-too-large")
+            raise _too_large(f"the sheet has over {XLSX_MAX_CELLS} cells")
         yield row
 
 
@@ -739,11 +781,11 @@ def _shared_strings_parts(archive: zipfile.ZipFile) -> set[str]:
     except KeyError:
         return set()
     if info.file_size > XLSX_CONTENT_TYPES_MAX_BYTES:
-        raise StreamFailure("stream-too-large")
+        raise _too_large(f"the workbook's list of parts is over {XLSX_CONTENT_TYPES_MAX_BYTES >> 20} MiB")
     try:
         root = defused_xml.fromstring(archive.read(info))
     except (defused_xml.ParseError, DefusedXmlException):
-        raise StreamFailure("SOURCE_UNREADABLE") from None
+        raise Refusal("the workbook's list of parts is not XML that is safe to read", "save the workbook again from Excel") from None
     return {
         element.get("PartName", "")[1:]
         for element in root
@@ -773,7 +815,7 @@ def _names(header: Iterable[Any], declared: Collection[str] = ()) -> list[str]:
         written = raw if raw.strip() else name
         normal = _NAMING.normalize_identifier(name)
         if normal in taken and normal in declared:
-            raise dlt_sync_support.Refusal(f"two fields in the file are both the column {normal}: `{taken[normal]}` and `{written}`", "rename one in the file", "type-mismatch")
+            raise Refusal(f"two fields in the file are both the column {normal}: `{taken[normal]}` and `{written}`", "rename one in the file", "type-mismatch")
         while normal in taken:
             name = f"{name}_{i}"
             normal = _NAMING.normalize_identifier(name)

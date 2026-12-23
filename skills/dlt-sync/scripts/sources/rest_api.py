@@ -517,10 +517,6 @@ def _list_walked(path: Any) -> Any:
     return path.left if isinstance(path.right, Wildcard) else _list_walked(path.left)
 
 
-def _refuse_constant(name: str) -> Any:
-    raise ValueError(f"{name} is not JSON")
-
-
 def _page_check(selector: Any, missing_is_empty: bool) -> Any:
     """A response hook that parses a page and fails one where `selector` finds nothing, which dlt reads as an empty one, or misses an element of its list.
 
@@ -537,7 +533,7 @@ def _page_check(selector: Any, missing_is_empty: bool) -> Any:
             raise Refusal(f"the source answered {response.status_code}, which is not a page")
         try:
             # A number a double would round stays as written.
-            body = json.loads(response.content.decode("utf-8-sig"), parse_float=dlt_sync_support.exact_float, parse_constant=_refuse_constant)
+            body = json.loads(response.content.decode("utf-8-sig"), parse_float=dlt_sync_support.exact_float, parse_constant=dlt_sync_support.refuse_constant)
         except ValueError:
             raise Refusal("the source's answer is not UTF-8 JSON") from None
         response.json = lambda **_: body  # dlt and each paginator read this parse

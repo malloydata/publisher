@@ -12,6 +12,7 @@ import math
 import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal
 from typing import Any, Callable
 from urllib.parse import quote, quote_plus
@@ -183,8 +184,15 @@ def dense(item: Any) -> Any:
     return type(item).from_arrays(columns, names=item.schema.names)
 
 
+def refuse_constant(name: str) -> Any:
+    """`json`'s `parse_constant` for a reader that takes no NaN or infinity."""
+    raise ValueError(f"{name} is not JSON")
+
+
 def _scalar(value: Any) -> str:
-    return base64.b64encode(value).decode("ascii") if isinstance(value, (bytes, bytearray)) else str(value)
+    if isinstance(value, (bytes, bytearray)):
+        return base64.b64encode(value).decode("ascii")
+    return format(value, "f") if isinstance(value, Decimal) else str(value)
 
 
 def map_key(key: Any) -> str:
@@ -209,6 +217,17 @@ def dumps(value: Any) -> str:
         return json.dumps(value, **kwargs)
     except (ValueError, TypeError):
         return json.dumps(_jsonable(value), **kwargs)
+
+
+def text_of(value: Any) -> str:
+    """A value as text: a string as is, a boolean as JSON writes it, a nested value as compact JSON, a date or time as ISO 8601, bytes as base64, a decimal as plain digits, else `str`."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (bool, dict, list, tuple)):
+        return dumps(value)
+    if isinstance(value, date):
+        return value.isoformat()
+    return _scalar(value)
 
 
 def json_text(values: list[Any], map_type: bool = False) -> Any:

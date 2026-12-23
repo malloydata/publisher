@@ -10,7 +10,7 @@ from __future__ import annotations
 import contextlib
 import os
 from base64 import b64encode
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
@@ -20,7 +20,9 @@ from dlt.sources.helpers.rest_client.auth import APIKeyAuth, BearerTokenAuth, Ht
 from requests.adapters import HTTPAdapter
 from requests.sessions import SessionRedirectMixin
 from requests.utils import requote_uri
-from urllib3.exceptions import LocationParseError
+from urllib3 import HTTPResponse
+from urllib3.exceptions import LocationParseError, ProtocolError
+from urllib3.response import GzipDecoderState
 from urllib3.util import parse_url
 from urllib3.util.retry import Retry
 
@@ -144,6 +146,8 @@ class CheckedAdapter(HTTPAdapter):
             if not _guard_refusal(error):
                 raise
             raise Refusal("the address is not one the child connects to", None, "source-address-refused", dlt_sync_support.host_port(*where[1:])) from None
+        if isinstance(response.raw, HTTPResponse):
+            _require_the_end(response.raw)
         if secret and response.is_redirect:
             target = _redirect_target(request.url, response)
             if target != where or self.only is not None:  # to another host, listed or not; a token request is never redirected
@@ -152,6 +156,22 @@ class CheckedAdapter(HTTPAdapter):
         if self.page_max is not None:
             _read_capped(response, self.page_max)  # here, as dlt decodes a whole body before its first response hook
         return response
+
+
+def _require_the_end(raw: HTTPResponse) -> None:
+    """A compressed body that stops before its own end fails as a chunked one does: urllib3 hands over what it has decoded and says nothing."""
+    stream = raw.stream
+
+    def whole(*args: Any, **kwargs: Any) -> Iterator[bytes]:
+        yield from stream(*args, **kwargs)
+        if not raw._has_decoded_content and (raw.chunked or raw.length_remaining == 0):
+            return  # no body, as its framing says
+        for decoder in getattr(raw._decoder, "_decoders", [raw._decoder]):
+            swallows = getattr(decoder, "_state", None) == GzipDecoderState.SWALLOW_DATA  # past the last member, where gzip allows padding
+            if not swallows and not getattr(getattr(decoder, "_obj", None), "eof", True):
+                raise ProtocolError("Response ended prematurely")
+
+    raw.stream = whole
 
 
 def _read_capped(response: requests.Response, most: int) -> None:

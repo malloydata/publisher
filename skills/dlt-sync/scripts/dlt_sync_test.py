@@ -1441,7 +1441,7 @@ class ConvertValueTests(unittest.TestCase):
             self.refused(value, "boolean")
 
     def test_string_takes_text_and_the_text_of_scalars_and_nested_values(self):
-        for value, expected in (("a", "a"), (5, "5"), (1.5, "1.5"), (True, "True"), (Decimal("1.5"), "1.5"), (date(2000, 1, 1), "2000-01-01"), (datetime(2000, 1, 1, 5), "2000-01-01T05:00:00"), (b"x", "eA=="), ({"a": [1, 2]}, '{"a":[1,2]}'), ([1, "b"], '[1,"b"]')):
+        for value, expected in (("a", "a"), (5, "5"), (1.5, "1.5"), (True, "true"), (Decimal("1.50"), "1.50"), (Decimal("1E-7"), "0.0000001"), ({"d": Decimal("1E+2")}, '{"d":"100"}'), (date(2000, 1, 1), "2000-01-01"), (datetime(2000, 1, 1, 5), "2000-01-01T05:00:00"), (b"x", "eA=="), ({"a": [1, 2]}, '{"a":[1,2]}'), ([1, "b"], '[1,"b"]')):
             self.assertEqual(self.convert(value, "string"), expected, value)
 
     def test_date_takes_a_date_or_a_timestamp_at_midnight_utc_only(self):

@@ -20,7 +20,6 @@ The pure rules come first and need only the standard library; dlt and pyarrow lo
 from __future__ import annotations
 
 import argparse
-import base64
 import contextlib
 import errno
 import fcntl
@@ -556,19 +555,6 @@ def window_value(bound: Any, cursor_type: str, first: bool = False) -> datetime 
     return moment
 
 
-def text_of(value: Any) -> str:
-    """A value as text: a string as is, a nested value as compact JSON, a date or time as ISO 8601, bytes as base64, else `str`."""
-    if isinstance(value, str):
-        return value
-    if isinstance(value, (dict, list, tuple)):
-        return support.dumps(value)
-    if isinstance(value, (datetime, date)):
-        return value.isoformat()
-    if isinstance(value, (bytes, bytearray)):
-        return base64.b64encode(value).decode("ascii")
-    return str(value)
-
-
 def number_of_decimal(value: Decimal) -> float:
     if not value.is_finite():
         raise mismatch("a decimal that is not finite is not a number")
@@ -613,7 +599,7 @@ def convert_value(value: Any, kind: str, builtin: bool = False, name: str = "a v
     if builtin and isinstance(value, str) and kind in ("date", "timestamp", "timestamptz"):
         value = iso_value(value, kind)
     if kind == "string":
-        return text_of(value)
+        return support.text_of(value)
     if kind == "number":
         if isinstance(value, bool):
             raise mismatch("a boolean is not a number")
@@ -1451,7 +1437,7 @@ def failed_job_reason(info: Any) -> str:
 
 
 def nanosecond_texts(column: Any) -> list[str | None]:
-    """A `timestamp[ns]` or `time64[ns]` column as `text_of` writes each value, with nine digits for one Python's own types cannot hold."""
+    """A `timestamp[ns]` or `time64[ns]` column as `support.text_of` writes each value, with nine digits for one Python's own types cannot hold."""
     import pyarrow as pa
 
     ticks = column.cast(pa.int64()).to_pylist()
@@ -1462,7 +1448,7 @@ def nanosecond_texts(column: Any) -> list[str | None]:
         if tick is None:
             return None
         if not tick % 1000:
-            return text_of(value)
+            return support.text_of(value)
         whole, _, rest = value.isoformat(timespec="microseconds").partition(".")
         return f"{whole}.{rest[:6]}{tick % 1000:03}{rest[6:]}"
 
@@ -1789,7 +1775,7 @@ def preview_table(items: Iterable[Any], declared: Mapping[str, str], forms: Coll
         if isinstance(values, list):
             nested = any(isinstance(value, (dict, list)) for value in values)
             text = any(isinstance(value, str) for value in values)
-            scanned = pa.array([None if value is None else text_of(value) for value in values], pa.string())
+            scanned = pa.array([None if value is None else support.text_of(value) for value in values], pa.string())
         else:
             nested = values.type == pa.json_()
             text = pa.types.is_string(values.type) or pa.types.is_large_string(values.type) or pa.types.is_string_view(values.type)

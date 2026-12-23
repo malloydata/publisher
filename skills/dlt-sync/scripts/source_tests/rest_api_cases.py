@@ -603,6 +603,13 @@ class RestApiTests(Support):
         mock = self.pages((200, {"Content-Encoding": "gzip"}, gzip.compress(b'{"items": [{"id": 1}]}')))
         self.assertEqual(self.pull(self.settings(mock)), rows(1))
 
+    def test_a_gzip_page_that_ends_early_is_no_page(self):
+        body = gzip.compress(b'{"items": [{"id": 1}]}')  # less its last 8 bytes, which only close the stream, it still parses
+        cut, whole = ((200, {"Content-Encoding": "gzip"}, sent) for sent in (body[:-8], body))
+        mock = self.pages(cut, whole)
+        self.assertEqual(self.pull(self.settings(mock)), rows(1))  # asked for again, as any body cut short is
+        self.assertEqual(len(mock.lines), 2)
+
     @parametrize("status", [301, 302, 303])
     def test_a_post_redirected_so_that_its_body_is_dropped_fails(self, status):
         mock = self.pages((status, {"Location": "/there"}, b""), page(rows(1)))

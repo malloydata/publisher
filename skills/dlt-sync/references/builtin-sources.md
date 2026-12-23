@@ -15,7 +15,15 @@ Only the declared columns are staged, each converted to its type (`contract.md`,
 
 ## `url`
 
-The format is `format`, else the path's extension (`.csv`, `.parquet`, `.xlsx`, `.json`, `.ndjson`, `.jsonl`), else the content type. CSV and JSON are UTF-8. JSON is one array of objects, or one object per line; a wrapper object is not read. A CSV column is typed over the whole file, and integers past 2^53 or with a leading zero are text, so declare such a column `string`. A nested value is JSON text in a `string` column. A duration is seconds as a `number`, and is refused when a double cannot hold it exactly. A name that repeats another as dlt normalises names (`a__b` and `a_b`, `Amount` and `amount`, `id` twice) takes a suffix; a pull whose type declares the column both would be fails `type-mismatch`, so rename one in the file. A key repeated inside one JSON object is its last value.
+The format is `format`, else the path's extension (`.csv`, `.parquet`, `.xlsx`, `.json`, `.ndjson`, `.jsonl`), else the content type. CSV and JSON are UTF-8. JSON is one array of objects, or one object per line; a wrapper object is not read. A duration is seconds as a `number`, and is refused when a double cannot hold it exactly. A name that repeats another as dlt normalises names (`a__b` and `a_b`, `Amount` and `amount`, `id` twice) takes a suffix; a pull whose type declares the column both would be fails `type-mismatch`, so rename one in the file. A key repeated inside one JSON object is its last value.
+
+**A `string` column is the source's text.** A CSV field lands exactly as the file writes it: `1.10`, `00501`, `NA` and `true` stay as they are, and a blank field is `''`. A JSON or Excel value that is not text is converted by itself, whatever the other rows hold: a nested value to JSON text, a boolean to `true` or `false`, a time to ISO 8601. A JSON number is its value, so `1.10` is `1.1`.
+
+**Any other CSV column is typed over the whole file.** A blank field and the usual spellings of null (`NA`, `null`) are NULL. Integers past 2^53 or with a leading zero are text, so declare such a column `string`. A preview shows a column of any format as the type its values suit, and one it calls `string` as a pull would land it.
+
+**A file that is not whole, or not the one the type describes, fails.** A file with none of the declared columns is `type-mismatch`, and so is a JSON file with a row that has none; a preview of one shows what it has. A CSV that ends inside a quoted field, and a JSON `NaN` or infinity, are `source-error`. So is a download that stops early, where its length, its chunks or its compression says so. A response with none of the three can't be checked: whatever arrives is taken for the file.
+
+**An Excel formula lands the value saved beside it.** Excel saves one; a program that writes a workbook usually does not, and such a cell is NULL until the workbook is opened and saved in Excel.
 
 The file is downloaded whole, then read in pieces. Only a `200` is the file, after at most 5 redirects, each to `https`. A `401` is `credential-rejected`; a `404`, or a `403` that is no rate limit, is `source-inaccessible`; anything else, a `429` and a `5xx` included, is `source-error`, and the next run is the retry. A connect has 10 seconds and a stalled read 60; a slow download has no total limit.
 

@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import base64
+import gzip
 import io
 import json
 import os
 import socket
 import subprocess
 import unittest
+import zlib
+from collections.abc import Callable, Iterator
 from urllib.parse import parse_qsl, quote, quote_plus
 
 from dlt_builtin_testing import AT_PINS, Support, builtin, parametrize
@@ -263,6 +266,45 @@ class HostTests(Transport):
         self.assertEqual(carrier("url").address("https://setting.example/"), f"https://api.acme.com/file?sig={KEY}")
         for made in (carrier("bearer"), credentials.CredentialSession()):
             self.assertEqual(made.address("https://setting.example/"), "https://setting.example/")
+
+
+def raw_deflate(body: bytes) -> bytes:
+    squeezed = zlib.compressobj(wbits=-zlib.MAX_WBITS)
+    return squeezed.compress(body) + squeezed.flush()
+
+
+COMPRESSED = {"gzip": gzip.compress, "x-gzip": gzip.compress, "deflate": zlib.compress, "Deflate": raw_deflate, "gzip, gzip": lambda body: gzip.compress(gzip.compress(body))}
+
+
+@unittest.skipUnless(AT_PINS, "needs dlt and pyarrow at the script's pins")
+class CompressedBodyTests(Transport):
+    """A compressed body says where it ends, whether or not its length was sent."""
+
+    def got(self, encoding: str, *bodies: bytes, stream: bool = False, status: int = 200) -> Iterator[Callable[[], bytes]]:
+        """A read of each body, from one server."""
+        served = self.serve(lambda path, *_: (status, {"Content-Encoding": encoding}, bodies[int(path[1:])]))
+        session = credentials.CredentialSession().open()
+        for i in range(len(bodies)):
+            yield lambda url=f"{served.base}/{i}": b"".join(session.get(url, stream=stream).iter_content(64))
+
+    @parametrize(("encoding", "compress"), COMPRESSED.items())
+    @parametrize("stream", [False, True])
+    def test_a_compressed_body_that_ends_early_fails_and_a_whole_one_is_read(self, encoding, compress, stream):
+        text = os.urandom(3000).hex().encode()
+        body = compress(text)
+        whole, *cut = self.got(encoding, body, *(body[:-n] for n in (1, 9, len(body) // 2, len(body) - 1)), stream=stream)
+        self.assertEqual(whole(), text)
+        for read in cut:
+            with self.assertRaisesRegex(requests.exceptions.ChunkedEncodingError, "ended prematurely"):
+                read()
+
+    def test_members_in_a_row_padding_after_the_last_and_an_empty_body_are_whole(self):
+        one = gzip.compress(b"one")
+        *whole, cut = self.got("gzip", one + one, one + b"\0" * 512, one + b"not gzip", b"", one + one[:-1])
+        self.assertEqual([read() for read in whole], [b"oneone", b"one", b"one", b""])
+        with self.assertRaises(requests.exceptions.ChunkedEncodingError):
+            cut()
+        self.assertEqual([read() for read in self.got("gzip", b"", status=204)], [b""])
 
 
 @unittest.skipUnless(AT_PINS, "needs dlt and pyarrow at the script's pins")

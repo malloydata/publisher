@@ -9,6 +9,7 @@ import base64
 import contextlib
 import functools
 import hashlib
+import gzip
 import io
 import json
 import os
@@ -1461,6 +1462,33 @@ class ChildContractTests(unittest.TestCase):
         self.assert_clean(events, stderr)
         self.assertEqual(self.rows_and_codes(events), ([], []))
 
+    def test_a_url_pull_fails_by_the_code_of_what_went_wrong_and_says_why_but_not_the_address(self):
+        path = "/data?sig=0123456789abcdef"
+        cases = [
+            ((401, {}, b""), "csv", "credential-rejected", "the source answered 401"),
+            ((404, {}, b""), "csv", "source-inaccessible", "the source answered 404"),
+            ((429, {}, b""), "csv", "source-error", "the source answered 429"),
+            ((200, {"Content-Encoding": "gzip"}, gzip.compress(b"id\n1\n")[:-1]), "csv", "source-error", "could not be downloaded whole (ChunkedEncodingError) (fix: run again"),
+            ((200, {}, b'id\n1\n"2\n'), "csv", "source-error", "the file ends inside a quoted field"),
+            ((200, {}, b"id\n1\n2,LEAK\n"), "csv", "source-error", "the file is not the CSV its options describe"),
+            ((200, {}, ("id," + ",".join(f"c{i}" for i in range(300))).encode()), "csv", "stream-too-large", "the file has over 300 columns (fix: publish a file with fewer columns)"),
+            ((200, {}, b"key\n1\n"), "csv", "type-mismatch", "the file holds none of the declared columns"),
+            ((200, {}, b'[{"id": 1}, {"key": 2}]'), "json", "type-mismatch", "a row holds none of the declared columns"),
+            ((200, {}, b'[{"id": NaN}]'), "json", "source-error", "NaN is not JSON"),
+        ]
+        for answer, fmt, code, said in cases:
+            with self.subTest(said):
+                mock = self.tls_server(lambda *_, answer=answer: answer)
+                secrets = {"url": mock.base + path}
+                run = self.url_input(mock, fmt, [("id", "number")], credential={"hosts": [f"127.0.0.1:{mock.port}"], "auth": {"type": "url"}}, secrets=secrets)
+                del run["settings"]["url"]
+                events, stderr = self.run_to_end(run)
+                self.assertEqual([e["code"] for e in events if e["type"] == "stream_failed"], [code], stderr)
+                self.assertIn(said, stderr)
+                self.assertNotIn("LEAK", stderr)
+                self.assert_not_said(stderr + json.dumps(events), secrets)
+                self.assertEqual(list(self.out.iterdir()), [])
+
     def test_each_rest_api_auth_types_secret_fails_in_a_row_and_is_said_nowhere(self):
         """The secret sent is echoed in a row, then in the body of an error, then in a next link, which alone stages."""
 
@@ -2070,7 +2098,10 @@ class ArrowConversionTests(unittest.TestCase):
         self.accepted(pa.array(["a", None]), "string", ["a", None], "string")
         self.accepted(pa.array(["a"], pa.large_string()), "string", ["a"], "string")
         self.accepted(pa.array([5], pa.int64()), "string", ["5"], "string")
-        self.accepted(pa.array([True]), "string", ["True"], "string")
+        self.accepted(pa.array([True, False]), "string", ["true", "false"], "string")
+        self.accepted(pa.array([Decimal("0.00000001"), Decimal("1.50000000")], pa.decimal128(10, 8)), "string", ["0.00000001", "1.50000000"], "string")
+        self.accepted(pa.array([Decimal("1E+20")], pa.decimal128(3, -18)), "string", ["1" + "0" * 20], "string")
+        self.accepted(pa.array([{"d": Decimal("0.00000001")}]), "string", ['{"d":"0.00000001"}'], "string")
         self.accepted(pa.array([date(2000, 1, 2)]), "string", ["2000-01-02"], "string")
         self.accepted(pa.array([b"x"]), "string", ["eA=="], "string")
         out = self.convert(pa.array([{"a": 1, "b": [1, 2]}, None]), "string")

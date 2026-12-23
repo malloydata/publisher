@@ -73,7 +73,7 @@ class BuiltinConversionTests(Support):
         )
         checked = self.url_check("csv", body)
         self.assert_clean(checked)
-        self.assertEqual(checked.types("file"), {"id": "number", "name": "string", "amount": "number", "active": "boolean", "joined": "date", "seen": "timestamptz", "seen_zoned": "timestamptz", "account": "string", "zip": "string"})
+        self.assertEqual(checked.types("file"), {"id": "number", "name": "string", "amount": "number", "active": "boolean", "joined": "date", "seen": "timestamptz", "seen_zoned": "timestamptz", "account": "string", "zip": "string", "blank": "string"})
 
     def test_a_number_a_double_would_round_is_text_to_check_and_refused_when_declared_a_number(self):
         for fmt, body in (

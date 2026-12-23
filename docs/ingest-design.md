@@ -785,7 +785,7 @@ startup; one child runs at a time per Publisher process.
 | a refused credential | `ingest-credential-rejected` | false |
 | the source answers 403 or 404: the credential may not read it, or it is not there; or it redirects a `POST` other than by 307 or 308, so it is not at that address (proposed) | `ingest-source-inaccessible` | false |
 | an unknown stream; a stream too large to stage, or a `rest_api` page over 128 MiB | `ingest-stream-unknown`; `ingest-stream-too-large` | false |
-| a selected row is not an object or holds none of the declared columns, a range breaks the type, a pull that changes nothing finds the table's column types are not the declared ones (§4), or a load's `LOAD_COLUMN_MISMATCH` names `type_change`, `missing_key`, `missing_cursor`, `cursor_type`, `not_null` or `no_columns` (all-NULL staged columns), or, defensively, `missing_column`, which the builder's `write_null` rules out, or `reserved_name` or `case_collision`, which the package load catches | `ingest-type-mismatch` | false |
+| a selected row is not an object or holds none of the declared columns, a `url` file holds none of them, a range breaks the type, a pull that changes nothing finds the table's column types are not the declared ones (§4), or a load's `LOAD_COLUMN_MISMATCH` names `type_change`, `missing_key`, `missing_cursor`, `cursor_type`, `not_null` or `no_columns` (all-NULL staged columns), or, defensively, `missing_column`, which the builder's `write_null` rules out, or `reserved_name` or `case_collision`, which the package load catches | `ingest-type-mismatch` | false |
 | a load outgrows the session's memory or spill cap (`LOAD_TOO_LARGE`) | `ingest-stream-too-large` | false |
 | a load's files are lost from storage (`LOAD_FILES_LOST`) | `ingest-files-lost`. A `reseed` recreates the table from a full pull and, since the old rows can't be read, skips the row allowance. Rows the source no longer has are not in it: export them first from the snapshot the error names, outside Publisher ([ducklake.md](ducklake.md#managing-ducklake-catalogs-the-admin-api)) | false |
 | a staged object is missing or malformed (`OBJECT_UNREADABLE`), the host's own staging fault, since the type check has already read every value | `ingest-staging-unreadable`; a rerun re-stages | true |
@@ -805,7 +805,7 @@ startup; one child runs at a time per Publisher process.
 | the child exits without `finished` | `ingest-child-lost` | true |
 | a `started` that names another version than the host's | `ingest-child-protocol-mismatch` | true |
 | a later line that is not a known event | `pipeline-protocol-error` | true |
-| any other API error, a rate limit included, whether the source sends it as a 429 or a 403 | `ingest-source-error` | true |
+| any other API error, a rate limit included, whether the source sends it as a 429 or a 403; a response that stops before its length, its chunks or its compression says it ends; a CSV that ends inside a quoted field | `ingest-source-error` | true |
 | a short `offset` page followed by more rows, or a paginator that stops while the source says there is more (Appendix L): a run can't tell a wrong setting from rows that changed mid-pull | `ingest-source-error` | true |
 | another write changed the table (`LOAD_CONFLICT`) | `ingest-build-conflict` | true |
 | another write holds the table's lock or the load slot (`LOAD_BUSY`), or left a connection this login cannot end (Appendix D) | `ingest-table-busy` | true |
@@ -988,6 +988,10 @@ time with no offset under `timestamptz` fails `type-mismatch` (declare it `times
 is midnight in UTC. An Excel time holds no zone, so a `url` source declares it, and a CSV time written without an
 offset, as `timestamp`. Where rows carry an offset and the API's filter takes only a time with none, they can't be
 merged: leave `cursor` out, and the table is replaced whole.
+
+**A `string` column is the source's text,** in both. A CSV field lands as the file writes it, a blank one as `''`. A JSON
+or Excel value that is not text is converted by itself: a nested value to JSON text, a boolean to `true` or `false`, a
+decimal to plain digits.
 
 **No field is picked for a column,** by `url` or `rest_api`: two that are one declared column fail `type-mismatch`. In a
 `url` file these are names that dlt normalises alike (`a__b` and `a_b`, `Amount` and `amount`, `id` twice), and the fix
