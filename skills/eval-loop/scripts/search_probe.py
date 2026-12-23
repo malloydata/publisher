@@ -152,7 +152,7 @@ def probe(items: list[dict[str, Any]], run_dir: pathlib.Path, *, mcp_url: str, e
     skills = list(skills)
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "transcripts").mkdir(exist_ok=True)
-    events, cost, quiet, outside, failed = [], 0.0, [], {}, []
+    events, cost, estimated, quiet, outside, failed = [], 0.0, 0.0, [], {}, []
     for n, it in enumerate(items, 1):
         prompt = PROMPT.format(environment=environment, package=package, question=" ".join(str(it["question"]).split()))
         r = spawn(prompt, skills=skills, skills_root=agent_harness.skills_roots(), model=model, mcp_url=mcp_url,
@@ -165,6 +165,7 @@ def probe(items: list[dict[str, Any]], run_dir: pathlib.Path, *, mcp_url: str, e
         mine = calls_of(stream, it["qid"])
         events += mine
         cost += float(getattr(r, "cost_usd", None) or 0)
+        estimated += float(getattr(r, "cost_estimated_usd", None) or 0)
         if not [e for e in mine if not e.get("error")]:
             quiet.append(it["qid"])
         if getattr(r, "error", None):
@@ -175,7 +176,7 @@ def probe(items: list[dict[str, Any]], run_dir: pathlib.Path, *, mcp_url: str, e
             say(f"probe {n}/{len(items)} {it['qid']}: {len(mine)} call(s)")
     (run_dir / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
     note = {"questions": len(items), "searched": len(items) - len(quiet), "no_search": quiet, "failed": failed,
-            "cost_usd": round(cost, 4), "model": model, "skills": skills, "environment": environment,
+            "cost_usd": round(cost, 4), "cost_estimated_usd": round(estimated, 4), "model": model, "skills": skills, "environment": environment,
             "package": package, "tools_outside": outside, "at": ledger.now()}
     (run_dir / "probe.json").write_text(json.dumps(note, indent=1))
     return note

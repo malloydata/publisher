@@ -91,8 +91,8 @@ route, and no route check or search status reads it. `golden_routes.py check` ru
 
 When every route of a question runs and none gives the value, the model and the raw data disagree. The
 question needs review (`disagreed`), both values are kept, and it is not scored until someone says which is
-right and why (`golden_routes.py resolve`). After a model change, `golden_routes.py rerun` runs every
-stored route on the new version:
+right and why (`golden_routes.py resolve`). After a golden's repair or
+a model change, `golden_routes.py rerun` runs the stored routes again:
 
 <!-- table: after_change -->
 | What happens | When |
@@ -339,8 +339,10 @@ fields (`score_rules.search_outcome`):
 The number is in questions, and it is said in one sentence: "The first search put everything a right answer
 reads on one source for N of M questions (K on the first source returned). A more needed a second search,
 B a listing, C never got it. D questions have no field to search for." M leaves out the questions with no
-route. When a try that never got a field read its name in a description or a package guide that came back,
-the sentence says how many did. The number says how much work search saves the agent, not how many answers are right.
+route. It also says how many tries that never got a field read its name in a description or a package
+guide. The number is how much work search saves, not how many answers are right.
+
+`boxes.md` has the two other counts.
 
 A question has several routes: the golden agent's, and the source and fields a right answer's final query
 read. A try the judges called right is also read by its own final query's fields, so it reads "never" only
@@ -356,8 +358,8 @@ searched the same way. It waits until the server ranks a search, and a check wit
 not compared. A change is kept there when a question's search outcome got better and no
 question's got worse, whether or not it aimed at the ones that changed.
 
-Diagnose names one cause for each field a first search lacked (`diagnose_rules.search_cause`).
-The model owns each but one:
+Diagnose names one cause for each field a first search lacked (`diagnose_rules.search_cause`), and one
+for a stored value. The model owns each but one:
 
 <!-- table: search_causes -->
 | Cause | In words | Edits |
@@ -372,6 +374,7 @@ The model owns each but one:
 | `never_asked` | No search asked for it | structure, describe |
 | `no_trace` | It was searched for and did not come back; the check holds no trace of why | describe, index |
 | `copy_gives_another_answer` | It came back only on a copy of its source that gives another answer | curate, describe |
+| `value_not_returned` | The field came back, and the stored value a right answer filters on did not | index |
 <!-- end table -->
 
 ### A question's series of tries
@@ -394,11 +397,11 @@ then right are not the same as three that came out right by another route twice 
 A sibling question shares a pattern with the fixed one and sits in another family ("gross spend" and "net
 spend"). It is asked at the run's final check for the terms a define or structure edit touched. A failed
 sibling is reported as "overfit" with the change. A set with no sibling says "not checked for overfit". This is
-a note in the run's report, never a rule: no run is invalid for lacking a sibling.
+a note in the run's report, never a rule.
 
 ## Which box owns what
 
-Each list above has one home, in the rules file of the box that owns it. References go one way: the eval
+Each list above has one home: the rules file of its box. References go one way: the eval
 skills point at the modelling skills, never the reverse.
 
 <!-- table: boxes -->

@@ -74,7 +74,11 @@
 //        APPROVED review at the head by a member with write access who
 //        wrote, or co-authored, no commit on the branch, or, logged as an
 //        exception in docs/process-decisions/exceptions/<pr>.md on main, the maintainer's
-//        approval at the head with the independent review marker;
+//        approval at the head with the independent review marker. A patch
+//        line (`release/<x.y.z>`, z above 0) needs no exception file, and is
+//        refused, whoever approves, when a commit on it has a breaking title or
+//        a changeset it adds or changes is above `patch`. An edited or hidden
+//        approval comment counts for nothing, here and for a code-owned path;
 //   5. runs `gh pr merge <n> --<method> --admin --match-head-commit <sha>`:
 //      `--squash` for a PR, `--merge` for a sync merge (a `sync/<minor>-<sha10>`
 //      branch whose head is a merge of that main commit into
@@ -115,6 +119,7 @@ import {
   deriveChecks,
   gitRepo,
 } from "./review-tier.mjs";
+import { parseChangeset } from "./changesets.mjs";
 import { appsOn, prComments } from "./identities.mjs";
 import {
   exceptionLogged,
@@ -137,6 +142,7 @@ import {
   unregister as unregisterWatch,
 } from "./pr-poller.mjs";
 import { ALL_SECURITY_PATHS as SECURITY_PATHS } from "./security-paths.mjs";
+import { parseTitle } from "./titles.mjs";
 import { check as checkUpgradeGuide, gitTree } from "./upgrade-guide.mjs";
 import { fromPullRequestFiles, match as platformRuleMatch } from "../ci/cross-platform-match.mjs";
 
@@ -306,7 +312,7 @@ export function approvedAtHead({ owners, head, reviews, comments, env = process.
   );
   if (review) return "review";
   // The comment grammar, and who may post it with the agent Apps on, are markers.mjs's.
-  const comment = (comments ?? []).some((c) => maintainerSaid({ comment: c, kind: "review", head, people, env }));
+  const comment = (comments ?? []).some((c) => maintainerSaid({ comment: c, head, people, env }));
   return comment ? "comment" : null;
 }
 
@@ -711,7 +717,7 @@ export function decide({
   if (isReleaseBranch(now.baseRefName)) {
     return decideIntoRelease({ gh, pr, pinned, now, files, changes, branchState, clock, repoAt, env, mergeExtra, derived });
   }
-  if (isLanding(now)) return decideLanding({ gh, rules, pr, pinned, now, env, landingTree });
+  if (isLanding(now)) return decideLanding({ gh, rules, pr, pinned, now, changes, env, landingTree });
   const owned = ownedFiles(rules, files);
   if (owned.length) {
     const owners = [...new Set(owned.flatMap((o) => o.owners))];
@@ -1117,17 +1123,48 @@ export function tipVerdict(checks) {
   return v;
 }
 
+/** A patch line's version, `x.y.z` with z above 0: `x.y.0` is a minor. */
+const PATCH_LINE = /^\d+\.\d+\.[1-9]\d*$/;
+
+/**
+ * What a patch line's branch carries that a patch may not: commits whose title
+ * is breaking and changesets above `patch`, the two things that make a release
+ * a minor (next-release.mjs). The branch's name is only a claim. A changeset
+ * that cannot be read counts, so it is never taken as a patch.
+ */
+function abovePatch({ messages, changes, tree }) {
+  const titles = messages
+    .map((m) => m.split("\n")[0].trim())
+    .filter((title) => parseTitle(title)?.breaking);
+  const changesets = changes
+    .filter(({ file, status }) =>
+      status !== "removed" && /^\.changeset\/[^/]+\.md$/.test(file) && !/\/readme\.md$/i.test(file))
+    .flatMap(({ file }) => {
+      try {
+        const above = parseChangeset(tree.read(file), file).releases.find((r) => r.level !== "patch");
+        return above ? [`${file} (${above.level})`] : [];
+      } catch {
+        return [`${file} (unreadable)`];
+      }
+    });
+  return [...titles, ...changesets];
+}
+
 /**
  * release/<minor> into main: approved at the head by a member who wrote no
  * commit on the branch, or the maintainer's approval with the independent
  * review marker, logged as an exception, docs/process-decisions/exceptions/<pr>.md, on main.
+ * A patch (PATCH_LINE) needs that approval and marker only: its one approval is
+ * the landing's (docs/release-process.md, "The patch flow"). One that carries
+ * more than patches (abovePatch) is refused, whoever approved it.
  */
-function decideLanding({ gh, rules, pr, pinned, now, env, landingTree }) {
+function decideLanding({ gh, rules, pr, pinned, now, changes, env, landingTree }) {
   const short = pinned.slice(0, 10);
   // Read from the commit, not from its checks: the PR's run fails without the
   // guide, but the branch's push run at the same commit passes, and only the
   // newer of the two counts.
-  const guide = checkUpgradeGuide(landingTree(pinned), now.headRefName).problems;
+  const tree = landingTree(pinned);
+  const guide = checkUpgradeGuide(tree, now.headRefName).problems;
   if (guide.length) {
     return { action: "skip", why: `landing ${now.headRefName}: the upgrade guide at ${short} is not ready: ${guide.join("; ")}; not merged` };
   }
@@ -1170,6 +1207,16 @@ function decideLanding({ gh, rules, pr, pinned, now, env, landingTree }) {
       why: `the branch has ${rows.length} commits, at GitHub's listing limit, so its authors cannot all be read; refused`,
     };
   }
+  const patch = PATCH_LINE.test(releaseMinor(now.headRefName) ?? "");
+  if (patch) {
+    const above = abovePatch({ messages: rows.map(([, , m]) => String(m ?? "")), changes, tree });
+    if (above.length) {
+      return {
+        action: "skip",
+        why: `landing ${now.headRefName}: not a patch, whatever its name: it carries ${above.join("; ")}; land it as a minor. Not merged`,
+      };
+    }
+  }
   if (rows.some(([author]) => !author)) {
     return { action: "skip", why: "a commit on the branch has no GitHub author, so the approver cannot be shown not to have written it; refused" };
   }
@@ -1200,17 +1247,18 @@ function decideLanding({ gh, rules, pr, pinned, now, env, landingTree }) {
   const marker = newestMarker({ kind: "review", head: pinned, comments: marks, canWrite, env });
   const reviewed = marker?.verdict === "pass";
   let logged = false;
-  if (maintainer && reviewed) {
+  if (maintainer && reviewed && !patch) {
     const doc = ghCall(gh, [
       "api", "-H", "Accept: application/vnd.github.raw",
       `repos/{owner}/{repo}/contents/${exceptionPath(pr)}?ref=main`,
     ]);
     logged = doc.status === 0 && exceptionLogged(doc.stdout, pr);
   }
-  if (maintainer && reviewed && logged) {
+  if (maintainer && reviewed && (patch || logged)) {
     return {
       action: "merge", method: LANDING_METHOD, landing: true,
-      why: `required checks pass, ${now.headRefName} green at its tip; maintainer approved at ${short} with the independent review, exception logged in ${exceptionPath(pr)}`,
+      why: `required checks pass, ${now.headRefName} green at its tip; maintainer approved at ${short} with the independent review, ` +
+        (patch ? "a patch needs no exception file" : `exception logged in ${exceptionPath(pr)}`),
     };
   }
   return {
@@ -1219,8 +1267,8 @@ function decideLanding({ gh, rules, pr, pinned, now, env, landingTree }) {
       `landing ${now.headRefName}: needs an approving review at ${short} by a member with write access who wrote ` +
       `no commit on it (authors: ${[...authors].join(", ") || "none"}` +
       `${unattributed ? "; a co-author with no GitHub login, so none counts" : ""}), or the maintainer's approval at ${short} with ` +
-      `"<!-- review: pass @${pinned} -->" and the exception ${exceptionPath(pr)} on main` +
-      ` (maintainer approval: ${maintainer ? "yes" : "no"}, review marker: ${reviewed ? "yes" : marker?.why ?? "no"}, logged: ${logged ? "yes" : "no"}); not merged`,
+      `"<!-- review: pass @${pinned} -->"${patch ? "" : ` and the exception ${exceptionPath(pr)} on main`}` +
+      ` (maintainer approval: ${maintainer ? "yes" : "no"}, review marker: ${reviewed ? "yes" : marker?.why ?? "no"}${patch ? "" : `, logged: ${logged ? "yes" : "no"}`}); not merged`,
   };
 }
 

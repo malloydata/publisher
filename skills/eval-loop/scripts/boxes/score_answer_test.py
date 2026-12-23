@@ -891,6 +891,15 @@ class RunJudgeVoting(unittest.TestCase):
                              {"answer_text": "x", "submitted": True}, a, self.tmp, "", "", False)
         self.assertEqual((again["verdict"], again["judge_votes"]), ("match", "no_match,match,match"))
 
+    def test_a_script_verdict_replaces_the_replies_of_an_earlier_judging(self):
+        self.replies = [self.reply("no_match", 9)]
+        self.judge(no_code_scorer=True)
+        with mock.patch.object(sa, "prediction_for"), \
+                mock.patch.object(sa, "predicted_rows", return_value=[{"n": 4512}]):
+            self.assertEqual(self.judge()["scorer"], "code")
+            again = self.judge(rebuild=True)
+        self.assertEqual((again["verdict"], again["scorer"]), ("match", "code"))
+
     def test_a_changed_verdict_is_judged_again(self):
         self.replies = [self.reply("no_match", 9), self.reply("match", 9), self.reply("no_match", 9)]
         v = self.judge({"q": "pass"})
@@ -1051,6 +1060,25 @@ class RouteAndSearch(unittest.TestCase):
         both = self.att("dimension:order_items:customers.customer_id", "dimension:order_items:status")
         got, _ = sa.retrieval({"qid": "q"}, both, self.ROUTES, blind, "right")
         self.assertEqual((got["search_outcome"], got["route"], got["note"]), ("first_search", 0, ""))
+
+    def test_the_first_call_of_an_answer(self):
+        from boxes import score_answer as sa
+        [search] = self.att("dimension:order_items:customers.customer_id", "dimension:order_items:status")["calls"]
+        whole = {"host_log": True, "error": None, "finished": True}
+        read = lambda att, case=None: sa.retrieval({"qid": "q", **(case or {})}, att, self.ROUTES)[0]  # noqa: E731
+        got = read({**whole, "calls": [search]})
+        self.assertEqual(got["first_call_complete"], "passed")
+        self.assertEqual(sa.verdict_columns({"search": got})["first_call_complete"], "passed")
+        # A first call that errored was still the first call, and says nothing of what search holds.
+        got = read({**whole, "calls": [{**search, "error": "timed out", "rankedSummary": None}, search]})
+        self.assertEqual((got["search_outcome"], got["first_call_complete"]), ("first_search", "unknown"))
+        # No call: a miss only when the transcript is known to hold every call the answerer made.
+        none = {**whole, "calls": [], "n_get_context": 0}
+        self.assertEqual(read(none)["first_call_complete"], "failed")
+        for att, case in (({**none, "error": "turn cap"}, None), ({**none, "host_log": False}, None),
+                          ({**none, "finished": False}, None),
+                          ({**none, "n_get_context": 1}, None), (none, {"context": {"priorQuestions": ["x"]}})):
+            self.assertEqual(read(att, case)["first_call_complete"], "unknown", (att, case))
 
     def test_an_answer_s_own_listing_is_a_listing(self):
         from boxes import score_answer as sa

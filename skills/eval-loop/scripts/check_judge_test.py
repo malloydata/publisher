@@ -142,7 +142,7 @@ class JudgeSample(unittest.TestCase):
             seen.append(a.judge_model)
             return {"verdict": next(it)}
         with mock.patch.object(cj.score_answer, "run_judge", judge), \
-                mock.patch.object(cj.rb, "served_model_path", lambda *a: None), \
+                mock.patch.object(cj.rb, "served_model_bytes", lambda *a: None), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             rc = cj.main(["--set", str(self.set), "--from-run", str(self.run), "--repeat", "2",
                           "--out", str(out), *extra])
@@ -172,7 +172,7 @@ class JudgeSample(unittest.TestCase):
         said = io.StringIO()
         votes = {"q0": iter(["match", "match"]), "q1": iter(["no_match", "match"])}
         with mock.patch.object(cj.score_answer, "run_judge", lambda c, *a: {"verdict": next(votes[c["qid"]])}), \
-                mock.patch.object(cj.rb, "served_model_path", lambda *a: None), \
+                mock.patch.object(cj.rb, "served_model_bytes", lambda *a: None), \
                 contextlib.redirect_stdout(said), contextlib.redirect_stderr(io.StringIO()):
             cj.main(["--set", str(self.set), "--from-run", str(self.run), "--repeat", "2",
                      "--out", str(self.root / "r.json")])
@@ -195,7 +195,7 @@ class JudgeSample(unittest.TestCase):
         judge = lambda *a, **k: {"verdict": "match", "judge_cost_usd": 0.3}  # noqa: E731
         # The estimate fit the cap; the judge cost more than it said.
         with mock.patch.object(cj.score_answer, "run_judge", judge), \
-                mock.patch.object(cj.rb, "served_model_path", lambda *a: None), \
+                mock.patch.object(cj.rb, "served_model_bytes", lambda *a: None), \
                 mock.patch.object(cj, "estimate", lambda *a: (0.4, 0.5)), \
                 contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
             rc = cj.main(["--set", str(self.set), "--from-run", str(self.run), "--repeat", "2",
@@ -214,7 +214,7 @@ class JudgeSample(unittest.TestCase):
         from unittest import mock
         out, said, judged = self.root / "r.json", io.StringIO(), []
         with mock.patch.object(cj.score_answer, "run_judge", lambda *a, **k: judged.append(1)), \
-                mock.patch.object(cj.rb, "served_model_path", lambda *a: None), \
+                mock.patch.object(cj.rb, "served_model_bytes", lambda *a: None), \
                 mock.patch.object(cj, "estimate", lambda *a: (4.01, 6.03)), \
                 contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
             rc = cj.main(["--set", str(self.set), "--from-run", str(self.run), "--out", str(out),

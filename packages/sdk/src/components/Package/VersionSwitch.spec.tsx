@@ -89,7 +89,6 @@ const version = (
    demotedAt: null,
    contentHash: "hash",
    manifestLocation: null,
-   gitCommitSha: null,
    gitRef: null,
    createdAt: "2026-10-01T00:00:00Z",
    updatedAt: "2026-10-01T00:00:00Z",

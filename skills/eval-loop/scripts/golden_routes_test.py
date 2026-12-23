@@ -98,6 +98,43 @@ class Check(Base):
         [line] = ledger.read_jsonl(self.set / "routes.jsonl")
         self.assertEqual((line["state"], line["routes"]), ("nothing_to_find", []))
 
+    def test_the_command_prints_nothing_of_a_held_out_questions_route(self):
+        import contextlib
+        import io
+        f = self.root / "reply.json"
+        f.write_text(json.dumps(self.reply(held=["run: order_items -> secret"])))
+        self.answers["run: order_items -> secret"] = {"rows": None, "error": "secret is not defined", "path": None}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = gr.main(["check", "--set", str(self.set), "--publisher", "http://model", "--reply", str(f)])
+        self.assertEqual(rc, 1)
+        self.assertIn("! 1 held out: something to act on", out.getvalue())
+        self.assertNotIn("held:", out.getvalue())
+        self.assertNotIn("secret", out.getvalue())
+
+    def test_the_held_out_questions_with_no_route_are_asked_for_without_being_named(self):
+        import contextlib
+        import io
+        asked = []
+
+        def agent(text, **kw):
+            asked.append([q["qid"] for q in json.loads((kw["cwd"] / "questions.json").read_text())["questions"]])
+            return mock.Mock(text='{"questions": []}', cost_usd=0.1, cost_estimated_usd=0.0, error=None)
+        out = io.StringIO()
+        words = ["ask", "--set", str(self.set), "--publisher", "http://model", "--held-out", "--out", str(self.root / "w")]
+        with mock.patch.object(gr, "SPAWN", agent), contextlib.redirect_stdout(out):
+            gr.main(words)
+            [held] = asked[0]
+            case = gr.cases_by_qid(self.set)[held]
+            gr.write_line(self.set, case, {"qid": held, "model": gr.Server(self.set, "http://model").content_hash(),
+                                           "goldenSha": gr.golden_sha(self.set, case), "state": "reproduces", "missing": [],
+                                           "routes": [{"query": "run: x", "state": "reproduces"}]})
+            self.assertEqual(gr.main(words), 0)
+        self.assertTrue(gr.ledger.is_held_out(case))
+        self.assertEqual(len(asked), 1)
+        self.assertIn("every held-out question has its routes", out.getvalue())
+        self.assertNotRegex(out.getvalue(), rf"(?m)^\W*{held}\b")
+
     HAND_BUILT = "run: order_items -> { where: status = 'Complete'; aggregate: n is count(customers.customer_id) }"
     LACKS = [{"term": "customer", "why": "no delivered field"}]
 
@@ -120,7 +157,7 @@ class Check(Base):
         import contextlib
         import io
         with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(gr.print_result(res), 1)
+            self.assertEqual(gr.print_result(res, set()), 1)
 
     def test_the_query_that_gives_the_value_is_kept_as_its_derivation_and_is_no_route(self):
         self.answers[self.HAND_BUILT] = answer([{"n": 943}], filtered=["status"], measures=["customers.customer_id"])
@@ -174,6 +211,23 @@ class Check(Base):
         self.assertEqual((g["status"], g["needsReviewBecause"]), ("needs_review", "disagreed"))
         self.assertEqual((g["disagreement"]["rawValue"], g["disagreement"]["modelValue"]),
                          ({"revenue": 10.0}, [{"revenue": 12.0}]))
+
+    def test_a_route_that_does_not_run_beside_one_that_differs_marks_nothing(self):
+        q = "run: order_items -> { aggregate: revenue is total_sales }"
+        self.answers[q] = answer([{"revenue": 12.0}], measures=["total_sales"])
+        before = (self.set / "cases.jsonl").read_text()
+        res = gr.check(self.set, self.reply(rev=[q, "run: duckdb.table('x') -> { aggregate: revenue is sum(p) }"]), self.server)
+        self.assertEqual(sorted(r["state"] for r in ledger.read_jsonl(self.set / "routes.jsonl")[0]["routes"]), ["differs", "fails"])
+        self.assertNotIn("needs review", " ".join(res["flagged"]))
+        self.assertEqual((self.set / "cases.jsonl").read_text(), before)
+
+    def test_a_run_stopped_as_it_writes_the_line_has_marked_the_golden_already(self):
+        q = "run: order_items -> { aggregate: revenue is total_sales }"
+        self.answers[q] = answer([{"revenue": 12.0}], measures=["total_sales"])
+        with mock.patch.object(gr, "write_line", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            gr.check(self.set, self.reply(rev=[q]), self.server)
+        g = {c["qid"]: c for c in ledger.read_cases(self.set)}["rev"]["golden"]
+        self.assertEqual((g["status"], g["needsReviewBecause"]), ("needs_review", "disagreed"))
 
     def test_a_held_out_questions_routes_are_sealed_and_its_golden_stays_sealed(self):
         q = "run: order_items -> { aggregate: orders is order_count }"
@@ -380,6 +434,24 @@ class Rerun(Checked):
         res = gr.rerun(self.set, self.server, changed_by="person", from_model="hash-1")
         self.assertEqual(res["actions"]["rev"], "rederive_and_report")
 
+    def test_a_repaired_golden_has_its_routes_run_again_on_the_same_model_version(self):
+        # The old value's route read as checked against the new golden: search was judged on a wrong answer.
+        self.hash = "hash-1"
+        cases = ledger.read_jsonl(self.set / "cases.jsonl")
+        next(c for c in cases if c["qid"] == "rev")["golden"].update(value={"revenue": 12.0}, status="repaired")
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+        served = values.Subject(content_hash="hash-1", environment="e", package="p", model_path="m.malloy",
+                                mcp_url="", publisher="", search_mode="lexical")
+        self.assertEqual([i["qid"] for i in pin.routes(self.set, pin.workload(self.set), served).items], ["count"])
+        res = gr.rerun(self.set, self.server, changed_by="person")
+        self.assertEqual((res["actions"], res["ask"], res["carried"]), ({"rev": "rewrite"}, ["rev"], []))
+        self.assertEqual([i["qid"] for i in pin.routes(self.set, pin.workload(self.set), served).items], ["count"])
+        # A route that gives the new value is kept, stamped with the golden it was run against, and run once.
+        self.answers[self.q_rev] = answer([{"revenue": 12.0}], measures=["total_sales"])
+        gr.check(self.set, {"questions": [{"qid": "rev", "routes": [{"query": self.q_rev}]}]}, self.server)
+        self.assertEqual(gr.routes_for(self.set, "hash-1")["rev"]["state"], "reproduces")
+        self.assertEqual(gr.rerun(self.set, self.server)["actions"], {})
+
     def test_an_aimed_question_with_no_route_that_carries_is_asked_again(self):
         res = gr.rerun(self.set, self.server, aims=["held"])
         self.assertEqual(res["ask"], ["held"])
@@ -478,7 +550,7 @@ class Rewrite(Checked):
         def agent(text, **kw):
             self.asked.append((text, kw))
             kw["save_transcript"].write_text("{}\n")
-            return mock.Mock(text=json.dumps(self.said), cost_usd=0.83, error=None)
+            return mock.Mock(text=json.dumps(self.said), cost_usd=0.83, cost_estimated_usd=0.0, error=None)
         p = mock.patch.object(gr, "SPAWN", agent)
         p.start()
         self.addCleanup(p.stop)
@@ -585,7 +657,7 @@ class AfterAnEditInTheLoop(Checked):
 
         def agent(text, **kw):
             self.calls.append(kw)
-            return mock.Mock(text=json.dumps(self.reply(count=[self.NEW])), cost_usd=0.83, error=None)
+            return mock.Mock(text=json.dumps(self.reply(count=[self.NEW])), cost_usd=0.83, cost_estimated_usd=0.0, error=None)
         p = mock.patch.object(gr, "SPAWN", agent)
         p.start()
         self.addCleanup(p.stop)

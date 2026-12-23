@@ -263,6 +263,8 @@ export const SECRET_FIELD_NAMES = [
    "setCookie",
    "xApiKey",
    "xPeakaKey",
+   // The listener token's own header (listener_auth.ts).
+   "xPublisherAuth",
 ] as const;
 
 /** A name as {@link isSecretFieldName} compares it: lower case, no `_` or `-`. */
@@ -349,6 +351,7 @@ const DIGEST_FIELD_NAMES = SECRET_FIELD_NAMES.filter(
          "setCookie",
          "xApiKey",
          "xPeakaKey",
+         "xPublisherAuth",
          "secrets",
       ].includes(name),
 );

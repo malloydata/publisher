@@ -362,7 +362,9 @@ an attended improve run stops at `MAX_CANDIDATES` candidates that cost an
 answer check (`R candidate` refuses one more without `--max-tries` and
 `--why`); edits decided at the search check count only against the
 search loop's own limits (`SEARCH`). It also stops when the money spent reaches its
-cap (`eval.py optimize --budget-usd`), or when no open finding owned by
+cap (`eval.py optimize --budget-usd`), when every working question is right
+on every try (with the objective `first_search`, only once the search phase
+has ended: `improve-quality.md`, "The objective"), or when no open finding owned by
 `model` or `package-skill` is left. The nightly routine tries 1 edit and
 stops after 3 dropped in a row. A kept candidate resets the count of drops in
 a row; an undecided one counts as tried, never as a drop. Stopping for any

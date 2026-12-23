@@ -10,6 +10,8 @@
  * generation that changed its table, read from the catalog's metadata.
  */
 
+import { newestFence, runFence } from "../domain/fence";
+import { FenceStaleError } from "../../../errors";
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import { AsyncLocalStorage } from "async_hooks";
 import type { components } from "../../../api";
@@ -384,6 +386,46 @@ export interface GenerationWriter {
 }
 
 /**
+ * Under a host fence, refuse a claim a newer owner has overtaken:
+ * one of the address's commits carries a newer epoch than the run's, or a
+ * newer generation than this one (docs/design/stored-generations.md).
+ * Inside the claim's transaction, so the epoch read and this commit are one.
+ * An unfenced claim checks nothing, as before; over a fenced address it is
+ * only logged.
+ */
+function refuseStaleFence(
+   tagged: readonly TaggedSnapshot[],
+   address: string,
+   generation: number,
+   fence: number | undefined,
+): void {
+   const newest = newestFence(tagged);
+   if (fence === undefined) {
+      if (newest !== undefined) {
+         logger.warn(
+            "An unfenced extract build claimed a generation of an address a fenced run wrote",
+            { address, generation, newestFence: newest },
+         );
+      }
+      return;
+   }
+   if (newest !== undefined && newest > fence) {
+      throw new FenceStaleError(
+         `generation ${generation} of ${address} was not written: fence ${fence} is older than fence ${newest}, which a newer owner wrote it under`,
+         fence,
+         newest,
+      );
+   }
+   const newestGeneration = Math.max(0, ...tagged.map((t) => t.generation));
+   if (newestGeneration > generation) {
+      throw new FenceStaleError(
+         `generation ${generation} of ${address} was not written: it is not newer than generation ${newestGeneration}, already written`,
+         fence,
+      );
+   }
+}
+
+/**
  * In a build's transaction, before it commits: run the build's claim check
  * ({@link withClaimCheck}), refuse a generation already
  * written, rewrite the address's head table (refusing one with no row) and
@@ -407,6 +449,8 @@ export async function claimGeneration(
       [address],
    );
    refuseWritten(tags(tagged, generation), generation);
+   const fence = runFence();
+   refuseStaleFence(tagged, address, generation, fence);
    const head = headTableName(address);
    const claimed = await rowsOf(
       session,
@@ -426,6 +470,7 @@ export async function claimGeneration(
          generation,
          writer.nonce,
          boundary,
+         fence,
       ),
    );
 }

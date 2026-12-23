@@ -27,6 +27,7 @@
 
 import { commitMessageSql, duckdbString } from "./duckdb_sql";
 import { generationTable } from "./extract_generation";
+import { isFence } from "./fence";
 
 /** The author every build's commit names. */
 export const SNAPSHOT_AUTHOR = "malloy-publisher";
@@ -39,12 +40,15 @@ export function snapshotTag(
    address: string,
    generation: number,
    boundary?: string | null,
+   /** The host's epoch a fenced run wrote it under. */
+   fence?: number,
 ): string {
    return JSON.stringify({
       publisherExtract: {
          address,
          generation,
          ...(boundary !== undefined ? { boundary } : {}),
+         ...(fence !== undefined ? { fence } : {}),
       },
    });
 }
@@ -60,6 +64,12 @@ export interface SnapshotTag {
     * earlier release built.
     */
    boundary?: string | null;
+   /**
+    * The host's epoch of the fenced run that wrote it; absent from
+    * an unfenced run's, and from every generation an earlier release built
+    * (which reads past it).
+    */
+   fence?: number;
 }
 
 /** The tag of a commit's `commit_extra_info`, or undefined. */
@@ -76,6 +86,7 @@ export function readSnapshotTag(extraInfo: unknown): SnapshotTag | undefined {
       address?: unknown;
       generation?: unknown;
       boundary?: unknown;
+      fence?: unknown;
    } | null;
    if (
       !tag ||
@@ -92,6 +103,7 @@ export function readSnapshotTag(extraInfo: unknown): SnapshotTag | undefined {
       ...(typeof tag.boundary === "string" || tag.boundary === null
          ? { boundary: tag.boundary }
          : {}),
+      ...(isFence(tag.fence) ? { fence: tag.fence } : {}),
    };
 }
 
@@ -108,12 +120,13 @@ export function tagCommitSql(
    generation: number,
    nonce?: string,
    boundary?: string | null,
+   fence?: number,
 ): string {
    return commitMessageSql(
       catalog,
       SNAPSHOT_AUTHOR,
       `extract ${generationTable(address, generation)}${nonce ? ` build ${nonce}` : ""}`,
-      snapshotTag(address, generation, boundary),
+      snapshotTag(address, generation, boundary, fence),
    );
 }
 
@@ -130,6 +143,8 @@ export interface TaggedSnapshot {
    snapshot: number;
    /** The build nonce its commit message names, when it names one. */
    nonce?: string;
+   /** The host's epoch its tag carries ({@link SnapshotTag.fence}). */
+   fence?: number;
 }
 
 const unreadable = () =>
@@ -190,6 +205,7 @@ export async function taggedSnapshots(
          generation: tag.generation,
          snapshot,
          ...(nonce ? { nonce } : {}),
+         ...(tag.fence !== undefined ? { fence: tag.fence } : {}),
       });
    }
    return tagged;

@@ -6,6 +6,10 @@ import { toNodeHandler } from "@modelcontextprotocol/node";
 import cors from "cors";
 import express from "express";
 import { getMcpCorsOrigins } from "../config";
+import {
+   configuredBearerTokens,
+   listenerAuthMiddleware,
+} from "../listener_auth";
 import { registerHealthEndpoints } from "../service/server_root/health";
 import { logger } from "../logger";
 import { initializeMcpServer } from "../mcp/server";
@@ -30,22 +34,29 @@ const MCP_PACKAGE_ENDPOINT = `${MCP_ENDPOINT}/environments/:environmentName/pack
  * runs without sessions. Each per-request server is built over the same
  * shared services, so only the protocol objects are per request.
  */
-export function createMcpApp(services: McpServices): express.Express {
+export function createMcpApp(
+   services: McpServices,
+   /** Defaults to `auth.bearerTokens`; empty asks for none. */
+   bearerTokens: readonly string[] = configuredBearerTokens(),
+): express.Express {
    const mcpApp = express();
    registerHealthEndpoints(mcpApp, {
       loadProblems: () => services.environmentStore.getLoadProblems(),
       unrecoverable: () => services.environmentStore.getUnrecoverable(),
+      bearerTokens,
    });
-
-   mcpApp.use(MCP_ENDPOINT, express.json());
    // Cross-origin access is opt-in via MCP_CORS_ORIGINS (origins, or `*`). By
    // default no Allow-Origin is reflected, so a page on another origin cannot
-   // read this unauthenticated endpoint's responses. Non-browser MCP clients
-   // send no Origin and are unaffected. The permissive value CodeQL looks for
-   // is reachable only when an operator sets MCP_CORS_ORIGINS=* on purpose,
-   // the documented escape hatch.
+   // read this endpoint's responses. Non-browser MCP clients send no Origin
+   // and are unaffected. The permissive value CodeQL looks for is reachable
+   // only when an operator sets MCP_CORS_ORIGINS=* on purpose, the documented
+   // escape hatch. Ahead of the token check, so an allowed origin can read a
+   // 401, and a preflight is answered here.
    // codeql[js/cors-permissive-configuration]
    mcpApp.use(MCP_ENDPOINT, cors({ origin: getMcpCorsOrigins() }));
+   // After the probes and CORS, before every other route.
+   mcpApp.use(listenerAuthMiddleware(bearerTokens, { logRefusals: true }));
+   mcpApp.use(MCP_ENDPOINT, express.json());
 
    const handle = async (
       req: express.Request,

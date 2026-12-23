@@ -61,6 +61,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 
 import agent_harness  # noqa: E402
+import ledger  # noqa: E402
 from boxes.collect_rules import GROUPS, LOG_TAG, question_id, split_for  # noqa: E402
 
 TOOLS = ("mcp__publisher__get_context", "mcp__publisher__execute_query",
@@ -329,11 +330,13 @@ def main(argv: list[str]) -> int:
         # What deriving it cost, kept with the case as provenance.
         cost = getattr(r, "cost_usd", None)
         case["deriveCostUsd"] = round(cost, 4) if isinstance(cost, (int, float)) else None
+        if getattr(r, "cost_estimated_usd", 0):
+            case["deriveCostEstimatedUsd"] = round(r.cost_estimated_usd, 4)
         return case, outcome
 
     counts: dict[str, int] = {}
     spent: list[float] = []
-    unknown = 0
+    unknown = held_n = 0
     with futures.ThreadPoolExecutor(max_workers=max(1, a.parallel)) as pool, out.open("a") as f:
         for res in pool.map(derive, todo):
             if res is None:
@@ -348,7 +351,12 @@ def main(argv: list[str]) -> int:
                 unknown += 1
             else:
                 spent.append(cost)
-            print(f"{case['qid']}  {case['split']:<8} {outcome:<14} {money(cost)}")
+            if ledger.is_held_out(case):
+                held_n += 1   # counted below: what a held-out question came to is never beside its id
+            else:
+                print(f"{case['qid']}  {case['split']:<8} {outcome:<14} {money(cost)}")
+    if held_n:
+        print(f"{held_n} held out: their goldens are sealed when they join the set")
     total = round(sum(spent), 4) if spent else None
     print(f"# derived {sum(counts.values())} question(s): {money(total)} in all"
           + (f" ({unknown} with no cost reported)" if unknown else ""), file=sys.stderr)

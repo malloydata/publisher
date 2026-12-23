@@ -418,8 +418,10 @@ source: with_lines is orders_raw -> {
       queries: [
          {
             name: "a persisted query through a join_many",
+            // Ordered by its key: two regions tie on the first aggregate, the
+            // default order, and a warehouse returns a tie in any order.
             malloy:
-               "run: line_totals -> { group_by: region; aggregate: c is lines.sum(), a is avg_qty.max(), nn is n.sum() }",
+               "run: line_totals -> { group_by: region; aggregate: c is lines.sum(), a is avg_qty.max(), nn is n.sum(); order_by: region }",
          },
          {
             name: "a persisted query through a join_cross",

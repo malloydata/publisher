@@ -94,7 +94,6 @@ describe("the run history of a slot", () => {
          const pkg = await repo.createPackage({
             environmentId: ENV,
             name: "pkg",
-            manifestPath: "/env/pkg",
          });
          // The history above was read before this package existed; the delete
          // clears its runs.

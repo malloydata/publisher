@@ -36,7 +36,7 @@ class FakeModel:
     def __call__(self, malloy: str) -> list[dict]:
         self.queries.append(malloy)
         source = re.match(r"run: (\w+) ->", malloy)[1]
-        table = {s: t for t, (s, _) in pull_set.SOURCES.items()}.get(source, source)
+        table = {s: t for t, (s, _) in {**pull_set.SOURCES, **pull_set.ROUTE_SOURCES}.items()}.get(source, source)
         out = [r for r in self.rows.get(table, [])]
         for col, val in re.findall(r"(\w+) = '([^']*)'", malloy):
             out = [r for r in out if str(r.get(col)) == val]
@@ -165,6 +165,271 @@ class PullTest(unittest.TestCase):
                                    "--local", str(self.tmp / "none"))
         self.assertEqual((rc, counts["cases"], counts["goldens"]), (0, 4, 3))
         self.assertEqual(self.cases()["t-scalar"]["golden"]["value"], {"n": 3})
+
+    def test_a_shipped_set_takes_what_later_runs_stored(self):
+        """A hosted run added goldens and routes, and the next run started from the package's copy of the set
+        without them: the golden agent was paid for the same routes again."""
+        import golden_routes
+        base, out = self.tmp / "src", self.tmp / "set"
+        rows = {t: [dict(r) for r in self.stored[t]] for t in ("case", "golden")}   # no set_meta: a run stores none
+        moved = next(r for r in rows["golden"] if r["qid"] == "t-scalar")
+        rows["golden"].append({**moved, "revision": 2, "value_json": '{"n": 4}', "content_sha": "s2"})
+        rows["case"].append({**rows["case"][0], "qid": "q-new", "key": "t|q-new", "question": "new?"})
+        case = next(c for c in set_store.read_cases(base) if c["qid"] == "t-scalar")
+        case["golden"]["value"] = {"n": 4}
+        sha = golden_routes.golden_sha(self.tmp, case)
+        route = {"query": "run: s -> v", "reading": 0, "source": "s", "view": "v", "joins": [], "fields": [],
+                 "needs": ["s"], "state": "reproduces", "note": ""}
+        from boxes import store
+        for r in rows["case"] + rows["golden"]:
+            r["left_over"] = "a column an older version wrote"
+        rows["routes"], rows["route"] = [], []
+        for rid, at, golden, q in (("r1", "2026-01-01", sha, "run: s -> old"), ("r2", "2026-01-02", sha, "run: s -> v"),
+                                   ("r3", "2026-01-03", "another golden", "run: s -> stale")):
+            rows["routes"].append({"routes_id": rid, "key": rid, "target": "t", "content_hash": "m1", "at": at,
+                                   "workflow_run_id": "w1"})
+            rows["route"] += [{**r, "key": f"{rid}|{r['qid']}|{r['seq']}"} for r in store.route_rows(
+                [{"qid": "t-scalar", "golden_sha": golden, "state": "reproduces", "routes": [{**route, "query": q}]}],
+                {"routes_id": rid, "target": "t"})]
+        with mock.patch.object(pull_set, "rest_runner", return_value=FakeModel(rows)):
+            args = ("--target", "t", "--out", str(out), "--base", str(base), "--publisher", "u",
+                    "--environment", "e", "--local", str(self.tmp / "none"))
+            _, counts = self.main(*args)
+            self.assertEqual((counts["cases"], counts["routes"], counts["edited_in_base"]), (5, 1, []))
+            self.assertEqual(self.cases()["t-scalar"]["golden"]["value"], {"n": 4})
+            line = golden_routes.routes_for(out, "m1")["t-scalar"]
+            self.assertEqual((line["routes"][0]["query"], line["goldenSha"]), ("run: s -> v", sha))
+            # A golden a person then changed in the shipped set is the newest, and its old route is not about it.
+            cs = set_store.read_jsonl(base / "cases.jsonl")
+            next(c for c in cs if c["qid"] == "t-scalar")["golden"]["value"] = {"n": 5}
+            (base / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cs))
+            shutil.rmtree(out)
+            _, counts = self.main(*args)
+            self.assertEqual((counts["routes"], counts["edited_in_base"]), (0, ["t-scalar"]))
+            self.assertEqual(self.cases()["t-scalar"]["golden"]["value"], {"n": 5})
+
+    def pull_on(self, rows, base):
+        """What a pull of `rows` over the folder `base` writes: its cases, and the counts it prints."""
+        out = self.tmp / "out"
+        shutil.rmtree(out, ignore_errors=True)
+        with mock.patch.object(pull_set, "from_csv", return_value=rows):
+            _, counts = self.main("--target", "t", "--out", str(out), "--base", str(base), "--csv", "x",
+                                  "--local", str(self.tmp / "none"))
+        return self.cases("out"), counts
+
+    def edit(self, d, qid, change):
+        cs = set_store.read_jsonl(d / "cases.jsonl")
+        change(next(c for c in cs if c["qid"] == qid))
+        (d / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cs))
+
+    def test_a_reviewed_golden_nobody_edited_gives_way_to_a_later_repair(self):
+        """A pulled folder says `verified` or `invalid` where storage keeps `needs_review`, and that alone read as
+        a person's edit, numbered above the repair."""
+        first = {t: [dict(r, content_sha=record.content_sha(r)) for r in self.stored[t]] for t in ("case", "golden")}
+        first["set_meta"] = self.stored["set_meta"]
+        for g in first["golden"]:
+            g.update(status="needs_review", content_sha=g["qid"] + "-1")
+        first["review"] = [{"target": "t", "qid": q, "revision": g["revision"], "golden_sha": g["content_sha"],
+                            "decision": d, "at": "2026-12-03"} for q, d in (("t-scalar", "accept"), ("t-rows", "reject"))
+                           for g in first["golden"] if g["qid"] == q]
+        base = self.tmp / "base"
+        set_store.write_set("t", first, base)
+        self.assertEqual({q: c["golden"]["status"] for q, c in self.cases("base").items() if "golden" in c},
+                         {"t-scalar": "verified", "t-rows": "invalid", "t-gap": "needs_review"})
+        later = {**first, "golden": first["golden"] + [
+            {**g, "revision": g["revision"] + 1, "status": "repaired", "value_json": '{"n": 9}',
+             "content_sha": g["qid"] + "-2"} for g in first["golden"]]}
+        got, counts = self.pull_on(later, base)
+        self.assertEqual(counts["edited_in_base"], [])
+        self.assertEqual(counts["not_applied_from_base"], [])
+        self.assertEqual({q: (c["golden"]["status"], c["golden"]["value"]) for q, c in got.items() if "golden" in c},
+                         dict.fromkeys(("t-scalar", "t-rows", "t-gap"), ("repaired", {"n": 9})))
+        # A value a person changed in the folder still wins, and is named, whatever the review said.
+        self.edit(base, "t-scalar", lambda c: c["golden"].update(value={"n": 5}))
+        got, counts = self.pull_on(later, base)
+        self.assertEqual((counts["edited_in_base"], got["t-scalar"]["golden"]["value"]), (["t-scalar"], {"n": 5}))
+
+    def test_the_folders_routes_and_slices_come_with_it(self):
+        import golden_routes
+        base = self.tmp / "src"
+        cases = self.cases("src")
+        for q, sha, query in (("t-scalar", None, "run: s -> base"), ("t-gap", None, "run: s -> sealed"),
+                              ("t-rows", "another golden", "run: s -> stale")):
+            golden_routes.write_line(base, cases[q], {
+                "qid": q, "model": "m1", "goldenSha": sha or golden_routes.golden_sha(self.tmp, cases[q]),
+                "dataHolds": "seasons from 2020", "state": "reproduces", "missing": [], "routes": [{"query": query, "state": "reproduces"}]})
+        (base / "slices.json").write_text('{"mine": {"qids": ["t-scalar"]}}')
+        _, counts = self.pull_on(self.stored, base)
+        out = self.tmp / "out"
+        self.assertEqual(counts["routes"], 2)
+        self.assertEqual([r["qid"] for r in set_store.read_jsonl(out / "routes.jsonl")], ["t-scalar"])
+        self.assertEqual([r["qid"] for r in set_store.read_jsonl(out / "held-out/routes.jsonl")], ["t-gap"])
+        self.assertEqual(json.loads((out / "slices.json").read_text()), {"mine": {"qids": ["t-scalar"]}})
+        # A stored route for the same model version replaces the folder's.
+        rows = {**self.stored, "routes": [{"routes_id": "r1", "target": "t", "content_hash": "m1", "at": "x"}],
+                "route": self.route_rows("r1", cases["t-scalar"], "run: s -> stored")}
+        self.pull_on(rows, base)
+        self.assertEqual({q: r["routes"][0]["query"] for q, r in golden_routes.routes_for(out, "m1").items()},
+                         {"t-scalar": "run: s -> stored", "t-gap": "run: s -> sealed"})
+        # Storage has no column for what the data holds, so the folder's note stays.
+        self.assertEqual(golden_routes.routes_for(out, "m1")["t-scalar"]["dataHolds"], "seasons from 2020")
+
+    def route_rows(self, routes_id, case, *queries):
+        import golden_routes
+        from boxes import store
+        return store.route_rows([{"qid": case["qid"], "golden_sha": golden_routes.golden_sha(self.tmp, case), "state": "reproduces",
+                                  "routes": [{"query": q, "reading": 1, "state": "reproduces"} for q in queries]}],
+                                {"routes_id": routes_id, "target": "t"})
+
+    def test_a_route_held_in_storage_and_in_local_comes_back_once(self):
+        import golden_routes
+        rows = self.route_rows("r1", self.cases("src")["t-scalar"], "run: s -> a", "run: s -> b")
+        as_text = [{k: "" if v is None else str(v) for k, v in r.items()} for r in rows]   # as a CSV holds them
+        head = {"routes_id": "r1", "target": "t", "content_hash": "m1", "at": "2026-12-01 09:00:00"}
+        pull_set.write_routes("t", {"routes": [head, head], "route": rows + as_text}, self.tmp / "src")
+        got = golden_routes.routes_for(self.tmp / "src", "m1")["t-scalar"]["routes"]
+        self.assertEqual([(r["query"], r["reading"]) for r in got], [("run: s -> a", 1), ("run: s -> b", 1)])
+        # The newest wins, whichever way its time is written.
+        older = self.route_rows("r0", self.cases("src")["t-scalar"], "run: s -> older")
+        pull_set.write_routes("t", {"routes": [{**head, "routes_id": "r0", "at": "2026-12-01T08:00:00Z"}, head],
+                                    "route": older + rows}, self.tmp / "src")
+        self.assertEqual(golden_routes.routes_for(self.tmp / "src", "m1")["t-scalar"]["routes"], got)
+
+    def test_the_routes_checked_last_win_wherever_they_are(self):
+        """Storage's always replaced the folder's, so a route checked on December 1 took the place of one from
+        December 3; and a route stored again long after its check read as new."""
+        import golden_routes
+        base, case = self.tmp / "src", self.cases("src")["t-scalar"]
+        line = lambda query, at: golden_routes.write_line(base, case, {  # noqa: E731
+            "qid": "t-scalar", "model": "m1", "goldenSha": golden_routes.golden_sha(self.tmp, case), "checkedAt": at,
+            "state": "reproduces", "missing": [], "routes": [{"query": query, "reading": 1, "state": "reproduces"}]})
+        head = {"routes_id": "r1", "target": "t", "content_hash": "m1"}
+        for folder_at, stored_at, checked_at, wins in (
+                ("2026-12-03T09:00:00Z", "2026-12-01 09:00:00", "", "folder"),
+                ("2026-12-03T09:00:00Z", "2026-12-04 09:00:00", "", "stored"),
+                ("2026-12-03T09:00:00Z", "2026-12-04 09:00:00", "2026-12-01T09:00:00Z", "folder")):
+            with self.subTest(stored_at=stored_at, checked_at=checked_at):
+                line("run: s -> folder", folder_at)
+                self.pull_on({**self.stored, "routes": [{**head, "at": stored_at}], "route": [
+                    {**r, "checked_at": checked_at} for r in self.route_rows("r1", case, "run: s -> stored")]}, base)
+                got = golden_routes.routes_for(self.tmp / "out", "m1")["t-scalar"]
+                self.assertEqual(got["routes"][0]["query"], f"run: s -> {wins}")
+                self.assertEqual(got["checkedAt"], folder_at if wins == "folder" else stored_at)
+        # At the same time and different, nothing says which is newer.
+        tie = {**self.stored, "routes": [{**head, "at": "2026-12-03 09:00:00"}],
+               "route": self.route_rows("r1", case, "run: s -> stored")}
+        with self.assertRaisesRegex(SystemExit, r"t-scalar \(.*src and storage\).*Fix: delete"):
+            self.pull_on(tie, base)
+        line("run: s -> stored", "2026-12-03T09:00:00Z")
+        self.pull_on(tie, base)
+
+    def test_the_rows_file_a_golden_names_comes_from_the_folder(self):
+        """A pulled golden kept its `path` and not the file, so its question could not be scored."""
+        import golden_rows
+        base, out = self.tmp / "src", self.tmp / "out"
+        for q, f, split in (("t-scalar", "rows/dev.csv", "dev"), ("t-gap", "rows/sealed.csv", "holdout")):
+            (base / "rows").mkdir(exist_ok=True)
+            (base / f).write_text("n\n3\n")
+            self.edit(base, q, lambda c: (c.update(golden={"kind": "rows", "status": "verified", "path": f}, split=split),
+                                          c.pop("keySealed", None)))
+        self.stored["case"] = [{**r, "split": "holdout"} if r["qid"] == "t-gap" else r for r in self.stored["case"]]
+        got, counts = self.pull_on(self.stored, base)
+        self.assertEqual(counts["rows_files"], 2)
+        self.assertNotIn("rows_files_missing", counts)
+        self.assertEqual([str(f.relative_to(out)) for f in sorted(out.rglob("*.csv"))],
+                         ["held-out/rows/sealed.csv", "rows/dev.csv"])
+        for q in ("t-scalar", "t-gap"):
+            self.assertEqual(golden_rows.load_rows(got[q]["golden"], out, q), [{"n": 3}])
+        # From a folder that sealed it already, too; and what no folder holds is counted, not left to be found.
+        self.assertEqual(pull_set.carry_rows_files(out, out), {})
+        (out / "held-out/rows/sealed.csv").unlink()
+        (out / "rows/dev.csv").unlink()
+        self.assertEqual(pull_set.carry_rows_files(None, out),
+                         {"rows_files_missing": {"questions": ["t-scalar"], "held_out": 1}})
+        (out / "rows/dev.csv").write_text("n\n4\n")
+        with self.assertRaisesRegex(SystemExit, "rows file of t-scalar differs"):
+            pull_set.carry_rows_files(base, out)
+
+    def test_a_working_question_s_rows_are_never_taken_from_the_sealed_folder(self):
+        base, out = self.tmp / "src", self.tmp / "out"
+        (base / "held-out" / "rows").mkdir(parents=True, exist_ok=True)
+        (base / "held-out" / "rows" / "k.csv").write_text("n\n99\n")
+        out.mkdir()
+        (out / "cases.jsonl").write_text(json.dumps({"qid": "t-scalar", "question": "How many?", "split": "dev",
+                                                     "golden": {"kind": "rows", "path": "rows/k.csv"}}) + "\n")
+        with self.assertRaisesRegex(SystemExit, "rows file of t-scalar is only in .*held-out.*Fix: "):
+            pull_set.carry_rows_files(base, out)
+        self.assertEqual(list(out.rglob("*.csv")), [])
+
+    def test_a_folder_s_newer_route_line_takes_no_note_from_an_older_one(self):
+        """`derivation` and `dataHolds` say how that line's own routes were made. Only a stored line, which has no
+        column for them, keeps a folder's."""
+        import golden_routes
+        base, out, case = self.tmp / "src", self.tmp / "out", self.cases("src")["t-scalar"]
+        self.pull_on(self.stored, base)
+        for d, at, more in ((out, "2026-12-09T00:00:00Z", {}),
+                            (base, "2026-12-02T00:00:00Z", {"derivation": [{"query": "old"}], "dataHolds": "only 2020"})):
+            golden_routes.write_line(d, case, {
+                "qid": "t-scalar", "model": "m1", "goldenSha": golden_routes.golden_sha(self.tmp, case), "checkedAt": at,
+                "state": "reproduces", "missing": [], "routes": [{"query": "run: s -> a", "state": "reproduces"}], **more})
+        pull_set.write_routes("t", {}, out, base)
+        got = golden_routes.routes_for(out, "m1")["t-scalar"]
+        self.assertEqual((got["checkedAt"], got.get("derivation"), got.get("dataHolds")),
+                         ("2026-12-09T00:00:00Z", None, None))
+
+    def test_what_the_folder_changed_and_the_pull_does_not_apply_is_named(self):
+        base = self.tmp / "src"
+        cs = [c for c in set_store.read_jsonl(base / "cases.jsonl") if c["qid"] != "t-bare"]   # a question deleted
+        by = {c["qid"]: c for c in cs}
+        del by["t-gap"]["golden"]                    # a golden removed
+        by["t-scalar"]["split"] = "holdout"          # a move storage never makes
+        by["t-rows"]["split"] = "dev"                # the one it does
+        (base / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cs))
+        (base / "set.json").write_text('{"name": "t-quality", "note": "mine"}')
+        got, counts = self.pull_on(self.stored, base)
+        self.assertEqual((got["t-bare"]["question"], got["t-gap"]["golden"]["rubric"]), ("Best?", "says no"))
+        self.assertEqual((got["t-scalar"]["split"], got["t-rows"]["split"]), ("dev", "dev"))
+        self.assertEqual(counts["edited_in_base"], ["t-rows"])
+        said = counts["not_applied_from_base"]
+        self.assertEqual([x.split(":")[0] for x in said], ["t-bare", "t-gap", "t-scalar", "set.json"])
+        for line, fix in zip(said, ("R review --retire", "R review --reject", "sample-logs.md", "R set-rows --from")):
+            self.assertIn(fix, line)
+        self.assertNotIn("says no", json.dumps(counts))
+
+    def test_a_set_read_back_is_the_same_version(self):
+        """A run resumed on a new machine recorded a second version of the set it had started: the version
+        hashed the file, and a set read back from storage orders and stamps its lines its own way."""
+        with mock.patch.object(pull_set, "rest_runner", return_value=FakeModel(self.stored)):
+            self.main("--target", "t", "--out", str(self.tmp / "set"), "--publisher", "u", "--environment", "e",
+                      "--local", str(self.tmp / "none"))
+        sha = lambda d: set_store.ledger.dataset_sha(self.tmp / d)  # noqa: E731
+        self.assertNotEqual((self.tmp / "src/cases.jsonl").read_bytes(), (self.tmp / "set/cases.jsonl").read_bytes())
+        self.assertEqual(sha("src"), sha("set"))
+        f = self.tmp / "set" / "cases.jsonl"
+        f.write_text(f.read_text().replace('"n": 3', '"n": 4'))
+        self.assertNotEqual(sha("src"), sha("set"))
+
+    def test_the_version_the_base_folder_pins_is_read_when_out_pins_none(self):
+        import contextlib
+        import io
+        pin = lambda d, v: ((self.tmp / d).mkdir(exist_ok=True), (self.tmp / d / "eval.toml").write_text(  # noqa: E731
+            f'[truth]\nversion = "{v}"\n'))
+
+        def pull(*more):
+            out = io.StringIO()
+            with mock.patch.object(pull_set, "rest_runner", return_value=FakeModel(self.stored)) as runner, \
+                    contextlib.redirect_stdout(out):
+                pull_set.main(["--target", "t", "--out", str(self.tmp / "new"), "--base", str(self.tmp / "src"),
+                               "--publisher", "u", "--environment", "e", "--local", str(self.tmp / "none"), *more])
+            said = json.loads(out.getvalue())
+            self.assertEqual(runner.call_args.args[-1], None if said["version"] == "latest" else said["version"])
+            return said["version"], said["version_from"]
+        self.assertEqual(pull(), ("latest", "its latest"))
+        pin("src", "1.2.0")
+        self.assertEqual(pull(), ("1.2.0", f"{self.tmp / 'src'}/eval.toml"))
+        pin("new", "1.3.0")
+        self.assertEqual(pull(), ("1.3.0", f"{self.tmp / 'new'}/eval.toml"))
+        self.assertEqual(pull("--version", "1.4.0"), ("1.4.0", "--version"))
 
     def test_a_name_that_could_break_the_query_is_refused(self):
         with self.assertRaises(SystemExit):

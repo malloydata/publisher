@@ -123,7 +123,15 @@ is a row of `search_tries`. `instrument` says whose calls it read: `answer`
 for an answer run's own, `search` for a search check, which sends a stored
 answer run's calls again (`run` names that run). `search_outcome` is how the try
 got its fields: `first_search`, `later_search`, `listing`, `never`,
-`no_route` or `undecided`.
+`no_route` or `undecided`. `first_call_complete` says whether the try's very
+first `get_context` call was a search that held everything: `passed`,
+`failed` (a listing first is a failure) or `unknown`. It is null for a
+question with no route, and on a row stored before the column.
+`values_needed` is how many stored values the route's query filters on,
+`values_returned` how many search returned on the field that holds them, and
+`values_missing` the rest, each with where it stands. When there is no count,
+`values_unknown` says why. All four are empty for a question whose route
+filters on no stored text.
 
 | Source | One row is | Read it for |
 |---|---|---|
@@ -196,11 +204,17 @@ got its fields: `first_search`, `later_search`, `listing`, `never`,
     try (`right_every`), which is the one count of answers right, and those
     right on some tries and not all (`right_some`), which are failures to
     fix. No number is an average of tries. It is the reading `R show`
-    prints (`compare_rules.series_reading`).
+    prints (`compare_rules.series_reading`). Compare a row only with the one
+    `compared_with` names (its `check_key`): the newest earlier measurement
+    of the same questions and goldens that could score the same ones.
+    `set_change` says what changed since the row before: the questions, the
+    goldens, or which questions could be scored (`scored`, with how many more
+    in `scored_more`).
 
         run: quality_history -> {
           where: target = '<target>'
-          select: started_at, state_label, answers, right_every, right_some, right_tries
+          select: check_key, started_at, state_label, answers, right_every, right_some, right_tries,
+            compared_with, set_change
           order_by: started_at
         }
 

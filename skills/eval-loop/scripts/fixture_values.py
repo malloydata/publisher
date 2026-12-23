@@ -541,7 +541,11 @@ def answer_values(run_id: str, answers: list[dict], needs: list[dict], m: dict) 
         "scorecard": [{**base, "scorecard_id": sc.id, "measurement_id": ms.id, "instrument": "answer",
                        "workload_version": sc.workload_version, "search_mode": sc.search_mode,
                        "statuses_json": j(sc.statuses), "totals_json": j(sc.totals, sort_keys=True),
-                       "items": len(verdicts), "at": sc.at, "scorer_id": by.id}],
+                       "items": len(verdicts), "at": sc.at, "scorer_id": by.id,
+                       **dict(zip(("items_version", "goldens_version"), values.versions(sorted(
+                           ({"qid": v["qid"], "item_sha": values.sha(v["qid"]),
+                             "golden_sha": values.sha(v["golden_revision"])} for v in verdicts),
+                           key=lambda x: x["qid"]))))}],
         "verdict": [{**base, "scorecard_id": sc.id, "measurement_id": ms.id, "instrument": "answer",
                      "qid": v["qid"], "seq": n, "status": v["status"], "score": v["score"],
                      "flags": "doubted" if v["doubted"] else "",

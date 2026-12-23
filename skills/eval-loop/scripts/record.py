@@ -33,10 +33,15 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     one file or folder per table); --print-queries names the
                     query that reads each table
   R measure [--select all|focus] [--slice S] [--quick] [--confirm C] [--workload FILE]
-            [--rewritten QIDS] [-- EXTRA]
+            [--rewritten QIDS] [--minutes 7] [-- EXTRA]
                     quality: one eval run (a check is two: run a, run b) of
                     the questions its selection names (default all; run b
-                    answers run a's questions); latency: one cold replay
+                    answers run a's questions); latency: one cold replay.
+                    Before run a of a baseline check, the scored goldens
+                    with a value and no route on the served model get one:
+                    an earlier version's is run again, and the golden agent
+                    writes the rest in one paid call of at most --minutes
+                    (default 7). Too little time left: exit 3, run it again
   R measure --rerun quality: one rerun of the questions R decide asked for,
                     on the model it names (the candidate, or its base)
   R measure --search
@@ -469,9 +474,15 @@ ISSUE_STATUSES = tuple(sorted(_ISSUE_STATUSES))
 
 
 # What a `spend` row is for (spend).
-SPEND_KINDS = ("judge_check", "golden_routes", "agent_call", "search_probe")
+SPEND_KINDS = ("judge_check", "golden_routes", "agent_call", "search_probe", "derived_goldens")
 # Which total of the state each kind of spend is added to (spend, restore_spend): spend_by_step reads them.
-SPEND_KEY = {"agent_call": "agent_usd", "search_probe": "probe_usd"}
+SPEND_KEY = {"agent_call": "agent_usd", "search_probe": "probe_usd", "derived_goldens": "derived_usd"}
+
+
+def spend_key(what: str, cid: str | None) -> str:
+    """The total a spend is added to (SPEND_KEY). The golden agent's routes for no candidate (the questions
+    sampled from the logs) have their own, or they would read as the judge check's."""
+    return "routes_usd" if what == "golden_routes" and not cid else SPEND_KEY.get(what, "extra_usd")
 
 # table -> (key columns, [(column, type, allowed values or None)])
 SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | None]]]] = {
@@ -524,6 +535,9 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # `eval.py optimize`, whose conductor calls are the transcripts the
         # golden audit reads. Both empty when not set. A resume reads them.
         ("budget_usd", "double", V), ("conductor", "varchar", ("optimize", "")),
+        # What a quality run works for (loop_rules.RUN_OBJECTIVES), set once at R begin. A resume reads it back.
+        # Empty on another kind of run, and on a row written before it was stored: loop_rules.DEFAULT_OBJECTIVE.
+        ("objective", "varchar", (*loop_rules.RUN_OBJECTIVES, "")),
         # The record shape the loop that began the run wrote (RECORD_SCHEMA_VERSION): a run an older loop began
         # stores rows this loop never reads, so a resume refuses it.
         ("record_shape", "integer", V)]),
@@ -631,7 +645,8 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
     "spend": (("workflow_run_id", "n"), [
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("n", "integer", V),
         ("what", "varchar", SPEND_KINDS), ("candidate_id", "varchar", V), ("usd", "double", V),
-        ("at", "timestamp", V)]),
+        # How much of `usd` is an estimate: a call that was cut off reports no cost, and may have been billed.
+        ("estimated_usd", "double", V), ("at", "timestamp", V)]),
     # A person's correction of one answer's verdict (`R override`). The
     # judge's answer row stays as it was; the history reads this outcome
     # over it, with `scorer` read as `person`.
@@ -1331,7 +1346,11 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("search_outcome", "varchar", (*score_rules.SEARCH_STATUSES, score_rules.SEARCH_UNDECIDED, "")),
         ("search_source", "varchar", V), ("search_rank", "integer", V), ("search_missing", "varchar", V),
         ("search_ranked_by", "varchar", V), ("searches", "integer", V), ("listings", "integer", V),
-        ("search_picked_by", "varchar", ("model", "none", "degraded", ""))]),
+        ("search_picked_by", "varchar", ("model", "none", "degraded", "")),
+        # Whether the try's first get_context call was a search that held every field of one route
+        # (score_rules.first_call_complete); a search verdict's is over all its tries. Empty: the question is
+        # not in that count, or the row was stored before it. Reported only: no keep rule reads it.
+        ("first_call_complete", "varchar", (*score_rules.FIRST_CALL_READINGS, ""))]),
     # How far two Scorecards of the same items agree (boxes/agree.py): each
     # side's instrument, Scorer and the reading that reduced its verdicts to
     # pass, fail or undecided, the counts, and the share that agree over the
@@ -1416,7 +1435,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("sent_to", "varchar", V), ("built", "varchar", V),
         # `judges` on a route taken from a right answer whose value no script could find in its query's
         # rows: it rests on the judges who called the answer right (golden_rules.ATTESTED_BY_JUDGES).
-        ("attested_by", "varchar", (golden_rules.ATTESTED_BY_JUDGES, ""))]),
+        ("attested_by", "varchar", (golden_rules.ATTESTED_BY_JUDGES, "")),
+        # When the question's routes were run against its golden, as the set's routes line says it: text, so
+        # it comes back the same. Its Routes' `at` is when they were stored, which can be long after.
+        ("checked_at", "varchar", V)]),
     # ---- the search measure (search-eval build, 2026-12-14): two tables, both written by Score ----
     # One try of one question as the search measure read it (boxes/score_search.reading): a row per
     # Scorecard, question and try. A search check's Scorecard has one row per stored try it sent again
@@ -1450,7 +1472,15 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("picked_by", "varchar", ("model", "none", "degraded", "")),
         # True on a try an older loop's converter made from a search check stored before this measure: the old
         # check sent ONE merged request a question, so the try cannot show a second search or a listing.
-        ("converted", "boolean", V)]),
+        ("converted", "boolean", V),
+        # Whether this try's first get_context call was a search that held every field of one route
+        # (score_rules.first_call_complete). Empty: not in that count, or stored before it.
+        ("first_call_complete", "varchar", (*score_rules.FIRST_CALL_READINGS, "")),
+        # The stored values the route's query filters on, how many came back on the field that holds them,
+        # and the rest with where each stands (score_rules.value_reading). `values_unknown` says why there is
+        # no count. All empty: not in that count, or stored before it. Reported only: no keep rule reads it.
+        ("values_needed", "integer", V), ("values_returned", "integer", V), ("values_missing", "varchar", V),
+        ("values_unknown", "varchar", (*score_rules.VALUES_UNKNOWN, ""))]),
     # Each field the final query of an answer read, with which call first returned it on the source the
     # query entered (score_rules.field_delivery): the first search, a later search, a listing, or no call.
     # `call_seq` is that call's `seq` among the answer's `tool_call` rows.
@@ -1829,6 +1859,10 @@ def shipped(out: pathlib.Path) -> set[str]:
     return names
 
 
+# What `write` adds to the name of a batch written again after it was loaded.
+REWRITE_MARK = re.compile(r"(?:_w\d+)+$")
+
+
 def write(out: pathlib.Path, table: str, batch: str, rows: list[dict], strict: bool = False,
           stored: bool = False) -> None:
     """Write one batch of `table`'s rows. `strict` refuses a row that lacks
@@ -1860,7 +1894,9 @@ def write(out: pathlib.Path, table: str, batch: str, rows: list[dict], strict: b
         if tmp.read_bytes() == path.read_bytes():
             tmp.unlink()
             return
-        n = 2
+        # Counted from the batch's own name: a rewrite of `<batch>_w2` is `<batch>_w3`. Added to the rewrite's
+        # name it would be `_w2_w2`, and a few rewrites later no table can be named that.
+        batch, n = REWRITE_MARK.sub("", batch), 2
         while (out / f"{table_name(table, f'{batch}_w{n}', stored=True)}.csv").exists():
             n += 1
         name = table_name(table, f"{batch}_w{n}", stored=True)
@@ -2551,7 +2587,9 @@ def show_report(a, st: State) -> dict:
     import flip_table  # noqa: F401 -- answer_outcome's reading of a verdict
     splits = case_splits(a.set_dir)
     rep: dict = {"workflow": st.get("workflow"), "target": st.get("target"),
-                 "step": (st.get("step") or {}).get("task"), "checks": [], "working": {}, "clusters": [],
+                 "step": (st.get("step") or {}).get("task"),
+                 "objective": objective_of(st) if st.get("last_task") == "improve-quality" else None,
+                 "checks": [], "working": {}, "clusters": [],
                  "candidates": [], "waiting_for": [], "budget": budget_line(a, st),
                  "spend": [{"step": label, "usd": usd} for label, usd in spend_by_step(a, st)],
                  "spent": spend_words(a, st)}
@@ -2772,6 +2810,23 @@ def without_held_out(text: str, held_out: set[str]) -> str:
     return " ".join(keep)
 
 
+def named_questions(a, qids, of=str, say=str) -> str:
+    """The working questions among `qids` by name, and how many held-out ones there are: a held-out question
+    is never named with what happened to it. `of` reads the question from an item, `say` words the item."""
+    import golden_routes
+    splits = case_splits(a.set_dir)
+    return golden_routes.named([say(q) for q in qids],
+                               {say(q) for q in qids if splits.get(of(q), "") not in WORKING_SPLITS})
+
+
+def qid_words(a, qids) -> str:
+    """The flags that hand `qids` to golden_routes.py ask or rewrite: `--held-out` for the held-out ones, which it
+    finds itself, so no command names one."""
+    splits = case_splits(a.set_dir)
+    may = [q for q in qids if splits.get(q, "") in WORKING_SPLITS]
+    return " ".join([*(f"--qid {q}" for q in may), *(["--held-out"] if len(may) < len(qids) else [])])
+
+
 def routes_words(a, r: dict | None) -> str:
     """What R show says of the routes the golden agent wrote again on an edit (routes_on_edit): how many,
     and the questions whose routes it did not write, whose route check reads "not checked" until it does."""
@@ -2779,11 +2834,11 @@ def routes_words(a, r: dict | None) -> str:
         return ""
     out = f"; the golden agent wrote the routes of {len(r.get('written') or {})} aimed question(s) again"
     if r.get("not_written"):
-        out += (f", and NOT those of {', '.join(r['not_written'])} (route check \"not checked\". R measure asks "
+        out += (f", and NOT those of {named_questions(a, r['not_written'])} (route check \"not checked\". R measure asks "
                 f"the golden agent again only when the edit's fields change; with the same fields it runs the "
                 f"routes it has and asks nobody. To have them written: R exec -- SCRIPT golden_routes.py "
                 f"rewrite --set "
-                f"{shlex.quote(str(a.set_dir))} " + " ".join(f"--qid {q}" for q in r["not_written"]) + ")")
+                f"{shlex.quote(str(a.set_dir))} " + qid_words(a, r["not_written"]) + ")")
     return out
 
 
@@ -2803,6 +2858,8 @@ def cmd_show(a) -> int:
     out = [f"workflow {rep['workflow']} on {rep['target']}; step: {rep['step'] or 'none open'}"]
     if rep.get("void"):
         out.append(rep["void"]["line"])
+    if rep["objective"]:
+        out.append(objective_words(st))
     if rep["budget"]:
         out.append(f"budget: {rep['budget']}")
     if rep.get("spent"):
@@ -3303,6 +3360,21 @@ def cmd_begin(a) -> int:
         raise
 
 
+def objective_of(st: State) -> str:
+    """What the run works for (loop_rules.RUN_OBJECTIVES); a run that stored none has the default."""
+    return st.get("objective") or loop_rules.DEFAULT_OBJECTIVE
+
+
+def objective_guard(a, wf: str, stored: str) -> None:
+    """A run keeps the objective it began with: going on with it under another name is refused."""
+    asked = getattr(a, "objective", None)
+    stored = stored or loop_rules.DEFAULT_OBJECTIVE
+    if asked and asked != stored:
+        raise Refused(f"workflow run {wf} began with the objective {stored}, not {asked}, and a run's objective "
+                      f"never changes.", f"leave --objective out, or begin another run: R begin --task <task> "
+                      f"--target <target> --new --objective {asked}")
+
+
 def begin(a) -> int:
     if a.mark:
         st = State.load(a.out)
@@ -3328,6 +3400,7 @@ def begin(a) -> int:
     if same:
         if void_of(a, st):
             raise void_refusal(a, st, "No step of it goes on.")
+        objective_guard(a, st.wf, objective_of(st))
         open_step = st.get("step")
         if open_step:
             # The workflow moved on to its next step: the one it leaves ended.
@@ -3347,8 +3420,11 @@ def begin(a) -> int:
         return 0
     if not a.target:
         raise Refused("no workflow run to continue.", "R begin --task <task> --target <target>")
-    audit = run_set_audit(a) if TASK_KIND.get(a.task) in QUALITY_TASK_KINDS else None
-    if TASK_KIND.get(a.task) in QUALITY_TASK_KINDS:
+    quality = TASK_KIND.get(a.task) in QUALITY_TASK_KINDS
+    if getattr(a, "objective", None) and not quality:
+        raise Refused(f"--objective is for a quality run, not {a.task}.", "leave --objective out")
+    audit = run_set_audit(a) if quality else None
+    if quality:
         set_behind_check(a)
     wf = workflow_id(utcnow())
     known = {**st.get("known", {}), **{c["id"]: candidate_pin(c, st.get("target"))
@@ -3368,7 +3444,7 @@ def begin(a) -> int:
     # run's workflow row, so a resume reads it back. A setting that cannot be read is the strictest.
     st["signoff"] = signoff_now(a) or dict(STRICTEST_SIGNOFF)
     # How the model server searches, as a quality run begins: every measurement of the run is in this mode.
-    mode = live_search_mode(a) if TASK_KIND.get(a.task) in QUALITY_TASK_KINDS else None
+    mode = live_search_mode(a) if quality else None
     if mode:
         st["pinned_search_mode"] = mode
         print(f"# search mode pinned: {measure_rules.mode_words(mode)}. A measurement on a server in another "
@@ -3382,11 +3458,14 @@ def begin(a) -> int:
            "search_mode": mode or None,
            "start_tree": st.get("start_tree") or None,
            "budget_usd": getattr(a, "budget_usd", None), "conductor": getattr(a, "conductor", None) or None,
+           "objective": (getattr(a, "objective", None) or loop_rules.DEFAULT_OBJECTIVE) if quality else None,
            "record_shape": RECORD_SCHEMA_VERSION,
            # The set audit is the run's own: its columns on the run's row.
            **({**audit, "set_audit_at": now()} if audit is not None else {})}
     if getattr(a, "budget_usd", None) is not None:
         st["budget_usd"] = float(a.budget_usd)
+    if row["objective"]:
+        st["objective"] = row["objective"]
     if getattr(a, "conductor", None) == "optimize":
         st["optimize"] = True
     write(a.out, "workflow", wf, [row])
@@ -3523,7 +3602,7 @@ def stored_baseline(rows_dir: pathlib.Path, target: str) -> list[dict[str, dict]
 
 def answer_search_lines(a, st: State, labels: list[str], detail: bool = True) -> list[str]:
     """What search did for each of these answer runs, read from the calls its own answerer made
-    (boxes/score_search.report_lines over the run's Scorecard): the one sentence per run, and with
+    (boxes/score_search.report_lines over the run's Scorecard): the one sentence per run, the first-call and stored-value counts, and with
     `detail` the questions that needed a listing or never got a field, each with the search that fell
     short. The same measure the search check reads from those calls sent again. A held-out question is
     counted, never named. A run the record holds no Scorecard of is left out."""
@@ -3539,7 +3618,8 @@ def answer_search_lines(a, st: State, labels: list[str], detail: bool = True) ->
         lines = score_search.report_lines(sc, held)
         if not lines:
             continue
-        out.append(f"{label}: {lines[0]}")
+        first = score_search.first_call_lines(sc) + score_search.value_lines(sc)
+        out += [f"{label}: {x}" for x in (lines[0], *first)]
         if detail:
             keep, on = [], False
             for x in lines[1:]:
@@ -3717,6 +3797,7 @@ def take_over(a) -> int:
     fresh = f"start a new run: R begin --task {st.get('last_task') or '<task>'} --target {st.get('target')} --new"
     if why:
         raise Refused(f"workflow run {wf} cannot be taken over: {why}.", fresh)
+    objective_guard(a, wf, objective_of(st))
     task = st["last_task"]
     if a.task and a.task != task:
         raise Refused(f"--take-over goes on with the run's own task, {task}, not {a.task}.", "R begin --take-over")
@@ -3750,6 +3831,9 @@ def take_over(a) -> int:
                           f"{measured[:12]}: the model changed since the check ran, so the check is not of it.",
                           f"serve the model the run measured (undo any edit and reload) and R begin --take-over "
                           f"again; or {fresh}")
+        if not ledger.same_hashing(scored_on, set_now):
+            raise Refused(f"run {lab} was scored before {ledger.HASHING_CHANGED}, so nothing shows its check is of "
+                          f"this set.", fresh)
         if scored_on != set_now:
             raise Refused(f"the set changed since run {lab} was scored (its goldens and questions hashed "
                           f"{scored_on[:12]} then, {(set_now or 'unknown')[:12]} now), so the check is not of "
@@ -4076,6 +4160,7 @@ def resume(a) -> int:
                       "start a new record (a new local store, or the hosted tables loaded empty) and begin a "
                       "new run: nothing of an older record migrates")
     wfrow = R["workflow"][-1]
+    objective_guard(a, wf, wfrow.get("objective") or "")
     # The row as stored, and how many times it was written again (`<wf>_row<n>`): a rewrite after the resume
     # (write_workflow_row) starts from the whole row and sorts after every rewrite before it.
     row_n = max((int(m.group(1)) for d in {pathlib.Path(a.out), rows_dir} if d.is_dir() for f in d.iterdir()
@@ -4091,6 +4176,7 @@ def resume(a) -> int:
               # What the run may spend, and whether eval.py optimize conducts it (the golden audit then
               # reads its conductor calls, golden_audit_gate).
               **({"budget_usd": float(wfrow["budget_usd"])} if wfrow.get("budget_usd") else {}),
+              **({"objective": wfrow["objective"]} if wfrow.get("objective") else {}),
               **({"optimize": True} if wfrow.get("conductor") == "optimize" else {}))
     # Steps: the highest number used, the workflow steps begun, those ended.
     seq_max, started, ended = 0, {}, set()
@@ -4800,8 +4886,9 @@ def cmd_end(a) -> int:
         store_overfit(a, st)
         store_unstable(a, st)
     print(end_words(st, step["task"], status, reason, standing_words(a, st), after_end_words(a, st)), file=sys.stderr)
-    # The two numbers the run is read by, at its start and at its end: right answers, and the first search.
+    # The numbers the run is read by, at its start and at its end: right answers, and search.
     if step["task"] == "improve-quality":
+        print(f"# {objective_words(st)}", file=sys.stderr)
         try:
             for line in headline_lines(headline(a, st)):
                 print(f"# headline: {line}", file=sys.stderr)
@@ -4855,12 +4942,39 @@ def model_reading(a, st: State) -> dict | None:
             "cost_usd": round(sum(float(n.get("cost_usd") or 0) for n in notes), 4) or None}
 
 
+def own_searches(a, st: State, labels: list[str]) -> dict | None:
+    """What the answers of one check did in their own searches, one reading per working question over all its
+    tries: `first_call` (was the very first get_context call a complete search, score_rules.question_first_call)
+    and beside it `first_search` (did the first RANKED search find it, a listing made before it or not), each
+    {"passed", "of", "unknown"}: `of` counts the known ones, `unknown` those whose record does not say. A
+    question with no route is in neither. None when the record holds no such reading."""
+    from boxes import score_search, search_loop, store as box_store
+    store, calls, outcomes = box_store.Store(a.out, st["target"]), {}, {}
+    for label in labels:
+        sc = store.run_scorecard(label)
+        for r in score_search.try_readings(sc) if sc is not None else []:
+            if search_loop.is_working(r):
+                calls.setdefault(r["qid"], []).append(r.get("first_call_complete") or None)
+                outcomes.setdefault(r["qid"], []).append(r["search_outcome"])
+    first = [score_rules.question_first_call(x) for x in calls.values()]
+    ranked = [score_rules.question_search_outcome(x) for x in outcomes.values()]
+    if not any(first):
+        return None
+    return {"first_call": {"passed": first.count("passed"), "of": first.count("passed") + first.count("failed"),
+                           "unknown": first.count("unknown")},
+            "first_search": {"passed": sum(1 for x in ranked if x in score_rules.SEARCH_FOUND),
+                             "of": sum(1 for x in ranked if x in score_rules.SEARCH_OUTCOMES),
+                             "unknown": ranked.count(score_rules.SEARCH_UNDECIDED)}}
+
+
 def headline(a, st: State, acc: dict | None = None) -> dict | None:
-    """The two numbers an improve-quality run is read by, each at the start of the run and now. `answers`:
+    """The numbers an improve-quality run is read by, each at the start of the run and now. `answers`:
     the working questions right on every try, on the run's first valid check of the base and on the
-    newest check of the current model (standing_report). `search`: the working questions that have a
-    route the first search found on every stored try, on the base's search check and on the search
-    loop's current Scorecard (search_account); None when the run has no search check. `answers` holds
+    newest check of the current model (standing_report), with what those answers' own searches did
+    (`searches`, own_searches). `search`: the working questions that have a route the first search found on
+    every stored try when the search phase sent the stored searches again, on its base and on its last
+    kept change (search_account), each with the `model` it was sent to: an edit made in the answer phase
+    is not in it. None when the run has no search check. `answers` holds
     nothing before the run's first valid check (search may be measured first, with the probe). None for
     a run that measured neither."""
     def right(n: int, labels: list[str]) -> dict | None:
@@ -4869,7 +4983,7 @@ def headline(a, st: State, acc: dict | None = None) -> dict | None:
         except Refused:
             return None
         return {"check": n, "right": sum(1 for x in qs.values() if compare_rules.right_every_try(x["reading"])),
-                "of": len(qs)}
+                "of": len(qs), "searches": own_searches(a, st, labels)}
     first = min((int(n) for n, ck in (st.get("checks") or {}).items()
                  if ck.get("role") == "baseline" and ck.get("verdict") == "VALID"), default=None)
     start = None
@@ -4879,19 +4993,21 @@ def headline(a, st: State, acc: dict | None = None) -> dict | None:
     now = right(*current_check(st)) if st.get("baseline_check") else None
     if acc is None:
         acc = search_account(a, st, closed=True)
+    from boxes import store as box_store
+    store = box_store.Store(a.out, st["target"])
+    model = lambda sc: store.subject(store.scorecard(sc).subject_id).content_hash  # noqa: E731
     search = None if not acc else {
-        "start": {"found": acc["before"]["found"], "of": acc["before"]["items"], "scorecard": acc["base_scorecard_id"]},
-        "now": {"found": acc["after"]["found"], "of": acc["after"]["items"], "scorecard": acc["current_scorecard_id"]}}
+        k: {"found": acc[side]["found"], "of": acc[side]["items"], "scorecard": acc[sc], "model": model(acc[sc])}
+        for k, side, sc in (("start", "before", "base_scorecard_id"), ("now", "after", "current_scorecard_id"))}
     if not (start or now or search):
         return None
     return {"answers": {"start": start, "now": now}, "search": search}
 
 
 def headline_lines(h: dict | None) -> list[str]:
-    """The headline in two lines, the count of right answers and the first-search count side by side:
-    'answers right on every try: 50 of 56 working questions at the start of the run (check 1), 54 of 56 now
-    (check 3)' and 'found by the first search: 42 of 56 working questions that have a route at the start
-    (sc-...), 48 of 56 now (sc-...)'. A number counted on one check is said once."""
+    """The headline's lines: the count of right answers; what those answers' own searches did, the first call
+    and beside it the first ranked search, with the unknown apart; and the search phase's last replay, by the
+    model it was sent to. Each at the start of the run and now; a number counted on one check is said once."""
     if not h:
         return []
     def said(start: str | None, now: str | None) -> str:
@@ -4903,10 +5019,17 @@ def headline_lines(h: dict | None) -> list[str]:
     if a0 or a1:
         w = lambda x: x and f"{x['right']} of {x['of']} (check {x['check']})"  # noqa: E731
         out.append(f"answers right on every try, working questions: {said(w(a0), w(a1))}")
+        for key, words in (("first_call", "the first get_context call was a complete search"),
+                           ("first_search", "the first ranked search was complete, a listing before it or not")):
+            w = lambda x: (x or {}).get("searches") and (  # noqa: E731
+                "{passed} of {of} known, {unknown} unknown".format(**x["searches"][key]) + f" (check {x['check']})")
+            if w(a0) or w(a1):
+                out.append(f"{words}, on every try of those answers: {said(w(a0), w(a1))}")
     sr = h.get("search")
     if sr:
-        w = lambda x: f"{x['found']} of {x['of']} ({x['scorecard']})"  # noqa: E731
-        out.append(f"found by the first search on every stored try, working questions that have a route: "
+        w = lambda x: f"{x['found']} of {x['of']} ({x['scorecard']}, model {x['model'][:12]})"  # noqa: E731
+        out.append(f"the search phase's last replay of stored searches: found by the first search on every stored "
+                   f"try, working questions that have a route: "
                    f"{said(w(sr['start']), w(sr['now']))}")
     return out
 
@@ -5836,7 +5959,9 @@ def record_search_line(a, label: str) -> str:
     lines = answer_search_lines(a, _NoRows(), [label], detail=False)
     if not lines:
         return ""
-    return (f"search, as the record reads {lines[0]} R show and the history app say this sentence; the run's own "
+    # The first-call count is a line of its own, before the sentence.
+    return ("".join(f"{x}\n# " for x in lines[1:]) +
+            f"search, as the record reads {lines[0]} R show and the history app say this sentence; the run's own "
             f"\"search\" line above counts the needs the set's cases carry, in things, so the two differ")
 
 
@@ -6024,10 +6149,16 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
             write_searches(a.out, base_row(st), rid, run, sc)
         write_issues(a, st, run, rid)
         # The run as values (boxes/chain.py): its Measurement carries this row.
-        from boxes import chain, store as box_store
+        from boxes import chain, pin, store as box_store
         bst = box_store.Store(a.out, st["target"], quiet=False, workflow_run_id=st.wf)
         if role == "candidate":
             routes_on_answer_path(a, st, bst, meta, cand)
+        else:
+            # The set's routes files may hold lines written since the record last kept this version's.
+            try:
+                keep_routes(a, bst, pin.subject_of_run(meta))
+            except (pin.PinRefused, OSError, ValueError) as exc:
+                print(f"# the set's routes were not kept in the record: {clip_line(str(exc))}", file=sys.stderr)
         # A right answer's source and fields become a route of its question before the run is scored,
         # so the run's own search reading counts them (routes_from_right_answers).
         routes_from_right_answers(a, st, bst, run, meta)
@@ -6185,7 +6316,10 @@ def measured_set(a, st: State, sha: str | None) -> dict[str, dict]:
     if not sha:
         return {}
     if ledger.dataset_sha(a.set_dir) != sha:
-        print(f"# the set at {a.set_dir} is not the one this run scored; its version is not stored",
+        print(f"# the set at {a.set_dir} "
+              + ("is not the one this run scored" if ledger.same_hashing(sha, ledger.dataset_sha(a.set_dir)) else
+                 f"cannot be told from the one this run scored: the run is from before {ledger.HASHING_CHANGED}")
+              + "; its version is not stored",
               file=sys.stderr)
         return {}
     target, at = st["target"], now()
@@ -6715,6 +6849,7 @@ NARROWING_FLAGS = {"--only", "--limit", "--slice", "--tag"}
 
 
 def cmd_measure(a) -> int:
+    started = time.monotonic()
     st = State.load(a.out)
     st.wf
     kind = {"measure_quality": "quality", "improve_quality": "quality", "measure_latency": "latency",
@@ -6772,6 +6907,11 @@ def cmd_measure(a) -> int:
     served_guards(a, st, p["role"] if p and not a.confirm and role != "candidate" else role)
     if kind == "latency":
         return measure_latency(a, st, role, cand, cid, extra)
+    # Run a of a baseline check, in either quality workflow: with no check begun and no baseline yet. An
+    # edit's routes are routes_on_edit's.
+    if not p and role in ("baseline", "") and not st.get("baseline_check") and not a.workload:
+        if not routes_before_baseline(a, st, started):
+            return 3
     search_ready(a, st)
     return measure_quality(a, st, role, cand, cid, extra)
 
@@ -6787,9 +6927,9 @@ RUN_LABEL = re.compile(r"^q-(?P<wf>\d{12}_[0-9a-f]{6})-")
 COPY_OF = re.compile(r"^(?P<src>.+?)(?:-(?:cl|rp|ro|rq)\d+)+$")
 
 
-def charged_calls(run: pathlib.Path) -> list[tuple[str, tuple, float]]:
+def charged_calls(run: pathlib.Path) -> list[tuple[str, tuple, float, float]]:
     """Each paid call a run's events hold: ("answer" or "judge", what tells it from every other call, its
-    dollars). An answer is told by its question, try, cost, tokens, turns and seconds; a judgement by its
+    dollars, how many of them are an estimate). An answer is told by its question, try, cost, tokens, turns and seconds; a judgement by its
     question, try, cost and the judge's own words. A copy of a run holds the same events, so its calls
     have the same marks, whatever else the copy changed (a cleared doubt, fields derived again)."""
     from ledger import read_jsonl
@@ -6799,18 +6939,22 @@ def charged_calls(run: pathlib.Path) -> list[tuple[str, tuple, float]]:
     out = []
     for e in read_jsonl(f):
         if e.get("kind") == "attempt":
-            usd = float(e.get("cost_usd") or 0) + float((e.get("recovered_from") or {}).get("cost_usd") or 0)
+            first = e.get("recovered_from") or {}
+            usd = float(e.get("cost_usd") or 0) + float(first.get("cost_usd") or 0)
+            guess = float(e.get("cost_estimated_usd") or 0) + float(first.get("cost_estimated_usd") or 0)
             out.append(("answer", (e.get("qid"), e.get("sample"), usd, *(e.get(k) for k in (
                 "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "num_turns",
-                "wall_seconds"))), usd))
+                "wall_seconds"))), usd, guess))
         elif e.get("kind") == "score":
             usd = float(e.get("judge_cost_usd") or 0)
             said = hashlib.sha256(str(e.get("reason") or "").encode()).hexdigest()[:16]
-            out.append(("judge", (e.get("qid"), e.get("sample"), usd, said), usd))
+            out.append(("judge", (e.get("qid"), e.get("sample"), usd, said), usd,
+                        float(e.get("judge_cost_estimated_usd") or 0)))
     return out
 
 
-def run_costs(run: pathlib.Path, counted: dict | None = None) -> tuple[float, float, int]:
+def run_costs(run: pathlib.Path, counted: dict | None = None, guessed: list[float] | None = None
+              ) -> tuple[float, float, int]:
     """(answerer dollars, judge dollars, answers) a run paid for, from its own events.
 
     `counted` makes a sum over several runs count each paid call once (paid run 9, item 5: a run copied
@@ -6818,17 +6962,20 @@ def run_costs(run: pathlib.Path, counted: dict | None = None) -> tuple[float, fl
     charged, each with the runs it was charged to: a call is charged once to a run and its copies
     (COPY_OF), and a copy is never charged a call any run was charged before. So a copy adds only what
     was paid to make it: nothing for a cleared doubt, the new judgements of a run judged again. Give the
-    runs that are not copies first. With no `counted`, the run's own events are summed as they are."""
+    runs that are not copies first. With no `counted`, the run's own events are summed as they are.
+    `guessed` is given, for each call charged, how many of its dollars are an estimate."""
     m = COPY_OF.match(run.name)
     root = m["src"] if m else run.name
     ans = judge = 0.0
     n = 0
-    for kind, mark, usd in charged_calls(run):
+    for kind, mark, usd, guess in charged_calls(run):
         if counted is not None:
             by = counted.setdefault((kind, mark), set())
             if root in by or (m and by):
                 continue
             by.add(root)
+        if guessed is not None:
+            guessed.append(guess)
         if kind == "answer":
             ans, n = ans + usd, n + 1
         else:
@@ -6876,7 +7023,7 @@ def diagnose_spent(run: pathlib.Path) -> float:
         return 0.0
 
 
-def spend_by_step(a, st: State) -> list[tuple[str, float]]:
+def spend_by_step(a, st: State, guessed: list[float] | None = None) -> list[tuple[str, float]]:
     """What this workflow run has spent, by step, in the order the steps come,
     from what the scripts stored (paid run 7, item 11: the conductor kept the
     tally by hand). The model reading (read_model.py's note); each check's
@@ -6889,7 +7036,7 @@ def spend_by_step(a, st: State) -> list[tuple[str, float]]:
     run again. Each paid call is counted once: a run
     R copied (R repair --clear, a run judged again) adds only what was paid
     to make the copy (run_costs). spent_usd is the sum, so the budget and
-    this list cannot disagree. A step that cost nothing is left out."""
+    this list cannot disagree. A step that cost nothing is left out. `guessed` is run_costs'."""
     import read_model
     out: list[tuple[str, float]] = []
     add = lambda label, usd: out.append((label, round(float(usd), 4))) if usd and usd > 0 else None  # noqa: E731
@@ -6911,7 +7058,7 @@ def spend_by_step(a, st: State) -> list[tuple[str, float]]:
         for lab in labels:
             if lab in mine and lab not in seen:
                 seen.add(lab)
-                x, j, _ = run_costs(mine[lab], counted)
+                x, j, _ = run_costs(mine[lab], counted, guessed)
                 ans, judge, diag = ans + x, judge + j, diag + diagnose_spent(mine[lab])
                 flips[0] += flips_spent(mine[lab])
         return ans, judge, diag
@@ -6955,21 +7102,27 @@ def spend_by_step(a, st: State) -> list[tuple[str, float]]:
     if aside.is_dir() and st.get("workflow"):
         gone = [d for d in sorted(aside.iterdir())
                 if d.is_dir() and (RUN_LABEL.match(d.name) or {"wf": ""})["wf"] == st["workflow"]]
-        paid = [run_costs(d) for d in gone]
+        paid = [run_costs(d, guessed=guessed) for d in gone]
         add(f"runs set aside unfinished and run again ({len(gone)}): answers ${sum(x for x, _, _ in paid):.2f}, "
             f"judge ${sum(j for _, j, _ in paid):.2f}", sum(x + j for x, j, _ in paid))
     add("the agent calls of eval.py optimize", float(st.get("agent_usd") or 0))
     add("the search probe", float(st.get("probe_usd") or 0))
+    add("the golden agent's routes, for no one candidate", float(st.get("routes_usd") or 0))
+    add("deriving the sampled questions' goldens", float(st.get("derived_usd") or 0))
     return out
 
 
 def spend_words(a, st: State) -> str:
     """'$23.65 so far: the model reading $0.48; check 1 (the base): ... $6.64; ...' (spend_by_step)."""
-    steps = spend_by_step(a, st)
+    guessed: list[float] = []
+    steps = spend_by_step(a, st, guessed)
     if not steps:
         return ""
+    estimated = float(st.get("estimated_usd") or 0) + sum(guessed)
     return (f"${sum(u for _, u in steps):.2f} so far, by step, from what the scripts stored: "
-            + "; ".join(f"{label} ${usd:.2f}" for label, usd in steps))
+            + "; ".join(f"{label} ${usd:.2f}" for label, usd in steps)
+            + (f". ${estimated:.2f} of it is an estimate, for agent calls that reported no cost and "
+               f"may have been billed" if round(estimated, 2) else ""))
 
 
 def spent_usd(a, st: State) -> float:
@@ -6985,21 +7138,31 @@ def budget_line(a, st: State) -> str:
     return f"${sp:.2f} spent of ${float(b):.2f}, ${max(float(b) - sp, 0):.2f} left"
 
 
-def spend(a, st: State, what: str, usd, cid: str = "") -> None:
+def spend(a, st: State, what: str, usd, cid: str = "", estimated=0.0) -> None:
     """Charge the run for something it paid for that no run folder holds (SPEND_KINDS): added to the
-    state's total (SPEND_KEY: `agent_usd` for an agent call of eval.py optimize, `probe_usd` for the search
+    state's total (spend_key: `routes_usd` for the golden agent's routes on no candidate, `agent_usd` for an agent call of eval.py optimize, `probe_usd` for the search
     probe, else `extra_usd`), which
-    spend_by_step reads, and written as a `spend` row, which is all a resume has of it."""
-    usd = float(usd or 0)
+    spend_by_step reads, and written as a `spend` row, which is all a resume has of it. `estimated` is how
+    much of `usd` is an estimate. A `usd` of None means nobody knows what the call cost, which is not
+    nothing: it is counted at agent_harness.CUT_OFF_USD, all of it an estimate."""
+    if usd is None:
+        import agent_harness
+        usd = estimated = agent_harness.CUT_OFF_USD
+        print(f"# {what.replace('_', ' ')}: no cost was reported, and it may have been billed, so ${usd:.2f} is "
+              f"counted for it, as an estimate.", file=sys.stderr)
+    usd, estimated = float(usd), float(estimated or 0)
     if usd <= 0:
         return
-    key = SPEND_KEY.get(what, "extra_usd")
+    key = spend_key(what, cid)
     st[key] = round(float(st.get(key) or 0) + usd, 4)
+    if estimated:
+        st["estimated_usd"] = round(float(st.get("estimated_usd") or 0) + estimated, 4)
     if st.get("workflow"):
         n = int(st.get("spend_n") or 0) + 1
         st["spend_n"] = n
         write(a.out, "spend", f"{st.wf}_sp{n}{resumed_tag(st)}", [{
-            **base_row(st), "n": n, "what": what, "candidate_id": cid or None, "usd": round(usd, 4), "at": now()}])
+            **base_row(st), "n": n, "what": what, "candidate_id": cid or None, "usd": round(usd, 4),
+            "estimated_usd": round(estimated, 4), "at": now()}])
     st.save()
 
 
@@ -7013,8 +7176,10 @@ def restore_spend(st: State, rows: list[dict], candidates: list[dict]) -> None:
             usd = float(r.get("usd") or 0)
         except ValueError:
             continue
-        key = SPEND_KEY.get(r.get("what") or "", "extra_usd")
+        key = spend_key(r.get("what") or "", r.get("candidate_id"))
         st[key] = round(float(st.get(key) or 0) + usd, 4)
+        if float(r.get("estimated_usd") or 0):
+            st["estimated_usd"] = round(float(st.get("estimated_usd") or 0) + float(r["estimated_usd"]), 4)
         st["spend_n"] = max(int(st.get("spend_n") or 0), int(r.get("n") or 0))
         if r.get("what") == "golden_routes" and r.get("candidate_id"):
             routes[r["candidate_id"]] = routes.get(r["candidate_id"], 0.0) + usd
@@ -7237,13 +7402,17 @@ def search_account(a, st: State, new: tuple | None = None, closed: bool = False)
     None with no base. With `closed`, the loop an answer check has since
     covered is read where it stood then (`search_closed`), for the run's
     headline: its base and its newest kept check are still what search found
-    at the start of the run and at its end."""
+    at the start of the run and at its end. An edit its answer check dropped
+    is not in the model, so its check is left out of that reading."""
     sr = st.get("search") or (st.get("search_closed") if closed else None) or {}
     if not sr.get("base"):
         return None
     from boxes import search_loop, store as box_store
     store = box_store.Store(a.out, st["target"], workflow_run_id=st.wf)
     steps = [(store.decision(d), store.comparison(c)) for d, c in sr.get("decisions") or []]
+    if not st.get("search"):
+        gone = {c["id"] for c in st.cands().values() if c.get("last") == "dropped"}
+        steps = [(d, c) for d, c in steps if not (d.result == "kept" and d.candidate_id in gone)]
     made = {new[2].id: new[2]} if new else {}
     steps += [new[:2]] if new else []
     cards = {c.candidate_scorecard_id: made.get(c.candidate_scorecard_id) or store.scorecard(c.candidate_scorecard_id)
@@ -7445,6 +7614,32 @@ def closed_search_findings(a, st: State, acc: dict) -> list[str]:
                 if (cause, need) not in after]
         before = after
     return out
+
+
+def objective_words(st: State) -> str:
+    """'objective: first_search (right answers, and ...)', for R show and R end."""
+    name = objective_of(st)
+    return f"objective: {name} ({loop_rules.RUN_OBJECTIVES[name]})"
+
+
+def first_search_left(a, st: State) -> str:
+    """For a run whose objective is `first_search`, once right answers end it: '; the first search still does
+    not find: q1 (server_cut, owner retrieval), ...', each working question on the newest search check with
+    its cause and owner. A held-out question is counted, never named. "" for another objective."""
+    if objective_of(st) != "first_search":
+        return ""
+    from boxes import store as box_store
+    acc = search_account(a, st, closed=True)
+    if not acc:
+        return "; the run has no search check, so nothing says what the first search finds"
+    named = [f"{x['qid']} (" + (", ".join(dict.fromkeys(f"{c['cause']}, owner {c['owner']}" for c in x["causes"]))
+                                or "no cause named") + ")" for x in questions_not_found_first(a, st, acc)]
+    sc = box_store.Store(a.out, st["target"], workflow_run_id=st.wf).scorecard(acc["current_scorecard_id"])
+    held = len(loop_rules.not_found_first(sc.items, {q for q, s in case_splits(a.set_dir).items()
+                                                     if s not in WORKING_SPLITS}))
+    return ("; the first search still does not find: " + ", ".join(named) if named else
+            "; the first search finds every working question that has a route") + (
+        f"; and it does not find {held} held-out question(s)" if held else "")
 
 
 def loop_phase(a, st: State) -> dict:
@@ -7868,8 +8063,8 @@ def next_steps(a, st: State, ph: dict) -> list[str]:
     finding a search edit can act on is open; else the one diagnose; else one
     answer candidate, a target per failing question, stacked on the edits
     kept at search; their answer check alone only when no question is left
-    to fix. Once every working question is right on every try, the pull
-    request and R end; after R end, R push and the history app."""
+    to fix. Once right answers end the run (loop_rules.right_answers_next),
+    the pull request and R end; after R end, R push and the history app."""
     phase = ph["phase"]
     if not st.get("step"):
         return [f"the step is ended: {after_end_words(a, st)}"] if st.get("workflow") else []
@@ -7942,10 +8137,14 @@ def phase_steps(a, st: State, ph: dict) -> list[str]:
     if reopen:
         out += reopen
         lead = "or " if out else ""
-    if right and not ph.get("waiting"):
+    after = loop_rules.right_answers_next(all_right=right, phase=phase, objective=objective_of(st),
+                                          waiting=ph.get("waiting") or [])
+    if after == "end":
         why = (f"{lead}every working question is right on every try of check {n_now}, the newest of the current "
-               f"model")
+               f"model{first_search_left(a, st)}")
         return out + end_steps(a, st, why)
+    if right and after == "go_on" and not ph.get("waiting"):
+        return out + end_steps(a, st, f"{lead}only when no search change is worth trying, with why in your reply")
     due = [c["id"] for _, c in kept_quality(st) if c["id"] in set(confirm_due(st))]
     searched = phase in ("search", "answer")
     if not searched and due and not st.get("confirm"):
@@ -8369,7 +8568,7 @@ def run_search_probe(a, st: State, server, s, base_run: str) -> dict:
     note = search_probe.probe(items, run_dir(a, label), mcp_url=server.mcp_url, environment=server.environment,
                               package=server.package, model=ran.get("model") or search_probe.MODEL,
                               skills=ran.get("answererSkills") or [])
-    spend(a, st, "search_probe", note.get("cost_usd"))
+    spend(a, st, "search_probe", note.get("cost_usd"), estimated=note.get("cost_estimated_usd"))
     for line in search_probe.lines(note):
         print(f"# {line}", file=sys.stderr)
     if not note["searched"]:
@@ -8978,6 +9177,36 @@ def keep_routes(a, store, s):
     return r
 
 
+def store_set_routes(a, src: pathlib.Path, target: str, wf: str = "", only: list[str] | None = None) -> int:
+    """Store the routes the set folder `src` holds (those of the questions in `only`, when given) that the record
+    does not hold yet, and return how many questions had one to store. A route is stored here when it is made or
+    when its set is, not first when a run measures its model version: a machine that starts from storage would
+    pay the golden agent for it again. No run measured it, so its Routes value names no Workload and no Subject:
+    its content hash says which model version it is of. Storing the same set again stores nothing."""
+    from boxes import pin, store as box_store, values
+    import golden_routes
+    as_stored = lambda items: {json.dumps(x, sort_keys=True) for it in items  # noqa: E731
+                               for x in box_store.route_items(box_store.route_rows([it], {}))}
+    of = {str(r["routes_id"]): r.get("content_hash") for r in stored_rows(a, "routes") if r.get("target") == target}
+    rows: dict[str, list[dict]] = {}
+    for r in stored_rows(a, "route"):
+        if r["routes_id"] in of:
+            rows.setdefault(r["routes_id"], []).append(r)
+    have: dict[str, set[str]] = {}
+    for rid, rs in rows.items():
+        have.setdefault(of[rid], set()).update(as_stored(box_store.route_items(rs)))
+    w = pin.workload(src)
+    done: set[str] = set()
+    for model in sorted({x["model"] for x in golden_routes.read_routes(src) if x.get("model")}):
+        items = [it for it in pin.route_items(src, w, model)
+                 if (only is None or it["qid"] in only) and not as_stored([it]) <= have.get(model, set())]
+        if items:
+            box_store.Store(a.out, target, quiet=False, workflow_run_id=wf).write_routes(
+                values.Routes(workload_id="", subject_id="", content_hash=model, items=items))
+            done |= {it["qid"] for it in items}
+    return len(done)
+
+
 edit_stands_on = loop_rules.edit_stands_on
 def routes_on_edit(a, st: State, store, base, content_hash: str, publisher: str, fields: list | None,
                    cand: dict | None) -> dict | None:
@@ -9034,9 +9263,10 @@ def routes_on_edit(a, st: State, store, base, content_hash: str, publisher: str,
                                         by=f"golden agent, after {cand.get('id') or 'an edit'}")
         except (SystemExit, OSError, ValueError) as exc:
             got = {"asked": res["ask"], "written": {}, "not_written": res["ask"], "flagged": [],
-                   "cost_usd": None, "transcript": "", "error": str(exc).splitlines()[0]}
+                   "cost_usd": 0.0, "transcript": "", "error": str(exc).splitlines()[0]}
         # No run holds this spend, so the run's total adds it from here (spent_usd).
-        spend(a, st, "golden_routes", got.get("cost_usd"), (cand or {}).get("id") or "")
+        spend(a, st, "golden_routes", got.get("cost_usd"), (cand or {}).get("id") or "",
+              estimated=got.get("cost_estimated_usd"))
         res["rewrite"] = got
         if cand:
             earlier = (cand.get("routes") or {}).get("cost_usd") or 0
@@ -9051,24 +9281,30 @@ def routes_on_edit(a, st: State, store, base, content_hash: str, publisher: str,
           + ("; the edit changed the model's fields" if changed else "")
           + ("; its fields are the ones its routes were written for, so those routes were run again and none "
              "was asked of the golden agent" if again else ""), file=sys.stderr)
+    splits = case_splits(a.set_dir)
     if got:
         cost = "" if got.get("cost_usd") is None else f" (${float(got['cost_usd']):.2f})"
+        may = [q for q in got["written"] if splits.get(q, "") in WORKING_SPLITS]
         print(f"#   the golden agent wrote the routes of {len(got['written'])} of {len(got['asked'])} aimed "
               f"question(s) again{cost}, each checked to give its golden's value: "
-              + (", ".join(f"{q} ({state.replace('_', ' ')})" for q, state in got["written"].items()) or "none"),
+              + (", ".join([*(f"{q} ({got['written'][q].replace('_', ' ')})" for q in may),
+                            *([f"{len(got['written']) - len(may)} held out"] if len(may) < len(got["written"]) else [])])
+                 or "none"),
               file=sys.stderr)
         if got["not_written"]:
-            print(f"#   NOT written again: {', '.join(got['not_written'])}"
+            print(f"#   NOT written again: {named_questions(a, got['not_written'])}"
                   + (f" ({got['error']})" if got.get("error") else "")
                   + ". Their route check reads \"not checked\" on this edit. R measure asks the golden agent "
                     "again only when the edit's fields change; with the same fields it runs the routes it has "
                     "and asks nobody. To have them written: "
                     f"R exec -- SCRIPT golden_routes.py rewrite --set {shlex.quote(str(a.set_dir))} "
-                    + " ".join(f"--qid {q}" for q in got["not_written"]), file=sys.stderr)
-        for f in got["flagged"]:
-            print(f"#   {f}", file=sys.stderr)
-    for f in res["flagged"]:
+                    + qid_words(a, got["not_written"]), file=sys.stderr)
+    flags = [*(got or {}).get("flagged", []), *res["flagged"]]
+    may = [f for f in flags if splits.get(f.split(":", 1)[0], "") in WORKING_SPLITS]
+    for f in may:
         print(f"#   {f}", file=sys.stderr)
+    if len(may) < len(flags):
+        print(f"#   {len(flags) - len(may)} held-out question(s) with something to act on", file=sys.stderr)
     return res
 
 
@@ -9994,24 +10230,30 @@ def cmd_check(a) -> int:
     print(f"# check {p['n']}: {verdict}" + (f" ({', '.join(failed)})" if failed else "")
           + f"; {json.dumps(numbers)}", file=sys.stderr)
     if doubted:
-        print(f"# doubted goldens (counted, limit {MAX_DOUBTED}): {', '.join(doubted)}", file=sys.stderr)
+        print(f"# doubted goldens (counted, limit {MAX_DOUBTED}): {named_questions(a, doubted)}", file=sys.stderr)
+    # "<run>: <question> (<why>)" of each, the held-out ones counted.
+    why_words = lambda d: named_questions(a, sorted(d), of=lambda k: k.split(": ")[-1],  # noqa: E731
+                                          say=lambda k: f"{k} ({d[k]})")
     if recovered:
         print(f"# recovered: {len(recovered)} answer(s) voided once and answered again, the first attempt "
               f"kept under the run's voided/ folder: "
-              + ", ".join(f"{k} ({why})" for k, why in sorted(recovered.items())), file=sys.stderr)
+              + why_words(recovered), file=sys.stderr)
     if voided:
-        print(f"# voided, no verdict: " + ", ".join(f"{k} ({why})" for k, why in sorted(voided.items()))
+        print(f"# voided, no verdict: " + why_words(voided)
               + (". Each was answered twice: the harness is at fault, find the cause" if
                  set(voided) <= set(recovered) else
                  ". R check --recover answers each once more and checks again"), file=sys.stderr)
+    said = unscored_words(p["a"] + p["b"], set(no_golden), set(voided), case_splits(a.set_dir))
+    if said:
+        print(said, file=sys.stderr)
     for q, labels in matched_elsewhere.items():
-        print(f"# {q}: doubted, but matched in run {', '.join(labels)}. Not counted as a doubt: "
+        print(f"# {named_questions(a, [q])}: doubted, but matched in run {', '.join(labels)}. Not counted as a doubt: "
               f"the golden was reachable, so it counts with the flip", file=sys.stderr)
     if flip_range:
         print(f"# flips: {len(changed)} of {len(compared)}, {flip_range[0]:.0%} to {flip_range[1]:.0%}; "
               f"reported, not a test", file=sys.stderr)
     if changed:
-        print(f"# unstable (the two runs disagree): {', '.join(sorted(changed))}", file=sys.stderr)
+        print(f"# unstable (the two runs disagree): {named_questions(a, sorted(changed))}", file=sys.stderr)
     if aside:
         splits = case_splits(a.set_dir)
         named = sorted(q for q in aside if splits.get(q, "") in WORKING_SPLITS)
@@ -10353,6 +10595,19 @@ def side_splits(side: list[dict]) -> dict[str, dict[str, int]]:
             t["passed"] += c["passed"]
             t["scored"] += c["scored"]
     return out
+
+
+def unscored_words(runs: list[dict], no_golden: set[str], voided: set[str], splits: dict[str, str]) -> str | None:
+    """The answers that left the rate with no verdict and no other line naming them (a voided answer
+    and a missing golden have their own), or None. A held-out question is counted, never named."""
+    lost = [(r["label"], q) for r in runs for q, v in sorted((r.get("verdicts") or {}).items())
+            if v is None and q not in no_golden and f"{r['label']}: {q}" not in voided]
+    if not lost:
+        return None
+    named = [f"{label}: {q}" for label, q in lost if splits.get(q, "") in WORKING_SPLITS]
+    held = len(lost) - len(named)
+    return (f"# no verdict, left out of the rate: {len(lost)} answer(s) nothing scored ("
+            + ", ".join([*named, *([f"{held} held out"] if held else [])]) + ")")
 
 
 def ranges_line(side: list[dict]) -> str:
@@ -12738,7 +12993,8 @@ def agent_call(a, st: State, role: str, request: dict, name: str) -> dict | None
     except (OSError, ValueError):
         got = {}
     st2 = State.load(a.out)
-    spend(a, st2, "agent_call", got.get("cost_usd") if isinstance(got, dict) else 0)
+    said = got if isinstance(got, dict) else {}
+    spend(a, st2, "agent_call", said.get("cost_usd"), estimated=said.get("cost_estimated_usd"))
     if rc != 0 and not got:
         print(f"# the {role} agent exited {rc} with no response ({stem.name})", file=sys.stderr)
     return got if isinstance(got, dict) else {}
@@ -13118,7 +13374,8 @@ def decide_confirm(a, st: State, cf: dict) -> int:
         print(f"# confirm check {cf['check']}: the kept edits together are kept on every question against the "
               f"baseline check{': ' + why if why else ''} (gained {len(sc.get('gained') or [])}, lost "
               f"{len(sc.get('lost') or [])}, net {sc.get('net', 0):+d}). {report}", file=sys.stderr)
-    st["confirmed"] = sorted(set(st.get("confirmed") or []) | set(cf["cids"]))
+    if cf["decided"] == "kept":  # a dropped edit is not confirmed: optimize.unconfirmed_edits puts the model back
+        st["confirmed"] = sorted(set(st.get("confirmed") or []) | set(cf["cids"]))
     if st.get("search"):
         # The search loop starts again from the model this check measured,
         # with the searches its runs sent (R measure --search).
@@ -13572,6 +13829,7 @@ def cmd_sample_logs(a) -> int:
         write_covered_asks(a, st, sid)
         return 0
     # keys
+    started = time.monotonic()
     sm_path = a.logs / "summary.json"
     if not (a.logs / "candidates.jsonl").is_file() or not sm_path.is_file():
         raise Refused(f"no picked questions in {a.logs}.", "R sample-logs pick first")
@@ -13579,10 +13837,17 @@ def cmd_sample_logs(a) -> int:
     words = ["SCRIPT", "derive_keys.py", "--candidates", str(a.logs / "candidates.jsonl"),
              "--set", str(a.set_dir), "--source", f"logs {sm.get('window_start')}..{sm.get('window_end')}",
              "--minutes", str(a.minutes)] + truth_flags(a.set_dir)
+    import set_store
+    derived = lambda: {c.get("qid"): c for c in (  # noqa: E731
+        set_store.read_jsonl(a.logs / "new_cases.jsonl") if (a.logs / "new_cases.jsonl").is_file() else [])}
+    before = derived()
     rc, _, _ = command_step(a, st, words, label="Derive goldens for the picked questions")
+    # Each new case says what deriving it cost; no run folder holds it.
+    paid = [c for q, c in derived().items() if q not in before]
+    spend(a, st, "derived_goldens", sum(float(c.get("deriveCostUsd") or 0) for c in paid),
+          estimated=sum(float(c.get("deriveCostEstimatedUsd") or 0) for c in paid))
     if rc != 0:
         return rc
-    import set_store
     # The cases to store are fixed before they are appended to the set, and
     # kept in state until their rows are written: a seal that fails after the
     # append must not leave them in <set> and out of storage.
@@ -13599,6 +13864,11 @@ def cmd_sample_logs(a) -> int:
     print(f"# {added} new case(s) appended to the set and sealed (exit {rc2}).", file=sys.stderr)
     if rc2 != 0:
         return rc2
+    routes = routes_for_keys(a, st, new, started)
+    if routes is None:
+        print("# exit 3: the goldens are derived, and too little of this turn is left to write their routes. "
+              "Run R sample-logs keys again: nothing is derived or paid for twice.", file=sys.stderr)
+        return 3
     # The only writer of golden.status. It re-runs both derivations on the
     # truth model the set's eval.toml [truth] names (the history package's truth/<target>/,
     # often over REST) and marks a golden verified where they agree. A refusal key has
@@ -13607,9 +13877,206 @@ def cmd_sample_logs(a) -> int:
     call([sys.executable, str(HERE.parent.parent / "eval-answer" / "scripts" / "verify_goldens.py"),
           "--set", str(a.set_dir), "--promote"], a.env_file)
     store_new_cases(a, st, new)
+    for line in routes_for_keys_words(a, routes):
+        print(f"# {line}", file=sys.stderr)
     st["keys_to_store"] = []
     st.save()
     return 0
+
+
+def routes_for_keys(a, st: State, qids: list[str], started: float) -> dict | None:
+    """Routes for the new goldens that only a route can verify: those that hold a value and rest on the
+    model's definition (golden_rules.verified_blocker). first_routes has them written and run; what it
+    returns is this function's too."""
+    from boxes import golden_rules
+    import set_store
+    want = []
+    for c in set_store.read_cases(a.set_dir):
+        g = c.get("golden") or {}
+        if c.get("qid") in qids and g.get("value") is not None and golden_rules.status_of(g) == "provisional" \
+                and golden_rules.authority_of(g) == "model_definition":
+            want.append(c["qid"])
+    return first_routes(a, st, want, f"{st.wf}_keys{int(st.get('set_rows_n', 0)) + 1}", started,
+                        "the sampled questions")
+
+
+def first_routes(a, st: State, want: list[str], name: str, started: float, whose: str,
+                 reserve_usd: float = 0.0) -> dict | None:
+    """The routes of the goldens in `want` that have none on the served model version, from the one place
+    that has them written for the first time (R sample-logs keys, and R measure before a baseline check).
+    A question with a line on an earlier version, or one checked against a golden repaired since, has it
+    run again first, free (golden_routes.rerun).
+    The golden agent writes the rest in one paid call, and the script runs them on the served model
+    (golden_routes.ask_agent, check), which keeps them in the set's routes files, a held-out question's in
+    the sealed one, and marks a golden `disagreed` when every route gives another value. They are stored
+    here too (store_set_routes): a run that measures nothing would leave them on this machine alone.
+
+    `name` names the one paid call: its folder under <out>/golden-agent, and its entry of `first_routes`
+    in the state. It is made once: a call cut off is not made again, and a reply saved but not checked is
+    checked without asking again. `reserve_usd` is what must be left in the run's budget after it.
+
+    Returns None when too little of the turn's --minutes is left to start the call: the next turn makes
+    it, and waits no further. Else {"want", "model": the served model's content hash, "why": what stopped
+    it, "reply": the agent's saved reply, "carried": how many an earlier version's line settled, "actions":
+    {qid: what golden_rules.after_change says of its earlier routes}}. Nothing that goes wrong here stops
+    the step."""
+    from boxes import golden_rules
+    import golden_routes
+    out: dict = {"want": want, "model": "", "why": "", "reply": None, "carried": 0, "actions": {}}
+    if not want:
+        return out
+    store_first = lambda: store_set_routes(a, a.set_dir, st["target"], st.wf, only=want)  # noqa: E731
+    work = a.out / "golden-agent" / name
+    saved = work / "reply.json"
+    try:
+        server = golden_routes.Server(a.set_dir)
+        out["model"] = server.content_hash() or ""
+        if not out["model"]:
+            raise ValueError("the model server names no content hash, so it is not reached or serves no package")
+
+        def without() -> list[str]:
+            have = golden_routes.routes_for(a.set_dir, out["model"])
+            return [q for q in want if q not in have or have[q].get("action") == golden_rules.AWAITING_REWRITE]
+        todo = without()
+        if set(todo) & set(golden_routes.latest_routes(a.set_dir)):
+            # What moved since is a model a person merged or published: no edit of this run is served here.
+            out["actions"] = golden_routes.rerun(a.set_dir, server, changed_by="person")["actions"]
+            left_ = without()
+            out["carried"], todo = len(todo) - len(left_), left_
+        if not todo:
+            store_first()   # nothing to store twice: a turn cut off before it stored them is made good here
+            return out
+        batch = st.setdefault("first_routes", {}).setdefault(name, {})
+        if not saved.is_file():
+            if batch.get("asked"):
+                raise ValueError("the golden agent was asked in an earlier turn, and that call left no reply")
+            left = a.minutes * 60 - (time.monotonic() - started)
+            if left < a.minutes * 30 and not batch.get("waited"):
+                batch["waited"] = True
+                st.save()
+                return None
+            budget_refusal(a, st, golden_rules.ROUTES_REWRITE_USD + reserve_usd,
+                           f"the golden agent's routes for {len(todo)} question(s) ({whose})"
+                           + (", with the answers that follow," if reserve_usd else ""))
+            # Kept before the call: a turn cut off during it must not pay for it again.
+            batch["asked"] = True
+            st.save()
+            got = golden_routes.ask_agent(a.set_dir, server, todo, work, timeout=max(60, int(left)), retries=0)
+            spend(a, st, "golden_routes", got["cost_usd"], estimated=got.get("cost_estimated_usd"))
+            if not got["reply"].get("questions"):
+                raise ValueError(f"the golden agent gave no routes ({got['error'] or 'its reply holds none'})"
+                                 + (f". The call may have been billed: ${got['cost_estimated_usd']:.2f} is counted "
+                                    f"for it, as an estimate" if got.get("cost_estimated_usd") else ""))
+            saved.write_text(json.dumps(got["reply"], indent=1))
+        out["reply"] = saved
+        reply = json.loads(saved.read_text())
+        golden_routes.check(a.set_dir, {"questions": [q for q in reply["questions"] if isinstance(q, dict)
+                                                      and q.get("qid") in todo]}, server,
+                            by=f"golden agent, for {whose}")
+        store_first()
+    except (Exception, SystemExit) as exc:  # noqa: BLE001 -- the step goes on whatever fails here
+        out["why"] = clip_line(str(exc) or type(exc).__name__).removeprefix("Refused: ")
+    return out
+
+
+def first_routes_later(a, res: dict, qids: list[str]) -> str:
+    """The command that has the routes of `qids` written or run later (qid_words)."""
+    at = shlex.quote(str(a.set_dir))
+    # A saved reply is already paid for: `check` runs it for free.
+    return "R exec -- SCRIPT golden_routes.py " + (
+        f"check --set {at} --reply {shlex.quote(str(res['reply']))}" if res["reply"] and res["why"] else
+        f"ask --set {at} {qid_words(a, qids)} (one paid call)")
+
+
+def routes_before_baseline(a, st: State, started: float) -> bool:
+    """Before run a of a baseline check: every scorable golden that holds a value has a routes line on the
+    served model version (first_routes), or Score could not say how any try got its fields, and Diagnose
+    could not say whether search caused a wrong answer. Done before the server's load and index are read
+    (search_ready): the routes files are in the package's folder, and a server that watches it may load
+    again when they are written. A golden every route of which gives another value is marked `disagreed`
+    here as anywhere, and leaves the score of the check about to start: nothing is measured yet, so no
+    comparison moves under it. False when the turn has too little time left (exit 3); a check that cannot
+    be made says so in a line and stops nothing."""
+    from boxes import golden_rules
+    import golden_routes
+    import set_store
+    want = [c["qid"] for c in set_store.read_cases(a.set_dir) if (c.get("golden") or {}).get("value") is not None
+            and golden_rules.scorable(golden_rules.status_of(c.get("golden")))]
+    res = first_routes(a, st, want, f"{st.wf}_baseline", started, "the baseline check",
+                       reserve_usd=count_lines(a.set_dir / "cases.jsonl") * answer_cost(a))
+    if res is None:
+        print("# exit 3: too little of this turn is left to have the goldens' first routes written before the "
+              "baseline is answered. Run the same command again: nothing is paid for twice.", file=sys.stderr)
+        return False
+    if not want or not (res["why"] or res["carried"] or res["reply"]):
+        return True   # every golden has its line on this version already
+    goldens = {c["qid"]: c.get("golden") or {} for c in set_store.read_cases(a.set_dir)}
+    lines = golden_routes.routes_for(a.set_dir, res["model"]) if res["model"] else {}
+    by: dict[str, list[str]] = {}
+    for q in want:
+        line = lines.get(q) or {}
+        state = "none" if line.get("action") == golden_rules.AWAITING_REWRITE else line.get("state")
+        by.setdefault("disagreed" if goldens[q].get("needsReviewBecause") == "disagreed" else
+                      "route" if state in golden_rules.ROUTE_STATES_READ else
+                      "lacks" if state == "nothing_to_find" else
+                      "moved" if state == "differs" else "none", []).append(q)
+    n = lambda k: len(by.get(k) or [])  # noqa: E731
+    splits = case_splits(a.set_dir)
+    print(f"# routes of the {len(want)} scorable golden(s) with a value, before the baseline is answered: "
+          f"{n('route')} have a route, {n('lacks')} rest on something the model or the data lacks, "
+          f"{n('disagreed')} disagreed, {n('none')} have none"
+          + (f"; {res['carried']} came from an earlier model version, free" if res["carried"] else ""),
+          file=sys.stderr)
+    if by.get("disagreed"):
+        print(f"#   disagreed: {named_questions(a, by['disagreed'])}. The model's route gives another value than the golden, so "
+              f"it needs review and is not scored in this check. Both values are kept. A person settles it: "
+              f"golden_routes.py resolve --set {shlex.quote(str(a.set_dir))} --qid <qid> --side raw|model --by "
+              f"<who> --why \"<sentence>\"", file=sys.stderr)
+    for q in by.get("moved") or []:
+        if splits.get(q) in WORKING_SPLITS and res["actions"].get(q):
+            print(f"#   {q}: its earlier route gives another value on this model version. "
+                  f"{golden_rules.CHANGE_ACTIONS[res['actions'][q]]}", file=sys.stderr)
+    if by.get("none"):
+        print(f"#   not written: {res['why'].rstrip('.') or 'the golden agent gave no route that runs'}. The baseline goes on, "
+              f"and what search did for these reads undecided. To have them written later: "
+              f"{first_routes_later(a, res, by['none'])}", file=sys.stderr)
+    return True
+
+
+def clip_line(text: str) -> str:
+    """The first line of an error, short enough for one line of output."""
+    return (text.strip().splitlines() or [""])[0][:200]
+
+
+def routes_for_keys_words(a, res: dict) -> list[str]:
+    """What the routes of the new goldens gave, as counts (a held-out question's outcome is never named),
+    and how to run the ones that could not be checked. Read after the promotion."""
+    if not res["want"]:
+        return []
+    import golden_routes
+    import set_store
+    goldens = {c["qid"]: c.get("golden") or {} for c in set_store.read_cases(a.set_dir)}
+    lines = golden_routes.routes_for(a.set_dir, res["model"]) if res["model"] else {}
+    by: dict[str, list[str]] = {}
+    for q in res["want"]:
+        state = (lines.get(q) or {}).get("state")
+        by.setdefault("verified" if goldens[q].get("status") == "verified" else
+                      "disagreed" if goldens[q].get("needsReviewBecause") == "disagreed" else
+                      "missing" if state == "nothing_to_find" else
+                      "held back" if state == "reproduces" else "unchecked", []).append(q)
+    n = lambda k: len(by.get(k) or [])  # noqa: E731
+    out = [f"routes for {len(res['want'])} golden(s) that rest on the model's definition: {n('verified')} verified, "
+           f"{n('disagreed')} disagreed (the model gives another value; both are kept), {n('missing')} where the "
+           f"model lacks a definition, {n('unchecked')} could not be checked"
+           + (f", {n('held back')} with a route that gives the value but not promoted (verify_goldens.py says why "
+              f"above)" if n("held back") else "")]
+    if by.get("unchecked"):
+        at = shlex.quote(str(a.set_dir))
+        verify = HERE.parent.parent / "eval-answer" / "scripts" / "verify_goldens.py"
+        out += [f"not checked: {res['why'] or 'no route the golden agent wrote runs on the served model'}",
+                f"to run them later: {first_routes_later(a, res, by['unchecked'])}; then python3 "
+                f"{shlex.quote(str(verify))} --set {at} --promote; then R set-rows --from {at}"]
+    return out
 
 
 def write_covered_asks(a, st: State, sid: str) -> None:
@@ -13687,7 +14154,9 @@ def store_new_cases(a, st: State, qids: list[str]) -> None:
         return
     cases = {c["qid"]: c for c in set_store.read_cases(a.set_dir)}
     statuses = {q: s for q in qids if q in cases for s in (golden_status_to_store(cases[q]),) if s}
-    because = {q: needs_review_because(a.set_dir, q) for q, s in statuses.items() if s == "needs_review"}
+    # A golden its route marked says why itself (golden_rules.mark_disagreed).
+    because = {q: cases[q]["golden"].get("needsReviewBecause") or needs_review_because(a.set_dir, q)
+               for q, s in statuses.items() if s == "needs_review"}
     rows = set_store.rows_from_set(a.set_dir, st["target"], st.wf, now(), only=qids, statuses=statuses,
                                    meta=False, because=because)
     n = int(st.get("set_rows_n", 0)) + 1
@@ -13731,6 +14200,9 @@ def cmd_set_rows(a) -> int:
     content = {t: [{k: v for k, v in r.items() if k not in ROW_IDENTITY_SKIP} for r in rs]
                for t, rs in rows.items()}
     digest = hashlib.sha256(json.dumps(content, sort_keys=True, default=str).encode()).hexdigest()[:8]
+    routed = store_set_routes(a, src, target, wf)
+    if routed:
+        print(f"# {target}: the routes of {routed} question(s) stored", file=sys.stderr)
     if not any(rows.values()):
         print(f"# {target}: nothing changed since the set was last stored; nothing written", file=sys.stderr)
         return 0
@@ -14289,14 +14761,17 @@ def cmd_judge_check(a) -> int:
           f"(cap ${a.max_cost_usd if a.max_cost_usd is not None else default_cap:g}). A later run of this set with "
           f"the same judge and goldens reuses it.", file=sys.stderr)
     report = run / "judge_check.json"
+    report.unlink(missing_ok=True)  # an earlier check's: its spend is charged already
     rc, _ = call(["SCRIPT", "check_judge.py", "--set", str(a.set_dir), "--from-run", str(run),
                   "--sample", str(sample), "--repeat", str(repeat), "--out", str(report),
                   *(["--max-cost-usd", f"{a.max_cost_usd:g}"] if a.max_cost_usd is not None else [])],
                  a.env_file)
-    capped = json.loads(report.read_text()) if rc != 0 and report.is_file() else {}
+    # The judge check writes no run of its own, so spent_usd cannot find its spend in runs/: it is charged
+    # here, once a check, whether or not the check may be stored (a part of a check is no check).
+    paid = json.loads(report.read_text()) if report.is_file() else {}
+    spend(a, st, "judge_check", paid.get("costUsd") or 0)
+    capped = paid if rc != 0 else {}
     if capped.get("notJudged"):
-        # Paid for, so charged, though nothing is stored: a part of a check is no check.
-        spend(a, st, "judge_check", capped.get("costUsd"))
         left = capped["notJudged"]
         raise Refused(f"the judge check stopped at its cost cap (${float(capped.get('costUsd') or 0):.2f} spent, "
                       f"--max-cost-usd {float(capped.get('maxCostUsd') or 0):g}): {len(left)} answer(s) not judged "
@@ -14311,10 +14786,6 @@ def cmd_judge_check(a) -> int:
         "judge_model": r.get("judgeModel"), "repeat": r.get("repeat"), "sampled": r.get("sampled"),
         "sure": r.get("sure"), "sure_changed": r.get("sureChanged"), "changed": r.get("changed"),
         "unstable": r.get("unstable")}])
-    if r.get("costUsd"):
-        # The judge check writes no run of its own, so spent_usd cannot find
-        # its spend in runs/: it is charged here, once per check.
-        spend(a, st, "judge_check", r["costUsd"])
     print(f"# judge check on {label}: {r.get('sureChanged')} of {r.get('sure')} sure verdicts changed, "
           f"{r.get('unstable')} of {r.get('sampled')} split across {r.get('repeat')} judgements"
           + ("" if r.get("costUsd") is None else f", judge spend ${r['costUsd']:.2f}") + ".",
@@ -15949,6 +16420,10 @@ def parser() -> argparse.ArgumentParser:
     b.add_argument("--request", default="")
     b.add_argument("--budget-usd", type=float, default=None,
                    help="what the whole workflow run may spend: a step that would pass it is refused")
+    b.add_argument("--objective", choices=tuple(loop_rules.RUN_OBJECTIVES), default=None,
+                   help=f"what a quality run works for, set once for the whole run (default "
+                        f"{loop_rules.DEFAULT_OBJECTIVE}): first_search goes on after every answer is right, while "
+                        f"the search phase is open")
     b.add_argument("--conductor", choices=("optimize",), default=None,
                    help="set by eval.py optimize: the golden audit then reads its conductor calls' transcripts")
     b.add_argument("--agents-version", default="")
@@ -15982,6 +16457,9 @@ def parser() -> argparse.ArgumentParser:
                         "questions; naming another selection for it is refused")
     m.add_argument("--slice", default=None, help="quality: one slice of the set (half-a, half-b)")
     m.add_argument("--quick", action="store_true", help="quality: one run, recorded as unverified")
+    m.add_argument("--minutes", type=float, default=7,
+                   help="quality: how long the golden agent may take, of this turn, to write the first routes of "
+                        "goldens that have none, before a baseline check is answered")
     m.add_argument("--probe", action="store_true",
                    help="quality, with --search and no open candidate: make the base's searches again first, on "
                         "the server as it searches now (the search probe: one agent call a question with "

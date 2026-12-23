@@ -79,7 +79,7 @@ read as the hash and kept with the version, so no load reads the files again.
 
 **Owner** ([`version_owner.ts`](./version_owner.ts)). `standalone` or
 `host:<id>`, stored in `versions.owner` (`encodeOwner`/`decodeOwner`; a
-missing code reads from the older `host_owned` flag). `ownerPolicy(owner)` is
+missing code reads `standalone`, and `host_owned` is written but not read). `ownerPolicy(owner)` is
 the one answer to every host-or-standalone question: which binding sources a
 version accepts (a host's excludes `run_store`), what a clear serves, whether
 auto runs build it, who captures its contract and who reclaims. On `/api/v0`

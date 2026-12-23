@@ -112,7 +112,9 @@ What the null-verdict reasons mean:
   dead server among its reasons (`measure_rules.void_kind` reads the error
   first).
 - `judge_unparseable`, `judge_error: <text>`, `no_saved_verdict`: no usable
-  judge reply.
+  judge reply. `no_saved_verdict` is a rebuild that found neither a judge's reply
+  nor a script's verdict (`code_score.json`). `run.json` names all three in
+  `judgeErrors`.
 
 What a void does to the run (`status: incomplete`, `--recover`, when the rate
 is printed) is in eval-loop `reference/measurement.md` "Voided answers". Which

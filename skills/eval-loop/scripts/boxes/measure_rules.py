@@ -644,6 +644,59 @@ def cards_of(payload: Any) -> list[list[Any]]:
     return out
 
 
+# The most stored values a call keeps per field. The server sends at most ten per target, so a field reaches
+# this only when many targets found it. A value cut by it is counted (`values_cut`), never dropped in silence.
+MAX_VALUES_KEPT = 50
+# The most characters kept of one stored value or example. Score compares values cut the same way.
+MAX_VALUE_CHARS = 200
+# The server says in a response's `warnings`, and nowhere else, that it did not check a field's values
+# (retrieval/search/format.ts). `{field}` is `source.field` as the card names it.
+_VALUES_NOT_CHECKED = ("{field} was picked for ", "The values of {field} were not searched")
+
+
+def values_of(payload: Any) -> dict[str, Any]:
+    """The stored values a response carried, and nothing else of the data: {"values": {entity id: [[stored
+    value, the example or search text it matched], ...]}} for each field that came with any, in the order
+    sent. `values` is always there, so an empty one says the response carried none, and a call stored
+    without the key was stored before values were kept. Beside it, only when there is something to say:
+    `values_cut`, how many MAX_VALUES_KEPT left out; `values_clipped`, the fields with a stored value longer
+    than MAX_VALUE_CHARS, kept by its start alone; `values_not_checked`, the fields a warning says were
+    returned with their values not checked. That last is a note read off the server's words: no rule decides
+    by it."""
+    kept: dict[str, list[list[str]]] = {}
+    unchecked: list[str] = []
+    clipped: list[str] = []
+    cut = 0
+    warned = [str(w) for w in (payload.get("warnings") if isinstance(payload, dict) else None) or []]
+    for node in (payload.get("sources") if isinstance(payload, dict) else None) or []:
+        info = (node.get("source_info") or {}) if isinstance(node, dict) else {}
+        src = (info.get("resource_id") or {}).get("source")
+        for ent in (node.get("entities") or []) if src else []:
+            if not isinstance(ent, dict) or not ent.get("name") and not ent.get("entity_id"):
+                continue
+            eid = ent.get("entity_id") or f"{str(ent.get('entity_type') or 'field').lower()}:{src}:{ent['name']}"
+            for v in ent.get("values") or []:
+                if not isinstance(v, dict) or v.get("value") is None:
+                    continue
+                if len(str(v["value"])) > MAX_VALUE_CHARS and eid not in clipped:
+                    clipped.append(eid)
+                pair = [str(v["value"])[:MAX_VALUE_CHARS], str(v.get("search_text") or "")[:MAX_VALUE_CHARS]]
+                have = kept.setdefault(eid, [])
+                if pair in have:
+                    continue
+                if len(have) >= MAX_VALUES_KEPT:
+                    cut += 1
+                else:
+                    have.append(pair)
+            field = ".".join(eid.split(":", 2)[1:])
+            starts = tuple(x.format(field=field) for x in _VALUES_NOT_CHECKED)
+            if eid not in unchecked and any(w.startswith(starts) for w in warned):
+                unchecked.append(eid)
+    return {"values": kept, **({"values_cut": cut} if cut else {}),
+            **({"values_clipped": clipped} if clipped else {}),
+            **({"values_not_checked": unchecked} if unchecked else {})}
+
+
 def card_joins(event: dict[str, Any]) -> dict[str, list[str]]:
     """The joins each source's card listed in one stored call: {source: [join names]}. A call stored
     before the join names were kept lists none."""

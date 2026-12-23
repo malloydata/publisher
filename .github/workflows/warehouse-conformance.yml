@@ -10,14 +10,16 @@
 # is the suite; its header says what it covers and how to read a failure.
 #
 # Credentials:
-#  - BigQuery: BQ_PRESTO_TRINO_KEY, a service-account key this repo already
-#    uses, set up as connection-integration-tests.yml does. It creates a dataset per run in the
-#    key's own project, so it needs bigquery.datasets.create there; the
-#    run's first step says when it is missing.
-#    If it may not, the repository variable WAREHOUSE_CONFORMANCE_BQ_DATASET
-#    can name a dataset it can create tables in, and the run uses run-prefixed
-#    tables there. Deferred to 0.28.x: the BigQuery leg skips, with a notice,
-#    until that variable is set or WAREHOUSE_CONFORMANCE_BQ_ENABLED is true.
+#  - BigQuery: WAREHOUSE_CONFORMANCE_BQ_KEY, the JSON key (raw or base64) of a
+#    service account used by this workflow alone, held only in the two
+#    environments below. It creates a dataset per run in the key's own
+#    project: roles/bigquery.user there grants bigquery.datasets.create, the
+#    jobs, and the Storage Read API sessions the storage= tier uses. The run's
+#    first step says when a grant is missing. The repository variable
+#    WAREHOUSE_CONFORMANCE_BQ_DATASET can instead name a dataset it can create
+#    tables in, and the run uses run-prefixed tables there. The leg runs only
+#    when that variable is set or WAREHOUSE_CONFORMANCE_BQ_ENABLED is true, so
+#    clearing both turns it off, with a notice, without a change here.
 #  - Snowflake: SNOW_CI_ACCOUNT and SNOW_CI_KEY, new to this repo and shared
 #    with malloydata/malloy's CI: its key-pair user MALLOY_CI with role
 #    MALLOY_CI_ROLE, on the shared warehouse MALLOY_CI_WH.
@@ -34,13 +36,15 @@
 # masking, test, cleanup and check steps. The test's output goes to the job
 # log alone; the artifact is the spec's JSON report and summary, scrubbed,
 # and checked for a PEM header, for any piece of either key, and for the
-# account in any case before it is posted or uploaded.
+# account in any case, or the BigQuery key's project or account, before it is
+# posted or uploaded.
 #
 # Cost: a few hundred rows in all. Every native BigQuery job carries
-# maximumBytesBilled (1 GiB); the warehouse is shared with Malloy's CI, so the
-# queries stay tiny. Every scratch area is dropped by the run, by the cleanup
-# step below whatever the outcome, and by the next run's sweep once it is a day
-# old; a BigQuery scratch dataset's tables also expire on their own after a day.
+# maximumBytesBilled (1 GiB), and the Snowflake warehouse is shared with
+# Malloy's CI, so the queries stay tiny. Every scratch area is dropped by the
+# run, by the cleanup step below whatever the outcome, and by the next run's
+# sweep once it is a day old; a BigQuery scratch dataset's tables also expire
+# on their own after a day.
 #
 # Runs nightly, on demand, and on a same-repo pull request that touches
 # materialization (or this suite): when the `warehouse-conformance` label
@@ -130,11 +134,9 @@ jobs:
     # repository or the organization: `warehouse-conformance` deploying from
     # main only (the schedule, and a dispatch from main), and
     # `warehouse-conformance-pr` needing a reviewer's approval before a
-    # labelled pull request's run reads them. These protections exist only
-    # once an admin creates both environments with those rules and moves the
-    # SNOW_CI_* secrets into them (the PR body's setup list). Until then a job
-    # naming a missing environment gets an unprotected one, created on the
-    # fly, and reads the repository and organization secrets as before.
+    # labelled pull request's run reads them. The BigQuery key is held only
+    # there. The SNOW_CI_* secrets are still read from outside them, so the
+    # environments protect the Snowflake key only once those are moved in.
     environment: ${{ github.event_name == 'pull_request' && 'warehouse-conformance-pr' || 'warehouse-conformance' }}
     runs-on: ubuntu-latest
     timeout-minutes: 240
@@ -179,28 +181,31 @@ jobs:
         id: bigquery
         if: matrix.dialect == 'bigquery'
         env:
-          BQ_PRESTO_TRINO_KEY: ${{ secrets.BQ_PRESTO_TRINO_KEY }}
+          WAREHOUSE_CONFORMANCE_BQ_KEY: ${{ secrets.WAREHOUSE_CONFORMANCE_BQ_KEY }}
           BQ_ENABLED: ${{ vars.WAREHOUSE_CONFORMANCE_BQ_ENABLED }}
         run: |
           set -euo pipefail
           umask 077
-          # Deferred to 0.28.x: the key's account may not create a dataset
-          # in its project. Runs only once a dataset is named or the leg is
-          # turned on.
+          # Runs only when a dataset is named or the leg is turned on, so
+          # clearing both variables turns it off without a change here.
           if [ -z "${WAREHOUSE_CONFORMANCE_BQ_DATASET:-}" ] && [ "${BQ_ENABLED:-}" != "true" ]; then
-            msg="BigQuery leg skipped: it needs bigquery.datasets.create on the key's project, or the repository variable WAREHOUSE_CONFORMANCE_BQ_DATASET naming a dataset it can create tables in. Set either that variable or WAREHOUSE_CONFORMANCE_BQ_ENABLED=true to run it."
-            echo "::notice title=BigQuery deferred::$msg"
+            msg="BigQuery leg off: set the repository variable WAREHOUSE_CONFORMANCE_BQ_ENABLED=true to run it (the key's account creates a dataset per run), or WAREHOUSE_CONFORMANCE_BQ_DATASET to a dataset it can create tables in."
+            echo "::notice title=BigQuery off::$msg"
             echo "reason=$msg" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [ -z "$BQ_PRESTO_TRINO_KEY" ]; then
-            echo "BQ_PRESTO_TRINO_KEY is not available to this run"
+          if [ -z "$WAREHOUSE_CONFORMANCE_BQ_KEY" ]; then
+            msg="BigQuery leg is on, but WAREHOUSE_CONFORMANCE_BQ_KEY is not available to this run, so it is skipped."
+            echo "::warning title=BigQuery skipped::$msg"
+            echo "reason=$msg" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [[ "$BQ_PRESTO_TRINO_KEY" =~ ^[[:space:]]*eyJ ]]; then
-            printf '%s\n' "$BQ_PRESTO_TRINO_KEY" | base64 --decode > "$RUNNER_TEMP/bq-credentials.json"
+          # Raw JSON starts with a brace; anything else is taken as base64,
+          # wrapped in any way (base64 itself skips only newlines).
+          if [[ "$WAREHOUSE_CONFORMANCE_BQ_KEY" =~ ^[[:space:]]*\{ ]]; then
+            printf '%s\n' "$WAREHOUSE_CONFORMANCE_BQ_KEY" > "$RUNNER_TEMP/bq-credentials.json"
           else
-            printf '%s\n' "$BQ_PRESTO_TRINO_KEY" > "$RUNNER_TEMP/bq-credentials.json"
+            printf '%s' "$WAREHOUSE_CONFORMANCE_BQ_KEY" | tr -d '[:space:]' | base64 --decode > "$RUNNER_TEMP/bq-credentials.json"
           fi
           jq . "$RUNNER_TEMP/bq-credentials.json" > /dev/null
           # A base64 secret is masked as stored, not decoded: mask the key's
@@ -211,6 +216,11 @@ jobs:
               done
           key_id=$(jq -r '.private_key_id // empty' "$RUNNER_TEMP/bq-credentials.json")
           if [ -n "$key_id" ]; then echo "::add-mask::$key_id"; fi
+          # Not credentials, but this log is public: the project and the
+          # account, masked before the project goes into the environment, which
+          # every later step prints.
+          jq -r '.client_email, .client_id, .project_id | strings | select(length > 0)' "$RUNNER_TEMP/bq-credentials.json" \
+            | while IFS= read -r name; do echo "::add-mask::$name"; done
           echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/bq-credentials.json" >> "$GITHUB_ENV"
           echo "BIGQUERY_TEST_PROJECT_ID=$(jq -r '.project_id' "$RUNNER_TEMP/bq-credentials.json")" >> "$GITHUB_ENV"
           echo "ready=true" >> "$GITHUB_OUTPUT"
@@ -380,9 +390,10 @@ jobs:
       # Only the spec's report and summary are kept, both scrubbed by the spec.
       # Fail closed first on what the spec's scrub should have removed: a PEM
       # header line. Then scrub again here (mask commands, PEM markers, long
-      # base64 runs, key field names, the account in any case and form), and
-      # check for any piece of either key and for the account: a file that
-      # still holds one fails the job and is neither posted nor uploaded.
+      # base64 runs, key field names, the Snowflake account in any case and
+      # form, the BigQuery project and account), and check for any piece of
+      # either key and for those names: a file that still holds one fails the
+      # job and is neither posted nor uploaded.
       - name: Scrub and check the results
         id: scrub
         if: always() && steps.run.outcome != 'skipped'
@@ -412,6 +423,10 @@ jobs:
           if [ -n "$account" ]; then
             printf '%s\n' "$account" "${account//_/-}" "${account//-/_}" \
               | { grep -v '^$' || true; } | sort -u > "$accounts"
+          fi
+          if [ -f "$RUNNER_TEMP/bq-credentials.json" ]; then
+            jq -r '.client_email, .client_id, .project_id | strings | select(length > 0)' \
+              "$RUNNER_TEMP/bq-credentials.json" >> "$accounts"
           fi
           kept=()
           for f in "${files[@]}"; do
@@ -459,7 +474,7 @@ jobs:
             if [ -s "$frags" ] && grep -q -F -f "$frags" "$f"; then
               refuse "$f" "a piece of a key"
             elif [ -s "$accounts" ] && grep -q -i -F -f "$accounts" "$f"; then
-              refuse "$f" "the Snowflake account"
+              refuse "$f" "the account or the project"
             fi
           done
           rm -f "$frags" "$accounts"

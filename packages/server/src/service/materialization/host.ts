@@ -472,6 +472,7 @@ export type RunStore = Pick<
    | "getEnvironmentByName"
    | "getLatestScheduledFireAt"
    | "getMaterializationById"
+   | "newestMaterializationHostFence"
    | "getVersion"
    | "listEnvironmentMaterializations"
    | "listMaterializations"
@@ -502,6 +503,8 @@ export interface MaterializationHost {
        * a restart) to the run lifecycle. Absent: such runs are not counted.
        */
       onRunsSwept?(listener: (runs: readonly Materialization[]) => void): void;
+      /** Call `listener` once if another process takes this server's store. */
+      onStoreTakenOver?(listener: () => void): void;
    };
    getEnvironment(
       environmentName: EnvironmentName,
