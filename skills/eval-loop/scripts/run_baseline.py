@@ -1684,14 +1684,15 @@ def case_model_src(a, case: dict[str, Any], default: str) -> str:
     A package holds many model files and a source does not resolve outside the
     one that declares it. Handing every judge the run's single --model-path
     makes it report a perfectly good golden as `suspect` ("no such field in the
-    model") whenever the case belongs to another file.
+    model") whenever the case belongs to another file. "" when that file is
+    not known, which the judge is told: never the other file in its place.
     """
     mp = case.get("modelPath")
     if not mp or mp == a.model_path:
         return default
     if mp not in _MODEL_SRC_CACHE:
         served = served_model_bytes(a.publisher, a.environment, a.package, mp)
-        _MODEL_SRC_CACHE[mp] = served.decode() if served else default
+        _MODEL_SRC_CACHE[mp] = served.decode() if served else ""
     return _MODEL_SRC_CACHE[mp]
 
 
@@ -2692,7 +2693,7 @@ def main(argv: list[str] | None = None) -> int:
                    f"pinned to (served {str(served_sha)[:12]}, pinned "
                    f"{str(pinned_sha)[:12]})"
                    if served_sha and pinned_sha else
-                   "the server gave no text for the model")
+                   "the served model is unknown (said above)")
             print(f"  ! not re-executing predictions: {why}")
 
     # Lint the set's routes before a dollar is spent: a question with no

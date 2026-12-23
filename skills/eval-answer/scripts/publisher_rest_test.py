@@ -3,6 +3,7 @@
 import json
 import os
 import unittest
+import urllib.error
 import unittest.mock
 
 import publisher_rest
@@ -60,14 +61,16 @@ class ServedPackageDirTests(unittest.TestCase):
         (self.root / "p" / "1.0.1").mkdir(parents=True)
         (self.root / "p" / "1.0.1" / "m.malloy").write_text("source: s is x")
 
-    def resolve(self, version_id, text=None):
+    def resolve(self, version_id, text=None, fails=None, withheld=False):
         def fake(base, path, timeout=30):
             if path == "api/v0/projects":
                 return [{"name": "e", "location": str(self.root)}]
             if path == "api/v0/environments/e/packages/p":
                 return {"versionId": version_id, "latestVersion": version_id}
-            if text and path == "api/v0/environments/e/packages/p/models/m.malloy":
-                return {"sourceText": text}
+            if path == "api/v0/environments/e/packages/p/models/m.malloy" and (text or fails or withheld):
+                if fails:
+                    raise fails
+                return {"sourceText": text} if text else {"type": "source"}
             raise OSError(path)
         with unittest.mock.patch.object(publisher_rest, "get_json", side_effect=fake):
             return (publisher_rest.served_package_dir("http://x", "e", "p"),
@@ -83,6 +86,27 @@ class ServedPackageDirTests(unittest.TestCase):
         self.assertEqual(self.resolve(None, "source: s is watched")[1], b"source: s is watched")
         (self.root / "p" / "m.malloy").write_text("source: s is left_over")
         self.assertEqual(self.resolve(None, "source: s is watched")[1], b"source: s is watched")
+
+    def test_a_folder_nothing_ties_to_what_is_served_is_never_read_for_the_model(self):
+        # A copy an earlier start left where a watched package's name would be.
+        (self.root / "p" / "m.malloy").write_text("source: s is left_over")
+        gone = urllib.error.HTTPError("u", 404, "no", {}, None)
+        for kw in ({"withheld": True}, {"fails": gone}, {"fails": TimeoutError()}):
+            self.assertIsNone(self.resolve(None, **kw)[1], kw)
+            self.assertEqual(self.resolve("1.0.1", **kw)[1], b"source: s is x")   # a published version's own folder
+
+    def test_why_the_served_model_is_unknown_tells_the_causes_apart(self):
+        for want, reply in (("withholds", {"type": "source"}), ("HTTP 404", urllib.error.HTTPError("u", 404, "no", {}, None)),
+                            ("did not answer in time", urllib.error.URLError(TimeoutError("timed out"))),
+                            ("could not be reached", ConnectionRefusedError("refused"))):
+            def fake(base, path, timeout=30):
+                if "/models/" in path and not isinstance(reply, Exception):
+                    return reply
+                raise reply if isinstance(reply, Exception) else OSError(path)
+            with unittest.mock.patch.object(publisher_rest, "get_json", side_effect=fake):
+                got, why = publisher_rest.served_model("http://x", "e", "p", "m.malloy")
+            self.assertIsNone(got)
+            self.assertIn(want, why)
 
     def test_build_metadata_maps_to_the_server_s_folder_name(self):
         (self.root / "p" / "1.0.0_b1").mkdir()

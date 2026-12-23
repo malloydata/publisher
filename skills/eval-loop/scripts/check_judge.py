@@ -401,7 +401,7 @@ def main(argv: list[str] | None = None) -> int:
     served = rb.served_model_bytes(a.publisher, a.environment, a.package, a.model_path)
     model_src = served.decode() if served else ""
     if not model_src:
-        print("warning: Publisher is not serving this model, so predictions "
+        print("warning: the served model is unknown (said above), so predictions "
               "cannot be re-executed and the judge sees prose only -- the same "
               "degraded input a real run would flag. Verdicts may differ for "
               "that reason alone.")
