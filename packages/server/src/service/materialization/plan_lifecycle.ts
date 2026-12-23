@@ -99,6 +99,8 @@ interface PlanRecord {
    rollupsKeepingGates: ReadonlySet<string>;
    refusedRollups: Record<string, RefusedRollup>;
    refusalNotices: RefusalNotices;
+   /** See PackagePlan.neverLiveUnknown. */
+   neverLiveUnknown: ReadonlySet<string>;
    compilerKeys: Record<string, string>;
    annotationFindings: PackageAnnotationFinding[];
    /**
@@ -144,6 +146,7 @@ const EMPTY_RECORD: PlanRecord = {
    rollupsKeepingGates: new Set(),
    refusedRollups: {},
    refusalNotices: {},
+   neverLiveUnknown: new Set(),
    compilerKeys: {},
    annotationFindings: [],
    databaseSourceEligibility: undefined,
@@ -355,6 +358,10 @@ export class PlanLifecycle {
    get refusalNotices(): RefusalNotices {
       return this.serving().refusalNotices;
    }
+   /** See PackagePlan.neverLiveUnknown. */
+   get neverLiveUnknown(): ReadonlySet<string> {
+      return this.serving().neverLiveUnknown;
+   }
    /** See PackagePlan.compilerKeys. */
    get compilerKeys(): Record<string, string> {
       return this.serving().compilerKeys;
@@ -538,6 +545,7 @@ export class PlanLifecycle {
          rollupsKeepingGates: new Set(outcome.rollupsKeepingGates),
          refusedRollups: outcome.refusedRollups,
          refusalNotices: outcome.refusalNotices,
+         neverLiveUnknown: new Set(outcome.neverLiveUnknown),
          compilerKeys: outcome.compilerKeys,
          annotationFindings: outcome.annotationFindings,
          databaseSourceEligibility: outcome.databaseSourceEligibility,

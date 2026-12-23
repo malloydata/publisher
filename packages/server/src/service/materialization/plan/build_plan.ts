@@ -2006,17 +2006,24 @@ function markNeverLive(
  * a refusal pass of {@link finishBuildPlan} dropped (an address that could
  * not be computed, an upstream not read, and the rest) is projected from
  * its finding, which carries neither. Read from the table as planned, so a
- * source declared `refuse` stays never live while it is refused.
+ * source declared `refuse` stays never live while it is refused. Returns the
+ * sourceIDs whose freshness it could not resolve, so whether each is never
+ * live is not known: the record's absent `neverLive` reads as false.
  */
 function withRefusedFreshness(
    refusedSources: Record<string, WireRefusedSource> | undefined,
    tables: Readonly<Record<string, TablePlan>>,
    packageMaterialization: WirePackageMaterialization | null,
    readings: UpstreamSchemaReadings | undefined,
-): void {
+): string[] {
+   const unknown: string[] = [];
    for (const [id, refused] of Object.entries(refusedSources ?? {})) {
       const table = tables[id];
-      if (refused.freshness !== undefined || !table) continue;
+      if (refused.freshness !== undefined) continue;
+      if (!table) {
+         unknown.push(id);
+         continue;
+      }
       // A source refused for an unread extract's address reads one no build
       // writes and no later read resolves, so it is never held: it is
       // answered from the extract, as in 0.27.
@@ -2025,6 +2032,7 @@ function withRefusedFreshness(
          readings &&
          unreadOverExtract(unreadTablesOf(table.source, readings))
       ) {
+         unknown.push(id);
          continue;
       }
       const freshness = resolveFreshness(
@@ -2032,6 +2040,7 @@ function withRefusedFreshness(
          packageMaterialization,
          table.rollup?.freshness,
       );
+      // None declared, by it or by the package: it answers live.
       if (!freshness) continue;
       const { neverLive: _was, ...rest } = refused;
       const entry = { ...rest, freshness, ...neverLiveOf(freshness) };
@@ -2039,6 +2048,7 @@ function withRefusedFreshness(
          ? { ...entry, message: heldMessage(entry.message) }
          : entry;
    }
+   return unknown.sort();
 }
 
 /**
@@ -3525,7 +3535,7 @@ export function derivePackagePlan(
       counts,
    );
    const { refusalNotices } = projected;
-   withRefusedFreshness(
+   const neverLiveUnknown = withRefusedFreshness(
       projected.plan?.refusedSources,
       { ...compiled.refusedTables, ...compiled.tables },
       materializationConfig,
@@ -3562,6 +3572,7 @@ export function derivePackagePlan(
       persistedViews: compiled.persistedViews ?? {},
       persistedQueries: compiled.persistedQueries ?? {},
       refusalNotices,
+      neverLiveUnknown,
       refusedRollups: refusedRollupsOf(plan, compiled.tables),
       databaseSourceEligibility: collectDatabaseSourceEligibility(
          compiled,

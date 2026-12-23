@@ -10039,6 +10039,17 @@ components:
             `malloynb-cell-refused` (`off_surface`, `caller_annotation`,
             `required_filter`, `restricted_mode`, `compile_error`). Always snake_case. An open
             string; absent on a finding that has none.
+        neverLive:
+          type: ["boolean", "null"]
+          description: >-
+            Set on every refusal warning (a `*-not-built` code,
+            `extract-refused`) and on no other finding: whether the refused
+            table is the only answer its readers may get. `true`: its resolved
+            `freshness.fallback` is `refuse`, as every extract's is. `false`:
+            it may be answered live. `null`: not known, because it was refused
+            before its freshness was read, or its freshness could not be
+            resolved; do not record it as `false`. A refusal warning without the field comes from a server
+            before 0.30.0, and says nothing either.
         sourceEntityId:
           type: string
           description: >-

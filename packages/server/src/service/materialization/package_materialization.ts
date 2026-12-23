@@ -1517,6 +1517,7 @@ export class PackageMaterialization {
             persistedQueries: this.plan.persistedQueries,
          },
          only,
+         this.plan.neverLiveUnknown,
       );
    }
 
