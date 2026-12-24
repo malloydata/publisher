@@ -1253,17 +1253,36 @@ pulled by moving `latest` back, which a person does ([RELEASING.md](../RELEASING
 
 ### Maintenance patches for a held version (exception)
 
-Only the current line gets patches, with no backports, with one exception. While a downstream
-consumer is held on the previous minor, a defect hurting its production may be fixed in a
-maintenance patch:
+Only the current line gets patches, with no backports, with one exception. While a user is held on
+an older minor, one fix may be released for that line:
 
 - The maintainer approves each one. Agents never start one.
-- It is cut from the previous release's tag on a short-lived `maint/<minor>` branch, with the same
-  fix already merged to `main`.
-- It is published under a non-`latest` npm dist-tag.
-- The branch is deleted when the consumer moves to the current minor.
-- The release workflow releases only from `main`, so this is a manual release. Its steps are written
-  down when first needed.
+- It is cut from the line's last release tag on a `release/<minor>` branch, which the rules for
+  release branches protect, with the same fix already on `main`.
+- An entry on `main`, [`process-decisions/older-lines/<version>.md`](process-decisions/older-lines/README.md),
+  names the line, the version and the commit. It allows that release and no other. Without it,
+  the release and gate workflows take only `main`'s commits.
+- The commit is the branch's head, the version is exactly the line's next patch, and every gate has
+  marked that commit passed, the upgrade gate from the line's last release. `skip_gates` is refused
+  (`scripts/release/older-line.mjs`).
+- It publishes the Publisher packages alone, under the npm dist-tag `release-<minor>`, and moves the
+  image's `<minor>` tag. npm's `latest` and `build`, the image's `latest`, GitHub's latest release and
+  the Docker Hub page stay on the current line.
+- The branch is deleted when the user moves to the current minor.
+
+The steps, once the fix has merged into `release/<minor>`:
+
+1. Check that the branch's head is what was reviewed: its parent is the line's last release, and its
+   tree (`git rev-parse <sha>^{tree}`) is the reviewed commit's. Then merge the entry, naming the head's full sha, into
+   `main`, with both results in its pull request.
+2. `gh workflow run release-gates.yml --ref main -f commit=<sha>`, and wait for the three marks. A Mac
+   that never got a machine [holds nothing](#mac-failures-that-do-not-hold-a-release), as on `main`;
+   a Mac test that ran and failed does, on record as unreliable or not, since `skip_gates` is refused.
+3. A repository admin dispatches the release:
+   `gh workflow run release.yml --ref main -f task=release -f version=<x.y.z> -f commit=<sha>`.
+   A release that stops after its tag is finished by the same dispatch. It cannot be abandoned. Until it is finished,
+   do not run the gates on the commit again, merge into the branch or delete it: a failed mark or a moved head refuses
+   that dispatch.
 
 ## 5. Community contributions
 
