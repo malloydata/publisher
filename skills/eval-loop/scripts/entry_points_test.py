@@ -403,7 +403,7 @@ def box_replay(tmp: pathlib.Path, name: str, base_dir: pathlib.Path, cand_dir: p
         return rec, [bsc, csc, out.getvalue()]
     comp = out.getvalue().split(" ", 2)[1].rstrip(":")
     diff = tmp / f"edit-{name}.diff"
-    diff.write_text("+ #(materialize)\n")
+    diff.write_text("diff --git a/m.malloy b/m.malloy\n@@ -1 +1,2 @@\n+#(materialize)\n source: s is t\n")
     cand, _ = box_cli(rec, "candidate", "--subject", bs.id, "--diff", str(diff), "--edit-kind", "describe",
                       *[x for q in aims for x in ("--aim", q)])
     did, _ = box_cli(rec, "decide", "--comparison", comp, "--candidate", cand, "--latency-band", str(band),
@@ -552,7 +552,7 @@ class LatencyEntryPoints(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, f"this comparison is of candidate {row_r['candidate_id']}, so it "
                                                 f"does not decide candidate cd-other"):
             decide.decide(c, decide.replay_rule(band, floor), ["w0"], "cd-other")
-        self.assertEqual(decide.decide(c, decide.replay_rule(band, floor), ["w0"], row_r["candidate_id"]).result, "kept")
+        self.assertEqual(decide.decide(c, decide.replay_rule(band, floor, False), ["w0"], row_r["candidate_id"]).result, "kept")
 
     def test_a_candidate_replay_scored_against_itself_is_refused(self):
         # The reviewer's P1-2. A candidate scored against its own rows agrees with itself, so a changed

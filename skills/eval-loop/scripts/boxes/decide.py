@@ -488,12 +488,12 @@ def reason_code(d: values.Decision) -> str:
 
 
 def replay_rule(band: float = decide_rules.LATENCY_BAND,
-                min_delta_ms: float = decide_rules.MIN_DELTA_MS, changes_code: bool = False) -> dict[str, Any]:
+                min_delta_ms: float = decide_rules.MIN_DELTA_MS, changes_code: bool | None = None) -> dict[str, Any]:
     """The replay's keep rule: decide_rules.latency_keep, the one latency rule
     (record.confirm_outcome reads it too), with the run's own
     band and floor ([performance] latency_band and min_delta_ms).
     `changes_code`: the edit changes the model's code, not only its
-    annotations, so it is never kept without a person."""
+    annotations, or None when nobody said: never kept then without a person."""
     return {"name": "replay_keep", "instrument": "replay", "version": decide_rules.LATENCY_RULE_VERSION,
             "conditions": [{"name": "latency_keep", "check": "latency_keep", "band": band,
                             "min_delta_ms": min_delta_ms, "changes_code": changes_code}]}
@@ -549,7 +549,7 @@ def replay_lists(c: values.Comparison, band: float, min_delta_ms: float) -> dict
         "measured": sorted(q for q, k in kinds.items() if k in COMPARED),
         "rows_changed": of("rows_changed"), "broke": of("broke"), "fixed": of("fixed"), "missing": of("missing"),
         "added": of("added"), "rows_unverifiable": of("rows_unverifiable", "rows_capped"),
-        "query_changed": of("query_changed"), "rewritten": sorted(t.get("rewritten") or []),
+        "query_changed": of("query_changed"), "rewritten": None if t.get("rewritten") is None else sorted(t["rewritten"]),
         "unstable": of("unstable"), "not_timed": [], "data_moved": [q for q in aside if kinds.get(q) == "data_moved"],
         "moved_sources": t.get("moved_sources") or {}, "set_aside": aside,
         "within_float_tolerance": of("within_float_tolerance"), "faster": [], "slower": [], "within_band": 0,
@@ -670,7 +670,7 @@ def latency_condition(cond: dict[str, Any], c: values.Comparison, aims: list[str
     result, reason = decide_rules.latency_keep(cmp_, answered=t.get("answered"), aimed=aims,
                                                aborted=t.get("status") in ("aborted", "incomplete"),
                                                simulated=bool(t.get("simulated")),
-                                               changes_code=bool(cond.get("changes_code")))
+                                               changes_code=cond.get("changes_code"))
     named = {"rows_changed": cmp_ and cmp_["rows_changed"], "query_failed": cmp_ and cmp_["broke"],
              "slower": slow, "answers_unchecked": cmp_ and cmp_["missing"] + cmp_["rows_unverifiable"]
              + cmp_["table_unchecked"],

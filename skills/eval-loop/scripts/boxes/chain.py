@@ -196,7 +196,7 @@ def replay_comparison(st: box_store.Store, run_dir: pathlib.Path, base: str | No
 def confirm_replay(st: box_store.Store, run_dir: pathlib.Path, base: str | None, sc: values.Scorecard,
                    aims: list[str], candidate_id: str, band: float, min_delta_ms: float,
                    noise: list[str] | None = None, bookkeeping: dict[str, Any] | None = None, at: str = "",
-                   changes_code: bool = False) -> tuple[values.Comparison | None, values.Decision, dict[str, Any] | None, str | None]:
+                   changes_code: bool | None = None) -> tuple[values.Comparison | None, values.Decision, dict[str, Any] | None, str | None]:
     """One confirm replay decided, and stored. The one path for a latency
     decision (`R measure --confirm`).
 

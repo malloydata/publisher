@@ -609,7 +609,7 @@ class SameData(unittest.TestCase):
         self.assertEqual(decide_rules.latency_keep(one), ("undecided", "no_measured_gain"))
         self.assertEqual(decide_rules.latency_keep(one, aimed={"a"}), ("undecided", "data_moved"))
         faster = compare(old, [new[0], result("b", 40, "s1", source="users")], band=0.2, moved={"orders": [500, 520]})
-        self.assertEqual(decide_rules.latency_keep(faster), ("kept", "latency_rule_held"))
+        self.assertEqual(decide_rules.latency_keep(faster, changes_code=False), ("kept", "latency_rule_held"))
 
     def test_a_source_that_could_not_be_counted_is_not_assumed_to_have_moved(self):
         self.assertEqual(qr.data_moved({"orders": None}, {"orders": 520}), {})

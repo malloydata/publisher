@@ -2,10 +2,12 @@
 import json
 import pathlib
 import re
+import functools
 import unittest
 
 import boxes  # noqa: F401
 from boxes import compare_rules as cr
+from boxes import decide
 from boxes import decide_rules as dr
 from boxes import loop_rules as lr
 
@@ -37,12 +39,12 @@ class LatencyKeep(unittest.TestCase):
     # Every answer held, nothing slower, and the aimed query `a` got faster: the comparison a kept change has.
     FASTER_A = {"qid": "a", "before_ms": 200.0, "after_ms": 50.0, "noise_ms": 0.0, "ratio": 0.25}
     OK = {"compared": 3, "measured": ["a", "b", "c"], "rows_changed": [], "broke": [], "slower": [], "missing": [],
-          "rows_unverifiable": [],
+          "rows_unverifiable": [], "rewritten": [],
           "faster": [FASTER_A], "typical": {"before_ms": 200.0, "after_ms": 50.0, "noise_ms": 0.0, "move": "faster"}}
     TABLE = {"a": "table", "b": "live"}
 
     def test_each_branch_in_order(self):
-        k = dr.latency_keep
+        k = functools.partial(dr.latency_keep, changes_code=False)
         cases = [
             (k(self.OK, answered=self.TABLE, aimed=["a"], aborted=True), ("undecided", "aborted")),
             (k(self.OK, answered=self.TABLE, simulated=True), ("undecided", "simulated")),
@@ -72,17 +74,24 @@ class LatencyKeep(unittest.TestCase):
             self.assertEqual(got, want)
 
     def test_an_edit_that_adds_a_source_is_never_kept_by_the_rule(self):
-        k = dr.latency_keep
+        k = functools.partial(dr.latency_keep, changes_code=False)
         self.assertEqual(k(self.OK, answered=self.TABLE, aimed=["a"], changes_code=True), ("undecided", "needs_approval"))
         # A broken rule still decides first.
         self.assertEqual(k({**self.OK, "rows_changed": ["b"]}, answered=self.TABLE, aimed=["a"], changes_code=True),
                          ("dropped", "rows_changed"))
 
+    def test_an_edit_nobody_read_or_a_rewrite_nobody_recorded_needs_a_person(self):
+        unsaid = {x: v for x, v in self.OK.items() if x != "rewritten"}
+        for cmp_, code in ((self.OK, None), (unsaid, False), ({**self.OK, "rewritten": None}, False)):
+            self.assertEqual(dr.latency_keep(cmp_, answered=self.TABLE, aimed=["a"], changes_code=code),
+                             ("undecided", "needs_approval"))
+        self.assertIsNone(decide.replay_rule()["conditions"][0]["changes_code"])
+
     def test_kept_only_with_a_measured_gain_where_it_aimed(self):
         # The owner's choice of 2026-12-14 (the outside review: the design kept an edit with nothing faster,
         # and the pull request said otherwise). The same answers from a stored table, with nothing slower and
         # nothing faster, is undecided, with its own reason.
-        k = dr.latency_keep
+        k = functools.partial(dr.latency_keep, changes_code=False)
         flat = {**self.OK, "faster": [], "typical": {"before_ms": 200.0, "after_ms": 198.0, "noise_ms": 0.0,
                                                      "move": "within"}}
         self.assertEqual(k(flat, answered=self.TABLE, aimed=["a"]), ("undecided", "no_measured_gain"))
@@ -103,7 +112,7 @@ class LatencyKeep(unittest.TestCase):
 
     def test_the_order_of_the_tests_stays(self):
         # Aborted or simulated first; changed answers before anything about speed; slower before the gain.
-        k = dr.latency_keep
+        k = functools.partial(dr.latency_keep, changes_code=False)
         gain = self.OK
         self.assertEqual(k(gain, answered=self.TABLE, aimed=["a"], aborted=True, simulated=True), ("undecided", "aborted"))
         self.assertEqual(k({**gain, "rows_changed": ["a"]}, answered=self.TABLE, aimed=["a"], simulated=True),

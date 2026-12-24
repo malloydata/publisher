@@ -46,7 +46,7 @@ def boxes_outcome(old, new, before=None, after=None, readable=True, aims=(), rew
                   for n, rows in enumerate(lists)]
         csc = score_replay.score(cand, k, w, rewritten=rewritten, expected=expected)
         c = compare.with_noise(c, bsc, others, csc, runs=[f"n{n}" for n in range(len(lists))])
-    d = decide.decide(c, decide.replay_rule(BAND, FLOOR), list(aims), "cd-1")
+    d = decide.decide(c, decide.replay_rule(BAND, FLOOR, False), list(aims), "cd-1")
     return (d.result, decision_reason(d) or None), d
 
 
@@ -153,7 +153,7 @@ class Referee(unittest.TestCase):
         for rewritten, want, moved in (({"a"}, ("undecided", "needs_approval"), "gained"), (set(), None, "set_aside")):
             c = self.with_shas([was, *BASE[1:]], new, rewritten)
             self.assertEqual(next(i["moved"] for i in c.items if i["qid"] == "a"), moved)
-            d = decide.decide(c, decide.replay_rule(BAND, FLOOR), ["a"], "cd-1")
+            d = decide.decide(c, decide.replay_rule(BAND, FLOOR, False), ["a"], "cd-1")
             if want:
                 self.assertEqual((d.result, decision_reason(d)), want)
             else:
@@ -359,7 +359,7 @@ class MeasuredTheSameWay(unittest.TestCase):
                          "baseline again with the candidate's.")
         # The same setting on both sides is compared, and decided.
         bsc, csc = self.scored({"cold": True, "repeats": 3}, {"cold": True, "repeats": 3})
-        d = decide.decide(compare.compare(bsc, csc), decide.replay_rule(BAND, FLOOR), ["a"], "cd-1")
+        d = decide.decide(compare.compare(bsc, csc), decide.replay_rule(BAND, FLOOR, False), ["a"], "cd-1")
         self.assertEqual((d.result, decision_reason(d)), ("kept", "latency_rule_held"))
 
     def test_each_setting_that_changes_the_result_refuses_the_pair(self):
@@ -476,9 +476,9 @@ class EveryAimMeasured(unittest.TestCase):
         self.assertEqual(boxes_outcome(self.OLD, new, aims=("a", "b"))[0], ("kept", "latency_rule_held"))
 
     def test_the_rule_never_reads_a_comparison_that_does_not_say_what_was_measured(self):
-        ok = {"compared": 2, "faster": [{"qid": "a"}], "slower": []}
+        ok = {"compared": 2, "faster": [{"qid": "a"}], "slower": [], "rewritten": []}
         self.assertEqual(decide_rules.latency_keep(ok, aimed=["a"]), ("undecided", "aim_not_measured"))
-        self.assertEqual(decide_rules.latency_keep({**ok, "measured": ["a"]}, aimed=["a"]),
+        self.assertEqual(decide_rules.latency_keep({**ok, "measured": ["a"]}, aimed=["a"], changes_code=False),
                          ("kept", "latency_rule_held"))
         self.assertEqual(decide_rules.latency_keep({**ok, "measured": ["a"]}, aimed=["a", "b"]),
                          ("undecided", "aim_not_measured"))
@@ -656,7 +656,7 @@ class GoldensProvenance(unittest.TestCase):
 
     def test_scored_against_the_baseline_the_changed_rows_drop_it(self):
         csc = score_replay.score(self.cand, score_replay.goldens(self.base, self.w.id), self.w)
-        d = decide.decide(compare.compare(self.bsc, csc), decide.replay_rule(BAND, FLOOR), [], "cd-1")
+        d = decide.decide(compare.compare(self.bsc, csc), decide.replay_rule(BAND, FLOOR, False), [], "cd-1")
         self.assertEqual((d.result, decision_reason(d)), ("dropped", "rows_changed"))
 
     def test_a_candidate_scored_against_itself_is_refused(self):
@@ -681,7 +681,7 @@ class GoldensProvenance(unittest.TestCase):
         # A baseline that could not be read: nothing was checked on either side, and the rule says so.
         none = score_replay.goldens(None, self.w.id)
         c = compare.compare(score_replay.score(self.base, none, self.w), score_replay.score(self.cand, none, self.w))
-        d = decide.decide(c, decide.replay_rule(BAND, FLOOR), [], "cd-1")
+        d = decide.decide(c, decide.replay_rule(BAND, FLOOR, False), [], "cd-1")
         self.assertEqual((d.result, decision_reason(d)), ("undecided", "compare_unreadable"))
 
     def test_the_noise_replays_of_the_baseline_s_model_are_not_a_pair(self):

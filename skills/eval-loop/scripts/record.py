@@ -9225,11 +9225,11 @@ def changes_code(a, st: State, cid: str) -> str:
     with the edit is compared with the code of the model this run kept before it; no kind of source is looked for.
     Where the files show no edit (put back, or a run on another machine), the diff the record stored of it is read.
     When neither can be read, that is the reason: nothing then shows the edit is only annotations."""
+    import rules
     said = code_in_files(a, st, cid)
     if said is None:
-        rows = [r for r in stored_rows(a, "model_edit") if r.get("candidate_id") == cid and r.get("diff")]
-        whole = rows and str(len(rows[-1]["diff"].encode())) == str(rows[-1].get("diff_bytes"))
-        said = code_in_diff(rows[-1]["diff"]) if whole else None
+        rows = [r for r in stored_rows(a, "model_edit") if r.get("candidate_id") == cid]
+        said = rules.code_in_edit(rows[-1] if rows else None)
     if said is None:
         return "what it changed in the model's files could not be read"
     return f"it changes the model's code, not only its annotations ({', '.join(said)})" if said else ""
@@ -9237,6 +9237,8 @@ def changes_code(a, st: State, cid: str) -> str:
 
 def code_in_files(a, st: State, cid: str) -> list[str] | None:
     """The model files whose code a candidate of this run changed. None when they cannot be read, or show no edit."""
+    import config
+    import rules
     repo, c = model_repo(a), next((c for c in st.cands().values() if c.get("id") == cid), None)
     if not repo or not c:
         return None
@@ -9244,55 +9246,19 @@ def code_in_files(a, st: State, cid: str) -> list[str] | None:
             if x is not c and x.get("last") in KEPT_STATES and x.get("cand_tree")]
     # What the base replay measured, so an edit made before R candidate is in the comparison.
     before = kept[-1] if kept else st.get("start_tree") or c.get("base_tree")
-    trees = [t for t in (before, c.get("cand_tree"), snapshot_tree(a)) if t]
+    served = snapshot_tree(a)
+    if not before or not served:
+        return None
+
+    def texts(d: pathlib.Path) -> dict[str, str]:
+        return {f.relative_to(d).as_posix(): f.read_text(errors="surrogateescape") for f in config.malloy_files(d)}
+    trees = [t for t in (before, c.get("cand_tree"), served) if t]
     for tree in trees:
         model_text.revive(pathlib.Path(a.out), repo, tree)
-    was, *now_ = [read_at(repo, t, model_code) for t in trees] if before else [None]
-    if was is None or None in now_ or all(x["text"] == was["text"] for x in now_):
+    was, *now_ = [read_at(repo, t, texts) for t in trees]
+    if was is None or None in now_ or all(x == was for x in now_):
         return None
-    return sorted({f for x in now_ for f in {**was["code"], **x["code"]}
-                   if was["code"].get(f) != x["code"].get(f) or was["imports"].get(f, set()) - x["imports"].get(f, set())})
-
-
-def code_in_diff(diff: str) -> list[str] | None:
-    """The model files a stored diff changes more than annotations of. Read a line at a time, with nothing around it:
-    a changed line that is not by itself blank, a comment, an annotation or an added bare import is code."""
-    import rules
-    out, file, seen, hunk = set(), "", False, False
-    for line in diff.splitlines():
-        if line.startswith("diff --git "):
-            file, hunk = line.rsplit(" b/", 1)[-1], False
-        elif line.startswith("@@"):
-            hunk = True
-        elif hunk and line[:1] in ("+", "-") and file.endswith(".malloy"):
-            seen, body = True, line[1:]
-            bare = line[0] == "+" and BARE_IMPORT.fullmatch(body)
-            if ACCESS_TAG.match(body) or "/*" in body or "*/" in body or (rules.code_only(body).strip() and not bare):
-                out.add(file)
-    return sorted(out) if seen else None
-
-
-# `import "file"` alone on its line. One that picks or renames sources (`import { b is a } from`) is code.
-BARE_IMPORT = re.compile(r"""^[ \t]*import[ \t]+("[^"\n]*"|'[^'\n]*')[ \t]*;?[ \t]*$""", re.M)
-# The annotations that say who reads what: a changed one is no table annotation.
-ACCESS_TAG = re.compile(r"^\s*#+\|?\((?:access_filter|authorize|filter|secure|carries|classification)\).*", re.M)
-
-
-def model_code(d: pathlib.Path) -> dict[str, dict]:
-    """The code of each model file under `d`: its text with no comment, annotation or bare import, spaces evened out.
-    Its access annotations are kept with it, and its bare imports are given apart: adding one is allowed."""
-    import config
-    import rules
-    out: dict[str, dict] = {"text": {}, "code": {}, "imports": {}}
-    for f in config.malloy_files(d):
-        name, raw = f.relative_to(d).as_posix(), f.read_text()
-        code = rules.code_only(raw)
-        out["text"][name] = raw
-        out["imports"][name] = {m[1][1:-1] for m in BARE_IMPORT.finditer(code)}
-        words = [*BARE_IMPORT.sub("", code).split(), *(x.strip() for x in ACCESS_TAG.findall(raw))]
-        if words:
-            out["code"][name] = words
-    return out
+    return sorted({f for x in now_ for f in rules.code_changed(was, x)})
 
 
 def noise_said(noise: dict, s: dict) -> str:

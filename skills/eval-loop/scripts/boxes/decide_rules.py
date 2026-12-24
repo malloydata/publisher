@@ -641,7 +641,7 @@ UNCHECKED = ("missing", "rows_unverifiable", "table_unchecked")
 
 def latency_keep(cmp_: dict[str, Any] | None, *, answered: dict[str, str | None] | None = None,
                  aimed: Iterable[str] = (), aborted: bool = False, simulated: bool = False,
-                 changes_code: bool = False) -> tuple[str, str | None]:
+                 changes_code: bool | None = None) -> tuple[str, str | None]:
     """The latency keep rule over one replay's comparison with its baseline
     (decide.replay_lists). Returns (result, reason code).
 
@@ -675,10 +675,11 @@ def latency_keep(cmp_: dict[str, Any] | None, *, answered: dict[str, str | None]
                  a stored table, with nothing slower, show no harm and no
                  gain, and a change is kept for a gain
       undecided  the edit changes the model's code, not only its annotations
-                 (`changes_code`), or that could not be read: a source added,
+                 (`changes_code`), or that is not known (None): a source added,
                  or one written another way. Or a query was compared across
                  a rewrite (`rewritten`): the gain needs callers to change, and
                  the text they send now was not run on the edited model. A
+                 comparison that does not say which were rewritten reads so. A
                  person approves it, however good its numbers (`needs_approval`)
       kept       otherwise (`latency_rule_held`): every query it was aimed at
                  was measured, and one got faster beyond the band, the floor
@@ -720,7 +721,7 @@ def latency_keep(cmp_: dict[str, Any] | None, *, answered: dict[str, str | None]
             return "undecided", "answerer_unknown"
     if not measured_gain(cmp_, aimed_):
         return "undecided", "no_measured_gain"
-    if changes_code or cmp_.get("rewritten"):
+    if changes_code is not False or cmp_.get("rewritten") != []:
         return "undecided", "needs_approval"
     return "kept", LATENCY_HELD
 

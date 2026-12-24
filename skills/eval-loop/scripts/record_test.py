@@ -2070,14 +2070,22 @@ class OptionMatchTest(ModelRepoBase):
                 "a new field": text.replace("  measure", "  dimension: b is a\n  measure"),
                 "another table, after // in a string": text.replace("gs://a/t", "gs://b/t"),
                 "an import that renames": 'import { b is base } from "base.malloy"\n' + text,
+                "spaces inside a string": text.replace("gs://a/t", "gs://a/  t"),
+                "a gate moved to another source": text.replace("#(access_filter) org = $ORG\n", "").replace(
+                    "query: q", "#(access_filter) org = $ORG\nquery: q"),
+                "a gate written as a block": "#|(authorize)\n-- $R = 'a'\n|#\n" + text,
                 "a gate taken off": text.replace("#(access_filter) org = $ORG\n", ""),
                 "no annotation, only code taken out": text.replace("query: q is s -> { select: a }\n", "")}.items():
             self.assertIn("changes the model's code", why("#(materialize)\n" + edited), name)
         self.assertIn("could not be read", why(text))  # the files show no edit
         ok = text.replace(s, f"#(materialize)\n{s}")
         self.assertEqual(why(ok), "")
-        with mock.patch.object(record, "read_at", lambda *_: None):
-            self.assertIn("could not be read", why(ok))
+        for part in ("read_at", "snapshot_tree"):
+            with mock.patch.object(record, part, lambda *_: None):
+                self.assertIn("could not be read", why(ok), part)
+        # A file that only imports is on one side alone, and adds no code.
+        (self.where / "more.malloy").write_text('-- all of it\nimport "base.malloy"\n')
+        self.assertEqual(why(ok), "")
         with mock.patch.object(record, "model_repo", lambda a: None):
             self.assertIn("could not be read", why(ok))
 
@@ -2090,7 +2098,7 @@ class OptionMatchTest(ModelRepoBase):
             return record.changes_code(a, record.State.load(self.out), cid)
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(stored("x_c1", "--- old note", "+#(materialize)", '+import "base.malloy"', " source: s is t"), "")
-            for n, line in enumerate(("+  d is s -> { group_by: a }", "-#(authorize) $R = 'a'", "+/*", '-import "base.malloy"')):
+            for n, line in enumerate(("+  d is s -> { group_by: a }", "-#(authorize) $R = 'a'", "+/*", '-import "base.malloy"', "+  # a \r  d is s")):
                 self.assertIn("changes the model's code", stored(f"y{n}_c1", line, " source: s is t"), line)
             self.assertIn("could not be read", stored("cut_c1", "+#(materialize)", size=9999))
             self.assertIn("could not be read", stored("other_c1"))
@@ -8186,8 +8194,8 @@ class LatencyTest(Base):
         self.assertEqual(record.decide_rules.latency_keep({}), ("undecided", "compare_unreadable"))
         # The same answers with nothing slower and nothing faster is not kept either: undecided.
         self.assertEqual(record.decide_rules.latency_keep({"compared": 3}), ("undecided", "no_measured_gain"))
-        self.assertEqual(record.decide_rules.latency_keep({"compared": 3, "measured": ["x"], "faster": [{"qid": "x"}]},
-                                                           aimed=["x"]),
+        self.assertEqual(record.decide_rules.latency_keep(
+            {"compared": 3, "measured": ["x"], "faster": [{"qid": "x"}], "rewritten": []}, aimed=["x"], changes_code=False),
                          ("kept", "latency_rule_held"))
         self.assertEqual(record.decide_rules.latency_keep({"compared": 3, "faster": [{"qid": "x"}], "slower": slow}),
                          ("dropped", "slower"))

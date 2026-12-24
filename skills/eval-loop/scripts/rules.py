@@ -180,6 +180,74 @@ def code_only(text: str) -> str:
     return _NOT_CODE.sub(lambda m: m["code"] or "\n" * m.group(0).count("\n"), text)
 
 
+# A block annotation (`#|(doc) ... |#`) is kept whole, whatever it says.
+_BLOCK_OR_NOT_CODE = re.compile(r"(?P<block>(?:(?<=^)|(?<=\s))#+\|.*?(?:\|#+|\Z))|" + _NOT_CODE.pattern, re.S | re.M)
+# The annotations that say who reads what: a changed one is no table annotation.
+_ACCESS_TAG = re.compile(r"#+\|?\((?:access_filter|authorize|filter|secure|carries|classification)\)")
+
+
+def code_words(text: str) -> list[str]:
+    """Malloy text as its words, in order, with no comment and no annotation but a block one or one that says who
+    reads what. Only the space between words is dropped: a quoted text is one word, as written, and so is a kept
+    annotation."""
+    text, words, at = text.replace("\r\n", "\n").replace("\r", "\n"), [], 0
+    for m in _BLOCK_OR_NOT_CODE.finditer(text):
+        words += text[at:m.start()].split()
+        said, at = m.group(0), m.end()
+        if m["code"] or m["block"] or _ACCESS_TAG.match(said):
+            words.append(said.rstrip())
+    return words + text[at:].split()
+
+
+def bare_imports(words: list[str]) -> tuple[list[str], set[str]]:
+    """`words` (code_words) without each `import "file"`, and the files those named. An import that picks or renames
+    sources (`import { b is a } from "file"`) stays in the words."""
+    rest, files, i = [], set(), 0
+    while i < len(words):
+        if words[i] == "import" and words[i + 1:] and words[i + 1][0] in "\"'":
+            files.add(words[i + 1].strip("\"'"))
+            i += 2
+        else:
+            rest.append(words[i])
+            i += 1
+    return rest, files
+
+
+def code_changed(before: dict[str, str], after: dict[str, str]) -> list[str]:
+    """The files whose code differs between two sets of model files (file -> text), over every file of either. An
+    added `import "file"` is no change; one taken out is."""
+    out = []
+    for f in sorted({*before, *after}):
+        (was, had), (now, has) = (bare_imports(code_words(x.get(f, ""))) for x in (before, after))
+        if was != now or had - has:
+            out.append(f)
+    return out
+
+
+def code_in_edit(row: dict[str, Any] | None) -> list[str] | None:
+    """The model files a stored edit (a model_edit row) changes more than annotations of; None when its diff is not
+    there whole or shows no model file. Read a line at a time, with nothing around it: a changed line that is not by
+    itself blank, a comment, an annotation or an added bare import is code, and so is a file renamed or copied."""
+    diff = str((row or {}).get("diff") or "")
+    if not diff or str(len(diff.encode("utf-8", "surrogateescape"))) != str((row or {}).get("diff_bytes")):
+        return None
+    out, file, seen, hunk = set(), "", False, False
+    for line in diff.split("\n"):
+        if line.startswith("diff --git "):
+            file, hunk = re.split(r'[ "]b/', line)[-1].rstrip('"'), False
+        elif line.startswith("@@"):
+            hunk = True
+        elif file.endswith(".malloy") and not hunk and line.startswith(("rename ", "copy ", "Binary files ")):
+            seen = True
+            out.add(file)
+        elif file.endswith(".malloy") and hunk and line[:1] in ("+", "-"):
+            seen, body = True, line[1:]
+            words, files = bare_imports(code_words(body))
+            if words or files and line[0] == "-" or re.search(r'/\*|\*/|"""|\|#', body):
+                out.add(file)
+    return sorted(out) if seen else None
+
+
 # ------------------------------------------------------- annotation routes
 
 _CLOSE = {"(": ")", "<": ">", "[": "]", "{": "}"}
