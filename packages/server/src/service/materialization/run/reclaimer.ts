@@ -2172,6 +2172,7 @@ export class Reclaimer {
          // A name does not say where it is: by table segment, in any place.
          names: (name) => leafKey(name) === identity,
          recordsHere: (e) =>
+            !isIngestedTable(e) &&
             !entryDestination(e) &&
             e.connectionName === connectionName &&
             e.physicalTableName === physicalTableName,
