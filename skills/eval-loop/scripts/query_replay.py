@@ -113,7 +113,7 @@ import re
 import statistics
 import urllib.parse
 import sys
-from typing import Any, Callable
+from typing import Any, Callable, Collection
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
@@ -268,7 +268,8 @@ def fallback_model(served: set[str]) -> str | None:
 
 def resolve_models(queries: list[dict[str, Any]], served: set[str] | None,
                    read: Callable[[str], str | None],
-                   exports: Callable[[str], set[str] | None] = lambda m: None
+                   exports: Callable[[str], set[str] | None] = lambda m: None,
+                   reports: Collection[str] = ()
                    ) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
     """The queries that can be replayed, and those left out, by why.
 
@@ -276,7 +277,8 @@ def resolve_models(queries: list[dict[str, Any]], served: set[str] | None,
     imports: the compile route refuses a notebook path, and the query reads
     that model's sources. A notebook that imports no model, or several, is
     left out. A query whose model the server no longer serves (`served`, the
-    package's model paths) is left out too: the model was renamed or deleted
+    package's model paths, and `reports`, its reports', which answer queries at
+    their own path) is left out too: the model was renamed or deleted
     since the log was written, unless the package's index.malloy (or its one
     served model) exports the query's source (`exports`: a model's source
     names), when it is sent there and counted under `remapped`. `served`
@@ -292,7 +294,7 @@ def resolve_models(queries: list[dict[str, Any]], served: set[str] | None,
                 continue
             q = {**q, "modelPath": resolved, "notebook": model}
             model = resolved
-        if served is not None and model and model not in served:
+        if served is not None and model and model not in served and model not in reports:
             names = exports(target) if target else None
             if target and q.get("source") and names and q["source"] in names:
                 out["remapped"].append(q["qid"])
@@ -944,14 +946,15 @@ def pin_version(a: argparse.Namespace) -> dict[str, Any] | None:
             "latest": bool(v.get("latest")), "served": "publisher", "pinned": True}
 
 
-def served_models(a: argparse.Namespace) -> set[str] | None:
-    """The model paths the server serves for the package, or None when the
-    list cannot be read (then no query is left out for its model)."""
+def served_models(a: argparse.Namespace) -> tuple[set[str] | None, set[str]]:
+    """The paths the package answers queries at: its models', and its reports'
+    (`/models` leaves out a report with layout="linear"). Models None when
+    either list cannot be read: then no query is left out for its model."""
+    where = (a.publisher, a.environment, a.package, getattr(a, "target_version", None))
     try:
-        return set(publisher_rest.model_paths(a.publisher, a.environment, a.package,
-                                              getattr(a, "target_version", None)))
+        return set(publisher_rest.model_paths(*where)), set(publisher_rest.report_paths(*where))
     except Exception:  # noqa: BLE001 -- unknown is not "gone"
-        return None
+        return None, set()
 
 
 def model_exports(a: argparse.Namespace, path: str) -> set[str] | None:
@@ -1039,11 +1042,12 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         default_model = a.model_path or cfg.set_meta.get("targetModelPath")
         queries = workload(a.queries, default_model)
         origin = a.queries
-        queries, dropped = resolve_models(queries, served_models(a), lambda p: notebook_text(a, cfg, p),
-                                          lambda p: model_exports(a, p))
+        served, reports = served_models(a)
+        queries, dropped = resolve_models(queries, served, lambda p: notebook_text(a, cfg, p),
+                                          lambda p: model_exports(a, p), reports)
         if dropped["remapped"]:
             print(f"! remapped {len(dropped['remapped'])} queries whose logged model {a.package} no longer "
-                  f"serves to {fallback_model(served_models(a) or set())}, which exports their source: "
+                  f"serves to {fallback_model(served or set())}, which exports their source: "
                   f"{', '.join(dropped['remapped'][:8])}", flush=True)
         if dropped["notebook"]:
             print(f"! left out {len(dropped['notebook'])} queries logged against a notebook that imports no "

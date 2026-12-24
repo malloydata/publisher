@@ -705,6 +705,20 @@ def model_paths(base: str, environment: str, package: str,
             if isinstance(m, dict) and m.get("path")]
 
 
+def report_paths(base: str, environment: str, package: str, version: str | None = None) -> list[str]:
+    """The path of every report a Publisher serves for a package. A report with layout="linear" answers queries
+    at its own path, and model_paths leaves it out. None listed ([]) on a server without the route (HTTP 404,
+    405 or 501). Any other failure raises: it says nothing about which reports there are."""
+    try:
+        got = get_json(base, f"api/v0/environments/{urllib.parse.quote(environment)}/packages/"
+                             f"{urllib.parse.quote(package)}/reports{version_query(version)}")
+    except urllib.error.HTTPError as e:
+        if e.code in (404, 405, 501):
+            return []
+        raise
+    return [r["path"] for r in got or [] if isinstance(r, dict) and r.get("path")]
+
+
 def package_models(base: str, environment: str, package: str,
                    paths: list[str] | None = None,
                    version: str | None = None, hidden: bool = False) -> dict[str, str]:

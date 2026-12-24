@@ -761,11 +761,19 @@ class StubPublisher(http.server.BaseHTTPRequestHandler):
     # GET /api/v0/status's body, when a test sets one; otherwise GET is not
     # served at all (501), as before.
     status = None
+    # Other GET routes a test serves: path -> (HTTP status, body).
+    routes: dict = {}
 
     def log_message(self, *a):
         pass
 
     def do_GET(self):
+        code, body = StubPublisher.routes.get(self.path.split("?")[0], (None, None))
+        if code:
+            self.send_response(code)
+            self.end_headers()
+            self.wfile.write(json.dumps(body).encode())
+            return
         if StubPublisher.status is None or self.path.split("?")[0] != "/api/v0/status":
             self.send_response(501)
             self.end_headers()
@@ -1012,14 +1020,14 @@ class Replay(unittest.TestCase):
         self.srv.server_close()
         shutil.rmtree(self.root, ignore_errors=True)
 
-    def replay(self, label, *extra, mat=None, sha="s1"):
+    def replay(self, label, *extra, mat=None, sha="s1", run="base"):
         out = io.StringIO()
         with unittest.mock.patch.object(qr, "package_version", return_value={"id": "1.0.0"}), \
                 unittest.mock.patch.object(qr, "materialization_state", return_value=mat or {}), \
                 unittest.mock.patch.object(qr.publisher_rest, "package_identity",
                                            return_value={"sourceContentSha": sha}), \
                 contextlib.redirect_stdout(out):
-            code = qr.main(["--set", str(self.set), "--from", "base", "--label", label,
+            code = qr.main(["--set", str(self.set), *(["--from", run] if run else []), "--label", label,
                             "--publisher", self.url, *extra])
         return code, out.getvalue(), self.root / "w" / "runs" / label
 
@@ -1247,6 +1255,30 @@ class Replay(unittest.TestCase):
         # the same file tomorrow names its queries the same, so the two compare
         again = qr.workload(wl, "m.malloy")
         self.assertEqual(sorted(q["qid"] for q in again), sorted(r["qid"] for r in rows))
+
+    def test_a_query_on_a_linear_report_is_replayed(self):
+        """GET /models leaves a report with layout="linear" out, and its queries were dropped as "no longer
+        serves" although the server answers them at the report's own path."""
+        wl = self.root / "day.jsonl"
+        wl.write_text('{"qid": "tile", "query": "run: orders -> a", "modelPath": "story.malloy"}\n'
+                      '{"qid": "old", "query": "run: orders -> b", "modelPath": "gone.malloy"}\n'
+                      '{"qid": "model", "query": "run: orders -> c", "modelPath": "m.malloy"}\n')
+        pkg = "/api/v0/environments/e/packages/p"
+        models, story = (200, [{"path": "m.malloy"}]), (200, [{"path": "story.malloy", "layout": "linear"}])
+        ran = lambda d: sorted(json.loads(x)["qid"] for x in (d / "results.jsonl").read_text().splitlines())  # noqa: E731
+        for i, (routes, want, said) in enumerate((
+                ({"/models": models, "/reports": story}, ["model", "tile"], "(renamed or deleted since they were logged): old"),
+                # An older server has no such route: it lists every model it has under /models.
+                ({"/models": models, "/reports": (404, {})}, ["model"], ": old, tile"),
+                # A failed read says nothing about what is served: no query is left out for its model.
+                ({"/models": models, "/reports": (500, {})}, ["model", "old", "tile"], ""),
+                ({"/models": (500, {}), "/reports": story}, ["model", "old", "tile"], ""))):
+            with self.subTest(i), unittest.mock.patch.dict(
+                    StubPublisher.routes, {pkg + k: v for k, v in routes.items()}):
+                code, out, d = self.replay(f"day-{i}", "--queries", str(wl), run=None)
+                self.assertEqual((code, ran(d)), (0, want))
+                self.assertIn(said, out)
+                self.assertEqual("left out" in out, bool(said))
 
     def test_a_workload_built_from_logs_is_read_with_its_fractional_counts(self):
         import workload_from_logs as wfl
