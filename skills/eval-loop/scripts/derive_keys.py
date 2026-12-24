@@ -78,7 +78,10 @@ import fcntl
 import json
 import os
 import pathlib
+import re
+import shutil
 import sys
+import tempfile
 import threading
 import time
 from typing import Any, Iterable, Iterator
@@ -104,6 +107,49 @@ TOOLS = ("mcp__publisher__get_context", "mcp__publisher__execute_query",
 TRUTH_QUERY = HERE / "truth_query.py"
 # The most one derivation may cost under --max-usd, and so what must be left of it to start one.
 DERIVE_USD = 1.5
+
+
+def model_folder(root: pathlib.Path, into: pathlib.Path) -> list[str]:
+    """Copy into `into` the model files under `root` and each file their text names that is there (the data a
+    source reads), and return their paths. Nothing else of the folder: a test file in it may hold the questions."""
+    files = {f.relative_to(root).as_posix(): f for f in config.malloy_files(root)}
+    for text in [f.read_text(errors="replace") for f in files.values()]:
+        for said in re.findall(r"['\"]([^'\"\n]+)['\"]", text):
+            if pathlib.PurePath(said).is_absolute() or ".." in pathlib.PurePath(said).parts:
+                continue
+            try:
+                found = [f for f in (root.glob(said) if re.search(r"[*?\[]", said) else [root / said]) if f.is_file()]
+            except (OSError, ValueError, NotImplementedError):
+                continue
+            files.update({p: f for f in found if config.is_model_file(root, p := f.relative_to(root).as_posix())})
+    for path, f in files.items():
+        (into / path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(f, into / path)
+    return sorted(files)
+
+
+def not_read(cwd: pathlib.Path, *folders: pathlib.Path | None) -> tuple[str, ...]:
+    """Permission rules that keep the agent out of these folders by path (agent_harness.set_denied). Where its own
+    folder `cwd` is inside one, everything else in that one is named instead: a rule beats what is allowed."""
+    out: list[str] = []
+    cwd = cwd.resolve()
+    for d in (pathlib.Path(f).resolve() for f in folders if f):
+        while d != cwd and d in cwd.parents:
+            down = d / cwd.relative_to(d).parts[0]
+            out += [f"Read(/{x}/**)" if x.is_dir() else f"Read(/{x})" for x in sorted(d.iterdir()) if x != down]
+            d = down
+        if d != cwd:
+            out.append(f"Read(/{d}/**)")
+    return tuple(dict.fromkeys(out))
+
+
+def model_only(cwd: pathlib.Path, mcp_url: str | None, *folders: pathlib.Path | None) -> dict[str, Any]:
+    """How a writer that reads the model is started: it searches, queries and compiles, and reads files in its own
+    folder. No shell, no other tool of the model server (get_skill reads a package's own files), and none of `folders`."""
+    import read_model
+    return {"tools": TOOLS[:3], "cwd": cwd, "builtins": ("Read", "Grep", "Glob"), "blocked": (
+        *agent_harness.NO_EDITS, *agent_harness.NO_SHELL, *not_read(cwd, *folders),
+        *read_model.mcp_denied(mcp_url, TOOLS[:3]))}
 
 
 def truth_tools() -> tuple[str, ...]:
@@ -329,9 +375,8 @@ def unparsed_json(target_texts: list[str], truth_texts: list[str]) -> list[str]:
     return sorted(target - truth)
 
 
-def target_texts(a) -> list[str]:
-    """The target model's text: [model] repo in the set's eval.toml, else
-    --target-dir; none when neither names a folder."""
+def target_folder(a) -> pathlib.Path | None:
+    """The target model's folder: [model] repo in the set's eval.toml, else --target-dir; None when neither names one."""
     root = None
     try:
         repo = config.load(a.set_dir).get("model", "repo")
@@ -339,9 +384,12 @@ def target_texts(a) -> list[str]:
     except Exception:  # noqa: BLE001 -- no eval.toml: fall back to the flag
         root = None
     root = root or a.target_dir
-    if not root or not pathlib.Path(root).is_dir():
-        return []
-    return [f.read_text(errors="replace") for f in config.malloy_files(pathlib.Path(root))]
+    return pathlib.Path(root) if root and pathlib.Path(root).is_dir() else None
+
+
+def target_texts(a) -> list[str]:
+    root = target_folder(a)
+    return [f.read_text(errors="replace") for f in config.malloy_files(root)] if root else []
 
 
 # How a golden may write what a query gives as a date or a number: the Malloy for it, and the same in Python.
@@ -523,6 +571,8 @@ def rewrite(a: argparse.Namespace) -> int:
     for name, text in files.items():
         (cwd / name).parent.mkdir(parents=True, exist_ok=True)
         (cwd / name).write_text(text)
+    mcp_url = a.mcp_url or config.load(set_dir).model_mcp_url()
+    reads = model_only(cwd, mcp_url, set_dir, server.repo)
 
     def given(c: dict[str, Any], said: str) -> str:
         return golden_routes.values.sha({"asked": confirm_golden.asked_of(c), "conventions": said,
@@ -553,11 +603,7 @@ def rewrite(a: argparse.Namespace) -> int:
         r = agent_harness.spawn_agent(
             PROMPT.format(question=c["question"]) + asked_text(c) + conventions, skills=[], files=agent_harness.role_files("deriver"),
             skills_root=agent_harness.skills_roots(), model=a.model,
-            mcp_url=a.mcp_url or config.load(set_dir).model_mcp_url(), tools=TOOLS[:3], cwd=cwd, turns=30,
-            timeout=max(60, int(deadline - time.monotonic()) + 120),
-            # No shell, and no file outside its own folders.
-            builtins=("Read", "Grep", "Glob"), blocked=(
-                *agent_harness.NO_EDITS, *agent_harness.NO_SHELL, *agent_harness.set_denied(set_dir)),
+            mcp_url=mcp_url, turns=30, timeout=max(60, int(deadline - time.monotonic()) + 120), **reads,
             **({"max_usd": DERIVE_USD, "estimate_usd": DERIVE_USD} if a.max_usd is not None else {}))
         case, outcome = to_case({"question": c["question"]}, agent_harness.last_json_object(r.text or ""), "")
         cost = r.cost_usd if isinstance(r.cost_usd, (int, float)) else None
@@ -618,7 +664,8 @@ def main(argv: list[str]) -> int:
                     f"what the work folder's replies cost included. Each call stops at ${DERIVE_USD:.2f}")
     ap.add_argument("--set", dest="set_dir", required=True, type=pathlib.Path)
     ap.add_argument("--target-dir", type=pathlib.Path, default=None,
-                    help="without --truth-url: the model's directory, the agent's working directory")
+                    help="the model's directory, when eval.toml has no [model] repo: the agent gets a copy of "
+                         "its model files and the files they name")
     ap.add_argument("--truth-url", default=None, help="the Publisher serving the truth model "
                     "(the truth server, or your host's address)")
     ap.add_argument("--truth-environment", default=None)
@@ -683,12 +730,22 @@ def main(argv: list[str]) -> int:
               f"({'version ' + a.truth_version if a.truth_version else 'latest'}) at {a.truth_url}",
               file=sys.stderr)
     else:
-        cwd, how = a.target_dir, ""
+        scratch = tempfile.TemporaryDirectory(prefix="golden-writer-")   # removed when this command ends
+        cwd, how = pathlib.Path(scratch.name), ""
+        root = target_folder(a)
+        print(f"# the writer reads {len(model_folder(root, cwd))} file(s) of {root}: the model's, and those they name"
+              if root else "# no folder holds the model ([model] repo, --target-dir): the writer reads it from the server",
+              file=sys.stderr)
         a.mcp_url = a.mcp_url or "http://127.0.0.1:4040/mcp"
         print(f"# no truth model: deriving through {a.mcp_url}; each golden will rest on the model only",
               file=sys.stderr)
 
     conventions = conventions_text(a.set_dir)
+    # The set, the package's own files, and the goldens this command wrote.
+    apart = (a.set_dir, target_folder(a), a.candidates.parent)
+    reads = {"tools": truth_tools(), "cwd": cwd, "blocked": (*agent_harness.NO_EDITS, *not_read(cwd, *apart))} \
+        if truth else model_only(cwd, a.mcp_url, *apart)
+    reads["blocked"] += (f"Read(/{(a.candidates.parent / 'new_cases.jsonl').resolve()})",)
 
     def derive(c: dict[str, Any]) -> tuple[dict[str, Any], str] | None:
         if time.monotonic() > deadline:
@@ -697,8 +754,7 @@ def main(argv: list[str]) -> int:
             PROMPT.format(question=c["question"]) + asked_text(c, truth) + conventions + ("\n\n" + how if how else ""),
             skills=[], files=agent_harness.role_files("deriver"),
             skills_root=agent_harness.skills_roots(), model=a.model,
-            mcp_url=None if truth else a.mcp_url,
-            tools=truth_tools() if truth else TOOLS, cwd=cwd, turns=30,
+            mcp_url=None if truth else a.mcp_url, turns=30, **reads,
             timeout=max(60, int(deadline - time.monotonic()) + 120))
         case, outcome = to_case(c, agent_harness.last_json_object(r.text or ""), a.source, set_size, groups)
         # What deriving it cost, kept with the case as provenance.

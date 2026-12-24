@@ -58,6 +58,39 @@ class Conventions(unittest.TestCase):
         # The question keeps both, so the agent that checks its golden is told the same.
         self.assertEqual((case["givens"], case["context"]), (line["givens"], line["context"]))
 
+    def test_the_writer_is_given_the_model_and_what_it_reads_and_no_other_file(self):
+        with tempfile.TemporaryDirectory() as t:
+            pkg, logs = pathlib.Path(t).resolve() / "pkg", pathlib.Path(t).resolve() / "logs"
+            for name, body in {
+                    "m.malloy": "source: s is duckdb.table('data/birds.csv') extend { join_one: f is t }\n",
+                    "sub/n.malloy": 'source: t is duckdb.table("data/part-*.parquet")\n',
+                    "data/birds.csv": "n\n1\n", "data/part-1.parquet": "p", "data/other.csv": "n\n2\n",
+                    "tests/questions.json": '["how many birds?"]', "notes.md": "how many birds? 41907",
+                    "evals/s/cases.jsonl": "", "evals/s/set.json": "{}", "evals/s/truth.malloy": "source: x is t\n",
+                    "evals/s/eval.toml": f'[model]\nrepo = "{pkg}"\n'}.items():
+                (pkg / name).parent.mkdir(parents=True, exist_ok=True)
+                (pkg / name).write_text(body)
+            logs.mkdir()
+            (logs / "candidates.jsonl").write_text(json.dumps({"question": "how many birds?"}) + "\n")
+            seen = []
+
+            def spawn(prompt, **kw):
+                seen.append((kw, {f.relative_to(kw["cwd"]).as_posix() for f in kw["cwd"].rglob("*") if f.is_file()}))
+                return types.SimpleNamespace(text="{}", cost_usd=0.1, cost_estimated_usd=0)
+            for flags in ([], ["--target-dir", str(pkg)]):
+                (logs / "new_cases.jsonl").unlink(missing_ok=True)
+                with mock.patch.object(derive_keys.agent_harness, "spawn_agent", spawn), \
+                        contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    derive_keys.main(["--candidates", str(logs / "candidates.jsonl"), "--set", str(pkg / "evals" / "s"),
+                                      "--source", "s", "--mcp-url", "http://127.0.0.1:9/mcp", *flags])
+        self.assertEqual(len(seen), 2)
+        for kw, files in seen:
+            self.assertEqual(files, {"m.malloy", "sub/n.malloy", "data/birds.csv", "data/part-1.parquet"})
+            self.assertEqual(kw["builtins"], ("Read", "Grep", "Glob"))
+            for rule in ("Bash", "mcp__publisher__get_skill", f"Read(/{pkg}/**)", f"Read(/{logs}/new_cases.jsonl)"):
+                self.assertIn(rule, kw["blocked"])
+            self.assertFalse(kw["cwd"].exists(), "the copy is removed")
+
     def test_a_set_with_no_convention_adds_nothing(self):
         with tempfile.TemporaryDirectory() as t:
             self.assertEqual(derive_keys.conventions_text(pathlib.Path(t)), "")

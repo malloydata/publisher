@@ -17,7 +17,8 @@ the golden.
   shapes. A golden is `kind: scalar` or `rows`. A term nobody defines: reply `two_readings` with the term and
   each reading, with its value and query where you have them. The data
   lacks what the question asks: reply `not_answerable`, with two queries by different routes that confirm
-  the gap. Take each `expectedEntities` id from the model text.
+  the gap. Take each `expectedEntities` id from the model text. With no truth model, your folder holds a copy
+  of the model's files and the data files they name, and nothing else of the package.
   With `--rewrite` the questions are those of an existing set, and you write each golden on the model under
   test, without being shown the one there is ("Write a set's goldens", below). The prompt holds the question's
   `givens` and the questions asked before it, when it has any: send the first with every query, and read the
