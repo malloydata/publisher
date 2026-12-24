@@ -25,7 +25,7 @@ import { parseBounded } from "../core/annotations/motly";
 // Types
 // ---------------------------------------------------------------------------
 
-export type FilterType = "equal" | "in" | "like" | "greater_than" | "less_than";
+type FilterType = "equal" | "in" | "like" | "greater_than" | "less_than";
 
 const VALID_FILTER_TYPES = new Set<FilterType>([
    "equal",
@@ -79,7 +79,7 @@ export function refusesSource(note: InvalidFilterNote): boolean {
 }
 
 /** A source's `#(filter)` notes, the well-formed ones and the rest. */
-export interface ParsedFilterNotes {
+interface ParsedFilterNotes {
    filters: FilterDefinition[];
    invalid: InvalidFilterNote[];
 }
@@ -91,7 +91,7 @@ export type FilterParams = Record<string, string | string[]>;
 // Annotation Parsing
 // ---------------------------------------------------------------------------
 
-export const FILTER_ANNOTATION_PREFIX = "#(filter)";
+const FILTER_ANNOTATION_PREFIX = "#(filter)";
 
 /**
  * Parse a single `#(filter)` annotation string into a definition.
@@ -182,14 +182,14 @@ export function isFilterNote(text: string): boolean {
 }
 
 /** A `#(filter)` note whose payload the tag parser cannot read. */
-export const FILTER_UNPARSEABLE_CODE = "filter-unparseable";
+const FILTER_UNPARSEABLE_CODE = "filter-unparseable";
 /** A key `#(filter)` does not read. */
-export const FILTER_UNKNOWN_KEY_CODE = "filter-unknown-key";
+const FILTER_UNKNOWN_KEY_CODE = "filter-unknown-key";
 /** A `#(filter)` note with a missing or bad value, or where nothing reads it. */
-export const FILTER_INVALID_CODE = "filter-invalid";
+const FILTER_INVALID_CODE = "filter-invalid";
 
 /** Why a `#(filter)` note cannot be read, coded by the registry's codes. */
-export interface FilterNoteProblem {
+interface FilterNoteProblem {
    code: typeof FILTER_UNKNOWN_KEY_CODE | typeof FILTER_INVALID_CODE;
    message: string;
 }
@@ -200,9 +200,7 @@ export interface FilterNoteProblem {
  * `filter-invalid`. `undefined` for a note it reads, or one on another
  * route.
  */
-export function filterNoteProblem(
-   annotation: string,
-): FilterNoteProblem | undefined {
+function filterNoteProblem(annotation: string): FilterNoteProblem | undefined {
    try {
       parseFilterAnnotation(annotation);
       return undefined;
@@ -235,8 +233,8 @@ const PLACED_ON: Readonly<Record<Placement, string>> = {
  * filter-bar setting it is); on a source, the problem
  * {@link filterNoteProblem} finds, `filter-unknown-key` or `filter-invalid`,
  * or, for a note read as written that the tag parser cannot read,
- * `filter-unparseable`. Each is malformed, and the route's `enforcement` decides
- * whether it fails the load or warns.
+ * `filter-unparseable`. Each fails the load (annotation decision D1) but the
+ * JSON filter-bar setting and `filter-unparseable`, which warn.
  */
 export function filterNoteFindings(
    text: string,
@@ -252,7 +250,9 @@ export function filterNoteFindings(
       return [
          {
             route: FILTER_ROUTE,
-            outcome: "malformed",
+            // The JSON notebook filter-bar setting warns until `#(filter)` is
+            // removed at 1.0; any other misplaced note fails the load (D1).
+            outcome: filterBar ? "deprecated" : "malformed",
             code: FILTER_INVALID_CODE,
             message: filterBar
                ? `\`${written}\` on ${PLACED_ON[placement]} is a notebook filter-bar setting, which Publisher does not read`
@@ -301,7 +301,8 @@ export function filterNoteFindings(
    return [
       {
          route: FILTER_ROUTE,
-         outcome: "malformed",
+         // Read and applied as written: spelling advice, a warning.
+         outcome: "deprecated",
          code: FILTER_UNPARSEABLE_CODE,
          message: `\`${written}\` is read as written, but is not tag properties (${messages[0]})`,
          rewrite:

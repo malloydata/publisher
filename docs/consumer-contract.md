@@ -84,7 +84,7 @@ the repository. It compares them on every surface in the table above:
 
 It prints added, removed and changed items per surface, and exits 1 when any removal or change, or
 any addition not on an allow list, is found; 0 when none is; 2 when it could not run. Additions are
-listed apart, because a maintainer-approved named exception is additive. `--allow <file>` passes the
+listed apart, because a named exception is additive. `--allow <file>` passes the
 additions it names, never a removal or a change, and warns about an entry that matched nothing.
 `--all` lists every item rather than the first fifteen per list.
 

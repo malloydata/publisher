@@ -40,7 +40,7 @@ import {
  * The model a value lookup queries, or why there is none: `error` is the
  * account the caller reads, `cause` what the access record classifies.
  */
-export type QueryModelResolution =
+type QueryModelResolution =
    | { model: Model; environment: Environment; pkg: Package }
    | { error: SearchErrorDetails; cause: unknown };
 

@@ -124,6 +124,10 @@
     "s3CredentialChain": "any",
     "azureCredentialChain": "any"
   },
+  "auth": {
+    "bearerTokens": null,
+    "metricsOpen": false
+  },
   "authorize": {
     "bypassSecret": null,
     "bypassSecretPrevious": null
@@ -131,6 +135,9 @@
   "logging": {
     "level": "debug",
     "responseBodiesEnabled": true
+  },
+  "tracing": {
+    "sqlStatementsEnabled": false
   },
   "shutdown": {
     "drainDurationSeconds": 0,

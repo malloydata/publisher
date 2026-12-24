@@ -4,8 +4,10 @@
 name: Connection Integration Tests
 
 on:
+  # A push to a release branch runs it too, coalesced like build.yml's: it is
+  # part of the branch CI the branch watcher reads, so a red holds the branch.
   push:
-    branches: [main]
+    branches: [main, "release/**"]
     paths:
       - "packages/server/src/service/connections/connection.ts"
       - "packages/server/src/service/connections/connection.spec.ts"
@@ -90,6 +92,8 @@ on:
       - "packages/server/tests/integration/crash_matrix.integration.spec.ts"
       - "packages/server/tests/integration/crash_matrix_resume.integration.spec.ts"
       - "packages/server/tests/integration/crash_matrix/**"
+      # The version routes, run again on a Postgres store (the postgres-store job).
+      - "packages/server/tests/integration/package_versions/**"
       - "packages/server/tests/integration/extracts/**"
       # Drift to refusal of a published version's inputs (docs/inputs.md).
       - "packages/server/src/service/inputs/**"
@@ -148,6 +152,9 @@ on:
   # "The draft tier"); `ready_for_review` starts the full run.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+    # Not on a PR into a release branch: the branch's push runs these (above),
+    # where a red holds the branch's merges (scripts/release/branch-watch.mjs).
+    branches-ignore: ["release/**"]
     paths:
       - "packages/server/src/service/connections/connection.ts"
       - "packages/server/src/service/connections/connection.spec.ts"
@@ -232,6 +239,8 @@ on:
       - "packages/server/tests/integration/crash_matrix.integration.spec.ts"
       - "packages/server/tests/integration/crash_matrix_resume.integration.spec.ts"
       - "packages/server/tests/integration/crash_matrix/**"
+      # The version routes, run again on a Postgres store (the postgres-store job).
+      - "packages/server/tests/integration/package_versions/**"
       - "packages/server/tests/integration/extracts/**"
       # Drift to refusal of a published version's inputs (docs/inputs.md).
       - "packages/server/src/service/inputs/**"
@@ -306,7 +315,7 @@ permissions:
 # is never cancelled or replaced.
 # .github/workflows/CONTEXT.md, "Runner load", has the rule.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref) || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref) || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/') && github.ref) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 jobs:
@@ -762,7 +771,7 @@ jobs:
           PUBLISHER_TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/malloy_test
         run: |
           cd packages/server
-          bun test --timeout 200000 --max-workers=1 ./src/service/materialization/run/v1_cutover_postgres.spec.ts ./src/service/materialization/run/case_variant_renames_postgres.spec.ts ./tests/component/materialization_key_check_rebind.component.spec.ts ./tests/component/materialization_stale_chain.component.spec.ts ./tests/integration/materialization/cross_package_tables.integration.spec.ts ./tests/integration/materialization/simulation_through_proxy.integration.spec.ts ./tests/integration/materialization/storage_ducklake_postgres_bigint.integration.spec.ts ./src/service/materialization/run/database_served_copy.spec.ts ./tests/component/r4/served_big_integers.component.spec.ts ./tests/component/r4/served_copy_database.component.spec.ts ./tests/component/r4/served_copy_pair_counts.component.spec.ts ./tests/component/database_table_alter_at_bind.component.spec.ts ./tests/component/database_truncation_types.component.spec.ts ./tests/component/materialize_case_folded_names.component.spec.ts ./tests/component/materialization_rollup_over_incremental_base.component.spec.ts ./tests/component/database_table_drift_substituted.component.spec.ts ./tests/component/database_table_drift_value_loss.component.spec.ts ./tests/component/r4/rollup_postgres_parity.component.spec.ts ./tests/component/materialization_incremental_late_rows.component.spec.ts ./tests/component/r4/served_float4.component.spec.ts ./tests/component/r4/colocated_postgres_types.component.spec.ts ./tests/component/r4/served_copy_imported_postgres.component.spec.ts ./src/service/materialization/run/federation_alias_postgres.spec.ts ./tests/conformance/postgres.conformance.spec.ts ./src/service/materialization/serve/source_capability.spec.ts ./src/service/materialization/run/container_created_after_load_postgres.spec.ts ./src/service/materialization/run/build_session_wait_postgres.spec.ts ./tests/component/r4/database_table_shapes.component.spec.ts ./tests/component/r4/materialize_type_drift.component.spec.ts ./tests/integration/materialization/managed_ducklake_drop.integration.spec.ts ./tests/integration/materialization/managed_ducklake_database_build.integration.spec.ts ./tests/integration/materialization/managed_build_credentials.integration.spec.ts ./src/service/materialization/serve/collation/collation_lookup.spec.ts ./tests/component/materialization_incremental_merge_guards.component.spec.ts ./src/service/materialization/run/incremental_boundaries.spec.ts ./src/service/materialization/run/orphan_statements_postgres.spec.ts
+          bun test --timeout 200000 --max-workers=1 ./src/service/materialization/run/v1_cutover_postgres.spec.ts ./src/service/materialization/run/fence.spec.ts ./src/service/materialization/run/case_variant_renames_postgres.spec.ts ./tests/component/materialization_key_check_rebind.component.spec.ts ./tests/component/materialization_stale_chain.component.spec.ts ./tests/integration/materialization/cross_package_tables.integration.spec.ts ./tests/integration/materialization/simulation_through_proxy.integration.spec.ts ./tests/integration/materialization/storage_ducklake_postgres_bigint.integration.spec.ts ./src/service/materialization/run/database_served_copy.spec.ts ./tests/component/r4/served_big_integers.component.spec.ts ./tests/component/r4/served_copy_database.component.spec.ts ./tests/component/r4/served_copy_pair_counts.component.spec.ts ./tests/component/database_table_alter_at_bind.component.spec.ts ./tests/component/database_truncation_types.component.spec.ts ./tests/component/materialize_case_folded_names.component.spec.ts ./tests/component/materialization_rollup_over_incremental_base.component.spec.ts ./tests/component/database_table_drift_substituted.component.spec.ts ./tests/component/database_table_drift_value_loss.component.spec.ts ./tests/component/r4/rollup_postgres_parity.component.spec.ts ./tests/component/materialization_incremental_late_rows.component.spec.ts ./tests/component/r4/served_float4.component.spec.ts ./tests/component/r4/colocated_postgres_types.component.spec.ts ./tests/component/r4/served_copy_imported_postgres.component.spec.ts ./src/service/materialization/run/federation_alias_postgres.spec.ts ./tests/conformance/postgres.conformance.spec.ts ./src/service/materialization/serve/source_capability.spec.ts ./src/service/materialization/run/container_created_after_load_postgres.spec.ts ./src/service/materialization/run/build_session_wait_postgres.spec.ts ./tests/component/r4/database_table_shapes.component.spec.ts ./tests/component/r4/materialize_type_drift.component.spec.ts ./tests/integration/materialization/managed_ducklake_drop.integration.spec.ts ./tests/integration/materialization/managed_ducklake_database_build.integration.spec.ts ./tests/integration/materialization/managed_build_credentials.integration.spec.ts ./src/service/materialization/serve/collation/collation_lookup.spec.ts ./tests/component/materialization_incremental_merge_guards.component.spec.ts ./src/service/materialization/run/incremental_boundaries.spec.ts ./src/service/materialization/run/orphan_statements_postgres.spec.ts
 
       # The crash matrix's Postgres rows: a run that dies between its extract
       # and its manifest, whose DuckLake catalog is in Postgres, and two
@@ -940,6 +949,90 @@ jobs:
           cd packages/server
           bun test --timeout 120000 ./tests/integration/connections/ducklake.integration.spec.ts
 
+  postgres-store:
+    name: Postgres store
+    runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    # Specs that need no Postgres and run on publisher.db elsewhere, again with
+    # the server's store in Postgres (store.backend=postgres): the version and
+    # run routes over HTTP, and the crash matrix.
+    # Gated like the connections job, so a fork PR skips the whole suite.
+    if: >-
+      github.event_name != 'pull_request'
+      || (github.event.pull_request.head.repo.full_name == github.repository
+      && !github.event.pull_request.draft)
+
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: malloy_test
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Install dependencies
+        run: scripts/ci-install-with-retry.sh bun install
+
+      # These share one in-process server, and so one store.
+      - name: Run the version and run routes on a Postgres store
+        env:
+          PUBLISHER_STORE_BACKEND: postgres
+          PUBLISHER_STORE_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/malloy_test
+        run: |
+          cd packages/server
+          bun test --timeout 200000 --max-workers=1 ./tests/integration/package_versions/api_contract.integration.spec.ts ./tests/integration/package_versions/empty_version_id.integration.spec.ts ./tests/integration/package_versions/first_publish_reads.integration.spec.ts ./tests/integration/package_versions/manifest_location.integration.spec.ts ./tests/integration/package_versions/modes.integration.spec.ts ./tests/integration/package_versions/publish_locations.integration.spec.ts ./tests/integration/package_versions/routes.integration.spec.ts ./tests/integration/package_versions/version_delete.integration.spec.ts ./tests/integration/package_versions/versioning_flag.integration.spec.ts ./tests/integration/package_versions/versions_router.integration.spec.ts ./tests/integration/materialization/drop_materialized_table.integration.spec.ts ./tests/integration/materialization/freshness_gate.integration.spec.ts ./tests/integration/materialization/incremental_refresh.integration.spec.ts ./tests/integration/materialization/manifest_binding.integration.spec.ts ./tests/integration/materialization/materialization_lifecycle.integration.spec.ts ./tests/integration/materialization/orchestrated_rebind.integration.spec.ts ./tests/integration/materialization/reference_manifest.integration.spec.ts ./tests/integration/materialization/schedule_edit.integration.spec.ts ./tests/integration/materialization/scheduler_recovery.integration.spec.ts ./tests/integration/materialization/scheduler_transitions.integration.spec.ts ./tests/integration/materialization/scheduler_wiring.integration.spec.ts ./tests/integration/materialization/scheduler.integration.spec.ts ./tests/integration/materialization/storage_destinations_api.integration.spec.ts
+
+      # It starts servers of its own, and a Postgres store takes one server at
+      # a time, so it runs apart from the specs above and on another database.
+      - name: Run the version restart spec on a Postgres store
+        env:
+          PUBLISHER_STORE_BACKEND: postgres
+          PUBLISHER_STORE_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/postgres
+        run: |
+          cd packages/server
+          bun test --timeout 300000 ./tests/integration/package_versions/restart.integration.spec.ts
+
+      - name: Run the crash matrix on a Postgres store
+        env:
+          PUBLISHER_TEST_CATALOG: postgres
+          PUBLISHER_TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/malloy_test
+        run: |
+          cd packages/server
+          bun test --timeout 900000 --max-workers=1 ./tests/integration/crash_matrix.integration.spec.ts
+
+      # A spec that stopped passing PUBLISHER_STORE_* to its server would pass
+      # on publisher.db; only a server that opened a store migrates it. The crash matrix checks its own databases, which it drops.
+      - name: Check the route and restart specs used their Postgres stores
+        run: |
+          cd packages/server
+          for db in malloy_test postgres; do
+            STORE_URL="postgresql://postgres:postgres@localhost:5432/$db" bun -e '
+              import { Client } from "pg";
+              const client = new Client({ connectionString: process.env.STORE_URL });
+              await client.connect();
+              const { rows } = await client.query("SELECT count(*)::int AS n FROM schema_migrations");
+              console.log(client.database, rows[0].n, "migrations");
+              if (rows[0].n === 0) process.exitCode = 1;
+              await client.end();
+            '
+          done
+
   # The one result for the whole suite, under the name the single job had.
   # A part that failed or was cancelled fails it; parts skipped on a fork PR
   # pass it, as the single job did.
@@ -955,6 +1048,7 @@ jobs:
       - postgres-gated-components
       - postgres-gated-integration
       - postgres-gated-extract-conformance
+      - postgres-store
     if: always()
     steps:
       - name: Check every part passed

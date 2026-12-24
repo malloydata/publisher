@@ -32,12 +32,12 @@ declare const freeBrand: unique symbol;
 declare const heldBrand: unique symbol;
 
 /** A context that holds no lock: what `locks.root` and `locks.detach` hand out. */
-export interface Free {
+interface Free {
    readonly [freeBrand]: true;
 }
 
 /** The locks a `locks.with` or `locks.within` callback holds. */
-export interface Held {
+interface Held {
    readonly [heldBrand]: true;
    readonly locks: readonly Lock[];
 }

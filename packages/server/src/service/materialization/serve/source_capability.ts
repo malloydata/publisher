@@ -218,7 +218,7 @@ interface SourceCapability {
  * other texts on the connection first), or `probe_failed` (the probe did not
  * compile). Bounded, never naming a project.
  */
-export type BigQueryFieldGap = DryRunGap | "past_limit" | "probe_failed";
+type BigQueryFieldGap = DryRunGap | "past_limit" | "probe_failed";
 
 /** What a model's bind read of how its sources compare strings. */
 export interface StringCapabilities {

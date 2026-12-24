@@ -63,7 +63,7 @@ Clopper-Pearson bound; `set_audit.questions_needed()` computes it):
 ## A set too small is grown, not given up on
 
 Every golden comes from a deterministic query, so a new question costs a
-template, a few slot values and two derivations. When a held-out question
+template, a few slot values and one derivation. When a held-out question
 fails on a pattern, or a pair of patterns, no working question has, the loop
 could not have learned it: add working questions on it. The audit lists each
 such pattern and pair, and `R check` names them after every check
@@ -89,8 +89,8 @@ Every case carries (`skill:eval-import` `reference/case-format.md`):
    combinations for the known traps.
 3. **Write 2 to 4 templates per pattern,** each a question shape with slots,
    and a few instances of each. A template and its instances are one family.
-4. **Derive each golden twice** over the truth package (eval-import
-   `reference/deriving-a-golden.md`), and keep it only where both agree.
+4. **Derive each golden, then verify it** with `verify_goldens.py --set <set>
+   --promote` (eval-import `reference/deriving-a-golden.md`).
 5. **Add real questions from the logs** (`R begin --task sample-logs`). A
    logged question has no template, so the audit does not ask it for
    patterns; tag it by hand to count it in a pattern's coverage.

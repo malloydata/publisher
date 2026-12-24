@@ -117,7 +117,7 @@ export type StorageReadOutcome =
    | { storageReadUnavailable: StorageReadUnavailable };
 
 /** The log types turned on. */
-export const STORAGE_READ_LOG_TYPES = ["HTTP", "PhysicalOperator"];
+const STORAGE_READ_LOG_TYPES = ["HTTP", "PhysicalOperator"];
 
 /**
  * Rows the log may hold before a read empties it even under other reads in
@@ -129,7 +129,7 @@ export const STORAGE_READ_LOG_TYPES = ["HTTP", "PhysicalOperator"];
  * requests and row groups, plus its other operators' events; a scan that
  * considers 50,000 row groups writes 50,000 before anything checks.
  */
-export const STORAGE_READ_LOG_MAX_ROWS = 20_000;
+const STORAGE_READ_LOG_MAX_ROWS = 20_000;
 
 let logMaxRows = STORAGE_READ_LOG_MAX_ROWS;
 
@@ -199,7 +199,7 @@ export async function enableStorageReadLogging(
 }
 
 /** Whether `connection` is a session of an instance whose read log is on. */
-export function isStorageReadLogged(connection: object): boolean {
+function isStorageReadLogged(connection: object): boolean {
    const instance = duckDBInstanceOf(connection);
    return instance !== undefined && loggedInstances.has(instance);
 }
@@ -294,7 +294,7 @@ interface Measured {
 }
 
 /** A read in flight on a destination. */
-export interface StorageReadTicket {
+interface StorageReadTicket {
    /**
     * Measure each hold of the calling run as it ends. Call inside the run's
     * body, where its statement timing is current.
@@ -484,7 +484,7 @@ function withinSpan(from: number, to: number): string {
  * session, inside the hold,
  * so `current_connection_id()` names it.
  */
-export function storageReadSql(from: number, to: number): string {
+function storageReadSql(from: number, to: number): string {
    const http = "type = 'HTTP'";
    const get = `${http} AND contains(message, ${lit(HTTP_GET_OK)}) AND regexp_matches(message, ${lit(HTTP_OK_STATUS)})`;
    const length = `try_cast(regexp_extract(message, ${lit("(?i)'response':.*content-length=(\\d+)")}, 1) AS BIGINT)`;

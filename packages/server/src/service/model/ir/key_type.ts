@@ -33,7 +33,7 @@ export interface KeySide {
  * The scalar Malloy types a key check is proven on (and a typed null can
  * take): every other type (json, sql native, a record, an array) is not.
  */
-export const SCALAR_KEY_TYPES: ReadonlySet<string> = new Set([
+const SCALAR_KEY_TYPES: ReadonlySet<string> = new Set([
    "string",
    "number",
    "boolean",

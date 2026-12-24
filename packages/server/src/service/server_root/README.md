@@ -22,9 +22,7 @@ tree this is the root above the environments. What it does not do:
 
 ## Interface
 
-The module's public files (`MODULE_PUBLIC`, lint R21) are
-[`environment_store.ts`](./environment_store.ts) and
-[`environment_ports.ts`](./environment_ports.ts).
+**Public files:** `environment_ports.ts`, `environment_store.ts` and `resource_sampler.ts`.
 
 - [`environment_store.ts`](./environment_store.ts): `EnvironmentStore`
   (`start`, `getEnvironment`, `addEnvironment`, `updateEnvironment`,
@@ -42,6 +40,9 @@ The module's public files (`MODULE_PUBLIC`, lint R21) are
   smallest role it uses, so its spec's fake names exactly what it reads.
   Imported by `controller/`, `mcp/`, `retrieval/`, `usecases/`, `routes/`
   and `service/admin/catalog_admin.ts`.
+- [`resource_sampler.ts`](./resource_sampler.ts): `ResourceSampler`, this
+  process's memory and CPU for `/status` `resourceUsage`. Constructed in
+  `boot/main_server.ts`; the store reads it when it reports status.
 
 Read through R21's allowlist by `boot/` and `routes/`:
 [`health.ts`](./health.ts) (also `routes/main_app.ts`, `routes/admin.ts`,

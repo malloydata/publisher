@@ -46,12 +46,8 @@ export {
    resolvePackageLocation,
 } from "./local_source";
 export { isS3URL } from "./s3_source";
-export type {
-   PackageFetched,
-   PackageFetchOptions,
-   PackageSource,
-} from "./types";
-export { extractZipInto, unzipEnvironment } from "./zip";
+export type { PackageFetched } from "./types";
+export { unzipEnvironment } from "./zip";
 
 /** The clients the remote sources use; each defaults to the real one, built on first use. */
 export interface PackageSourceClients {
@@ -64,7 +60,7 @@ export interface PackageSourceClients {
 }
 
 /** A configured location's source, with what the load logs and 404 name. */
-export interface SelectedPackageSource {
+interface SelectedPackageSource {
    source: PackageSource;
    /** The location as the source reads it (a local path resolved). */
    location: string;

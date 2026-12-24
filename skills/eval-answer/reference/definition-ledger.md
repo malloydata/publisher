@@ -161,14 +161,13 @@ EVIDENCE
 
 | basis | meaning |
 |---|---|
-| `independent` | the golden was established outside the model: two differently shaped derivations agree, or it holds no value (`criteria`, `unanswerable`) |
+| `independent` | the raw data gave the golden's value (`verifiedBy` says the raw data, or both), or it holds no value (`criteria`, `unanswerable`) |
 | `definitions` | the golden went through the model, and every definition it tests is validated |
 | `unchecked` | at least one tested definition is unvalidated, stale, or absent from the ledger |
 | `disagrees` | a definition the case depends on contradicts its own expression |
 
-- Independence is read from `golden.verification` (or `gold/<qid>.json`)
-  through `verify_goldens.has_second_derivation`, never from the free-text
-  `verifiedBy`.
+- Independence is read from what the golden rests on (`golden_rules.rests_on`),
+  never from other text in `verifiedBy`.
 - Which definitions a case tests comes from its `expectedEntities`.
 - Without `--definitions` there is no EVIDENCE block at all.
 - Staleness is a hash comparison against the run's own `model.malloy`
@@ -180,8 +179,8 @@ EVIDENCE
 each value-bearing case it asks whether every entity in its `expectedEntities`
 is `agrees` in the ledger and not stale against `--model`. If every case
 passes, a set with no truth package exits 0 with a line saying what validated
-it, and `--promote` may promote a `provisional` golden that also carries a
-second derivation (`verifiedBy` names the ledger). Otherwise it exits 3 and
+it. A ledger alone verifies no golden: `--promote` still has an agent check
+its value. Otherwise it exits 3 and
 names the cases and definitions that fail. A case that names no entities is
 unvalidated. `improve.py` passes `--definitions` through when it has one.
 

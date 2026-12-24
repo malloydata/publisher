@@ -9,7 +9,8 @@
 //           targeted specs for the changed files), no agent review;
 //   medium  code: a medium-effort independent review;
 //   high    a security path (security-paths.mjs), a code-owned annotation or
-//           API surface (.github/CODEOWNERS), a contract surface the patch
+//           API surface (.github/CODEOWNERS), a guide, a skill, a cache or an
+//           index beside that surface (BESIDE_ANNOTATIONS), a contract surface the patch
 //           gate reads (the REST and v1 specs, the errors and tools goldens,
 //           the settings registry, deprecations), a migration, or
 //           .github/workflows: a high-effort review plus the agent security
@@ -23,7 +24,8 @@
 // It also derives the local checks the change needs: `test:drift`, the
 // typecheck and lint, always; the specs among the changed files; each changed
 // module's own spec (`x.ts` -> `x.spec.ts`); and the specs that import a
-// changed module, one hop out, found by a static scan of their imports.
+// changed module, one hop out, found by a static scan of their imports. Golden
+// specs are followed further (golden-specs.mjs).
 //
 //   node scripts/release/review-tier.mjs <base>..<head> [--json] [--run]
 //
@@ -58,13 +60,14 @@ import {
   parseCodeowners,
   patternToRegex,
 } from "./merge-when-green.mjs";
+import { goldenSpecs } from "./golden-specs.mjs";
 import { formatMarker } from "./markers.mjs";
 import { ALL_SECURITY_PATHS as SECURITY_PATHS } from "./security-paths.mjs";
 
 export const TIERS = ["low", "medium", "high"];
 
 /** The contract surfaces the patch gate reads (patch-gate.mjs PATHS); "/" ends a directory. */
-const SURFACES = [
+export const SURFACES = [
   "api-doc.yaml",
   "api-doc.v1.yaml",
   "packages/server/src/testdata/errors_mapping.golden.json",
@@ -72,8 +75,34 @@ const SURFACES = [
   "packages/server/src/settings/registry/",
   "packages/server/src/deprecations/registry.ts",
 ];
-const MIGRATIONS = "packages/server/src/storage/migrations/";
-const WORKFLOWS = ".github/workflows/";
+export const MIGRATIONS = "packages/server/src/storage/migrations/";
+export const WORKFLOWS = ".github/workflows/";
+
+/**
+ * Files that need no code owner's approval but keep the high tier: the guides and skills that
+ * explain annotations, a cache of render-tag findings and the docs search index. They left
+ * .github/CODEOWNERS on 2026-12-23, when it was narrowed to API and annotation changes, and keep
+ * the depth of review they had. (The four engines that left with them are security paths.)
+ * CODEOWNERS-style patterns; path-guards.spec.ts fails one that names no file.
+ */
+export const BESIDE_ANNOTATIONS = [
+  "/packages/server/src/service/model/render_tag_findings_cache*.ts",
+  "/packages/server/src/mcp/tools/docs_search/",
+  "/docs/materialization.md",
+  "/docs/preaggregation.md",
+  "/docs/extracts.md",
+  "/docs/freshness.md",
+  "/docs/reports.md",
+  "/docs/givens.md",
+  "/docs/classification.md",
+  "/docs/discovery-and-access.md",
+  "/skills/malloy-reports/",
+  "/skills/malloy-materialization/",
+  "/skills/malloy-classify/",
+  "/skills/malloy-model/",
+  "/skills/malloy-modeling/",
+  "/skills/malloy-document/",
+];
 
 /** Documentation, never a security path: REVIEW.md and the review briefs are the gate's own rules. */
 export const isDoc = (f) =>
@@ -84,7 +113,7 @@ export const isDoc = (f) =>
 export const isTest = (f) =>
   /\.(spec|test)\.[cm]?[jt]sx?$/.test(f) ||
   /(^|\/)(tests?|__tests__|testdata|test_helpers|fixtures)\//.test(f);
-const isSpec = (f) => /\.(spec|test)\.[cm]?[jt]sx?$/.test(f);
+export const isSpec = (f) => /\.(spec|test)\.[cm]?[jt]sx?$/.test(f);
 
 /** A code file's area: a top-level server area, another package, or a top-level directory. */
 export function areaOf(f) {
@@ -103,6 +132,9 @@ function owned(f) {
   );
   return ownersOf(codeowners, f) !== null;
 }
+let beside = null;
+const isBesideAnnotations = (f) =>
+  (beside ??= BESIDE_ANNOTATIONS.map(patternToRegex)).some((re) => re.test(f));
 let security = null;
 const isSecurity = (f) =>
   (security ??= SECURITY_PATHS.map(patternToRegex)).some((re) => re.test(f));
@@ -150,6 +182,8 @@ export function computeTier(
       raise(2, `${p}: a contract surface`);
     else if (isOwned(p))
       raise(2, `${p}: a code-owned annotation or API surface`);
+    else if (isBesideAnnotations(p))
+      raise(2, `${p}: a guide, a skill, a cache or an index beside the annotation and API surfaces`);
   }
   const upgrades = [];
   for (const f of files) {
@@ -184,8 +218,8 @@ export const below = (a, b) => TIERS.indexOf(a) < TIERS.indexOf(b);
 
 /** The checks every change runs. */
 export const ALWAYS = ["drift", "typecheck", "lint"];
-const MODULE = /\.(?:[cm]?[jt]sx?)$/;
-const stripExt = (f) => f.replace(MODULE, "").replace(/\/index$/, "");
+export const MODULE = /\.(?:[cm]?[jt]sx?)$/;
+export const stripExt = (f) => f.replace(MODULE, "").replace(/\/index$/, "");
 
 /** The relative module paths a file imports, statically. */
 export function importsOf(text) {
@@ -215,18 +249,18 @@ export function imports(spec, text, module) {
  * workflow runs it.
  */
 const PLAYWRIGHT = "packages/app/tests/playwright/";
-const isPlaywright = (f) =>
+export const isPlaywright = (f) =>
   f.startsWith(PLAYWRIGHT) || /\.playwright\.spec\.[cm]?[jt]sx?$/.test(f);
 
 /**
  * The local checks a change needs, in a stable order: ALWAYS, then
  * `spec:<path>` for each spec it touches, each changed module's own spec, and
- * each spec importing a changed module (one hop). `repo` reads the tree at
- * the head: `exists(path)`, `read(path)`, `grep(word)` (the spec files whose
- * text holds `word`).
+ * each spec importing a changed module (one hop), and goldenSpecs. `repo`
+ * reads the tree at the head: `exists(path)`, `read(path)`, `grep(word)` (the
+ * spec files whose text holds `word`), `files()` (every path).
  */
 export function deriveChecks(files, repo) {
-  const specs = new Set();
+  const specs = new Set(goldenSpecs(files, repo));
   for (const f of files) {
     if (f.status === "removed") continue;
     if (isSpec(f.file)) {
@@ -265,6 +299,10 @@ export function gitRepo(rev, git = defaultGit) {
       }
     },
     read: (f) => git(["show", `${rev}:${f}`]),
+    files: () =>
+      git(["ls-tree", "-r", "-z", "--name-only", rev])
+        .split("\0")
+        .filter(Boolean),
     grep: (word) => {
       try {
         return git([
@@ -432,6 +470,22 @@ export function filesFromGit(range, git = defaultGit) {
   return out;
 }
 
+/**
+ * CodeRabbit skips a pull request with more changed files than this ("Review
+ * skipped: 1795 files exceed the limit of 100", #2839). The limit is
+ * CodeRabbit's, not set in .coderabbit.yaml.
+ */
+export const CODERABBIT_FILE_LIMIT = 100;
+
+/** A warning when `count` changed files are over CodeRabbit's limit, else null. Never a block. */
+export function sizeWarning(count, limit = CODERABBIT_FILE_LIMIT) {
+  if (count <= limit) return null;
+  return (
+    `warning: ${count} changed files, over CodeRabbit's limit of ${limit}: it will skip the review. ` +
+    "Split the change by domain (docs/design/server-structure.md, \"Changing the structure\")."
+  );
+}
+
 function defaultGit(args) {
   const r = spawnSync("git", args, { encoding: "utf8", maxBuffer: 256 << 20 });
   if (r.status !== 0)
@@ -458,11 +512,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.error(
       `warning: ${parsed.head} does not contain the tip of ${parsed.base}: the tier and checks read its own changes since their merge base, ` +
         `and run on a tree other than the one that lands. merge-when-green.mjs refuses it into a release branch when the commits it lacks ` +
-        "touch its files or package, a lockfile or a security path, or it is high tier; rebase it onto " +
+        "touch a file it touches (except a docs/**/*.md page neither side renames, when GitHub reports the PR MERGEABLE), " +
+        "a lockfile or a security path, or cannot all be read; rebase it onto " +
         `${parsed.base} and run again if so.`,
     );
   }
   const files = filesFromGit(range);
+  const tooBig = sizeWarning(files.length);
+  if (tooBig) console.error(tooBig);
   const head = defaultGit(["rev-parse", parsed.head]).trim();
   const r = {
     ...computeTier(files),

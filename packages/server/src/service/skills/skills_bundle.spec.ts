@@ -92,7 +92,7 @@ describe("skills_bundle.json (generated dual-channel asset)", () => {
       // Needs no positive control: if this pattern stopped matching, the count
       // would be 0 rather than quietly staying green.
       const nameLines = raw
-         .split("\n")
+         .split(/\r?\n/)
          .filter((l) => l.startsWith(`${indent}"name": `));
       expect(nameLines.length).toBe(skills.length);
 
@@ -135,7 +135,11 @@ describe("skills_bundle.json (generated dual-channel asset)", () => {
       expect(new Set(names).size).toBe(names.length);
    });
 
-   // The bundle embeds Markdown only, never the scripts, tests and workbooks that make the tree 4.7 MB.
+   // The bundle must stay near the Markdown it embeds: the tree is 4.7 MB because of scripts, tests and
+   // workbooks, and none of them may be embedded. Raised from 2 MB when eval-loop's optimize workflows
+   // (about 60 KB of Markdown) arrived, and to 2.4 MB when the eval loop's keep rule and key
+   // rules arrived and left it 14 bytes under the old cap. Raised to 2.5 MB when goldens from the model's
+   // definitions and lookup measures added about 13 KB of Markdown.
    it("stays within 2.5 MB", () => {
       const bytes = fs.statSync(
          path.join(import.meta.dir, "skills_bundle.json"),

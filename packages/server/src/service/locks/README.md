@@ -24,6 +24,8 @@ live here.
 
 ## Interface
 
+**Public files:** `index.ts`.
+
 The module's one public file is [`index.ts`](./index.ts) (`MODULE_PUBLIC` in
 `packages/server/module_public.mjs`). It exports:
 

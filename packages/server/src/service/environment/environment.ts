@@ -10,7 +10,6 @@ import { recordInputCheckDuration } from "../inputs/inputs_metrics";
 import { settings } from "../../settings";
 import {
    contractForms,
-   contractsMalloyText,
    ContractTypeUncheckedError,
    type DecodedContract,
    decodeContractInputs,
@@ -43,10 +42,7 @@ import {
 import { managedScopeOf } from "../connections/types/ducklake_catalog";
 import { isUnderStorageLocation } from "../../driver_errors";
 import type { GivenValue } from "@malloydata/malloy";
-import {
-   recordAnnotationFindings,
-   recordSimulationReads,
-} from "../../materialization_metrics";
+import { recordAnnotationFindings } from "../../materialization_metrics";
 import { isUnderPublicDir, reportWritePathProblem } from "../reports/report";
 import {
    lazyCounter,
@@ -97,7 +93,6 @@ import {
 } from "../../errors";
 import { logger } from "../../logger";
 import { externalEnv } from "../../settings/external";
-import { emitEvent, jsonAttribute } from "../logs/events";
 import { errorCodeOf } from "../../error_code";
 import { syncDirectory, writeFileDurably } from "../core/durable_file";
 import {
@@ -115,6 +110,7 @@ import {
 } from "../package/transient_retry";
 import {
    mergeConnectionUpdate,
+   toPublicConnection,
    toPublicConnections,
 } from "../connections/connection_public_view";
 import { recordManifestBind } from "../../materialization_metrics";
@@ -183,8 +179,7 @@ import type { RunManifestLoad } from "../materialization/domain/types";
 import { BindingCoordinator } from "./binding/binding_coordinator";
 import { BindingSources } from "./binding/binding_sources";
 import type { KeptTable } from "../materialization/domain/types";
-import { UPSTREAM_CHECK_INCOMPLETE } from "../materialization/domain/omitted_sources";
-import type { RegisteredManifest } from "../materialization";
+import type { ConnectionsAt, RegisteredManifest } from "../materialization";
 import { ApiConnection } from "../package/model";
 import {
    destinationOverlaps,
@@ -270,6 +265,24 @@ import { versionSpellingKey } from "../../semver";
 import { isVersionFault } from "../versions/load_fault";
 import { decodeVersionFiles } from "../versions/version_file_hashes";
 import { StatusSnapshot } from "./status_snapshot";
+import {
+   reportSimulationFinished,
+   type SimulationReport,
+} from "./simulation_report";
+import {
+   extractStatusesOf,
+   materializationDigestOf,
+   servingVerdicts,
+} from "./status_projection";
+import {
+   holdsIncompleteUpstreamCheck,
+   QUERY_RECHECK_INTERVAL_MS,
+   REFUSED_RECHECK_BASE_MS,
+   REFUSED_RECHECK_CONCURRENCY,
+   REFUSED_RECHECK_MAX_MS,
+   refusedRecheckDelay,
+   StaleRecheckError,
+} from "./refusal_recheck";
 import { recordedInliningLimit } from "../connections/types/ducklake_inlining";
 import { getPackageLoadWorkerCount } from "../package/load/package_load_pool";
 import {
@@ -298,6 +311,10 @@ import {
 } from "../materialization/domain/serving_line";
 import { assertTestSeam } from "../../test_seam";
 import { canonicalJson, sha256Hex } from "../address/digest";
+import {
+   storedIdentity,
+   UnknownConnectionKeys,
+} from "../address/stored_identity";
 
 /**
  * Sibling dirs under `environmentPath` that keep long downloads off the
@@ -805,6 +822,74 @@ export function changedConnectionNames(
 }
 
 /**
+ * The connections an edit changed so that a stored table's address on them
+ * moves: added, removed, or with another stored identity (its host, database,
+ * project or an attached database's name, say). A rotated credential, a
+ * changed user, timeout or `fingerprint`, and an edit to `setupSQL` alone
+ * move nothing.
+ */
+export function movedConnectionNames(
+   before: readonly ApiConnection[],
+   after: readonly ApiConnection[],
+): Set<string> {
+   const identities = (list: readonly ApiConnection[]) =>
+      new Map(list.map((c) => [c.name ?? "", comparedIdentity(c)]));
+   const previous = identities(before);
+   const next = identities(after);
+   const moved = new Set<string>();
+   for (const name of new Set([...previous.keys(), ...next.keys()])) {
+      if (name && previous.get(name) !== next.get(name)) moved.add(name);
+   }
+   return moved;
+}
+
+/** Nothing to say here: the load logs a key it does not know. */
+const quietUnknownKeys = new UnknownConnectionKeys(() => undefined);
+
+/**
+ * `config`'s stored identity (address/stored_identity.ts), to compare with
+ * another's. One with none of its own is addressed by its driver's digest,
+ * which only a constructed connection gives, so it is compared by what its
+ * configuration says instead: its identity without `setupSQL`, else what the
+ * API shows of it and the connection string no target could be read from.
+ */
+function comparedIdentity(config: ApiConnection): string {
+   const { fingerprint: _f, ...shown } = toPublicConnection(config);
+   const withoutSetup = {
+      ...config,
+      ...(config.duckdbConnection
+         ? {
+              duckdbConnection: {
+                 ...config.duckdbConnection,
+                 setupSQL: undefined,
+              },
+           }
+         : {}),
+      ...(config.databricksConnection
+         ? {
+              databricksConnection: {
+                 ...config.databricksConnection,
+                 setupSQL: undefined,
+              },
+           }
+         : {}),
+   };
+   const located = storedIdentity(config, {
+      unknownKeys: quietUnknownKeys,
+      driverDigest: () =>
+         storedIdentity(withoutSetup, {
+            unknownKeys: quietUnknownKeys,
+            driverDigest: () =>
+               canonicalJson([
+                  { ...shown, withheldFields: undefined },
+                  config.postgresConnection?.connectionString ?? null,
+               ]),
+         }),
+   });
+   return canonicalJson([config.type ?? null, located]);
+}
+
+/**
  * What makes two manifest binds the same bind: the manifest's location, the
  * version it binds, and a SHA-256 of every entry it holds as fetched, both
  * tiers, by source entity id (each entry whole: its table, destination,
@@ -1054,7 +1139,18 @@ export class Environment {
     * (see {@link connectionsChangedSince}); the newest
     * CONNECTION_CHANGES_KEPT only.
     */
-   private connectionChanges: { generation: number; names: string[] }[] = [];
+   private connectionChanges: {
+      generation: number;
+      names: string[];
+      /** Those whose stored tables' addresses it moved. */
+      moved: string[];
+   }[] = [];
+   /**
+    * The generation of each configured connection's last move, its creation
+    * included, by name; none for one never moved since the start. A deleted
+    * connection's goes with it.
+    */
+   private readonly lastMoves = new Map<string, number>();
    /** The names of the environment's syncs as the store last read them: none before it has. */
    private syncNames: readonly string[] = [];
    /** The schemas landed in each storage destination, under the destination's configuration at the time: a changed destination may be another catalog, so its schemas are landed again. */
@@ -2216,31 +2312,45 @@ export class Environment {
     * not touch a changed connection is left alone; one whose plan is
     * unavailable is re-derived, since its connections are unknown.
     */
-   private refreshBuildPlans(changed: ReadonlySet<string>): void {
+   private refreshBuildPlans(
+      changed: ReadonlySet<string>,
+      moved: ReadonlySet<string> = new Set(),
+   ): void {
       if (changed.size === 0) return;
       this.connectionGeneration++;
       this.connectionChanges.push({
          generation: this.connectionGeneration,
          names: [...changed].sort(),
+         moved: [...moved].sort(),
       });
       if (this.connectionChanges.length > CONNECTION_CHANGES_KEPT) {
          this.connectionChanges.shift();
       }
-      this.connectionsChanged(this.connectionGeneration, changed);
+      const configured = this.connectionNames();
+      for (const name of moved) {
+         if (configured.has(name)) {
+            this.lastMoves.set(name, this.connectionGeneration);
+         } else {
+            this.lastMoves.delete(name);
+         }
+      }
+      this.connectionsChanged(this.connectionGeneration, changed, moved);
    }
 
    /**
     * The connection-change event (docs/design/server-domain.md §3.2): the
     * edit that made `generation` changed `changed`. Each loaded copy whose
-    * plan builds on one is marked stale at once, so readers wait for it, and
-    * queued to re-derive its plan outside its package's lock and install it
-    * under that lock, only while `generation` is still current (see
+    * plan builds on one is marked stale at once, so readers wait for it, its
+    * stored tables on a connection in `moved` unbound, and queued to re-derive
+    * its plan outside its package's lock and install it under that lock, only
+    * while `generation` is still current (see
     * {@link refreshPlanOf}). Takes no lock: the edit calls it holding the
     * connection lock, and nothing here nests the package lock inside it.
     */
    private connectionsChanged(
       generation: number,
       changed: ReadonlySet<string>,
+      moved: ReadonlySet<string>,
    ): void {
       if (generation !== this.connectionGeneration) return;
       const loaded = [
@@ -2249,9 +2359,106 @@ export class Environment {
       ];
       for (const _package of loaded) {
          if (Environment.planUsesAny(_package, changed)) {
-            this.schedulePlanRefresh(_package, changed);
+            this.schedulePlanRefresh(_package, changed, moved);
          }
       }
+   }
+
+   /**
+    * Compile a copy of a package that may come to serve
+    * ({@link copyFindable}), with the generation of the connections it
+    * began at.
+    */
+   private async createCopy(
+      packageName: string,
+      packagePath: string,
+      cleanupOnFailure: boolean,
+      options: Parameters<typeof Package.create>[5],
+   ): Promise<Package> {
+      const generation = this.connectionGeneration;
+      const created = await Package.create(
+         this.environmentName,
+         packageName,
+         packagePath,
+         () => this.malloyConfig.malloyConfig,
+         cleanupOnFailure,
+         options,
+      );
+      this.connectionsKnownTo.set(created, generation);
+      return created;
+   }
+
+   /**
+    * The connection generation each copy was made at, or was last findable
+    * at: the edits after it are ones {@link connectionsChanged} did not tell
+    * the copy of.
+    */
+   private readonly connectionsKnownTo = new WeakMap<Package, number>();
+
+   /**
+    * Every copy a query can come to read becomes findable through here: the
+    * unversioned one as it enters `packages`, a version's as it enters the
+    * version cache. Synchronous with that step. {@link connectionsChanged}
+    * tells only the copies it can find, so a connection edit made while this
+    * one loaded, or waited to be swapped in, is applied to it now, as the
+    * edit would have.
+    */
+   private copyFindable(_package: Package): void {
+      const generation = this.connectionsKnownTo.get(_package);
+      this.connectionsKnownTo.set(_package, this.connectionGeneration);
+      if (generation === undefined) return;
+      this.applyConnectionEditsSince(generation, _package);
+   }
+
+   /** Mark `_package` with what the connection edits after `generation` did. */
+   private applyConnectionEditsSince(
+      generation: number,
+      _package: Package,
+   ): void {
+      if (this.connectionGeneration === generation) return;
+      const changed = this.connectionsChangedSince(generation);
+      if (!Environment.planUsesAny(_package, changed)) return;
+      const moved = this.connectionsChangedSince(generation, "moved");
+      const all = _package.materialization().plan.connectionNames() ?? [];
+      this.schedulePlanRefresh(_package, changed ?? all, moved ?? all);
+   }
+
+   /** The connections as they are now, for {@link connectionsMovedSince}. */
+   public connectionsNow(): ConnectionsAt {
+      return {
+         generation: this.connectionGeneration,
+         names: this.connectionNames(),
+      };
+   }
+
+   private connectionNames(): Set<string> {
+      return new Set(this.apiConnections.flatMap((c) => c.name ?? []));
+   }
+
+   /**
+    * Whether an edit after `start` pointed a connection `pkg` builds from
+    * elsewhere, or deleted it (created again since or not). Exact however
+    * many edits landed, unlike {@link connectionsChangedSince}.
+    */
+   public connectionsMovedSince(start: ConnectionsAt, pkg: Package): boolean {
+      const now = this.connectionNames();
+      const moved = new Set([
+         ...[...start.names].filter((name) => !now.has(name)),
+         ...[...this.lastMoves]
+            .filter(([, at]) => at > start.generation)
+            .map(([name]) => name),
+      ]);
+      if (moved.size === 0) return false;
+      return (
+         Environment.planUsesAny(pkg, moved) ||
+         pkg
+            .getExtractPlan()
+            .some(
+               (extract) =>
+                  moved.has(extract.originConnection) ||
+                  moved.has(extract.connection),
+            )
+      );
    }
 
    /**
@@ -2263,6 +2470,7 @@ export class Environment {
     */
    private connectionsChangedSince(
       generation: number,
+      which: "names" | "moved" = "names",
    ): Set<string> | undefined {
       if (generation >= this.connectionGeneration) return new Set();
       const since = this.connectionChanges.filter(
@@ -2271,7 +2479,7 @@ export class Environment {
       if (since.length < this.connectionGeneration - generation) {
          return undefined;
       }
-      return new Set(since.flatMap((c) => c.names));
+      return new Set(since.flatMap((c) => c[which]));
    }
 
    /** Whether `_package`'s plan builds on a connection in `changed` (undefined: any). */
@@ -2287,16 +2495,18 @@ export class Environment {
    }
 
    /**
-    * Mark `_package`'s plan stale at once, so readers wait for it, and queue
-    * its re-derivation (see {@link PlanRefreshQueue}).
+    * Mark `_package`'s plan stale at once, so readers wait for it, unbind its
+    * stored tables on `movedConnections`, and queue its re-derivation (see
+    * {@link PlanRefreshQueue}).
     */
    private schedulePlanRefresh(
       _package: Package,
       changedConnections: Iterable<string>,
+      movedConnections: Iterable<string>,
    ): void {
       if (this.planRefreshes.isClosed()) return;
       const changed = [...changedConnections];
-      _package.markBuildPlanStale(changed);
+      _package.markBuildPlanStale(changed, movedConnections);
       this.planRefreshes.enqueue(_package, changed);
    }
 
@@ -2980,7 +3190,6 @@ export class Environment {
       const tracking = this.loadsInFlight.track(packageName, tracked, scope);
       return tracking.then((result) => {
          if (this.connectionGeneration !== generation) {
-            const changed = this.connectionsChangedSince(generation);
             const loaded = [
                ...(result instanceof Package ? [result] : []),
                ...[this.resident(packageName)],
@@ -2989,12 +3198,12 @@ export class Environment {
                   .map(([, , version]) => version),
             ];
             for (const _package of new Set(loaded)) {
-               if (_package && Environment.planUsesAny(_package, changed)) {
-                  this.schedulePlanRefresh(
+               if (_package) {
+                  // Those before it became findable were applied then.
+                  const known = this.connectionsKnownTo.get(_package) ?? 0;
+                  this.applyConnectionEditsSince(
+                     Math.max(generation, known),
                      _package,
-                     changed ??
-                        _package.materialization().plan.connectionNames() ??
-                        [],
                   );
                }
             }
@@ -5501,6 +5710,7 @@ export class Environment {
             },
             recordsChanged: (packageName) =>
                this.refreshStatusVersions(packageName),
+            versionFindable: (loaded) => this.copyFindable(loaded),
             onVersionCached: (_packageName, _versionId, loaded) => {
                const earlier = this.failuresBeforeLoad.get(loaded);
                this.failuresBeforeLoad.delete(loaded);
@@ -7203,8 +7413,6 @@ export class Environment {
       if (!contract || !loaded.capturedInputContract()) return undefined;
       return {
          contract: JSON.stringify(contract),
-         contractsMalloy: contractsMalloyText(contract),
-         capturedAt: contract.capturedAt,
       };
    }
 
@@ -7245,8 +7453,6 @@ export class Environment {
             {
                contentHash: version.contentHash ?? null,
                contract: JSON.stringify(contract),
-               contractsMalloy: contractsMalloyText(contract),
-               capturedAt: contract.capturedAt,
             },
          );
          this.storedCaptures.add(loaded);
@@ -7542,50 +7748,43 @@ export class Environment {
       manifest: Promise<FetchedManifest> | undefined,
       stored: Promise<readonly ManifestEntry[]> | undefined,
    ): Promise<Package> {
-      return Package.create(
-         this.environmentName,
-         packageName,
-         versionPath,
-         () => this.malloyConfig.malloyConfig,
-         false,
-         {
-            versionId: version.versionId,
-            extracts: {
-               ...this.extractEnvironment(),
-               ...(manifest
-                  ? {
-                       entriesAtLoad: manifest.then(
-                          (fetched) => extractEntriesOf(fetched.extractEntries),
-                          () => [],
-                       ),
-                    }
-                  : stored
-                    ? { entriesAtLoad: stored }
-                    : {}),
-            },
-            database: manifest?.then(
-               (fetched) => fetched.tableNameManifest,
-               () => undefined,
-            ),
-            ...(refreshSchemas ? { refreshSchemas } : {}),
-            inputs: {
-               ...inputs,
-               // What its stored tables' addresses fold for its files.
-               ...((files) => (files ? { versionFiles: files } : {}))(
-                  decodeVersionFiles(version.fileManifest),
-               ),
-               // A check that does not finish keeps the verdicts of the
-               // copy this load replaces.
-               previousVerdicts:
-                  this.versionService?.cache
-                     .peek(packageName, version.versionId)
-                     ?.getInputVerdicts() ??
-                  this.peekSlot(packageName, version.versionId)?.inputs.recheck
-                     ?.previous?.verdicts ??
-                  this.lastVerdictsFor(packageName, version),
-            },
+      return this.createCopy(packageName, versionPath, false, {
+         versionId: version.versionId,
+         extracts: {
+            ...this.extractEnvironment(),
+            ...(manifest
+               ? {
+                    entriesAtLoad: manifest.then(
+                       (fetched) => extractEntriesOf(fetched.extractEntries),
+                       () => [],
+                    ),
+                 }
+               : stored
+                 ? { entriesAtLoad: stored }
+                 : {}),
          },
-      );
+         database: manifest?.then(
+            (fetched) => fetched.tableNameManifest,
+            () => undefined,
+         ),
+         ...(refreshSchemas ? { refreshSchemas } : {}),
+         inputs: {
+            ...inputs,
+            // What its stored tables' addresses fold for its files.
+            ...((files) => (files ? { versionFiles: files } : {}))(
+               decodeVersionFiles(version.fileManifest),
+            ),
+            // A check that does not finish keeps the verdicts of the
+            // copy this load replaces.
+            previousVerdicts:
+               this.versionService?.cache
+                  .peek(packageName, version.versionId)
+                  ?.getInputVerdicts() ??
+               this.peekSlot(packageName, version.versionId)?.inputs.recheck
+                  ?.previous?.verdicts ??
+               this.lastVerdictsFor(packageName, version),
+         },
+      });
    }
 
    /**
@@ -8678,11 +8877,9 @@ export class Environment {
             const _package = await withPackageRelativeErrors(
                packagePath,
                async () => {
-                  const created = await Package.create(
-                     this.environmentName,
+                  const created = await this.createCopy(
                      packageName,
                      packagePath,
-                     () => this.malloyConfig.malloyConfig,
                      false,
                      {
                         extracts: {
@@ -8861,6 +9058,7 @@ export class Environment {
          }
       }
       this.packages.set(packageKeyOf(packageName), pkg);
+      this.copyFindable(pkg);
       // Its bind's changes to the retry record, held until it was accepted.
       const bindRecord = this.deferredBindRecords.get(pkg) ?? [];
       this.deferredBindRecords.delete(pkg);
@@ -8991,11 +9189,9 @@ export class Environment {
       return this.trackPackageLoad(packageName, async () => {
          this.transition(packageName, { type: "beginLoad" });
          try {
-            const addedPackage = await Package.create(
-               this.environmentName,
+            const addedPackage = await this.createCopy(
                packageName,
                packagePath,
-               () => this.malloyConfig.malloyConfig,
                false,
                {
                   extracts: this.extractEnvironment(),
@@ -9258,11 +9454,9 @@ export class Environment {
          inputs?: PackageLoadInputs;
       },
    ): Promise<Package> {
-      const pkg = await Package.create(
-         this.environmentName,
+      const pkg = await this.createCopy(
          packageName,
          treePath,
-         () => this.malloyConfig.malloyConfig,
          // Freshly staged, so a failed load's half-built tree is ours to
          // remove.
          true,
@@ -9939,7 +10133,9 @@ export class Environment {
                pkg,
                site,
                BindingSources.run(params.database, params.extracts),
-               { at },
+               // As a host's manifest bind: entries a compile reads the
+               // same (only freshness moved) bind without recompiling.
+               { at, ifChanged: true },
             );
          } catch (err) {
             return {
@@ -12511,6 +12707,16 @@ export class Environment {
                         })
                         .catch(() => {});
                   }
+                  if (!retiredPath) {
+                     // The empty folder of a configured package whose first
+                     // publish failed: left, the next boot would publish the
+                     // package again (#3092). Before the rows, so a delete
+                     // stopped between the two does not leave it. One with
+                     // files is kept.
+                     await new VersionStore(
+                        this.environmentPath,
+                     ).removeEmptyPackageFolder(packageName);
+                  }
                   // Not loaded, and no versions: its rows go under the lock too,
                   // so a first versioned publish cannot land between.
                   await options.removeRecords?.();
@@ -12731,8 +12937,21 @@ export class Environment {
       this.warnOnDestinationOverlap();
       this.forgetUnlandedPairs();
       if (previousMalloyConfig !== malloyConfig) {
+         const moved = movedConnectionNames(
+            previousConnections,
+            this.apiConnections,
+         );
+         // A host that kept its fingerprint over an edit that moves addresses
+         // still has the plan derived again.
          this.refreshBuildPlans(
-            changedConnectionNames(previousConnections, this.apiConnections),
+            new Set([
+               ...changedConnectionNames(
+                  previousConnections,
+                  this.apiConnections,
+               ),
+               ...moved,
+            ]),
+            moved,
          );
       }
       // Deliberately leaves connectionsAuthoritative alone: ConnectionService
@@ -13002,128 +13221,6 @@ export class Environment {
 }
 
 /**
- * A simulated build's reads, counted
- * (`publisher_materialization_simulation_reads_total`), and the build
- * logged as `materialization.simulation.finished`: how many tables it
- * predicted, how many reads answered, timed out or never answered (a read
- * that failed, or never started once the budget was spent), and how long
- * it took.
- */
-interface SimulationReport {
-   environmentName: string;
-   packageName: string;
-   tables: number;
-   reads: {
-      read: number;
-      failed: number;
-      timedOut: number;
-      budgetSpent: number;
-   };
-   durationMs: number;
-}
-
-function reportSimulationFinished(args: SimulationReport): void {
-   const { read, failed, timedOut, budgetSpent } = args.reads;
-   recordSimulationReads("read", read);
-   recordSimulationReads("failed", failed);
-   recordSimulationReads("timed_out", timedOut);
-   recordSimulationReads("budget_spent", budgetSpent);
-   logger.info("materialization.simulation.finished", {
-      environmentName: args.environmentName,
-      packageName: args.packageName,
-      tables: args.tables,
-      read,
-      unread: failed + budgetSpent,
-      timedOut,
-      durationMs: args.durationMs,
-   });
-   emitEvent("publisher.build_run", {
-      "publisher.build_run.environment": args.environmentName,
-      "publisher.build_run.package": args.packageName,
-      "publisher.build_run.event": "simulated",
-      "publisher.build_run.mode": "simulated",
-      "publisher.build_run.source_count": args.tables,
-      "publisher.build_run.duration_ms": args.durationMs,
-      "publisher.build_run.counts": jsonAttribute({
-         tables: args.tables,
-         read,
-         unread: failed + budgetSpent,
-         timedOut,
-      }),
-   });
-}
-
-/**
- * A loaded copy's extract targets as this replica serves them, for its
- * `/status` entry (`extracts`); nothing when it is not loaded or declares
- * none. Reporting only: one that cannot be read is logged, never fails the
- * poll.
- */
-function extractStatusesOf(pkg: Package | undefined): {
-   extracts?: ApiPackageStatusEntry["extracts"];
-} {
-   if (!pkg) return {};
-   try {
-      const extracts = pkg.extractStatusesNow();
-      return extracts ? { extracts } : {};
-   } catch (error) {
-      logger.warn("Could not read the package's extract states", {
-         packageName: pkg.getPackageName(),
-         code: errorCodeOf(error),
-      });
-      return {};
-   }
-}
-
-/**
- * A loaded copy's materialization digest, for its `/status` entry; nothing
- * when it is not loaded or materializes nothing. Reporting only: one that
- * cannot be computed is logged, never fails the poll.
- */
-function materializationDigestOf(pkg: Package | undefined): {
-   materializationDigest?: ApiPackageStatusEntry["materializationDigest"];
-} {
-   if (!pkg) return {};
-   try {
-      const digest = pkg.materialization().materializationDigest();
-      return digest ? { materializationDigest: digest } : {};
-   } catch (error) {
-      logger.warn("Could not compute the materialization digest", {
-         packageName: pkg.getPackageName(),
-         code: errorCodeOf(error),
-      });
-      return {};
-   }
-}
-
-/**
- * A loaded package's serve verdicts and materialization summary, for its
- * serving state; nothing when it is not loaded or materializes nothing.
- */
-function servingVerdicts(pkg: Package | undefined): {
-   serveVerdicts?: ReturnType<PackageMaterialization["serveVerdicts"]>;
-   materializationSummary?: ApiPackageServingState["materializationSummary"];
-} {
-   if (!pkg) return {};
-   try {
-      const mz = pkg.materialization();
-      // One verdict pass, read by both.
-      const verdicts = mz.serveVerdicts();
-      const summary = mz.servingSummary(verdicts);
-      return {
-         ...(verdicts.length > 0 && { serveVerdicts: verdicts }),
-         ...(summary && { materializationSummary: summary }),
-      };
-   } catch (error) {
-      logger.warn("Could not compute serve verdicts", {
-         packageName: pkg.getPackageName(),
-         code: errorCodeOf(error),
-      });
-      return {};
-   }
-}
-
-/**
  * `event` with the message it records (a load, mount or stale-reload error,
  * read back by /status `loadErrors`, MCP `get_status` and `list_packages`)
  * naming no server path. A load error is already package-relative; this is
@@ -13184,24 +13281,6 @@ function callerVisibleMessage(text: string): string {
    return withoutAbsolutePaths(withheldFatalText(text) ?? text);
 }
 
-/** The least time between two re-checks of one version a query's rejection starts. */
-const QUERY_RECHECK_INTERVAL_MS = 60_000;
-
-/**
- * When a version holding a refusal a missing table made is
- * first re-checked on Publisher's own timer; each re-check that finds it
- * still refused doubles the wait, up to {@link REFUSED_RECHECK_MAX_MS}.
- * Internal constants, not settings.
- */
-const REFUSED_RECHECK_BASE_MS = 2 * 60_000;
-const REFUSED_RECHECK_MAX_MS = 30 * 60_000;
-/** Each timed re-check's delay is spread by up to this fraction either way. */
-const REFUSED_RECHECK_JITTER = 0.2;
-/**
- * The most timed re-checks that reload versions at once, per environment;
- * the opt-in sweep's take at most one less, leaving one to a refusal's.
- */
-const REFUSED_RECHECK_CONCURRENCY = 2;
 /** The finding codes of a stored table a host's bound manifest does not bind. */
 const BIND_ENTRY_CODES: ReadonlySet<string> = new Set([
    "load-table-entry-missing",
@@ -13229,25 +13308,6 @@ function heldUnbound(
 }
 
 /**
- * The delay before the `attempt`th timed re-check of a version (0 the
- * first): `baseMs` doubled per attempt, at most `maxMs`, spread by
- * {@link REFUSED_RECHECK_JITTER} either way, so versions refused together
- * (a connection-wide incident) do not re-check together.
- */
-export function refusedRecheckDelay(
-   attempt: number,
-   baseMs: number,
-   maxMs: number,
-   random: () => number = Math.random,
-): number {
-   const plain = Math.min(baseMs * 2 ** Math.min(attempt, 30), maxMs);
-   return Math.round(
-      plain *
-         (1 - REFUSED_RECHECK_JITTER + 2 * REFUSED_RECHECK_JITTER * random()),
-   );
-}
-
-/**
  * The finding codes of a refusal the timed re-check retries: a table the
  * database said was missing, or a contract column it no longer has or has
  * retyped, which a later read can find back. Not `load-table-unreadable` or
@@ -13258,15 +13318,6 @@ const TABLE_REFUSAL_CODES = new Set([
    "load-type-field-missing",
    "load-type-field-mismatch",
 ]);
-
-/** A timed re-check whose copy left service before it ran: it loads nothing. */
-class StaleRecheckError extends Error {
-   constructor(packageName: string, versionId: string) {
-      super(
-         `Version ${versionId} of package ${packageName} left service before its timed re-check ran.`,
-      );
-   }
-}
 
 /**
  * Whether `loaded` holds a refusal a missing table made that this server's
@@ -13285,26 +13336,6 @@ export function holdsTableRefusal(
       }
    }
    return false;
-}
-
-/**
- * Whether `loaded`'s plan left a source out because this server's session
- * broker turned away the catalog read of a table it reads, with no earlier
- * reading of it (`upstream_check_incomplete`): a check that did not finish,
- * which the timed re-check reads again. A plan that cannot be read now says
- * nothing.
- */
-export function holdsIncompleteUpstreamCheck(
-   loaded: Pick<Package, "getBuildPlan">,
-): boolean {
-   try {
-      // The stored plan alone: only a stored source reads an upstream table.
-      return (
-         loaded.getBuildPlan({ mechanism: "stored" })?.omittedSources ?? []
-      ).some((o) => o.reason === UPSTREAM_CHECK_INCOMPLETE);
-   } catch {
-      return false;
-   }
 }
 
 /**
@@ -13342,13 +13373,18 @@ function decodesAsContract(stored: string): boolean {
 
 /**
  * The owner a version's row names, read alone (§1.4.1): what a site that
- * decides from the row, before or without a copy, asks the policy of.
+ * decides from the row, before or without a copy, asks the policy of. A
+ * row read from the store is read from its `owner` (#2852); a version held
+ * in memory, which was never read (no `owner`), by its mark.
  */
 function rowOwner(version: {
    hostOwned: boolean;
    owner?: string | null;
 }): VersionOwner {
-   return decodeOwner(version.owner, version.hostOwned);
+   if (version.owner === undefined) {
+      return version.hostOwned ? LEGACY_HOST : STANDALONE;
+   }
+   return decodeOwner(version.owner);
 }
 
 /** Whether anything, a dangling link included, is at `target`. */

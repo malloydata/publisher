@@ -43,6 +43,14 @@ failing is a fact about the attempt, not a harness fault. Same request, same
 parse, different contract, so neither caller has to remember which exception to
 swallow.
 
+WHAT AN ANSWER MEANS
+
+A reader that decides something from a query (a golden's status, a route's
+state) asks `outcome(timed_query(...))` before it reads the rows. No rows, a
+refusal, a cut result and no reply are different facts, and `try_query` hands
+three of them back as an empty list. `rows_or_error` is `try_query` for such a
+reader: only a readable, whole result is rows.
+
 One raise crosses both: InsecureToken, from auth_headers, before any request is
 sent. A token that would travel in the clear is a setup fault, not a fact about
 an attempt, so the query functions (`try_query`, `timed_query`, `compiled_sql`
@@ -56,7 +64,10 @@ import ipaddress
 import json
 import os
 import pathlib
+import posixpath
+import re
 import time
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -144,6 +155,11 @@ def rows_from_result(body: Any) -> list[dict[str, Any]]:
     The field names live in `schema.fields` and the values in `data`,
     positionally -- the envelope does not repeat the names per row.
     """
+    return _read_rows(body) or []
+
+
+def _read_rows(body: Any) -> list[dict[str, Any]] | None:
+    """rows_from_result, or None when the body holds no result this can read, which is not "no rows"."""
     result = body.get("result", body) if isinstance(body, dict) else body
     if isinstance(result, str):
         result = json.loads(result)
@@ -153,8 +169,8 @@ def rows_from_result(body: Any) -> list[dict[str, Any]]:
         data = result["data"]
         records = (data.get("array_value", []) if isinstance(data, dict)
                    else data)
-        return [uncell(rc, names) for rc in records]
-    return result if isinstance(result, list) else []
+        return [uncell(rc, names) for rc in records] if isinstance(records, list) else None
+    return result if isinstance(result, list) else None
 
 
 class RowCapped(ValueError):
@@ -326,14 +342,66 @@ def timed_query(base: str, environment: str, package: str, model: str,
         return out
     out["roundTripMs"] = round((time.perf_counter() - t0) * 1000, 1)
     try:
-        out["rows"] = rows_from_result(payload)
-    except (ValueError, TypeError) as exc:
+        rows = _read_rows(payload)
+        if rows is None:
+            out["error"] = f"unreadable result: the answer holds no rows and no error: {json.dumps(payload)[:200]}"
+        out["rows"] = rows or []
+    except (ValueError, TypeError, AttributeError) as exc:
         out["error"] = f"unreadable result: {exc}"[:300]
     if isinstance(payload, dict):
         for k in ("executionTimeMs", "servedFrom", "queryCostBytes", "path", "queryCorrelationId"):
             out[k] = payload.get(k)
     out["rowsCapped"] = row_cap(payload, out["rows"])
     return out
+
+
+# What one answer of timed_query is (outcome). Only ROWS, EMPTY and CUT ran.
+ROWS = "rows"                  # every row the query gives
+EMPTY = "no_rows"              # it ran and found nothing
+CUT = "cut"                    # the server's default row limit cut it: `rows` are the first ones
+DENIED = "denied"              # refused for access: this says nothing of the data or the query
+REFUSED = "refused"            # the query does not compile, or is not one the server takes
+NOT_FOUND = "not_found"        # the server has no such package, file or source
+ERROR = "error"                # no usable answer: a timeout, no connection, a server or database fault
+OTHER_SERVER = "other_server"  # it is not the model the caller asked about that answered (held_to)
+# Those that are no evidence, for or against: ask again, or say it is not known.
+UNKNOWN = (DENIED, ERROR, OTHER_SERVER)
+HTTP_ERROR = re.compile(r"HTTP (\d{3})\b")
+HTTP_OUTCOMES = {400: REFUSED, 422: REFUSED, 401: DENIED, 403: DENIED, 404: NOT_FOUND}
+
+
+def outcome(got: dict[str, Any]) -> str:
+    """Which of the outcomes above one answer of timed_query is. Any failure not known to be the query's own
+    is ERROR, so a status this does not name is never read as evidence."""
+    if got.get("otherServer"):
+        return OTHER_SERVER
+    if got.get("error"):
+        m = HTTP_ERROR.match(str(got["error"]))
+        return HTTP_OUTCOMES.get(got.get("httpStatus") or (int(m.group(1)) if m else 0), ERROR)
+    if got.get("rows") is None:
+        return ERROR
+    return CUT if got.get("rowsCapped") else ROWS if got["rows"] else EMPTY
+
+
+def held_to(got: dict[str, Any], asked: str, serves: str | None) -> dict[str, Any]:
+    """`got`, or an OTHER_SERVER answer with no rows when the server no longer serves the model the caller
+    asked about: another server took its port, or the model was loaded again from other files. `asked` and
+    `serves` are the package's `sourceContentSha` before and after the query (package_identity)."""
+    if asked == serves:
+        return got
+    now = f"serves model version {serves[:12]}" if serves else "does not say what it serves"
+    return {**got, "rows": [], "path": None, "otherServer": True,
+            "error": f"the server now {now}, and the query was for {asked[:12]}, so its answer was not read"}
+
+
+def rows_or_error(base: str, environment: str, package: str, model: str, malloy: str, timeout: int = 120,
+                  givens: dict[str, Any] | None = None,
+                  version: str | None = None) -> tuple[list[dict[str, Any]], str | None]:
+    """try_query for a reader that takes "no rows" as evidence: an answer it cannot read is an error too."""
+    got = timed_query(base, environment, package, model, malloy, timeout=timeout, givens=givens, version=version)
+    if outcome(got) == CUT:
+        return [], capped_said(got["rowsCapped"])
+    return got["rows"], got["error"]
 
 
 def compiled_sql(base: str, environment: str, package: str, model: str, malloy: str, timeout: int = 60,
@@ -621,28 +689,134 @@ def version_query(version: str | None) -> str:
     return f"?versionId={urllib.parse.quote(version)}" if version else ""
 
 
+def _model_query(version: str | None, hidden: bool) -> str:
+    q = version_query(version)
+    return f"{q}{'&' if q else '?'}includeHiddenFilesAndSources=true" if hidden else q
+
+
 def model_paths(base: str, environment: str, package: str,
-                version: str | None = None) -> list[str]:
+                version: str | None = None, hidden: bool = False) -> list[str]:
     """The path of every model a Publisher serves for a package (of the
-    published `version` when one is named, else of `latest`)."""
+    published `version` when one is named, else of `latest`). A package with
+    an `index.malloy` lists only what that shows; `hidden` asks for every
+    file, which a server may refuse (HTTP 400)."""
     root = (f"api/v0/environments/{urllib.parse.quote(environment)}/packages/"
             f"{urllib.parse.quote(package)}/models")
-    return [m["path"] for m in get_json(base, root + version_query(version)) or []
+    return [m["path"] for m in get_json(base, root + _model_query(version, hidden)) or []
             if isinstance(m, dict) and m.get("path")]
 
 
 def package_models(base: str, environment: str, package: str,
                    paths: list[str] | None = None,
-                   version: str | None = None) -> dict[str, str]:
+                   version: str | None = None, hidden: bool = False) -> dict[str, str]:
     """A package's models as a Publisher serves them: path -> text. Every
-    model, or only `paths`; of the published `version` when one is named."""
+    model, or only `paths`; of the published `version` when one is named.
+    `hidden` is model_paths'. A withheld text is ""."""
     root = (f"api/v0/environments/{urllib.parse.quote(environment)}/packages/"
             f"{urllib.parse.quote(package)}/models")
     out = {}
-    for path in model_paths(base, environment, package, version) if paths is None else paths:
-        d = get_json(base, f"{root}/{urllib.parse.quote(path, safe='')}{version_query(version)}")
+    for path in model_paths(base, environment, package, version, hidden) if paths is None else paths:
+        d = get_json(base, f"{root}/{urllib.parse.quote(path, safe='')}{_model_query(version, hidden)}")
         out[path] = (d or {}).get("sourceText") or ""
     return out
+
+
+GIVEN_READ = re.compile(r"\$([A-Za-z_]\w*)")
+DENIED_SOURCE = re.compile(r'Access denied for source \\?"([^"\\]+)')
+
+
+def model_doc(base: str, environment: str, package: str, model: str, version: str | None = None) -> dict[str, Any]:
+    """One model file as the server describes it (its `givens`, and each source's gates)."""
+    return get_json(base, f"api/v0/environments/{urllib.parse.quote(environment)}/packages/"
+                          f"{urllib.parse.quote(package)}/models/{urllib.parse.quote(model, safe='')}"
+                          f"{version_query(version)}") or {}
+
+
+def as_givens(raw: Any) -> dict[str, Any] | None:
+    """`givens` as a non-empty dict, else None. A client may send the object as a JSON string; anything that
+    does not parse to an object is dropped rather than recorded as one."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except json.JSONDecodeError:
+            return None
+    return raw if isinstance(raw, dict) and raw else None
+
+
+def givens_taken(base: str, environment: str, package: str, model: str, givens: dict[str, Any] | None,
+                 version: str | None = None) -> dict[str, Any] | None:
+    """The question's givens this model declares. A server answers 400 to one it does not know, and a truth
+    package of raw tables declares none: its query writes the filter itself. A model that cannot be read is
+    sent them all, so the server says what is wrong."""
+    if not givens:
+        return None
+    try:
+        known = {g.get("name") for g in model_doc(base, environment, package, model, version).get("givens") or []}
+    except (OSError, ValueError):
+        return givens
+    return {k: v for k, v in givens.items() if k in known} or None
+
+
+def access_refusal(error: str | None, givens: dict[str, Any] | None, base: str, environment: str, package: str,
+                   model: str, version: str | None = None) -> str | None:
+    """Why the server refused a question's query for access, naming the givens the source's gates read; None
+    when the error is no access refusal. The server's own answer names the source and no given."""
+    if not (error or "").startswith("HTTP 403") or "ACCESS_DENIED" not in (error or ""):
+        return None
+    m = DENIED_SOURCE.search(error or "")
+    source = m.group(1) if m else ""
+    try:
+        src = next((x for x in model_doc(base, environment, package, model, version).get("sources") or []
+                    if x.get("name") == source), {})
+    except (OSError, ValueError):
+        src = {}
+    reads = list(dict.fromkeys(GIVEN_READ.findall(" ".join(
+        str(x) for k in ("authorize", "accessFilter") for x in src.get(k) or []))))
+    missing = [g for g in reads if g not in (givens or {})]
+    what = f"access to the source {source or 'it reads'} was refused, so this says nothing of the value: "
+    if missing:
+        return (f"{what}the question sends no value for the given {', '.join(missing)}. Fix: put it in the "
+                f"case's `givens`, {{\"{missing[0]}\": <a value a real caller has>}}")
+    if givens:
+        return (f"{what}its gate does not let in the value the question sends for {', '.join(reads or givens)}. "
+                f"Fix: give the case's `givens` a value a real caller has")
+    return f"{what}the question sends no givens. Fix: put the ones the source's gate reads in the case's `givens`"
+
+
+IMPORTED = re.compile(r"""^\s*import\s+(?:\{[^}]*\}\s*from\s+)?["']([^"']+)["']""", re.M)
+
+
+def imports_of(path: str, text: str) -> list[str]:
+    """The package's files that the model file at `path` imports."""
+    return [posixpath.normpath(posixpath.join(posixpath.dirname(path), ref))
+            for ref in IMPORTED.findall(text) if "://" not in ref]
+
+
+def served_model_files(base: str, environment: str, package: str) -> tuple[dict[str, str], str | None]:
+    """Every model file of the served package, path -> text, and what of it could not be read, or None.
+
+    A published version's own folder (`served_package_dir`) holds every file, and a version never changes. No
+    other folder is read, as in `served_model`: one under the server's root may be a copy an earlier start
+    left. Without it, the REST route is asked for them all: a package with an `index.malloy` lists only that one
+    unless asked to include the files it hides, which a server may refuse. A file that one of those read
+    imports and the server did not give is named: a judge shown part of a model cannot say what it lacks.
+    """
+    folder = (served_package_dir(base, environment, package)
+              if package_version(base, environment, package).get("id") else None)
+    if folder:
+        import config
+        files = {f.relative_to(folder).as_posix(): f.read_text() for f in config.malloy_files(folder)}
+        if files:
+            return files, None
+    try:
+        texts = package_models(base, environment, package, hidden=True)
+    except urllib.error.HTTPError:      # this server does not show what an index.malloy hides
+        texts = package_models(base, environment, package)
+    unread = {p for p, t in texts.items() if not t}
+    unread |= {to for path, text in texts.items() for to in imports_of(path, text) if not texts.get(to)}
+    partial = (f"{len(unread)} of the package's files could not be read ({', '.join(sorted(unread)[:5])}"
+               f"{', ...' if len(unread) > 5 else ''})" if unread else None)
+    return {p: t for p, t in texts.items() if t}, partial
 
 
 def served_package_dir(base: str, environment: str,
@@ -699,21 +873,72 @@ def package_skill_names(base: str, environment: str, package: str) -> list[str]:
                   and isinstance(r.get("name"), str))
 
 
-def served_model_path(base: str, environment: str, package: str,
-                      model_path: str) -> pathlib.Path | None:
-    """Where the running Publisher reads this model from, or None.
+def hidden_model(base: str, environment: str, package: str, model_path: str) -> tuple[str, str]:
+    """(the text of a file the server answered 404 for, "") when the server shows the files a package's
+    `index.malloy` hides, or ("", why it cannot be read): hidden, or not there at all."""
+    try:
+        text = package_models(base, environment, package, [model_path], hidden=True)[model_path]
+        if text:
+            return text, ""
+    except (OSError, ValueError):       # not a file of the package, or a server that does not show hidden ones
+        pass
+    try:
+        listed = model_paths(base, environment, package)
+    except (OSError, ValueError):
+        listed = []
+    if "index.malloy" not in listed:
+        return "", "the server has no such model file in the package (HTTP 404)"
+    return "", ("the package does not publish the file: its index.malloy hides it, or it is not there (HTTP 404). "
+                "Fix: name the file agents query, \"targetModelPath\": \"index.malloy\" in the set's set.json, or "
+                "start the server with PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES=true")
 
-    A snapshot host serves a copy, so the working tree is not the answer and a
-    judge shown the working tree may be reading a model the run never used.
+
+def served_model(base: str, environment: str, package: str,
+                 model_path: str) -> tuple[bytes | None, str]:
+    """(the model file the running Publisher answers from, "") or (None, why
+    it is unknown).
+
+    Asked of the server, never read from the working tree: a judge shown the
+    working tree may be reading a model the run never used. When the server
+    gives no text, only a published version's own folder is read, because a
+    version never changes. No other folder is: a watched package is mounted
+    from one no route names, and what sits under the server's root in its
+    name may be a copy an earlier start left.
     """
     try:
-        root = served_package_dir(base, environment, package)
+        text = package_models(base, environment, package, [model_path])[model_path]
+        if text:
+            return text.encode(), ""
+        why = "the server withholds the file's text"
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            text, why = hidden_model(base, environment, package, model_path)
+            if text:
+                return text.encode(), ""
+        else:
+            why = f"the server refused the file (HTTP {exc.code})"
+    except (OSError, ValueError) as exc:
+        cause = getattr(exc, "reason", None) or exc
+        why = ("the server did not answer in time" if isinstance(cause, TimeoutError) else
+               "the server's reply is not JSON" if isinstance(exc, ValueError) else
+               f"the server could not be reached ({cause})")
+    try:
+        if package_version(base, environment, package).get("id"):
+            root = served_package_dir(base, environment, package)
+            if root:
+                return (root / model_path).read_bytes(), ""
     except Exception:            # noqa: BLE001 - absence is reported, not fatal
-        return None
-    if root is None:
-        return None
-    p = root / model_path
-    return p if p.exists() else None
+        pass
+    return None, why
+
+
+def served_model_bytes(base: str, environment: str, package: str,
+                       model_path: str) -> bytes | None:
+    """served_model's file, or None with a line that says why it is unknown."""
+    got, why = served_model(base, environment, package, model_path)
+    if got is None:
+        print(f"  ! served model unknown: {model_path} of {package}: {why}", file=sys.stderr)
+    return got
 
 
 def package_version(base: str, environment: str, package: str) -> dict[str, Any]:
@@ -758,6 +983,17 @@ def package_versions(base: str, environment: str, package: str) -> list[dict[str
     except Exception:                                   # noqa: BLE001
         return []
     return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+
+def package_loading(base: str, environment: str, package: str) -> bool:
+    """Whether the server says it is loading the package again now, which a watching one does a moment after a
+    save. False as well when it does not say (an older server)."""
+    try:
+        d = get_json(base, f"api/v0/environments/{urllib.parse.quote(environment)}"
+                           f"/packages/{urllib.parse.quote(package)}/status")
+        return bool((d.get("status") or {}).get("loading"))
+    except Exception:                                   # noqa: BLE001
+        return False
 
 
 def package_identity(base: str, environment: str, package: str) -> dict[str, str]:

@@ -12,10 +12,8 @@ requirements = [
     { name = "defusedxml", specifier = "==0.7.1" },
     { name = "dlt", specifier = "==1.33.0" },
     { name = "openpyxl", specifier = "==3.1.5" },
-    { name = "pendulum", specifier = "==3.3.0" },
     { name = "pyarrow", specifier = "==26.0.1" },
     { name = "requests", specifier = "==2.34.2" },
-    { name = "stripe", specifier = "==15.6.2" },
 ]
 
 [[package]]
@@ -903,19 +901,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/e8/3e/18eab3186c09bb3959a9b0ce630f6b3333de266f25bbec7500b7ce60c2cf/sqlglot-30.40.0.tar.gz", hash = "sha256:89be7ff89628da0e61a9ed14fa44df987ec79fab21111acf5b8890721dddc538", size = 6359477, upload-time = "2026-12-10T03:54:25.388Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/50/d7/085597b003ca97e84a0471606de5238fbf1e29550f17dcac80aec693367f/sqlglot-30.40.0-py3-none-any.whl", hash = "sha256:508b8a662e360206b1c5559fba2576f081603a54248db888b623f4d8f89b5617", size = 878426, upload-time = "2026-12-10T03:54:22.902Z" },
-]
-
-[[package]]
-name = "stripe"
-version = "15.6.2"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "requests" },
-    { name = "typing-extensions" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/db/49/804210ae3f667554101cd05d426fdf4327e9a66fc0898bfbd304798b033b/stripe-15.6.2.tar.gz", hash = "sha256:7908986619d42cd18bd340a74514f5b26a82e39d3548eefb24941b0ea85154a3", size = 1448958, upload-time = "2026-10-27T00:41:27.203Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/25/e9/251eb26d9ceae6c44adb3a54cb81ec717dc469452c09756b53a117726277/stripe-15.6.2-py3-none-any.whl", hash = "sha256:d4bfb06e61f755e55dcc3a3c4dcd268a84f479faf895570e98733ec0552f6fba", size = 2099889, upload-time = "2026-10-27T00:41:24.504Z" },
 ]
 
 [[package]]

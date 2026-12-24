@@ -142,7 +142,7 @@ working:
     description: "Worked in an earlier release, broken now"
   - name: agent-ok
     color: "0E8A16"
-    description: "Reproduced and admitted: a fix agent may claim it"
+    description: "Admitted for an agent fix: set at creation on our own main/release CI issues, else by a maintainer"
   - name: ci:flake
     color: "FBCA04"
     description: "A CI failure believed flaky: run links + failing test; 2 sightings in 7 days = patch fix"
@@ -161,7 +161,7 @@ process:
     description: "The issue showing what the next release publishes"
   - name: cross-platform
     color: "5319e7"
-    description: "Run the full test suite on macOS and Windows on this PR (cross-platform-nightly.yml)"
+    description: "Platform-sensitive: macOS and Windows must pass at the merged head (display only)"
   - name: warehouse-conformance
     color: "5319e7"
     description: "Run materialization conformance against real BigQuery and Snowflake"

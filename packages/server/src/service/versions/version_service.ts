@@ -304,6 +304,12 @@ export interface VersionHost<P> {
     */
    latestMoved?(packageName: string, versionId: string): Promise<void>;
    /**
+    * A copy of a version entered the cache, however it did (a load, a
+    * publish, a bind's or reload's swap), in the same step: a query can find
+    * it from here on. Must not throw.
+    */
+   versionFindable?(loaded: P): void;
+   /**
     * A copy of a version was cached, the moment it was: what failed for the
     * version before that copy loaded is over.
     */
@@ -464,7 +470,7 @@ export interface VersionHost<P> {
 }
 
 /** What {@link VersionHost.recordContractLocation} recorded. */
-export interface RecordedContractLocation<P> {
+interface RecordedContractLocation<P> {
    /** Put the version's previous location back. */
    restore(): Promise<void>;
    /**
@@ -475,7 +481,7 @@ export interface RecordedContractLocation<P> {
    sameContract(loaded: P): boolean;
 }
 
-export interface PublishOptions<P> {
+interface PublishOptions<P> {
    /**
     * The location the version is fetched from, recorded as `redactLocation` leaves it: a URL's
     * userinfo, query and fragment are dropped (a GitHub location keeps its ref).
@@ -520,7 +526,7 @@ export interface PublishOptions<P> {
    accepted?: boolean;
 }
 
-export interface PublishResult<P> {
+interface PublishResult<P> {
    loaded: P;
    version: Version;
    /** False for a re-load of a version this server already had. */
@@ -660,6 +666,7 @@ export class VersionService<P = unknown> {
          release: (packageName, versionId, loaded) =>
             this.requireHost().releaseVersion(packageName, versionId, loaded),
          isVersionFault,
+         entered: (loaded) => this.host?.versionFindable?.(loaded),
          // After the cache has kept it: a load an evict overtook is released
          // instead, and must not report itself served.
          loaded: (packageName, versionId, loaded) =>
@@ -1232,6 +1239,8 @@ export class VersionService<P = unknown> {
          const first = holdingPackageLock && versions.length === 0;
          const gitRef = options.gitRef ?? staged.gitRef;
          let held: Awaited<ReturnType<VersionStore["holdLegacy"]>> = null;
+         const madeFolder =
+            first && !(await store.hasPackageFolder(packageName));
          let loaded: P | undefined;
          let committed: { version: Version; promoted: boolean };
          // Set when the commit itself lost its connection, and only then.
@@ -1405,6 +1414,11 @@ export class VersionService<P = unknown> {
                         { packageName, error: restoreErr },
                      ),
                   );
+            } else if (madeFolder) {
+               // An empty folder left here would tell the next boot that a
+               // configured package's first publish failed, and bring back
+               // one that was deleted before this publish (#3092).
+               await store.removeEmptyPackageFolder(packageName);
             }
             throw err;
          }
@@ -2361,11 +2375,21 @@ export class VersionService<P = unknown> {
          if (this.latestSeen.get(packageName) === versionId) {
             this.latestSeen.delete(packageName);
          }
-         // Its own folder only: a publish of another version may be placing
-         // its folder beside it.
+         // The whole package folder when the package's row went too, here
+         // rather than in finishPackageRemoval, which comes after the locks
+         // are released: a delete stopped in between must leave neither the
+         // version's folder, which a boot can read as rows the store lost and
+         // refuse (#2345), nor an empty package folder, which it reads as a
+         // first publish that failed and publishes (#3092). Its own folder
+         // only while a publish of another version may be placing its folder
+         // beside it.
          try {
             await this.withFilesLock(packageName, current.versionId, () =>
-               store.remove(packageName, current.dirName),
+               packageGone &&
+               packageLocked &&
+               (this.publishesInFlight.get(packageName) ?? 0) === 0
+                  ? store.removePackage(packageName)
+                  : store.remove(packageName, current.dirName),
             );
          } catch (error) {
             // The row is gone, so nothing serves the folder; startup
@@ -2436,6 +2460,9 @@ export class VersionService<P = unknown> {
             this.packagesToRemove.add(packageName);
             return false;
          }
+         // The last version's delete emptied it. Before the row, as in
+         // Environment.deletePackage.
+         await this.requireStore().removeEmptyPackageFolder(packageName);
          const { result: removed, purgeAttempted } = await this.deleteWithPurge(
             packageName,
             (within) =>

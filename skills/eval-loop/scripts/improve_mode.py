@@ -69,7 +69,7 @@ def open_issues(run: pathlib.Path) -> list[dict[str, Any]]:
     """The clusters an edit to the model's repository can close, largest first.
     Speed issues are the other routine's."""
     # Which findings are open, and which an edit may act on: Propose's rule.
-    got = propose_rules.open_findings(ledger.read_findings(run), kind="quality")
+    got = diagnose_rules.to_improve(propose_rules.open_findings(ledger.read_findings(run), kind="quality"))
     return sorted(got, key=lambda i: (-len(i.get("qids") or []), i["issue_id"]))
 
 
@@ -99,11 +99,6 @@ def candidate_cases(set_dir: pathlib.Path, targets: list[str]) -> list[str]:
     return [c["qid"] for c in cases if c.get("split") != "test" and (
         c["qid"] in want or c.get("split") == "holdout" or "control" in (c.get("tags") or [])
         or tags & set(c.get("tags") or []))]
-
-
-def newest_acceptance(workdir: pathlib.Path) -> dict[str, Any]:
-    files = sorted((workdir / "acceptances").glob("*.json"))
-    return json.loads(files[-1].read_text()) if files else {}
 
 
 NO_EDIT = "the agent made no edit"
@@ -392,6 +387,8 @@ def one_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
                         break
                 final = final_round = rnd == RERUN_ROUNDS
                 result = cfg.workdir() / "acceptances" / f"{name}-{rnd}.json"
+                # One left by an earlier try under the same name is not this check's.
+                result.unlink(missing_ok=True)
                 # The base runs are the night's run and its reruns, as R decide's
                 # are its baseline check and its reruns: accept never picks a
                 # second base run by itself (--aa none).
@@ -411,7 +408,11 @@ def one_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
                 if code not in (0, 1, 4, 5):
                     failed = f"the acceptance check could not run (exit {code})"
                     break
-                r = json.loads(result.read_text()) if result.is_file() else newest_acceptance(cfg.workdir())
+                if not result.is_file():
+                    # Every other file there is another edit's decision, so none of them says anything of this one.
+                    failed = f"the acceptance check ended (exit {code}) and wrote no result for this edit"
+                    break
+                r = json.loads(result.read_text())
                 if code != 4:
                     break
                 tries = r.get("rerunTries") or {}

@@ -12,6 +12,10 @@ for stored tables and [`docs/extracts.md`](../../../../../docs/extracts.md)
 for extracts. This file is the domain model of record and the map of the
 subdirectories.
 
+This module owns the bindings of stored tables and extracts: it alone decides
+whether a table still serves a source, and unbinds one that cannot. The rule
+is [`docs/design/bindings.md`](../../../../../docs/design/bindings.md).
+
 An author's positive `#@ persist` is retired: it fails the publish and the
 load as `persist-retired`, naming the `#(materialize)` line to write.
 `storage=` on a source or a rollup fails the load as `storage-retired`
@@ -23,6 +27,8 @@ It does not hold the extract scan, plan, bind or re-root: those are
 (`service/query/`) calls into it.
 
 ## Interface
+
+**Public files:** `domain/` and `index.ts`.
 
 Outside this directory, code imports only [`index.ts`](./index.ts) and
 [`domain/`](domain/README.md) (lint rule R10). This module declares its

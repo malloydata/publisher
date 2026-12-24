@@ -5,7 +5,7 @@ description: 'Decide whether one answer matches its golden, and whether the gold
 
 # The judge
 
-JUDGE_VERSION: 12
+JUDGE_VERSION: 13
 
 This skill is the judge's doctrine. One fresh judge is started per attempt,
 with this skill installed and the case in its prompt. The judge sees the
@@ -230,10 +230,11 @@ real.
 ## Confidence, and being asked again
 
 Your confidence decides whether the run asks again (`score_rules.rejudge_reason`
-is the code). Two more judges, who see what you saw, judge the same answer when
+is the code). A second judge, who sees what you saw, judges the same answer when
 your confidence is 7 or lower, or when your outcome (pass, fail or neither)
 differs from the outcome the last judged run gave this question on the same
-golden revision. The majority verdict counts. With no majority, or a majority
+golden revision. A third is asked only when you two give different verdicts or
+are both at 5 or lower. The majority verdict counts. With no majority, or a majority
 all at 5 or lower, the verdict is `needs_human`. So say how sure you are: a 9
 that should have been a 6 is never checked again.
 
@@ -249,7 +250,8 @@ Neither sets `judge_doubt`.
 
 A script also reads your `why`. A `no_match` whose `why` says the answer
 matches the golden exactly, with no "but", "however", "except" or "although",
-contradicts its own reasoning: two more judges are asked, and that vote counts
+contradicts its own reasoning: another judge is asked, and a third unless the
+first two settle it, and that vote counts
 as `needs_human` in the majority.
 
 ## Changing this file

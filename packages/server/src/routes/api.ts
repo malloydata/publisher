@@ -25,6 +25,7 @@ import {
 import type { GivenValue } from "@malloydata/malloy";
 import type express from "express";
 import { readBypassAuthorize } from "./authorize_bypass_header";
+import { isStatusRedacted } from "../listener_auth";
 import type { AppServices } from "./app_services";
 import { accessIdentityOf } from "../service/governance/access_record";
 import {
@@ -115,7 +116,15 @@ function registerStatusAndThemeRoutes(
 ): void {
    app.get(
       `${apiPrefix}/status`,
-      apiRoute(async (req) => {
+      apiRoute(async (req, res) => {
+         // With listener tokens set, a caller that sent none gets only the
+         // state, marked so it never reads as an empty worker.
+         if (isStatusRedacted(res)) {
+            return {
+               operationalState: environmentStore.operationalState(),
+               redacted: true,
+            };
+         }
          // Packages still loading for the first time are listed only on request:
          // a listed package has always meant one that can serve here, and only a
          // caller that reads `Package.status` can tell the two apart.

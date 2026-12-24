@@ -42,6 +42,7 @@ no number the rule reads: its move is the confirm's noise.
 """
 from __future__ import annotations
 
+import math
 from typing import Any, Iterable
 
 import config  # eval-answer/scripts, on the path through boxes/__init__.py
@@ -157,6 +158,18 @@ def spread(times: Iterable[float | None]) -> float | None:
     changed, which is what a range is."""
     xs = [float(x) for x in times if x is not None]
     return max(xs) - min(xs) if len(xs) > 1 else None
+
+
+# Timed calls of one query that range over more than this share of its typical time are too noisy to rank by.
+NOISY_SPREAD = 0.5
+MAX_REPEATS = 15
+
+
+def repeats_for(spread_ms: float, typical: float, repeats: int, band: float = LATENCY_BAND) -> int:
+    """How many repeats bring a noisy query's typical time within the band: the spread of a typical time falls
+    with the square root of the repeats. At most MAX_REPEATS, since past it the noise is the server's own."""
+    need = repeats * (spread_ms / 2 / (band * typical)) ** 2 if typical and band else MAX_REPEATS
+    return min(MAX_REPEATS, max(2 * repeats, math.ceil(need)))
 
 
 def query_noise(across: float | None, base_calls: float | None, confirm_calls: float | None) -> float:
@@ -415,7 +428,7 @@ SETTLED_AT_SEARCH = ("search_rule_held", "search_gain_held", "every_item_judged"
 SETTLED_WORDS = {"search": "at the search check, with no answer run paid for", "answer": "at its answer check"}
 
 # The triggers that ask for a written reason before a quality candidate is
-# kept (record.py EXPLAIN_TRIGGERS stores their codes), in words.
+# kept (record_schema.EXPLAIN_TRIGGERS stores their codes), in words.
 TRIGGER_WORDS = {"movement": "a lot of movement: it lost at least as many questions as its net, so the reason "
                              "defends each lost question by its id",
                  "easy_lost": "it lost a question that passed every try before",
@@ -441,6 +454,20 @@ KEPT_WORDS = {"latency": "a stored table answered the queries it was aimed at, e
                          "the band, the floor and its own measured noise"}
 # The reason code of a latency candidate kept by latency_keep.
 LATENCY_HELD = "latency_rule_held"
+
+
+# The splits whose questions the agent conducting a run is never told by name, only how many.
+HELD_OUT_SPLITS = ("holdout", "test")
+
+
+def names_of(qids: list[str], hidden: frozenset[str] | set[str] = frozenset(), each=str) -> str:
+    """Items by name, for a reason a person or the agent running the loop reads: one in `hidden` (a held-out
+    question) is counted and never named. `each` says one shown item (its id, or its id and what it moved
+    between)."""
+    shown = [each(q) for q in qids if q not in hidden]
+    n = len(qids) - len(shown)
+    held = f"{n} held out" if n else ""
+    return ", ".join(shown) + (f" and {held}" if shown and held else held)
 
 
 def reason_missing(explain: dict[str, list[str]], explanation: str | None) -> str | None:
@@ -567,8 +594,8 @@ def confirm_quality(r: dict[str, Any], *, search_kept: bool, aims: Iterable[str]
         n = len(void)
         return {"result": "undecided", "reason": "held_out_unmeasured",
                 "detail": (f"{n} held-out question{'' if n == 1 else 's'} passed every try before and got no verdict "
-                           f"on any try with the edits, so nothing says {'it' if n == 1 else 'they'} held "
-                           f"({', '.join(void)}): an agent reads why each try was void, then the confirm check is "
+                           f"on any try with the edits, so nothing says {'it' if n == 1 else 'they'} held: "
+                           f"an agent reads why each try was void, then the confirm check is "
                            f"measured again")}
     if held is not True:
         short = {q: int(n) for q, n in (r.get("heldOutShort") or {}).items()}
@@ -578,7 +605,7 @@ def confirm_quality(r: dict[str, Any], *, search_kept: bool, aims: Iterable[str]
         said = (f"{n} held-out question{'' if n == 1 else 's'} passed every try before and failed with the edits, "
                 f"and had too few tries before to say {'it' if n == 1 else 'they'} always passed: {tries} more "
                 f"{'try' if tries == 1 else 'tries'} of {'it' if n == 1 else 'them'} on the model before the edits "
-                f"would settle it ({', '.join(sorted(short))})" if short else held_why)
+                f"would settle it" if short else held_why)
         return {"result": "undecided", "reason": "held_out_short", "detail": said,
                 **({"rerun": {"baseline": short}} if short else {})}
     if search_kept:
@@ -744,26 +771,26 @@ def _owner_words() -> dict[str, str]:
 
 def _gate_words() -> dict[str, str]:
     """Each gate R candidate or R repair goes past with a reason, in words
-    (record.py GATE_WORDS, where the gates are)."""
-    import record  # here: record imports this module
-    return dict(record.GATE_WORDS)
+    (refusals.GATE_WORDS, where the gates are)."""
+    import refusals  # here: refusals imports the boxes
+    return dict(refusals.GATE_WORDS)
 
 
 def _record_words(name: str) -> dict[str, str]:
-    """A code's words record.py keeps: why a check is not a quality number
+    """A code's words record_schema.py keeps: why a check is not a quality number
     (TEST_LABEL), a flip's class (FLIP_LABEL), a status, why a step stopped,
     a workflow's task, a measurement's selection and why it fell back."""
-    import record  # here: record imports this module
-    return dict(getattr(record, name))
+    import record_schema  # here: record_schema imports this module
+    return dict(getattr(record_schema, name))
 
 
 def _kinds() -> list[dict[str, Any]]:
     """The kinds of work a run does, in the runs table's column order, with
-    their words and whether the runs table gives each a column (record.KINDS,
+    their words and whether the runs table gives each a column (record_schema.KINDS,
     KIND_LABEL, KINDS_NO_COLUMN)."""
-    import record  # here: record imports this module
-    return [{"kind": k, "kind_label": record.KIND_LABEL[k], "ord": i, "is_column": k not in record.KINDS_NO_COLUMN}
-            for i, k in enumerate(record.KINDS)]
+    import record_schema  # here: record_schema imports this module
+    return [{"kind": k, "kind_label": record_schema.KIND_LABEL[k], "ord": i, "is_column": k not in
+             record_schema.KINDS_NO_COLUMN} for i, k in enumerate(record_schema.KINDS)]
 
 
 def _loop_numbers() -> dict[str, Any]:
@@ -835,6 +862,7 @@ def _framework_words() -> dict[str, Any]:
             "route_state_order": list(golden_rules.ROUTE_STATE_ORDER),
             "answer_search": {k: dict(v) for k, v in score_rules.ANSWER_SEARCH_WORDS.items()},
             "rests_on": dict(golden_rules.RESTS_ON_WORDS),
+            "confirmed": dict(golden_rules.VERIFIED_BY_CONFIRMED),
             "failure_groups": {k: diagnose_rules.FAILURE_GROUPS[k]["words"] for k in diagnose_rules.GROUP_ORDER},
             "kinds_of_edit": named(propose_rules.KINDS_OF_EDIT),
             # A define edit that names no attested source: the gate on its row, and what a reader is told.

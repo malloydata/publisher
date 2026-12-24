@@ -7,9 +7,12 @@ thing (`counts`, `moved`, `outcome`) is left out of the table rather than
 excused: the table lists the names that mean the rule."""
 import ast
 import pathlib
+import subprocess
+import sys
 import unittest
 
 SKILLS = pathlib.Path(__file__).resolve().parents[3]
+SCRIPTS = pathlib.Path(__file__).resolve().parents[1]
 
 HOMES = {
     "collect_rules": ["GROUPS", "HELD_OUT", "TWO_GROUPS_FROM", "RELIABILITY_FROM", "TWO_GROUP_SHARES",
@@ -19,7 +22,8 @@ HOMES = {
                       "LATEST_VERSION", "revision", "latest",
                       "SET_EVENTS_VERSION", "SET_EVENTS", "set_events"],
     "golden_rules": ["STATUS_MEANING", "NEEDS_REVIEW_BECAUSE", "JUDGE_GOLDEN_DOUBTS", "status_of", "scorable",
-                  "unscorable_message", "REL_TOLERANCE", "stated_places", "close_enough", "value_columns",
+                  "unscorable_message", "NOT_SCORED_BECAUSE", "not_scored_words", "QUESTION_AT_FAULT",
+                  "question_at_fault_words", "row_shape", "disagreement_lines", "REL_TOLERANCE", "stated_places", "close_enough", "value_columns",
                   "rows_disagreement", "rows_agree", "MAX_REPAIRS_PER_RUN", "MAX_REPAIRS_PER_QUESTION",
                   "REPAIR_DERIVATIONS_MANUAL", "REPAIR_DERIVATIONS_AUTOMATIC",
                   "AUTHORITIES", "CONSTRUCTIONS", "UNCLEAR_POLICIES", "DEFAULT_UNCLEAR_POLICY",
@@ -28,7 +32,8 @@ HOMES = {
                   "authority_of", "DEFINITION_SOURCES", "CONVENTION_FIELDS", "CONVENTION_SOURCE_FIELDS",
                   "convention_questions", "convention_findings", "definition_findings", "RUBRIC_PARTS",
                   "TOLERANCE_KINDS", "tolerance_words", "rubric_text", "rubric_findings", "VERIFIED_BY_AUTHORITY",
-                  "VERIFIED_BY_ROUTE", "NO_AUTHORITY", "verified_blocker", "ROUTE_STATES", "ROUTE_STATE_ORDER",
+                  "VERIFIED_BY_CONFIRMED", "CONFIRM_OUTCOMES", "CONFIRM_USD", "rests_on_counts", "NO_AUTHORITY", "verified_blocker", "SETTLED",
+                  "settled_blocker", "undefined_terms", "undefined_golden", "defined_blocker", "defined_golden", "ROUTE_STATES", "ROUTE_STATE_ORDER",
                   "best_route_state", "reading_value", "route_state", "CHANGE_ACTIONS", "after_change",
                   "DISAGREEMENT_SIDES", "mark_disagreed", "resolve_disagreement", "signoff", "TO_SUPPLY",
                   "shape_gaps", "shape_findings", "policy_applies", "REPAIR_ACTS", "SIGNED_BY_NOBODY",
@@ -70,7 +75,9 @@ HOMES = {
                     "SEARCH_OUTCOMES", "NO_ROUTE", "SEARCH_UNDECIDED", "SEARCH_STATUSES", "SEARCH_GOT_FIELDS",
                     "SEARCH_OUTCOME_WORDS", "SEARCH_RANKED_WORDS", "SEARCH_SENTENCE", "usable_routes",
                     "source_cards", "search_outcome", "question_search_outcome", "search_outcome_score", "search_counts",
-                    "search_sentence", "field_delivery", "need_delivery", "RANKED_CALL",
+                    "search_sentence", "FIRST_CALL_READINGS", "first_call_complete", "question_first_call",
+                    "FIRST_CALL_SENTENCE", "first_call_sentence", "VALUE_STATES", "VALUES_UNKNOWN", "filter_values",
+                    "value_reading", "VALUE_SENTENCE", "value_sentence", "field_delivery", "need_delivery", "RANKED_CALL",
                     "SPLIT_COUNTS_VERSION",
                     "SEARCH_OUTCOME_VERSION", "SEARCH_COUNTS_VERSION", "SEARCH_GROUP_VERSION",
                     "OUTCOME_NOW_VERSION", "OVERRIDE_SCORER", "outcome_now", "SEARCH_SPLIT_VERSION",
@@ -115,7 +122,7 @@ HOMES = {
                      "FLIP_FAILS", "RERUNS", "MAX_RERUN_ROUNDS", "EXPLANATION_MIN_CHARS", "QUALITY_NUMBERS",
                      "rerun_plan", "REASONS", "REASON_WORDS", "TRIGGER_WORDS", "OUTCOME_WORDS", "KEPT_REPLAYED_WORDS",
                      "KEPT_WORDS", "CONFIRM_DROPS", "confirm_quality", "latency_keep", "app_rules", "band_of",
-                     "min_delta_of", "query_noise", "noise_allowance", "LATENCY_RULE_VERSION", "untouched", "query_move", "measured_gain",
+                     "min_delta_of", "NOISY_SPREAD", "repeats_for", "query_noise", "noise_allowance", "LATENCY_RULE_VERSION", "untouched", "query_move", "measured_gain",
                      "untouched_queries", "control_words", "LEFT_OUT_WORDS", "LEFT_OUT_LISTS", "left_out",
                      "left_out_words", "has_move", "SETTLED_AT_SEARCH", "SETTLED_WORDS", "bounds_of",
                      "UNATTENDED_REPLAYS", "replays_agree", "aims_not_measured", "TYPICAL", "candidate_refusal",
@@ -128,7 +135,7 @@ HOMES = {
                      "DEFINED_BY_VERSION", "defined_by"],
     "loop_rules": ["MAX_CANDIDATES", "ROUTINE_MAX_EDITS", "ROUTINE_MAX_DROPPED_IN_A_ROW", "dropped_in_a_row",
                    "open_owned", "search_gain_reached", "PHASES", "PHASE_WORDS", "APP_PHASES",
-                   "search_phase", "all_right", "NOT_FOUND_FIRST_STATES", "not_found_first",
+                   "search_phase", "all_right", "too_easy_words", "RUN_OBJECTIVES", "right_answers_next", "NOT_FOUND_FIRST_STATES", "not_found_first",
                    "not_found_first_state", "no_gain_in_a_row",
                    "RUN_STACK_VERSION", "cand_n", "kept_quality", "SCREENS", "base_check", "current_check",
                    "confirm_due", "covered_edits", "base_is_origin", "origin_candidate", "base_candidate_of",
@@ -143,7 +150,6 @@ HOMES = {
 # callers need. Each says what it adds.
 ADAPTERS = {
     ("eval-answer/scripts/verify_definitions.py", "close_enough"): "both sides are query results (written=False)",
-    ("eval-answer/scripts/verify_goldens.py", "rows_agree"): "returns the disagreement as a note too",
     ("eval-loop/scripts/run_baseline.py", "run_status"): "counts this run's void answers first",
     ("eval-loop/scripts/improve_mode.py", "run_status"): "reads the status a run stored; decides nothing",
     ("eval-loop/scripts/query_replay.py", "stale_refusal"): "names this script's override flag",
@@ -185,6 +191,104 @@ class Homes(unittest.TestCase):
             have = {n for n, _ in defined(ast.parse((SKILLS / "eval-loop/scripts/boxes" / f"{home}.py").read_text()),
                                           set())}
             self.assertEqual([n for n in names if n not in have], [], home)
+
+
+# No box imports the executable, inside a function either. A box takes what it needs from the module that owns
+# it: record.py imports the boxes, so the import is a circle, and when record.py is running as __main__ it loads
+# a second copy of it. The list held the boxes that did, and is empty: never add one.
+IMPORT_THE_EXECUTABLE: dict[str, int] = {}
+
+
+def imports_of(tree: ast.Module, module: str) -> list[int]:
+    """The line of each import of `module`, inside a function too, and by name (`import_module("record")`)."""
+    out = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import):
+            hit = any(a.name == module for a in n.names)
+        elif isinstance(n, ast.ImportFrom):
+            hit = n.module == module and not n.level
+        else:
+            hit = (isinstance(n, ast.Call) and n.args and isinstance(n.args[0], ast.Constant)
+                   and n.args[0].value == module
+                   and getattr(n.func, "attr", getattr(n.func, "id", "")) in ("import_module", "__import__"))
+        if hit:
+            out.append(n.lineno)
+    return sorted(out)
+
+
+class NoBoxImportsTheExecutable(unittest.TestCase):
+    def test_only_the_boxes_listed_import_record(self):
+        found = {}
+        for f in sorted(pathlib.Path(__file__).resolve().parent.glob("*.py")):
+            lines = [] if f.name.endswith("_test.py") else imports_of(ast.parse(f.read_text()), "record")
+            if lines:
+                found[f.name] = lines
+        self.assertEqual({f: len(lines) for f, lines in found.items()}, IMPORT_THE_EXECUTABLE,
+                         f"imports of record.py at {found}. Fix: import the module that owns the name, or lower "
+                         f"the number in IMPORT_THE_EXECUTABLE when one is gone")
+
+    def test_every_way_to_import_it_is_seen(self):
+        for text in ("import record", "import json, record as r", "from record import write",
+                     "def f():\n    import record", "import importlib\nimportlib.import_module('record')",
+                     "__import__('record')"):
+            self.assertEqual(len(imports_of(ast.parse(text), "record")), 1, text)
+        self.assertEqual(imports_of(ast.parse("import record_text\nfrom record_text import clip"), "record"), [])
+
+    def test_the_record_s_own_modules_load_without_it(self):
+        # In a process of its own: here another test has loaded record.py already.
+        for module in ("record_text", "record_schema", "record_io", "refusals", "boxes.store", "history_model",
+                       "pull_set", "set_store"):
+            code = f"import sys; sys.path.insert(0, {str(SCRIPTS)!r}); import {module}; print('record' in sys.modules)"
+            r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+            self.assertEqual((r.returncode, r.stdout.strip()), (0, "False"), f"{module}: {r.stderr[-500:]}")
+
+
+# The modules record.py was split into, whose names a test may swap for a stand-in.
+SWAPPED = ("record", "record_io", "record_schema", "record_text", "refusals")
+
+
+def swaps(tree: ast.Module) -> list[tuple[str, str, int]]:
+    """(module, name, line) of each name of SWAPPED a test replaces: `patch.object(record_io, "now", ...)`, or
+    `record_io.utcnow = ...`."""
+    alias = {a.asname or a.name: a.name for n in ast.walk(tree) if isinstance(n, ast.Import)
+             for a in n.names if a.name in SWAPPED}
+    out = []
+    for n in ast.walk(tree):
+        if (isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Store) and isinstance(n.value, ast.Name)
+                and n.value.id in alias):
+            out.append((alias[n.value.id], n.attr, n.lineno))
+        elif (isinstance(n, ast.Call) and ast.unparse(n.func).endswith("patch.object") and len(n.args) > 1
+              and getattr(n.args[0], "id", "") in alias and isinstance(n.args[1], ast.Constant)):
+            out.append((alias[n.args[0].id], n.args[1].value, n.lineno))
+    return out
+
+
+class ASwapReachesItsCallers(unittest.TestCase):
+    """A test that swaps a name somewhere its callers do not read it swaps nothing, and still passes. So a name
+    is swapped in the module that defines it, and every file calls it there (`record_io.write(...)`): one that
+    took it with `from record_io import write` would keep the real one."""
+
+    def test_a_swapped_name_is_read_where_it_is_swapped(self):
+        files = [f for f in sorted(SKILLS.glob("eval-*/**/*.py")) if "node_modules" not in f.parts]
+        trees = {f.relative_to(SKILLS).as_posix(): ast.parse(f.read_text()) for f in files}
+        have = {m: {n for n, _ in defined(trees[f"eval-loop/scripts/{m}.py"], set())} for m in SWAPPED}
+        taken: dict[tuple[str, str], list[str]] = {}
+        for rel, tree in trees.items():
+            for n in ast.walk(tree):
+                if isinstance(n, ast.ImportFrom) and n.module in SWAPPED:
+                    for a in n.names:
+                        taken.setdefault((n.module, a.name), []).append(rel)
+        found, seen = [], 0
+        for rel, tree in trees.items():
+            for module, name, line in swaps(tree) if rel.endswith("_test.py") else []:
+                seen += 1
+                if name not in have[module]:
+                    found.append(f"{rel}:{line} swaps {module}.{name}, which {module}.py does not define")
+                elif taken.get((module, name)):
+                    found.append(f"{rel}:{line} swaps {module}.{name}, and {', '.join(taken[module, name])} imported "
+                                 f"the real one by name")
+        self.assertGreater(seen, 200)
+        self.assertEqual(found, [], "swap it in the module that defines it, and call it as <module>.<name>")
 
 
 if __name__ == "__main__":

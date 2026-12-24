@@ -95,20 +95,60 @@ const succeeds = (args, cwd) => {
   }
 };
 
+const hasRef = (ref, cwd) =>
+  succeeds(["rev-parse", "--verify", "--quiet", ref], cwd);
+
+/**
+ * The ref holding `release/<version>`'s first-parent line, fetching it when
+ * the checkout lacks it, or null. The repository may delete a head branch once
+ * its PR merges, so a landed release branch can be gone from origin by the
+ * time its release is planned. Then the landing PR's head, `refs/pull/<pr>/head`,
+ * which GitHub freezes at the merge, stands in for it, and `landingProblem`
+ * accepts it only when it is exactly the merge's second parent. Reading a log
+ * may therefore fetch from origin and write under `refs/remotes/origin/`.
+ */
+function landedBranchRef(version, pr, cwd) {
+  const fetched = (from, to) =>
+    hasRef(to, cwd) ||
+    (succeeds(
+      ["fetch", "--quiet", "--no-tags", "origin", `+${from}:${to}`],
+      cwd,
+    ) &&
+      hasRef(to, cwd));
+  const branch = `refs/remotes/origin/release/${version}`;
+  if (fetched(`refs/heads/release/${version}`, branch))
+    return { ref: branch, pull: false };
+  const head = `refs/remotes/origin/pull/${pr}/head`;
+  if (pr && fetched(`refs/pull/${pr}/head`, head))
+    return { ref: head, pull: true };
+  return null;
+}
+
 /**
  * Why merge `sha` of `parents` is not the landing of `release/<version>`, or
- * null when it is: its second parent is on the
- * branch's first-parent line as fetched, is not already on main, and the merge
- * adds no content of its own.
+ * null when it is: its second parent is on the branch's first-parent line as
+ * fetched (or, with the branch gone, is its landing PR's head exactly), is not
+ * already on main, and the merge adds no content of its own.
  */
-function landingProblem(sha, parents, version, cwd) {
+function landingProblem(sha, parents, version, pr, cwd) {
   const [main, branch] = parents;
-  const ref = `refs/remotes/origin/release/${version}`;
-  if (!succeeds(["rev-parse", "--verify", "--quiet", ref], cwd))
-    return `origin/release/${version} is not fetched`;
-  const line = git(["rev-list", "--first-parent", ref], cwd).split("\n");
-  if (!line.includes(branch))
-    return `its second parent is not on origin/release/${version}'s first-parent line`;
+  const found = landedBranchRef(version, pr, cwd);
+  if (!found)
+    return pr
+      ? `release/${version} is not on origin and PR #${pr}'s head could not be fetched`
+      : `origin/release/${version} is not fetched`;
+  if (found.pull) {
+    // A pull ref is not protected the way release/* is: anyone can open a PR,
+    // so only its exact head, the commit the merge took, proves the landing.
+    if (git(["rev-parse", found.ref], cwd).trim() !== branch)
+      return `PR #${pr}'s head is not its second parent`;
+  } else {
+    const line = git(["rev-list", "--first-parent", found.ref], cwd).split(
+      "\n",
+    );
+    if (!line.includes(branch))
+      return `its second parent is not on origin/release/${version}'s first-parent line`;
+  }
   if (succeeds(["merge-base", "--is-ancestor", branch, main], cwd))
     return "its second parent is already on main";
   let merged;
@@ -141,7 +181,8 @@ function landingRange(sha, parents, subject, cwd) {
   const m = LANDING_SUBJECT.exec(subject);
   const version = m && RELEASE_BRANCH.exec(m[1] ?? m[2])?.[1];
   if (!version) return null;
-  const problem = landingProblem(sha, parents, version, cwd);
+  const pr = /^Merge pull request #(\d+) /.exec(subject)?.[1];
+  const problem = landingProblem(sha, parents, version, pr, cwd);
   if (problem) {
     const message = `${sha} names release/${version} but is not its landing: ${problem}. It reads as one commit, not the branch's PRs.`;
     // Set on the release paths (release.yml, release-gates.yml), so a release

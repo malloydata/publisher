@@ -50,8 +50,8 @@ the owner's rule about where a table may be built. It is not yours to change.
    would make the grain too fine, or group by too many different fields for
    one grain: write `#(materialize)` on the source as it is written.
 3. One view or named query, called as written, takes most of the time: write
-   `#(materialize)` on that view or query (`#@ persist` is deprecated, and
-   with a key fails the load). It answers only a call of that view or query as written. A view or
+   `#(materialize)` on that view or query (`#@ persist` is retired and fails
+   the load as `persist-retired`). It answers only a call of that view or query as written. A view or
    query whose result nests, reaches a row-level gate or reads a given is
    never built: the `malloy-materialization` skill's
    `reference/annotation.md`. `simulate` proposes this form for each slow
@@ -61,6 +61,13 @@ the owner's rule about where a table may be built. It is not yours to change.
    changes the model's shape (`changes_shape: true`), and the report prints
    the lines to add.
 4. Never `#(extract)` here.
+5. A full copy (2) is not proposed when it would hold over a million rows and
+   no query reads a tenth of them: a query that reads a day of a large table
+   live would scan the whole copy. `simulate --count-rows` counts what each
+   query reads and prints the figures. Store a rollup, or a source holding only
+   the rows the queries read.
+6. A measure that reads one stored row, or null, is a lookup, not a distinct
+   count: improve-latency.md, "Lookup models".
 
 All three fall back to a live query when the table cannot answer, so a wrong
 pick is slow, not broken. Never stop at "no rollup can answer these queries":
@@ -111,7 +118,7 @@ rewrite and fall back to live. Propose an extract only when every check above
 holds and it is faster, or equally fast with a lower `scan_ratio`.
 
 **In every mode, never write** `storage=` (retired: a host refuses a version
-that adds it), `#@ persist` anywhere (deprecated), or `#@ preaggregate`. Improve mode
+that adds it), `#@ persist` anywhere (retired: `persist-retired`), or `#@ preaggregate` (retired: `preaggregate-retired`). Improve mode
 and `simulate --candidate` refuse an edit that adds any of the three.
 
 **When nothing passes, propose nothing.** Say which check failed for each
@@ -219,6 +226,14 @@ is never chosen.
   compared.
 - Every number says how it is known: **exact** (counted), **predicted**
   (estimated by the simulator) or **not knowable** here.
+- **The fastest this connection answers.** Every replay times a query that
+  reads no rows and prints the faster of it and the fastest repeat, beside the
+  target. No table makes a query faster than that. When it is over half the
+  target, `query-replay` warns: raise the target or make the connection
+  faster, rather than build a table.
+- **Too noisy to rank by.** When a query's repeats range over more than half
+  its typical time (and more than `min_delta_ms`), the replay names it and
+  the `--repeats` to use. Replay with that many before choosing an option.
 
 ### The keep rule
 

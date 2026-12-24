@@ -64,6 +64,11 @@
    "nobody": "Nobody"
   },
   "awaiting_signoff": "awaiting sign-off: its golden's fixed part changed since the run began",
+  "confirmed": {
+   "both": "a query on the model and one on the raw data gave the value, and another agent checked it",
+   "model": "a query on the model gave the value and another agent checked it; no raw data query gave it",
+   "raw": "a query on the raw data gave the value and another agent checked it; no query on the model gave it"
+  },
   "default_unclear_policy": "answer_and_state",
   "failure_groups": {
    "X1": "Search did not return a field that exists",
@@ -194,7 +199,8 @@
    "another_definition": "Another definition",
    "another_population": "Another population",
    "outside_tolerance": "Just outside the tolerance",
-   "statement_left_out": "A required statement left out"
+   "statement_left_out": "A required statement left out",
+   "unfinished": "No answer was written"
   }
  },
  "gates": {
@@ -227,7 +233,7 @@
   "needs_review_because": {
    "disagreed": "two ways of working out the answer give different values; both are kept until someone says which is right, and why",
    "held": "the repair agent could not settle it during a run",
-   "unchecked": "no truth model checked it"
+   "unchecked": "no query gave its value where it could be checked, or the agent that checked it called it wrong or could not tell (`confirmation` in its gold/ record says why)"
   },
   "scored": [
    "verified",
@@ -593,6 +599,11 @@
     "fix": "say on each of the two which rows it counts; or publish one (index.malloy); a joined field served only under its own source takes a dimension on the source people query",
     "owner": "model",
     "words": "the same field on another source was served in its place"
+   },
+   "value_not_returned": {
+    "fix": "index the readable name people say, when the model has one, beside the code. Then check that the name selects the same rows as the code, that a search by the code still works, and that a name two things share does not silently pick one",
+    "owner": "model",
+    "words": "the field came back, and the stored value a right answer filters on did not"
    }
   },
   "cut": {
@@ -745,6 +756,7 @@
   "rerun": "the questions the keep rule asked to rerun"
  },
  "status_words": {
+  "blocked": "blocked",
   "done": "done",
   "dropped": "tried, not kept",
   "kept": "kept",
@@ -765,6 +777,7 @@
   "blocked": "it was blocked and needs a person",
   "budget_reached": "the budget was reached",
   "check_invalid": "the check came out invalid",
+  "crashed": "a command of the loop failed with an error of its own",
   "golden_audit_skipped": "no transcript to audit, so nobody checked the held-out goldens",
   "golden_read": "the golden audit found a call that names a place a held-out golden is kept",
   "logs_unreadable": "the logs could not be read",

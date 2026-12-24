@@ -304,7 +304,7 @@ const SD_ENVIRONMENT_DIR = /^service\/environment\//;
 const SD_VERSION_SLOT = "service/environment/version_slot.ts";
 const SD_ENVIRONMENT_DIR_INDEX = "service/environment";
 // What a file outside service/environment/ may import from it.
-const SD_ENVIRONMENT_PUBLIC = new Set([
+export const SD_ENVIRONMENT_PUBLIC = new Set([
    SD_ENVIRONMENT_DIR_INDEX,
    "service/environment/environment",
    "service/environment/package_node",
@@ -332,9 +332,9 @@ const isRootLeaf = (m) => !m.includes("/") && !SD_ROOT_ENTRY_POINTS.has(m);
 // server's reorganisation for usecases/ and the root (duckdb_fatal.ts and
 // http_retry.ts, root leaves every layer reads).
 const DOMAIN_ROOT_FILES = new Set(["duckdb_fatal.ts", "http_retry.ts"]);
-const isDomainFile = (f) =>
+export const isDomainFile = (f) =>
    /^(service|usecases)\//.test(f) || DOMAIN_ROOT_FILES.has(f);
-const IMPORT_DIRECTION_RULES = [
+export const IMPORT_DIRECTION_RULES = [
    // R21: a module's internals are its own (module_public.mjs).
    MODULE_PUBLIC_RULE,
    {

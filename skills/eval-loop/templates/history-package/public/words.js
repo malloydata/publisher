@@ -71,7 +71,7 @@ export const GLOSSARY = [
   { term: 'Keep rule', get plain() { return `A quality change is kept only when the working questions, taken together, come out right more often with it, and no holdout question that passed every try before starts to fail; losing a working question that passed every try before needs a written reason from the agent running the loop. ${latencyKeepWords()}` } },
   { term: 'Focus questions', match: ['focus'], plain: 'A smaller list of questions a change is measured on: its targets, plus a sample of questions that already passed, to catch breakage.' },
   { term: 'Baseline', plain: 'One change’s own before: the measurement of the model without it, that the measurement with it is compared against.' },
-  { term: 'Before', plain: 'On the Overview, Quality and Latency pages: the first measurement in this record. Anywhere else it names what it is before: “before Quality change 2” is the model that change started from.' },
+  { term: 'Before', plain: 'For answers right: the newest earlier measurement that asked the same questions with the same goldens as the latest, and could score the same ones. For query time: the first replay in this record. Anywhere else it names what it is before: “before Quality change 2” is the model that change started from.' },
   { term: 'After', plain: 'One change’s own after: the measurement taken with it in place, compared against the one before it.' },
   { term: 'Step', match: ['steps'], plain: 'One thing a run did: start a workflow, take a measurement, run a command. “No end recorded” means the run never said the step ended.' },
   { term: 'Workflow', match: ['workflows'], plain: 'A named procedure a run follows, such as measure-quality, improve-quality or review-set. A run may follow several.' },
@@ -333,6 +333,10 @@ export const tokenWords = (read, written) => (count(read) === null && count(writ
 export const pct = (x) => `${Math.round(Number(x) * 100)}%`
 /** "9 of 10"; null when there is no first number. */
 export const of = (v, n) => (v === null || v === undefined ? null : n === null || n === undefined ? `${v}` : `${v} of ${n}`)
+/** A check's two tries, each "9 of 11": over the questions it could score, as each try's own page counts them. */
+export const checkTries = (k) => [k.passed_a, k.passed_b].map((v) => of(v, k.cases == null ? null : k.cases - (k.no_golden || 0)) ?? '?')
+/** The questions of a check no try answered, as they have no verified golden; null with none. */
+export const checkLeftOut = (k) => (k.no_golden ? `${k.no_golden} of its ${plural(k.cases, 'question')} ${k.no_golden === 1 ? 'is left out: it has' : 'are left out: they have'} no verified golden` : null)
 /** "49% to 97%" for a stored range; "" for none. */
 export const range = (low, high) => (low === null || low === undefined ? '' : `${pct(low)} to ${pct(high)}`)
 /** "70 to 75 of 82" for the two runs of a check, or "70 of 82" when they agree. */
@@ -407,7 +411,7 @@ export const isTrue = (v) => v === true || v === 'true'
 /** Whether a search hit came back for none of the search's targets: its stored `matched`. */
 export const hitUnmatched = (h) => !isTrue(h?.matched)
 
-// The gates R candidate went past (record.py's CANDIDATE_GATES), in words, as rules.json says them (record.py GATE_WORDS).
+// The gates R candidate went past (refusals.CANDIDATE_GATES), in words, as rules.json says them (refusals.GATE_WORDS).
 export const GATE_WORDS = new Proxy({}, { get: (_, k) => RULES?.gates?.[k] })
 /** "1 of 3 tries, 1 neither right nor wrong": the tries a question was wrong, from a decision row's `fails` (wrong) and `failed` (every try
  * that did not pass, an unsure judge included, which is neither right nor wrong). */
@@ -625,7 +629,7 @@ export function notScored(q, latest) {
   const why = reviewBecause(because) || 'a person has to decide its golden'
   if (q.effective_status === 'needs_review' && because === 'held') return { why, todo: `Read why below${g.repair?.reason ? ` (“${g.repair.reason}”)` : ''}. Then decide it: reword or retire it with the review-set workflow, or let an agent decide (ask your agent to run the repair agent on this question with \`R repair --decide\`; it records that it chose).` }
   if (q.effective_status === 'needs_review') return { why, todo: 'Read the golden below. If it is right, accept it with the review-set workflow (`R review --accept`); if not, reject it (`R review --reject`). An accepted golden is scored from the next run on.' }
-  return { why: disagreed ? 'the two ways of deriving its answer disagreed, so no golden was trusted' : 'nobody has checked its golden (it is provisional)', todo: 'A provisional golden is scored only once a new revision of it is derived and verified. No workflow does that yet for a question already in the set: ask for it to be derived again, or retire the question with the review-set workflow (`R review --retire`) so runs stop listing it.' }
+  return { why: disagreed ? 'the queries for its answer disagreed, so no golden was trusted' : 'nobody has checked its golden (it is provisional)', todo: 'A provisional golden is scored only once a new revision of it is derived and verified. No workflow does that yet for a question already in the set: ask for it to be derived again, or retire the question with the review-set workflow (`R review --retire`) so runs stop listing it.' }
 }
 
 // ---- Did search find what each answer needed (score_rules.SEARCH_SPLIT) ----
@@ -827,11 +831,14 @@ function candidateCounts(cands) {
 const list = (x) => (Array.isArray(x) ? x : [])
 /** Whether a run recorded nothing: no check, replay, candidate, log sample or simulated option. */
 export const recordedNothing = (w) => !w.checks_total && !w.measurements_taken && !w.samples && !w.options_scored && !list(w.candidates).some((c) => c.candidate_id)
+/** Whether a run's kind of work is blocked by an error a person must clear (runs.malloy is_blocked): it still waits,
+ * or it was ended with the reason `blocked`. Such a run is never folded away as one that stopped early. */
+export const isBlocked = (k) => k?.status === 'blocked' || (k?.status === 'stopped' && k?.reason === 'blocked')
 /** A run that ended without doing anything: it recorded nothing, is not running, and no workflow of it ended done. */
 /** A run has a step that still reads running: one its facts counted (steps_running), whose stored deadline
  * (running_until, loop_rules.step_deadlines) has not passed. Past it, that step reads lost with no other write. */
 export const stillRunning = (w, now = Date.now()) => Number(w?.steps_running) > 0 && !(w?.running_until && new Date(w.running_until).getTime() <= now)
-export const stoppedEarly = (w) => recordedNothing(w) && !stillRunning(w) && !(w.workflows_done > 0 && !list(w.kinds).some((k) => ['stopped', 'lost'].includes(k.status)))
+export const stoppedEarly = (w) => recordedNothing(w) && !stillRunning(w) && !list(w.kinds).some(isBlocked) && !(w.workflows_done > 0 && !list(w.kinds).some((k) => ['stopped', 'lost'].includes(k.status)))
 /**
  * A run's latest quality measurement in Score's one line, for a run with no check of two tries (a quick one): "one
  * measurement, not a check of two tries, so no number over time: 11 of 12 right; ...". `ms` are its measurement
@@ -851,9 +858,12 @@ export function measuredOnce(ms) {
 export function runOutcome(w, change = {}) {
   const kinds = list(w.kinds)
   const cands = list(w.candidates).filter((c) => c.candidate_id)
-  const stops = kinds.filter((k) => k.status === 'stopped' || k.status === 'lost')
+  const stops = kinds.filter((k) => k.status === 'blocked' || k.status === 'stopped' || k.status === 'lost')
+  const blocked = stops.find(isBlocked)
+  const blockedBy = blocked ? String(blocked.reason_why || blocked.reason_label || 'it recorded no reason').replace(/\.$/, '') : null
   if (recordedNothing(w)) {
     if (stillRunning(w)) return 'Still running: nothing is recorded yet.'
+    if (blocked) return `Blocked: ${blockedBy}.`
     if (stops.length) return stops[0].status === 'lost' ? 'Stopped early: it was cut off before it recorded anything.' : `Stopped early: ${stops[0].reason_label || 'it recorded no reason'}.`
     return w.workflows_done ? 'Finished. It recorded no measurement and tried nothing.' : 'Stopped early: it recorded nothing.'
   }
@@ -879,7 +889,7 @@ export function runOutcome(w, change = {}) {
   else if (w.samples && !out.length) out.push('read the logs and picked no new question')
   const changed = cands.some((c) => resultOf(c.status) === 'kept' || c.status === 'predicted')
   const tried = improved('improve_quality') || improved('improve_latency')
-  const tail = stillRunning(w) ? ' Still running.' : !stops.length ? '' : stops[0].status === 'lost' ? ` Then it was cut off: ${lower1(stops[0].kind_label)} never recorded an end.` : ` Then it stopped: ${stops[0].reason_label || 'it recorded no reason'}.`
+  const tail = stillRunning(w) ? ' Still running.' : blocked ? ` Then it was blocked: ${blockedBy}.` : !stops.length ? '' : stops[0].status === 'lost' ? ` Then it was cut off: ${lower1(stops[0].kind_label)} never recorded an end.` : ` Then it stopped: ${stops[0].reason_label || 'it recorded no reason'}.`
   return `${tried && !changed && !stillRunning(w) ? 'Nothing kept: ' : ''}${cap1(out.join('; ')).replace(/^./, (x) => (tried && !changed && !stillRunning(w) ? x.toLowerCase() : x))}.${tail}`
 }
 
@@ -1012,7 +1022,7 @@ export const settledWords = (at) => (at ? cap1(RULES?.search?.settled?.[at] || '
 export const KEPT_AT_SEARCH = 'search_gain_held'
 export const KEPT_BY_KEEP_RULE = 'keep_rule_held'
 export const KEPT_NOT_BY_SCORE = [KEPT_AT_SEARCH, 'search_rule_held', 'confirm_held']
-// What a trigger of the keep rule asked the conductor to judge (record.EXPLAIN_TRIGGERS).
+// What a trigger of the keep rule asked the conductor to judge (record_schema.EXPLAIN_TRIGGERS).
 /** Each trigger that asks for a written reason, in words, as rules.json says them. */
 export const TRIGGER_WORDS = new Proxy({}, { get: (_, k) => RULES?.triggers?.[k] })
 /**
@@ -1060,7 +1070,7 @@ export function groupTries(rows) {
 }
 /** "72 of 82 right, measured in 2 parts". */
 export const tryWords = (t) => `${of(t.passed, t.questions) ?? 'Not scored'}${t.passed == null ? '' : ' right'}, measured in ${plural(t.parts.length, 'part')}`
-/** Whether stored text was cut when it was stored (record.py's CUT mark). */
+/** Whether stored text was cut when it was stored (record_text.CUT). */
 export const wasCut = (text) => / \[…\]$/.test(String(text || ''))
 
 // ---- The three stories: traffic, quality over time, latency over time ----
@@ -1226,9 +1236,35 @@ export function missWords(a, issues = []) {
     : owner === 'The package’s guide' ? 'Yes: a change to the guide the package ships, in the model’s repository, can aim at it.'
     : owner === 'Search' ? 'Not by a change to the model alone: search ranked what it needed too low.'
     : 'Not by a change to the model: the agent chose wrong.'
-  // The failure groups Diagnose named for it (the framework's list, rules.json failure_groups), each once.
-  const groups = [...new Set((issues || []).map((i) => failureGroupWords(i.failure_group)).filter(Boolean))]
-  return { split: a.split, what, owner, act, groups }
+  return { split: a.split, what, owner, act, cause: causeWords(issues, HELD_OUT_SPLITS.includes(a.split)) }
+}
+/**
+ * Why a question failed, as Diagnose found it: its failure group in the framework's words and what the finding is
+ * about ("A business definition is missing from the model: summer."), each once. `issues` are the diagnosis's rows for
+ * the question in one measurement. A term the judge flagged is left out beside a diagnosed cause: it says the same
+ * thing with less. A held-out question's says the group alone. '' with no finding.
+ */
+export function causeWords(issues, heldOut = false) {
+  const all = issues || []
+  const found = all.filter((i) => i.code !== 'UNDEFINED-TERM')
+  return [...new Set((found.length ? found : all).map((i) => {
+    const why = i.code === 'UNDEFINED-TERM' ? GAP_WORDS[i.code] : failureGroupWords(i.failure_group) || GAP_WORDS[i.code]
+    const about = heldOut ? '' : String(i.subject || '').trim().replace(/^term:\s*/i, '')
+    return why ? `${why}${about ? `: ${about}` : ''}.` : null
+  }).filter(Boolean))].join(' ')
+}
+/**
+ * The cause of each question a change aimed at: from the newest measurement diagnosed before the change was tried, as
+ * a map qid -> causeWords. `issues` are the run's; `startedAt(run_id)` says when a measurement started.
+ */
+export function causesBefore(issues, triedAt, startedAt) {
+  const at = (r) => String(startedAt(r.run_id) || '')
+  const before = (issues || []).filter((i) => at(i) && at(i) < String(triedAt || ''))
+  return new Map([...new Set(before.map((i) => i.qid))].map((qid) => {
+    const mine = before.filter((i) => i.qid === qid)
+    const newest = mine.map(at).sort().at(-1)
+    return [qid, causeWords(mine.filter((i) => at(i) === newest))]
+  }))
 }
 /**
  * The rows of a measurement's misses, each with missWords: `parts` is [[misses, issues], ...], one pair per part of a
@@ -2046,10 +2082,13 @@ export function replaysCard(first, latest) {
 /**
  * Latency › Options simulated: the newest chosen set, and its forecast against what was measured, both of the number
  * it was chosen on (`k`: 'p95' for the slowest 5%, 'p50' for the typical query). `changeName` names the set by the change
- * that chose it ("Latency change 3").
+ * that chose it ("Latency change 3"). With no set chosen yet (`o` null), it counts the newest simulation's sets.
  */
 export function optionsCard(o, scored, measured, k = 'p50', changeName = null) {
-  if (!o) return { numbers: [], say: 'No set of tables has been simulated yet.' }
+  if (!o) {
+    return scored ? { numbers: [['Simulated', plural(scored, 'set of tables', 'sets of tables')], ['Chosen', 'none yet']], say: 'The simulator scored them, and no change has written one yet. Open it for each set and its forecast.' }
+      : { numbers: [], say: 'No set of tables has been simulated yet.' }
+  }
   const metric = k === 'p95' ? 'slowest 5%' : 'typical query'
   const f = secsChange(o[`${k}_before_ms`], o[`${k}_after_ms`])
   return { numbers: [['Chosen', changeName ? `${changeName}’s tables` : o.option], [`Forecast, ${metric}`, f || 'none'], ['Measured', measured || 'not yet']],
@@ -2496,8 +2535,12 @@ export function queryRunLine(q) {
 export const NEEDS_HUMAN = 'The judges disagreed, or were not sure enough, so the answer is left for a person to check. Until one does, it is neither right nor wrong: left out of the share right.'
 /** "81 right + 1 left for a person + 6 wrong = 88". */
 export const addsUpLine = ({ parts, total }) => `${parts.map((p) => p.text).join(' + ')} = ${total}`
-/** Why an answer that was not right went wrong, in one line, from what search returned for it. */
-export function notRightReason(a) {
+/**
+ * Why an answer that was not right went wrong: the cause Diagnose found (causeWords), then what search returned for it.
+ * With a cause, a question search had no field for says the cause alone: the search line only repeats it.
+ */
+export function notRightReason(a, cause = '') {
+  if (cause) return [cause, searchSide(a) === 'missed' || searchSide(a) === 'found' ? `${notRightReason(a)}.` : ''].filter(Boolean).join(' ')
   const g = String(a?.retrieval_group || '')
   if (g.startsWith('missed')) return 'A field was never returned'
   if (g.startsWith('found')) return 'Its calls returned the fields'
@@ -2650,9 +2693,13 @@ export function rubricParts(rubric) {
   if (!notes && !readings.length && !traps.length && !tolerance) return null
   return { notes: notes || null, readings, tolerance: tolerance ? `A figure is right ${tolerance}.` : null, traps }
 }
+/** How an agent that did not write a right answer confirmed it, from `verified_by` (golden_rules.VERIFIED_BY_CONFIRMED). Null when none did. */
+const confirmedLine = (r) => (Object.values(RULES?.framework?.confirmed || {}).includes(r?.verified_by) ? `${r.verified_by[0].toUpperCase()}${r.verified_by.slice(1)}.` : null)
+/** What gave a verified golden's value, for a table's cell: the model, the raw data, or both. Empty when no query did, or the row does not say. */
+export const restsOnWords = (by) => ({ model: 'The model', raw: 'The raw data', both: 'The model and the raw data' })[Object.entries(RULES?.framework?.confirmed || {}).find(([, words]) => words === by)?.[0]] || ''
 /** How the right answer was worked out, in one sentence: `agree` is whether the two ways returned the same rows. */
 export const workedOutLine = (agree) => (agree === true ? 'Worked out two ways from the raw data, without the model. Both agree.'
-  : agree === false ? 'Worked out two ways from the raw data, without the model, and the two disagree.' : 'Worked out from the raw data, without the model.')
+  : agree === false ? 'Worked out two ways from the raw data, without the model, and the two disagree.' : 'Worked out with one query.')
 /**
  * Whether a golden revision's two ways agreed, as a page may say it: true or false only when the second query is
  * stored with the revision, so "two ways ... Both agree" never stands above a second way with no query. A row that
@@ -2678,22 +2725,22 @@ export function askedAgainLine(targets) {
 // whether they agreed (true, false, or null when that is not stored).
 const CHECKED_BY_RAW = { true: 'Two queries on the raw data, without the model, check it. Both agree.', false: 'Two queries on the raw data, without the model, check it, and the two disagree.', null: '' }
 const UNDER_A_DEFINITION = { true: 'Under that definition, the value was worked out two ways from the raw data, without the model. Both agree.',
-  false: 'Under that definition, the value was worked out two ways from the raw data, without the model, and the two disagree.', null: 'Under that definition, the value was worked out from the raw data, without the model.' }
+  false: 'Under that definition, the value was worked out two ways from the raw data, without the model, and the two disagree.', null: 'Under that definition, the value was worked out with one query.' }
 /**
  * Under a right answer's value: who settles it, each definition it rests on that the model does not hold with where it
- * comes from, and what the queries on the raw data did. `r` is a golden revision (golden_history: `authority`, `agree`,
+ * comes from, and how it was confirmed (confirmedLine), or what a repair's two queries on the raw data did. `r` is a golden revision (golden_history: `authority`, `agree`,
  * `golden_json`); `conventions` are the set's (set.json). The data settles a golden that states no authority, or the
- * data: then the two derivations are the whole story, in workedOutLine's words. Any other names its authority
+ * data: then how it was checked is the whole story. Any other names its authority
  * (golden_rules.AUTHORITIES) and, for a business definition, its attested source: it never reads as raw data alone.
  */
 export function settledLines(r, conventions = []) {
   const who = authorityWords(r?.authority)
-  if (!who || r.authority === 'data') return [workedOutLine(agreeShown(r))]
+  if (!who || r.authority === 'data') return [confirmedLine(r) ?? workedOutLine(agreeShown(r))]
   const golden = (typeof r.golden_json === 'string' ? parse(r.golden_json) : r.golden_json) || {}
   const given = (Array.isArray(golden.definitions) ? golden.definitions : []).filter((d) => d && d.term && d.source !== 'model')
   const terms = restsOn({ definitions: given }, [], conventions).map((t) => `${t.term}: ${t.text}`)
   const agree = String(agreeShown(r))
-  const derived = r.authority === 'nobody' ? 'A right answer says which reading it took.' : r.authority === 'business_definition' ? UNDER_A_DEFINITION[agree] : CHECKED_BY_RAW[agree]
+  const derived = r.authority === 'nobody' ? 'A right answer says which reading it took.' : confirmedLine(r) ?? (r.authority === 'business_definition' ? UNDER_A_DEFINITION[agree] : CHECKED_BY_RAW[agree])
   return [`Who settles it: ${lowerFirst(who)}.`, ...terms, derived].filter(Boolean)
 }
 
@@ -2831,8 +2878,9 @@ export function leftLive(rows) {
 }
 
 // ---- First and latest: the one before and after of the Overview, Quality and Latency pages ----
-// "Before" is the first full measurement in the record, "after" the latest, both of the model people use
-// (history.malloy quality_history and latency_history). A measurement's answers right are its questions right on
+// Query time: "before" is the first replay in the record, "after" the latest (history.malloy latency_history). Answers
+// right: "after" is the latest measurement and "before" the one it may be compared with, the newest earlier one of the
+// same questions and goldens, with the same questions scored (quality_history compared_with). The model says which: nothing here works it out. A measurement's answers right are its questions right on
 // EVERY try, whole, with each try's own count one line away: a question right on one try and wrong on another is a
 // failure the loop fixes, never half a point. One improve run's own before and after is named with the run.
 /** A count as it is said: "81"; one decimal for a number that is not whole ("3.5 turns each"). Null for none. */
@@ -2857,6 +2905,46 @@ export function firstAndLatest(points) {
   const first = list.find((p) => isTrue(p.is_first)) || list[0]
   const latest = list.find((p) => isTrue(p.is_latest)) || list.at(-1)
   return { first, latest, n: list.length }
+}
+/**
+ * The latest measurement of a quality history and the one it is compared with: { before, latest, n }. `before` is null
+ * when no earlier one asked the same questions with the same goldens and could score the same ones (the model's `compared_with` names it). Null
+ * with no point.
+ */
+export function comparedPair(points) {
+  const f = firstAndLatest(points)
+  if (!f) return null
+  return { before: comparedPoint(points, f.latest), latest: f.latest, n: f.n }
+}
+const comparedPoint = (points, p) => (p?.compared_with ? points.find((x) => x.check_key === p.compared_with) || null : null)
+/** How the set, or which of its questions could be scored, changed at a quality point, in a few words: "the set grew from 12 to 16 questions", "3 more questions could be scored". Null when neither did. */
+export function setChangeWords(p) {
+  if (!p?.set_change) return null
+  return { grew: `the set grew from ${p.answers_before} to ${p.answers} questions`, shrank: `the set shrank from ${p.answers_before} to ${p.answers} questions`,
+    questions: 'some questions changed', goldens: 'some goldens changed', scored: scoredWords(num(p.scored_more)) }[p.set_change] || 'the record does not say whether the questions and goldens stayed the same'
+}
+const scoredWords = (n) => (n ? `${Math.abs(n)} ${n > 0 ? 'more' : 'fewer'} ${Math.abs(n) === 1 ? 'question' : 'questions'} could be scored` : 'different questions could be scored')
+/** For a change that went back to what an earlier check measured (that check is its compared_with): which check. */
+const backTo = (a) => `back to the same questions and goldens as the check of ${when(a.started_at)}`
+/**
+ * The set's newest change, under the quality headline: which checks are not compared, and why. A change that went back
+ * to an earlier check's questions and goldens names that check, the one it is compared with. Null with none.
+ */
+export function setChangeLine(points) {
+  const p = (points || []).filter((x) => x.set_change).at(-1)
+  if (!p) return null
+  const said = `${cap1(setChangeWords(p))} at the check of ${when(p.started_at)}`, a = comparedPoint(points, p)
+  return a ? `${said}, ${backTo(a)}. Those two are compared, and the checks between them are not.` : `${said}, so the checks before it are not compared with it.`
+}
+/**
+ * What the newest kept edit did, and the two checks that show it: "With Quality change 1: 15 of 16 right, against 13 of
+ * 16 before it, on the same questions and goldens (the checks of Dec 13, 01:00 and Dec 13, 03:00)." Null with none.
+ */
+export function keptEditLine(points) {
+  const p = (points || []).filter((x) => isTrue(x.edit_between)).at(-1)
+  const a = comparedPoint(points, p)
+  if (!a) return null
+  return `${String(p.state_label).split(':')[0]}: ${countText(p.right_every)} of ${p.answers} right, against ${countText(a.right_every)} of ${a.answers} before it, on the same questions and goldens (the checks of ${when(a.started_at)} and ${when(p.started_at)}).`
 }
 /**
  * A measurement is all its tries; its number is the questions right on every one of them. These say which runs a measurement's tries are (a
@@ -2940,57 +3028,60 @@ export function measurementScoreLine(rows) {
 }
 /**
  * The quality headline's words: { first, latest } each "74 of 88", the questions right on EVERY try of the
- * measurement, and the sentence's other parts. With one measurement, `latest` alone. Null with none.
+ * measurement, and the sentence's other parts. `first` is the measurement the latest may be compared with
+ * (comparedPair). With none, `latest` alone: a number on other questions is never set beside it. "Went from" is said
+ * only when a kept edit came between the two. Null with none.
  */
 export function qualityHeadWords(points) {
-  const f = firstAndLatest(points)
+  const f = comparedPair(points)
   if (!f) return null
   const said = (p) => `${countText(p.right_every)} of ${p.answers}`
-  if (f.n === 1 || f.first === f.latest) return { only: true, latest: said(f.latest), parts: ['Answers right: ', ' at the only measurement so far.'] }
-  return { first: said(f.first), latest: said(f.latest), parts: ['Answers right went from ', ' at the first measurement to ', ' at the latest.'] }
+  if (!f.before) return { only: true, latest: said(f.latest), parts: ['Answers right: ', f.n === 1 ? ' at the only measurement so far.' : ' at the latest measurement.'] }
+  return { first: said(f.before), latest: said(f.latest), parts: isTrue(f.latest.edit_between) ? ['Answers right went from ', ' to ', ', on the same questions and goldens.']
+    : ['Answers right: ', ' at the check before and ', ` at the latest, on the same questions and goldens${f.latest.edit_between == null ? '' : ', with no change kept between them'}.`] }
 }
 /** The rule the headline counts by, said where each try's own count is shown. */
 export const RIGHT_EVERY_TRY = 'A question counts as right only when every try got it right.'
 /**
  * The small line under the quality headline: the rule, then each try's own count: "A question counts as right only
- * when every try got it right. Each try on its own: 81 and 74 right at first, 87 and 86 at the latest." Null when no
+ * when every try got it right. Each try on its own: 81 and 74 right before, 87 and 86 at the latest." Null when no
  * measurement had two tries.
  */
 export function qualityTriesLine(points) {
-  const f = firstAndLatest(points)
+  const f = comparedPair(points)
   if (!f) return null
-  const a = triesOf(f.first.right_tries), b = triesOf(f.latest.right_tries)
+  const a = triesOf(f.before?.right_tries), b = triesOf(f.latest.right_tries)
   const and = (t) => `${t.slice(0, -1).join(', ')} and ${t.at(-1)}`
-  if (f.first === f.latest) return b.length > 1 ? `${RIGHT_EVERY_TRY} Each try on its own: ${and(b)} right.` : null
+  if (!f.before) return b.length > 1 ? `${RIGHT_EVERY_TRY} Each try on its own: ${and(b)} right.` : null
   if (a.length < 2 && b.length < 2) return null
   const at = (t, when) => (t.length > 1 ? `${and(t)}${when}` : `${t[0] ?? 'one try'}${when}`)
-  return `${RIGHT_EVERY_TRY} Each try on its own: ${at(a, ' right at first')}, ${at(b, ' at the latest')}.`
+  return `${RIGHT_EVERY_TRY} Each try on its own: ${at(a, ' right before')}, ${at(b, ' at the latest')}.`
 }
 /**
  * The questions right on some tries and not all, under the quality headline: "Right on some tries and not all: 7
- * questions at first, 1 at the latest. Each is a failure to fix, never half a point." Null when no measurement had one.
+ * questions before, 1 at the latest. Each is a failure to fix, never half a point." Null when no measurement had one.
  */
 export function rightSomeLine(points) {
-  const f = firstAndLatest(points)
+  const f = comparedPair(points)
   if (!f) return null
-  const a = num(f.first.right_some) ?? 0, b = num(f.latest.right_some) ?? 0
+  const a = num(f.before?.right_some) ?? 0, b = num(f.latest.right_some) ?? 0
   if (!a && !b) return null
-  const said = f.first === f.latest ? plural(b, 'question') : `${plural(a, 'question')} at first, ${b} at the latest`
+  const said = !f.before ? plural(b, 'question') : `${plural(a, 'question')} before, ${b} at the latest`
   // The reading's own name (rules.json framework.series, compare_rules.SERIES_READINGS), never typed here.
   return `${framework().series.some_tries} and not all: ${said}. Each is a failure to fix, never half a point.`
 }
 /**
- * One split's line under the headline, first → latest: "Working questions: 53 → 61 of 63", in questions right on
+ * One split's line under the headline, before → latest: "Working questions: 53 → 61 of 63", in questions right on
  * every try. Null when the split has no questions. `key` is 'working' or 'holdout' (the views' column prefix).
  */
 export function splitLine(points, key) {
-  const f = firstAndLatest(points)
+  const f = comparedPair(points)
   if (!f) return null
   const n = num(f.latest[`${key}_answers`])
   if (!n) return null
   const name = key === 'working' ? 'Working questions' : 'Holdout questions'
-  const a = countText(f.first[`${key}_right_every`]), b = countText(f.latest[`${key}_right_every`])
-  return f.first === f.latest || a === null ? `${name}: ${b} of ${n}` : `${name}: ${a} → ${b} of ${n}`
+  const a = countText(f.before?.[`${key}_right_every`]), b = countText(f.latest[`${key}_right_every`])
+  return a === null ? `${name}: ${b} of ${n}` : `${name}: ${a} → ${b} of ${n}`
 }
 /** The latency headline's words, the typical query before any kept change → latest. Null with none. */
 export function latencyHeadWords(points) {
@@ -3068,7 +3159,8 @@ export function qualityPointTip(p) {
   const right = `${countText(p.right_every)} of ${n} right${triesWords(p.right_tries) ? ` on every try (${triesWords(p.right_tries)})` : ''}`
   const some = num(p.right_some) ? `${num(p.right_some)} ${lowerFirst(framework().series.some_tries)} and not all` : ''
   const splits = [num(p.working_answers) ? `Working ${countText(p.working_right_every)} of ${p.working_answers}` : null, num(p.holdout_answers) ? `Holdout ${countText(p.holdout_right_every)} of ${p.holdout_answers}` : null].filter(Boolean)
-  return [p.state_label, right, some, splits.join(' · '), isTrue(p.measured_again) ? 'The same model as the point before, measured again.' : ''].filter(Boolean)
+  return [p.state_label, right, some, splits.join(' · '), isTrue(p.measured_again) ? 'The same model as the point before, measured again.' : '',
+    p.set_change ? `${cap1(setChangeWords(p))}: not compared with the point before.` : ''].filter(Boolean)
 }
 /** What a point of the latency chart says on hover. */
 export function latencyPointTip(p) {
@@ -3077,25 +3169,37 @@ export function latencyPointTip(p) {
 /**
  * One improve run, from its first measurement to its last of the model people use: "Answers right 74 → 82 of 88",
  * or for latency "typical query 0.71 s → 0.03 s, slowest 5% 11.5 s → 2.02 s". Null when the run measured nothing.
- * `points` are the history's over_time rows; a run's own before and after are its first and last of them.
+ * `points` are the history's over_time rows; a run's own before and after are its first and last of them. For
+ * quality, "before" is the run's earliest measurement of the same questions and goldens as its last (sameSetChain), and a
+ * run whose set changed says so, and says when it changed back. Another run may have measured between two of this one's
+ * checks: which checks may be compared is followed over every point, and this run's are read from it.
  */
 export function runChange(points, workflowRunId, kind) {
   const mine = (points || []).filter((p) => p.workflow_run_id === workflowRunId)
   if (!mine.length) return null
-  const a = mine[0], b = mine.at(-1)
   if (kind === 'quality') {
+    const a = sameSetChain(points, mine)[0], b = mine.at(-1)
     const n = b.answers
+    const p = mine.slice(1).filter((x) => x.set_change).at(-1), moved = setChangeWords(p), back = comparedPoint(points, p)
     const rest = pointScoreRest(b)
-    return a === b ? `answers right ${countText(b.right_every)} of ${n}${rest ? `; ${rest}` : ''}` : `answers right ${countText(a.right_every)} → ${countText(b.right_every)} of ${n}${rest ? `; at the latest, ${rest}` : ''}`
+    const apart = moved ? `; ${moved} during the run, ${back ? backTo(back) : 'and the checks before that are not compared'}` : ''
+    return a === b ? `answers right ${countText(b.right_every)} of ${n}${rest ? `; ${rest}` : ''}${apart}` : `answers right ${countText(a.right_every)} → ${countText(b.right_every)} of ${n}${rest ? `; at the latest, ${rest}` : ''}${apart}`
   }
+  const a = mine[0], b = mine.at(-1)
   const pair = (x, y) => { const t = timesShown(x, y); return !t ? null : t[0] === t[1] ? `about the same (${t[0]})` : movedBy(x, y) === 'same' ? `about the same (${t[0]} → ${t[1]})` : `${t[0]} → ${t[1]}` }
   if (a === b) return `typical query ${secs(b.p50_ms)}, slowest 5% ${secs(b.p95_ms)}`
   return `typical query ${pair(a.p50_ms, b.p50_ms)}, slowest 5% ${pair(a.p95_ms, b.p95_ms)}`
 }
+/** A run's quality points (`mine`) that may be compared with its last one, oldest first: each point names the one before it (compared_with), which may be another run's. */
+function sameSetChain(points, mine) {
+  const chain = [mine.at(-1)]
+  for (let p = comparedPoint(points, chain[0]); p; p = comparedPoint(points, p)) if (mine.includes(p)) chain.unshift(p)
+  return chain
+}
 /** The tries behind runChange's numbers, for its hover: the rule, then each try's own count. Null for latency or one try. */
 export function runTries(points, workflowRunId) {
   const mine = (points || []).filter((p) => p.workflow_run_id === workflowRunId)
-  const t = mine.map((p) => triesOf(p.right_tries)).filter((x) => x.length > 1)
+  const t = (mine.length ? sameSetChain(points, mine) : []).map((p) => triesOf(p.right_tries)).filter((x) => x.length > 1)
   if (!t.length) return null
   return `${RIGHT_EVERY_TRY} Each try on its own: ${t.map((x) => `${x.slice(0, -1).join(', ')} and ${x.at(-1)}`).join(', then ')}.`
 }

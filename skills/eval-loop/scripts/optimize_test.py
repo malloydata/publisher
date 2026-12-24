@@ -9,6 +9,7 @@ and repair agent, and `record.serve_model` records which model is served.
 Every stop the paid runs hit (RUNLOG, 2026-12-10) is planted, and the run
 must reach a decision with nobody watching.
 """
+import argparse
 import contextlib
 from unittest import mock
 import datetime
@@ -16,7 +17,9 @@ import io
 import json
 import os
 import pathlib
+import subprocess
 import sys
+import time
 import unittest
 
 sys.dont_write_bytecode = True
@@ -28,6 +31,8 @@ from record_test import QIDS, TARGET, FakeEval  # noqa: E402
 import optimize  # noqa: E402
 import read_model  # noqa: E402
 import record  # noqa: E402
+import record_io  # noqa: E402
+import refusals  # noqa: E402
 
 GOLD = {"authority": "data", "kind": "scalar", "status": "verified", "value": {"n": 1}, "canonicalQuery": "run: t -> n"}
 
@@ -116,6 +121,7 @@ class OptimizeBase(record_test.Base):
     def setUp(self):
         super().setUp()
         self.fake = World(self.work)
+        self.fake.finding_code = "AMBIGUOUS"  # what the conductor's edit below fixes: a doc that names the default
         record.call = self.fake
         (self.set / "cases.jsonl").write_text("".join(
             json.dumps({"qid": q, "question": f"question {q}?", "split": "dev", "golden": GOLD}) + "\n" for q in QIDS))
@@ -205,6 +211,99 @@ class OptimizeBase(record_test.Base):
         finally:
             self.err = err.getvalue()
         return rc
+
+
+class RefusalIsNoVerdictTest(OptimizeBase):
+    """Only a decision R stored drops or keeps a candidate: a refusal ends the run with the candidate undecided."""
+
+    def not_dropped(self, candidate="1"):
+        self.assertEqual(self.state()["candidates"][candidate]["last"], "undecided")
+        self.assertNotIn("dropped", [e["event"] for e in record_io.read_rows(self.out, "candidate_event")])
+
+    def r(self, *argv, **env):
+        """A real `python3 record.py` on this run, by another command than the one that holds it."""
+        return subprocess.run([sys.executable, "-B", str(HERE / "record.py"), argv[0], "--out", str(self.out), "--set",
+                               str(self.set), "--workdir", str(self.work), *argv[1:]], capture_output=True, text=True,
+                              env={**{k: v for k, v in os.environ.items() if k != "R_HELD"}, **env})
+
+    def test_a_command_running_as_r_decide_starts_decides_nothing(self):
+        for argv in (("begin", "--task", "improve-quality", "--target", TARGET), ("measure",), ("measure",), ("check",)):
+            self.R(*argv)
+        self.R("candidate", "--targets", "q1", "--title", "t", "--why", "a second command beside optimize")
+        self.fake.serving = "candidate"
+        self.R("measure"), self.R("measure"), self.R("check")
+        before = self.state()["candidates"]["1"]
+        run = optimize.Run(argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work,
+                                              env_file=pathlib.Path("/dev/null"), budget_usd=50))
+        held = self.tmp / "held"
+        p = subprocess.Popen([sys.executable, "-B", str(HERE / "record.py"), "exec", "--out", str(self.out), "--set",
+                              str(self.set), "--", sys.executable, "-c",
+                              f"import pathlib, sys; pathlib.Path({str(held)!r}).touch(); sys.stdin.read()"],
+                             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(p.communicate)
+        for _ in range(400):
+            if held.exists() or p.poll() is not None:
+                break
+            time.sleep(.05)
+        self.assertTrue(held.exists(), "the other command did not start")
+        end = lambda line: p.poll() is None and p.communicate()  # the other command ends as optimize says anything
+        for step in (optimize.decide, optimize.after_search):
+            with mock.patch.object(run, "say", end), self.assertRaises(refusals.Refused) as e, \
+                    contextlib.redirect_stderr(io.StringIO()):
+                step(run, before["id"])
+            self.assertIn("R exec is running on this run", str(e.exception))
+            self.assertEqual(self.state()["candidates"]["1"], before)
+
+    def test_optimize_holds_the_run_from_its_first_command_to_its_last(self):
+        said, agent = {}, record.run_agent
+
+        def between(words):
+            if not said:
+                for verb in (("caveat", "--text", "x"), ("judge-check",), ("end",)):
+                    said[verb[0]] = self.r(*verb)
+                said["child"] = self.r("caveat", "--text", "by its own child", R_HELD=os.environ["R_HELD"])
+                said["show"] = self.r("show")
+            return agent(words)
+        record.run_agent = between
+        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        for verb in ("caveat", "judge-check", "end"):
+            self.assertEqual(said[verb].returncode, 1, said[verb].stderr)
+            self.assertIn(f"eval.py optimize is running on this run (process {os.getpid()}, since ", said[verb].stderr)
+        self.assertEqual([said[k].returncode for k in ("child", "show")], [0, 0], said)
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "kept")
+        self.assertEqual(self.r("caveat", "--text", "after it").returncode, 0)  # and lets it go
+        with record.hold_all(self.out, "R measure"):
+            os.environ.pop("R_HELD")
+            self.assertEqual(self.optimize(), optimize.EXIT_CANNOT)
+            os.environ["R_HELD"] = "x"
+        self.assertIn("could not start: R measure is running on this run", self.err)
+
+    def refuse(self, *verb):
+        real = optimize.Run.R
+
+        def R(run, *argv):
+            if argv[:len(verb)] == verb and run.st().open_candidate():
+                raise refusals.Refused("eval.py accept could not check (exit 3); nothing recorded.", "read it")
+            return real(run, *argv)
+        return mock.patch.object(optimize.Run, "R", R)
+
+    def test_a_refused_r_decide_ends_the_run(self):
+        with self.refuse("decide"):
+            self.assertEqual(self.optimize(), optimize.EXIT_REFUSED, self.err)
+        self.assertIn("stopped on a refusal: Refused: eval.py accept could not check (exit 3)", self.err)
+        self.not_dropped()
+
+    def test_a_conductor_that_says_nothing_rejects_nothing(self):
+        self.fake.base_verdicts, self.fake.edit_verdicts = {"q2": "no_match"}, {"q3": "no_match"}
+        agent = record.run_agent
+        for reply, last in (({}, "undecided"), ({"reject": True, "why": "it moves the misses"}, "dropped")):
+            with self.subTest(last), mock.patch.object(record, "run_agent", lambda words: agent(words) if json.loads(
+                    pathlib.Path(words[words.index("--request") + 1]).read_text()).get("task") != "explain" else
+                    pathlib.Path(words[words.index("--response") + 1]).write_text(json.dumps(reply)) and 0):
+                self.agent_calls.clear()
+                self.fake.serving = "baseline"
+                self.optimize()
+                self.assertEqual(self.state()["candidates"]["1"]["last"], last, self.err)
 
 
 class SearchOptimizeBase(OptimizeBase):
@@ -322,6 +421,102 @@ class SearchFirstOptimizeTest(SearchOptimizeBase):
         self.assertEqual(st["search_n"], 1)
 
 
+    # ---- the objective: right answers and the questions the first search did not find ----
+
+    def two_listed(self):
+        """Every answer is right on every try, and q1 and q2 got their fields only by listing the source: the
+        base's first search returned the total alone. One edit makes the first search find both."""
+        import run_baseline
+        self.fake.base_verdicts, self.fake.edit_verdicts = {"q1": "match"}, {}
+        self.fake.lists = ("q1", "q2")
+        ranked = run_baseline.mcp_call
+        run_baseline.mcp_call = lambda url, tool, args, timeout=None, headers=None: ranked(
+            url, tool, args) if args.get("search_targets") else record_test.search_response(
+                [self.TOTAL, self.REGION, self.CITY], args)
+        self.edits = [("candidate", ["q1", "q2"], {})]
+
+    def both_paths(self, *extra):
+        """(R show's next steps, the same from a resume of the run's rows, the calls that asked the unattended
+        conductor for an edit): both paths read one recorded state, the run's after its base search check."""
+        seen, real = {}, optimize.candidates
+
+        def candidates(run, why_gate):
+            a, st = run.ns, run.st()
+            seen["show"] = record.next_steps(a, st, record.loop_phase(a, st))
+            kept = self.out / "state.json"
+            was = kept.read_text()
+            self.resume()
+            st = run.st()
+            seen["resumed"] = record.next_steps(a, st, record.loop_phase(a, st))
+            kept.write_text(was)
+            return real(run, why_gate)
+        with mock.patch.object(optimize, "candidates", candidates):
+            self.assertEqual(self.optimize(*extra), optimize.EXIT_DONE, self.err)
+        return seen["show"], seen["resumed"], [r for r in self.agent_calls if r.get("task") == "candidate"]
+
+    def test_right_answers_do_not_end_a_first_search_run_and_both_paths_propose_the_same_edit(self):
+        self.two_listed()
+        show, resumed, calls = self.both_paths("--objective", "first_search")
+        (call,) = calls
+        self.assertTrue(call["show"]["standing"]["all_right"])
+        self.assertEqual([(x["qid"], x["outcome"]) for x in call["not_found_first"]],
+                         [("q1", "listing"), ("q2", "listing")])
+        # The unattended conductor's aim is the edit R show puts first, also after a resume.
+        self.assertEqual((call["phase"], call["aim"]["qids"]), ("search", ["q1", "q2"]))
+        self.assertIn(f"by cause: {call['aim']['cause']} ", show[0])
+        self.assertIn("R candidate --targets q1,q2 ", show[0])
+        self.assertIn(f"--edit-kind {call['aim']['kinds']} ", show[0])
+        self.assertEqual(resumed, show)
+        self.assertNotIn("right on every try", " ".join(show))
+        # The edit raised no score, since every answer was right before it: it is confirmed because it lost none.
+        st = self.state()
+        self.assertEqual((st["confirmed"], st["candidates"]["1"]["last"]), ([f"{st['workflow']}_c1"], "kept"))
+        self.assertEqual(json.loads((self.out / "optimize.json").read_text())["objective"], "first_search")
+        self.assertIn("the first search finds every working question that has a route", self.err)
+
+    def test_right_answers_end_an_answer_quality_run_as_before(self):
+        self.two_listed()
+        show, resumed, calls = self.both_paths()
+        self.assertEqual((calls, self.state()["candidates"]), ([], {}))
+        self.assertIn(f"stop: {optimize.loop_rules.STOP_WORDS['all_right']}\n", self.err)
+        # R show names the search edit first, then the way to end, as it did.
+        self.assertIn("R candidate --targets q1,q2 ", show[0])
+        self.assertTrue(show[1].startswith("or, to end the search phase now, every working question is right on every "
+                                           "try of check 1, the newest of the current model: R end"), show[1])
+        self.assertEqual(resumed, show)
+
+    def test_a_first_search_edit_that_loses_an_answer_is_dropped_and_the_model_put_back(self):
+        self.two_listed()
+        self.fake.edit_verdicts = {"q5": "no_match"}
+        self.assertEqual(self.optimize("--objective", "first_search"), optimize.EXIT_DONE, self.err)
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "dropped")
+        # Not confirmed, so the model served is the one before it: R decide itself serves nothing here.
+        self.assertEqual((self.state().get("confirmed") or [], self.fake.serving), ([], "baseline"))
+        # And the run's report counts what the first search finds on that model, not on the dropped edit's.
+        search = json.loads((self.out / "optimize.json").read_text())["headline"]["search"]
+        self.assertEqual((search["start"]["found"], search["now"]["found"]), (8, 8))
+
+    def test_a_first_search_run_stops_when_no_model_edit_acts_on_what_is_left_and_names_it(self):
+        self.two_listed()
+        # No search asked for the region or the city: the agent's to fix. q3, held out, is the same.
+        self.NEED = {**self.NEED, "q3": [self.CITY]}
+        cases = [json.loads(x) for x in (self.set / "cases.jsonl").read_text().splitlines()]
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(
+            {**c, **({"split": "holdout"} if c["qid"] == "q3" else {}),
+             "expectedEntities": {"required": self.NEED.get(c["qid"], [self.TOTAL])}}) + "\n" for c in cases))
+        record_test.write_routes(self.set, {q: self.NEED.get(q, [self.TOTAL]) for q in QIDS}, ["baseline"])
+        self.fake.lists = ("q1", "q2", "q3")
+        self.fake.searches = lambda q: [{"target_type": "measure", "search_text": f"total {q}"}]
+        show, _, calls = self.both_paths("--objective", "first_search")
+        self.assertEqual(calls, [])
+        left = ("the first search still does not find: q1 (never_asked, owner agent-skill), q2 (never_asked, owner "
+                "agent-skill); and it does not find 1 held-out question(s)")
+        self.assertIn(left, next(x for x in self.err.splitlines() if "# optimize: stop:" in x))
+        self.assertIn(left, show[0])
+        self.assertTrue(show[0].endswith(": R end"), show[0])
+        self.assertNotIn("q3", show[0])
+
+
 class SearchBeforeAnswersOptimizeTest(SearchOptimizeBase):
     """Unattended, with nobody to give a reason: an edit R measure stops before its answer run, because the
     searches already sent do not reach a field it added, is undone with no answer run, and the stop is its note."""
@@ -334,7 +529,7 @@ class SearchBeforeAnswersOptimizeTest(SearchOptimizeBase):
             if not raised and run.st().open_candidate():  # the answer edit's check, not the base's
                 raised.append(len([c for c in self.fake.calls if c[:2] == ["EVAL", "run"]]))
                 # As R measure's gate raises it (record.past_gate): read by its reason code, not its words.
-                raise record.Refused(f"c, before its answer run: {propose_rules.UNREACHED_WORDS}. q2: "
+                raise refusals.Refused(f"c, before its answer run: {propose_rules.UNREACHED_WORDS}. q2: "
                                      f"dimension:s:season did not come back.", "make those words reach the field",
                                      reason=propose_rules.SEARCH_REACH_GATE)
             return real(run, *select)
@@ -354,7 +549,7 @@ class SearchBeforeAnswersOptimizeTest(SearchOptimizeBase):
 
         def check(run, *select):
             if run.st().open_candidate():
-                raise record.Refused("something else went wrong.", "fix it")
+                raise refusals.Refused("something else went wrong.", "fix it")
             return real(run, *select)
         with mock.patch.object(optimize, "check", check):
             self.assertNotEqual(self.optimize(), optimize.EXIT_DONE)
@@ -526,13 +721,13 @@ class OptimizeTest(OptimizeBase):
     def test_the_whole_flow_reaches_a_decision_unattended(self):
         # A second conductor holds the lock: refused, and told who.
         self.out.mkdir(parents=True)
-        lock = {"holder": "conductor-2", "workflow": "261210000000_aaaaaa", "out": str(self.out), "at": record.now()}
+        lock = {"holder": "conductor-2", "workflow": "261210000000_aaaaaa", "out": str(self.out), "at": record_io.now()}
         (self.out / record.LOCK_NAME).write_text(json.dumps(lock))
         self.assertEqual(self.optimize(), optimize.EXIT_SAFETY)
         self.assertIn("conductor-2", self.err)
         self.assertFalse((self.out / "state.json").exists())
         # Gone for three hours: the lock is stale, taken over, and the run goes on.
-        old = (record.utcnow() - datetime.timedelta(hours=3)).isoformat()
+        old = (record_io.utcnow() - datetime.timedelta(hours=3)).isoformat()
         (self.out / record.LOCK_NAME).write_text(json.dumps({**lock, "at": old}))
         self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
         self.assertIn("took over a stale lock of conductor-2", self.err)
@@ -659,6 +854,24 @@ class OptimizeTest(OptimizeBase):
         self.assertIn("# optimize: the model was not read (", self.err)
         self.assertIn("the run goes on without the reader's findings", self.err)
 
+    def test_a_damaged_state_is_no_new_run_and_pays_nothing(self):
+        self.out.mkdir()
+        (self.out / "state.json").write_text('{"workflow": "2612')
+        self.assertEqual(self.optimize(), optimize.EXIT_CANNOT)
+        self.assertIn("is not valid JSON", self.err)
+        self.assertEqual((self.fake.calls, self.agent_calls, self.reader_calls), ([], [], []))
+        self.assertEqual((self.out / "state.json").read_text(), '{"workflow": "2612')
+
+    def test_a_state_damaged_during_the_run_stops_it_as_a_refusal_not_a_safety_breach(self):
+        def damage(*_):
+            (self.out / "state.json").write_text('{"workflow": "2612')
+        self.fake.after_run = damage
+        with mock.patch.object(optimize, "read_the_model", damage):
+            self.assertEqual(self.optimize(), optimize.EXIT_REFUSED)
+        self.assertIn("is not valid JSON", self.err)
+        self.assertEqual(self.fake.calls, [])
+        self.assertEqual((self.out / "state.json").read_text(), '{"workflow": "2612')
+
     def test_a_resume_of_an_unattended_run_keeps_its_budget_its_agent_spend_and_whose_calls_to_audit(self):
         self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
         before = self.state()
@@ -764,9 +977,14 @@ class OptimizeTest(OptimizeBase):
         summary = json.loads((self.out / "optimize.json").read_text())
         self.assertEqual((summary["exit"], summary["reason"]), (optimize.EXIT_SAFETY, "golden_read"))
 
+    def test_a_missing_duckdb_stops_the_run_and_is_no_safety_stop(self):
+        with mock.patch.object(record, "standing_now", side_effect=refusals.NoDuckDB("no DuckDB.", "install it")):
+            self.assertEqual(self.optimize(), optimize.EXIT_REFUSED, self.err)
+        self.assertIn("install it", self.err)
+
     def test_a_refused_begin_cannot_start_and_leaves_no_lock(self):
         def gaps(a):
-            raise record.Refused("the set audit found gaps.", "fix each gap")
+            raise refusals.Refused("the set audit found gaps.", "fix each gap")
         record.run_set_audit = gaps
         self.assertEqual(self.optimize(), optimize.EXIT_CANNOT, self.err)
         self.assertIn("could not start", self.err)
@@ -794,7 +1012,7 @@ class OptimizeTest(OptimizeBase):
         def gaps(a):
             seen.append(a.skip_set_audit)
             if not a.skip_set_audit:
-                raise record.Refused("the set audit found gaps.", "fix each gap")
+                raise refusals.Refused("the set audit found gaps.", "fix each gap")
             return None
         record.run_set_audit = gaps
         self.assertEqual(self.optimize("--skip-set-audit", "a pilot on a small set"), optimize.EXIT_DONE, self.err)
@@ -849,7 +1067,7 @@ class UnconfirmedEditsTest(SearchRetryOptimizeTest):
             if words[:2] == ["EVAL", "run"] and words[words.index("--label") + 1].endswith("-k"):
                 # A run says when it started, which the fake leaves out: the confirm check came after the keeps.
                 run = pathlib.Path(words[words.index("--out") + 1]) / "run.json"
-                later = (record.utcnow() + datetime.timedelta(hours=1)).isoformat(timespec="seconds")
+                later = (record_io.utcnow() + datetime.timedelta(hours=1)).isoformat(timespec="seconds")
                 run.write_text(json.dumps({**json.loads(run.read_text()), "started": later}))
             return got
         record.call = call
@@ -972,9 +1190,9 @@ class UnconfirmedAtEveryExitTest(SearchOptimizeBase):
         # never "open" with no decision (paid run 10's c3).
         st = record.State.load(self.out)
         self.assertEqual([c["id"] for c in st.cands().values() if c.get("last") == "open"], [])
-        ended = [e for e in record.read_rows(self.out, "candidate_event") if e.get("reason") == "run_ended"]
+        ended = [e for e in record_io.read_rows(self.out, "candidate_event") if e.get("reason") == "run_ended"]
         self.assertEqual([e["event"] for e in ended], ["undecided"])
-        self.assertTrue([d for d in record.read_rows(self.out, "decision")
+        self.assertTrue([d for d in record_io.read_rows(self.out, "decision")
                          if d["candidate_id"] == ended[0]["candidate_id"] and d["reason"] == "run_ended"])
 
     def test_a_refusal_between_two_candidates(self):
@@ -982,7 +1200,7 @@ class UnconfirmedAtEveryExitTest(SearchOptimizeBase):
 
         def show_report(a, st, *args, **kw):
             if record.confirm_due(st):
-                raise record.Refused("the model server is not the one the run began on.", "serve it again")
+                raise refusals.Refused("the model server is not the one the run began on.", "serve it again")
             return real(a, st, *args, **kw)
         with mock.patch.object(record, "show_report", show_report):
             self.assertEqual(self.optimize(), optimize.EXIT_REFUSED, self.err)
@@ -1033,13 +1251,13 @@ class UnconfirmedAtEveryExitTest(SearchOptimizeBase):
         self.no_unconfirmed_edit_is_served()
 
     def test_the_search_check_of_the_next_edit_stops_the_run(self):
-        real = optimize.Run.try_R
+        real = optimize.Run.R
 
-        def try_R(run, verb, *argv):
+        def R(run, verb, *argv):
             if (verb, *argv) == ("measure", "--search") and run.st().open_candidate() and self.kept_at_search(run):
                 raise optimize.Stop(optimize.EXIT_BUDGET, "budget_reached", "planted")
             return real(run, verb, *argv)
-        with mock.patch.object(optimize.Run, "try_R", try_R):
+        with mock.patch.object(optimize.Run, "R", R):
             self.assertEqual(self.optimize(), optimize.EXIT_BUDGET, self.err)
         self.no_unconfirmed_edit_is_served()
 
@@ -1049,7 +1267,7 @@ class UnconfirmedAtEveryExitTest(SearchOptimizeBase):
 
         def check(run, *select):
             if self.kept_at_search(run) and not run.st().open_candidate():
-                raise record.Refused("the searches do not reach the field.", "say why",
+                raise refusals.Refused("the searches do not reach the field.", "say why",
                                      reason=propose_rules.SEARCH_REACH_GATE)
             return real(run, *select)
         with mock.patch.object(optimize, "check", check):
@@ -1098,7 +1316,7 @@ class UnconfirmedAtEveryExitTest(SearchOptimizeBase):
 
         def check(run, *select):
             if run.st().open_candidate():
-                raise record.Refused("the searches do not reach the field.", "say why",
+                raise refusals.Refused("the searches do not reach the field.", "say why",
                                      reason=propose_rules.SEARCH_REACH_GATE)
             return real(run, *select)
         with mock.patch.object(optimize, "check", check):
@@ -1140,7 +1358,7 @@ class UnconfirmedAtEveryExitFilesTest(UnconfirmedAtEveryExitTest):
 
 class SafetyStopTest(OptimizeBase):
     """P2-e: the unattended run stops for safety by a refusal's code, never its words. Each refusal of
-    record.SAFETY_REFUSALS is raised here through R's own code, and the run returns its safety exit."""
+    refusals.SAFETY_REFUSALS is raised here through R's own code, and the run returns its safety exit."""
 
     def stopped_for(self, code: str, started: bool = True):
         self.assertEqual(self.rc, optimize.EXIT_SAFETY, self.err)
@@ -1151,7 +1369,7 @@ class SafetyStopTest(OptimizeBase):
 
     def another_conductor(self):
         (self.out / record.LOCK_NAME).write_text(json.dumps(
-            {"holder": "conductor-2", "workflow": "w", "out": str(self.out), "at": record.now(), "pid": 1}))
+            {"holder": "conductor-2", "workflow": "w", "out": str(self.out), "at": record_io.now(), "pid": 1}))
 
     def no_audit(self, verbs: tuple[str, ...]):
         """The golden audit cannot find the conductor's transcript, at each of these verbs."""
@@ -1191,7 +1409,7 @@ class SafetyStopTest(OptimizeBase):
         self.stopped_for("lock_unwritable", started=False)
         (self.out / record.LOCK_NAME).rmdir()
         # Every code of the list was raised here: a new one needs its case above.
-        self.assertEqual(self.seen, set(record.SAFETY_REFUSALS))
+        self.assertEqual(self.seen, set(refusals.SAFETY_REFUSALS))
 
     def test_an_audit_that_cannot_run_when_the_run_ends_is_a_safety_stop(self):
         """The reviewer's case: only the final audit fails. The run matched words R no longer printed
@@ -1217,7 +1435,7 @@ class SafetyStopTest(OptimizeBase):
         st = record.State()
         st.update(budget_usd=1.0)
         a = record_test.argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None)
-        with self.assertRaises(record.Refused) as e:
+        with self.assertRaises(refusals.Refused) as e:
             record.budget_refusal(a, st, 5.0, "a check")
         self.assertEqual(e.exception.reason, "budget_reached")
         self.assertIn("Reason code: budget_reached", str(e.exception))
@@ -1228,14 +1446,14 @@ class SafetyStopTest(OptimizeBase):
                 run.R("measure")
         self.assertEqual((stop.exception.code, stop.exception.reason), (optimize.EXIT_BUDGET, "budget_reached"))
         # Words alone stop nothing: a refusal that only talks like a safety stop is an ordinary refusal.
-        talk = record.Refused("another conductor holds this run's lock, read a held-out golden, budget "
+        talk = refusals.Refused("another conductor holds this run's lock, read a held-out golden, budget "
                               "budget_reached, asks for your judgement.", "nothing")
         with mock.patch.object(record, "r_verb", side_effect=talk):
             got = run.try_R("decide")
         self.assertEqual(got.reason, "")
 
 
-class GitOptimizeTest(OptimizeBase):
+class GitOptimizeBase(OptimizeBase):
     """The same flow on a git repository: R and optimize serve each model by
     writing the model's files, as a run with [model] repo does."""
 
@@ -1265,7 +1483,7 @@ class GitOptimizeTest(OptimizeBase):
         type(self.fake).serving = property(
             lambda w: "candidate" if (repo / "m.malloy").read_text() == "edit\n" else "baseline",
             lambda w, v: None)
-        self.edit_targets = ["q1"]
+        self.edit_targets, self.edit_text = ["q1"], "edit\n"
 
     def tearDown(self):
         del type(self.fake).serving
@@ -1276,7 +1494,7 @@ class GitOptimizeTest(OptimizeBase):
     def agent(self, words):
         req = json.loads(pathlib.Path(words[words.index("--request") + 1]).read_text())
         if req.get("task") == "candidate" and not any(r.get("task") == "candidate" for r in self.agent_calls):
-            (self.repo / "m.malloy").write_text("edit\n")  # the conductor edits the model
+            (self.repo / "m.malloy").write_text(self.edit_text)  # the conductor edits the model
             self.agent_calls.append(req)
             pathlib.Path(words[words.index("--transcript") + 1]).write_text("")
             pathlib.Path(words[words.index("--response") + 1]).write_text(json.dumps(
@@ -1284,6 +1502,8 @@ class GitOptimizeTest(OptimizeBase):
             return 0
         return super().agent(words)
 
+
+class GitOptimizeTest(GitOptimizeBase):
     def test_the_stored_edit_is_the_candidates_after_reruns_on_the_base(self):
         self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
         self.assertEqual(self.state()["candidates"]["1"]["last"], "kept")
@@ -1311,6 +1531,18 @@ class GitOptimizeTest(OptimizeBase):
         self.edit_targets = ["no-such-question"]  # R candidate refuses it: never opened
         self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
         self.assertIn("candidate not opened", self.err)
+        self.assertEqual((self.repo / "m.malloy").read_text(), "base\n")
+
+    def test_an_edit_that_defines_an_undefined_term_is_undone_and_the_run_goes_on(self):
+        # The diagnosis says q1 rests on a definition the model lacks, no convention gives it, and the edit adds a field.
+        self.edit_text = "dimension: best is a > 3\n"
+        self.fake.finding_code = "MISSING"
+        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        self.assertIn("stopped before its answer run, with none paid for", self.err)
+        c = self.state()["candidates"]["1"]
+        self.assertEqual(c["last"], "dropped")
+        self.assertIn("rests on a term nobody defines", (self.out / "notes" / f"{c['id']}.md").read_text())
+        self.assertGreater(sum(r.get("task") == "candidate" for r in self.agent_calls), 1)  # asked for another
         self.assertEqual((self.repo / "m.malloy").read_text(), "base\n")
 
     def test_a_restore_that_cannot_write_the_files_stops_the_run_cleanly(self):
@@ -1365,7 +1597,7 @@ class UnkeptEditTest(GitOptimizeTest):
         self.assertFalse((self.out / record.LOCK_NAME).exists())
 
     def test_a_refusal_the_loop_did_not_expect(self):
-        with self.after_the_candidate_opened("check", record.Refused("the model server is not the one the run "
+        with self.after_the_candidate_opened("check", refusals.Refused("the model server is not the one the run "
                                                                      "began on.", "serve it again")):
             self.assertEqual(self.optimize(), optimize.EXIT_REFUSED, self.err)
         self.back_at_base()
@@ -1442,13 +1674,13 @@ class UnkeptSearchEditTest(SearchOptimizeBase):
     search check stops the run."""
 
     def test_a_stop_at_the_search_check_serves_the_base_again(self):
-        real = optimize.Run.try_R
+        real = optimize.Run.R
 
-        def try_R(run, verb, *argv):
+        def R(run, verb, *argv):
             if (verb, *argv) == ("measure", "--search") and run.st().open_candidate():
                 raise optimize.Stop(optimize.EXIT_BUDGET, "budget_reached", "planted")
             return real(run, verb, *argv)
-        with mock.patch.object(optimize.Run, "try_R", try_R):
+        with mock.patch.object(optimize.Run, "R", R):
             self.assertEqual(self.optimize(), optimize.EXIT_BUDGET, self.err)
         self.assertEqual(self.fake.serving, "baseline", self.err)
         served = [w[2].split()[1] for w in self.fake.calls if w[:2] == ["sh", "-c"] and w[2].startswith("serve ")]
@@ -1584,7 +1816,7 @@ class PiecesTest(record_test.Base):
         # Both begins found no lock (three reads: held before, held by another, this
         # place); the other one wrote its lock first.
         self.out.mkdir(parents=True)
-        (self.out / record.LOCK_NAME).write_text(json.dumps({"holder": "other", "at": record.now()}))
+        (self.out / record.LOCK_NAME).write_text(json.dumps({"holder": "other", "at": record_io.now()}))
         old, seen = record.read_lock, []
         record.read_lock = lambda place, name=record.LOCK_NAME: seen.append(place) or (
             old(place, name) if len(seen) > 3 else None)
@@ -1646,6 +1878,9 @@ class PiecesTest(record_test.Base):
                 self.assertEqual(record.auto_repair(a, record.State.load(self.out), "q5", "doubted"), "held")
             self.assertIn("did not all agree", (self.set / "cases.jsonl").read_text())
             self.assertEqual(len(calls), 1)
+            # Its cost names the repair agent, which R decide starts too: no command that may not have run.
+            self.assertEqual(record.spend_by_step(a, record.State.load(self.out))[-1][0],
+                             "the repair agent for doubted goldens")
             self.assertTrue(any(w.endswith(".jsonl") and "repair-" in w for w in calls[0]))
         finally:
             record.run_agent = old
@@ -1779,7 +2014,7 @@ class PiecesTest(record_test.Base):
                                           "--response", str(d / "resp.json"), "--transcript", str(d / "t.jsonl")])
                 self.assertEqual(rc, 0)
                 self.assertEqual(json.loads((d / "resp.json").read_text()),
-                                 {"action": "stop", "why": "w", "cost_usd": 0.5})
+                                 {"action": "stop", "why": "w", "cost_usd": 0.5, "cost_estimated_usd": 0.0})
         (edit, ek), (explain, xk), (repair, rk) = seen
         for kw, role in ((ek, "conductor-edit"), (xk, "conductor-explain"), (rk, "repair")):
             self.assertEqual((list(kw["skills"]), kw["files"], kw["model"]), ([], agent_harness.role_files(role), "sonnet"))
@@ -1793,6 +2028,27 @@ class PiecesTest(record_test.Base):
         self.assertIn(f"Bash(python3 {optimize.HERE / 'truth_query.py'}:*)", rk["tools"])
         self.assertIn(f"python3 {optimize.HERE / 'truth_query.py'}", repair)
         self.assertEqual(set(rk["add_dirs"]), {self.set, self.work})
+
+    def test_the_definition_agent_reads_a_copy_and_changes_nothing(self):
+        import agent_harness
+        import read_model
+        (self.set / "eval.toml").write_text('[model]\nmcp_url = "http://model:4040/mcp"\n')
+        req = {"task": "define", "set": str(self.set), "workdir": str(self.work), "out": "/o", "files": "/copy",
+               "terms": [{"term": "active user", "questions": [], "queries": []}]}
+        with mock.patch.object(agent_harness, "mcp_tool_names", lambda url: ()):
+            kw = optimize.agent_spec("conductor-define", req)
+        self.assertEqual((str(kw["cwd"]), kw["builtins"], kw["mcp_url"]),
+                         ("/copy", ("Read", "Grep", "Glob"), "http://model:4040/mcp"))
+        # Read needs a permission it does not have outside that folder; nothing here can change a thing.
+        self.assertNotIn("Read", kw["tools"])
+        for tool in ("Edit", "Write", "Bash", "mcp__publisher__reload_package"):
+            self.assertIn(tool, kw["blocked"])
+        text = optimize.prompt("conductor", req)
+        self.assertIn('eval-improve/SKILL.md, "Propose a definition for a person"', text)
+        self.assertIn("### Propose a definition for a person",
+                      (optimize.HERE.parent.parent / "eval-improve" / "SKILL.md").read_text())
+        for folder in (str(self.set), str(self.work)):
+            self.assertNotIn(folder, text)
 
     def test_flags_other_than_the_model_are_named_and_not_used(self):
         self.assertEqual(optimize.agent_model("--model sonnet --permission-mode acceptEdits"),

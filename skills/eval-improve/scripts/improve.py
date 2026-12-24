@@ -65,6 +65,7 @@ from __future__ import annotations
 import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
 
 import argparse
+import hashlib
 import json
 import pathlib
 import shutil
@@ -73,7 +74,7 @@ import sys
 import tempfile
 import time
 import urllib.request
-from typing import Any
+from typing import Any, Iterable
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
                        / "eval-loop" / "scripts"))
@@ -86,7 +87,8 @@ from ledger import read_jsonl  # noqa: E402
 import golden_rows  # noqa: E402
 import attempts  # noqa: E402
 import golden_leak  # noqa: E402
-from boxes import propose_rules  # noqa: E402
+from publish import ALLOW_PROXY  # noqa: E402
+from boxes import diagnose_rules, propose_rules  # noqa: E402
 from boxes import golden_rules  # noqa: E402
 # Propose's rules, asked from their one home (boxes/propose_rules.py).
 from boxes.propose_rules import golden_keys, leak_said, sealed_leaks  # noqa: E402,F401
@@ -182,7 +184,7 @@ echo "reloaded; if sourceContentSha did not change, the edit did not reach the s
 # With --experiment: publish the working tree as the experiment again. Its last
 # line is the same `"sourceContentSha":"..."` the reload prints, so the
 # agent's instruction to watch that value holds in both modes.
-EXPERIMENT_SYNC = """{python} {experiment_py} sync {name} --set {set_dir} --dir {model_dir} --no-build
+EXPERIMENT_SYNC = """{python} {experiment_py} sync {name} --set {set_dir} --dir {model_dir} --no-build{proxy}
 """
 
 SYNC_HELPER = "sync_and_reload.sh"
@@ -548,6 +550,11 @@ REPLAY_FIELDS = ("qid", "source", "query", "givens", "modelPath", "count",
                  "median_ms", "error", "served_by", "skipped", "shape")
 
 
+# What the improver is told of a cluster.
+CLUSTER_KEYS = ("issue_id", "component", "primary_code", "contributing_codes", "owner", "severity",
+                "sufficiency", "diagnosis", "evidence")
+
+
 def cluster_members(issue: dict[str, Any], cases: dict[str, Any],
                     set_dir: pathlib.Path | None,
                     run: pathlib.Path | None = None) -> list[dict[str, Any]]:
@@ -597,13 +604,49 @@ def improver_cases(set_dir: pathlib.Path, dest: pathlib.Path) -> pathlib.Path:
     return out
 
 
+def model_sha(model_dir: pathlib.Path) -> str:
+    """A hash of the package's files as they are now: every file git keeps or would, a new one included, but
+    those that test the model (config.is_model_file) and our own helper. "" when git lists none: not known."""
+    h = hashlib.sha256()
+    listed = git(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "."], model_dir)
+    if not listed:
+        return ""
+    for name in sorted({f for f in listed.split("\0") if f and f != SYNC_HELPER}):
+        f = model_dir / name
+        if config.is_model_file(model_dir, name) and f.is_file():
+            h.update(f"{name}\0{hashlib.sha256(f.read_bytes()).hexdigest()}\n".encode())
+    return h.hexdigest()
+
+
+def of_this_model(r: dict[str, Any], now: str, art: pathlib.Path) -> bool:
+    """Whether the model as it is (`now`) is the one a stored result's edit was made on, or that model with the
+    edit in it and those the later clusters of this run added (--no-isolate)."""
+    if not r.get("modelBefore") or not r.get("modelAfter"):
+        return False
+    seen = {r["modelBefore"], r["modelAfter"]}
+    later = [json.loads(f.read_text()) for f in (art / "clusters").glob("*/result.json")]
+    while more := {x["modelAfter"] for x in later if x.get("modelBefore") in seen and x.get("modelAfter")} - seen:
+        seen |= more
+    return now in seen
+
+
 def improve_cluster(issue: dict[str, Any], cases: dict[str, Any],
                     a: argparse.Namespace, art: pathlib.Path) -> dict[str, Any]:
     cid = issue["issue_id"]
     d = art / "clusters" / cid.replace("/", "_")
     out = d / "result.json"
+    members = cluster_members(issue, cases, a.set_dir, getattr(a, "run", None))
+    # What the edit answers: the diagnosis, and the questions with their goldens. An issue id stays the same
+    # when either changes, so the id alone would hand back an edit made for something else.
+    asked = hashlib.sha256(json.dumps([{k: issue.get(k) for k in CLUSTER_KEYS}, members], sort_keys=True,
+                                      default=str).encode()).hexdigest()
+    before = model_sha(a.model_dir)
     if out.exists() and not a.force:
-        return {**json.loads(out.read_text()), "_cached": True}
+        stored = json.loads(out.read_text())
+        if stored.get("asked") == asked and of_this_model(stored, before, art):
+            return {**stored, "_cached": True}
+        print("  its stored edit was made for another diagnosis, golden or model (or does not say which), so it "
+              "is made again")
     d.mkdir(parents=True, exist_ok=True)
 
     reload_cmd = RELOAD.format(rest_url=a.rest_url.rstrip("/"),
@@ -616,7 +659,8 @@ def improve_cluster(issue: dict[str, Any], cases: dict[str, Any],
             python=shlex.quote(sys.executable),
             experiment_py=shlex.quote(str(EXPERIMENT_PY)), name=shlex.quote(a.experiment),
             set_dir=shlex.quote(str(a.set_dir.resolve())),
-            model_dir=shlex.quote(str(a.model_dir.resolve())))
+            model_dir=shlex.quote(str(a.model_dir.resolve())),
+            proxy=f" {ALLOW_PROXY}" if getattr(a, "allow_proxy", False) else "")
     elif a.watch_mode:
         seen = (d / "served_sha.txt").resolve()
         reload_cmd = WATCH_WAIT.format(rest_url=a.rest_url.rstrip("/"), environment=a.environment,
@@ -643,7 +687,6 @@ def improve_cluster(issue: dict[str, Any], cases: dict[str, Any],
     helper.write_text(SYNC_SCRIPT.format(sync=sync, reload=reload_cmd))
     helper.chmod(0o755)
 
-    members = cluster_members(issue, cases, a.set_dir, getattr(a, "run", None))
     case_file = improver_cases(a.set_dir, d / "improver-cases").resolve()
 
     r = spawn_agent(
@@ -656,11 +699,7 @@ def improve_cluster(issue: dict[str, Any], cases: dict[str, Any],
             # backed by evidence. This skill already requires a probe receipt
             # for every factual claim, so the honest fix is to tell the agent
             # what it is holding rather than to silently drop the cluster.
-            cluster=json.dumps({k: issue.get(k) for k in
-                                ("issue_id", "component", "primary_code",
-                                 "contributing_codes", "owner", "severity",
-                                 "sufficiency", "diagnosis", "evidence")},
-                               indent=2),
+            cluster=json.dumps({k: issue.get(k) for k in CLUSTER_KEYS}, indent=2),
             cases=json.dumps(members, indent=2)[:8000],
             unattended=(UNATTENDED if getattr(a, "unattended", False) else "")
             + STORAGE_RULE.get(getattr(a, "table_storage", None), ""),
@@ -692,7 +731,8 @@ def improve_cluster(issue: dict[str, Any], cases: dict[str, Any],
                         {q for q, c in cases.items() if ledger.is_held_out(c)})
     again = attempts.same_edit(a.prior, diff)
     # The kind of edit the improver states, checked while the edit is still served.
-    kind, source, kind_stops = edit_kind_stops(a, r.json or {}, diff)
+    kind, source, kind_stops = edit_kind_stops(a, r.json or {}, diff, [
+        (cases.get(q) or {}).get("golden") for q in issue.get("qids") or []], [issue])
 
     helper.unlink(missing_ok=True)
     if a.isolate:
@@ -714,15 +754,19 @@ def improve_cluster(issue: dict[str, Any], cases: dict[str, Any],
            "cost_usd": r.cost_usd, "wall_seconds": r.wall_seconds,
            "attempts": r.attempts, "agentError": r.error,
            **(r.json or {}),
-           **({"editKind": kind, "attestedBy": source} if kind else {})}
+           **({"editKind": kind, "attestedBy": source} if kind else {}),
+           "asked": asked, "modelBefore": before, "modelAfter": model_sha(a.model_dir)}
     out.write_text(json.dumps(res, indent=2))
     return res
 
 
-def edit_kind_stops(a: argparse.Namespace, reply: dict[str, Any], diff: str) -> tuple[str, str, list[dict[str, Any]]]:
+def edit_kind_stops(a: argparse.Namespace, reply: dict[str, Any], diff: str,
+                    goldens: Iterable[dict[str, Any] | None] = (),
+                    findings: Iterable[dict[str, Any]] = ()) -> tuple[str, str, list[dict[str, Any]]]:
     """(the kind of edit the improver stated, its attested source, what stops
     it): Propose's rules for an edit and its kind (propose_rules.stated_edit),
-    on the edit as it stands. Nothing for no edit. A curate edit is checked on
+    on the edit as it stands; `goldens` are those of the cluster's questions, `findings`
+    its diagnosis. Nothing for no edit. A curate edit is checked on
     the model server while the edit is still served (eval-loop's
     edit_checks.py): the package compiles, and the queries people ran compile.
     Served as an experiment it is another package, so that check is said to
@@ -742,7 +786,9 @@ def edit_kind_stops(a: argparse.Namespace, reply: dict[str, Any], diff: str) -> 
             import edit_checks  # noqa: E402  (eval-loop's scripts are on the path)
             found["compile_errors"], found["workload"] = edit_checks.check(
                 a.set_dir, getattr(a, "workload", None), a.rest_url)
-    return propose_rules.stated_edit(reply.get("editKind"), reply.get("attestedBy"), conventions, **found)
+    return propose_rules.stated_edit(reply.get("editKind"), reply.get("attestedBy"), conventions,
+                                     unattended=bool(getattr(a, "unattended", False)), goldens=goldens,
+                                     findings=findings, **found)
 
 
 def open_kind_stops(r: dict[str, Any]) -> list[dict[str, Any]]:
@@ -801,6 +847,30 @@ def blocking(results: list[dict[str, Any]]) -> list[tuple[dict, list, dict]]:
     return out
 
 
+def candidate_event(r: dict[str, Any], model: str) -> dict[str, Any]:
+    """The run's `candidate` event for one cluster's result."""
+    return ledger.event(
+        "candidate", issue_ids=[r["issue_id"]], qids=r["qids"],
+        files=r.get("files") or [],
+        diffSummary=r.get("diffStat") or "(no change)",
+        probes=r.get("probes") or [], edit=r.get("edit"),
+        editTier=r.get("editTier"), disagreement=r.get("disagreement"),
+        editKind=r.get("editKind"), attestedBy=r.get("attestedBy"), kindStops=r.get("kindStops") or [],
+        kindOk=r.get("kindOk"),
+        compiled=r.get("compiled"), patchPath=r.get("patchPath"),
+        meaningChanged=r.get("meaningChanged") or [],
+        goldenSuspect=r.get("goldenSuspect") or [],
+        goldenAudit=r.get("goldenAudit") or {},
+        goldenLeak=r.get("goldenLeak") or [],
+        duplicateOf=r.get("duplicateOf"),
+        patchSha=r.get("patchSha"),
+        leakOk=r.get("leakOk") or {},
+        repeatOk=r.get("repeatOk"),
+        improvedBy=model,
+        at=ledger.now(),
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     """`run`, then take down the experiment it started, however it ended."""
     started: dict[str, Any] = {}
@@ -838,6 +908,9 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
                          "the agent probe that. Works on a server that "
                          "publishes versions, where --watch-mode and the "
                          "sync do not, and leaves the main package alone")
+    ap.add_argument(ALLOW_PROXY, dest="allow_proxy", action="store_true",
+                    help="with --experiment: serve edits even when the model server's connections proxy to a "
+                         "host, whose warehouse then runs every query that tests one")
     ap.add_argument("--unattended", action="store_true",
                     help="tell the agent nobody will answer a question or approve "
                          "an edit: it makes the edit, which is then measured and "
@@ -957,6 +1030,12 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
         # the main package is served as does not matter: nothing writes to it.
         import experiment
         import publish
+        try:
+            publish.refuse_proxies(a.rest_url, a.environment, a.allow_proxy)
+        except SystemExit as exc:
+            raise SystemExit(f"{exc}\nNo agent was started. Here {publish.ALLOW_PROXY} means: each edit is "
+                             f"served on this server as an experiment, and the queries that test it run in the "
+                             f"host's warehouse, at its cost.") from None
         experiment.sync(cfg, a.experiment, a.model_dir, build=False)
         started.update(cfg=cfg, name=a.experiment)
         publish.warm(cfg, a.environment, publish.experiment_package(a.package, a.experiment))
@@ -988,11 +1067,16 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
     a.prior = attempts.read(a.set_dir)
     a.keys, a.golden_queries, a.accepted = golden_keys(cases, a.set_dir)
 
-    # The open findings an edit may act on: Propose's rule.
-    issues = propose_rules.open_findings(ledger.read_findings(a.run))
+    # The open findings an edit may act on (Propose's rule), and of those the ones worth an agent.
+    # `--only` names an issue, so it takes any of them.
+    found = propose_rules.open_findings(ledger.read_findings(a.run))
     if a.only:
         want = {x.strip() for x in a.only.split(",")}
-        issues = [i for i in issues if i["issue_id"] in want]
+        issues = [i for i in found if i["issue_id"] in want]
+    else:
+        issues = diagnose_rules.to_improve(found)
+        if len(found) > len(issues):
+            print(diagnose_rules.left_out_line(found, issues))
     issues.sort(key=lambda i: -len(i.get("qids", [])))
     # `is not None`: see diagnose.py's select_cases. 0 means zero issues,
     # not every issue -- each one spawns a real agent that edits the model.
@@ -1058,26 +1142,7 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
     # appending a second set. This script may be re-invoked after a crash.
     ev_path = a.run / "events.jsonl"
     done = {r["issue_id"] for r in results}
-    new = [ledger.event(
-        "candidate", issue_ids=[r["issue_id"]], qids=r["qids"],
-        files=r.get("files") or [],
-        diffSummary=r.get("diffStat") or "(no change)",
-        probes=r.get("probes") or [], edit=r.get("edit"),
-        editTier=r.get("editTier"), disagreement=r.get("disagreement"),
-        editKind=r.get("editKind"), attestedBy=r.get("attestedBy"), kindStops=r.get("kindStops") or [],
-        kindOk=r.get("kindOk"),
-        compiled=r.get("compiled"), patchPath=r.get("patchPath"),
-        meaningChanged=r.get("meaningChanged") or [],
-        goldenSuspect=r.get("goldenSuspect") or [],
-        goldenAudit=r.get("goldenAudit") or {},
-        goldenLeak=r.get("goldenLeak") or [],
-        duplicateOf=r.get("duplicateOf"),
-        patchSha=r.get("patchSha"),
-        leakOk=r.get("leakOk") or {},
-        repeatOk=r.get("repeatOk"),
-        improvedBy=a.model,
-        at=ledger.now(),
-    ) for r in results]
+    new = [candidate_event(r, a.model) for r in results]
     ledger.replace_events(
         ev_path,
         keep=lambda e: (e.get("kind") != "candidate"

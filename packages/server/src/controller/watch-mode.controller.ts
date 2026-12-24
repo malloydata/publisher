@@ -102,7 +102,7 @@ export function watchedPackageOf(
 }
 
 /** A watched file: its package, that package's root, and the path inside it. */
-export interface WatchedFile {
+interface WatchedFile {
    packageName: string;
    packageRoot: string;
    /** The path inside the package, by segment. Never empty. */

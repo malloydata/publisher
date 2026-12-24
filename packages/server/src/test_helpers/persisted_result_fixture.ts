@@ -60,7 +60,7 @@ export interface PersistedResultFixture {
 }
 
 /** What a fixture's legs read that a spec may vary. */
-export interface PersistedResultOptions {
+interface PersistedResultOptions {
    /** Skip the build plan (a model it would refuse); the catalog is then empty. */
    noBuildPlan?: boolean;
 }

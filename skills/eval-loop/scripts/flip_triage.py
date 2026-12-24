@@ -53,7 +53,7 @@ import agent_harness  # noqa: E402
 from ledger import read_jsonl  # noqa: E402
 import ledger  # noqa: E402
 
-from boxes import diagnose_rules  # noqa: E402
+from boxes import decide_rules, diagnose_rules  # noqa: E402
 
 OWNERS = {**diagnose_rules.FLIP_OWNER, "": ""}
 classify = diagnose_rules.flip_class
@@ -132,10 +132,7 @@ def model_text(set_dir: pathlib.Path, run: pathlib.Path, cap: int = MODEL_CAP) -
     if root is not None and not root.is_absolute():
         root = (set_dir / root).resolve()
     if root is not None and root.is_dir():
-        for f in sorted(root.rglob("*.malloy")):
-            rel = f.relative_to(root)
-            if not any(part.startswith(".") or part == "node_modules" for part in rel.parts):
-                files.append((str(rel), f.read_text(errors="replace")))
+        files = [(str(f.relative_to(root)), f.read_text(errors="replace")) for f in config.malloy_files(root)]
     if not files and (run / "model.malloy").is_file():
         files.append(("model.malloy", (run / "model.malloy").read_text(errors="replace")))
     if not files:
@@ -212,9 +209,10 @@ def main(argv: list[str]) -> int:
                "verdict_a": sa["verdict"], "verdict_b": sb["verdict"]}
         if failed_run(sa) or failed_run(sb):
             return {**row, "class": "run_failed", "dimension": "", "owner": OWNERS["run_failed"]}
-        gold = ledger.gold_record(a.set_dir, qid)
+        # What a confirming agent found (confirm_golden.py) is no part of the golden, and may be all the record holds.
+        derived = {k: v for k, v in (ledger.read_gold_record(a.set_dir, qid) or {}).items() if k != "confirmation"}
         evidence = {"question": cases.get(qid, {}).get("question"),
-                    "golden": json.loads(gold.read_text()) if gold.is_file() else cases.get(qid, {}).get("golden"),
+                    "golden": derived or cases.get(qid, {}).get("golden"),
                     "run_a": sa, "run_b": sb}
         r = agent_harness.spawn_agent(
             prompt(evidence, model),
@@ -236,14 +234,16 @@ def main(argv: list[str]) -> int:
         for r in rows:
             f.write(json.dumps({"kind": "flip", **r}) + "\n")
     print(cost_words(cost), file=sys.stderr)
+    # A held-out question is counted and never named: the conductor reads this output, and that a question
+    # flipped says how it was answered. R check reads the file.
+    held = {r["qid"] for r in rows if ledger.is_held_out(r)}
     for r in rows:
-        # A held-out question is named as a flip and no more: the conductor reads this output, and may
-        # not learn how a held-out question was answered or why it flipped. R check reads the file.
-        if ledger.is_held_out(r):
-            print(f"{r['qid']:<48} {r['split'] or '':<8} held out: its verdicts and class are not shown")
+        if r["qid"] in held:
             continue
         print(f"{r['qid']:<48} {r['split'] or '':<8} {r['verdict_a'] or '-':>10} -> {r['verdict_b'] or '-':<10} "
               f"{r['class'] or 'unclassified':<19} {r['owner']}")
+    if held:
+        print(f"{decide_rules.names_of(sorted(held), held)} moved too: never named, and neither verdict nor class is shown")
     print(f"Wrote {a.b / 'flips.jsonl'}.", file=sys.stderr)
     return 0
 

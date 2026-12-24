@@ -11,6 +11,7 @@ import { Server } from "http";
 import { components } from "../../api";
 import type { ErrorReason, ErrorRetry, ErrorScope } from "../../errors";
 import { errorCodeOf } from "../../error_code";
+import { configuredBearerTokens, tokenCheck } from "../../listener_auth";
 import { isStoreUnrecoverable } from "../../liveness";
 import { logger } from "../../logger";
 import {
@@ -673,12 +674,21 @@ export interface HealthEndpointOptions {
     * serves no connections passes none.
     */
    unrecoverable?: () => readonly UnrecoverableProblem[];
+   /**
+    * The listener's tokens: with any set, strict readiness names what failed
+    * only to a request that carries one. Defaults to `auth.bearerTokens`.
+    */
+   bearerTokens?: readonly string[];
 }
 
 export function registerHealthEndpoints(
    app: Express,
    options: HealthEndpointOptions = {},
 ): void {
+   const bearerTokens = options.bearerTokens ?? configuredBearerTokens();
+   const carriesToken = tokenCheck(bearerTokens);
+   const mayReadNames = (req: Request) =>
+      bearerTokens.length === 0 || carriesToken(req);
    // Always 200, even with a liveness fault: an orchestrator's startup probe reads this.
    app.get("/health", (_req: Request, res: Response) => {
       res.status(200).json({
@@ -728,6 +738,9 @@ export function registerHealthEndpoints(
    // healthy siblings. The body names each entry and nothing more: probes
    // are often reachable where the API is not, and a load error's message can
    // quote model source or a driver's text, so the causes stay on /status.
+   // With listener tokens set, a request without a valid one (none, or a wrong
+   // one: the probe itself refuses nobody) gets the 503 and no names, marked
+   // `redacted` as the reduced /status body is.
    app.get("/health/readiness", (req: Request, res: Response) => {
       const strict = parseBooleanParam(req.query.strict);
       if (!strict.ok) {
@@ -767,6 +780,15 @@ export function registerHealthEndpoints(
          return;
       }
       const problems = strict.value ? (options.loadProblems?.() ?? []) : [];
+      if (problems.length > 0 && !mayReadNames(req)) {
+         res.status(503).json({
+            status: "DOWN",
+            redacted: true,
+            details:
+               "Something failed to load or serves a stale model. Send a valid token to read which.",
+         });
+         return;
+      }
       if (problems.length > 0) {
          res.status(503).json({
             status: "DOWN",

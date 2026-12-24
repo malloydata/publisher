@@ -46,7 +46,7 @@ events add fields, never a second channel.
 | --- | --- |
 | **Transport** | Publisher writes one JSON request to the child's stdin and closes it. The child writes its events to stdout. Nothing else is a channel: no socket, no file the two both poll, no callback URL |
 | **Framing** | stdout is NDJSON: one JSON object per line, each with a `type` (`started`, `progress`, `node`, `finished` and the kind's own). A line that is not one JSON object with a known `type` fails the run, `pipeline-protocol-error`. The kind's wrapper keeps the tool's own logs off stdout (dbt's, for example, go to stderr: [dbt §2](dbt.md#2-the-dbt-child)). stderr is diagnostic only: Publisher never parses it. The dlt child's is discarded; a kind whose stderr Publisher keeps (a bounded tail, for operators) has every secret value Publisher set in the child's environment redacted from it first |
-| **Secrets by environment-variable name** | The request names each secret by the environment variable that holds it, never by value. Publisher sets those variables in the child's environment from its own connection configuration. Publisher itself never puts a secret value on stdin, in a manifest or in a log it writes. It cannot stop the code a child runs from putting one in an event (below), so before it keeps or forwards an event, in every mode, it redacts from each field every secret value it set in the child's environment, as it does for stderr. (The dlt child is the exception: the host refuses an event whose field holds one, which loses the run, and discards its stderr.) That catches a secret printed as is, not one the package encodes first: the guarantee is exact-value redaction, not that no secret can leave the child. A file a tool needs (dbt's `profiles.yml`) is written from those variables inside the child's private temporary filesystem, and only there ([dbt](dbt.md#2-the-dbt-child)). That protects the secret at rest, not from the code the child runs: a dlt source (an operator's or a built-in one) or the package's dbt macro runs in the same process and can read its environment, and print it. Where a tool offers secret variables it scrubs from its logs (dbt's `DBT_ENV_SECRET_*`), the kind uses them, and Publisher's own redaction of stderr is the second line |
+| **Secrets by environment-variable name** | The request names each secret by the environment variable that holds it, never by value. Publisher sets those variables in the child's environment from its own connection configuration. Publisher itself never puts a secret value on stdin, in a manifest or in a log it writes. It cannot stop the code a child runs from putting one in an event (below), so before it keeps or forwards an event, in every mode, it redacts from each field every secret value it set in the child's environment, as it does for stderr. (The dlt child is the exception: the host refuses an event whose field holds one, which loses the run, and discards its stderr.) That catches a secret printed as is, not one the package encodes first: the guarantee is exact-value redaction, not that no secret can leave the child. A file a tool needs (dbt's `profiles.yml`) is written from those variables inside the child's private temporary filesystem, and only there ([dbt](dbt.md#2-the-dbt-child)). That protects the secret at rest, not from the code the child runs: a dlt source (Publisher's own) or the package's dbt macro runs in the same process and can read its environment, and print it. Where a tool offers secret variables it scrubs from its logs (dbt's `DBT_ENV_SECRET_*`), the kind uses them, and Publisher's own redaction of stderr is the second line |
 | **Identity** | Where Publisher can switch users (a container, a build runner, or a Publisher started with the privilege to), the child runs under its own unprivileged user ID, not Publisher's. A standalone Publisher started with `npx` as an ordinary user cannot, and runs the child as itself; the other rules still hold. Either way the child has a working directory of its own and is given the package version to read. Only under its own user ID (or in a container or runner) is it kept to writing its own scratch space and the destinations its credential allows, and kept from reading Publisher's files, and only where this is true: `publisher.config.json` and every other file holding a connection credential are not readable by the child's user ID, through their file mode and owner or a container or runner mount that hides them. A mode that promises confinement checks this before it starts a child. Run as Publisher's own user, standalone, nothing enforces either: package code can read and write whatever that user can, `publisher.config.json` and any literal password in it included, which is Publisher's posture for package content generally ([security posture](security-posture.md)) |
 | **Cancel** | Cancelling a run signals the child; the child stops at its tool's next safe point, reports `cancelled`, and exits. A child that does not exit within a grace period is killed. What a killed child leaves is the kind's to clean up ([§7](#7-open-decisions)) |
 | **No free text** | Everything the child reports is structured: a code, a subject (a node, a stream, a table) and fields. A tool's own message may ride along in `detail`, which is operator-only, as the [check format](check-format.md#a-problem) defines it. No free text from a child reaches a reader, an agent or `get_context`, and none is parsed for meaning |
@@ -55,8 +55,8 @@ events add fields, never a second channel.
 A hosted dlt child sits behind a relay that reaches the supervisor over an abstract socket serving only Publisher's
 uid ([§5](#5-where-a-child-runs)); "no socket" still describes the channel between Publisher and what it starts.
 
-**Why these rules.** A child runs code Publisher does not load (a dlt source an operator installed, or a built-in
-one, never the package's; the package's dbt models and macros),
+**Why these rules.** A child runs code Publisher does not load (a dlt source Publisher ships,
+never the package's; the package's dbt models and macros),
 so Publisher treats its output as untrusted data. One channel in, one framed channel out, secrets
 only by name, and nothing free-form crossing into what readers see, keeps that code from reaching
 Publisher's own process or a reader's answer. Publisher's other credentials are kept from it only
@@ -67,8 +67,8 @@ user, the child can read `publisher.config.json`, including any literal password
 
 **Decided: one annotation, `#(pipeline)`.** A source a pipeline fills carries `#(pipeline)` with
 exactly one tool key, checked at load: `dbt="…"` names a dbt node by its `unique_id`
-(`#(pipeline) dbt="model.shop.orders"`), and `dlt="…"` names a `<sync>.<stream>` handle
-(`#(pipeline) dlt="shop_sync.orders"`). A note with no tool key, or with both, fails the load.
+(`#(pipeline) dbt="model.shop.orders"`), and `dlt="…"` names a source
+Publisher ships (`#(pipeline) dlt="rest_api"`), whose settings are keys beside it ([ingest](ingest-design.md#2-declaring-a-stream)). A note with no tool key, or with both, fails the load.
 Keys every tool shares (cadence, freshness, tests and the like) are defined once for the
 annotation, not per tool; any shared key's name beyond what [dbt](dbt.md) and
 [freshness](freshness.md) already describe is pending. `#(pipeline)` replaces
@@ -188,7 +188,7 @@ variant's adapters are in [dbt §2](dbt.md#2-the-dbt-child).
 
 | Kind | Tool | Page | What it adds |
 | --- | --- | --- | --- |
-| Ingest | dlt | [ingest](ingest-design.md) | a sync's streams landed in a DuckLake catalog, checked against the type before commit |
+| Ingest | dlt | [ingest](ingest-design.md) | a source's streams landed in a DuckLake catalog, checked against the type before commit |
 | dbt | Apache dbt-core | [dbt](dbt.md) | a dbt project's nodes built in the warehouse, in place or as generations |
 
 The ingest page is owned by the ingest design.
@@ -216,5 +216,4 @@ child starts, are open. An ordinary standalone run enforces neither, as §2 says
 
 Every name on this page: the event `type`s, `pipeline-protocol-error`, the origin kind and its
 `runner` values, and the image variants `-dlt` and `-dbt`. The environment write's `dryRun` query
-parameter, the `SYNC_INVALID` reason and its `sync` (`name`, `field`), and the host's `ingest-config-rejected` code
-(a child's `config-rejected`) are pending too.
+parameter is pending too.

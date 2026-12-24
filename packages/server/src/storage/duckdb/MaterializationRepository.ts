@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { FENCE_KEY, isFence } from "../../service/materialization/domain/fence";
 import {
    BuildManifestResult,
    INTERRUPTED_RUN_METADATA,
@@ -62,6 +63,12 @@ function controlField(
    return typeof value === "string" ? value : null;
 }
 
+/** A fenced run's epoch from its metadata (`metadata.fence`), as its column holds it. */
+function hostFence(metadata: Record<string, unknown> | null): number | null {
+   const value = metadata?.[FENCE_KEY];
+   return isFence(value) ? value : null;
+}
+
 /**
  * DuckDB-backed repository for package materializations.
  *
@@ -118,7 +125,7 @@ export class MaterializationRepository {
    }
 
    /**
-    * `created_at` of the newest scheduler-fired (metadata.trigger `scheduler`)
+    * `created_at` of the newest scheduler-fired (trigger `scheduler`)
     * materialization for (env, package), or null if none. The standalone
     * scheduler re-anchors `nextFireAt` to `nextAfter(lastScheduledFire)` so a
     * restart fires exactly one catch-up instead of skipping the occurrence.
@@ -132,7 +139,7 @@ export class MaterializationRepository {
       const row = await this.db.get<{ created_at: unknown }>(
          `SELECT created_at FROM materializations
            WHERE environment_id = ? AND package_name = ?
-             AND coalesce(trigger, metadata->>'trigger') = 'scheduler'
+             AND trigger = 'scheduler'
              ${version !== undefined ? "AND version = ?" : ""}
            ORDER BY created_at DESC
            LIMIT 1`,
@@ -141,6 +148,23 @@ export class MaterializationRepository {
             : [environmentId, packageName],
       );
       return row?.created_at ? new Date(row.created_at as string) : null;
+   }
+
+   /**
+    * The newest host fence a run of (env, package) carried, or
+    * undefined when no run of it was fenced.
+    */
+   async newestHostFence(
+      environmentId: string,
+      packageName: string,
+   ): Promise<number | undefined> {
+      const row = await this.db.get<{ fence: unknown }>(
+         `SELECT max(host_fence) AS fence FROM materializations
+           WHERE environment_id = ? AND package_name = ?`,
+         [environmentId, packageName],
+      );
+      const fence = row?.fence == null ? undefined : Number(row.fence);
+      return fence !== undefined && isFence(fence) ? fence : undefined;
    }
 
    async getById(id: string): Promise<Materialization | null> {
@@ -197,8 +221,8 @@ export class MaterializationRepository {
 
       try {
          const rows = await this.db.all<Row>(
-            `INSERT INTO materializations (id, environment_id, package_name, status, active_key, metadata, manifest, created_at, updated_at, version, lease_owner, lease_expires_at, trigger, mode, scope)
-            VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
+            `INSERT INTO materializations (id, environment_id, package_name, status, active_key, metadata, manifest, created_at, updated_at, version, lease_owner, lease_expires_at, trigger, mode, scope, host_fence)
+            VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             RETURNING *`,
             [
                id,
@@ -212,11 +236,12 @@ export class MaterializationRepository {
                options.version ?? null,
                holdsLease ? ownerOf(this.lease) : null,
                holdsLease ? this.leaseExpiry() : null,
-               // The run's control fields as columns; the metadata keeps them
-               // for the release before.
+               // The run's control fields as columns, which are what is read;
+               // the metadata keeps them for the release before.
                controlField(metadata, "trigger"),
                controlField(metadata, "mode"),
                controlField(metadata, "scope"),
+               hostFence(metadata),
             ],
          );
          return mapRow(rows[0]);
@@ -481,6 +506,10 @@ function mapRow(row: Row): Materialization {
          : null,
       error: row.error != null ? (row.error as string) : null,
       version: row.version != null ? (row.version as string) : null,
+      // The columns, not the metadata's copies (#2852).
+      trigger: row.trigger != null ? (row.trigger as string) : null,
+      mode: row.mode != null ? (row.mode as string) : null,
+      scope: row.scope != null ? (row.scope as string) : null,
       ...rowTimestamps(row),
       ...rowRevision(row),
       ...leaseOf(row),
@@ -495,7 +524,7 @@ function mapRow(row: Row): Materialization {
  * which would be served as though fresh. A run read from the store is
  * the one way such an entry at rest reaches serving, reuse or a reclaim.
  */
-export function withoutLegacyFailedEntries(
+function withoutLegacyFailedEntries(
    manifest: BuildManifestResult | null,
 ): BuildManifestResult | null {
    const entries = manifest?.entries;

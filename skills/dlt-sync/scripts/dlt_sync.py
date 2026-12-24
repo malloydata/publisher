@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["dlt==1.33.0", "pyarrow==26.0.1", "stripe==15.6.2", "requests==2.34.2", "openpyxl==3.1.5", "defusedxml==0.7.1", "pendulum==3.3.0"]
+# dependencies = ["dlt==1.33.0", "pyarrow==26.0.1", "requests==2.34.2", "openpyxl==3.1.5", "defusedxml==0.7.1"]
 # ///
 """Run a dlt source locally and check it as Publisher's ingest would: plan, stage and type-check each stream, load nothing.
 
     dlt_sync.py check <file.py>:<source> [--streams a,b] [--start V] [--end V] [--type stream.column=type ...]
-    (takes builtin:stripe, builtin:github or builtin:url for the skill's own sources/, and builtin:<name> for an installed source)
     dlt_sync.py run   <file.py>:<source> [same] [--sync S] [--admin URL] [--api URL] [--environment E] [--connection C] [--catalog C] [--network N]
     dlt_sync.py reset <sync> [--admin URL] [--catalog C]
     dlt_sync.py sync                       (Publisher's child: one RunInput line on stdin, NDJSON events on stdout)
-    dlt_sync.py manifest [--against OLDER] (every built-in source's manifest, the installed ones included, as JSON on stdout; with --against, each
-                                            way it breaks the older manifest file, `-` for stdin: exit 1 on a break, 2 when it cannot compare)
+    dlt_sync.py manifest                   (every built-in source's manifest, as JSON on stdout: sources/manifest.json)
 
 `check` runs the same code `sync` does, over a temporary staging directory; it needs no Publisher.
+`sync` runs only the built-ins in sources/, each a module with `MANIFEST`, `plan` and `pull`; `check` and `run` take a file's @dlt.source.
 `run` pulls the source in this process the same way and commits each range through Publisher's admin API; its progress is
 read from each table, so it keeps no state of its own.
 The pure rules come first and need only the standard library; dlt and pyarrow load inside the adapters.
@@ -21,22 +20,16 @@ The pure rules come first and need only the standard library; dlt and pyarrow lo
 from __future__ import annotations
 
 import argparse
-import base64
 import contextlib
-import csv
 import errno
 import fcntl
 import functools
-import hashlib
 import http.client
-import importlib.metadata
 import importlib.util
 import inspect
 import ipaddress
 import json
-import operator
 import os
-import posixpath
 import re
 import signal
 import shutil
@@ -53,23 +46,32 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, BinaryIO, Callable, Iterable, Iterator, Mapping, NamedTuple, Sequence, TextIO, get_origin
+from typing import Any, BinaryIO, Callable, Collection, Iterable, Iterator, Mapping, Sequence, TextIO
 
 UTC = timezone.utc
 
 
-def _load_support() -> Any:
-    """`dlt_sync_support.py`, loaded by path before any source loads; its directory never joins `sys.path`, which `python -I` keeps closed."""
-    loaded = sys.modules.get("dlt_sync_support")
+def _load_sibling(name: str) -> Any:
+    """`<name>.py` beside this script, loaded by path under its own name, which sources import; the directory never joins `sys.path`, which `python -I` keeps closed."""
+    loaded = sys.modules.get(name)
     if loaded is None:
-        spec = importlib.util.spec_from_file_location("dlt_sync_support", Path(__file__).resolve().with_name("dlt_sync_support.py"))
+        spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().with_name(f"{name}.py"))
         loaded = importlib.util.module_from_spec(spec)
-        sys.modules["dlt_sync_support"] = loaded
-        spec.loader.exec_module(loaded)
+        sys.modules[name] = loaded
+        try:
+            spec.loader.exec_module(loaded)
+        except BaseException:
+            del sys.modules[name]  # a half-made module is not one
+            raise
     return loaded
 
 
-support = _load_support()
+def load_credentials() -> Any:
+    """The credential module, which imports `requests`, so it loads only where a source does."""
+    return _load_sibling("dlt_sync_credentials")
+
+
+support = _load_sibling("dlt_sync_support")
 Refusal = support.Refusal
 mismatch = support.mismatch
 
@@ -111,24 +113,25 @@ TYPE_HINTS: dict[str, dict[str, Any]] = {
     "timestamptz": {"data_type": "timestamp", "timezone": True},
 }
 MAX_LINE = 1 << 20  # the protocol's most for one event line, its newline included
-MAX_DETAIL = 1024  # the protocol's most characters of an event's `detail`
 BUDGET_CHECK_ITEMS = 10_000  # dict items between two looks at the run's staging and scratch
 MAX_COLUMNS = 300
 MAX_KEY_COLUMNS = 16
 LOOKBACK = timedelta(hours=1)
 FLOOR = datetime(2000, 1, 1, tzinfo=UTC)
-IDENTIFIER = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
-IDENTIFIER_TEXT = "lowercase letters, digits and underscores, at most 63"
+# What dlt's snake_case leaves as it is: a declared name it would change matches no field of a row.
+IDENTIFIER = re.compile(r"^(?!.*__)(?!.*_$)[a-z_][a-z0-9_]{0,62}$")
+IDENTIFIER_TEXT = "lowercase letters, digits and single underscores, at most 63, with none at the end"
+STAGED_COLUMN = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")  # a pull with no declared type keeps a `__` in a field's own name
 RESERVED_COLUMNS = ("file_row_number", "rowid")  # what Publisher's keyed merge calls a staged row (storage_table_load.ts RESERVED_NAMES), which admin loads refuse
 RESERVED_COLUMN_PREFIX = "__publisher_"
+VALUE_FIX = "declare a type that holds the value (`string` takes any scalar)"
 ADD_MAP_EXAMPLE = "resource.add_map(lambda row: {**row, 'updated_at': datetime.fromisoformat(row['updated_at'])})"
 
 REWRITE_BATCH_ROWS = 65_536
+PREVIEW_ROWS = 1000
+PREVIEW_BYTES = 16 << 20  # a preview stops here with fewer rows
+PREVIEW_WINDOW = timedelta(days=7)
 RENAME_SAMPLE_ROWS = 1000
-
-
-class ManifestRefusal(Refusal):
-    """`check_manifest`'s refusal: its text names a key and never a value, so it alone may ride to the host as a `detail`."""
 
 
 # ---------------------------------------------------------------------------- pure rules
@@ -232,24 +235,26 @@ def cursor_kind(arrow_type: str) -> str:
     )
 
 
-def check_columns(columns: Mapping[str, str], stored: Iterable[str], spec: Spec, limit: int = MAX_COLUMNS) -> None:
-    """Rules on a run's staged columns (name to Arrow type), the cursor's type among them."""
+def check_columns(columns: Mapping[str, str], stored: Iterable[str], spec: Spec, limit: int = MAX_COLUMNS, declared: bool = False) -> None:
+    """Rules on a run's staged columns (name to Arrow type), the cursor's type among them, or on the ones its type declares."""
     for name in columns:
-        if not IDENTIFIER.fullmatch(name):
-            raise Refusal(f"column {name!r} is not an ingest identifier ({IDENTIFIER_TEXT})", "rename the field in the source", "type-mismatch")
         if name in RESERVED_COLUMNS or name.startswith(RESERVED_COLUMN_PREFIX):
             raise Refusal(f"column {name!r} is a name Publisher's keyed merge reserves", "rename the field in the source", "type-mismatch")
-        if "__v_" in name:
+        if "__v_" in name and not declared:
             raise Refusal(
                 f"column {name!r} is a variant: a field changed type within this run",
                 "make the field one type in an add_map (dlt would otherwise split it into one column per type)",
                 "type-mismatch",
             )
+        if not (IDENTIFIER if declared else STAGED_COLUMN).fullmatch(name):
+            landed = re.sub("_+", "_", re.sub("_+$", lambda end: "x" * len(end[0]), name))  # what snake_case makes of underscores
+            fix = f"declare it {landed}, or rename the field in the source" if declared and IDENTIFIER.fullmatch(landed) else "rename the field in the source"
+            raise Refusal(f"column {name!r} is not an ingest identifier ({IDENTIFIER_TEXT})", fix, "type-mismatch")
     total = len(set(stored) | set(columns))
     if total > limit:
         raise Refusal(
             f"stream {spec.stream} would have {total} columns, over the limit of {limit}",
-            "drop fields in an add_map, or keep nested records in one JSON column",
+            "drop fields, or keep nested records in one JSON column",
             "type-mismatch",  # the declared type's width, which the load caps too: a model fix, so it backs off
         )
     if spec.cursor in columns:
@@ -259,7 +264,7 @@ def check_columns(columns: Mapping[str, str], stored: Iterable[str], spec: Spec,
 def explain_failure(chain: Sequence[tuple[str, str]]) -> Refusal:
     """A dlt failure, from its exception chain (class name, message), as a refusal with the fix."""
     names = {name for name, _ in chain}
-    innermost = (chain[-1][1].strip().splitlines() or [""])[-1][:400] if chain else "unknown"
+    innermost = (chain[-1][1].strip().splitlines() or [""])[-1] if chain else "unknown"
     if "IncrementalCursorInvalidCoercion" in names:
         # dlt compares bound > cursor, so the second type in the TypeError is the cursor's.
         compared = re.search(r"instances of '[\w.]+' and '([\w.]+)'", innermost)
@@ -273,9 +278,9 @@ def explain_failure(chain: Sequence[tuple[str, str]]) -> Refusal:
     for _, message in reversed(chain):
         found = next((line.strip() for line in message.splitlines() if "Contract on" in line), None)
         if found:
-            return Refusal(f"a column changed type within this run: {found[:400]}", "make the field one type in an add_map")
+            return Refusal(f"a column changed type within this run: {found}", "make the field one type in an add_map")
     if chain and chain[-1][0] == "Refusal":  # the child's own conversion rule, raised while dlt pulled the rows
-        return Refusal(innermost, "declare a type that holds the value (`string` takes any scalar), or convert it in the source with an `add_map`")
+        return Refusal(chain[-1][1], f"{VALUE_FIX}, or convert it in the source with an `add_map`")
     return Refusal(f"dlt failed: {chain[-1][0] if chain else 'error'}: {innermost}", RERUN_FIX)
 
 
@@ -288,10 +293,12 @@ CHILD_RANGES = 8
 BACKFILL_GAP = timedelta(days=7)
 # The host's text for each code (child_protocol.ts CHILD_MESSAGES): a message here never carries a row or a secret.
 FIXED_MESSAGES = {
-    "config-rejected": "The sync's settings are missing or malformed.",
+    "credential-host-refused": "A request to a host the sync may not reach was refused.",
     "credential-rejected": "The source rejected the sync's credentials.",
+    "secret-in-rows": "The source sent a row that holds the sync's secret.",
+    "source-address-refused": "The source's address is not public.",
     "source-error": "The source could not be read.",
-    "source-unavailable": "The runner cannot provide the source.",
+    "source-inaccessible": "The source refused the request, or what it names is not there.",
     "staging-full": "The run's staging directory is full.",
     "stream-too-large": "The stream is too large for one run.",
     "stream-unknown": "The source has no such stream.",
@@ -300,10 +307,17 @@ FIXED_MESSAGES = {
 BUILTIN_PREFIX = "builtin:"
 BUILTIN_DIR = Path(__file__).resolve().parent / "sources"  # /opt/dlt/skill/sources in the -dlt image
 BUILTIN_NAME = re.compile(r"[a-z][a-z0-9_]*")
-ENTRY_POINT_GROUP = "malloy_publisher.dlt_sources"  # each entry point is `name = "module:function"`, one dlt source
-ENTRY_VALUE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*:[A-Za-z_][A-Za-z0-9_]*")
-UNAVAILABLE = "source-unavailable"  # the runner cannot provide the source: a name it lacks, a registry fault, or a module that will not import
-MIN_SECRET_SCAN = 8  # a shorter secret would refuse an id it merely happens to be inside
+# Each `credential.auth.type` and the secrets it takes; a credential with no `auth` is a bearer one.
+AUTH_SECRETS = {
+    "bearer": ("token",),
+    "api_key": ("apiKey",),
+    "http_basic": ("username", "password"),
+    "oauth2_client_credentials": ("clientId", "clientSecret"),
+    "url": ("url",),
+}
+OPTIONAL_SECRETS = frozenset({"password"})
+CREDENTIAL_HOST = re.compile(r"[^\s/\\?#@*:]+(?::([0-9]+))?")  # an exact host, with or without a port: never a url, a userinfo or a wildcard
+TOKEN_URL = re.compile(r"https://[^\s\\/?#@]+(/[^\s\\?#]*)?")  # https, with no userinfo, query or fragment
 GUARD_MESSAGE = "a connection to a non-public address is refused"
 PUBLIC_REFUSAL = (
     "{host} is not a public address; under `network: public` (a build runner, `role: build`) the child reaches only public addresses. "
@@ -363,9 +377,12 @@ def is_public(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
 class NonPublicAddress(PermissionError):
     """A connect the guard refuses: `host` is what was asked for, and `floor` says the metadata floor (every network) refused it, not `public` alone."""
 
+    child_code = "source-address-refused"
+
     def __init__(self, host: str, floor: bool, port: Any = None) -> None:
         super().__init__(errno.EACCES, (FLOOR_REFUSAL if floor else PUBLIC_REFUSAL).format(host=host))
         self.host, self.floor, self.port = host, floor, port
+        self.detail = host if port is None else support.host_port(host, port)
 
 
 def public_address(family: int, address: Any, network: str = "public") -> Any:
@@ -488,13 +505,14 @@ def to_bound(moment: datetime, cursor_type: str) -> str | int:
 
 
 def plan_ranges(
-    boundary: Any, interval: Mapping[str, Any] | None, as_of: datetime, cursor_type: str, lag: timedelta, floor: datetime
-) -> list[tuple[str | int, str | int]]:
+    boundary: Any, interval: Mapping[str, Any] | None, as_of: datetime, cursor_type: str, lag: timedelta, floor: datetime, *, open_start: bool = False, ends: bool = True
+) -> list[tuple[str | int | None, str | int]]:
     """A merge stream's ranges, half-open and in order: a pure function of its input.
 
     The span runs from the boundary less `lag` (from `floor` with none) to `as_of`, or is the repair `interval`, whose `from` is None when only an end was given;
     it is cut in 8 equal ranges when there is no boundary or the boundary is over 7 days behind, else it is one.
-    The boundary and the interval's end never pass `as_of`.
+    The boundary and the interval's end never pass `as_of`. With `open_start` and no boundary or interval the first range has no lower bound, and a
+    source that cannot be asked for an end (`ends` False) is always one range.
     """
     if cursor_type not in CURSOR_TYPES:
         raise Refusal(f"{cursor_type!r} is not a cursor type")
@@ -515,39 +533,31 @@ def plan_ranges(
         covered = min(end, int(bound_time(boundary, cursor_type).timestamp()))
         start, stop, backfill = covered - int(lag.total_seconds()), end, end - covered > gap
     start = min(start, stop)
-    count = CHILD_RANGES if backfill else 1
+    count = CHILD_RANGES if backfill and ends else 1
     span = stop - start
     edges = [start + span * i // count for i in range(count)] + [stop]  # the last edge is the end itself, whatever the division leaves
-    return [
+    ranges = [
         (to_bound(datetime.fromtimestamp(low, UTC), cursor_type), to_bound(datetime.fromtimestamp(high, UTC), cursor_type))
         for low, high in zip(edges, edges[1:])
     ]
+    if open_start and boundary is None and interval is None:
+        ranges[0] = (None, ranges[0][1])
+    return ranges
 
 
-def window_value(bound: Any, cursor_type: str, first: bool = False) -> datetime | date | int:
-    """A bound as the incremental compares it: seconds for a number, else a datetime.
+def window_value(bound: Any, cursor_type: str, first: bool = False) -> datetime | date | int | None:
+    """A bound as the incremental compares it: seconds for a number, else a datetime; None for no bound.
 
     A date cursor's bound is a date, rounded up so [from, to) holds between ranges; the run's first `from` is floored to
     its date instead, so a row that lands late on the previous boundary's day is pulled again (the keyed merge absorbs the overlap)."""
+    if bound is None:
+        return None
     moment = bound_time(bound)
     if cursor_type == "number":
         return int(moment.timestamp())
     if cursor_type == "date":
         return moment.date() if first or moment.time() == datetime.min.time() else moment.date() + timedelta(days=1)
     return moment
-
-
-def text_of(value: Any) -> str:
-    """A value as text: a string as is, a nested value as compact JSON, a date or time as ISO 8601, bytes as base64, else `str`."""
-    if isinstance(value, str):
-        return value
-    if isinstance(value, (dict, list, tuple)):
-        return support.dumps(value)
-    if isinstance(value, (datetime, date)):
-        return value.isoformat()
-    if isinstance(value, (bytes, bytearray)):
-        return base64.b64encode(value).decode("ascii")
-    return str(value)
 
 
 def number_of_decimal(value: Decimal) -> float:
@@ -560,14 +570,41 @@ def number_of_decimal(value: Decimal) -> float:
     return support.exact_fraction(float(value), value)
 
 
-def convert_value(value: Any, kind: str) -> Any:
+_ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+# Past six places of a second a datetime cuts, so only zeros may follow.
+_ISO_INSTANT = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d{1,6}0*)?)?(Z|[+-]\d{2}(:?\d{2})?)?")
+
+
+def iso_value(text: str, kind: str) -> date | datetime | str:
+    """ISO 8601 text as the date or time it names, under a type that takes one; any other text as it is."""
+    try:
+        if kind == "date" and _ISO_DATE.fullmatch(text):
+            return date.fromisoformat(text)
+        if _ISO_INSTANT.fullmatch(text):
+            return datetime.fromisoformat(text)
+    except ValueError:
+        pass  # the shape of one, and no such day
+    return text
+
+
+def check_zone(zoned: bool, kind: str, name: str) -> None:
+    """A built-in's time has an offset under `timestamptz` and none under `timestamp`, so no zone is guessed or dropped."""
+    if zoned != (kind == "timestamptz"):
+        said, declare = ("an", "timestamptz") if zoned else ("no", "timestamp")
+        raise mismatch(f"{name} holds a time with {said} offset, which is not a {kind}: declare it `{declare}`")
+
+
+def convert_value(value: Any, kind: str, builtin: bool = False, name: str = "a value") -> Any:
     """One value as its declared Malloy type, or a type mismatch: the single rule for dict items and Arrow columns.
 
-    Narrower than dlt's own coercion, which turns 5 into True, a timestamp into a date and 2**53+1 into a rounded double."""
+    Narrower than dlt's own coercion, which turns 5 into True, a timestamp into a date and 2**53+1 into a rounded double.
+    With `builtin`, ISO 8601 text is read under a date or time type and a time keeps to its type's zone; an author's source is converted to UTC."""
     if value is None:
         return None
+    if builtin and isinstance(value, str) and kind in ("date", "timestamp", "timestamptz"):
+        value = iso_value(value, kind)
     if kind == "string":
-        return text_of(value)
+        return support.text_of(value)
     if kind == "number":
         if isinstance(value, bool):
             raise mismatch("a boolean is not a number")
@@ -585,7 +622,11 @@ def convert_value(value: Any, kind: str) -> Any:
             return value
         raise mismatch(f"a {type(value).__name__} is not a boolean")
     if isinstance(value, datetime):
+        if value != value:  # pandas' NaT
+            raise mismatch(f"a NaT is not a {kind}")
         aware = value.tzinfo is not None and value.utcoffset() is not None
+        if builtin and kind != "date":
+            check_zone(aware, kind, name)
         if kind == "timestamptz":
             return value.astimezone(UTC) if aware else value.replace(tzinfo=UTC)
         utc_wall = value.astimezone(UTC).replace(tzinfo=None) if aware else value
@@ -605,438 +646,64 @@ def inside(path: str | os.PathLike[str], root: str | os.PathLike[str]) -> bool:
     return resolved == base or resolved.startswith(base.rstrip(os.sep) + os.sep)
 
 
-@dataclass(frozen=True)
-class Origin:
-    """Where a source's code is: a file of the skill's `sources/`, or an entry point of an installed distribution."""
-
-    name: str
-    path: Path | None = None
-    entry: str | None = None  # `module:function`
-    distribution: tuple[str, str] | None = None  # name and version
-    dist: importlib.metadata.Distribution | None = field(default=None, compare=False)  # the installed distribution the entry point came from
-
-    def describe(self) -> str:
-        if self.path:
-            return f"the skill's sources/{self.path.name}"
-        return f"the entry point {self.name} = {self.entry} of {self.distribution[0]} {self.distribution[1]}"
-
-
-class Installed(NamedTuple):
-    key: str  # the normalized name
-    name: str
-    version: str
-    dist: importlib.metadata.Distribution
-
-
-def first_line(text: object, limit: int = 400) -> str:
-    return (str(text).strip().splitlines() or [""])[0][:limit]
-
-
-def dist_info(dist: importlib.metadata.Distribution) -> str:
-    """Where a distribution is, for a message only: `_path` is private, and a distribution without one is read through the object."""
-    return str(getattr(dist, "_path", "")) or type(dist).__name__
-
-
-@contextlib.contextmanager
-def readable(dist: importlib.metadata.Distribution) -> Iterator[None]:
-    """A distribution whose metadata cannot be read fails the run as the runner's, naming where it is: one bad `entry_points.txt` would otherwise fail every run `source-error`."""
-    try:
-        yield
-    except Exception as error:  # noqa: BLE001 - whatever a malformed file raises, the fault is the environment's
-        raise Refusal(f"the distribution at {dist_info(dist)} has metadata the runner cannot read: {type(error).__name__}: {first_line(error)}", "repair or remove that distribution from the runner's environment", UNAVAILABLE) from error
-
-
-def installed_copies() -> list[Installed]:
-    """Every installed copy of every distribution, sorted by normalized name and then dist-info path, one copy for a dist-info reached by two `sys.path` names (a `lib64 -> lib` link); a copy with no `Name` or unreadable metadata is refused."""
-    copies: dict[str | int, Installed] = {}
-    for dist in importlib.metadata.distributions():
-        with readable(dist):
-            name, version = dist.metadata.get("Name"), dist.version
-        if not name:
-            raise Refusal(f"the distribution at {dist_info(dist)} has no Name in its metadata", "repair or remove that distribution from the runner's environment", UNAVAILABLE)
-        located = getattr(dist, "_path", None)
-        # str(): a zipped dist-info's `_path` is a zipfile.Path, which realpath refuses
-        copies.setdefault(os.path.realpath(str(located)) if located else id(dist), Installed(re.sub(r"[-_.]+", "-", name).lower(), name, version, dist))
-    return sorted(copies.values(), key=lambda copy: (copy.key, dist_info(copy.dist)))
-
-
-def record_all(dist: importlib.metadata.Distribution) -> list[list[str]]:
-    """The rows of a distribution's `RECORD`; none when it has none or it is empty."""
-    with readable(dist):
-        return [row for row in csv.reader((dist.read_text("RECORD") or "").splitlines()) if row]  # no rows, so a distribution counts in the environment by name and version only
-
-
-def installable(origin: Origin, dist: importlib.metadata.Distribution) -> None:
-    """Refuses an entry point the runner could not hash: a malformed value, an editable install, or a distribution with no `RECORD` rows."""
-    fix = "install the package normally, and give its entry point as module:function"
-    if not ENTRY_VALUE.fullmatch(origin.entry):
-        raise Refusal(f"{origin.describe()} is not module:function", fix, UNAVAILABLE)
-    with readable(dist):
-        try:
-            direct = json.loads(dist.read_text("direct_url.json") or "{}")
-        except ValueError:
-            direct = {}
-    if isinstance(direct, dict) and isinstance(direct.get("dir_info"), dict) and direct["dir_info"].get("editable"):
-        raise Refusal(f"{origin.describe()} is an editable install, which has no installed code to hash", fix, UNAVAILABLE)
-    if not record_all(dist):
-        raise Refusal(f"{origin.describe()} has no RECORD rows, so its installed code cannot be hashed", fix, UNAVAILABLE)
-
-
-def builtin_registry() -> dict[str, Origin]:
-    """Each source's name and where its code is: the skill's `sources/*.py`, then the entry points of group `malloy_publisher.dlt_sources`. Reads metadata only; nothing is imported.
-
-    Refuses, for every run and for `manifest`, a name defined twice, a name that is not `BUILTIN_NAME`, an entry point `installable` refuses, a distribution with unreadable metadata, and a distribution installed more than once when a copy declares a source (which copy imports is not the runner's to say)."""
-    found: dict[str, Origin] = {}
-
-    def add(origin: Origin) -> None:
-        if not BUILTIN_NAME.fullmatch(origin.name):
-            raise Refusal(f"{origin.describe()} is not a source name: it must match [a-z][a-z0-9_]*", "rename it", UNAVAILABLE)
-        if origin.name in found:
-            raise Refusal(f"the source {origin.name!r} is defined twice: by {found[origin.name].describe()} and by {origin.describe()}", "rename one of them (a source that is not Publisher's takes an owner prefix)", UNAVAILABLE)
-        found[origin.name] = origin
-
-    for path in sorted(BUILTIN_DIR.glob("*.py")):
-        add(Origin(path.stem, path=path))
-    copies = installed_copies()
-    where: dict[str, list[str]] = {}
-    for copy in copies:
-        where.setdefault(copy.key, []).append(dist_info(copy.dist))
-    for copy in copies:
-        with readable(copy.dist):
-            points = sorted((point for point in copy.dist.entry_points if point.group == ENTRY_POINT_GROUP), key=lambda point: point.name)
-        if points and len(where[copy.key]) > 1:
-            raise Refusal(f"the distribution {copy.name!r} is installed more than once, at {' and at '.join(where[copy.key])}, and a copy declares sources", "keep one copy of it in the runner's environment", UNAVAILABLE)
-        for point in points:
-            origin = Origin(point.name, entry=point.value, distribution=(copy.name, copy.version), dist=copy.dist)
-            installable(origin, copy.dist)
-            add(origin)
-    return found
-
-
 def builtin_names() -> list[str]:
-    return sorted(builtin_registry())
+    return sorted(path.stem for path in BUILTIN_DIR.glob("*.py"))
 
 
 MANIFEST_SCHEMA = 1
 
 
-PYTHON_VERSION = ".".join(str(part) for part in sys.version_info[:3])
-
-
-def record_rows(dist: importlib.metadata.Distribution) -> list[tuple[str, str]]:
-    """A distribution's `RECORD` rows (path, hash) inside the install root and outside `*.dist-info/`, sorted.
-
-    The rest differ between installs of identical code: uv's `.dist-info` files hold the wheel's mtime and path, and a `../` console script's shebang holds the venv's path."""
-    rows = []
-    for row in record_all(dist):
-        path = posixpath.normpath(row[0])
-        if re.match(r"/|[A-Za-z]:|\.\.(/|$)", path) or any(part.endswith(".dist-info") for part in path.split("/")):
-            continue
-        rows.append((row[0], row[1] if len(row) > 1 else ""))
-    return sorted(rows)
-
-
-@functools.cache
-def environment_digest() -> bytes:
-    """What every source's behaviour depends on, hashed once per process: the interpreter, this script and its support module, and each installed distribution's name, version and `record_rows`."""
-    here = Path(__file__).resolve()
-    digest = hashlib.sha256(f"python {PYTHON_VERSION}\0".encode())
-    for file in (here, here.with_name("dlt_sync_support.py")):
-        digest.update(hashlib.sha256(file.read_bytes()).digest())
-    # Every copy, not one per name (a shadowed copy's code is on disk too), in the order of their content: where a copy lies is no part of the code.
-    for entry in sorted(json.dumps([copy.key, copy.version, record_rows(copy.dist)]) for copy in installed_copies()):
-        digest.update(entry.encode() + b"\0")
-    return digest.digest()
-
-
-def code_version(origin: Origin) -> str:
-    """A sha256 over the environment and the source's own code: a skill file, and everything under `sources/vendor/` (each file by relative path, `__pycache__` aside); an installed source's entry-point value, its package's rows being in the environment."""
-    digest = hashlib.sha256(environment_digest())
-    if origin.path:
-        base = Path(__file__).resolve().parent
-        files = [origin.path, *(path for path in (BUILTIN_DIR / "vendor").rglob("*") if path.is_file() and "__pycache__" not in path.parts)]
-        for path in sorted(files, key=lambda f: f.relative_to(base).as_posix()):
-            digest.update(path.relative_to(base).as_posix().encode() + b"\0")
-            digest.update(hashlib.sha256(path.read_bytes()).digest())
-    else:
-        digest.update(origin.entry.encode())
-    return digest.hexdigest()
-
-
 def builtin_manifest() -> dict[str, Any]:
-    """Each source's manifest entry, derived by `derive_manifest` from its function and its module's `MANIFEST`, with its `codeVersion`; an installed source adds its `distribution`."""
-    builtins = []
-    registry = builtin_registry()
-    environment_digest()  # before any import, as a run takes it: a module that extends `sys.path` would otherwise change what every source's codeVersion covers
-    for name, origin in sorted(registry.items()):
-        module, attribute = load_origin(origin)
-        distribution = {"distribution": {"name": origin.distribution[0], "version": origin.distribution[1]}} if origin.distribution else {}
-        builtins.append({"name": name, "codeVersion": code_version(origin), **distribution, **module_manifest(module, attribute, origin.describe())})
-    return {"schema": MANIFEST_SCHEMA, "builtins": builtins}
-
-
-# What a module's `MANIFEST` may hold, the rest being derived from the source function; a secret carries no rule, and `type` and `required` are the signature's.
-MANIFEST_KEYS = frozenset({"settings", "atLeastOne", "streams"})
-MANIFEST_RULE_KEYS = frozenset({"enum", "pattern", "maxLength", "minimum", "properties", "additionalProperties"})
-
-
-def rule_fault(rule: Mapping[str, Any]) -> str | None:
-    """What is malformed in the values of one rule (and, for an object, of each of its properties' rules), so `rule_breach` never meets one it cannot read."""
-    if "type" in rule and not (isinstance(rule["type"], str) and rule["type"] in support.MANIFEST_TYPES):
-        return f"a type is not one of {', '.join(support.MANIFEST_TYPES)}"
-
-    def whole(value: Any) -> bool:
-        return isinstance(value, int) and not isinstance(value, bool)
-
-    if "pattern" in rule:
-        try:
-            re.compile(rule["pattern"])
-        except (re.error, TypeError, RecursionError):
-            return "a pattern is not a regular expression"
-    if "enum" in rule and not (isinstance(rule["enum"], list) and rule["enum"]):
-        return "an enum is not a non-empty list"
-    if any(name in rule and not whole(rule[name]) for name in ("maxLength", "minimum")):
-        return "a maxLength or minimum is not an integer"
-    if "additionalProperties" in rule and not isinstance(rule["additionalProperties"], bool):
-        return "additionalProperties is not true or false"
-    if "properties" in rule:
-        properties = rule["properties"]
-        if not (isinstance(properties, dict) and all(isinstance(inner, dict) for inner in properties.values())):
-            return "properties is not an object of rules"
-        return next(filter(None, map(rule_fault, properties.values())), None)
-    return None
-
-
-def shape_fault(entry: Any) -> str | None:
-    """What is malformed in a module's `MANIFEST` or an older manifest's entry, whichever of `settings`, `secrets`, `atLeastOne` and `streams` it holds: the one shape rule for both."""
-    if not isinstance(entry, dict):
-        return "it is not an object"
-    for side in ("settings", "secrets"):
-        if side in entry and not (isinstance(entry[side], dict) and all(isinstance(rule, dict) for rule in entry[side].values())):
-            return f"{side} is not an object of objects"
-        for key, rule in entry.get(side, {}).items():
-            if fault := rule_fault(rule):
-                return f"{side}.{key}: {fault}"
-    if "atLeastOne" in entry and not (isinstance(entry["atLeastOne"], list) and all(isinstance(group, list) and group and all(isinstance(member, str) for member in group) for group in entry["atLeastOne"])):
-        return "atLeastOne is not a list of non-empty lists of strings"
-    if "streams" in entry and not (isinstance(entry["streams"], list) and all(isinstance(stream, dict) and isinstance(stream.get("name"), str) for stream in entry["streams"])):
-        return "streams is not a list of objects with a name"
-    return None
-
-
-class Field(NamedTuple):
-    """One parameter a sync can set, as dlt's spec of the source function reads it."""
-
-    secret: bool
-    required: bool  # a dlt sentinel default and a hint that is not optional
-    type: str | None  # a `MANIFEST_TYPES` name, for the four hints that have one
-
-
-def secret_fields(spec: Any) -> set[str]:
-    """The fields of a dlt spec that dlt reads as secrets: the one answer to "is this a secret", for the manifest, for keeping a run's secrets out of its output and for `missing_secret`."""
-    from dlt.common.configuration.specs.base_configuration import is_secret_hint
-
-    return {name for name, hint in spec.get_resolvable_fields().items() if is_secret_hint(hint)}
-
-
-def source_fields(function: Any, where: str) -> dict[str, Field]:
-    """The source function's parameters a sync can set, from dlt's spec of it; a parameter dlt would never fill from config is refused."""
-    import dlt
-    from dlt.common.configuration.inject import get_fun_spec
-    from dlt.common.typing import extract_inner_type, is_optional_type
-
-    if not callable(function):
-        return {}
-    spec = get_fun_spec(function)
-    hints = spec.get_resolvable_fields() if spec else {}
-    secrets = secret_fields(spec) if spec else set()
-    names = {kind: name for name, kind in support.MANIFEST_TYPES.items()}
-    fields: dict[str, Field] = {}
-    for name, parameter in inspect.signature(getattr(function, "__wrapped__", function)).parameters.items():
-        if parameter.kind in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD):
-            continue
-        sentinel = parameter.default is dlt.config.value or parameter.default is dlt.secrets.value
-        if name not in hints:
-            if sentinel or parameter.default is parameter.empty:  # a plain default is no sync's to set
-                reason = "its type hint is one dlt does not read from config" if sentinel else "it has no default, so dlt never reads it from config"
-                raise Refusal(f"{where}: the parameter {name!r} of the source function cannot be set by a sync, since {reason}", "give it `dlt.config.value` or `dlt.secrets.value` as its default with a plain type hint, or a plain default", UNAVAILABLE)
-            continue
-        inner = extract_inner_type(hints[name], preserve_literal=True, preserve_new_types=True)
-        fields[name] = Field(name in secrets, sentinel and not is_optional_type(hints[name]), names.get(get_origin(inner) or inner))
-    return fields
-
-
-def derive_manifest(function: Any, declared: Any, where: str) -> dict[str, Any]:
-    """A source's manifest less its name and versions: each parameter's side, required flag and type from dlt's spec of `function`, and from its module's `MANIFEST` (`declared`, optional) the rules, `atLeastOne` and streams.
-
-    A group member is never required on its own and may sit on both sides, so its group adds the other side's entry. A refusal is `source-unavailable`, as any other defect in the image."""
-
-    def refuse(what: str) -> Refusal:
-        return Refusal(f"{where}: {what}", "fix the source's signature or its MANIFEST", UNAVAILABLE)
-
-    declared = {} if declared is None else declared
-    if not isinstance(declared, dict) or set(declared) - MANIFEST_KEYS:
-        raise refuse(f"MANIFEST holds only {', '.join(sorted(MANIFEST_KEYS))}: a secret and each parameter's required flag and type come from the signature")
-    if fault := shape_fault(declared):
-        raise refuse(f"MANIFEST is malformed: {fault}")
-    rules, groups, streams = declared.get("settings", {}), declared.get("atLeastOne", []), declared.get("streams", [])
-    fields = source_fields(function, where)
-    grouped = {member.partition(".")[2] for group in groups for member in group}
-    settings: dict[str, Any] = {}
-    secrets: dict[str, Any] = {}
-
-    def setting(name: str) -> dict[str, Any]:
-        field = fields[name]
-        return {"required": field.required and name not in grouped, **({"type": field.type} if field.type else {})}
-
-    for name, field in fields.items():
-        if field.secret:
-            secrets[name] = {"required": field.required and name not in grouped}
-        else:
-            settings[name] = setting(name)
-    for member in sorted({member for group in groups for member in group}):
-        side, _, key = member.partition(".")
-        if side not in ("settings", "secrets") or key not in fields:
-            raise refuse(f"atLeastOne names {member!r}, which is not settings or secrets and a parameter of the source function")
-        if side == "settings" and fields[key].secret:
-            raise refuse(f"atLeastOne names {member!r}, but {key!r} is a secret, which a sync may not send as a setting")
-        (settings if side == "settings" else secrets).setdefault(key, setting(key) if side == "settings" else {"required": False})
-    for key, rule in rules.items():
-        if key not in settings or set(rule) - MANIFEST_RULE_KEYS:
-            raise refuse(f"MANIFEST.settings.{key} must be a rule ({', '.join(sorted(MANIFEST_RULE_KEYS))}) for a parameter the source function reads as a setting")
-        settings[key] = {**settings[key], **rule}
-    return {"settings": settings, "secrets": secrets, **({"atLeastOne": groups} if groups else {}), "streams": streams}
-
-
-def module_manifest(module: Any, attribute: str, where: str) -> dict[str, Any]:
-    """The manifest derived from a source's function and its module's optional `MANIFEST`."""
-    return derive_manifest(getattr(module, attribute), getattr(module, "MANIFEST", None), where)
-
-
-def env_name(key: str) -> str:
-    """The name dlt's environment provider reads a key under, `SOURCES__<this>`."""
-    return re.sub(r"[^A-Za-z0-9]+", "_", key).upper()
-
-
-def by_env_name(values: Mapping[str, Any], scope: str) -> dict[str, tuple[str, Any]]:
-    """The set values by the name the source reads each under, each with the key as sent, so a check sees what the source will: two keys that name one are refused, naming both and no value.
-
-    A null and a blank string are unset, here and so for the check and the environment alike."""
-    named: dict[str, tuple[str, Any]] = {}
-    for key, value in values.items():
-        if value is None or value == "":
-            continue
-        name = env_name(key)
-        if name in named:
-            first, second = sorted((named[name][0], key))  # the keys' order on the wire is the host's, not the sync's
-            raise ManifestRefusal(f"{scope}.{first} and {scope}.{second} name the same {scope[:-1]}", f"keep one of them in the sync's {scope}", "config-rejected")
-        named[name] = (key, value)
-    return named
-
-
-def check_manifest(manifest: Mapping[str, Any], settings: Mapping[str, Any], secrets: Mapping[str, Any]) -> None:
-    """Refuses a run whose settings or secrets do not fit its source's manifest: a key the manifest does not declare on the side it was sent on, a key declared on both sides sent on both, two keys that name one variable, a missing or malformed setting (each `config-rejected`), a missing required secret (`credential-rejected`).
-
-    The server does not validate settings against the manifest, so this is the only check of them. A message names the side and key, never a value.
-    A key is looked up by the name the source reads it under. A name sent on both sides is refused here, since a secret's value would reach the source without the setting's rules, which a secret does not carry."""
-    sent = {"settings": by_env_name(settings, "settings"), "secrets": by_env_name(secrets, "secrets")}
-    declared = {side: {env_name(key) for key in manifest.get(side, {})} for side in sent}
-    for name in sorted(declared["settings"] & declared["secrets"] & sent["settings"].keys() & sent["secrets"].keys()):
-        raise ManifestRefusal(f"settings.{sent['settings'][name][0]} and secrets.{sent['secrets'][name][0]} name the same key, which the source reads from either side", "send it on one side only", "config-rejected")
-    for side in ("secrets", "settings"):
-        for name, (key, _) in sent[side].items():
-            if name not in declared[side]:
-                raise ManifestRefusal(f"{side}.{key} is not a {side[:-1]} the source declares", "send only the keys the source's manifest declares, each on its declared side", "config-rejected")
-    settings, secrets = ({name: value for name, (_, value) in sent[side].items()} for side in sent)
-    for key, rule in manifest.get("secrets", {}).items():
-        if rule.get("required") and env_name(key) not in secrets:
-            raise ManifestRefusal(f"secrets.{key} is missing", "give the sync that secret", "credential-rejected")
-    for key, rule in manifest.get("settings", {}).items():
-        if (name := env_name(key)) not in settings:
-            fault = f"settings.{key} is missing" if rule.get("required") else None
-        else:
-            fault = support.rule_breach(rule, settings[name], f"settings.{key}")
-        if fault:
-            raise ManifestRefusal(fault, "fix the sync's settings", "config-rejected")
-    for group in manifest.get("atLeastOne", ()):
-        if not any(env_name(key) in (settings if scope == "settings" else secrets) for scope, _, key in (name.partition(".") for name in group)):
-            raise ManifestRefusal(f"one of {', '.join(group)} is needed", "fix the sync's settings", "config-rejected")
+    """Each built-in's `MANIFEST`, under its name."""
+    return {"schema": MANIFEST_SCHEMA, "builtins": [{"name": name, **load_builtin(BUILTIN_DIR / f"{name}.py").MANIFEST} for name in builtin_names()]}
 
 
 def manifest_text() -> str:
     return json.dumps(builtin_manifest(), indent=2, sort_keys=True) + "\n"
 
 
-LOOSENINGS = {"maxLength": operator.ge, "minimum": operator.le}  # the only rule changes a released source may make, as (new, old)
+def secret_fields(spec: Any) -> set[str]:
+    """The fields of a dlt spec that dlt reads as secrets, for keeping a run's secrets out of its output."""
+    from dlt.common.configuration.specs.base_configuration import is_secret_hint
+
+    return {name for name, hint in spec.get_resolvable_fields().items() if is_secret_hint(hint)}
 
 
-def rule_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> list[str]:
-    """What changed in one key's rule, less a higher `maxLength` and a lower `minimum`. A rule added or removed, and a key made optional, count; an `enum` is compared as a set."""
+def check_manifest(manifest: Mapping[str, Any], settings: Mapping[str, Any], secrets: Mapping[str, Any]) -> dict[str, Any]:
+    """The settings the run gives, a null or blank one unset, once they and the secrets fit the source's manifest.
 
-    def shown(value: Any) -> str:
-        return "unset" if value is None else json.dumps(value, sort_keys=True)
-
-    changes = []
-    for name in sorted(before.keys() | after.keys()):
-        old, new = before.get(name), after.get(name)
-        if name == "required":
-            if bool(old) != bool(new):
-                changes.append("was made required" if new else "was made optional")
-            continue
-        if name == "enum" and isinstance(old, list) and isinstance(new, list):
-            old, new = sorted(json.dumps(value, sort_keys=True) for value in old), sorted(json.dumps(value, sort_keys=True) for value in new)
-        numbers = all(isinstance(value, (int, float)) and not isinstance(value, bool) for value in (old, new))
-        if old != new and not (numbers and name in LOOSENINGS and LOOSENINGS[name](new, old)):
-            changes.append(f"{name} changed from {shown(before.get(name))} to {shown(after.get(name))}")
-    return changes
-
-
-def manifest_breaks(older: Mapping[str, Any], current: Mapping[str, Any]) -> list[str]:
-    """Each way `current` breaks what the older manifest promised, one line each naming the source, ignoring `codeVersion` and `distribution`.
-
-    A released source may gain a stream, an optional key, a key in an existing `atLeastOne` group, and a new source appears freely; it may raise a `maxLength` and lower a `minimum`. Everything else is a break."""
-    now = {entry["name"]: entry for entry in current["builtins"]}
-    breaks: list[str] = []
-    for before in older["builtins"]:
-        name = before["name"]
-        after = now.get(name)
-        if after is None:
-            breaks.append(f"{name}: the source is lost")
-            continue
-        for side, other in (("settings", "secrets"), ("secrets", "settings")):
-            old, new = before.get(side, {}), after.get(side, {})
-            for key in sorted(old.keys() | new.keys()):
-                elsewhere_before, elsewhere_after = key in before.get(other, {}), key in after.get(other, {})
-                if key in old and key not in new:
-                    breaks.append(f"{name}: {side}.{key} moved to {other}" if elsewhere_after and not elsewhere_before else f"{name}: {side}.{key} is lost")
-                elif key in new and key not in old:
-                    if new[key].get("required") and not (elsewhere_before and not elsewhere_after):  # a key that moved is reported on the side it left
-                        breaks.append(f"{name}: {side}.{key} was added as required")
-                elif key in old:
-                    breaks.extend(f"{name}: {side}.{key} {change}" for change in rule_changes(old[key], new[key]))
-        groups = [frozenset(group) for group in after.get("atLeastOne", [])]
-        was = [frozenset(group) for group in before.get("atLeastOne", [])]
-        breaks.extend(f"{name}: the atLeastOne group {sorted(group)} is lost, or a key left it" for group in was if not any(group <= kept for kept in groups))
-        breaks.extend(f"{name}: the atLeastOne group {sorted(group)} is new" for group in groups if not any(kept <= group for kept in was))
-        streams = {stream["name"]: stream for stream in after.get("streams", [])}
-        for stream in before.get("streams", []):
-            kept = streams.get(stream["name"])
-            if kept is None:
-                breaks.append(f"{name}: the stream {stream['name']} is lost")
-                continue
-            for field in sorted(stream.keys() | kept.keys()):
-                if stream.get(field) != kept.get(field):
-                    breaks.append(f"{name}: the stream {stream['name']}'s {field} changed from {json.dumps(stream.get(field))} to {json.dumps(kept.get(field))}")
-    return breaks
+    A message names the side and key, never a value."""
+    sent = {side: {key: value for key, value in values.items() if value is not None and value != ""} for side, values in (("secrets", secrets), ("settings", settings))}
+    declared = {side: manifest.get(side, {}) for side in sent}
+    for key in sorted(declared["settings"].keys() & declared["secrets"].keys() & sent["settings"].keys() & sent["secrets"].keys()):
+        raise Refusal(f"{key} is given as both a setting and a secret, and the source reads it from either", "send it on one side only")
+    for side, values in sent.items():
+        for key in values:
+            if key not in declared[side]:
+                raise Refusal(f"{side}.{key} is not a {side[:-1]} the source declares", "send only the keys the source's manifest declares, each on its declared side")
+    for key, rule in declared["secrets"].items():
+        if rule.get("required") and key not in sent["secrets"]:
+            raise Refusal(f"secrets.{key} is missing", "give the sync that secret", "credential-rejected")
+    for key, rule in declared["settings"].items():
+        if key in sent["settings"]:
+            fault = support.rule_breach(rule, sent["settings"][key], f"settings.{key}")
+        else:
+            fault = f"settings.{key} is missing" if rule.get("required") else None
+        if fault:
+            raise Refusal(fault, "fix the sync's settings")
+    for group in manifest.get("atLeastOne", ()):
+        if not any(key in sent[side] for side, _, key in (name.partition(".") for name in group)):
+            raise Refusal(f"one of {', '.join(group)} is needed", "fix the sync's settings")
+    return sent["settings"]
 
 
-def resolve_builtin(source: str) -> Origin:
-    """`builtin:<name>` as the registry's origin for that name."""
-    registry = builtin_registry()
-    origin = registry.get(source[len(BUILTIN_PREFIX) :])
-    if origin is None:
-        raise Refusal(f"{source!r} is not a built-in source", f"use one of {', '.join(f'builtin:{known}' for known in registry)}", UNAVAILABLE)
-    return origin
+def resolve_builtin(source: str) -> Path:
+    """`builtin:<name>` as its file in `sources/`."""
+    name = source[len(BUILTIN_PREFIX) :]
+    path = BUILTIN_DIR / f"{name}.py"
+    if not BUILTIN_NAME.fullmatch(name) or not path.is_file():
+        raise Refusal(f"{source!r} is not a built-in source", f"use one of {', '.join(f'builtin:{known}' for known in builtin_names())}")
+    return path
 
 
 def resolve_source(source: str, sources_dir: str) -> tuple[Path, str]:
@@ -1048,14 +715,6 @@ def resolve_source(source: str, sources_dir: str) -> tuple[Path, str]:
     if not inside(candidate, sources_dir):
         raise Refusal("the source file lies outside the sources directory")
     return Path(os.path.realpath(candidate)), attribute
-
-
-def settings_env(settings: Mapping[str, Any], secrets: Mapping[str, str]) -> dict[str, str]:
-    """The source's settings and secrets as dlt's environment provider reads them: `SOURCES__<NAME>`.
-
-    The merge lets a secret replace a setting of the same name, so `check_manifest` refuses a name on both sides before the source is built."""
-    values = {**by_env_name(settings, "settings"), **by_env_name(secrets, "secrets")}
-    return {"SOURCES__" + name: v if isinstance(v, str) else json.dumps(v) for name, (_, v) in values.items()}
 
 
 CREDENTIAL_WORDS = frozenset({"password", "passwd", "pwd", "secret", "token", "key", "apikey", "credential", "credentials", "auth", "bearer", "session", "cookie", "signature"})
@@ -1082,7 +741,7 @@ def secret_leaves(values: Iterable[Any]) -> list[str]:
             pending.extend((item, credential, False) for item in value)
         elif value is not None and not isinstance(value, bool):
             text = value if isinstance(value, str) else str(value)
-            if text and (top or credential or len(text) >= MIN_SECRET_SCAN):
+            if text and (top or credential or len(text) >= support.MIN_SECRET_SCAN):
                 leaves.append(text)
             if text[:1] in ("{", "["):  # an environment variable holds a table as JSON text: its values are secrets as well as the text
                 with contextlib.suppress(ValueError, RecursionError):
@@ -1090,51 +749,68 @@ def secret_leaves(values: Iterable[Any]) -> list[str]:
     return leaves
 
 
-def scrub(text: str, secrets: Iterable[Any]) -> str:
-    for secret in sorted(secret_leaves(secrets), key=len, reverse=True):
+def scrub(text: str, secrets: Iterable[Any], forms: Iterable[str] = ()) -> str:
+    """`text` with each secret as `***`, whole or one line of it (a message may have been cut to one), as written or as `json.dumps` escapes it."""
+    leaves = secret_leaves(secrets)
+    found = set(leaves)
+    found.update(line.strip() for leaf in leaves for line in leaf.splitlines() if len(line.strip()) >= support.MIN_SECRET_SCAN)
+    for part in tuple(found):
+        found |= support.escapes(part)
+        if len(part) >= support.MIN_SECRET_SCAN:  # a short secret's encodings would blank ordinary text
+            found |= support.encodings(part)
+    found.update(forms)  # already encoded
+    for secret in sorted(found, key=len, reverse=True):
         text = text.replace(secret, "***")
     return text
 
 
-def is_missing_field_error(error: BaseException) -> bool:
-    """Whether `error` is dlt's own `ConfigFieldMissingException` (never one only named so); false without dlt, which has none to raise."""
-    try:
-        from dlt.common.configuration.exceptions import ConfigFieldMissingException
-    except ImportError:
-        return False
-    return isinstance(error, ConfigFieldMissingException)
+MAX_PRINTED = support.MAX_PRINTED
+CONTROL_CHARACTERS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")  # all but newline and tab
 
 
-def missing_secret(error: Any) -> bool:
-    """Whether a field dlt found no value for is a secret: one `secret_fields` names, or a field of a credentials spec, whose own fields are plain hints though the credential as a whole is secret."""
-    from dlt.common.configuration.specs.base_configuration import CredentialsConfiguration
-
-    return isinstance(error.config, CredentialsConfiguration) or bool(secret_fields(type(error.config)) & set(error.fields))
+def printable(text: str, secrets: Iterable[Any], limit: int = MAX_PRINTED, forms: Iterable[str] = ()) -> str:
+    """`text` as it may be printed: masked, then cut, since a cut made first can leave part of a secret."""
+    text = CONTROL_CHARACTERS.sub(lambda found: f"\\x{ord(found[0]):02x}", scrub(text, secrets, forms))
+    return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
 def child_code(error: BaseException) -> str:
-    """What a failure reports as, by its cause chain: an exception naming its own `child_code`, a value that breaks a declared type, a setting or secret dlt found no value for, a credential the source rejected (HTTP 401, or a type named so; a 403 is not one), else source-error."""
-    seen: set[int] = set()
-    cause: BaseException | None = error
-    while cause is not None and id(cause) not in seen:
-        seen.add(id(cause))
+    """What a failure reports as, by its cause chain, outermost first.
+
+    An exception that names its own `child_code` or breaks a declared type decides, and so does a 429, a 5xx or a rate-limited 403 (`source-error`). At a 401,
+    any other 403 or a 404, a type named for a rejected credential met so far wins, else the status. Any other status is no verdict; with none, that name, else source-error."""
+    named_rejected = False
+    for cause in support.causes(error):
         if isinstance(cause, Refusal):
             return cause.code
         named = getattr(cause, "child_code", None)  # a source's own exception may say which code it is
         if named in FIXED_MESSAGES:
             return named
-        status = getattr(getattr(cause, "response", None), "status_code", None)
+        response = getattr(cause, "response", None)
+        status = getattr(response, "status_code", None)
         if type(cause).__name__ == "DataValidationError":
             return "type-mismatch"
-        if is_missing_field_error(cause):
-            try:
-                return "credential-rejected" if missing_secret(cause) else "config-rejected"
-            except Exception:  # noqa: BLE001 - what dlt names is unreadable: a field is missing, which is a setting's fault
-                return "config-rejected"
-        if status == 401 or CREDENTIAL_ERROR_NAMES.search(type(cause).__name__):
-            return "credential-rejected"
-        cause = cause.__cause__ or cause.__context__
-    return "source-error"
+        named_rejected = named_rejected or bool(CREDENTIAL_ERROR_NAMES.search(type(cause).__name__))
+        if status:
+            code = support.http_code(status, getattr(response, "headers", None) or {})
+            if status == 429 or status >= 500 or (status == 403 and code == "source-error"):
+                return "source-error"
+            if status in (401, 403, 404):
+                return "credential-rejected" if named_rejected else code
+    return "credential-rejected" if named_rejected else "source-error"
+
+
+def refused_detail(error: BaseException) -> str | None:
+    """The `host:port` a refused request was for, from the failure's cause chain: only the child's own refusals carry one, so no other text is sent."""
+    return next((cause.detail for cause in support.causes(error) if isinstance(cause, (Refusal, NonPublicAddress)) and cause.detail), None)
+
+
+def child_detail(error: BaseException, forms: Collection[str]) -> str | None:
+    """`refused_detail` as an event carries it: none where it holds one of the run's secret forms in any case, since a redirect's host is lower-cased."""
+    detail = refused_detail(error)
+    if detail is None or any(form.lower() in detail.lower() for form in forms):
+        return None
+    return detail[:1024]  # the protocol's maxLength
 
 
 def on_disk(path: str | os.PathLike[str]) -> int:
@@ -1234,14 +910,16 @@ class ChildStream:
 class ChildRun:
     as_of: datetime
     network: str
-    plan_only: bool
     source: str
     settings: Mapping[str, Any]
     secrets: Mapping[str, str]
-    sources_dir: str  # where `check` and `run` read a `<file>:<source>` from; empty for `sync`, which runs built-ins only
+    sources_dir: str
     staging_dir: str
     max_bytes: int
     streams: tuple[ChildStream, ...]
+    credential: Mapping[str, Any] | None = None  # its `hosts` and optional `auth`
+    preview: bool = False
+    forms: set[str] = field(default_factory=set)  # every form of its secrets, filled by its session; read at each use, since a token is issued mid-run
 
     @property
     def out_dir(self) -> Path:
@@ -1268,23 +946,54 @@ def secret_values(named: Any, environ: Mapping[str, str]) -> dict[str, str]:
     return values
 
 
+def credential_secrets(credential: Any) -> tuple[str, ...]:
+    """The secrets the credential's `auth.type` takes, once its shape is checked; a refusal names the field, never its value."""
+
+    def refuse(field: str) -> Refusal:
+        return Refusal(f"RunInput.credential{field} is missing or malformed")
+
+    if not isinstance(credential, dict):
+        raise refuse("")
+    hosts = credential.get("hosts")
+    named = hosts if isinstance(hosts, list) and 1 <= len(hosts) <= 10 else []
+    found = [CREDENTIAL_HOST.fullmatch(host) if isinstance(host, str) else None for host in named]
+    if not found or not all(match and 1 <= int(match[1] or 443) <= 65535 for match in found):
+        raise refuse(".hosts")
+    auth = credential.get("auth", {})
+    if not isinstance(auth, dict):
+        raise refuse(".auth")
+    kind = auth.get("type", "bearer")
+    if not isinstance(kind, str) or kind not in AUTH_SECRETS:
+        raise refuse(".auth.type")
+    if kind == "api_key":
+        if not (isinstance(auth.get("name"), str) and auth["name"]):
+            raise refuse(".auth.name")
+        if auth.get("location") not in ("header", "query"):
+            raise refuse(".auth.location")
+    if kind == "oauth2_client_credentials":
+        url, data = auth.get("accessTokenUrl"), auth.get("accessTokenRequestData", {})
+        if not (isinstance(url, str) and TOKEN_URL.fullmatch(url)):
+            raise refuse(".auth.accessTokenUrl")
+        if not (isinstance(data, dict) and all(isinstance(value, str) for value in data.values())):
+            raise refuse(".auth.accessTokenRequestData")
+    return AUTH_SECRETS[kind]
+
+
 def parse_run_input(raw: Any, environ: Mapping[str, str] = os.environ) -> ChildRun:
     """The RunInput line as a ChildRun, its secrets read from `environ`; anything the contract does not allow is a Refusal."""
     if not isinstance(raw, dict):
         raise Refusal("RunInput is not an object")
     if raw.get("protocol") != CHILD_PROTOCOL:
         raise Refusal(f"RunInput.protocol {raw.get('protocol')!r} is not {CHILD_PROTOCOL}")
+    _field(raw, "runId", str)
     network = _field(raw, "network", str)
     if network not in ("public", "any"):
         raise Refusal("RunInput.network is neither public nor any")
-    if "sources" in raw:
-        raise Refusal("RunInput.sources is not part of protocol 3", "send the source as builtin:<name>, which the child finds in its own environment")
     source = _field(raw, "source", str)
     if not source.startswith(BUILTIN_PREFIX):
-        raise Refusal("RunInput.source is not builtin:<name>", "a hosted sync runs only a source the child's environment provides", "config-rejected")
+        raise Refusal("RunInput.source is not builtin:<name>")
     staging = _field(raw, "staging", dict)
-    staging_dir = _field(staging, "dir", str)
-    max_bytes = _field(staging, "maxBytes", int)
+    staging_dir, max_bytes = _field(staging, "dir", str), _field(staging, "maxBytes", int)
     if not os.path.isabs(staging_dir) or max_bytes < 1:
         raise Refusal("RunInput.staging.dir must be absolute, and staging.maxBytes at least 1")
     streams: list[ChildStream] = []
@@ -1292,28 +1001,50 @@ def parse_run_input(raw: Any, environ: Mapping[str, str] = os.environ) -> ChildR
         if not isinstance(entry, dict):
             raise Refusal("RunInput.streams holds a non-object")
         name = _field(entry, "name", str)
-        cursor_type = entry.get("cursorType")
+        for key in ("cursorType", "boundary"):
+            if key not in entry:
+                raise Refusal(f"a stream in RunInput.streams has no {key}")
+        cursor_type, boundary = entry["cursorType"], entry["boundary"]
+        if boundary is not None and cursor_type is None:
+            raise Refusal("a stream has a boundary and no cursorType")
         if not IDENTIFIER.fullmatch(name) or (cursor_type is not None and cursor_type not in CURSOR_TYPES):
             raise Refusal("a stream's name or cursorType is not one this child runs")
         if any(known.name == name for known in streams):
             raise Refusal(f"RunInput.streams names {name} twice")
-        columns = {_field(c, "name", str): _field(c, "type", str) for c in _field(entry, "type", list) if isinstance(c, dict)}
+        declared = _field(entry, "type", list)
+        if not all(isinstance(column, dict) for column in declared):
+            raise Refusal("a stream's type holds a non-object")
+        columns = {_field(c, "name", str): _field(c, "type", str) for c in declared}
         if not columns:  # an empty `columns` is the untyped mode `check` and `run` use, which would stage every field the host did not declare
             raise Refusal("a stream's type declares no field")
         if any(kind not in TYPE_HINTS for kind in columns.values()):
             raise Refusal("a stream's type has a column type this child does not know")
-        streams.append(ChildStream(name, columns, cursor_type, entry.get("boundary"), None))
+        streams.append(ChildStream(name, columns, cursor_type, boundary, None))
+    credential = raw.get("credential")
+    taken = ()
+    if "credential" in raw:
+        taken = credential_secrets(credential)
+        credential = {**credential, "hosts": [host.lower() for host in credential["hosts"]]}
+    secrets = secret_values(raw.get("secrets"), environ)
+    for name in sorted(secrets.keys() - set(taken)):
+        raise Refusal(f"RunInput.secrets.{name} is not a secret the credential's auth takes")
+    for name in taken:
+        if name not in secrets and name not in OPTIONAL_SECRETS:
+            raise Refusal(f"RunInput.secrets.{name} is missing", None, "credential-rejected")
+    if "preview" in raw and raw["preview"] is not True:
+        raise Refusal("RunInput.preview is not true")
     return ChildRun(
         parse_bound(_field(raw, "asOf", str)).replace(microsecond=0),
         network,
-        _field(raw, "planOnly", bool),
         source,
         _field(raw, "settings", dict),
-        secret_values(raw.get("secrets"), environ),
+        secrets,
         "",
         staging_dir,
         max_bytes,
         tuple(streams),
+        credential,
+        "preview" in raw,
     )
 
 
@@ -1342,12 +1073,11 @@ class Wire:
             self.out.flush()
             self.ended = self.ended or kind == "finished"
 
-    def stream_failed(self, stream: str, index: int | None, code: str) -> None:
-        self.emit("stream_failed", stream=stream, range=index, code=known_code(code))
+    def stream_failed(self, stream: str, index: int | None, code: str, detail: str | None = None) -> None:
+        self.emit("stream_failed", stream=stream, range=index, code=known_code(code), **({"detail": detail} if detail else {}))
 
     def failed(self, code: str, detail: str | None = None) -> None:
-        extra = {"detail": detail[:MAX_DETAIL]} if detail else {}
-        self.emit("finished", outcome="failed", code=known_code(code), **extra)
+        self.emit("finished", outcome="failed", code=known_code(code), **({"detail": detail} if detail else {}))
 
 
 def die_with_parent() -> None:
@@ -1460,64 +1190,38 @@ def snake_case() -> Callable[[str], str]:
     return NamingConvention().normalize_identifier
 
 
-def import_file(path: Path, attribute: str) -> tuple[Any, str]:
-    """Import a source file with dlt's project dir on its directory (a skill file's, the working directory), so its .dlt/ config is read; a skill file keeps its own name out of the way of the package it imports."""
-    builtin = inside(path, BUILTIN_DIR)
-    os.environ["DLT_PROJECT_DIR"] = CHILD_HOME or (os.getcwd() if builtin else str(path.parent))  # a built-in's own directory is the skill's, not a place for an operator's secrets
-    name = f"dlt_sync_builtin_{path.stem}" if builtin else path.stem  # a built-in's own name (stripe) must not shadow the package it imports
-    if not builtin:
-        sys.path.insert(0, str(path.parent))
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    if not hasattr(module, attribute):
-        raise Refusal(f"{path.name} has no {attribute!r}")
-    return module, attribute
-
-
-def import_installed(origin: Origin) -> tuple[Any, str]:
-    """An installed source's module, imported by name, and its function's name; dlt's project dir is the working directory unless the child has its own."""
-    module_name, _, attribute = origin.entry.partition(":")
-    spec = importlib.util.find_spec(module_name)
-    if spec is None or not spec.origin:
-        raise ModuleNotFoundError(module_name)
-    dist = origin.dist
-    if not any(os.path.realpath(dist.locate_file(path)) == os.path.realpath(spec.origin) for path, _ in record_rows(dist)):
-        raise Refusal(f"{origin.describe()} has its module at {spec.origin}, which is not a file its distribution's RECORD lists, so its code is not in the codeVersion", "install the package normally, with the source's module in it", UNAVAILABLE)
-    os.environ["DLT_PROJECT_DIR"] = CHILD_HOME or os.getcwd()  # not the package's directory, which is the image's
-    module = importlib.import_module(module_name)
-    if not hasattr(module, attribute):
-        raise AttributeError(f"{module_name} has no {attribute!r}")
-    return module, attribute
-
-
-def load_origin(origin: Origin) -> tuple[Any, str]:
-    """A built-in's module and its source's name. One that will not import, or names no callable, is `source-unavailable`."""
+def load_builtin(path: Path) -> Any:
+    """A built-in's module, under a name of its own so it shadows no package it imports."""
+    name = f"dlt_sync_builtin_{path.stem}"
     try:
-        module, attribute = import_file(origin.path, origin.name) if origin.path else import_installed(origin)
-        if not callable(getattr(module, attribute)):
-            raise Refusal(f"{origin.describe()} names no @dlt.source function: {attribute!r} is not callable", "name the decorated function, not a source made from it", UNAVAILABLE)
-        return module, attribute
-    except Refusal as error:
-        if error.code == UNAVAILABLE:
-            raise
-        raise Refusal(f"{origin.describe()} could not be loaded: {first_line(error)}", "fix the package, or reinstall it in the runner's environment", UNAVAILABLE) from error
-    except (Exception, SystemExit) as error:  # noqa: BLE001 - whatever a module does at import, the run fails as the runner's fault, with the child alive to say so
-        raise Refusal(f"{origin.describe()} could not be loaded: {type(error).__name__}: {first_line(error)}", "fix the package, or reinstall it in the runner's environment", UNAVAILABLE) from error
+        load_credentials()  # a source may `import dlt_sync_credentials`
+        spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    except (Exception, SystemExit) as error:  # noqa: BLE001 - whatever a module does at import, the child stays alive to say so
+        raise Refusal(f"the skill's sources/{path.name} could not be loaded: {type(error).__name__}: {error}", "reinstall the skill") from error
+    return module
 
 
 def load_module(target: str) -> tuple[Any, str]:
-    """Import `builtin:<name>` or `<file.py>:<source>`; the module and the source's name."""
-    if target.startswith(BUILTIN_PREFIX):
-        return load_origin(resolve_builtin(target))
+    """Import `<file.py>:<source>` with dlt's project dir on the file's directory, so its .dlt/ config is read; the module and the source's name."""
     path_text, _, attribute = target.rpartition(":")
     if not path_text or not attribute:
         raise Refusal(f"{target!r} is not <file.py>:<source>", "name the file and the dlt source in it, like example_source.py:shop")
     path = Path(path_text).resolve()
     if not path.is_file():
         raise Refusal(f"{path} does not exist")
-    return import_file(path, attribute)
+    os.environ.update(DLT_ENV)
+    os.environ["DLT_PROJECT_DIR"] = CHILD_HOME or str(path.parent)
+    sys.path.insert(0, str(path.parent))
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[path.stem] = module
+    spec.loader.exec_module(module)
+    if not hasattr(module, attribute):
+        raise Refusal(f"{path.name} has no {attribute!r}")
+    return module, attribute
 
 
 def source_of(module: Any, attribute: str, target: str) -> Any:
@@ -1528,28 +1232,6 @@ def source_of(module: Any, attribute: str, target: str) -> Any:
     if not isinstance(source, DltSource):
         raise Refusal(f"{target} is not a dlt source", "decorate it with @dlt.source")
     return source
-
-
-def load_source(target: str) -> Any:
-    module, attribute = load_module(target)
-    return source_of(module, attribute, target)
-
-
-def memoized_check(hook: Callable[[Mapping[str, Any], Mapping[str, Any]], Any], settings: Mapping[str, Any], secrets: Mapping[str, Any]) -> Callable[[], None]:
-    """The source's `check_settings(settings, secrets)`, called once per run: every stream gets its refusal, or none."""
-    outcome: list[Exception | None] = []
-
-    def check() -> None:
-        if not outcome:
-            try:
-                hook(settings, secrets)
-                outcome.append(None)
-            except Exception as error:  # noqa: BLE001 - classified from the cause chain by the stream that meets it
-                outcome.append(error)
-        if outcome[0] is not None:
-            raise outcome[0]
-
-    return check
 
 
 @dataclass
@@ -1609,6 +1291,7 @@ class Sink:
     budget: Budget | None = None
     declared: Mapping[str, str] | None = None  # the columns a staged file types, and their types; the only ones it may carry unless `partial`
     partial: bool = False  # `declared` types some columns and the rest pass through as their values come
+    secrets: Collection[str] = ()  # the forms a staged value may not hold
     _count: int = 0
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
@@ -1634,11 +1317,27 @@ ARROW_TYPES = {
 }
 
 
-def rewrite_file(path: str, json_columns: set[str], target: Path, declared: Mapping[str, str] | None = None, partial: bool = False) -> Staged:
+def holds_secret(column: Any, forms: Collection[str]) -> bool:
+    """Whether a text or binary value of the column holds one of `forms`; a type that cannot be read as bytes raises, so none is staged unread."""
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    if not forms or pa.types.is_primitive(column.type) or pa.types.is_decimal(column.type) or pa.types.is_null(column.type):  # numbers, booleans and times
+        return False
+    values = column.cast(pa.large_binary())
+
+    def found(texts: Iterable[str]) -> bool:
+        return pc.any(pc.match_substring_regex(values, "|".join(map(re.escape, sorted(texts))))).as_py() is True
+
+    return found({form[:64] for form in forms}) and found(forms)  # the starts first: arrow's regex is up to 100 times slower over long texts
+
+
+def rewrite_file(path: str, json_columns: set[str], target: Path, declared: Mapping[str, str] | None = None, partial: bool = False, secrets: Collection[str] = ()) -> Staged:
     """The normalized file without dlt's columns, written to its staging path with its JSON columns typed JSON.
 
     Given `declared` (column to Malloy type) it keeps only those columns, or with `partial` every column and types only those; each declared
-    column must already be its declared Arrow type, which `declared_item` and the dlt hints make so, and anything else is a type mismatch (it is never cast here)."""
+    column must already be its declared Arrow type, which `declared_item` and the dlt hints make so, and anything else is a type mismatch (it is never cast here).
+    A value that holds one of `secrets` is refused."""
     import pyarrow as pa
     import pyarrow.parquet as pq
 
@@ -1669,6 +1368,8 @@ def rewrite_file(path: str, json_columns: set[str], target: Path, declared: Mapp
                     column = pa.ExtensionArray.from_storage(pa.json_(), column)
                 elif column.type != out_schema.field(name).type:
                     raise mismatch(f"column {name!r} holds a {column.type}, not a {declared[name]}")
+                if holds_secret(column, secrets):
+                    raise Refusal(f"a value of column {name!r} holds the sync's secret", None, "secret-in-rows")
                 columns.append(column)
             writer.write_batch(pa.RecordBatch.from_arrays(columns, schema=out_schema))
     return Staged(target, source.metadata.num_rows, {f.name: describe_type(f.type) for f in out_schema})
@@ -1678,6 +1379,8 @@ def stage_file(sink: Sink, path: str, json_columns: set[str], target: Path, rewr
     """`rewrite_file` under the run's byte budget: the input's size is reserved before the write, and the file's real size replaces it."""
     budget = sink.budget
     kwargs = {} if sink.declared is None else {"declared": sink.declared, **({"partial": True} if sink.partial else {})}
+    if sink.secrets:
+        kwargs["secrets"] = sink.secrets
     if budget is None:
         return rewrite(path, json_columns, target, **kwargs)
     reserved = budget.size_of(path)  # the output is this file less dlt's columns, and the file itself is in scratch until dlt deletes it
@@ -1717,11 +1420,7 @@ def json_hinted(item: Any) -> Any:
 
     if not isinstance(item, (pa.Table, pa.RecordBatch)):
         return item
-    slices = list(support.nested_to_json(support.dense(item)))
-    if len(slices) > 1:
-        item = pa.concat_tables(slices) if isinstance(item, pa.Table) else pa.concat_batches(slices)
-    else:
-        item = slices[0]
+    item = support.nested_as_json(support.dense(item))
     names = [field_.name for field_ in item.schema if field_.type == pa.json_()]
     if not names:
         return item
@@ -1736,18 +1435,36 @@ def json_hinted(item: Any) -> Any:
     return dlt.mark.with_hints(type(item).from_arrays(columns, names=item.schema.names), hints)
 
 
-def failed_job_reason(info: Any, limit: int = 300) -> str:
+def failed_job_reason(info: Any) -> str:
     """The last line of the first failed job's message, where dlt keeps the cause after its traceback."""
     for package in info.load_packages:
         for job in package.jobs.get("failed_jobs", ()):
             lines = [line.strip() for line in (job.failed_message or "").splitlines() if line.strip()]
             if lines:
-                last = re.sub(r"^(?:\w+\.)*DestinationTerminalException: ", "", lines[-1])  # stage's own wrapper
-                return last if len(last) <= limit else last[: limit - 3] + "..."
+                return re.sub(r"^(?:\w+\.)*DestinationTerminalException: ", "", lines[-1])  # stage's own wrapper
     return ""
 
 
-def convert_column(column: Any, kind: str, name: str) -> Any:
+def nanosecond_texts(column: Any) -> list[str | None]:
+    """A `timestamp[ns]` or `time64[ns]` column as `support.text_of` writes each value, with nine digits for one Python's own types cannot hold."""
+    import pyarrow as pa
+
+    ticks = column.cast(pa.int64()).to_pylist()
+    coarse = pa.timestamp("us", column.type.tz) if pa.types.is_timestamp(column.type) else pa.time64("us")
+    values = pa.array([None if tick is None else tick // 1000 for tick in ticks], pa.int64()).cast(coarse).to_pylist()
+
+    def text(tick: int | None, value: Any) -> str | None:
+        if tick is None:
+            return None
+        if not tick % 1000:
+            return support.text_of(value)
+        whole, _, rest = value.isoformat(timespec="microseconds").partition(".")
+        return f"{whole}.{rest[:6]}{tick % 1000:03}{rest[6:]}"
+
+    return [text(tick, value) for tick, value in zip(ticks, values, strict=True)]
+
+
+def convert_column(column: Any, kind: str, name: str, builtin: bool = False) -> Any:
     """An Arrow column as its declared type under `convert_value`'s rule: exact conversions in Arrow, any other value by value."""
     import pyarrow as pa
     import pyarrow.compute as pc
@@ -1767,6 +1484,8 @@ def convert_column(column: Any, kind: str, name: str) -> Any:
             return column
         if kind == "string" and (pa.types.is_string(arrow_type) or pa.types.is_large_string(arrow_type)):
             return column.cast(target)
+        if kind == "string" and (pa.types.is_timestamp(arrow_type) or pa.types.is_time64(arrow_type)) and arrow_type.unit == "ns":
+            return pa.array(nanosecond_texts(column), target)  # `to_pylist` refuses one finer than a microsecond
         if kind == "date" and (pa.types.is_date32(arrow_type) or pa.types.is_date64(arrow_type)):
             return column.cast(target, safe=True)
         if kind == "date" and pa.types.is_timestamp(arrow_type):
@@ -1775,13 +1494,15 @@ def convert_column(column: Any, kind: str, name: str) -> Any:
                 raise mismatch(f"column {name!r} has a time of day, which a date cannot hold")
             return wall.cast(target)
         if kind in ("timestamp", "timestamptz") and pa.types.is_timestamp(arrow_type):
+            if builtin and column.null_count < len(column):
+                check_zone(arrow_type.tz is not None, kind, name)
             return column.cast(target, safe=True)
-        return pa.array([convert_value(v, kind) for v in column.to_pylist()], target)
+        return pa.array([convert_value(v, kind, builtin, name) for v in column.to_pylist()], target)
     except (pa.ArrowInvalid, pa.ArrowNotImplementedError, OverflowError):
         raise mismatch(f"column {name!r} holds a {arrow_type} that is not a {kind}") from None
 
 
-def declared_item(item: Any, declared: Mapping[str, str], normalize: Callable[[str], str], partial: bool = False) -> Any:
+def declared_item(item: Any, declared: Mapping[str, str], normalize: Callable[[str], str], partial: bool = False, builtin: bool = False) -> Any:
     """The item cut to the declared fields (matched after snake_case) and each value converted to its declared type, so an undeclared field never reaches dlt.
 
     With `partial` an undeclared field stays, as it would with no declaration at all: only the declared ones are converted."""
@@ -1790,7 +1511,7 @@ def declared_item(item: Any, declared: Mapping[str, str], normalize: Callable[[s
     if isinstance(item, dict):
         if partial:
             return {key: convert_value(value, declared[normalize(key)]) if normalize(key) in declared else value for key, value in item.items()}
-        return {key: convert_value(value, declared[normalize(key)]) for key, value in item.items() if normalize(key) in declared}
+        return {key: convert_value(value, declared[normalize(key)], builtin, key) for key, value in item.items() if normalize(key) in declared}
     if isinstance(item, (pa.Table, pa.RecordBatch)):
         item = support.dense(item)
         if partial:
@@ -1798,17 +1519,18 @@ def declared_item(item: Any, declared: Mapping[str, str], normalize: Callable[[s
             columns = [convert_column(item.column(name), declared[normalize(name)], name) if normalize(name) in declared else item.column(name) for name in names]
             return json_hinted(type(item).from_arrays(columns, names=names))
         names = [name for name in item.schema.names if normalize(name) in declared]
-        columns = [convert_column(item.column(name), declared[normalize(name)], name) for name in names]
-        return type(item).from_arrays(columns, names=names)
+        columns = [convert_column(item.column(name), declared[normalize(name)], name, builtin) for name in names]
+        # A built-in's columns take the names dlt would read, since it reads `a__b` as a path; an author's source keeps its own.
+        return type(item).from_arrays(columns, names=[normalize(name) for name in names] if builtin else names)
     if isinstance(item, list):
-        return [declared_item(entry, declared, normalize, partial) for entry in item]
+        return [declared_item(entry, declared, normalize, partial, builtin) for entry in item]
     if item is None:  # dlt skips it
         return item
     kind = type(item)
     if hasattr(item, "model_dump") and any(base.__module__.startswith("pydantic") and base.__name__ == "BaseModel" for base in kind.__mro__):
-        return declared_item(item.model_dump(), declared, normalize, partial)
+        return declared_item(item.model_dump(), declared, normalize, partial, builtin)
     if kind.__module__.startswith("pandas") and kind.__name__ == "DataFrame":
-        return declared_item(pa.Table.from_pandas(item, preserve_index=False), declared, normalize, partial)
+        return declared_item(pa.Table.from_pandas(item, preserve_index=False), declared, normalize, partial, builtin)
     raise mismatch(f"an item of type {kind.__name__} is not one this child converts to its declared types")
 
 
@@ -1821,15 +1543,19 @@ def extract_stream(
     prefix: str | None = None,
     declared: Mapping[str, str] | None = None,
     partial: bool = False,
+    hold: Callable[[Any], Any] | None = None,
+    secrets: Collection[str] = (),
+    builtin: bool = False,
 ) -> tuple[list[Staged], set[str]]:
     """Run the resource's items through a bare append resource and the destination; the staged files and the field names seen.
 
-    With `declared` (column name to Malloy type) only those fields are pulled, hinted with their types; with `partial` every field is pulled and only those are typed."""
+    With `declared` (column name to Malloy type) only those fields are pulled, hinted with their types; with `partial` every field is pulled and only those are typed. `hold` drops rows from each typed item.
+    A staged value that holds one of `secrets` fails the pull. `builtin` is `convert_value`'s."""
     import dlt
     import pyarrow as pa
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    sink = Sink(out_dir, prefix or stream, budget=budget, declared=declared, partial=partial)
+    sink = Sink(out_dir, prefix or stream, budget=budget, declared=declared, partial=partial, secrets=secrets)
     normalize = snake_case()
     seen: set[str] = set()
     counted = 0
@@ -1846,7 +1572,8 @@ def extract_stream(
                 if isinstance(item, (pa.Table, pa.RecordBatch)) or items >= BUDGET_CHECK_ITEMS:
                     items = 0
                     budget.check()
-            yield json_hinted(item) if declared is None else declared_item(item, declared, normalize, partial)
+            typed = json_hinted(item) if declared is None else declared_item(item, declared, normalize, partial, builtin)
+            yield typed if hold is None else hold(typed)
 
     pipeline = dlt.pipeline(
         pipeline_name=f"dlt-sync-{stream}",
@@ -1876,17 +1603,16 @@ def extract_stream(
             raise sink.refusal from None
         if isinstance(error, Refusal):  # the child's own check between dlt's steps
             raise
-        chain: list[tuple[str, str]] = []
-        cause: BaseException | None = error
-        fix = None
-        while cause is not None:
-            chain.append((type(cause).__name__, str(cause)))
-            fix = getattr(cause, "fix", None) or fix
-            cause = cause.__cause__
-        refusal = explain_failure(chain)
-        if isinstance(fix, str) and refusal.fix == RERUN_FIX:  # a source that knows the cause says what fixes it
-            refusal.fix = fix
-        refusal.code = child_code(error)  # the refusal drops the causes, which say whether the source rejected the credentials
+        causes = list(support.causes(error, context=False))  # a `from None` cause keeps a context that says nothing
+        inner = causes[-1]
+        if type(inner) is Refusal and (builtin or inner.code != "type-mismatch"):  # raised while dlt pulled: its own message and fix stand
+            refusal = Refusal(str(inner), inner.fix or (VALUE_FIX if inner.code == "type-mismatch" else None))
+        else:
+            refusal = explain_failure([(type(cause).__name__, str(cause)) for cause in causes])
+            fix = next((found for cause in reversed(causes) if (found := getattr(cause, "fix", None))), None)
+            if isinstance(fix, str) and refusal.fix == RERUN_FIX:  # a source that knows the cause says what fixes it
+                refusal.fix = fix
+        refusal.code, refusal.detail = child_code(error), refused_detail(error)  # the refusal drops the causes, which say what failed
         raise refusal from None
     if sink.refusal or (info is not None and info.has_failed_jobs):  # a run that did not raise can still have lost a file
         discard()
@@ -1918,26 +1644,20 @@ def warn(message: str) -> None:
 RUN_SECRETS: dict[str, Any] = {}  # the secrets of the source `run` is running, so even an unexpected failure is printed without them
 
 
-def collect_secrets(source: str) -> Callable[[Any, str], None]:
-    """Empties `RUN_SECRETS` and returns the hook that refuses a source `sync` would refuse at derivation, then fills it with the source function's secrets as it is imported, before it is called."""
+def collect_secrets() -> Callable[[Any, str], None]:
+    """Empties `RUN_SECRETS` and returns the hook that fills it with the source function's secrets as it is imported, before it is called."""
     RUN_SECRETS.clear()
 
     def collect(module: Any, attribute: str) -> None:
-        module_manifest(module, attribute, source)  # a source whose secrets dlt cannot see would otherwise run unredacted
         RUN_SECRETS.update(dlt_secrets(module, attribute))
 
     return collect
 
 
 def fail(message: str, fix: str | None) -> None:
-    print(f"error: {scrub(message, RUN_SECRETS.values())}", file=sys.stderr)
+    print(f"error: {printable(message, RUN_SECRETS.values())}", file=sys.stderr)
     if fix:
-        print(f"fix: {scrub(fix, RUN_SECRETS.values())}", file=sys.stderr)
-
-
-def short(value: Any, limit: int = 200) -> str:
-    text = json.dumps(value, default=str)
-    return text if len(text) <= limit else text[: limit - 3] + "..."
+        print(f"fix: {printable(fix, RUN_SECRETS.values())}", file=sys.stderr)
 
 
 def stream_name(resource: Any, normalize: Callable[[str], str]) -> str:
@@ -1961,13 +1681,146 @@ def select_streams(source: Any, wanted: str | None, normalize: Callable[[str], s
 # ---------------------------------------------------------------------------- the sync child
 
 
+def as_instant(value: Any) -> Any:
+    """A cursor value or window end in one comparable form: a date or time as an aware UTC datetime, a number as it is."""
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
+    return datetime(value.year, value.month, value.day, tzinfo=UTC) if isinstance(value, date) else value
+
+
+class CursorRows:
+    """A built-in cursor stream's rows, typed as declared, held to each range's `from <= cursor < to`; a NULL cursor is kept."""
+
+    def __init__(self, cursor: str, normalize: Callable[[str], str], as_of: datetime) -> None:
+        self.cursor, self.normalize = cursor, normalize
+        self.far_after = (as_of + timedelta(days=365)).timestamp()
+        self.far = self.near = False  # over all ranges: a `number` cursor more than a year past asOf, and any other row
+        self.null = self.valued = False  # over all ranges: a row with no cursor value, and one with
+
+    def keeps(self, value: Any, window: tuple[Any, Any]) -> bool:
+        if value is None or value != value:  # a NaN is a NULL
+            self.near = self.null = True
+            return True
+        self.valued = True
+        if isinstance(value, float) and value > self.far_after:
+            self.far = True
+        else:
+            self.near = True
+        low, high = window
+        return (low is None or as_instant(value) >= as_instant(low)) and as_instant(value) < as_instant(high)
+
+    def hold(self, item: Any, window: tuple[Any, Any]) -> Any:
+        """The item `declared_item` made, less its rows outside the window; None, which dlt skips, when none is left."""
+        import pyarrow as pa
+
+        if item is None:
+            return None
+        if isinstance(item, list):
+            return [kept for entry in item if (kept := self.hold(entry, window)) is not None] or None
+        if isinstance(item, dict):
+            value = next((value for key, value in reversed(item.items()) if self.normalize(key) == self.cursor), None)
+            return item if self.keeps(value, window) else None
+        names = [name for name in item.schema.names if self.normalize(name) == self.cursor]
+        values = item.column(names[-1]).to_pylist() if names else [None] * item.num_rows
+        kept = item.filter(pa.array([self.keeps(value, window) for value in values], pa.bool_()))
+        return kept if kept.num_rows else None
+
+    def none_in_reach(self) -> bool:
+        """Every row the source gave is more than a year past asOf: a `number` cursor that is not in unix seconds."""
+        return self.far and not self.near
+
+    def none_valued(self) -> bool:
+        """The source gave rows and not one has a cursor value, so nothing held them to a range and the next pull has no boundary either."""
+        return self.null and not self.valued
+
+
+def preview_table(items: Iterable[Any], declared: Mapping[str, str], forms: Collection[str]) -> tuple[Any, dict[str, str], list[str]]:
+    """A preview's first rows as one table (None when there are none), its scalar columns' types, and the columns left out for holding a secret."""
+    import pyarrow as pa
+
+    normalize = snake_case()
+    source = iter(items)
+    rows: list[Mapping[str, Any]] = []
+    tables: list[Any] = []
+    count = size = 0
+    try:
+        for item in source:
+            if isinstance(item, (pa.Table, pa.RecordBatch)):
+                part = item.slice(0, PREVIEW_ROWS - count)
+                tables.append(pa.Table.from_batches([part]) if isinstance(part, pa.RecordBatch) else part)
+                count, size = count + part.num_rows, size + part.nbytes
+            else:
+                for row in item if isinstance(item, list) else [item]:
+                    if not isinstance(row, dict):
+                        raise mismatch(f"an item of type {type(row).__name__} is not one this child converts to its declared types")
+                    rows.append(row)
+                    count, size = count + 1, size + len(support.dumps(row))
+                    if count >= PREVIEW_ROWS or size > PREVIEW_BYTES:
+                        break
+            if count >= PREVIEW_ROWS or size > PREVIEW_BYTES:
+                break
+    finally:
+        getattr(source, "close", lambda: None)()  # nothing more is requested, and `url` removes its file
+    if not count:
+        return None, {}, []
+
+    if tables:  # a built-in yields dicts or Arrow, never both
+        table = support.nested_as_json(pa.concat_tables(tables, promote_options="default"))  # a later batch may add a key
+        fields: Iterable[tuple[str, Any]] = zip(table.column_names, table.columns, strict=True)
+    else:
+        fields = ((name, [row.get(name) for row in rows]) for name in dict.fromkeys(name for row in rows for name in row))
+
+    def as_kind(values: Any, kind: str, name: str) -> Any:
+        if isinstance(values, list):
+            return pa.array([convert_value(value, kind, True, name) for value in values], ARROW_TYPES[kind](pa))
+        return convert_column(values, kind, name, True)
+
+    columns: dict[str, Any] = {}
+    kinds: dict[str, str] = {}
+    omitted: set[str] = set()
+    for raw, values in fields:
+        name = normalize(raw)
+        if any(form in raw or form in name for form in forms):
+            raise Refusal("a field name holds the sync's secret", None, "secret-in-rows")
+        if name in columns or name in omitted:
+            raise mismatch(f"two or more fields of a row are the column {name}")
+        if not isinstance(values, list) and isinstance(values.type, pa.BaseExtensionType) and values.type != pa.json_():
+            values = values.to_pylist()  # its storage need not read as bytes: typed by value, as a pull converts it
+        if isinstance(values, list):
+            nested = any(isinstance(value, (dict, list)) for value in values)
+            text = any(isinstance(value, str) for value in values)
+            scanned = pa.array([None if value is None else support.text_of(value) for value in values], pa.string())
+        else:
+            nested = values.type == pa.json_()
+            text = pa.types.is_string(values.type) or pa.types.is_large_string(values.type) or pa.types.is_string_view(values.type)
+            scanned = values
+        if holds_secret(scanned, forms):  # before any conversion, which a declared type the secret does not fit would fail
+            omitted.add(name)
+        elif name in declared:
+            columns[name], kinds[name] = as_kind(values, declared[name], name), declared[name]
+        elif nested:
+            columns[name] = support.json_text(values) if isinstance(values, list) else scanned
+        else:
+            tried = ("boolean", *(() if text else ("number",)), "timestamptz", "timestamp", "date")  # number never from text
+            for kind in tried if scanned.null_count < len(scanned) else ():  # all null stays a string, which takes anything
+                with contextlib.suppress(Refusal, ValueError, OverflowError):
+                    columns[name], kinds[name] = as_kind(values, kind, name), kind
+                    break
+            else:
+                columns[name], kinds[name] = as_kind(values, "string", name), "string"
+    if omitted and not columns:
+        raise Refusal("every field holds the sync's secret", None, "secret-in-rows")
+    return pa.table(columns) if columns else None, kinds, sorted(omitted)
+
+
 @dataclass
 class Pullable:
-    resource: Any
+    resource: Any  # a dlt resource (`check`, `run`), or a built-in's pull of one window
     spec: Spec
-    facts: Facts
-    check: Callable[[], None] | None = None  # the source's check of its settings, made once for the run, or None when it has none
-    code_version: str | None = None  # the built-in's `codeVersion`, which `planned` carries; None for the file source of `check` and `run`
+    facts: Facts | None  # the resource's hints; None for a built-in, which states its plan itself
+    ends: bool = True  # whether the source can be asked for an end
+    held: CursorRows | None = None  # a built-in cursor stream's window filter
+    omitted: list[str] = field(default_factory=list)  # the columns a preview left out for holding a secret
 
 
 # By declared stream name: what the source gave for it, or why it could not be read; a stream the source lacks is absent.
@@ -1976,35 +1829,26 @@ Opened = Mapping[str, Pullable | BaseException]
 Pull = Callable[[Pullable, tuple[Any, Any] | None, str], list[Staged]]
 
 
-def say(message: str, run: ChildRun | None) -> None:
-    """A line on stderr, which the host discards or keeps in its debug log; a secret never reaches it."""
-    print(scrub(message, run.secrets.values() if run else ()), file=sys.stderr)
+def say(message: str, run: ChildRun | None, fix: str | None = None) -> None:
+    """A line on stderr, which the host discards or keeps in its debug log; a secret never reaches it. `fix` is cut apart, so a long message keeps it."""
+    def shown(text: str) -> str:
+        return printable(text, run.secrets.values(), forms=run.forms) if run else printable(text, ())
+
+    print(shown(message) + (f" (fix: {shown(fix)})" if fix else ""), file=sys.stderr)
 
 
-def read_source(run: ChildRun, on_module: Callable[[Any, str], None] | None = None, origin: Origin | None = None) -> tuple[Any, Callable[[], None] | None]:
-    """The run's source, a built-in (`origin`, when the caller has already resolved it) or, for `check` and `run`, a file imported from `run.sources_dir`, and its check of the run's settings (None when the source defines none).
+def read_source(run: ChildRun, on_module: Callable[[Any, str], None] | None = None) -> Any:
+    """The run's source, imported from inside `sources.dir`.
 
     `on_module` hears the module and its source function's name first, before the function is called."""
-    if run.source.startswith(BUILTIN_PREFIX):
-        module, attribute = load_origin(origin or resolve_builtin(run.source))
-    else:
-        path, attribute = resolve_source(run.source, run.sources_dir)
-        module, attribute = load_module(f"{path}:{attribute}")
+    path, attribute = resolve_source(run.source, run.sources_dir)
+    module, attribute = load_module(f"{path}:{attribute}")
     if on_module:
         on_module(module, attribute)
-    hook = getattr(module, "check_settings", None)
-    try:
-        source = source_of(module, attribute, run.source)
-    except ValueError as error:
-        if run.source.startswith(BUILTIN_PREFIX):
-            error.child_code = "config-rejected"  # a built-in's own check of its settings, made as its source is built
-        raise
-    return source, memoized_check(hook, run.settings, run.secrets) if callable(hook) else None
+    return source_of(module, attribute, run.source)
 
 
-def plan_stream(
-    name: str, matches: Sequence[Any], normalize: Callable[[str], str], check: Callable[[], None] | None, code_version: str | None = None
-) -> Pullable | BaseException:
+def plan_stream(name: str, matches: Sequence[Any], normalize: Callable[[str], str]) -> Pullable | BaseException:
     """One stream's resource planned from its hints, or why it cannot be."""
     if len(matches) > 1:
         return Refusal(
@@ -2013,28 +1857,42 @@ def plan_stream(
         )
     try:
         facts = introspect(matches[0])
-        return Pullable(matches[0], spec_from_hints(facts.table, normalize, facts.cursor_path is not None), facts, check, code_version)
+        return Pullable(matches[0], spec_from_hints(facts.table, normalize, facts.cursor_path is not None), facts)
     except Exception as error:  # noqa: BLE001 - the stream fails, the others still run
         return error
 
 
-def check_run_manifest(module: Any, attribute: str, run: ChildRun) -> None:
-    """The run's settings and secrets against the manifest derived from its source function and its module's `MANIFEST`, before the source is built."""
-    check_manifest(module_manifest(module, attribute, run.source), run.settings, run.secrets)
-
-
 def open_source(run: ChildRun, normalize: Callable[[str], str]) -> Opened:
-    """The run's source, and each declared stream's resource planned from its hints."""
-    origin = resolve_builtin(run.source)
-    version = code_version(origin)
-    source, check = read_source(run, lambda module, attribute: check_run_manifest(module, attribute, run), origin)
-    resources = select_streams(source, None, normalize)
+    """The run's built-in, its settings checked against its manifest, and its plan of the stream the run declares; the source is asked for nothing yet."""
+    module = load_builtin(resolve_builtin(run.source))
+    if run.credential is not None:
+        kind = run.credential.get("auth", {}).get("type", "bearer")
+        if kind not in module.MANIFEST.get("auth", ()):
+            raise Refusal(f"{run.source} takes no {kind} credential", "name a credential whose auth.type the source takes")
+    session = load_credentials().CredentialSession(run.credential, run.secrets, run.forms)
+    settings = check_manifest(module.MANIFEST, run.settings, run.secrets)
+    plan = module.plan(settings)
+    (declared,) = module.MANIFEST["streams"]
     opened: dict[str, Pullable | BaseException] = {}
     for stream in run.streams:
-        matches = [resource for resource in resources if stream_name(resource, normalize) == stream.name]
-        if matches:
-            opened[stream.name] = plan_stream(stream.name, matches, normalize, check, version)
+        if stream.name != declared["name"]:
+            continue
+        if plan.cursor and not plan.key:  # only the keyed merge absorbs the lag's overlap
+            opened[stream.name] = Refusal(f"primary_key is not set, and the stream {stream.name} has a cursor", None, "type-mismatch")
+            continue
+        columns = stream.columns
+        if run.preview and plan.cursor:  # what its bounds are written by when the type lacks it; not a declared type
+            columns = {plan.cursor: stream.cursor_type or "timestamptz", **columns}
+        pull = functools.partial(built_in_rows, module, settings, columns, session, preview=run.preview)
+        held = CursorRows(plan.cursor, normalize, run.as_of) if plan.cursor and not run.preview else None  # a preview drops no row
+        opened[stream.name] = Pullable(pull, Spec(stream.name, plan.mode, plan.key, plan.cursor), None, plan.ends, held)
     return opened
+
+
+def built_in_rows(
+    module: Any, settings: Mapping[str, Any], columns: Mapping[str, str], session: Any, window: tuple[Any, Any] | None, send_end: bool = True, preview: bool = False
+) -> Iterable[Any]:
+    return module.pull(support.PullRequest(settings, columns, window, send_end, preview, session))
 
 
 def make_pull(run: ChildRun, workdir: Path, budget: Budget) -> Pull:
@@ -2042,11 +1900,23 @@ def make_pull(run: ChildRun, workdir: Path, budget: Budget) -> Pull:
 
     def pull(found: Pullable, window: tuple[Any, Any] | None, label: str) -> list[Staged]:
         stream = declared[found.spec.stream]
-        if window is not None:
+        rows, hold, builtin = found.resource, None, found.facts is None
+        if builtin:
+            rows = found.resource(window)
+            if found.held and window:
+                hold = functools.partial(found.held.hold, window=window)
+        elif window is not None:
             apply_window(found.resource, found.facts.cursor_path, *window)
+        columns, partial = stream.columns or None, stream.partial
+        if run.preview:
+            table, columns, omitted = preview_table(rows, stream.columns, run.forms)
+            found.omitted.extend(omitted)
+            if table is None:
+                return []
+            rows, partial = [table], True
         # dlt's own directories stay in the workdir (`<staging.dir>/dlt` hosted), no deeper than the host removes.
         try:
-            files, _ = extract_stream(found.resource, found.spec.stream, run.out_dir, workdir / label, budget, label, stream.columns or None, stream.partial)
+            files, _ = extract_stream(rows, found.spec.stream, run.out_dir, workdir / label, budget, label, columns, partial, hold, run.forms, builtin)
         finally:
             shutil.rmtree(workdir / label, ignore_errors=True)  # dlt's intermediate files: scratch holds at most one range's
         return files
@@ -2054,28 +1924,31 @@ def make_pull(run: ChildRun, workdir: Path, budget: Budget) -> Pull:
     return pull
 
 
-def stream_plan(run: ChildRun, stream: ChildStream, found: Pullable) -> tuple[str | None, list[tuple[str | int, str | int]]]:
-    """The cursor's type and the stream's ranges; a cursor or key the declared type lacks is a type mismatch, and a declared field that is no identifier or a declared type of too many columns is refused, before any range is pulled.
+def stream_plan(run: ChildRun, stream: ChildStream, found: Pullable) -> tuple[str | None, list[tuple[str | int | None, str | int]]]:
+    """The cursor's type and the stream's ranges; a cursor or key the declared type lacks is a type mismatch outside a preview, and a declared field that is no identifier or a declared type of too many columns is refused, before any range is pulled.
 
     A stream whose types are not all declared (a `run`, with or without `--type`) takes its cursor's type from the run."""
     spec = found.spec
-    typed = bool(stream.columns) and not stream.partial  # every field is declared: a key and a cursor outside them cannot be typed
+    typed = bool(stream.columns) and not stream.partial and not run.preview  # every field is declared: a key and a cursor outside them cannot be typed
     if typed:
         for column in ([spec.cursor] if spec.cursor else []) + list(spec.key):
             if column not in stream.columns:
                 raise Refusal(f"{column} is not among the declared fields of {stream.name}", "declare it in the source's type", "type-mismatch")
     if stream.columns:
-        check_columns(stream.columns, stream.stored, replace(spec, cursor=None))  # the rules `check_range` applies to what a pull staged, on what the type declares
+        check_columns(stream.columns, stream.stored, replace(spec, cursor=None), declared=True)  # the rules `check_range` applies to what a pull staged, on what the type declares
+    open_start = found.facts is None  # a built-in's first pull has no lower bound, so no older row is dropped
     if spec.mode == "replace":
-        return None, [(to_bound(FLOOR, "timestamp"), to_bound(run.as_of, "timestamp"))]
-    declared = stream.columns[spec.cursor] if typed else stream.columns.get(spec.cursor) or stream.cursor_type
+        return None, [(None if open_start else to_bound(FLOOR, "timestamp"), to_bound(run.as_of, "timestamp"))]
+    declared = stream.columns.get(spec.cursor) or stream.cursor_type or ("timestamptz" if run.preview else None)
     cursor_type = stream.cursor_type or declared
-    if declared not in CURSOR_TYPES or (declared == "number") != (cursor_type == "number"):
+    if declared not in CURSOR_TYPES or declared != cursor_type:
         raise Refusal(f"the cursor {spec.cursor} is declared {declared}, which does not fit the stream's cursor type {cursor_type}", None, "type-mismatch")
+    if run.preview:  # the 7 days up to asOf, whatever the boundary
+        return cursor_type, plan_ranges(int(run.as_of.timestamp()), None, run.as_of, cursor_type, PREVIEW_WINDOW, FLOOR)
     # dlt reads the incremental's lag in the cursor's unit: days for a date, else seconds.
     unit = "days" if cursor_type == "date" else "seconds"
-    lag = LOOKBACK if found.facts.lag is None else timedelta(**{unit: found.facts.lag})
-    return cursor_type, plan_ranges(stream.boundary, stream.interval, run.as_of, cursor_type, lag, FLOOR)
+    lag = LOOKBACK if found.facts is None or found.facts.lag is None else timedelta(**{unit: found.facts.lag})
+    return cursor_type, plan_ranges(stream.boundary, stream.interval, run.as_of, cursor_type, lag, FLOOR, open_start=open_start, ends=found.ends)
 
 
 def discard_staged(paths: Iterable[Path], budget: Budget | None, why: str) -> None:
@@ -2101,7 +1974,8 @@ def check_range(run: ChildRun, stream: ChildStream, spec: Spec, files: Sequence[
         for name, kind in staged.columns.items():
             columns.setdefault(name, kind)
     # The cursor's declared type, not its Arrow type, is checked by the host: a date cursor is staged as a date.
-    check_columns(columns, stream.stored, replace(spec, cursor=None))
+    if not run.preview:  # which shows the author a column that no type may declare
+        check_columns(columns, stream.stored, replace(spec, cursor=None))
     for staged in files:
         if not inside(staged.path, run.out_dir):
             raise Refusal("a staged file lies outside staging.dir/out")
@@ -2126,9 +2000,7 @@ def run_stream(run: ChildRun, stream: ChildStream, found: Pullable | BaseExcepti
             raise found
         cursor_type, ranges = stream_plan(run, stream, found)
         spec = found.spec
-        if found.check:
-            found.check()  # before the plan, so a refused setting fails the stream before any pull
-        if hints := declared_type_hints(found.facts.table):
+        if found.facts and (hints := declared_type_hints(found.facts.table)):
             warn(f"stream {stream.name}: the column type hints on {', '.join(hints)} are ignored; a column's type is the one the run declares, else inferred from the values")
         wire.emit(
             "planned",
@@ -2137,22 +2009,30 @@ def run_stream(run: ChildRun, stream: ChildStream, found: Pullable | BaseExcepti
             cursor=spec.cursor,
             key=list(spec.key) or None,
             ranges=[{"range": i, "from": low, "to": high} for i, (low, high) in enumerate(ranges)],
-            **({"codeVersion": found.code_version} if found.code_version else {}),
         )
-        if run.plan_only:
-            return
         for index, (low, high) in enumerate(ranges):
-            window = None if cursor_type is None else (window_value(low, cursor_type, first=index == 0), window_value(high, cursor_type))
-            staged = pull(found, window, f"{stream.name}.r{index}")
+            window, asked = None, found
+            if cursor_type is not None:
+                window = (window_value(low, cursor_type, first=index == 0), window_value(high, cursor_type))
+                # A built-in sends no end it cannot be asked for, nor the last one of a pull with no boundary; a preview's one range is sent as that last one is.
+                if found.facts is None and (run.preview or not found.ends or (stream.boundary is None and index == len(ranges) - 1)):
+                    asked = replace(found, resource=functools.partial(found.resource, send_end=False))
+            staged = pull(asked, window, f"{stream.name}.r{index}")
+            whole = index == len(ranges) - 1 and stream.boundary is None and found.held  # with a boundary, a few late or undated rows are all a pull may find
+            if whole and found.held.none_in_reach():
+                raise mismatch(f"every {spec.cursor} is more than a year after asOf, so the cursor is not in unix seconds")
+            if whole and found.held.none_valued():
+                raise Refusal(f"no row has a value for the cursor {spec.cursor}", "point that column at the field that holds it", "type-mismatch")
             objects = check_range(run, stream, spec, staged)
-            wire.emit("range_complete", stream=stream.name, range=index, **{"from": low, "to": high}, objects=objects)
+            left_out = {"omitted": found.omitted} if run.preview else {}
+            wire.emit("range_complete", stream=stream.name, range=index, **{"from": low, "to": high}, objects=objects, **left_out)
             staged = []
     except Exception as error:  # noqa: BLE001 - the code is classified from the cause chain, never from its text
         if not wire.keeps_failed:
             discard_staged([f.path for f in staged], budget, "the stream failed")
         fix = getattr(error, "fix", None) or disk_fix(error)
-        say(f"stream {stream.name}: {type(error).__name__}: {error}" + (f" (fix: {fix})" if fix else ""), run)
-        wire.stream_failed(stream.name, index, child_code(error))
+        say(f"stream {stream.name}: {type(error).__name__}: {error}", run, fix)
+        wire.stream_failed(stream.name, index, child_code(error), child_detail(error, run.forms))
 
 
 def run_sync(run: ChildRun, wire: Wire, opened: Opened, pull: Pull, budget: Budget) -> None:
@@ -2192,7 +2072,7 @@ class Report(Wire):
 
                 print("  columns " + ", ".join(f"{f.name} {describe_type(f.type)}" for f in pq.read_schema(first["path"])))
                 for row in sample_rows(Path(first["path"])):
-                    print(f"  sample {short(row)}")
+                    print("  sample " + printable(json.dumps(row, default=str), RUN_SECRETS.values(), 200))
         elif kind == "stream_failed":
             self.failures += 1
             print(f"error: stream {stream}: {fields['code']}: {FIXED_MESSAGES[fields['code']]}", file=sys.stderr)
@@ -2263,8 +2143,6 @@ def infer_types(found: Pullable, window: tuple[datetime, datetime], workdir: Pat
 
 def check_source(target: str) -> tuple[str, str]:
     """`target` as a RunInput `source` and the directory it is read from: a file is read from its own directory."""
-    if target.startswith(BUILTIN_PREFIX):
-        return target, str(BUILTIN_DIR)
     file_text, _, attribute = target.rpartition(":")
     if not file_text or not attribute:
         raise Refusal(f"{target!r} is not <file.py>:<source>", "name the file and the dlt source in it, like example_source.py:shop")
@@ -2274,7 +2152,7 @@ def check_source(target: str) -> tuple[str, str]:
 
 def open_author_source(
     run: ChildRun, source: str, sources_dir: str, on_module: Callable[[Any, str], None] | None = None
-) -> tuple[Any, Callable[[], None] | None]:
+) -> Any:
     """`read_source`, with a source that cannot be built refused as `sync` fails it, before any stream."""
     try:
         return read_source(run, on_module)
@@ -2282,14 +2160,10 @@ def open_author_source(
         raise
     except Exception as error:  # noqa: BLE001 - a source that cannot be built is refused as `sync` fails it, before any stream
         # An author's own bug keeps its type and the last frame, since `check` is how it is found.
-        where = ""
-        if not source.startswith(BUILTIN_PREFIX):
-            frames = traceback.extract_tb(error.__traceback__)
-            own = os.path.realpath(os.path.join(sources_dir, source.rpartition(":")[0]))
-            frame = next((f for f in reversed(frames) if os.path.realpath(f.filename) == own), frames[-1])  # the author's line, not a library's
-            where = f" ({frame.filename}:{frame.lineno})"
-        kind = "" if source.startswith(BUILTIN_PREFIX) else f"{type(error).__name__}: "
-        raise Refusal(f"the source could not be built: {kind}{error}{where}", "fix its settings (dlt's config or SOURCES__ variables) or its code", child_code(error)) from error
+        frames = traceback.extract_tb(error.__traceback__)
+        own = os.path.realpath(os.path.join(sources_dir, source.rpartition(":")[0]))
+        frame = next((f for f in reversed(frames) if os.path.realpath(f.filename) == own), frames[-1])  # the author's line, not a library's
+        raise Refusal(f"the source could not be built: {type(error).__name__}: {error} ({frame.filename}:{frame.lineno})", "fix its settings (dlt's config or SOURCES__ variables) or its code", child_code(error)) from error
 
 
 @dataclass(frozen=True)
@@ -2314,10 +2188,6 @@ def start_command(args: argparse.Namespace) -> Start:
     for message in check_pins(*versions()):
         warn(message)
     workdir = Path(tempfile.mkdtemp(prefix="dlt-sync-"))
-    # A source's temp files (a built-in's download) go under the budget's scratch, so the staging checks count them.
-    (workdir / "scratch" / "tmp").mkdir(parents=True)
-    tempfile.tempdir = None  # gettempdir() cached the directory above, and a source's temp files go where TMPDIR says next
-    os.environ["TMPDIR"] = str(workdir / "scratch" / "tmp")
     os.environ["DLT_DATA_DIR"] = str(workdir / "dlt-data")
     return Start(now, window, interval, given, source, sources_dir, workdir)
 
@@ -2340,24 +2210,22 @@ def plan_streams(found: Any, args: argparse.Namespace, given: Mapping[str, Any],
     names = list(dict.fromkeys(stream_name(resource, normalize) for resource in resources))
     if unrun := [stream for stream in given if stream not in names]:
         raise Refusal(f"--type names {', '.join(unrun)}, which this {what} does not run", f"the streams it runs are: {', '.join(names)}")
-    return {name: plan_stream(name, [r for r in resources if stream_name(r, normalize) == name], normalize, None) for name in names}
+    return {name: plan_stream(name, [r for r in resources if stream_name(r, normalize) == name], normalize) for name in names}
 
 
 def check_command(args: argparse.Namespace) -> int:
     """What `sync` does with a source, in a temporary staging directory and with no Publisher: plan, stage and type-check each stream, load nothing.
 
     A stream's types are inferred from the values it yields, and `--type` overrides a column's."""
-    global STAGING_BUDGET
     start = start_command(args)
     workdir, window, given = start.workdir, start.window, start.given
     try:
-        run = ChildRun(start.now, args.network, False, start.source, {}, RUN_SECRETS, start.sources_dir, str(workdir / "staged"), CHECK_MAX_BYTES, ())
+        run = ChildRun(start.now, args.network, start.source, {}, RUN_SECRETS, start.sources_dir, str(workdir / "staged"), CHECK_MAX_BYTES, ())
         apply_network(run.network, network_notice())
         normalize = snake_case()
-        found, _ = open_author_source(run, start.source, start.sources_dir, collect_secrets(start.source))  # a source reads its settings from dlt's config, so there are none to give its settings check
+        found = open_author_source(run, start.source, start.sources_dir, collect_secrets())
         opened = plan_streams(found, args, given, normalize, "check")
         budget = Budget(run.max_bytes, scratch=workdir / "scratch", local=True)
-        STAGING_BUDGET = budget
         streams = []
         for name, planned in opened.items():
             columns: dict[str, str] = {}
@@ -2381,7 +2249,6 @@ def check_command(args: argparse.Namespace) -> int:
         run_sync(run, report, opened, make_pull(run, workdir / "scratch", budget), budget)
         return 1 if report.failures else 0
     finally:
-        STAGING_BUDGET = None
         shutil.rmtree(workdir, ignore_errors=True)
 
 
@@ -2407,7 +2274,7 @@ class ApiError(Exception):
     """Publisher answered with its error envelope; `reason` is machine-readable and `status` is the HTTP code."""
 
     def __init__(self, status: int, reason: str | None, message: str, detail: Any = None) -> None:
-        text = f"Publisher refused it: {status} {reason}: {message}" + (f" (detail {short(detail, 400)})" if detail else "")
+        text = f"Publisher refused it: {status} {reason}: {message}" + (f" (detail {json.dumps(detail, default=str)})" if detail else "")
         super().__init__(text)
         self.status = status
         self.reason = reason
@@ -2894,8 +2761,10 @@ def dlt_secrets(module: Any, attribute: str) -> dict[str, Any]:
         sections = [f"sources.{module.__name__}.{attribute}", f"sources.{module.__name__}", f"sources.{attribute}", "sources"]
         if isinstance(name, str):
             sections.insert(2, f"sources.{name}")
-        spec = get_fun_spec(function)
-        for key in sorted(secret_fields(spec)) if spec else ():
+        parameters = inspect.signature(getattr(function, "__wrapped__", function)).parameters
+        keys = {key for key, parameter in parameters.items() if parameter.default is dlt.secrets.value}
+        spec = get_fun_spec(function)  # a secret-typed hint (`TSecretStrValue`) is one whatever its default, which the signature cannot show
+        for key in sorted(keys | (secret_fields(spec) if spec else set())):
             for section in sections:
                 found = dlt.secrets.get(f"{section}.{key}")
                 if found is not None:
@@ -3042,9 +2911,6 @@ def run_command(args: argparse.Namespace) -> int:
     """Pull a source in this process, as `check` does, and commit each range of each stream to Publisher by an admin load.
 
     Progress is read from each table before its pull, so the run keeps no state of its own."""
-    global STAGING_BUDGET
-    if args.target.startswith(BUILTIN_PREFIX) and not args.sync:
-        raise Refusal(f"{args.target} needs --sync: the sync is named for the source by default, and every instance of a built-in would share that name and its tables", "name this instance's sync with --sync")
     start = start_command(args)
     now, given, source, sources_dir = start.now, start.given, start.source, start.sources_dir
     lock = None
@@ -3054,8 +2920,8 @@ def run_command(args: argparse.Namespace) -> int:
         exempt = endpoint_addresses(args.admin, args.api) if args.network != "any" else frozenset()
         apply_network(args.network, network_notice(), exempt)
         secrets = RUN_SECRETS
-        reader = ChildRun(now, args.network, False, source, {}, {}, sources_dir, "", RUN_MAX_BYTES, ())
-        found, _ = open_author_source(reader, source, sources_dir, collect_secrets(source))
+        reader = ChildRun(now, args.network, source, {}, {}, sources_dir, "", RUN_MAX_BYTES, ())
+        found = open_author_source(reader, source, sources_dir, collect_secrets())
         normalize = snake_case()
         sync = normalize(args.sync or found.name)
         if sync != (args.sync or found.name):
@@ -3087,9 +2953,8 @@ def run_command(args: argparse.Namespace) -> int:
                 columns = {column: type_ for column, type_ in columns.items() if not (column == planned.spec.cursor and type_ == "number")}
             states[name] = state
             streams.append(ChildStream(name, columns, kind, state.boundary, start.interval, partial=bool(columns), stored=state.columns))  # `--type` types the columns it names and leaves the rest as they come
-        run = ChildRun(now, args.network, False, source, {}, secrets, sources_dir, str(staging_base), RUN_MAX_BYTES, tuple(streams))
+        run = ChildRun(now, args.network, source, {}, secrets, sources_dir, str(staging_base), RUN_MAX_BYTES, tuple(streams))
         budget = Budget(RUN_MAX_BYTES, scratch=start.workdir / "scratch", local=True)
-        STAGING_BUDGET = budget
         events = RunEvents(admin, api, args, sync, run_id, stage_root, states, budget)
         run_sync(run, events, opened, make_pull(run, start.workdir / "scratch", budget), budget)
         with contextlib.suppress(OSError):
@@ -3097,7 +2962,6 @@ def run_command(args: argparse.Namespace) -> int:
             staging_base.rmdir()
         return 1 if events.failures else 0
     finally:
-        STAGING_BUDGET = None
         shutil.rmtree(start.workdir, ignore_errors=True)
         if lock:
             lock.close()
@@ -3174,7 +3038,7 @@ def child_main(stdin: BinaryIO, stdout: TextIO) -> int:
     try:
         run = parse_run_input(json.loads(line))
         for variable in [name for name in os.environ if SECRET_VARIABLE.fullmatch(name)]:
-            del os.environ[variable]  # a source's own subprocess inherits SOURCES__*, not a second copy
+            del os.environ[variable]  # a subprocess inherits no secret
         # Under staging.dir, made by the host beside `out/`, so it counts against maxBytes and is removed even after a kill; made here with the umask, not mkdtemp's 0700.
         workdir = Path(run.staging_dir) / "dlt"
         if not (workdir.is_dir() and run.out_dir.is_dir()):
@@ -3193,8 +3057,6 @@ def child_main(stdin: BinaryIO, stdout: TextIO) -> int:
         os.environ["DLT_DATA_DIR"] = str(workdir / "dlt-data")
         os.environ.update(UV_OFFLINE="1", PIP_NO_INDEX="1")  # the child installs nothing, and neither may a source it runs
         apply_network(run.network)
-        os.environ.update(settings_env(run.settings, run.secrets))
-        environment_digest()  # before dlt and pyarrow import, as `manifest` takes it
         for message in check_pins(*versions()):
             warn(message)
         budget = Budget(run.max_bytes, scratch=workdir)
@@ -3203,7 +3065,7 @@ def child_main(stdin: BinaryIO, stdout: TextIO) -> int:
         return 0
     except Exception as error:  # noqa: BLE001 - the run cannot go on; the code says why, the text stays on stderr
         say(f"{type(error).__name__}: {error}", run)
-        wire.failed(child_code(error), str(error) if isinstance(error, ManifestRefusal) else None)  # no other text goes: an exception's can carry a value
+        wire.failed(child_code(error), child_detail(error, run.forms if run else ()))
         return 1
     finally:
         STAGING_BUDGET = None
@@ -3211,54 +3073,19 @@ def child_main(stdin: BinaryIO, stdout: TextIO) -> int:
         CHILD_HOME = None
 
 
-def against_command(source: str, out: TextIO) -> int:
-    """`manifest --against`: each break of the older manifest (a file, or `-` for stdin) on `out`; exit 0 for none, 1 for a break, 2 when the two cannot be compared."""
-    try:
-        older = json.loads(sys.stdin.read() if source == "-" else Path(source).read_text(encoding="utf-8"))
-        if not isinstance(older, dict) or type(older.get("schema")) is not int or older["schema"] != MANIFEST_SCHEMA:  # True == 1
-            raise ValueError(f"its schema is not {MANIFEST_SCHEMA}, the only one this runner knows")
-        entries = older.get("builtins")
-        if not (isinstance(entries, list) and all(isinstance(entry, dict) and isinstance(entry.get("name"), str) for entry in entries)):
-            raise ValueError("builtins is not a list of objects with a name")
-        for entry in entries:
-            if fault := shape_fault(entry):
-                raise ValueError(f"{entry['name']}: {fault}")
-        if len({entry["name"] for entry in entries}) != len(entries):
-            raise ValueError("a source is listed twice")
-    except (OSError, ValueError, RecursionError) as error:  # RecursionError: json.loads of deeply nested text
-        fail(f"cannot read the older manifest: {first_line(error)}", "give the output of `dlt_sync.py manifest`, from the file or on stdin")
-        return 2
-    try:
-        current = builtin_manifest()
-    except Refusal as refusal:  # a fault of this environment is no break
-        fail(f"cannot build the current manifest: {refusal}", refusal.fix)
-        return 2
-    except Exception as error:  # noqa: BLE001 - any failure to build is no break either
-        fail(f"cannot build the current manifest: {type(error).__name__}: {first_line(error)}", "run `dlt_sync.py manifest` to see it")
-        return 2
-    try:
-        breaks = manifest_breaks(older, current)
-    except Exception as error:  # noqa: BLE001 - the 1 exit is for a break found, never a comparison that failed
-        fail(f"cannot compare: {type(error).__name__}: {first_line(error)}", "this is a fault in the runner, since the older manifest passed its shape check: report it with that manifest")
-        return 2
-    out.write("".join(f"{line}\n" for line in breaks))
-    out.flush()
-    return 1 if breaks else 0
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="dlt_sync.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     check = commands.add_parser("check")
-    check.add_argument("target", help="<file.py>:<source>, or builtin:<name>")
+    check.add_argument("target", help="<file.py>:<source>")
     check.add_argument("--streams")
     check.add_argument("--start")
     check.add_argument("--end")
     check.add_argument("--type", action="append", default=[], help="<stream>.<column>=<type>; repeat for each column")
     check.add_argument("--network", choices=("public", "any"), default="public", help="the child's network: public (the default) reaches only public addresses, any reaches loopback and private ones too; link-local and cloud metadata addresses are refused under both")
     run = commands.add_parser("run")
-    run.add_argument("target", help="<file.py>:<source>, or builtin:<name>")
-    run.add_argument("--sync", help="the sync's name; a file source's name by default, required for builtin:<name>")
+    run.add_argument("target", help="<file.py>:<source>")
+    run.add_argument("--sync", help="the sync's name; the source's name by default")
     run.add_argument("--streams")
     run.add_argument("--start")
     run.add_argument("--end")
@@ -3274,8 +3101,7 @@ def build_parser() -> argparse.ArgumentParser:
     reset.add_argument("--admin", default=DEFAULT_ADMIN)
     reset.add_argument("--catalog", default=DEFAULT_CATALOG)
     commands.add_parser("sync")
-    manifest = commands.add_parser("manifest")
-    manifest.add_argument("--against", metavar="OLDER", help="an older manifest file (`-` for stdin, with or without codeVersion and distribution): print each break of it, and exit 1 if there is one")
+    commands.add_parser("manifest")
     return parser
 
 
@@ -3288,8 +3114,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stdout.reconfigure(line_buffering=True)  # captured stdout is block-buffered, which prints each error: before its stream header
     try:
         if events is not None:
-            if args.against is not None:
-                return against_command(args.against, events)
             events.write(manifest_text())
             events.flush()
             return 0
@@ -3305,7 +3129,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except LostReply as error:
         fail(f"no reply from Publisher ({error})", "run again")
     except Exception as error:  # noqa: BLE001 - whatever else fails is one redacted line, never a traceback that carries a secret's text
-        fail(f"unexpected failure: {type(error).__name__}: {first_line(error)}", "run again; `check` shows the stream's own errors")
+        fail(f"unexpected failure: {type(error).__name__}: {(str(error).strip().splitlines() or [''])[0]}", "run again; `check` shows the stream's own errors")
     return 1
 
 

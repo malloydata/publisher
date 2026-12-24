@@ -7,16 +7,17 @@
  * key, `compare=`, and accepts one value, `"exact"`, which an extract's
  * output reads (service/extracts/extract_scan.ts) and which does nothing
  * anywhere else. A note that does not parse, sets another key (`type=`
- * included), or sets another value fails the load: a declaration that is
- * silently not read is an invalid annotation.
+ * included), sets another value, or reads the environment (`@env.`) fails
+ * the load: a declaration that is silently not read is an invalid annotation.
  */
 
 import { Annotations, type DocumentLocation } from "@malloydata/malloy";
 import { readRouteTag, type AnnotationFinding } from "./annotation_reader";
+import { hasEnvReference } from "./motly";
 
-export const COLUMN_UNPARSEABLE_CODE = "column-unparseable";
-export const COLUMN_UNKNOWN_KEY_CODE = "column-unknown-key";
-export const COLUMN_INVALID_CODE = "column-invalid";
+const COLUMN_UNPARSEABLE_CODE = "column-unparseable";
+const COLUMN_UNKNOWN_KEY_CODE = "column-unknown-key";
+const COLUMN_INVALID_CODE = "column-invalid";
 
 /** The one value `compare=` takes. */
 export const COLUMN_COMPARE_VALUE = "exact";
@@ -55,6 +56,19 @@ export function readColumnNote(
       rewrite,
       ...(at ? { at } : {}),
    });
+   // `compare=@env.X` is dropped by the reader, which would silently turn
+   // the exact comparison off (annotation decision D1).
+   if (hasEnvReference(text)) {
+      return {
+         findings: [
+            malformed(
+               COLUMN_INVALID_CODE,
+               "reads the environment, which a #(column) note never does, so its compare= is not read",
+               COMPARE_FIX,
+            ),
+         ],
+      };
+   }
    const annotations = new Annotations({
       notes: [{ text, at: at ?? NOWHERE }],
    } as unknown as ConstructorParameters<typeof Annotations>[0]);

@@ -24,9 +24,9 @@ and [`docs/design/server-domain.md`](../../../../../docs/design/server-domain.md
 
 ## Interface
 
-`core/` is an open library: every file is public
-([`module_public.mjs`](../../../module_public.mjs)). The main entry points,
-by group:
+**Public files:** every file (an open library).
+
+The main entry points, by group:
 
 - **Malloy text**
    - [`malloy_text.ts`](./malloy_text.ts): the emitters every generated model
@@ -77,11 +77,6 @@ by group:
      `materialization` block, its materialization scope and `explores`.
    - [`package_revision.ts`](./package_revision.ts):
      `computeSourceContentSha` and the served-revision helpers.
-   - [`package_load_deadline.ts`](./package_load_deadline.ts):
-     `withPackageLoadDeadline`, `packageLoadSignal`, `commitLoad`,
-     `waitUnlessAborted`, `enterLoadPhase`. One deadline per package load
-     (`packageLoad.timeoutMs`). Used by `package/`, `versions/`,
-     `materialization/`, `routes/` and others.
 - **Process helpers**
    - [`background_work.ts`](./background_work.ts): counts package work that
      holds no query slot, for the memory governor.
@@ -128,19 +123,14 @@ README.
    - `bounded_sql.ts` runs SQL on a connection its caller passes in;
    - `background_work.ts` and `event_loop_yield.ts` keep module state.
 - Concurrency:
-   - `package_load_deadline.ts` carries the deadline on an
-     `AsyncLocalStorage` through the load's async chain. It aborts the load's
-     fetch, its lock wait, its load job and its Postgres statements (through
-     the session scope), and refuses the commit once aborted.
    - `background_work.ts` starts deferred work with `locks.detach`.
 - Dependencies in: lint rule R15 in
   [`eslint.config.mjs`](../../../eslint.config.mjs) lets `service/core/**`
   import only itself, `service/materialization/domain/`, `settings/`,
   `service/locks/` ([README](../locks/README.md)), `deprecations/`, the hash
   primitives (`service/address/digest.ts`, [README](../address/README.md))
-  and root leaf files. Three imports are allowlisted until they are cut:
+  and root leaf files. Two imports are allowlisted until they are cut:
    - `identity.ts` → `service/versions/version_service`;
-   - `package_load_deadline.ts` → `service/sessions/scope`;
    - `simulation.ts` → `service/connections/types/publisher`.
 - Dependencies out: nearly every directory under `service/`, plus
   `controller/`, `mcp/`, `routes/`, `usecases/`, `retrieval/` and `boot/`.
@@ -152,5 +142,4 @@ README.
 1. [`identity.ts`](./identity.ts)
 2. [`malloy_text.ts`](./malloy_text.ts), then
    [`query_text.ts`](./query_text.ts)
-3. [`package_load_deadline.ts`](./package_load_deadline.ts)
-4. [`annotations/README.md`](./annotations/README.md)
+3. [`annotations/README.md`](./annotations/README.md)

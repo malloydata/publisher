@@ -18,12 +18,12 @@ You are the coordinator of a release run. The process is
 A minor builds on `release/<major>.<minor>` (`release/0.29` for 0.29.0); its ledger branch writes the
 version without dots, `release-state/0290`.
 
-**Model:** Sonnet 5.5 (`claude-sonnet-5-5`), the coordinator's script loop, per [Models](../../../docs/release-process.md#models). The watchers
+**Model:** Sonnet, the coordinator's script loop, per [Models](../../../docs/release-process.md#models). The watchers
 and gate checks it relies on are scripts, with no model. Each agent you start runs on the model its
-work names there: code and every review on Opus 5.5, design review on Fable 5.2, mechanical work on
-Sonnet 5.5. Anything that needs code or design judgement goes to that tier, never to you.
+work names there: code and every review on Opus, design review on Fable, mechanical work on
+Sonnet. Anything that needs code or design judgement goes to that tier, never to you.
 
-2026-12-20, optimization 11: from 0.29.0 the release loop is driven by scripts and the ledger (watchers, merge-when-green, landing-report, ledger claim and record) with a Sonnet 5.5 coordinator that claims the next ready step and dispatches the agent it names. Exceptions go to an Opus agent or the maintainer: a red run past its window, a verdict of 'Needs eyes on the code' or 'Do not merge', a flagged section, or any decision. It starts once #2912, #2909 and #2928 merge.
+2026-12-20, optimization 11: from 0.29.0 the release loop is driven by scripts and the ledger (watchers, merge-when-green, landing-report, ledger claim and record) with a Sonnet coordinator that claims the next ready step and dispatches the agent it names. Exceptions go to an Opus agent or the maintainer: a red run past its window, a verdict of 'Needs eyes on the code' or 'Do not merge', a flagged section, or any decision.
 
 ## Every run
 
@@ -89,8 +89,8 @@ node scripts/release/ledger.mjs cost "$L" [--prices <prices.json>]
   Use the hand-edit only for `blocked` and `failed`. `done gates-on-main` needs `--commit` with
   the commit the gates passed on (a full SHA, or at least 10 characters).
 - `route-out` appends to `routedOut`; it does not touch the fix's steps.
-- `except` records a named exception when the maintainer approves it, not at release: each
-  `--add` is a patch-gate id (`<surface>:<item>`, as `patch-gate.mjs` prints it), and an id
+- `except` records a named exception when its PR passes review, not at release (`--approved-by` is the
+  account that posted the review marker): each `--add` is a patch-gate id (`<surface>:<item>`, as `patch-gate.mjs` prints it), and an id
   another exception already lists is refused.
 - `run` records one agent run in `runs`, tagged with the PR it worked on and its `kind`
   (`implement`, `review`, `security`, `mechanical`, `plan` or `doc`). With `--usage-from` it sums
@@ -163,7 +163,7 @@ Its files and lease are set in the process doc's
   rides without a slot; once `done` it must record the pass in `evidence`, as
   `{ "patchGate": "pass", "run": "<link>" }`, or `ledger.mjs validate` fails. A change that fails a
   patch gate is never marked this way: it is routed out.
-- `namedExceptions` lists each fix the maintainer let past a patch gate, with its `adds` list and
+- `namedExceptions` lists each small addition let past a patch gate, with its `adds` list and
   its `consumerRow`; it is `[]` when there are none. `routedOut` lists each fix moved to another
   release, or to `"backlog"` when no release is chosen yet, and why; it is present only when a fix
   was routed out.
@@ -171,14 +171,23 @@ Its files and lease are set in the process doc's
   two-business-hour announcement window:
   `{ "rule": "...", "why": "...", "approvedBy": "maintainer", "date": "2026-12-20" }`. It is
   present only when a rule was waived, and `SUMMARY.md` lists it.
-- A patch ledger's `gates-on-main` step records the commit the gates passed on, as
-  `"outputs": { "commit": "<full sha>" }` (`ledger.mjs validate` refuses a done one without a
-  commit of at least 10 characters), and its `release` step depends on it. The release is that
-  commit, not the newest marked one. A patch releases when its gates are green on the pinned commit, the maintainer read is recorded, and the release is announced on #2227. Then a repository admin lifts `hold-release` and dispatches `release.yml` with `task=release` and `commit=<that sha>`, with no waiting window; the hold goes back on as soon as the release is confirmed. `release.yml` has no schedule, so nothing releases without that dispatch. The plan refuses a commit off `main`'s line since the
-  last release or without the three gate marks. Later merges ride the next patch or minor.
-- Before the maintainer's read of a patch, `landing-report.mjs --patch <version> <prev-tag>..<sha>`
-  runs on the pinned commit: exit 1 lists gaps to close, exit 3 what the read covers, exit 0 that
-  nothing is flagged. Record its output link in the `gates-on-main` step's evidence.
+- A patch ledger's `gates-on-main` step dispatches the gates on the candidate,
+  `gh workflow run release-gates.yml --ref main -f commit=<full sha>` (no push to `main` starts
+  them), and records the commit they passed on, as `"outputs": { "commit": "<full sha>" }`
+  (`ledger.mjs validate` refuses a done one without a commit of at least 10 characters); its
+  `release` step depends on it. The release is that commit, not the newest marked one. A patch
+  releases when its gates are green on that landing commit and the release is announced on #2227,
+  with no second approval or read. Then a repository admin lifts `hold-release` and dispatches
+  `release.yml` with `task=release` and `commit=<that sha>`, with no waiting window; the hold goes
+  back on as soon as the release is confirmed. `release.yml` has no schedule, so nothing releases
+  without that dispatch. The plan refuses a commit off `main`'s line since the last release or
+  without the three gate marks. Later merges ride the next patch or minor.
+- A patch gets one approval, at its landing. Before asking, run `landing-report.mjs <x.y.z>`: exit 1
+  lists gaps to close, exit 3 that something is flagged, exit 0 that nothing is. Run it with
+  `--patch <x.y.z> <prev-tag>..<the main commit the branch contains>` too, for the fixes already on
+  `main` that the patch ships. Put everything flagged, security fixes included, at the top of the request
+  ([the patch flow](../../../docs/release-process.md#the-patch-flow)). If any code changes after the
+  approval, ask again.
 - A patch ledger ends with a `sync-release-branch` step when a minor's release branch is open,
   depending on the patch's last confirm step:
   `{ "id": "sync-release-branch", "dependsOn": ["release"], "inputs": { "minor": "0.30" }, "doneCheck": "PR merging main into release/0.30 open; clean, or its resolutions reviewed", ... }`.
@@ -199,26 +208,28 @@ Finish everything you can before you ask anything.
   second sighting appends its link; two within 7 days make it a patch fix, owned by the test's
   owner. A run that failed while `main` or the branch was red is rerun with a link to the fix
   instead (docs/release-process.md, "Flakes are diagnosed before a rerun").
-- **Ask:** public behavior, public API shape, a removal, a security property, a consumer contract, or
-  a reached cap. Mark the step `blocked` with the question and your recommended answer. A question
+- **Ask:** only what is on [the asked list](../../../docs/release-process.md#what-the-agent-decides-and-what-it-asks),
+  in the form it gives. Mark the step `blocked` with the question
+  and your recommended answer. A question
   blocks only its own PR; keep the other lanes moving.
 - **Never:** admin actions, cloud permissions, repository settings, merges to `main`, a release
-  branch's landing, setting or lifting `hold-release` for a minor, posting a review marker for a
-  review you did not receive from a fresh reviewer, anything published in a person's name. Never
+  branch's landing, setting or lifting `hold-release` for a minor, posting a review marker or an
+  approval (only the maintainer's main session posts either), anything published in a person's name. Never
   approve or dispatch a consumer's production deploy or rollback.
-- **The exceptions:** a patch fix PR may be merged to `main` by the agent, under the rule in the
-  `patch-triage` skill. A minor's PRs, and sync merges of `main`, are merged into the release
+- **The exceptions:** a patch fix PR is merged into the patch's release branch by the agent, under the
+  rule in the `patch-triage` skill. A minor's PRs, and sync merges of `main`, are merged into the release
   branch by the agent with `merge-when-green.mjs`. A minor reaches `main` only by its landing PR,
   approved as the process doc's section 3 says and merged with the maintainer's credentials.
 
 **How to ask.** Collect every pending decision into one daily digest on the tracking issue:
 numbered, each with its options and a recommendation, answerable with "all recommended" or by
-number. Post it once a day, or when every lane is blocked. A reversible process decision (a change
+number. Post it once a day, or when every lane is blocked. In the evening, also
+send the pending questions as one list ([Decisions](../../../docs/release-process.md#decisions)). A reversible process decision (a change
 to repo scripts, CI thresholds, or review or process docs that one revert undoes, touching no
 published package, API, annotation, stored state, secret or permission) unanswered 24 hours after
 it was asked takes its recommended default: apply it, and log it as "default taken (<date>)"; the
-maintainer can overturn it at any time. Everything else waits for an answer
-(docs/release-process.md, "Decisions"). Write each answer back into the plan (Decisions) and the
+maintainer can overturn it at any time. What is on the asked list waits for an answer. Each status carries the
+status list that section describes. Write each answer back into the plan (Decisions) and the
 ledger, so nothing is asked twice.
 
 **The weekly standing review.** One area a week, in rotation:
@@ -243,7 +254,10 @@ When the plan PR merges (it merges once, at kickoff, on the maintainer's review)
    existing `ledger.json` is not a valid ledger, or an issue the ledger or plan names is not your
    own open issue; fix it (a plan edit is reviewed).
 3. After any later plan edit, run the same two commands: new rows are added, and a `blocked` row the
-   edit made ready becomes `pending` (its issue gets the new brief), and an unstarted step whose
+   edit made ready becomes `pending` (its issue gets the new brief, only ever between
+   `<!-- plan-brief: <release> <order> begin/end -->` markers, appended once and replaced in place
+   later; text outside them is never touched, and markers that are not one begin before one end
+   stop the run with exit 1 until you fix them by hand), and an unstarted step whose
    row the edit deferred becomes `deferred`. No step is removed, and a started one is never reset.
    Each row's issue carries `<!-- plan-row: <release> <order> -->`, so a re-run reuses it rather
    than opening another: an issue the ledger or the plan names is read back first and must be an
@@ -258,6 +272,14 @@ waits, reviewed, and its missing cells (Consumers, Rollout, Monitoring) go into 
 
 ## Release branch steps
 
+Keep work moving ([Throughput](../../../docs/release-process.md#throughput-keep-work-moving)):
+prepare the next PR (rebase, review tier, review) while the current one merges, and write the
+landing report and open the landing PR while the gates run on the final tip.
+
+- When the branch opens, group the rows that will share files. They merge as a batch, under the rules
+  in [Batches of PRs that share files](../../../docs/release-process.md#batches-of-prs-that-share-files),
+  which also say when scope freezes, whose test runs come first and what to confirm by hand before
+  each merge. Merging a batch with `--admin` is never yours: ask for the maintainer's yes, naming the batch.
 - A ready PR into `release/<minor>` (it runs no CI): its independent review, with fixes until no
   major finding remains, posted with
   the result block of `review-tier.mjs <base>..<head> --run`,
@@ -287,8 +309,8 @@ waits, reviewed, and its missing cells (Consumers, Rollout, Monitoring) go into 
   (`git merge-tree` of its parents): none carries no tier; any is tiered, security-reviewed on a
   security path, and held on a red branch unless labelled `branch-fix`.
 - Heavy runs: `gh workflow run release-gates.yml --ref release/<minor>` and
-  `gh workflow run hammer-nightly.yml --ref release/<minor>` daily if the branch changed,
-  after a PR touching processes, file paths, storage or locks merges, and once at release. On a
+  `gh workflow run hammer-nightly.yml --ref release/<minor>` after a PR touching processes, file
+  paths, storage or locks merges, and once at release on the tip the landing will merge. On a
   failure, bisect the branch's first-parent squashes since the last green run (`git bisect
 start --first-parent <bad> <good>`) and revert the PR that broke it with a PR into the branch.
 - Consumer tier: before release, at the last heavy run, the downstream consumer runs its own checks
@@ -300,10 +322,16 @@ start --first-parent <bad> <good>`) and revert the PR that broke it with a PR in
   the decision log, and each PR that departed from the plan or touched public API, a removal, a
   security property or a consumer contract), the scripted checks (every consumer confirmation
   recorded, or listed as a hold on Credible's bump) and the combined text for the final review.
+  From 0.30, first merge a PR into the branch that assembles the upgrade guide
+  (`node scripts/release/upgrade-guide.mjs <minor> --write`).
   Open the landing PR (`release/<minor>` into `main`) after a last sync merge, and attach
-  `node scripts/release/surface-report.mjs <prevTag> origin/release/<minor>`. Then stop: the landing
-  needs the approval the process doc's section 3 describes, `hold-release` set first, and lifting
-  the hold cuts the minor.
+  `node scripts/release/surface-report.mjs <prevTag> origin/release/<minor>`. Dispatch the gates on
+  the branch's tip after that sync merge
+  (`gh workflow run release-gates.yml --ref release/<minor>`): `merge-when-green.mjs` refuses the
+  landing until they pass there. Then stop: the landing needs the approval the process doc's
+  section 3 describes, `hold-release` set first. After it lands, dispatch the gates on the merge
+  commit (`gh workflow run release-gates.yml --ref main -f commit=<merge sha>`), which reuses the
+  tip's run by tree; lifting the hold once its marks pass cuts the minor.
 
 ## Cost rules
 
@@ -316,7 +344,7 @@ start --first-parent <bad> <good>`) and revert the PR that broke it with a PR in
   [Costs](../../../docs/release-process.md#costs). Past it, mark the step `blocked` for the
   maintainer.
 - Set the model [Models](../../../docs/release-process.md#models) gives each agent you spawn; a review run on a lower tier does not count.
-- Request CodeRabbit once; never wait for it.
+- CodeRabbit is advisory: never request it or wait for it.
 - Add the `cross-platform` label only to platform-sensitive PRs.
 - Record CI minutes and tool calls in the ledger. At a cap, stop and ask.
 
@@ -338,10 +366,15 @@ shell watchers do not.
 When `PUBLISHER_AGENT_IDENTITY=apps` is set, push and open pull requests as the author App and
 merge into `release/*` as the reviewer App, with tokens from
 `node scripts/release/app-token.mjs <author|reviewer>` (stdout only; never echo or store one).
-Commits keep `Signed-off-by: Kyle Nesbit <kjnesbit@ms2.co>`. Only the reviewer App or a maintainer
-may post a review marker that counts, and no App merges into `main`. See
+Commits keep `Signed-off-by: Kyle Nesbit <kjnesbit@ms2.co>`. Only the maintainer's main session posts
+a review marker or an approval; no App posts one, and no App merges into `main`. Posting a marker on
+a release-branch PR also marks the PR ready (`gh pr ready <pr>`) in the same step, so a marked PR is
+never left as a draft.
+Adding a reviewer App as a poster later is one reviewed decision that changes these docs and the
+gate's trusted-author check together. See
 [docs/agents/github-apps.md](../../../docs/agents/github-apps.md).
 
-Setting `PUBLISHER_AGENT_IDENTITY=apps` alone activates none of this. No release script calls the
-`identities.mjs` helpers yet: until the merge and landing scripts adopt them, the marker-author
-and reviewer-push checks are not running, so do not rely on them as a review gate.
+With `PUBLISHER_AGENT_IDENTITY=apps` set, `merge-when-green.mjs` and `landing-report.mjs` take a
+marker only from a maintainer by user id or, until a follow-up removes it, the reviewer App's bot
+(`trustedMarkerAuthor` in `identities.mjs`). The App posts none, so a marker from it is never part
+of the process.

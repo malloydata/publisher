@@ -25,9 +25,25 @@ an `improve-quality` run on this set must start in a fresh session
    serves another package with models, a target model that names a stored
    table, or a draft that is not the published version; its Fix line says
    what to do. `R check --abandon` drops a check that cannot be finished.
+   Before run a, `R measure` makes sure each scored golden with a value has a
+   route on the served model: it runs an earlier version's routes first, free,
+   and has the golden agent write the ones still missing, in one paid call
+   (`../reference/roles.md`, "Golden agent"). It prints how many have none, and
+   how many goldens a route disagreed with: those need review and are not
+   scored. The routes are lines in the set's files: commit them with the set.
+   A golden that takes a definition from the model here is scored once an
+   agent that did not write it confirms its value, one more paid call for
+   each. A golden still `provisional` is not scored: the one command that
+   verifies it is `verify_goldens.py --set <set> --promote` (eval-import
+   `reference/deriving-a-golden.md`). `R check` says what the scored goldens
+   rest on: repeat that line with the number.
 4. `R check` (classifies flips, tests validity: `concepts.md`, "When a
    quality number counts"). Then `R judge-check`, once per set version and
    judge (`../reference/checking-the-judge.md`).
+   To say why answers were wrong, diagnose the check (paid; it prints its
+   cost first), with each run named as `R check` prints it: `R exec -- EVAL
+   diagnose --set <set> --run <run a> --compare-run <run b> --both-arms`.
+   `R show` then prints each cause.
 5. **Decide whether the number stands.** INVALID: clear what you can
    (`concepts.md`, "When something is stuck") and measure again once. Still
    INVALID: say which test failed and who fixes it. A doubted golden: start
@@ -47,4 +63,5 @@ those, `found_right` were answered right", then `missed_wrong`,
 headline (its row of `recently_asked -> by_check`; `concepts.md`, "Recently
 asked"), or the test group when the window has no asks. Then passed of
 scored per group with 95% ranges, VALID or the failed test, the questions
-with no verdict and why, and the flips by class.
+with no verdict and why, and the flips by class. Name each question the run
+says is not scored, and when it says the set is too easy, say that too.

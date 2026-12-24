@@ -33,6 +33,14 @@
 // issues open per sweep. red-run-issue.yml runs the sweep whenever a watched
 // workflow completes on `main`.
 //
+// A red-run issue it creates carries `agent-ok` too when the newest red run,
+// scheduled or a push, on this repository's `main`, ran and failed
+// (admitsAgent), so the fix agent may claim it without waiting for a person.
+// Security Scan and Image Scan (by workflow file), a startup failure (a workflow-file fault,
+// which an automatic patch may not fix) and every startup-sweep issue open
+// without it. Only creation adds the
+// label; a reopen or an update leaves the labels as they are.
+//
 // The issue's state follows the workflow's newest counted run, read from its
 // run history rather than from the run that woke this script, so runs that
 // finish out of order cannot close an issue a newer red run opened.
@@ -48,6 +56,44 @@ import { repo, request } from "../release/github.mjs";
 export const LABEL = "ci:red-run";
 /** The labels an opened issue carries: `triage` hands it to the triage agent. */
 export const LABELS = [LABEL, "triage", "internal", "area:ci"];
+/**
+ * The label that admits an issue for an agent fix. An issue this script opens
+ * carries it only when the run behind it is admitsAgent's: the issue's text is
+ * then this repository's own code and branches talking, so it may go straight
+ * to the fix agent. A fix still needs its review tier, an independent review
+ * and the markers to merge (docs/release-process.md, "Issues, labels and
+ * states").
+ */
+export const AGENT_OK = "agent-ok";
+/**
+ * The events whose runs ran this repository's own commit on one of its
+ * branches. A scheduled run qualifies (maintainer, 2026-12-21);
+ * AGENT_OK_EXCLUDED_WORKFLOWS keeps the scans out.
+ */
+export const AGENT_OK_EVENTS = ["push", "workflow_dispatch", "schedule"];
+/**
+ * Workflows never admitted, by file: a scan finding's fix is a dependency or
+ * an accepted risk, both outside what an automatic patch may change. Matched
+ * on the run's `path`, which names the workflow file, not on its name, which
+ * a `run-name:` can change.
+ */
+export const AGENT_OK_EXCLUDED_WORKFLOWS = [
+  ".github/workflows/security-scan.yml",
+  ".github/workflows/image-scan.yml",
+];
+
+/**
+ * A run's workflow file, without a leading `./` or the `@<ref>` GitHub may
+ * append; null when the run names none (missing or empty).
+ */
+const workflowFile = (run) =>
+  !run.path || typeof run.path !== "string"
+    ? null
+    : run.path.replace(/^\.\//, "").replace(/@.*$/, "") || null;
+/** The conclusions of a run that ran and failed. */
+const AGENT_OK_CONCLUSIONS = ["failure", "timed_out"];
+/** `main`, or a release branch: `release/<x.y>` or `release/<x.y.z>`. */
+const AGENT_OK_BRANCH = /^(main|release\/\d+\.\d+(\.\d+)?)$/;
 /** How many of a workflow's newest `main` runs are read for its history. */
 export const HISTORY = 100;
 /** The most failing jobs an issue lists; the run link has the rest. */
@@ -77,6 +123,31 @@ export function counted(run, repository) {
     run.head_branch === "main" &&
     run.head_repository?.full_name === repository
   );
+}
+
+/**
+ * Whether an issue opened from `run` carries `agent-ok` at creation: a push, a
+ * dispatch or a scheduled run, on `main` or a release branch, of this
+ * repository itself, that ran and failed, of a workflow not excluded. A pull
+ * request's run, a fork's, a startup failure and any other branch do not. Only an
+ * issue's creation reads it: a later run never adds the label, and never takes
+ * it away.
+ */
+export function admitsAgent(run, repository) {
+  return (
+    AGENT_OK_EVENTS.includes(run?.event) &&
+    AGENT_OK_CONCLUSIONS.includes(run.conclusion) &&
+    workflowFile(run) !== null &&
+    !AGENT_OK_EXCLUDED_WORKFLOWS.includes(workflowFile(run)) &&
+    typeof run.head_branch === "string" &&
+    AGENT_OK_BRANCH.test(run.head_branch) &&
+    run.head_repository?.full_name === repository
+  );
+}
+
+/** The labels an issue opened from `run` carries. */
+export function labelsFor(run, repository) {
+  return admitsAgent(run, repository) ? [...LABELS, AGENT_OK] : LABELS;
 }
 
 /** `red`, `green`, or null for a conclusion that says nothing. */
@@ -281,10 +352,12 @@ export async function report(run) {
     return { action: "reopen", issue: closed.number };
   }
   await ensureLabel();
+  // `agent-ok` from the newest red run, at creation only: a reopened issue
+  // keeps whatever labels a person left on it.
   const created = await request("POST", `/repos/${R}/issues`, {
     title,
     body,
-    labels: LABELS,
+    labels: labelsFor(summary.newest, R),
   });
   return { action, issue: created.number };
 }

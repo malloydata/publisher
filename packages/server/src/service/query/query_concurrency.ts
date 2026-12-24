@@ -267,10 +267,10 @@ export const QUERY_SLOT_GUARD = Symbol("querySlotGuard");
  * milliseconds; work that proceeds (a compile, a `sqlSource` read) outlasts
  * this, and a shorter one finishes inside a graceful shutdown's server close.
  */
-export const RUNNING_UNDER_PRESSURE_AFTER_MS = 1_000;
+const RUNNING_UNDER_PRESSURE_AFTER_MS = 1_000;
 
 /** What QuerySlots reads the clock with; injectable for tests. */
-export interface QuerySlotsClock {
+interface QuerySlotsClock {
    /** Monotonic ms. */
    now: () => number;
 }

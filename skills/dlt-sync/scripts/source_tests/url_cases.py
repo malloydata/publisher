@@ -5,6 +5,7 @@ import gzip
 import json
 import os
 import random
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -27,7 +28,7 @@ from dlt_builtin_testing import SCRIPTS, Support, builtin, parametrize
 from source_mocks.served import Dripping, Held, Served, Stalled
 
 url = builtin("url")
-Limits, StreamFailure = url.Limits, url.StreamFailure
+Limits, Refusal = url.Limits, dlt_sync_support.Refusal
 LIMITS = Limits(maxColumns=300, urlMaxBytes=10_000_000)
 
 
@@ -38,6 +39,7 @@ sys.path.insert(0, sys.argv[1])
 import pyarrow as pa
 import pyarrow.parquet as pq
 from dlt_builtin_testing import builtin
+from dlt_sync_support import PullRequest, Refusal
 
 url = builtin("url")
 big = pa.array(["x" * (100 << 20)])
@@ -45,10 +47,10 @@ pq.write_table(pa.table({name: big for name in "abcd"}), "big.parquet", compress
 del big
 before = resource.getrlimit(resource.RLIMIT_AS)
 url.MEMORY_BYTES = 150 << 20  # what a read may add to the process's virtual size
-url.download = lambda target, dest, max_bytes, session=None: shutil.copy("big.parquet", dest)
+url.download = lambda target, dest, max_bytes, session=None, params=None: shutil.copy("big.parquet", dest)
 try:
-    list(url.pull({"url": "https://example.test/x", "format": "parquet"}, url.Limits(urlMaxBytes=1 << 30)))
-except url.StreamFailure as failure:
+    list(url.pull(PullRequest({"url": "https://example.test/x", "format": "parquet"}, {}, None), url.Limits(urlMaxBytes=1 << 30)))
+except Refusal as failure:
     assert failure.code == "stream-too-large", failure.code
 else:
     raise SystemExit("400 MiB of decoded strings fit under a bound 150 MiB over the process")
@@ -66,6 +68,7 @@ import pyarrow as pa
 import pyarrow.csv as pacsv
 import pyarrow.parquet as pq
 from dlt_builtin_testing import builtin
+from dlt_sync_support import PullRequest
 
 url = builtin("url")
 assert pa.cpu_count() == 64, pa.cpu_count()
@@ -83,8 +86,8 @@ if not cold:
 before = resource.getrlimit(resource.RLIMIT_AS)
 size = vm()
 for fmt, name in (("parquet", "wide.parquet"), ("csv", "rows.csv")):
-    url.download = lambda target, dest, max_bytes, session=None, name=name: shutil.copy(name, dest)
-    rows = sum(batch.num_rows for batch in url.pull({"url": "https://example.test/x", "format": fmt}))
+    url.download = lambda target, dest, max_bytes, session=None, params=None, name=name: shutil.copy(name, dest)
+    rows = sum(batch.num_rows for batch in url.pull(PullRequest({"url": "https://example.test/x", "format": fmt}, {}, None)))
     assert rows == 200_000, rows
 assert resource.getrlimit(resource.RLIMIT_AS) == before, "the limit was not put back"
 # Cold, nothing has started Arrow's pools: a threaded read would spin up 64 threads, each with a stack and an arena (about 3 GiB here), a single-threaded one adds about 150 MiB.
@@ -101,6 +104,15 @@ def tmp_script(directory: Path, text: str = BOUND_SCRIPT) -> Path:
 
 def _settings(**overrides) -> dict:
     return {"url": "https://example.test/data", "format": "csv", **overrides}
+
+
+def _request(settings: dict) -> dlt_sync_support.PullRequest:
+    return dlt_sync_support.PullRequest(settings, {}, None)
+
+
+def _check(settings: dict) -> None:
+    """The settings against the source's manifest, as a run checks them before it reads anything."""
+    dlt_sync.check_manifest(url.MANIFEST, settings, {})
 
 
 class _Reply:
@@ -147,6 +159,21 @@ class _Session:
 
 def _read(path: Path, fmt: str, limits: Limits = LIMITS, **options) -> pa.Table:
     return pa.Table.from_batches(list(url.batches(path, {"format": fmt, "options": options}, limits)))
+
+
+def _named_file(directory: Path, fmt: str, names: list[str]) -> Path:
+    """A one-row file of the format whose fields are `names` as written, each holding its position."""
+    path, row = directory / f"named.{fmt}", list(range(len(names)))
+    if fmt == "csv":
+        path.write_text(f"{','.join(names)}\n{','.join(map(str, row))}\n")
+    elif fmt == "parquet":
+        pq.write_table(pa.Table.from_arrays([pa.array([value]) for value in row], names=names), path)
+    elif fmt == "xlsx":
+        _workbook(path, [names, row])
+    else:
+        fields = dict(zip(names, row, strict=True))
+        path.write_text(json.dumps([fields] if fmt == "array" else fields))
+    return path
 
 
 def _csv_column(first: str, rest: str, bom: bool = False) -> bytes:
@@ -322,7 +349,8 @@ TYPE_MIXES = [
     ([timedelta(1)], pa.duration("us")),
     ([Decimal("1.5"), Decimal("100.123")], pa.string()),
     (["a", 1], pa.string()),
-    (["a", {"b": 1}], pa.json_()),
+    (["a", {"b": 1}], pa.string()),
+    ([{"b": 1}, [1]], pa.json_()),
     ([None, None], pa.null()),
 ]
 
@@ -355,31 +383,34 @@ class UrlSourceTests(Support):
             _settings(options={"delimiter": ";;"}),
             _settings(options={"delimiter": "\u00e9"}),
             _settings(options={"sheet": ""}),
+            _settings(params={"page": 1}),
+            _settings(params=["page"]),
         ],
     )
     def test_settings_that_are_not_a_public_https_file_in_a_known_format_are_refused(self, settings):
-        with self.assertRaises(ValueError):
-            url.check(settings)
+        with self.assertRaises(Refusal):
+            _check(settings)
 
-    @parametrize("options", [False, [], 0, ""])
+    @parametrize("options", [False, [], 0])
     def test_options_that_are_not_an_object_are_refused_whatever_their_truth(self, options):
-        with self.assertRaises(ValueError):
-            url.check(_settings(options=options))
+        with self.assertRaises(Refusal):
+            _check(_settings(options=options))
 
     def test_absent_or_null_options_are_the_defaults(self):
-        url.check(_settings(options=None))
-        url.check(_settings())
+        _check(_settings(options=None))
+        _check(_settings(options=""))
+        _check(_settings())
 
     def test_a_null_option_is_unset_not_malformed(self):
-        url.check(_settings(options={"header": True, "skip": None}))
+        _check(_settings(options={"header": True, "skip": None}))
 
     def test_any_ascii_delimiter_but_nul_cr_lf_and_the_quote_is_taken_and_a_sheet_need_only_be_non_blank(self):
         for delimiter in ("\t", "\x01", "\x1f", "\x7f"):
-            url.check(_settings(options={"delimiter": delimiter}))
+            _check(_settings(options={"delimiter": delimiter}))
         for delimiter in ("\x00", "\r", "\n", '"'):
-            with self.assertRaises(ValueError):
-                url.check(_settings(options={"delimiter": delimiter}))
-        url.check(_settings(options={"sheet": "a\nb"}))
+            with self.assertRaises(Refusal):
+                _check(_settings(options={"delimiter": delimiter}))
+        _check(_settings(options={"sheet": "a\nb"}))
 
     def test_a_csv_read_with_null_options_reads_as_the_defaults(self):
         tmp_path = self.tmp_path()
@@ -390,18 +421,18 @@ class UrlSourceTests(Support):
         self.assertEqual(table.column("id").to_pylist(), [1])
 
     def test_a_well_formed_setting_is_accepted(self):
-        url.check(_settings(format="xlsx", options={"sheet": "Data", "skip": 2, "header": False, "delimiter": ";"}))
+        _check(_settings(format="xlsx", options={"sheet": "Data", "skip": 2, "header": False, "delimiter": ";"}, params={"page": "1"}))
 
     def test_http_is_refused(self):
-        with self.assertRaises(StreamFailure):
+        with self.assertRaisesRegex(Refusal, "well-formed https"):
             url.check_url("http://example.test/x")
 
     def test_a_redirect_to_http_is_refused(self):
         tmp_path = self.tmp_path()
         session = _Session(_Reply(302, {"Location": "http://example.test/plain"}))
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "well-formed https") as raised:
             url.download("https://example.test/a", tmp_path / "f", 1000, session)
-        self.assertEqual(raised.exception.code, "SOURCE_UNREADABLE")
+        self.assertEqual(raised.exception.code, "source-error")
         self.assertEqual(session.urls, ["https://example.test/a"])
 
     def test_a_relative_redirect_is_followed_and_the_file_is_written(self):
@@ -414,24 +445,68 @@ class UrlSourceTests(Support):
     def test_a_redirect_loop_ends(self):
         tmp_path = self.tmp_path()
         session = _Session(*[_Reply(302, {"Location": "/again"}) for _ in range(10)])
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "redirects more than 5 times") as raised:
             url.download("https://example.test/a", tmp_path / "f", 1000, session)
-        self.assertEqual(raised.exception.code, "SOURCE_UNREADABLE")
+        self.assertEqual(raised.exception.code, "source-error")
 
-    @parametrize(("status", "code"), [(401, "CREDENTIAL_REJECTED"), (404, "SOURCE_UNREADABLE"), (403, "SOURCE_UNREADABLE"), (429, "TRANSIENT_UPSTREAM"), (503, "TRANSIENT_UPSTREAM")])
-    def test_a_status_maps_to_a_code(self, status, code):
-        tmp_path = self.tmp_path()
-        with self.assertRaises(StreamFailure) as raised:
-            url.download("https://example.test/a", tmp_path / "f", 1000, _Session(_Reply(status)))
-        self.assertEqual(raised.exception.code, code)
+    @parametrize(
+        ("status", "headers", "code"),
+        [
+            (401, {}, "credential-rejected"),
+            (403, {}, "source-inaccessible"),
+            (404, {}, "source-inaccessible"),
+            (403, {"Retry-After": "60"}, "source-error"),
+            (403, {"X-RateLimit-Remaining": "0"}, "source-error"),
+            (400, {}, "source-error"),
+            (429, {}, "source-error"),
+            (503, {}, "source-error"),
+        ],
+    )
+    def test_a_status_maps_to_a_code_of_the_childs_and_is_named(self, status, headers, code):
+        with self.assertRaises(Refusal) as raised:
+            url.download("https://example.test/a", self.tmp_path() / "f", 1000, _Session(_Reply(status, requests.structures.CaseInsensitiveDict(headers))))
+        self.assertEqual((raised.exception.code, str(raised.exception)), (code, f"the source answered {status}, not a 200 with the file"))
 
-    @parametrize(("status", "child_code"), [(401, "credential-rejected"), (403, "source-error"), (404, "source-error"), (503, "source-error")])
-    def test_a_401_from_the_server_is_the_childs_credential_rejected_and_the_other_failures_are_source_errors(self, status, child_code):
-        import dlt_sync
+    def test_params_go_on_the_first_request_and_never_on_a_redirects(self):
+        class Preparing(_Session):
+            def prepare_request(self, request):
+                return requests.Session().prepare_request(request)
 
-        with self.assertRaises(StreamFailure) as raised:
-            url.download("https://example.test/a", self.tmp_path() / "f", 1000, _Session(_Reply(status)))
-        self.assertEqual(dlt_sync.child_code(raised.exception), child_code)
+        session = Preparing(_Reply(302, {"Location": "/moved?x=1"}), _Reply(200, {}, [b"a"]))
+        url.download("https://example.test/a", self.tmp_path() / "f", 1000, session, params={"page": "1 2"})
+        self.assertEqual(session.urls, ["https://example.test/a?page=1+2", "https://example.test/moved?x=1"])
+
+    @parametrize(
+        ("target", "content_type", "kind"),
+        [
+            ("https://example.test/a.CSV", "", "csv"),
+            ("https://example.test/a.ndjson", "", "json"),
+            ("https://example.test/a.jsonl", "", "json"),
+            ("https://example.test/a.parquet?page=1", "text/csv", "parquet"),
+            ("https://example.test/a", "Application/JSON; charset=utf-8", "json"),
+            ("https://example.test/a.bin", "text/csv", "csv"),
+        ],
+    )
+    def test_the_format_of_a_file_is_its_paths_extension_else_its_content_type(self, target, content_type, kind):
+        self.assertEqual(url.file_format(target, content_type), kind)
+
+    def test_a_pull_with_no_format_infers_it_and_one_that_cannot_is_a_source_error(self):
+        monkeypatch = self.monkeypatch()
+        replies = []
+
+        def download(target, dest, max_bytes, session=None, params=None):
+            dest.write_bytes(b"id,name\n1,a\n")
+            replies.append(params)
+            return "text/csv"
+
+        monkeypatch.setattr(url, "download", download)
+        batches = list(url.pull(_request({"url": "https://example.test/data", "params": {"page": "1"}})))
+        self.assertEqual(pa.Table.from_batches(batches).column("id").to_pylist(), [1])
+        self.assertEqual(replies, [{"page": "1"}])
+        monkeypatch.setattr(url, "download", lambda *_, **__: "application/octet-stream")
+        with self.assertRaisesRegex(Refusal, "format is not in its url") as raised:
+            list(url.pull(_request({"url": "https://example.test/data"})))
+        self.assertEqual(raised.exception.code, "source-error")
 
     def test_a_failed_status_with_a_body_that_never_ends_fails_at_once_and_is_not_retried_or_drained(self):
         held = Held({"/busy": (503, {})})
@@ -442,17 +517,17 @@ class UrlSourceTests(Support):
         session = url._session()
         session.mount("http://", session.get_adapter("https://example.test/"))  # the retrying adapter, on the plain-http test server
         started = monotonic()
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "answered 503") as raised:
             url.download(f"{held.base}/busy", self.tmp_path() / "f", 1000, session)
-        self.assertEqual(raised.exception.code, "TRANSIENT_UPSTREAM")
+        self.assertEqual(raised.exception.code, "source-error")
         self.assertLess(monotonic() - started, 3)
 
     @parametrize("status", [206, 204, 304])
     def test_a_success_that_is_not_a_200_is_not_the_file_and_nothing_is_read(self, status):
         tmp_path = self.tmp_path()
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "not a 200") as raised:
             url.download("https://example.test/a", tmp_path / "f", 1000, _Session(_Reply(status, {}, [b"a,b\n1,2\n"], unread=True)))
-        self.assertEqual(raised.exception.code, "SOURCE_UNREADABLE")
+        self.assertEqual(raised.exception.code, "source-error")
         self.assertFalse((tmp_path / "f").exists())
 
     def test_a_redirect_whose_body_never_ends_is_followed_straight_away_to_the_file(self):
@@ -483,7 +558,7 @@ class UrlSourceTests(Support):
 
     def test_a_declared_length_over_the_cap_is_refused_before_any_byte_is_read(self):
         tmp_path = self.tmp_path()
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "the file is over") as raised:
             url.download("https://example.test/a", tmp_path / "f", 100, _Session(_Reply(200, {"Content-Length": "101"}, [b"x"], unread=True)))
         self.assertEqual(raised.exception.code, "stream-too-large")
 
@@ -492,26 +567,26 @@ class UrlSourceTests(Support):
         tmp_path = self.tmp_path()
         url.download("https://example.test/a", tmp_path / "f", 100, _Session(_Reply(200, {"Content-Length": length}, [b"x" * 40])))
         self.assertEqual((tmp_path / "f").read_bytes(), b"x" * 40)
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "the file is over") as raised:
             url.download("https://example.test/a", tmp_path / "f", 100, _Session(_Reply(200, {"Content-Length": length}, [b"x" * 60, b"x" * 60])))
         self.assertEqual(raised.exception.code, "stream-too-large")
 
     def test_a_body_that_outgrows_the_cap_without_a_declared_length_is_cut_off(self):
         tmp_path = self.tmp_path()
         chunks = [b"x" * 60, b"x" * 60]
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "the file is over") as raised:
             url.download("https://example.test/a", tmp_path / "f", 100, _Session(_Reply(200, {}, chunks)))
         self.assertEqual(raised.exception.code, "stream-too-large")
 
-    def test_a_network_error_is_transient_and_carries_no_text(self):
+    def test_a_network_error_is_named_by_its_type_and_not_its_text(self):
         tmp_path = self.tmp_path()
         class Broken(_Session):
             def send(self, *_a, **_k):
                 raise requests.ConnectionError("https://example.test/a?token=abc")
 
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "ConnectionError") as raised:
             url.download("https://example.test/a", tmp_path / "f", 100, Broken())
-        self.assertEqual(raised.exception.code, "TRANSIENT_UPSTREAM")
+        self.assertEqual(raised.exception.code, "source-error")
         self.assertNotIn("token", str(raised.exception))
         self.assertIs(raised.exception.__cause__, None)
 
@@ -522,9 +597,17 @@ class UrlSourceTests(Support):
         served = self.serve(lambda *_: (200, {"Content-Encoding": "gzip"}, bomb))
         monkeypatch.setattr(url, "check_url", lambda u: u)
         self.assertLess(len(bomb), 10_000)
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "the file is over") as raised:
             url.download(f"{served.base}/bomb", tmp_path / "f", 100_000, requests.Session())
         self.assertEqual(raised.exception.code, "stream-too-large")
+
+    def test_a_compressed_body_that_ends_early_is_no_file_but_one_the_next_run_may_read(self):
+        body = gzip.compress(b"id,v\n" + b"".join(b"%d,a\n" % i for i in range(5000)))
+        served = self.serve(lambda *_: (200, {"Content-Encoding": "gzip"}, body[: len(body) // 2]))
+        self.monkeypatch().setattr(url, "check_url", lambda u: u)
+        with self.assertRaisesRegex(Refusal, "ChunkedEncodingError") as raised:
+            url.download(served.base, self.tmp_path() / "f", 1 << 20)
+        self.assertEqual(raised.exception.code, "source-error")
 
     def test_the_file_imported_without_the_runner_uses_the_support_module_and_never_loads_the_runner(self):
         probe = (
@@ -549,9 +632,9 @@ class UrlSourceTests(Support):
         monkeypatch.setattr(url, "check_url", lambda u: u)
         monkeypatch.setattr(url, "TIMEOUT", (0.4, 0.4))
         started = monotonic()
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "ReadTimeout") as raised:
             url.download(f"{stalled.base}/a", tmp_path / "f", 1000, requests.Session())
-        self.assertEqual((raised.exception.code, raised.exception.child_code), ("TRANSIENT_UPSTREAM", "source-error"))
+        self.assertEqual(raised.exception.code, "source-error")
         self.assertLess(monotonic() - started, 10)
 
     def test_a_slow_download_that_keeps_arriving_is_not_cut_off(self):
@@ -657,9 +740,9 @@ class UrlSourceTests(Support):
         monkeypatch.setattr(url, "READ_BLOCK", 1024)
         path = tmp_path / "f.csv"
         path.write_bytes(b"id,v\n" + b"1,a\n" * 600 + b"2,caf\xe9\n")
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "is not UTF-8") as raised:
             _read(path, "csv")
-        self.assertEqual(raised.exception.code, "SOURCE_UNREADABLE")
+        self.assertEqual(raised.exception.code, "source-error")
 
     def test_a_headerless_csv_is_typed_over_the_whole_file_too(self):
         tmp_path = self.tmp_path()
@@ -699,18 +782,18 @@ class UrlSourceTests(Support):
         ],
     )
     def test_a_url_the_two_parsers_could_read_differently_is_refused_by_the_check(self, target):
-        with self.assertRaises(ValueError):
-            url.check(_settings(url=target))
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaises(Refusal):
+            _check(_settings(url=target))
+        with self.assertRaisesRegex(Refusal, "well-formed https") as raised:
             url.check_url(target)
-        self.assertEqual(raised.exception.code, "SOURCE_UNREADABLE")
+        self.assertEqual(raised.exception.code, "source-error")
 
     def test_a_userinfo_in_a_redirect_target_is_refused(self):
         tmp_path = self.tmp_path()
         session = _Session(_Reply(302, {"Location": "https://example.test@10.0.0.1/x"}))
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "well-formed https") as raised:
             url.download("https://example.test/a", tmp_path / "f", 1000, session)
-        self.assertEqual(raised.exception.code, "SOURCE_UNREADABLE")
+        self.assertEqual(raised.exception.code, "source-error")
         self.assertEqual(session.urls, ["https://example.test/a"])
 
     def test_the_url_that_is_fetched_is_the_one_that_was_checked(self):
@@ -819,7 +902,7 @@ class UrlSourceTests(Support):
         tmp_path = self.tmp_path()
         path = tmp_path / "f.xlsx"
         _workbook(path, [["id"], *([i] for i in range(2000))])
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "unzipped") as raised:
             _read(path, "xlsx", Limits(maxColumns=300, urlMaxBytes=1000))
         self.assertEqual(raised.exception.code, "stream-too-large")
 
@@ -827,7 +910,7 @@ class UrlSourceTests(Support):
         tmp_path = self.tmp_path()
         path = tmp_path / "f.csv"
         path.write_text("id\n" + "\n".join(str(i) for i in range(50_000)))
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "decoded") as raised:
             _read(path, "csv", Limits(maxColumns=300, urlMaxBytes=1000))
         self.assertEqual(raised.exception.code, "stream-too-large")
 
@@ -837,9 +920,9 @@ class UrlSourceTests(Support):
         path = tmp_path / "f.xlsx"
         _workbook(path, [["id"], [1]])
         monkeypatch.setattr(openpyxl, "DEFUSEDXML", False)
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "defusedxml") as raised:
             _read(path, "xlsx")
-        self.assertEqual(raised.exception.code, "SOURCE_UNREADABLE")
+        self.assertEqual(raised.exception.code, "source-error")
 
     def test_a_json_key_keeps_its_name_from_one_batch_to_the_next(self):
         tmp_path = self.tmp_path()
@@ -849,6 +932,183 @@ class UrlSourceTests(Support):
         path.write_text(json.dumps([{"a": 1, "": 2, "A": 3}, {"": 4, "A": 5, "a": 6}]))
         names = [batch.schema.names for batch in url.batches(path, {"format": "json"}, LIMITS)]
         self.assertEqual(names, [["a", "column_1", "A_2"], ["column_1", "A_2", "a"]])
+
+    def pulled(self, path: Path, fmt: str, declared: list[str] | dict[str, str], preview: bool = False, **options):
+        """A pull of the file under a type of `declared`, each a number where it is a list of names."""
+        self.monkeypatch().setattr(url, "download", lambda target, dest, max_bytes, session=None, params=None: shutil.copy(path, dest))
+        settings = _settings(format="json" if fmt in ("array", "ndjson") else fmt, options=options)
+        columns = declared if isinstance(declared, dict) else dict.fromkeys(declared, "number")
+        return url.pull(dlt_sync_support.PullRequest(settings, columns, None, preview=preview), LIMITS)
+
+    def landed(self, path: Path, fmt: str, declared: dict[str, str], **options) -> dict[str, list]:
+        """Each declared column's values as the child stages them."""
+        naming = dlt_sync.snake_case()
+        batches = [dlt_sync.declared_item(batch, declared, naming, builtin=True) for batch in self.pulled(path, fmt, declared, **options)]
+        return {name: [value for batch in batches for value in batch.column(name).to_pylist()] for name in declared}
+
+    @parametrize("header", [True, False])
+    def test_a_csv_column_declared_string_lands_each_field_as_the_file_writes_it(self, header):
+        fields = ["1.10", "10.00", "+15551234567", "NA", "true", "", " x ", "2024-01-02 03:04:05", "007", "1e3"]
+        path = self.tmp_path() / "f.csv"
+        path.write_text(("v,n\n" if header else "") + "".join(f"{field},{i}\n" for i, field in enumerate(fields)))
+        text, number = ("v", "n") if header else ("column_0", "column_1")
+        for some in (fields, fields[:2], ["", ""], ["NA", "NA"], ["true", "false"], ["2024-01-02", "2024-01-03"], ["+15551234567"], ["1.10", ""]):
+            path.write_text(("v,n\n" if header else "") + "".join(f"{field},{i}\n" for i, field in enumerate(some)))
+            landed = self.landed(path, "csv", {text: "string", number: "number"}, header=header)
+            self.assertEqual(landed, {text: some, number: [float(i) for i in range(len(some))]})
+
+    def test_a_csv_column_declared_another_type_still_reads_a_blank_as_null(self):
+        path = self.tmp_path() / "f.csv"
+        path.write_text("n,b,d,blank\n1.10,true,2024-01-02,\nNA,,,\n")
+        types = {"n": "number", "b": "boolean", "d": "date", "blank": "number"}
+        self.assertEqual(self.landed(path, "csv", types), {"n": [1.1, None], "b": [True, None], "d": [date(2024, 1, 2), None], "blank": [None, None]})
+
+    def test_a_csv_column_that_a_preview_guesses_is_text_shows_what_a_pull_of_it_as_a_string_lands(self):
+        path = self.tmp_path() / "f.csv"
+        path.write_text("mixed,blank,spelled\n1.10,,NA\nx,,null\n,,\n")
+        guessed = pa.Table.from_batches(list(self.pulled(path, "csv", {}, preview=True))).to_pydict()
+        self.assertEqual(guessed, self.landed(path, "csv", dict.fromkeys(guessed, "string")))
+        self.assertEqual(guessed, {"mixed": ["1.10", "x", ""], "blank": ["", "", ""], "spelled": ["NA", "null", ""]})
+
+    @parametrize("fmt", ["array", "ndjson"])
+    def test_a_json_column_declared_string_is_converted_value_by_value_as_rest_api_converts_it(self, fmt):
+        values = ["a", {"b": "c"}, [1, "x"], 5, 1.5, True, None, 9007199254740993, "true"]
+        path = self.tmp_path() / "f.json"
+        for some in (values, [True, False], [1, 2.5], [{"a": 1}, "s"], [1], ["x", 1]):
+            rows = [{"V": value} for value in some]
+            path.write_text(json.dumps(rows) if fmt == "array" else "\n".join(map(json.dumps, rows)))
+            wanted = [dlt_sync.convert_value(value, "string") for value in some]
+            self.assertEqual(self.landed(path, fmt, {"v": "string"}), {"v": wanted})
+        self.assertEqual(wanted, ["x", "1"])
+        path.write_text(json.dumps([{"v": "s"}, {"v": {"a": True}}, {"v": True}]))
+        self.assertEqual(self.landed(path, "array", {"v": "string"}), {"v": ["s", '{"a":true}', "true"]})
+
+    def test_a_json_column_a_preview_guesses_is_text_shows_what_a_pull_of_it_as_a_string_lands(self):
+        path = self.tmp_path() / "f.json"
+        path.write_text(json.dumps([{"a": "s", "b": 1}, {"a": {"k": [True]}, "b": True}, {"a": 1.5, "b": "x"}]))
+        guessed = pa.Table.from_batches(list(self.pulled(path, "array", {}, preview=True))).to_pydict()
+        self.assertEqual(guessed, self.landed(path, "array", {"a": "string", "b": "string"}))
+        self.assertEqual(guessed, {"a": ["s", '{"k":[true]}', "1.5"], "b": ["1", "true", "x"]})
+
+    def test_an_xlsx_column_declared_string_is_converted_value_by_value(self):
+        path = self.tmp_path() / "f.xlsx"
+        cells = ["a", 5, 1.5, True, datetime(2024, 1, 2, 3, 4, 5), time(1, 2, 3), timedelta(days=1, seconds=1), "NA"]
+        _workbook(path, [["v", "n"], *([cell, i] for i, cell in enumerate(cells))])
+        wanted = ["a", "5", "1.5", "true", "2024-01-02T03:04:05", "01:02:03", "86401.0", "NA"]
+        self.assertEqual(self.landed(path, "xlsx", {"v": "string"}), {"v": wanted})
+        for cell, text in zip(cells, wanted, strict=True):
+            _workbook(path, [["v"], [cell]])
+            self.assertEqual(self.landed(path, "xlsx", {"v": "string"}), {"v": [text]})
+
+    @parametrize("fmt", ["csv", "parquet", "xlsx", "array", "ndjson"])
+    def test_a_file_with_none_of_the_declared_columns_is_refused_but_in_a_preview(self, fmt):
+        path = _named_file(self.tmp_path(), fmt, ["Renamed", "b"])
+        with self.assertRaisesRegex(Refusal, "none of the declared columns") as refused:
+            next(self.pulled(path, fmt, ["name", "other"]))
+        self.assertEqual(refused.exception.code, "type-mismatch")
+        self.assertEqual(len(list(self.pulled(path, fmt, ["name"], preview=True))), 1)
+        self.assertEqual(len(list(self.pulled(path, fmt, ["name", "b"]))), 1)
+
+    def test_a_json_row_with_none_of_the_declared_columns_is_refused_whatever_the_other_rows_hold(self):
+        path = self.tmp_path() / "f.json"
+        for row in ({"error": "x"}, {}):
+            path.write_text(json.dumps([{"id": 1}, row]))
+            with self.assertRaisesRegex(Refusal, "a row holds none of the declared columns"):
+                list(self.pulled(path, "array", ["id", "n"]))
+        path.write_text(json.dumps([{"id": 1}, {"ID": None}, {"n": 2, "error": "x"}]))
+        with self.assertRaisesRegex(Refusal, "two fields in the file"):
+            list(self.pulled(path, "array", ["id", "n"]))
+        path.write_text(json.dumps([{"id": 1}, {"id": None}, {"n": 2, "error": "x"}]))
+        self.assertEqual(sum(batch.num_rows for batch in self.pulled(path, "array", ["id", "n"])), 3)
+
+    def test_an_empty_file_passes_where_its_header_or_its_shape_allows(self):
+        directory = self.tmp_path()
+        for fmt, body in (("csv", b"id,b\n"), ("csv", b"id,b"), ("array", b"[]"), ("ndjson", b"")):
+            path = directory / "f"
+            path.write_bytes(body)
+            self.assertEqual(sum(batch.num_rows for batch in self.pulled(path, fmt, ["id"])), 0)
+        pq.write_table(pa.table({"id": pa.array([], pa.int64())}), path)
+        self.assertEqual(sum(batch.num_rows for batch in self.pulled(path, "parquet", ["id"])), 0)
+        _workbook(path, [["id", "b"]])
+        self.assertEqual(list(self.pulled(path, "xlsx", ["id"])), [])
+        for fmt, write in (("csv", lambda: path.write_bytes(b"x,y\n")), ("parquet", lambda: pq.write_table(pa.table({"x": pa.array([], pa.int64())}), path)), ("xlsx", lambda: _workbook(path, [["x", "y"]]))):
+            write()
+            with self.subTest(fmt), self.assertRaisesRegex(Refusal, "none of the declared columns"):
+                list(self.pulled(path, fmt, ["id"]))
+
+    @parametrize(
+        ("text", "options", "closed"),
+        [
+            ('id,v\n1,"a"\n2,"b, c', {}, False),
+            ('id,v\n1,"a"\n2,"b\n3,c\n', {}, False),
+            ('id,v\n1,a\n2,"', {}, False),
+            ('id,v\n1,a\n2,"b""', {}, False),
+            ('id,"v\n1,a\n', {}, False),
+            ('v\n"a\nb\n', {}, False),
+            ('1;"a\n', {"delimiter": ";", "header": False}, False),
+            ('id,v\n1,"a"\n2,"b"', {}, True),
+            ('id,v\n1,a\n2,"b""c"\r\n', {}, True),
+            ('id,v\n1,a"b\n2,"c"d"e\n', {}, True),
+            ('id,v\n1,"a\nb"\n2,""', {}, True),
+            ('id,v\r1,a\r2,b\r', {}, True),
+            ('v\na\n""\n', {}, True),
+            ('say "hi\nid,v\n1,a\n2,b\n', {"skip": 1}, True),
+        ],
+    )
+    def test_a_csv_that_ends_inside_a_quoted_field_is_refused_and_no_row_is_added_or_lost(self, text, options, closed):
+        path = self.tmp_path() / "f.csv"
+        path.write_text(text, newline="")
+        if closed:
+            self.assertEqual(sum(batch.num_rows for batch in self.pulled(path, "csv", {}, **options)), 2)
+            return
+        with self.assertRaisesRegex(Refusal, "quote") as refused:
+            list(self.pulled(path, "csv", {}, **options))
+        self.assertEqual(refused.exception.code, "source-error")
+
+    def test_a_quoted_field_left_open_blocks_before_the_end_of_a_csv_is_refused_too(self):
+        self.monkeypatch().setattr(url, "READ_BLOCK", 1 << 12)
+        path = self.tmp_path() / "f.csv"
+        for tail in (10, 2000):
+            path.write_text("id,v\n" + "".join(f"{i},a\n" for i in range(3000)) + '3000,"a\n' + "9,b\n" * tail)
+            with self.assertRaisesRegex(Refusal, "quote") as refused:
+                list(self.pulled(path, "csv", ["id"]))
+            self.assertEqual(refused.exception.code, "source-error")
+
+    @parametrize("fmt", ["csv", "parquet", "xlsx", "array", "ndjson"])
+    def test_two_fields_that_are_one_declared_column_are_refused_by_the_names_the_file_writes(self, fmt):
+        clashes = [(["a__b", "a_b"], "a_b"), (["Amount", "amount"], "amount")]
+        if fmt not in ("array", "ndjson"):  # a json object's repeated key is one key to its parser
+            clashes.append((["id", "id"], "id"))
+        for names, column in clashes:
+            with self.subTest(names=names):
+                path = _named_file(self.tmp_path(), fmt, names)
+                with self.assertRaises(Refusal) as refused:
+                    next(self.pulled(path, fmt, [column]))
+                self.assertEqual(refused.exception.code, "type-mismatch")
+                self.assertEqual(str(refused.exception), f"two fields in the file are both the column {column}: `{names[0]}` and `{names[1]}`")
+                self.assertEqual(refused.exception.fix, "rename one in the file")
+                table = pa.Table.from_batches(list(self.pulled(path, fmt, {})))  # a repeat the type does not declare loads
+                self.assertEqual(table.column_names, [names[0], f"{names[1]}_1"])
+
+    def test_a_blank_header_is_named_as_its_generated_column(self):
+        path = _named_file(self.tmp_path(), "csv", ["", "column_0"])
+        with self.assertRaisesRegex(Refusal, "`column_0` and `column_0`"):
+            next(self.pulled(path, "csv", ["column_0"]))
+
+    def test_a_suffix_that_holds_a_declared_column_is_a_second_field_of_it_and_one_passed_over_is_not(self):
+        path = _named_file(self.tmp_path(), "csv", ["x", "x", "x_1"])
+        with self.assertRaisesRegex(Refusal, "both the column x_1"):
+            next(self.pulled(path, "csv", ["x_1"]))
+        path = _named_file(self.tmp_path(), "csv", ["x_2", "x", "x"])
+        self.assertEqual(next(self.pulled(path, "csv", ["x_2"])).schema.names, ["x_2", "x", "x_2_2"])
+
+    def test_a_json_key_first_seen_in_a_later_batch_is_named_with_the_rest_before_any_row(self):
+        self.monkeypatch().setattr(url, "BATCH_ROWS", 1)
+        path = self.tmp_path() / "f.json"
+        path.write_text(json.dumps([{"Amount": 1}, {"amount": 2}]))
+        with self.assertRaisesRegex(Refusal, "both the column amount"):
+            next(self.pulled(path, "array", ["amount"]))
+        self.assertEqual([batch.schema.names for batch in self.pulled(path, "array", {})], [["Amount"], ["amount_1"]])
 
     @parametrize(
         ("text", "options", "names"),
@@ -883,7 +1143,7 @@ class UrlSourceTests(Support):
             raise AssertionError("a batch was built")
 
         monkeypatch.setattr(url, "_batch", build)
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "over 300 columns") as raised:
             _read(path, "json")
         self.assertEqual(raised.exception.code, "stream-too-large")
 
@@ -902,7 +1162,7 @@ class UrlSourceTests(Support):
         path = tmp_path / "f.parquet"
         pq.write_table(pa.table({f"k{i}": [1] for i in range(301)}), path)
         monkeypatch.setattr(pq.ParquetFile, "iter_batches", _refuse)
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "over 300 columns") as raised:
             _read(path, "parquet")
         self.assertEqual(raised.exception.code, "stream-too-large")
 
@@ -918,7 +1178,7 @@ class UrlSourceTests(Support):
         path = tmp_path / "f.csv"
         path.write_text(",".join(f"k{i}" for i in range(301)) + "\n" + ",".join("1" for _ in range(301)) + "\n")
         monkeypatch.setattr(pacsv, "open_csv", _refuse)
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "over 300 columns") as raised:
             _read(path, "csv")
         self.assertEqual(raised.exception.code, "stream-too-large")
 
@@ -934,7 +1194,7 @@ class UrlSourceTests(Support):
         path = tmp_path / "f.csv"
         path.write_text("junk;" * 1000 + "\n" + ";".join(str(i) for i in range(301)) + "\n")
         monkeypatch.setattr(pacsv, "open_csv", _refuse)
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "over 300 columns") as raised:
             _read(path, "csv", header=False, skip=1, delimiter=";")
         self.assertEqual(raised.exception.code, "stream-too-large")
 
@@ -948,9 +1208,9 @@ class UrlSourceTests(Support):
         tmp_path = self.tmp_path()
         path = tmp_path / "f.csv"
         path.write_text("a,b\n1,2\n")
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "no first row") as raised:
             _read(path, "csv", skip=10**9)
-        self.assertEqual(raised.exception.code, "SOURCE_UNREADABLE")
+        self.assertEqual(raised.exception.code, "source-error")
 
     def test_a_csv_whose_probe_holds_only_blank_lines_is_unreadable_not_zero_wide(self):
         tmp_path = self.tmp_path()
@@ -960,9 +1220,9 @@ class UrlSourceTests(Support):
         path = tmp_path / "f.csv"
         path.write_text("\n" * 10_000 + WIDE + "\n" + WIDE_ROW + "\n")
         monkeypatch.setattr(pacsv, "open_csv", _refuse)
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "no first row") as raised:
             _read(path, "csv")
-        self.assertEqual(raised.exception.code, "SOURCE_UNREADABLE")
+        self.assertEqual(raised.exception.code, "source-error")
 
     def test_a_first_row_that_runs_past_the_probe_cannot_be_counted_and_is_unreadable(self):
         tmp_path = self.tmp_path()
@@ -972,9 +1232,9 @@ class UrlSourceTests(Support):
         path = tmp_path / "f.csv"
         path.write_text(",".join(f"c{i}" for i in range(3000)) + "\n1\n")
         monkeypatch.setattr(pacsv, "open_csv", _refuse)
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "first row is over") as raised:
             _read(path, "csv")
-        self.assertEqual(raised.exception.code, "SOURCE_UNREADABLE")
+        self.assertEqual(raised.exception.code, "source-error")
 
     @parametrize(
         ("text", "skip", "header"),
@@ -1004,7 +1264,7 @@ class UrlSourceTests(Support):
         tmp_path = self.tmp_path()
         path = tmp_path / "f.csv"
         path.write_text("a" * 200_000 + "," + ",".join(f"k{i}" for i in range(301)) + "\n1\n")
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "over 300 columns") as raised:
             _read(path, "csv")
         self.assertEqual(raised.exception.code, "stream-too-large")
 
@@ -1014,7 +1274,7 @@ class UrlSourceTests(Support):
         path = tmp_path / "f.json"
         path.write_text(json.dumps({f"k{i}": i for i in range(301)}) + "\n")
         monkeypatch.setattr(url, "_batch", _refuse)
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "over 300 columns") as raised:
             _read(path, "json")
         self.assertEqual(raised.exception.code, "stream-too-large")
 
@@ -1022,7 +1282,7 @@ class UrlSourceTests(Support):
         tmp_path = self.tmp_path()
         path = tmp_path / "f.json"
         path.write_text("".join(json.dumps({f"k{i}": i}) + "\n" for i in range(301)))
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "over 300 columns") as raised:
             _read(path, "json")
         self.assertEqual(raised.exception.code, "stream-too-large")
 
@@ -1048,7 +1308,7 @@ class UrlSourceTests(Support):
         monkeypatch.setattr(url, "MAX_OBJECT_BYTES", 1000)
         path = tmp_path / "f.json"
         path.write_text(json.dumps({"id": 1, "blob": "x" * 5000}) + "\n")
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "object or line") as raised:
             _read(path, "json")
         self.assertEqual(raised.exception.code, "stream-too-large")
 
@@ -1081,7 +1341,7 @@ class UrlSourceTests(Support):
         _small_value_cap(monkeypatch)
         path = tmp_path / "f.json"
         path.write_text(json.dumps([{"id": 1, "blob": "x" * 1_200_000}]))
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "object or line") as raised:
             _read(path, "json", JSON_LIMITS)
         self.assertEqual(raised.exception.code, "stream-too-large")
 
@@ -1107,7 +1367,7 @@ class UrlSourceTests(Support):
         monkeypatch.setattr(json.JSONDecoder, "raw_decode", watch)
         path = tmp_path / "f.json"
         path.write_text(json.dumps([{"id": 1, "blob": "x" * 1_500_000}]))
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "object or line") as raised:
             _read(path, "json", JSON_LIMITS)
         self.assertEqual(raised.exception.code, "stream-too-large")
         self.assertLessEqual(max(seen), (1 << 20) + (1 << 18))
@@ -1128,9 +1388,9 @@ class UrlSourceTests(Support):
         _fail_if_rows_pass(monkeypatch, 10 * url.XLSX_MAX_ROWS)
         path = tmp_path / "f.xlsx"
         _sheet_workbook(path, _cells(1, [1]) + _cells(2_000_000_000, [2]))
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "over 1000 rows") as raised:
             _read(path, "xlsx", header=False)
-        self.assertEqual(raised.exception.code, "SOURCE_UNREADABLE")
+        self.assertEqual(raised.exception.code, "stream-too-large")
 
     def test_rows_padded_to_a_far_right_styled_blank_are_refused_once_their_cells_pass_the_budget(self):
         tmp_path = self.tmp_path()
@@ -1140,7 +1400,7 @@ class UrlSourceTests(Support):
         path = tmp_path / "f.xlsx"
         rows = "".join(f'<row r="{r}"><c r="A{r}"><v>{r}</v></c><c r="XFD{r}" s="1"/></row>' for r in range(1, 51))
         _sheet_workbook(path, rows)
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "over 100000 cells") as raised:
             _read(path, "xlsx", header=False)
         self.assertEqual(raised.exception.code, "stream-too-large")
 
@@ -1248,7 +1508,7 @@ class UrlSourceTests(Support):
         path = tmp_path / "f.xlsx"
         _shared_strings_workbook(path, 100, 2000)
         self.assertLess(path.stat().st_size, 10_000)
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "shared strings") as raised:
             _read(path, "xlsx", JSON_LIMITS)
         self.assertEqual(raised.exception.code, "stream-too-large")
 
@@ -1259,7 +1519,7 @@ class UrlSourceTests(Support):
         monkeypatch.setattr(url, "XLSX_PART_MAX_BYTES", 100_000)
         path = tmp_path / "f.xlsx"
         _shared_strings_workbook(path, 100, 2000, part)
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "shared strings") as raised:
             _read(path, "xlsx", JSON_LIMITS)
         self.assertEqual(raised.exception.code, "stream-too-large")
 
@@ -1269,7 +1529,7 @@ class UrlSourceTests(Support):
         monkeypatch.setattr(url, "XLSX_CONTENT_TYPES_MAX_BYTES", 100)
         path = tmp_path / "f.xlsx"
         _workbook(path, [["id"], [1]])
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "list of parts") as raised:
             _read(path, "xlsx", JSON_LIMITS)
         self.assertEqual(raised.exception.code, "stream-too-large")
 
@@ -1326,7 +1586,7 @@ class UrlSourceTests(Support):
         path = tmp_path / "f.csv"
         path.write_text(text)
         monkeypatch.setattr(pacsv, "open_csv", _refuse)
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "over 300 columns") as raised:
             _read(path, "csv", **options)
         self.assertEqual(raised.exception.code, "stream-too-large")
 
@@ -1345,13 +1605,12 @@ class UrlSourceTests(Support):
         self.assertEqual(table.schema.field("props").type, pa.json_())
         self.assertEqual(table.column("props").cast(pa.string())[5].as_py(), '{"p5":5}')
 
-    def test_a_column_that_mixes_nested_and_scalar_values_holds_each_as_json(self):
+    def test_a_column_that_mixes_nested_and_scalar_values_holds_each_as_its_text(self):
         tmp_path = self.tmp_path()
         path = tmp_path / "f.json"
         path.write_text(json.dumps([{"v": {"a": 1}}, {"v": 3}, {"v": "s"}, {"v": None}, {"v": [1, "x"]}]))
         column = _read(path, "json").column("v")
-        self.assertEqual(column.type, pa.json_())
-        self.assertEqual(column.cast(pa.string()).to_pylist(), ['{"a":1}', "3", '"s"', None, '[1,"x"]'])
+        self.assertEqual(column.to_pylist(), ['{"a":1}', "3", "s", None, '[1,"x"]'])
 
     def test_a_parquet_struct_list_and_map_column_become_json_text(self):
         tmp_path = self.tmp_path()
@@ -1379,7 +1638,7 @@ class UrlSourceTests(Support):
         self.assertEqual(_read(path, "parquet").num_columns, 3)
         wide = tmp_path / "wide.parquet"
         pq.write_table(pa.table({f"k{i}": [1] for i in range(301)}), wide)
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "over 300 columns") as raised:
             _read(wide, "parquet")
         self.assertEqual(raised.exception.code, "stream-too-large")
 
@@ -1417,7 +1676,7 @@ class UrlSourceTests(Support):
                 yield batch
 
         monkeypatch.setattr(pq.ParquetFile, "iter_batches", watch)
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "decoded") as raised:
             _read(path, "parquet", Limits(maxColumns=300, urlMaxBytes=20_000_000))
         self.assertEqual(raised.exception.code, "stream-too-large")
         self.assertLessEqual(max(decoded), url.PARQUET_DECODE_ROWS)
@@ -1467,7 +1726,7 @@ class UrlSourceTests(Support):
         path = tmp_path / "f.parquet"
         pq.write_table(pa.table({f"k{i}": [1] for i in range(100)}), path)
         monkeypatch.setattr(pq, "ParquetFile", _refuse)
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "footer is over") as raised:
             _read(path, "parquet")
         self.assertEqual(raised.exception.code, "stream-too-large")
 
@@ -1475,7 +1734,7 @@ class UrlSourceTests(Support):
         tmp_path = self.tmp_path()
         path = tmp_path / "f.parquet"
         pq.write_table(pa.table({"id": [f"{i:08d}" * 10 for i in range(200_000)]}), path)
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "decoded") as raised:
             _read(path, "parquet", limits=Limits(maxColumns=300, urlMaxBytes=1_000_000))
         self.assertEqual(raised.exception.code, "stream-too-large")
 
@@ -1487,7 +1746,7 @@ class UrlSourceTests(Support):
         extra = '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>'
         _shared_strings_workbook(path, 3000, 1, extra=extra)
         self.assertTrue(zipfile.ZipFile(path).getinfo("xl/worksheets/sheet1.xml").file_size > 100_000 > zipfile.ZipFile(path).getinfo("xl/sharedStrings.xml").file_size)
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "shared strings") as raised:
             _read(path, "xlsx", JSON_LIMITS)
         self.assertEqual(raised.exception.code, "stream-too-large")
 
@@ -1508,7 +1767,7 @@ class UrlSourceTests(Support):
         [
             ([{"v": 0.5}], pa.float64()),
             ([{"v": "A1"}], pa.string()),
-            ([{"v": {"a": 1}}], pa.json_()),
+            ([{"v": {"a": 1}}], pa.string()),
             ([{"v": 2**70}], pa.string()),
         ],
     )
@@ -1521,13 +1780,12 @@ class UrlSourceTests(Support):
         self.assertEqual({b.schema.field("v").type for b in batches}, {kind})
 
     @parametrize("shape", ["array", "ndjson"])
-    def test_a_json_string_key_that_turns_into_an_object_after_the_first_batch_is_json_throughout(self, shape):
+    def test_a_json_string_key_that_turns_into_an_object_after_the_first_batch_is_text_with_the_string_as_it_is(self, shape):
         tmp_path = self.tmp_path()
         monkeypatch = self.monkeypatch()
         path = _after_the_first_batch(tmp_path, monkeypatch, shape, [{"v": "x"}] * 10 + [{"v": {"a": 1}}])
         table = pa.Table.from_batches(list(url.batches(path, {"format": "json"}, JSON_LIMITS)))
-        self.assertEqual(table.schema.field("v").type, pa.json_())
-        self.assertEqual(table.column("v").cast(pa.string())[0].as_py(), '"x"')
+        self.assertEqual(table.column("v").to_pylist(), ["x"] * 10 + ['{"a":1}'])
 
     def test_a_json_key_that_is_null_throughout_stays_null_and_one_first_seen_late_is_typed(self):
         tmp_path = self.tmp_path()
@@ -1608,9 +1866,9 @@ class UrlSourceTests(Support):
     def test_a_parquet_duration_whose_shortest_decimal_is_another_value_is_refused_naming_its_column(self, unit, ticks):
         path = self.tmp_path() / "f.parquet"
         pq.write_table(pa.table({"n": pa.array([1], pa.int8()), "took": pa.array([ticks], pa.duration(unit))}), path)
-        with self.assertRaises(StreamFailure) as refused:
+        with self.assertRaisesRegex(Refusal, "column 'took'") as refused:
             _read(path, "parquet")
-        self.assertEqual((refused.exception.child_code, "'took'" in str(refused.exception)), ("source-error", True))
+        self.assertEqual(refused.exception.code, "source-error")
 
     @parametrize(("unit", "exponent"), list(DURATION_EXPONENTS.items()))
     def test_a_duration_under_10_pow_15_ticks_is_divided_in_arrow_and_agrees_with_the_per_value_rule(self, unit, exponent):
@@ -1625,7 +1883,7 @@ class UrlSourceTests(Support):
     def test_a_duration_is_judged_per_value_so_a_good_value_beside_a_refused_one_neither_saves_it_nor_is_condemned(self):
         path = self.tmp_path() / "f.parquet"
         pq.write_table(pa.table({"d": pa.array([5_000_000_000, 17_280_000_000_000_001], pa.duration("ns"))}), path)
-        with self.assertRaises(StreamFailure):
+        with self.assertRaisesRegex(Refusal, "column 'd'"):
             _read(path, "parquet")
         pq.write_table(pa.table({"d": pa.array([5_000_000_000, 17_280_000_000_000_000], pa.duration("ns"))}), path)
         self.assertEqual(_read(path, "parquet").column("d").to_pylist(), [5.0, 17_280_000.0])
@@ -1656,13 +1914,13 @@ class UrlSourceTests(Support):
         self.assertEqual(table.schema.field("at").type, pa.timestamp("us"))
         self.assertEqual(table.column("at").to_pylist(), [_NOON, datetime(2024, 1, 3)])
 
-    def test_a_nan_or_infinity_inside_a_json_value_is_null_so_the_column_holds_valid_json(self):
-        tmp_path = self.tmp_path()
-        path = tmp_path / "f.json"
-        path.write_text('{"x": {"a": NaN, "b": Infinity, "c": -Infinity, "d": [NaN, 1.5]}}\n{"x": NaN}\n')
-        values = _text(_read(path, "json"), "x")
-        self.assertEqual(values, ['{"a":null,"b":null,"c":null,"d":[null,1.5]}', "null"])
-        self.assertEqual([json.loads(v) for v in values], [{"a": None, "b": None, "c": None, "d": [None, 1.5]}, None])
+    @parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+    @parametrize("text", ['[{"x": %s}]', '{"x": {"a": [1, %s]}}\n'])
+    def test_a_nan_or_infinity_is_not_json_so_the_file_is_refused(self, constant, text):
+        path = self.tmp_path() / "f.json"
+        path.write_text(text % constant)
+        with self.assertRaisesRegex(ValueError, f"{constant} is not JSON"):
+            _read(path, "json")
 
     def test_parquet_bytes_inside_a_nested_value_are_base64_and_a_nan_is_null(self):
         tmp_path = self.tmp_path()
@@ -1706,7 +1964,7 @@ class UrlSourceTests(Support):
                 target.writestr(member.filename, source.read(member) if member.filename != "xl/styles.xml" else "<styleSheet><!--" + "x" * 200_000 + "--></styleSheet>")
         self.assertTrue(zipfile.ZipFile(path).getinfo("xl/styles.xml").file_size > 100_000 > path.stat().st_size)
         monkeypatch.setattr(openpyxl, "load_workbook", _refuse_to_decode)
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "styles") as raised:
             _read(path, "xlsx", JSON_LIMITS)
         self.assertEqual(raised.exception.code, "stream-too-large")
 
@@ -1733,7 +1991,7 @@ class UrlSourceTests(Support):
         if code is None:
             self.assertEqual(_read(path, "parquet").num_rows, 1)
             return
-        with self.assertRaises(dlt_sync_support.Refusal) as raised:
+        with self.assertRaisesRegex(Refusal, "nested values") as raised:
             _read(path, "parquet")
         self.assertEqual(raised.exception.code, code)
 
@@ -1756,7 +2014,7 @@ class UrlSourceTests(Support):
         monkeypatch.setattr(url, "DOWNLOAD_CHUNK", 1_000)
         path = tmp_path / "f.json"
         path.write_text("[" + prefix + "x" * 9_000 if prefix == '{"a": "' else "[" + prefix + ",".join(['"x"'] * 4_000))
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaisesRegex(Refusal, "object or line") as raised:
             list(url._array_rows(path))
         self.assertEqual(raised.exception.code, "stream-too-large")
 
@@ -1770,12 +2028,12 @@ class UrlSourceTests(Support):
         monkeypatch = self.monkeypatch()
         seen = {}
 
-        def download(target, dest, max_bytes, session=None):
+        def download(target, dest, max_bytes, session=None, params=None):
             seen.update(mode=dest.stat().st_mode & 0o777, parent=dest.parent, dest=dest)
             dest.write_bytes(b"id,name\n1,a\n")
 
         monkeypatch.setattr(url, "download", download)
-        batches = list(url.pull(_settings()))
+        batches = list(url.pull(_request(_settings())))
         self.assertEqual(pa.Table.from_batches(batches).column("id").to_pylist(), [1])
         self.assertEqual((seen["mode"], seen["parent"]), (0o600, Path(tempfile.gettempdir())))
         self.assertFalse(seen["dest"].exists())
@@ -1784,14 +2042,14 @@ class UrlSourceTests(Support):
         monkeypatch = self.monkeypatch()
         seen = {}
 
-        def download(target, dest, max_bytes, session=None):
+        def download(target, dest, max_bytes, session=None, params=None):
             seen["dest"] = dest
             dest.write_bytes(b"not,a\n")
 
         monkeypatch.setattr(url, "download", download)
         monkeypatch.setattr(url, "batches", lambda *_: (_ for _ in ()).throw(ValueError("unreadable")))
         with self.assertRaises(ValueError):
-            list(url.pull(_settings()))
+            list(url.pull(_request(_settings())))
         self.assertFalse(seen["dest"].exists())
 
     def test_the_staging_check_runs_once_per_chunk_of_the_download_and_a_refusal_stops_it(self):
@@ -1883,20 +2141,15 @@ class UrlSourceTests(Support):
                 self.assertEqual(resource.getrlimit(resource.RLIMIT_AS), before)
         self.assertEqual(err.getvalue().splitlines(), ["url: the address-space bound could not be applied, so this read is unbounded"])
 
-    def test_a_memory_error_and_a_too_large_or_too_wide_file_are_the_childs_stream_too_large(self):
-        import dlt_sync
-
-        self.assertEqual(dlt_sync.child_code(StreamFailure("stream-too-large")), "stream-too-large")
-        for reason in ("SOURCE_UNREADABLE", "TRANSIENT_UPSTREAM"):
-            self.assertEqual(dlt_sync.child_code(StreamFailure(reason)), "source-error")
-        self.assertEqual(dlt_sync.child_code(MemoryError()), "source-error")  # only the url path, which says so itself, is too large
-
-    def test_the_stream_is_always_file(self):
-        import dlt_sync
-
+    def test_a_read_that_runs_out_of_memory_is_too_large_where_a_bare_memory_error_is_not(self):
         monkeypatch = self.monkeypatch()
-        monkeypatch.setenv("SOURCES__URL", "https://example.test/data")
-        monkeypatch.setenv("SOURCES__FORMAT", "csv")
-        self.assertEqual(list(dlt_sync.load_source("builtin:url").resources), ["file"])
-        monkeypatch.setenv("SOURCES__STREAM", "orders")  # no longer a setting: an unknown key is ignored, not a stream name
-        self.assertEqual(list(dlt_sync.load_source("builtin:url").resources), ["file"])
+        monkeypatch.setattr(url, "download", lambda *_, **__: "text/csv")
+
+        def out_of_memory(*_):
+            raise MemoryError
+
+        monkeypatch.setattr(url, "batches", out_of_memory)
+        with self.assertRaisesRegex(Refusal, "takes over 3072 MiB of memory") as raised:
+            list(url.pull(dlt_sync_support.PullRequest({"url": "https://example.test/f"}, {}, None)))
+        self.assertEqual(raised.exception.code, "stream-too-large")
+        self.assertEqual(dlt_sync.child_code(MemoryError()), "source-error")

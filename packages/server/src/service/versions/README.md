@@ -19,11 +19,15 @@ In the design's words, this directory holds the version slot's **record**
   and [§1.4, Ownership](../../../../../docs/design/server-domain.md#14-ownership).
 - Compiling a copy: `Package`, in [`service/package/`](../package/README.md).
 - Fetching a source location: [`service/package_sources/`](../package_sources/README.md).
+- Whether a stored table still serves a version's source: materialization
+  ([`docs/design/bindings.md`](../../../../../docs/design/bindings.md)).
 - Materialization rules: the serving-line rules are
   `materialization/domain/serving_line.ts`, the run history
   `materialization/run/`.
 
 ## Interface
+
+**Public files:** `version_service.ts`.
 
 The module's one public file (`MODULE_PUBLIC`, lint R21) is
 [`version_service.ts`](./version_service.ts): `VersionService`, `VersionHost`
@@ -77,7 +81,7 @@ read as the hash and kept with the version, so no load reads the files again.
 
 **Owner** ([`version_owner.ts`](./version_owner.ts)). `standalone` or
 `host:<id>`, stored in `versions.owner` (`encodeOwner`/`decodeOwner`; a
-missing code reads from the older `host_owned` flag). `ownerPolicy(owner)` is
+missing code reads `standalone`, and `host_owned` is written but not read). `ownerPolicy(owner)` is
 the one answer to every host-or-standalone question: which binding sources a
 version accepts (a host's excludes `run_store`), what a clear serves, whether
 auto runs build it, who captures its contract and who reclaims. On `/api/v0`

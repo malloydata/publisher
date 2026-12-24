@@ -7,7 +7,9 @@ The load-time and query-time half of the **extract** mechanism. An extract
 named query, a view, or a query-shaped source) in a managed DuckLake
 catalog. It is read in place of its origin and never answered live. It is
 one of materialization's two mechanisms; the other is a stored table. The
-contract is [`docs/extracts.md`](../../../../../docs/extracts.md).
+contract is [`docs/extracts.md`](../../../../../docs/extracts.md), and the rule
+for what a reader is bound to is
+[`docs/design/bindings.md`](../../../../../docs/design/bindings.md).
 
 This directory holds the extract's **scan, describe, binding, re-root and
 query checks**. It does not:
@@ -26,11 +28,12 @@ query checks**. It does not:
 
 ## Interface
 
-Declared public files in `MODULE_PUBLIC`
-([`module_public.mjs`](../../../module_public.mjs)): `extract_types`,
-`extract_binding` and `extract_scan`. Other outside imports are recorded
-ratchet entries (`MODULE_PUBLIC_ALLOWLIST`) or, for materialization,
-admitted by lint rule R12 (`MZ_MAY_IMPORT_EXTRACTS` in `eslint.config.mjs`).
+**Public files:** `extract_binding.ts`, `extract_scan.ts` and
+`extract_types.ts`.
+
+Other outside imports are recorded ratchet entries (`MODULE_PUBLIC_ALLOWLIST`)
+or, for materialization, admitted by lint rule R12 (`MZ_MAY_IMPORT_EXTRACTS` in
+`eslint.config.mjs`).
 
 - [`extract_scan.ts`](./extract_scan.ts): `scanExtracts`, `ExtractScan`,
   `ExtractDeclaration`. Used by `package/` (including the load pool and

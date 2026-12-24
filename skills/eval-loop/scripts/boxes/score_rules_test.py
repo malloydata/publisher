@@ -273,6 +273,7 @@ class OneHome(unittest.TestCase):
                                               "conf <= 5", '"verified_wrong")\n'],
         "eval-loop/scripts/record.py": ["MAX_UNSCORED_SHARE = 0.05", "MAX_DOUBTED = 2", "JUDGE_MIXED_MAX = 0.10",
                                         "more than 10% of answers"],
+        "eval-loop/scripts/refusals.py": ["JUDGE_MIXED_MAX = 0.10", "more than 10% of answers"],
         "eval-loop/scripts/flip_table.py": ["def outcome(", 'PASS = {"match"}', "EXCLUDED_GOLD"],
         "eval-loop/scripts/boxes/score_replay.py": ["FLOAT_REL_TOL = 1e-9", "def rows_close("],
         "eval-loop/scripts/boxes/measure_replay.py": ["ROWS_SHA_DIGITS = 12"],

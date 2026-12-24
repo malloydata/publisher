@@ -228,21 +228,33 @@ export function run(argv, io) {
           "--verify",
           "MERGE_HEAD",
         ]);
+        const second = io.sh("git", ["rev-parse", "-q", "--verify", "HEAD^2"]);
         if (
+          mergeHead.status !== 0 &&
+          second.status === 0 &&
+          second.stdout.trim() === state.mainSha
+        ) {
+          // Committed outside this script (a crash before `committed` was
+          // saved, or a hand commit after a failed one): the commit is the
+          // sync's, so carry on from it. test:drift still checks its numbering.
+          state.committed = true;
+          saveState();
+        } else if (
           mergeHead.status !== 0 ||
           mergeHead.stdout.trim() !== state.mainSha
         ) {
           return {
             code: 2,
-            message: `the merge in progress is not of main at ${state.mainSha.slice(0, 10)} (MERGE_HEAD is ${mergeHead.stdout.trim().slice(0, 10) || "missing"}); abort it and start the sync again`,
+            message: `the merge in progress is not of main at ${state.mainSha.slice(0, 10)} (MERGE_HEAD is ${mergeHead.stdout.trim().slice(0, 10) || "missing"}); abort it (git merge --abort), check out another branch, delete ${state.branch} (git branch -D ${state.branch}) and the state file (${statePath}), and start the sync again`,
           };
-        }
-        const unmerged = git("diff", "--name-only", "--diff-filter=U");
-        if (unmerged) {
-          return {
-            code: 4,
-            message: `still conflicted:\n${unmerged}\nResolve and stage them, then run --finish again.`,
-          };
+        } else {
+          const unmerged = git("diff", "--name-only", "--diff-filter=U");
+          if (unmerged) {
+            return {
+              code: 4,
+              message: `still conflicted:\n${unmerged}\nResolve and stage them, then run --finish again.`,
+            };
+          }
         }
       }
     } else {
@@ -306,6 +318,21 @@ export function run(argv, io) {
         return {
           code: 2,
           message: `${branch} already exists here with no open PR and no sync in progress; delete it (git branch -D ${branch}) and run again`,
+        };
+      }
+      // A branch left on origin by a sync PR that was closed unmerged would
+      // reject this sync's push as a non-fast-forward, at every --finish.
+      const remote = io.sh("git", [
+        "ls-remote",
+        "--exit-code",
+        "--heads",
+        "origin",
+        `refs/heads/${branch}`,
+      ]);
+      if (remote.status === 0) {
+        return {
+          code: 2,
+          message: `origin already has ${branch} with no open PR (its sync PR was closed unmerged); delete it (git push origin --delete ${branch}) and run again`,
         };
       }
       git(

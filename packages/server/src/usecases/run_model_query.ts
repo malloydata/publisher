@@ -36,7 +36,7 @@ import { statementTimeoutFor } from "../settings/registry/timeouts";
  * Loaded packages bypass the package-load admission gate, so this is the only
  * guard for query traffic on a hot pod.
  */
-export async function admitQueryEnvironment(
+async function admitQueryEnvironment(
    environmentStore: PackageLookup,
    environmentName: EnvironmentName,
 ): Promise<Environment> {
@@ -85,7 +85,7 @@ export async function resolveQueryModel(
    };
 }
 
-export interface ModelQueryRequest {
+interface ModelQueryRequest {
    sourceName?: string;
    queryName?: string;
    query?: string;

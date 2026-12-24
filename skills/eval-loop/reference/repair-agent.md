@@ -13,7 +13,8 @@ transcripts.
 - A question's case is in `<set>/cases.jsonl`, its golden the case's `golden`.
   For a holdout or test question it is in `<set>/held-out/cases.jsonl`, same
   qid.
-- The golden's second derivation, when the set has one, is in
+- The rows the golden's queries gave, and what the agent that checked it
+  found, are in
   `<set>/gold/<qid>.json`, or `<set>/held-out/gold/<qid>.json`.
 - You read the truth model. You never read this run's model edits (the
   editable copy, a candidate's diff), so the edit and the golden cannot agree
@@ -99,7 +100,10 @@ lead as something to check.
    the lock names the session. When the conductor set `R_HOLDER`, or you run
    elsewhere, `R repair` refuses and prints the holder; run it again as
    `R_HOLDER=<that holder> R repair ...`. `R repair` refuses while a
-   candidate is open, so the conductor decides or rejects it first. Once
+   candidate is open, so the conductor decides or rejects it first. It also
+   refuses while another command works on the run, another repair included,
+   and names it: run it again once that one ended. `R judge-check` may run
+   beside it. Once
    stored, `R repair` judges the base's answers to that question again under
    the new golden and prints how often the base passed before and after: the
    repair's gain, reported apart from any edit's.
@@ -115,8 +119,9 @@ lead as something to check.
         beside the golden: `truthQuery` and `truthRows` (yours),
         `independent: {"saw": ["question", "tables"], "query": "...", "rows":
         [...]}` (its), `derivedAt`, `truthPackage`. `R repair` compares the
-        rows itself (`golden_rules.rows_agree`; the rule is in
-        `skill:eval-import`, `reference/deriving-a-golden.md`). When they
+        rows itself (`golden_rules.rows_agree`): the same number of rows, each
+        paired with one of the other in any order, and every shared column
+        equal. The answer's column must have the same name in both. When they
         differ, the golden is not changed: hold the question (3, below) with
         both derivations in the reason.
       - **A new rubric** only widens to accept a labelled reading the question
@@ -191,6 +196,10 @@ rule (`framework.md`, "Who signs off"; `golden_rules.repair_act`):
   a person, once the served model shows the old id gone and the new one
   there. It needs no `--needs` flag, is not counted against the limits, and
   the question stays in every comparison.
+- **A term the merged model now defines**, in a golden that called it
+  undefined: applied by `R sample-logs keys`, or by `R measure` before the
+  run's first answers, never by `R repair`. When a script cannot tell that
+  the field is new, it waits for a person (`needs_review`). By hand it is a change to a definition, which a person signs.
 - **A repair** (a rubric, a wording), and **a new value where the data or the
   model is the authority**: stored as `repaired`, scored at once, set aside
   for the rest of the run, and signed by a person with `R review --accept

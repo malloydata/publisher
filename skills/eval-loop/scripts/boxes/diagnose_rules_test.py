@@ -14,9 +14,9 @@ SKILLS = SCRIPTS.parent.parent
 class Codes(unittest.TestCase):
     def test_rule_unwritten_is_stored_as_itself_not_other(self):
         # The hand copy in record.py had no RULE_UNWRITTEN, so it was stored as OTHER.
-        import record
+        import record_schema
         self.assertEqual(dr.CODES["RULE_UNWRITTEN"], "quality")
-        self.assertIn("RULE_UNWRITTEN", record.ISSUE_CODES)
+        self.assertIn("RULE_UNWRITTEN", record_schema.ISSUE_CODES)
         self.assertEqual(dr.stored_code("RULE_UNWRITTEN"), "RULE_UNWRITTEN")
         self.assertEqual(dr.stored_code("PERSIST-NOT-BUILT"), "OTHER")  # no old spellings kept
         self.assertEqual(dr.stored_code("NO-SUCH-CODE"), "OTHER")
@@ -48,7 +48,7 @@ class Codes(unittest.TestCase):
         self.assertIs(dr.unprobed(probed), probed)
 
     def test_no_second_copy_of_the_codes_or_owners(self):
-        record = (SCRIPTS / "record.py").read_text()
+        record = "".join((SCRIPTS / f).read_text() for f in ("record.py", "record_schema.py"))
         self.assertNotIn('ISSUE_CODES = ("', record)
         self.assertNotIn('FLIP_OWNER = {"', record)
         self.assertNotIn("READING_DIMENSIONS", record)
@@ -425,6 +425,33 @@ class FailureGroups(unittest.TestCase):
             self.assertTrue(g["codes"], f"{gid} has no code")
             self.assertTrue(set(g["evidence"]) <= set(dr.EVIDENCE), gid)
             self.assertTrue(set(g["kinds"]) <= set(propose_rules.KINDS_OF_EDIT), gid)
+
+
+class ToImprove(unittest.TestCase):
+    """Which open issues an improve agent is paid for unasked."""
+
+    def issue(self, iid, code, subject, qids=("q",), **kw):
+        return {"kind": "issue", "issue_id": iid, "qids": list(qids), "owner": "model", "primary_code": code,
+                "subject": subject, "diagnosis": iid, **kw}
+
+    def taken(self, *issues):
+        dr.fold_issues(list(issues))
+        return [e["issue_id"] for e in dr.to_improve(list(issues))]
+
+    def test_a_right_answer_with_a_search_miss_is_worked_on(self):
+        miss = self.issue("miss", "MISSING", "orders:net_revenue", passing=True)
+        self.assertEqual(self.taken(miss), ["miss"])
+        # Also when a wider undefined-term issue that is held back covers it.
+        term = self.issue("term", "UNDEFINED-TERM", "net revenue, on orders", ("q", "q2"), passing=True)
+        self.assertEqual(self.taken(miss, term), ["miss"])
+
+    def test_a_right_answer_with_only_an_undefined_term_is_not(self):
+        self.assertEqual(self.taken(self.issue("t", "UNDEFINED-TERM", "summer, on orders", passing=True)), [])
+        self.assertEqual(self.taken(self.issue("t", "UNDEFINED-TERM", "summer, on orders")), ["t"])
+
+    def test_two_issues_of_one_question_about_one_field_are_one(self):
+        self.assertEqual(self.taken(self.issue("a", "UNDEFINED-TERM", "net revenue, on orders"),
+                                    self.issue("b", "AMBIGUOUS", "orders:net_revenue")), ["b"])
 
 
 if __name__ == "__main__":

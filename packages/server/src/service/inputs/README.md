@@ -14,7 +14,8 @@ the server's domain model the inputs are part of a version slot's state
 ([server-domain.md §1.5](../../../../../docs/design/server-domain.md#15-the-versionslots-runtime-state-and-the-binding)).
 
 In code, "binding" here means a handle's verdict, not a materialization
-binding.
+binding. The rule both follow is
+[`docs/design/bindings.md`](../../../../../docs/design/bindings.md).
 
 What it does not do:
 
@@ -31,9 +32,9 @@ What it does not do:
 
 ## Interface
 
-Declared public files in `MODULE_PUBLIC`
-([`module_public.mjs`](../../../module_public.mjs)): `contract` and
-`binding_check`. The other outside imports below are ratchet entries in
+**Public files:** `binding_check.ts` and `contract.ts`.
+
+The other outside imports below are ratchet entries in
 `MODULE_PUBLIC_ALLOWLIST`.
 
 - [`contract.ts`](./contract.ts): `VersionContract`, `InputContract`,

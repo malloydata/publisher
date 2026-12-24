@@ -105,8 +105,8 @@ Decision 4:
 - **Network isolation.** A runner reaches only its origins, its destinations and the host.
 - **An image variant.** A runner image without the serving surface (no Console, no MCP).
 - **Pipeline children.** An ingest runs dlt, and a dbt run runs Apache dbt-core, each as a
-  [pipeline child](external-pipelines.md) that executes code Publisher does not load (a dlt source the
-  operator installed, or a built-in one; dbt models and macros the package supplies). Decided: a hosted dbt run needs runner isolation, the same as dlt.
+  [pipeline child](external-pipelines.md) that executes code Publisher does not load (a dlt source
+  Publisher ships; dbt models and macros the package supplies). Decided: a hosted dbt run needs runner isolation, the same as dlt.
   Relayed, to confirm: it runs only in a per-build runner ([dbt §9](dbt.md#9-hosted));
   the child's identity holds only its target connection's credential, with no lake key; its egress
   reaches the warehouse only (its query hosts, and the authentication, certificate-status, staging
@@ -141,7 +141,7 @@ nothing is kept per database.
 ## 8. Which builds move here
 
 Candidates to move off the serving pool, each open (Decision 6): extracts, `#(materialize)` tables,
-rollups, ingest (planned for 0.28.0, #2687), and dbt runs of the [dbt child](dbt.md) (proposed). A hosted dbt run
+rollups, ingest (planned for 0.30.0), and dbt runs of the [dbt child](dbt.md) (proposed). A hosted dbt run
 runs only here ([§6](#6-isolation); relayed, to confirm). Each would go through the same plan entry, instruction, run,
 manifest and status as the others ([shared contracts](materialization-architecture.md)).
 
@@ -178,14 +178,16 @@ slice is built, by this one ([publisher-v1 A82](publisher-v1.md#the-host-slice-o
 | `POST /api/v1/environments` | the environment push: a fresh runner starts with an empty catalog, so it creates its environment |
 | `PATCH …/environments/{environmentName}` | a re-push to the environment it holds, such as a storage destination the first push missed |
 | `PUT …/packages/{packageName}/versions/{versionId}` | the placement: the version with its `serving` object, which holds its upstream entries and its `contractLocation` |
+| `GET …/versions/{versionId}/build-plan` | the plan, which the host's planner reads from the runner (decided 2026-12-20) |
 | `POST …/runs`, `GET …/runs/{runId}` | the run's start and read |
 | `GET …/runs/{runId}/manifest` | the run's manifest, which v1 serves on its own route: the entries the host binds on a serving worker |
 | `PATCH …/runs/{runId}` with `status: "cancelled"` | cancel: a user's cancel, or a superseded run, must stop the build before its tables are dropped |
 
-A v1 runner has no build-plan route (the host reads the plan from a Publisher that holds the version
-and records it on the run at start, and the finalize uses the recorded plan), no rebind
-`PATCH …/versions/{versionId}`, so no `archived` or `pinned`, and nothing that writes another version or
-environment. It gets its upstream entries in the placement, not in `buildInstructions.upstreamTables`
+A v1 runner answers the build-plan read, and of a planner's reads only that one: `BUILD_ROUTES` never
+admits `GET` package (decided 2026-12-20, amending A82). The host records the plan on the run at start,
+and the finalize uses the recorded plan. A runner has no rebind `PATCH …/versions/{versionId}`, so no
+`archived` or `pinned`, and nothing that writes another version or environment. It gets its upstream
+entries in the placement, not in `buildInstructions.upstreamTables`
 (v1's form of v0's `referenceManifest`), which v1's run create does not carry, nor an extract instruction's
 `extract.base.entry` and `extract.upstreams`: the placement's serving entries are a build's one upstream channel.
 
@@ -246,7 +248,9 @@ does. For a dbt run the batch's content is set by the outcome mapping in
 [dbt §4](dbt.md#4-plan-run-and-manifest): `changed[]` names every relation the run wrote whose node
 succeeded (a `no-op` node excluded), `failed[]` names every node that failed (a failing
 error-severity test fails its tested model), and `asOf` is the run's start. Options not taken: (b)
-the host, from the manifest it distributes; (c) both, deduplicated by run.
+the host, from the manifest it distributes; (c) both, deduplicated by run. *Decided 2026-12-20:* a
+runner's signal travels in the run's terminal report. The host stores the report, deletes the runner and
+acts on the signal; there is no new wire.
 
 **Decision 4 (open, for the maintainers): isolation.** Which of a lake-only identity, network
 isolation and an image variant a runner requires, and whether a dlt child process runs only in a
@@ -257,14 +261,17 @@ holds a warehouse credential, not a lake-only identity, until dbt writes into th
 ([dbt, future work](dbt.md#future-work)).
 
 *Proposed (by the ingest design's authors; see
-[ingest §10](ingest-design.md#10-open-questions-for-the-maintainers-review)):*
+[ingest Appendix A](ingest-design.md#appendix-a-decisions), D25, and
+[§10](ingest-design.md#10-open-questions-for-the-maintainers-review), item 9):*
 
 - **Credentials.** The floor is the environment's connections, a lake credential no wider than the
   storage of the tenant the build belongs to (a host's narrowest unit may hold several
-  environments), and the catalog's own role; narrowing the lake credential toward the destination
-  is the next step. A build resolves its origins by name when its plan runs, so a host
-  cannot mint credentials scoped to its origins before the run, and it cannot narrow a warehouse
-  credential at all. A runner holds no cloud identity of its own.
+  environments), and the catalog login of the build's own destination, which an ingest's commit
+  uses too ([ingest Appendix D](ingest-design.md#appendix-d-contract-fields)). That login does not
+  narrow the storage key; narrowing the key toward the destination is the next step. A build
+  resolves its origins by name when its plan runs, so a host cannot mint credentials scoped to its
+  origins before the run, and it cannot narrow a warehouse credential at all. A runner holds no
+  cloud identity of its own.
 - **Network.** Origins are warehouses at public hosts whose addresses move, so the runner reaches
   public addresses plus the private destinations the host names; an egress host allowlist is the
   path to narrowing it to its origins and destinations.

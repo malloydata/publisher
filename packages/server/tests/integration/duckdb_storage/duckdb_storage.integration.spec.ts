@@ -57,7 +57,6 @@ describe("DuckDB storage stack (integration)", () => {
       const pkg = await repo.createPackage({
          environmentId: env.id,
          name: "sales",
-         manifestPath: "/srv/prod/sales/publisher.json",
       });
 
       await repo.createConnection({

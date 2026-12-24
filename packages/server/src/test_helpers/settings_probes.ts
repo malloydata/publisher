@@ -6,6 +6,7 @@ import {
    inputCheckModeSetting,
    strictPublishDefault,
 } from "../service/inputs/binding_check";
+import { configuredBearerTokens, metricsOpen } from "../listener_auth";
 import { reportAppOrigin } from "../mcp/tools/report_app_tools";
 import {
    BYPASS_AUTHORIZE_HEADER,
@@ -269,6 +270,8 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    }),
    "allow.s3CredentialChain": () => getS3CredentialChainPolicy(),
    "allow.azureCredentialChain": () => getAzureCredentialChainPolicy(),
+   "auth.bearerTokens": () => configuredBearerTokens(),
+   "auth.metricsOpen": () => metricsOpen(),
    "authorize.bypassSecret": () =>
       readBypassAuthorize({
          headers: { [BYPASS_AUTHORIZE_HEADER]: "s3cret" },
@@ -280,6 +283,8 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "logging.level": () => settings.get("logging.level"),
    "logging.responseBodiesEnabled": () =>
       settings.get("logging.responseBodiesEnabled"),
+   "tracing.sqlStatementsEnabled": () =>
+      settings.get("tracing.sqlStatementsEnabled"),
    "shutdown.drainDurationSeconds": () =>
       settings.get("shutdown.drainDurationSeconds"),
    "shutdown.gracefulCloseTimeoutSeconds": () =>

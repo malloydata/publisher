@@ -14,7 +14,7 @@ SPDX-License-Identifier: MIT
 | --- | --- | --- |
 | [Bun](https://bun.sh/) | ≥ 1.4.4 | Primary runtime + package manager |
 | [Node.js](https://nodejs.org/) | ≥ 20 | DuckDB postinstall scripts and the `npx @malloy-publisher/server` bin shebang |
-| [Python](https://www.python.org/) | ≥ 3.12 | Only to run the skills' Python tests (`bun run test:skills-python`) |
+| [Python](https://www.python.org/) | ≥ 3.11 | Only to run the skills' Python tests (`bun run test:skills-python`); CI runs them on 3.11.2 |
 | Java | ≥ 21 (Corretto recommended) | Only if you regenerate API clients via `bun run generate-api-types` |
 
 The repo ships a `.tool-versions` file compatible with [mise](https://mise.jdx.dev/) and
@@ -112,6 +112,14 @@ The SDK's tests include React components and hooks, which run against a DOM
 registered in a Bun preload. Run them from that package (`cd packages/sdk &&
 bun test`) rather than from the repo root, since Bun reads `bunfig.toml` from
 the working directory. `packages/sdk/test/README.md` covers the patterns.
+
+When several agents run specs on one machine, run each local spec command through
+`scripts/dev/spec-slot.sh run [--exclusive] -- <command>`: runs share 1 to 6 slots,
+sized to the machine's memory less Docker's VM (`SPEC_SLOTS` overrides it), and `--exclusive`,
+only for a run against the local Postgres (`PG_URL`), also takes a lock that serializes those runs. `scripts/dev/spec-slot.sh status` shows who holds what.
+A slot limits runs, not processes, and one suite starts many, so never run a suite or a load loop
+outside the queue; a push runs the pre-push suites, so queue it too. A stopped run keeps its slot
+until all its processes are gone ([decision of 2026-12-22](process-decisions/decisions/2026-12-22-local-runs-are-sized-to-memory.md)).
 
 A change to `get_context` retrieval (`packages/server/src/retrieval/`) is checked by the retrieval
 replay, which compares the whole response of a fixed set of calls with committed snapshots.

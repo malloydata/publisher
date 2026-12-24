@@ -70,7 +70,7 @@ export interface RunTimers {
    now(): number;
 }
 
-export const realTimers: RunTimers = {
+const realTimers: RunTimers = {
    every(ms, fn) {
       const t = setInterval(fn, ms);
       t.unref?.();
@@ -416,6 +416,17 @@ export class RunLifecycle {
          Promise.all(settles).then(() => undefined),
          bound,
       ]).finally(() => clearTimeout(timer));
+   }
+
+   /**
+    * Abort every run and create in this process: another process took the
+    * store, so their records are its to settle.
+    */
+   abortAll(): void {
+      for (const { controller } of this.creating) controller.abort();
+      for (const [id, controller] of this.runningAbortControllers) {
+         this.abortRunning(id, controller);
+      }
    }
 
    /**

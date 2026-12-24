@@ -10,8 +10,9 @@
 #   push to main      a status comment on every PR the push carries (the next
 #                     release has it), and the "Next release" issue rewritten.
 #                     The gates (macOS and Windows,
-#                     the main-thread check, the upgrade test) run on main
-#                     as it moves, from release-gates.yml, and mark each
+#                     the main-thread check, the upgrade test) run on a
+#                     release candidate when dispatched, from
+#                     release-gates.yml (never on a push), and mark each
 #                     commit they test (publisher/cross-platform,
 #                     publisher/main-thread, publisher/upgrade)
 #   on dispatch       the release (task=release, run by a repository admin,
@@ -53,10 +54,10 @@ on:
         description: "What to run now"
         type: choice
         # release: release now, from the marks already there. To gate a
-        # commit now, run release-gates.yml. abandon: give up on the tagged,
-        # unfinished release `tag` names. set-latest: point the latest names
-        # at the finished release `tag` names, after a bad release
-        # (set-latest.mjs).
+        # commit now, dispatch release-gates.yml with `-f commit=<sha>`.
+        # abandon: give up on the tagged, unfinished release `tag` names.
+        # set-latest: point the latest names at the finished release `tag`
+        # names, after a bad release (set-latest.mjs).
         options: [release, canary, abandon, set-latest]
         default: release
       skip_gates:
@@ -142,7 +143,7 @@ jobs:
             echo "::error title=Release::commit is for task=release only, not $task"
             exit 1
           fi
-          # The gates run from release-gates.yml as main moves.
+          # The gates run from release-gates.yml, dispatched on a candidate.
           release=false
           if [ "$task" = release ]; then release=true; fi
           {

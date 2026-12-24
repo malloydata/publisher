@@ -5,7 +5,7 @@ verified goldens, as a worked example of the eval loop (`skill:eval-loop`).
 Run it to see what an evaluation produces: a score, retrieval recall, a
 diagnosis of each failure, and a servable report.
 
-This directory is the **questions and their answer key, and nothing else**.
+This directory is the **questions and their goldens, and nothing else**.
 Running it is what you do with it; what an arm produces is yours and stays out
 of this repository (`evals/.gitignore`).
 
@@ -13,18 +13,33 @@ of this repository (`evals/.gitignore`).
 
 | | |
 |---|---|
-| `as-received/questions.md` | the questions as authored, plus the business conventions that arrived with them |
+| `as-received/questions.md` | the questions as authored, plus the business conventions that arrived with them and what was clarified later |
 | `cases.jsonl` | one case per question: the sealed question text, its golden, and the entities its answer depends on |
-| `gold/` | both derivations of every value-bearing golden, and their agreement |
-| (`examples/storefront-tour-truth/`) | the raw tables the goldens are derived from, with no modelling. It lives OUTSIDE the storefront package on purpose: Publisher serves every `.malloy` under a package directory, so a truth package kept in here is served as one of storefront's own models and the answerer can query the raw tables |
+| `gold/` | for each golden with a value, the raw-data queries it was first derived with and their rows, and under `confirmation` what the agent that checked it ran and found |
+| (`examples/storefront-tour-truth/`) | the raw tables the goldens are checked against, with no modelling. It lives OUTSIDE the storefront package on purpose: Publisher serves every `.malloy` under a package directory, so a truth package kept in here is served as one of storefront's own models and the answerer can query the raw tables |
 | `eval.toml` | where each step finds its servers (the model package and its ports, the truth package and the truth server's ports), and where runs and stored rows go: `~/.malloy-eval/storefront-tour`, outside this repository. The truth server serves a copy of the truth package there ("Run it") |
 
-Every golden is `verified`: derived twice in Malloy over the truth package's
-raw tables, by two queries that reach the number by different routes, and
-promoted only where the two agreed. Summer sales, for example, is the season
-window summed directly, and the year's total less every line outside the
-window. Neither derivation is SQL, and neither goes through the model under
-test.
+On 2026-12-23 every golden was written again (`skill:eval-import`,
+`reference/deriving-a-golden.md`). One agent wrote each query and value from
+the model and the business conventions, and never saw the old golden. A second
+agent checked each value with queries of its own. The raw-data query from the
+first version stays as each golden's `canonicalQuery`, so the thirteen goldens
+with a value rest on both the model and the raw data. `best-customers` and
+`avg-discount` hold no single value and rest on their rubrics.
+
+### Four goldens a person decided
+
+The rewrite read four questions another way than the first goldens did. The
+data settles none of them: each turns on what a word means. The set's owner decided them
+on 2026-12-23, and
+[`as-received/questions.md`](as-received/questions.md) and `set.json` record it.
+
+| Question | The readings | Decided |
+|---|---|---|
+| How many orders does the average customer place? | 11.29 over the 974 customers who ordered, the model's own measure; or 11.61 over the 943 who had an order delivered | **11.29**. "Customer means delivered to" applies only when customers are counted |
+| How much revenue came from customers who signed up in 2025? | $488,971 from everyone who signed up; or $485,310 without the 12 who were never delivered to | **$488,971**, for the same reason |
+| How many transactions did we have in 2025? | 4,789 orders, or 11,018 order lines | **4,789**. A transaction is an order |
+| On average, how far below list price do we actually sell? | 5.43% weighted by dollars, 5.41% averaged per line, or $4.75 a line | each is right when the answer says which it used |
 
 ## Some of these SHOULD fail
 
@@ -61,22 +76,21 @@ and `workflows/` (and their `skillSets` and `workflows` manifest keys) and run a
 `--package <that copy> --package-skills off`; `off` refuses while the server
 still serves package skills.
 
-The same guide is why three keys accept a second basis. Asked for the top category
+The same guide is why several goldens accept a second basis. Asked for the top category
 by revenue, for the revenue from a signup cohort, or for the best customers, an
 agent following the guide may leave out cancelled and returned lines and say so. The guide tells it to do exactly
 that when the question does not say ("Decide which one the question wants, and
 say which you used"), so `top-category` also accepts Outerwear at about
-$422,373, and `signup-cohort-2025` also accepts about $445,319. "Total spend"
-does say which, so `top-customer-spend` does not. An improve run doubted that
-key too (2026-11-13), and it stands: on the other basis the top customer is a
-different person, and "total" rules that basis out.
+$422,373, and `signup-cohort-2025` also accepts about $445,319.
+`top-customer-spend` accepts customer 395 at about $7,737 the same
+way, when the answer says cancelled and returned lines were left out.
 
 `best-customers` is the open one. Nobody defines "best", so the set's policy
 for an unclear question decides (`unclearPolicy` in `set.json`: answer, and
 state the assumption). An answer is right when it says which measure it took,
 or shows who leads under several, and names customers who are right under that
 measure; asking which measure the business wants is right too. A confident
-list with no measure named is wrong. The key lists who leads under each
+list with no measure named is wrong. The golden lists who leads under each
 measure, including customer 395 on spend without cancelled and returned lines.
 
 ### Three words search does not know
@@ -131,8 +145,8 @@ fixed, if you decide to fix it.
 
 ### What is expected, and not a defect
 
-- `verify` prints `ok=14  skipped=1`, then 1 "other review item" on
-  `best-customers`. It is a prompt to read that rubric against its rows, not a
+- `verify` prints `ok=13  skipped=2`, for `best-customers` and `avg-discount`,
+  which hold no single value. Then 1 "other review item" on `best-customers`. It is a prompt to read that rubric against its rows, not a
   failure.
 - With `--model examples/storefront`, `verify` also audits every entity id
   against the model text, and reports that `signup_date` and `retail_price`
@@ -179,8 +193,8 @@ the port in `eval.toml`, which every later step reads. `serve` refuses a
 find that server.
 
 **1. Start the two servers.** One serves the model the answerer queries. The
-other serves the truth package, the raw tables the answer key is derived
-from, so it must never be a server the answerer can reach.
+other serves the truth package, the raw tables the goldens are checked
+against, so it must never be a server the answerer can reach.
 
 ```bash
 export PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY=...          # optional; without it retrieval is keyword matching
@@ -201,8 +215,8 @@ the retrieval index to finish building, so the run's first questions are
 ranked semantically rather than by keyword. Without a key it says the run will
 measure keyword matching.
 
-**2. Check the answer key still matches the data.** Free, and it refuses the
-run rather than spending on a drifted key.
+**2. Check the goldens still match the data.** Free, and it refuses the
+run rather than spending on a drifted golden.
 
 ```bash
 python3 $EVAL verify --set $SET
@@ -250,7 +264,9 @@ the case matrix, and the report of aggregate tables.
 python3 $EVAL package --set $SET --label baseline-01
 ```
 
-On the bundled model the seventh paid improve run (2026-12-13, on the scoring
+A run scores all fifteen questions. The scores below are from before the
+goldens were written again, and `avg-discount` now asks an answer to say which
+average it used. On the bundled model the seventh paid improve run (2026-12-13, on the scoring
 this skill now uses) scored 13 of 15 right on every try of its baseline check,
 as the sixth did.
 Summer sales and customer count were wrong on every try, as the section above
@@ -264,7 +280,8 @@ In the three paid runs before it, on the older scoring, it failed or came
 close, and it is not one of the designed gaps: the package's conventions guide
 warns that `total_sales` includes cancelled and returned lines, and the agent
 carries that filter into a question that asks for total spend. That is a real
-finding about the guide, so the key stays strict. It is also partly a search
+finding about the guide. The golden now accepts that basis when the answer
+states it. It is also partly a search
 miss: search does not lead from "spend" to the revenue measure. In the paid
 runs the agent answered the three `search-miss` questions right anyway, by
 another word: their miss shows in `R measure --search`, not in the score.

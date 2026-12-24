@@ -49,6 +49,8 @@ function run(id: string, entries: ManifestEntry[]): Materialization {
          entries: Object.fromEntries(entries.map((e) => [e.sourceEntityId, e])),
       },
       metadata: { mode: "auto", scope: "version" },
+      mode: "auto",
+      scope: "version",
       error: null,
       createdAt: new Date(),
       completedAt: new Date(),

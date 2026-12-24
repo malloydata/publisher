@@ -68,7 +68,6 @@ import { modelAnnotationFindings } from "../../model/model_annotation_findings";
 import { QUERY_METADATA_INVALID_CODE } from "../domain/query_metadata_group";
 import {
    MATERIALIZE_INVALID_CODE,
-   MATERIALIZE_NOT_BUILT_CODE,
    PERSIST_INVALID_CODE,
    type PackageAnnotationFinding,
    persistRetired,
@@ -504,7 +503,7 @@ export async function classifyPersistSourceGate(
  * source found in its model by sourceID, a persisted query's run target, or
  * a planned persist source ({@link gateEntryPointOf}).
  */
-export interface GateEntryPoint {
+interface GateEntryPoint {
    sourceID: string;
    def: SourceDef;
 }
@@ -2063,12 +2062,13 @@ function maxField(max: number | undefined): { freshnessMaxSeconds?: number } {
  * The findings of the stored sources (`#(materialize)` or its `#@ persist`
  * synonym) the model reaches in a file under a dot-directory, read in that
  * file's own compile. No model list holds such a file, so nothing plans
- * them: each valid one warns `materialize-not-built` and is answered live,
- * and an extension or downstream over it is refused. A reached source served
- * through a stored table still votes its freshness into it. Its lines are still
- * validated as a model's own are: a malformed one (both annotations on one
- * source, an invalid key) fails the load, and its `#@` line findings
- * (deprecated keys, a line that does not parse) are reported.
+ * them: each valid one warns `materialize-not-built`, is refused
+ * `dot_directory`, and is answered live. An extension or downstream over it
+ * is refused. A reached source served through a stored table still votes its
+ * freshness into it. Its lines are still validated as a model's own are: a
+ * malformed one (both annotations on one source, an invalid key) fails the
+ * load, and its `#@` line findings (deprecated keys, a line that does not
+ * parse) are reported.
  */
 async function dotDirectoryFindings(
    parts: BuildPlanParts,
@@ -2178,14 +2178,17 @@ async function dotDirectoryFindings(
             );
             continue;
          }
-         addAnnotationFinding(parts, {
-            route: "materialize",
-            outcome: "unservable",
-            code: MATERIALIZE_NOT_BUILT_CODE,
-            message: `#(materialize) on source "${at.name}" is not built, so the source is served live: ${DOT_DIRECTORY_UNPLANNED}; move its file out of the dot-directory to store it.`,
-            subject: at.name,
-            model: file.modelPath,
-         });
+         addAnnotationFinding(
+            parts,
+            refusalFinding(
+               materializeRefusal(
+                  { sourceName: at.name, sourceID: id },
+                  `${DOT_DIRECTORY_UNPLANNED}; move its file out of the dot-directory to store it`,
+                  { refused: "dot_directory" },
+               ),
+               file.modelPath,
+            ),
+         );
       }
    }
 }
@@ -3048,7 +3051,7 @@ const NEVER_RECOMPUTED =
  * a join only its read applies, which its build never reads: the plan's
  * refusals and simulation's prediction (simulated_build.ts) both ask this.
  */
-export function buildReadsTable(
+function buildReadsTable(
    compiled: Pick<
       Omit<FinishedBuildPlan, "connections">,
       "tables" | "connectionDigests"

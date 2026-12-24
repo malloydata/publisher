@@ -562,7 +562,12 @@ and package files stay under `publisher_data/`, so a server on a Postgres catalo
   `publisher.db` included, a server takes the store's lock (a Postgres advisory lock keyed on the schema, on a session
   held for the server's life). A second server, on another root or the same one, finds it held and waits, not ready,
   logging `store_locked` once, and opens the store when the first stops, so a rolling update's new pod takes over from
-  the old one.
+  the old one. Every write runs on the session that holds the lock. If that session drops (a database failover or
+  restart), the server logs `store_lock_lost`, is not ready, and takes the lock back before it writes again. If another
+  server took it first, that server owns the store: once this one can reach the database, it logs an error that starts
+  `Another Publisher process took this Postgres store`, stops its materialization runs, refuses every write with a
+  `503`, and stays not ready until it is restarted; liveness stays `200`, so restart it when you see that line. Connect
+  to Postgres directly, not through a connection pooler.
 - **Switching `store.backend` switches the state of record.** Package files stay under `publisher_data/` for both
   backends. The store a boot opens is the state of record: its environments, packages and versions are what the
   server serves, and startup removes a version folder that store does not name, so the other backend's version folders
@@ -572,9 +577,9 @@ and package files stay under `publisher_data/`, so a server on a Postgres catalo
   supported yet.
 - **Readiness follows the database.** A boot that cannot reach Postgres waits, not ready and alive, retrying with
   backoff until it answers; a refused password or a store too new fails the boot as before. While serving, a lost
-  connection fails readiness (`503`, `reason: POSTGRES_STORE_UNREACHABLE`) until the database answers again, seen within
+  connection fails readiness (`503`, `reason: POSTGRES_STORE_UNREACHABLE`) until the database answers again and the store's lock is back, seen within
   a few seconds by a `SELECT 1` ping; liveness stays `200`. `publisher_store_reachable` and
-  `publisher_store_unreachable_total`, labelled `backend`, count it (configuration.md). A statement waits at most 30 seconds for the
+  `publisher_store_unreachable_total`, labelled `backend`, count the database's outages, not a lost lock (configuration.md). A statement waits at most 30 seconds for the
   server's answer, so a connection that stops carrying traffic without closing is dropped and counted as an outage
   rather than holding the catalog. `store.onUnusable=recreate` never sets local files aside over a refusal from the
   Postgres catalog: that boot fails, naming the catalog.

@@ -118,10 +118,10 @@ class Convert(unittest.TestCase):
         cases[0]["goldenSha"] = "stale"
         (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
         convert_set.convert(self.set, write=True)
-        import record
+        import record_io
         import set_store
         c = ledger.read_cases(self.set)[0]
-        self.assertEqual(c["goldenSha"], record.content_sha(set_store.golden_row(c, None, "t", "", "")))
+        self.assertEqual(c["goldenSha"], record_io.content_sha(set_store.golden_row(c, None, "t", "", "")))
 
     def test_a_supplied_part_is_no_longer_marked(self):
         convert_set.convert(self.set, write=True)

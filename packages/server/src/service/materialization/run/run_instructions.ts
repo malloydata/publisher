@@ -1768,7 +1768,7 @@ export interface StaleLedgerEntry {
 }
 
 /** The ledger a run reads, with the stale entries dropped from it. */
-export interface ValidatedLedger {
+interface ValidatedLedger {
    ledger: LedgerEntry[] | undefined;
    stale: StaleLedgerEntry[];
 }

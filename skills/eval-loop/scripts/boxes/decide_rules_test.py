@@ -332,7 +332,7 @@ class DecideQuality(unittest.TestCase):
                              ("undecided", "held_out_short", {"baseline": {"h": 1}}), search_kept)
             self.assertEqual(d["detail"], "1 held-out question passed every try before and failed with the edits, "
                                           "and had too few tries before to say it always passed: 1 more try of it "
-                                          "on the model before the edits would settle it (h)")
+                                          "on the model before the edits would settle it")
         self.assertEqual(dr.REASONS["held_out_short"][0], "undecided")
 
     def test_a_held_out_question_with_no_verdict_with_the_edits_is_undecided_never_kept(self):
@@ -346,7 +346,7 @@ class DecideQuality(unittest.TestCase):
             d = dr.confirm_quality(r, search_kept=search_kept)
             self.assertEqual((d["result"], d["reason"]), ("undecided", "held_out_unmeasured"), search_kept)
             self.assertEqual(d["detail"], "1 held-out question passed every try before and got no verdict on any "
-                                          "try with the edits, so nothing says it held (h): an agent reads why "
+                                          "try with the edits, so nothing says it held: an agent reads why "
                                           "each try was void, then the confirm check is measured again")
         self.assertEqual(dr.REASONS["held_out_unmeasured"][0], "undecided")
         # A held-out question that broke still drops them, whatever else was not measured.
@@ -459,6 +459,8 @@ class OneHome(unittest.TestCase):
                 "flip_table.py": [r"or 0\.2\b"],
                 "record.py": [r"^MAX_TRIES = ", r"^RERUNS = ", r"^MAX_RERUN_ROUNDS = ", r"^EXPLAIN_WORDS",
                               r"def accept_reasons"],
+                "record_schema.py": [r"^EXPLAIN_WORDS"],
+                "refusals.py": [r"^MAX_TRIES = "],
                 "optimize.py": [r">= 20\b"],
                 "routine.py": [r"default=3,", r"default=1,"],
                 "boxes/keep_answer.py": [r"^MIN_ATTEMPTS", r"^REGRESSION_", r"^CHURN_LOST_PER_NET", r"^NUMBERS ="],

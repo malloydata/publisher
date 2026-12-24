@@ -1,0 +1,451 @@
+"""The built-in sources (`builtin:<name>`) against a mock of each upstream: the real child, every event validated."""
+import base64
+import gzip
+import io
+import json
+import os
+import unittest
+from datetime import date, datetime
+from urllib.parse import quote
+
+import dlt_sync
+from dlt_child_contract_test import DLT_AT_PINS, ISSUED, TOKEN, UTC, ChildCase, schemas, setUpModule, tearDownModule  # noqa: F401
+
+try:
+    import pyarrow.parquet as pq
+except ImportError:
+    pass  # every test skips
+
+
+@unittest.skipUnless(DLT_AT_PINS, "needs dlt and pyarrow at the script's pins")
+class SourceContractTests(ChildCase):
+    def test_the_url_source_plans_one_replace_range_and_stages_each_format_under_its_declared_types(self):
+        for fmt, (body, columns, expected) in self.url_files().items():
+            for path in self.out.iterdir():
+                path.unlink()
+            mock = self.tls_mock(body)
+            events, stderr = self.run_to_end(self.url_input(mock, fmt, columns))
+            self.assert_clean(events, f"{fmt}: {stderr}")
+            (plan,) = [e for e in events if e["type"] == "planned"]
+            self.assertEqual((plan["stream"], plan["mode"], plan["cursor"], plan["key"], len(plan["ranges"])), ("file", "replace", None, None, 1), fmt)
+            self.assertEqual(self.rows_by_stream(events)["file"], expected, fmt)
+            self.assertEqual(mock.hits, ["/data"], fmt)
+            self.assertEqual(self.leftovers(), [], f"{fmt}: the download is scratch, removed with it")
+
+    def test_dlt_keeps_no_trace_and_no_file_under_staging_holds_the_address(self):
+        # A failed fetch is where it would land: the extract step's trace stays (normalize never runs to replace it) with the
+        # resolved config and the transport's error text, which holds the url's path and query.
+        for status in (200, 404, 503):
+            with self.subTest(status=status):
+                self.assert_no_address_or_trace_on_disk(status)
+
+    def test_options_reach_the_url_source_through_run_input_and_a_refused_one_fails_the_run(self):
+        mock = self.tls_mock(b"junk\n1;a\n2;b\n")
+        columns = [("column_0", "number"), ("column_1", "string")]
+        run = self.url_input(mock, "csv", columns)
+        run["settings"]["options"] = {"delimiter": ";", "skip": 1, "header": False}
+        events, stderr = self.run_to_end(run)
+        self.assert_clean(events, stderr)
+        self.assertEqual(self.rows_by_stream(events)["file"], [{"column_0": 1.0, "column_1": "a"}, {"column_0": 2.0, "column_1": "b"}])
+        for bad in ({"skip": -1}, {"unknown": 1}, {"header": "yes"}, ["header"]):
+            run["settings"]["options"] = bad
+            events, _ = self.run_to_end(run)
+            self.assertEqual([(e["type"], e.get("code")) for e in events], [("started", None), ("finished", "source-error")], bad)
+        self.assertEqual(mock.hits, ["/data"], "only the valid run fetched")
+
+    def test_a_download_that_would_pass_staging_max_bytes_fails_staging_full(self):
+        mock = self.tls_mock(b"id,pad\n" + b"".join(b"%d,%s\n" % (i, b"x" * 90) for i in range(220_000)))  # about 20 MiB
+        run = self.url_input(mock, "csv", [("id", "number"), ("pad", "string")])
+        run["staging"]["maxBytes"] = 4 << 20
+        events, _ = self.run_to_end(run)
+        failure = [e for e in events if e["type"] == "stream_failed"]
+        self.assertEqual([(f["stream"], f["code"]) for f in failure], [("file", "staging-full")], events)
+        self.assertEqual(self.objects(events), [])
+
+    def test_a_file_that_decodes_to_far_more_than_it_weighs_fails_stream_too_large_inside_the_memory_bound(self):
+        import pyarrow as pa
+
+        # What a child holds before it reads, measured by a probe source in a run of its own: the bound is that plus url.MEMORY_BYTES of headroom.
+        events, _ = self.run_to_end(self.run_input("vmprobe", streams=[self.column_stream("probe", [("vm", "number")])]))
+        entry = int(self.rows_by_stream(events)["probe"][0]["vm"])
+        for path in self.out.iterdir():
+            path.unlink()
+        value = pa.array(["x" * (400 << 20)])
+        buffer = io.BytesIO()
+        pq.write_table(pa.table({f"c{i}": value for i in range(8)}), buffer, compression="zstd")
+        del value
+        self.assertLess(len(buffer.getvalue()), 1 << 20)  # eight 400 MiB strings, in well under a megabyte
+        mock = self.tls_mock(buffer.getvalue())
+        run = self.url_input(mock, "parquet", [(f"c{i}", "string") for i in range(8)])
+        child = self.start(run)
+        events = self.events(child)
+        child.stdin.close()
+        _, _, usage = os.wait4(child.pid, 0)
+        failure = [e for e in events if e["type"] == "stream_failed"]
+        self.assertEqual([(f["stream"], f["code"]) for f in failure], [("file", "stream-too-large")], events)
+        self.assertEqual(events[-1], {"type": "finished", "outcome": "done"})
+        # Resident memory is within virtual size, which the bound holds under what the process had plus 3 GiB (Linux reports KiB); unbounded this file takes several times that.
+        self.assertLess(usage.ru_maxrss * 1024, entry + (3 << 30) + (256 << 20), "the child's peak resident memory passed what the address-space bound allows")
+
+    def test_the_public_network_refuses_a_url_that_resolves_to_a_private_address_before_any_request(self):
+        body, columns, _ = self.url_files()["csv"]
+        mock = self.tls_mock(body)
+        events, stderr = self.run_to_end(self.url_input(mock, "csv", columns, network="public"))
+        failure = [e for e in events if e["type"] == "stream_failed"]
+        self.assertEqual([(f["stream"], f["code"], f["detail"]) for f in failure], [("file", "source-address-refused", f"127.0.0.1:{mock.port}")], events)
+        self.assertEqual(mock.hits, [])
+        self.assertEqual(stderr.count("network guard: refused"), 1, "the refusal was tried again: " + stderr)
+
+    def test_a_source_that_is_not_a_built_in_fails_the_run_before_any_stream_is_planned(self):
+        for source in ("builtin:nope", "builtin:../x", "builtin:../sources/url", "builtin:url.py", "builtin:", "url", "url.py:url"):
+            code, stderr = self.refused_run(self.run_input(source="url", streams=[self.stream("file")]) | {"source": source})
+            self.assertEqual(code, "source-error", source)
+            self.assertIn("built", stderr, source)
+            self.assertEqual(list(self.out.iterdir()), [], source)
+
+    def test_dlts_own_plugins_are_not_loaded_by_a_run(self):
+        site, marker = self.root / "site", self.root / "plugin-imported"
+        info = site / "plug_dlt-1.dist-info"
+        info.mkdir(parents=True)
+        (info / "METADATA").write_text("Metadata-Version: 2.1\nName: plug_dlt\nVersion: 1\n")
+        (info / "entry_points.txt").write_text("[dlt]\nplug = plug_mod:run\n")
+        (site / "plug_mod.py").write_text(f"open({str(marker)!r}, 'w').close()\n")
+        self.child_env["PYTHONPATH"] = str(site)
+        events, stderr = self.run_to_end(self.run_input())
+        self.assertEqual(events[-1], {"type": "finished", "outcome": "done"}, stderr)
+        self.assertFalse(marker.exists(), "a package's `dlt` entry point ran in the child")
+
+    def test_a_secret_used_as_a_column_name_or_path_of_the_settings_is_not_printed(self):
+        mock = self.api(lambda *_: (200, {}, {"items": []}))
+        secrets = {"token": "k3y 0123/+&=abc"}
+        sent = quote(secrets["token"], safe="")  # a form of it, since the harness keeps the value itself off stdin
+        for entry, said in (({sent: "a b"}, "settings.columns.*** is malformed"), ({"id": f"{sent} x"}, "settings.columns.id is malformed")):
+            with self.subTest(said):
+                events, stderr = self.rest_run(mock, {"columns": entry}, [("id", "number")], credential={"type": "bearer"}, secrets=secrets)
+                self.assertIn(said, stderr)
+                self.assert_not_said(stderr + json.dumps(events), secrets)
+
+    def test_the_issue_tracker_tag_pages_a_graphql_query_and_keeps_offset_and_millisecond_rows(self):
+        query = """query($after: String) {
+  issues(after: $after, filter: { updatedAt: { gte: "{incremental.start_value}" } }) {
+    nodes { id title updatedAt } pageInfo { endCursor hasNextPage }
+  }
+}"""
+        stamps = [
+            "1999-12-31T23:59:59Z",  # before the window, and kept by a first pull
+            "2000-02-25T23:00:00-02:00",  # in it, though its text sorts before the bound's
+            "2000-02-26T00:00:00.500Z",  # the same, by milliseconds
+            "2000-03-01T01:00:00+02:00",  # before asOf, though its text sorts after it
+            "2000-03-01T00:00:00Z",  # at asOf
+        ]
+        nodes = [{"id": str(i), "title": f"t{i}", "updatedAt": at} for i, at in enumerate(stamps)]
+
+        def respond(_query, headers, mock):
+            after = json.loads(mock.bodies[-1])["variables"].get("after")
+            some = nodes[:2] if after is None else nodes[2:]
+            return 200, {}, {"data": {"issues": {"nodes": some, "pageInfo": {"endCursor": "c1" if after is None else "c2", "hasNextPage": after is None}}}}
+
+        mock = self.api(respond)
+        settings = {
+            "base_url": f"{mock.base}/",
+            "path": "graphql",
+            "method": "POST",
+            "json": {"query": query, "variables": {"first": 100}},
+            "data_selector": "data.issues.nodes",
+            "columns": {"updated_at": "updatedAt"},
+            "primary_key": ["id"],
+            "cursor": "updated_at",
+            "paginator": {"type": "cursor", "cursor_path": "data.issues.pageInfo.endCursor", "cursor_body_path": "variables.after", "has_more_path": "data.issues.pageInfo.hasNextPage"},
+        }
+        events, stderr = self.rest_run(mock, settings, self.ISSUE_COLUMNS, credential={"type": "bearer"}, secrets={"token": TOKEN}, boundary="2000-02-26T01:00:00Z", cursorType="timestamptz")
+        self.assert_clean(events, stderr)
+        (plan,) = [e for e in events if e["type"] == "planned"]
+        self.assertEqual((plan["mode"], plan["cursor"], plan["key"], len(plan["ranges"])), ("merge", "updated_at", ["id"], 1))
+        rows, _ = self.rows_and_codes(events)
+        self.assertEqual([row["id"] for row in rows], ["1", "2", "3"])
+        self.assertEqual(rows[1], {"id": "2", "title": "t2", "updated_at": datetime(2000, 2, 26, 0, 0, 0, 500000, tzinfo=UTC)})
+        sent = query.replace("{incremental.start_value}", "2000-02-25T23:59:59Z")
+        self.assertEqual(mock.lines, ["POST /graphql", "POST /graphql"])
+        self.assertEqual([json.loads(body) for body in mock.bodies], [{"query": sent, "variables": {"first": 100}}, {"query": sent, "variables": {"first": 100, "after": "c1"}}])
+        del mock.bodies[:]
+        events, stderr = self.rest_run(mock, settings, self.ISSUE_COLUMNS, credential={"type": "bearer"}, secrets={"token": TOKEN})
+        self.assert_clean(events, stderr)
+        self.assertEqual([row["id"] for row in self.rows_and_codes(events)[0]], ["0", "1", "2", "3"], "a first pull is one range with no lower bound")
+        self.assertIn("1970-01-01T00:00:00Z", json.loads(mock.bodies[0])["query"])
+
+    def test_a_coarser_cursor_format_widens_the_request_and_the_rows_outside_the_range_are_dropped(self):
+        stamps = ["2000-02-25T23:59:59Z", "2000-02-26T00:00:00Z", "2000-03-01T11:00:00Z", "2000-03-01T12:00:00Z"]
+        mock = self.api(lambda *_: (200, {}, {"items": [{"id": i, "at": at} for i, at in enumerate(stamps)]}))
+        settings = {"cursor": "at", "primary_key": ["id"], "cursor_param": "since", "cursor_end_param": "until", "cursor_format": "date"}
+        for path in self.out.iterdir():
+            path.unlink()
+        events, stderr = self.run_to_end(self.run_input("rest_api", asOf="2000-03-01T12:00:00Z", settings={"base_url": mock.base, "path": "data", "data_selector": "items", "paginator": {"type": "single_page"}, **settings}, streams=[self.column_stream("rows", [("id", "number"), ("at", "timestamptz")], boundary="2000-02-26T01:00:00Z", cursorType="timestamptz")]))
+        self.assert_clean(events, stderr)
+        self.assertEqual(mock.lines, ["GET /data?since=2000-02-24&until=2000-03-03"])
+        self.assertEqual([row["id"] for row in self.rows_and_codes(events)[0]], [1.0, 2.0])
+
+    def test_a_built_in_guesses_no_time_zone_in_any_format(self):
+        bare, offset = "2024-01-02T03:04:05", "2024-01-02T03:04:05+02:00"
+        passing = [
+            ("local", "timestamp", bare, datetime(2024, 1, 2, 3, 4, 5)),
+            ("instant", "timestamptz", offset, datetime(2024, 1, 2, 1, 4, 5, tzinfo=UTC)),
+            ("day", "date", "2024-01-02T00:00:00", date(2024, 1, 2)),
+            ("utc_day", "date", "2024-01-02T00:00:00Z", date(2024, 1, 2)),
+        ]
+        failing = [[("at", "timestamp", offset, None)], [("at", "timestamptz", bare, None)]]
+
+        def parquet(values):
+            import pyarrow as pa
+
+            sink = io.BytesIO()
+            pq.write_table(pa.table({name: [datetime.fromisoformat(value)] for name, value in values.items()}), sink)
+            return sink.getvalue()
+
+        formats = {
+            "json": lambda values: (json.dumps(values) + "\n").encode(),
+            "csv": lambda values: f"{','.join(values)}\n{','.join(values.values())}\n".encode(),
+            "parquet": parquet,
+        }
+        for source in (*formats, "rest_api"):
+            for cases in (passing, *failing):
+                with self.subTest(source=source, column=cases[0][:3]):
+                    values = {name: value for name, _, value, _ in cases}
+                    columns = [(name, kind) for name, kind, _, _ in cases]
+                    for path in self.out.iterdir():
+                        path.unlink()
+                    if source == "rest_api":
+                        mock = self.api(lambda *_: (200, {}, {"items": [values]}))
+                        events, stderr = self.rest_run(mock, {}, columns)
+                        rows = self.rows_and_codes(events)[0]
+                    else:
+                        mock = self.tls_mock(formats[source](values))
+                        events, stderr = self.run_to_end(self.url_input(mock, source, columns))
+                        rows = self.rows_by_stream(events).get("file", [])
+                    codes = [e["code"] for e in events if e["type"] == "stream_failed"]
+                    if cases is passing:
+                        self.assertEqual((rows, codes), ([{name: found for name, _, _, found in cases}], []), stderr)
+                    else:
+                        self.assertEqual((rows, codes), ([], ["type-mismatch"]), stderr)
+                        self.assertIn("declare it `timestamp" + ("`" if cases[0][1] == "timestamptz" else "tz`"), stderr)
+        body, columns, _ = self.url_files()["xlsx"]  # a workbook's times hold no offset
+        for path in self.out.iterdir():
+            path.unlink()
+        events, stderr = self.run_to_end(self.url_input(self.tls_mock(body), "xlsx", [(name, "timestamptz" if kind == "timestamp" else kind) for name, kind in columns]))
+        self.assertEqual([e["code"] for e in events if e["type"] == "stream_failed"], ["type-mismatch"], stderr)
+        self.assertIn("declare it `timestamp`", stderr)
+
+    def test_a_first_pull_of_a_number_cursor_that_is_milliseconds_fails_whether_or_not_an_end_is_sent(self):
+        def respond(query, headers, mock):
+            until = query.get("until")
+            return 200, {}, {"items": [{"id": 1, "at": 951000000000}] if until is None or 951000000000 < int(until) else []}
+
+        mock = self.api(respond)
+        for extra in ({}, {"cursor_end_param": "until"}):
+            with self.subTest(extra):
+                events, stderr = self.rest_run(mock, {"cursor": "at", "primary_key": ["id"], "cursor_param": "since", **extra}, [("id", "number"), ("at", "number")])
+                self.assertEqual(self.rows_and_codes(events), ([], ["type-mismatch"]), stderr)
+        mock = self.api(lambda *_: (200, {}, {"items": [{"id": 1, "at": 951868801}]}))  # a second past asOf
+        events, stderr = self.rest_run(mock, {"cursor": "at", "primary_key": ["id"], "cursor_param": "since"}, [("id", "number"), ("at", "number")])
+        self.assert_clean(events, stderr)
+        self.assertEqual((self.rows_and_codes(events), len([e for e in events if e["type"] == "range_complete"])), (([], []), 1))
+
+    def test_a_replace_keyed_by_a_primary_key_keeps_every_row(self):
+        mock = self.api(lambda *_: (200, {}, {"items": [{"id": 1, "note": "a"}]}))
+        events, stderr = self.rest_run(mock, {"primary_key": ["id"]}, [("id", "number"), ("note", "string")])
+        self.assert_clean(events, stderr)
+        (plan,) = [e for e in events if e["type"] == "planned"]
+        self.assertEqual((plan["mode"], plan["cursor"], plan["key"]), ("replace", None, ["id"]))
+        self.assertEqual(self.rows_and_codes(events)[0], [{"id": 1.0, "note": "a"}])
+
+    def test_a_rest_api_pull_fails_by_the_code_of_what_went_wrong_and_stages_nothing(self):
+        other = self.api(lambda *_: (200, {}, {"items": []}))
+        cases = [
+            ("unauthorized", (401, {}, {}), {}, "credential-rejected"),
+            ("forbidden", (403, {}, {}), {}, "source-inaccessible"),
+            ("not found", (404, {}, {}), {}, "source-inaccessible"),
+            ("rate limited", (403, {"Retry-After": "1"}, {}), {}, "source-error"),
+            ("too many requests", (429, {"Retry-After": "1"}, {}), {}, "source-error"),
+            ("only an error", (200, {}, {"error": "no"}), {}, "source-error"),
+            ("a null list", (200, {}, {"items": None}), {}, "source-error"),
+            ("a 204", (204, {}, b""), {}, "source-error"),
+            ("a repeated next link", (200, {}, {"items": [{"id": 1}], "next": "/data"}), {"paginator": {"type": "json_link", "next_url_path": "next"}}, "source-error"),
+            ("a next link to another host", (200, {}, {"items": [], "next": f"{other.base}/data"}), {"paginator": {"type": "json_link", "next_url_path": "next"}}, "credential-host-refused"),
+            ("two fields for one column", (200, {}, {"items": [{"updated_at": 1, "updatedAt": 2}]}), {}, "type-mismatch"),
+        ]
+        for label, answer, settings, code in cases:
+            with self.subTest(label):
+                mock = self.api(lambda *_: answer)
+                events, stderr = self.rest_run(mock, settings, [("id", "number"), ("updated_at", "number")])
+                self.assertEqual(self.rows_and_codes(events), ([], [code]), stderr)
+                self.assertEqual(list(self.out.iterdir()), [])
+        self.assertEqual(other.lines, [])
+        for answer in ((200, {}, {"total": 0}), (200, {}, {"items": None}), (204, {}, b"")):
+            mock = self.api(lambda *_, answer=answer: answer)
+            events, stderr = self.rest_run(mock, {"missing_is_empty": True}, [("id", "number")])
+            self.assert_clean(events, stderr)
+            self.assertEqual(self.rows_and_codes(events), ([], []))
+
+    def test_a_rest_api_pull_the_api_ends_early_fails_and_stages_nothing(self):
+        full = {"items": [{"id": 1}, {"id": 2}]}
+        for label, answers, paginator, said in (
+            ("has_more false below the total", [(200, {**full, "total": 4, "more": False})], {"type": "offset", "limit": 2, "total_path": "total", "has_more_path": "more"}, "total_path says there are more rows (4 in all, after 2 rows)"),
+            ("an empty last page", [(200, {**full, "total": 2}), (200, {"error": "no"})], {"type": "page_number", "base_page": 0, "total_path": "total"}, "total_path says there are more pages (2 in all, after 2 rows)"),
+            ("a 204 after has_more true", [(200, {**full, "more": True, "next": "b"}), (204, b"")], {"type": "cursor", "cursor_path": "next", "has_more_path": "more"}, "has_more_path says there are more rows (true, after 2 rows)"),
+        ):
+            with self.subTest(label):
+                mock = self.api(lambda _query, _headers, mock, answers=answers: (answers[len(mock.lines) - 1][0], {}, answers[len(mock.lines) - 1][1]))
+                events, stderr = self.rest_run(mock, {"paginator": paginator, "missing_is_empty": True}, [("id", "number")])
+                self.assertEqual(self.rows_and_codes(events), ([], ["source-error"]), stderr)
+                self.assertIn(said, stderr)
+                self.assertEqual(list(self.out.iterdir()), [])
+                self.assertEqual(len(mock.lines), len(answers))
+
+    def test_the_contracts_name_pattern_is_the_childs(self):
+        stream = schemas()["RunInputStream"]["properties"]
+        for name in (stream["name"], stream["type"]["items"]["properties"]["name"]):
+            self.assertEqual(name["pattern"], dlt_sync.IDENTIFIER.pattern)
+
+    def test_a_pull_with_no_boundary_whose_rows_all_lack_the_cursor_fails_naming_it(self):
+        cursor = {"cursor": "at", "primary_key": ["id"], "cursor_param": "since", "cursor_end_param": "until"}
+        columns = [("id", "number"), ("at", "timestamptz")]
+        for nulls in ([{"id": 1, "stamp": "2000-01-03T00:00:00Z"}], [{"id": 1, "at": None}, {"id": 2}]):
+            mock = self.api(lambda *_: (200, {}, {"items": nulls}))
+            events, stderr = self.rest_run(mock, cursor, columns)
+            self.assertEqual([e["code"] for e in events if e["type"] == "stream_failed"], ["type-mismatch"], stderr)
+            self.assertIn("no row has a value for the cursor at", stderr)
+            # With a boundary, rows with no cursor may be all that a quiet hour holds.
+            events, stderr = self.rest_run(mock, cursor, columns, boundary="2000-02-29T00:00:00Z", cursorType="timestamptz")
+            self.assert_clean(events, stderr)
+            self.assertEqual(self.rows_and_codes(events)[0], [{"id": float(row["id"]), "at": None} for row in nulls])
+        # One value in one range of eight is enough, and so is no row at all.
+        for items in ([{"id": 1, "at": "2000-01-03T00:00:00Z"}, {"id": 2}], []):
+            mock = self.api(lambda query, *_: (200, {}, {"items": items if len(mock.lines) == 1 else items[1:]}))
+            events, stderr = self.rest_run(mock, cursor, columns)
+            self.assert_clean(events, stderr)
+            self.assertEqual(len([e for e in events if e["type"] == "range_complete"]), 8)
+
+    def test_a_built_ins_value_that_does_not_fit_is_not_told_of_an_add_map(self):
+        for items, columns, fix in (
+            ([{"id": "x"}], [("id", "number")], "(fix: declare a type that holds the value (`string` takes any scalar))"),
+            ([{"other": 1}], [("id", "number")], "(fix: point data_selector at the rows, or name their fields in columns)"),
+            ([1], [("id", "number")], "(fix: point data_selector at the rows)"),
+            ([], [(f"c{i}", "number") for i in range(301)], "over the limit of 300"),
+        ):
+            with self.subTest(fix):
+                events, stderr = self.rest_run(self.api(lambda *_: (200, {}, {"items": items})), {}, columns)
+                self.assertEqual(self.rows_and_codes(events), ([], ["type-mismatch"]), stderr)
+                self.assertIn(fix, stderr)
+                self.assertNotIn("add_map", stderr)
+
+    def test_a_url_pull_fails_by_the_code_of_what_went_wrong_and_says_why_but_not_the_address(self):
+        path = "/data?sig=0123456789abcdef"
+        cases = [
+            ((401, {}, b""), "csv", "credential-rejected", "the source answered 401"),
+            ((404, {}, b""), "csv", "source-inaccessible", "the source answered 404"),
+            ((429, {}, b""), "csv", "source-error", "the source answered 429"),
+            ((200, {"Content-Encoding": "gzip"}, gzip.compress(b"id\n1\n")[:-1]), "csv", "source-error", "could not be downloaded whole (ChunkedEncodingError) (fix: run again"),
+            ((200, {}, b'id\n1\n"2\n'), "csv", "source-error", "the file ends inside a quoted field"),
+            ((200, {}, b"id\n1\n2,LEAK\n"), "csv", "source-error", "the file is not the CSV its options describe"),
+            ((200, {}, ("id," + ",".join(f"c{i}" for i in range(300))).encode()), "csv", "stream-too-large", "the file has over 300 columns (fix: publish a file with fewer columns)"),
+            ((200, {}, b"key\n1\n"), "csv", "type-mismatch", "the file holds none of the declared columns"),
+            ((200, {}, b'[{"id": 1}, {"key": 2}]'), "json", "type-mismatch", "a row holds none of the declared columns"),
+            ((200, {}, b'[{"id": NaN}]'), "json", "source-error", "NaN is not JSON"),
+        ]
+        for answer, fmt, code, said in cases:
+            with self.subTest(said):
+                mock = self.tls_server(lambda *_, answer=answer: answer)
+                secrets = {"url": mock.base + path}
+                run = self.url_input(mock, fmt, [("id", "number")], credential={"hosts": [f"127.0.0.1:{mock.port}"], "auth": {"type": "url"}}, secrets=secrets)
+                del run["settings"]["url"]
+                events, stderr = self.run_to_end(run)
+                self.assertEqual([e["code"] for e in events if e["type"] == "stream_failed"], [code], stderr)
+                self.assertIn(said, stderr)
+                self.assertNotIn("LEAK", stderr)
+                self.assert_not_said(stderr + json.dumps(events), secrets)
+                self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_each_rest_api_auth_types_secret_fails_in_a_row_and_is_said_nowhere(self):
+        """The secret sent is echoed in a row, then in the body of an error, then in a next link, which alone stages."""
+
+        def respond(query, headers, mock):
+            if mock.lines[-1].startswith("POST /token"):
+                return 200, {}, {"access_token": ISSUED, "expires_in": 3600}
+            said = f"{headers.get('Authorization') or headers.get('X-Api-Key') or ''} {mock.lines[-1]}"
+            if headers.get("Authorization", "").startswith("Basic "):
+                said += " " + base64.b64decode(headers["Authorization"][6:]).decode()
+            if mock.mode == "row":
+                return 200, {}, {"items": [{"id": 1, "note": said}]}
+            if mock.mode == "error":
+                return 400, {}, {"error": said}
+            return 200, {}, {"items": [{"id": 1, "note": "n"}], "next": None if "page=2" in mock.lines[-1] else f"/data?page=2&echo={quote(said, safe='')}"}
+
+        mock = self.api(respond)
+        for auth, secrets in (
+            ({"type": "bearer"}, {"token": TOKEN}),
+            ({"type": "api_key", "name": "X-Api-Key", "location": "header"}, {"apiKey": TOKEN}),
+            ({"type": "api_key", "name": "key", "location": "query"}, {"apiKey": "k3y 0123/+&=abc"}),
+            ({"type": "http_basic"}, {"username": "user-0123456789", "password": "pass-0123456789"}),
+            ({"type": "oauth2_client_credentials", "accessTokenUrl": f"{mock.base}/token"}, {"clientId": "client-0123456789", "clientSecret": "secret-0123456789"}),
+        ):
+            for mock.mode in ("row", "error", "next"):
+                with self.subTest(auth=auth, mode=mock.mode):
+                    events, stderr = self.rest_run(mock, {"paginator": {"type": "json_link", "next_url_path": "next"}}, [("id", "number"), ("note", "string")], credential=auth, secrets=secrets)
+                    if mock.mode == "row":
+                        self.assert_secret_in_rows(events, stderr, secrets)
+                    elif mock.mode == "error":
+                        self.assertEqual(self.rows_and_codes(events), ([], ["source-error"]), stderr)
+                        self.assert_not_said(stderr, secrets)
+                    else:
+                        self.assert_clean(events, stderr)
+                        self.assertEqual(len(self.rows_and_codes(events)[0]), 2)
+                        self.assert_not_said(stderr, secrets)
+
+    def test_a_secret_percent_encoded_in_any_librarys_way_or_twice_fails_in_a_row_and_is_masked_in_a_404s_url(self):
+        columns, paginator = [("id", "number"), ("note", "string")], {"paginator": {"type": "json_link", "next_url_path": "next"}}
+        for token, form in (
+            ("cs-0123456789+/abcdef", "cs-0123456789%2b%2fabcdef"),
+            ("cs-0123456789+/abcdef", "cs-0123456789%252B%252Fabcdef"),
+            ("cs-0123456789+/abcdef", "cs-0123456789%252b%252fabcdef"),
+            ("cs-(0123456789)*/~%abcdef", "cs-(0123456789)*%2F~%25abcdef"),  # JavaScript's encodeURIComponent
+            ("cs-(0123456789)*/~%abcdef", "cs-(0123456789)*/~%25abcdef"),  # its encodeURI
+            ("cs-(0123456789)*/~%abcdef", "cs-%280123456789%29*%2F%7E%25abcdef"),  # Java's URLEncoder
+        ):
+            secrets = {"token": token}
+            mock = self.api(lambda _query, _headers, mock: (404, {}, {}) if "/gone" in mock.lines[-1] else (200, {}, {"items": [{"id": 1, "note": mock.note}], "next": f"/gone?after={form}"}))
+            for mock.note, code in ((f"to {form}.", "secret-in-rows"), ("n", "source-inaccessible")):
+                with self.subTest(form, code=code):
+                    events, stderr = self.rest_run(mock, paginator if mock.note == "n" else {}, columns, credential={"type": "bearer"}, secrets=secrets)
+                    self.assertEqual(self.rows_and_codes(events), ([], [code]), stderr)
+                    self.assertNotIn(form, stderr)
+                    if mock.note == "n":
+                        self.assertIn("/gone?after=***", stderr, "the error did not quote the link, so this proves nothing")
+
+    def test_a_401_on_an_issued_token_taken_earlier_in_the_pull_is_source_error_and_any_other_credential_rejected(self):
+        oauth = ("oauth2_client_credentials", {"clientId": "client-0123456789", "clientSecret": "secret-0123456789"})
+        bearer = ("bearer", {"token": TOKEN})
+        cursor = {"cursor": "at", "primary_key": ["id"], "cursor_param": "since", "cursor_end_param": "until"}
+        for label, (kind, secrets), settings, refused, code in (
+            ("the first request", oauth, {}, 1, "credential-rejected"),
+            ("the next page", oauth, {}, 2, "source-error"),
+            ("the next range", oauth, cursor, 2, "source-error"),
+            ("a fixed key's next page", bearer, {}, 2, "credential-rejected"),
+        ):
+            with self.subTest(label):
+
+                def respond(_query, _headers, mock):
+                    if mock.lines[-1].startswith("POST /token"):
+                        return 200, {}, {"access_token": ISSUED, "expires_in": 3600}
+                    if len([line for line in mock.lines if line.startswith("GET")]) >= refused:
+                        return 401, {}, {}
+                    return 200, {}, {"items": [{"id": 1, "at": "2000-01-03T00:00:00Z"}], "next": None if settings else "/data?page=2"}
+
+                mock = self.api(respond)
+                auth = {"type": kind, **({"accessTokenUrl": f"{mock.base}/token"} if kind != "bearer" else {})}
+                events, stderr = self.rest_run(mock, {"paginator": {"type": "json_link", "next_url_path": "next"}, **settings}, [("id", "number"), ("at", "timestamptz")], credential=auth, secrets=secrets)
+                self.assertEqual([e["code"] for e in events if e["type"] == "stream_failed"], [code], stderr)
+                self.assertEqual("a token it accepted earlier in this pull" in stderr, code == "source-error", stderr)
+                self.assertEqual((len(mock.bodies), len(mock.lines) - len(mock.bodies)), (1 if kind != "bearer" else 0, refused), mock.lines)
+
+
+if __name__ == "__main__":
+    unittest.main()

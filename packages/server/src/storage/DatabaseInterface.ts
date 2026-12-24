@@ -36,7 +36,6 @@ export type {
 // the ones the store's callers import from here are re-exported.
 export type {
    BuildManifestResult,
-   IncrementalStrategy,
    ManifestEntry,
    MaterializationStatus,
 } from "../service/materialization/domain/types";
@@ -50,8 +49,6 @@ export interface StoredVersionContract {
    contentHash: string | null;
    /** The machine form, JSON. */
    contract: string | null;
-   contractsMalloy: string | null;
-   capturedAt: string | null;
    contractLocation: string | null;
 }
 
@@ -59,8 +56,6 @@ export interface StoredVersionContract {
 export interface CapturedVersionContract {
    /** The machine form, JSON. */
    contract: string;
-   contractsMalloy: string;
-   capturedAt: string;
 }
 
 /** The version contract store; a repository without one keeps none. */
@@ -77,8 +72,6 @@ export interface VersionContractStore {
       captured: {
          contentHash: string | null;
          contract: string;
-         contractsMalloy: string;
-         capturedAt: string;
       },
    ): Promise<void>;
    setVersionContractLocation(
@@ -427,6 +420,14 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
       packageName: string,
       version?: string,
    ): Promise<Date | null>;
+   /**
+    * The newest host fence a run of the package carried, or
+    * undefined when none was fenced.
+    */
+   newestMaterializationHostFence(
+      environmentId: string,
+      packageName: string,
+   ): Promise<number | undefined>;
    getMaterializationById(id: string): Promise<Materialization | null>;
    /**
     * The active run holding the package's slot, or with `lockVersion` that
@@ -564,6 +565,17 @@ export interface Materialization {
    metadata: Record<string, unknown> | null;
    /** The package version the run built; null for a package with none. */
    version: string | null;
+   /**
+    * What started the run (`materializations.trigger`): `on_demand`,
+    * `scheduler`, and so on. The run's control fields are read from their
+    * columns; `metadata` still carries a copy for the release before, which
+    * reads it there (#2852). Null on a run that recorded none.
+    */
+   trigger: string | null;
+   /** `auto` (its own tables) or `orchestrated` (a host's instructions). */
+   mode: string | null;
+   /** `version` or `package`: whose tables a version's run builds. */
+   scope: string | null;
    createdAt: Date;
    updatedAt: Date;
    /**

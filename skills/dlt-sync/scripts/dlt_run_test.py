@@ -6,6 +6,7 @@ python3 -m unittest dlt_run_test
 """
 import contextlib
 import http.server
+import importlib.util
 import io
 import json
 import os
@@ -183,7 +184,7 @@ def inherited_env(**env):
 
 
 def child_run(root, streams, as_of=NOW, secrets=None):
-    return dlt_sync.ChildRun(as_of, "any", False, "shop.py:shop", {}, secrets or {"token": "SEKRET-VALUE"}, os.path.join(root, "sources"), os.path.join(root, "staging"), 10**9, tuple(streams))
+    return dlt_sync.ChildRun(as_of, "any", "shop.py:shop", {}, secrets or {"token": "SEKRET-VALUE"}, os.path.join(root, "sources"), os.path.join(root, "staging"), 10**9, tuple(streams))
 
 
 class Namespace:
@@ -745,6 +746,18 @@ class SecretTests(RunTestCase):
         self.assertEqual(dlt_sync.secret_leaves([{"credentials": {"inner": ["z9"]}}]), ["z9"])  # a table under a credential key is all credential
         self.assertEqual(dlt_sync.secret_leaves(['{"password": "pw1", "port": 5}']), ['{"password": "pw1", "port": 5}', "pw1"])  # as JSON text too
 
+    @unittest.skipUnless(DLT_AT_PINS, "needs dlt and pyarrow at their pins")
+    def test_an_undecorated_source_functions_secret_is_found(self):
+        source = Path(self.tmp.name, "plain_vault.py")
+        source.write_text("import dlt\n\ndef vault(token: str = dlt.secrets.value, count: int = 3):\n    return []\n")
+        spec = importlib.util.spec_from_file_location("plain_vault", source)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["plain_vault"] = module
+        self.addCleanup(sys.modules.pop, "plain_vault", None)
+        spec.loader.exec_module(module)
+        with unittest.mock.patch.dict(os.environ, {"SOURCES__VAULT__TOKEN": "TOKEN-VALUE", "SOURCES__VAULT__COUNT": "9"}):
+            self.assertEqual(dlt_sync.dlt_secrets(module, "vault"), {"token": "TOKEN-VALUE"})
+
     def test_text_that_looks_like_a_deeply_nested_table_is_not_parsed_into_a_crash(self):
         self.assertEqual(dlt_sync.scrub("a b", ["[" * 100000]), "a b")
 
@@ -832,21 +845,6 @@ class RunTypeFlagTests(unittest.TestCase):
         )
         return done.returncode, done.stdout, done.stderr
 
-    def test_a_source_sync_refuses_at_derivation_is_refused_by_run_before_any_publisher_call_and_its_secret_never_printed(self):
-        source = Path(self.tmp.name, "dropped.py")
-        source.write_text(
-            "import dlt, os\n"
-            "from typing import Callable\n"
-            "@dlt.source(name='dropped')\n"
-            "def dropped(token: Callable = dlt.secrets.value):\n"
-            "    raise RuntimeError('built with ' + os.environ['SOURCES__DROPPED__TOKEN'])\n"
-        )
-        code, out, err = self.run_cli(f"{source}:dropped", SOURCES__DROPPED__TOKEN="DROPPED-TOKEN-VALUE")
-        self.assertEqual(code, 1, out)
-        self.assertIn("the parameter 'token' of the source function cannot be set by a sync", err)
-        self.assertNotIn("DROPPED-TOKEN-VALUE", out + err)
-        self.assertEqual((self.publisher.loads, self.publisher.sql), ([], []))
-
     def test_a_merge_typed_in_one_column_keeps_the_values_of_every_other(self):
         code, out, err = self.run_cli(f"{EXAMPLE}:shop", "--type", "orders.total=number")
         self.assertEqual(code, 0, out + err)
@@ -884,6 +882,26 @@ class RunTypeFlagTests(unittest.TestCase):
         columns, types = objects[0]
         self.assertEqual((types["seq"], columns["seq"]), ("int64", [1735711200, 1735711201, 1735711202]))  # Publisher refuses a DOUBLE cursor
         self.assertEqual(types["total"], "double")  # an ordinary number column is held to its type
+
+    def test_typing_a_column_moves_no_value_of_a_field_dlt_keeps_apart_into_it(self):
+        source = Path(self.tmp.name, "shapes.py")
+        source.write_text(
+            "import dlt\n\n"
+            "@dlt.source\n"
+            "def shapes():\n"
+            "    @dlt.resource(write_disposition='replace')\n"
+            "    def ids():\n"
+            "        yield [{'user__id': 1}, {'user__id': 2, 'user_id': 3}]\n"
+            "    @dlt.resource(write_disposition='replace')\n"
+            "    def sums():\n"
+            "        yield {'A_b': 2, 'a__b': 1}\n"
+            "    return ids, sums\n"
+        )
+        code, out, err = self.run_cli(f"{source}:shapes", "--type", "ids.user_id=number", "--type", "sums.a_b=number")
+        self.assertEqual(code, 0, out + err)
+        staged = {stream: objects[0][0] for stream, objects in self.publisher.columns_in_objects}
+        self.assertEqual(staged["ids"], {"user__id": [1.0, 2.0], "user_id": [None, 3.0]})
+        self.assertEqual(staged["sums"], {"a_b": [2.0], "a__b": [1.0]})
 
     def leaky_source(self):
         source = Path(self.tmp.name, "leaky.py")
@@ -1040,8 +1058,6 @@ class RunCommandTests(unittest.TestCase):
         self.assertIn("not reachable", err)
 
     def test_dlt_secrets_find_the_source_functions_secrets_in_dlts_config(self):
-        import importlib.util
-
         source = Path(self.tmp.name, "vault_source.py")
         source.write_text("import dlt\nfrom dlt.common.typing import TSecretStrValue\n\n@dlt.source\ndef vault(token: str = dlt.secrets.value, typed: TSecretStrValue = dlt.config.value, count: int = 3):\n    return []\n")
         spec = importlib.util.spec_from_file_location("vault_source", source)

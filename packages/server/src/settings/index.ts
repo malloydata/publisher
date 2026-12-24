@@ -20,9 +20,7 @@ export const settings = {
 export {
    describeSource,
    RetrievalSettingsError,
-   SettingError,
    SettingsError,
-   type SettingSource,
 } from "./errors";
 export {
    externalEnv,
@@ -30,10 +28,6 @@ export {
    type ExternalVariable,
 } from "./external";
 export { REGISTRY, type SettingKey, type SettingValue } from "./registry";
+export { cpuLimit } from "./registry/storage";
 export { derivedEnvName, derivedFlagName } from "./setting";
-export {
-   Settings,
-   type LoadInput,
-   type SerializedSettings,
-   type SettingWarning,
-} from "./settings";
+export { Settings } from "./settings";
