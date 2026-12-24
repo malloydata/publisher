@@ -1,4 +1,4 @@
--- hammer/127-a-database-name-in-a-missing-schema-is-refused-at-plan/cnf/cnf.malloy: build plan
+-- hammer/127-a-database-name-in-a-missing-schema-warns-and-fails-its-build/cnf/cnf.malloy: build plan
 -- Addresses are computed with a fixed connection digest (golden-digest:<connection>),
 -- so they move exactly when the SQL or the folded layout moves.
 
