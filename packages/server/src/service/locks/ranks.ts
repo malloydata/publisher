@@ -46,6 +46,13 @@ export const LOCK_RANKS = {
     * statements, so it is taken before their `statementGate`.
     */
    duckdbInstance: 93,
+   /**
+    * One DuckDB instance's connection setups, when Malloy locks the instance
+    * (duckdb_instance_sharing.ts). Any statement may wait for its connection's
+    * setup, so it is taken after `duckdbInstance`; a setup runs statements,
+    * so before `statementGate`.
+    */
+   duckdbSetup: 94,
    /** SD-L6: the store's own connection (DuckDB's or Postgres'); a leaf. */
    storeConn: 95,
    /** SD-L7: a DuckDB connection's statements; a leaf, reentrant by context. */

@@ -12,6 +12,7 @@ import {
    MalloyError,
    Annotations,
    type Connection,
+   type DocumentLocation,
    ModelDef,
    ModelMaterializer,
    QueryMaterializer,
@@ -125,6 +126,7 @@ import {
 } from "../governance/filter";
 import { gateGivenSource } from "../governance/given";
 import { GivenBinder } from "../governance/givens";
+import { assertResultTagCopies } from "../core/annotations/tag_copies";
 import { filterPublisherOwnedRenderLogs } from "../reports/report_manifest";
 import {
    docCommentTitleAndDescription,
@@ -1542,8 +1544,19 @@ export class Model {
 
    /** The author SQL this model holds (author_sql_inventory.ts); none when it did not compile. */
    public authorSqlInventory(): AuthorSqlInventory {
-      this.authorSql ??= authorSqlInventory(this.modelDef ?? {});
+      this.authorSql ??= authorSqlInventory(
+         this.modelDef ?? {},
+         this.runnableNotebookCells?.map((cell) => cell.modelDef?.queryList),
+      );
       return this.authorSql;
+   }
+
+   /** The 1-based line of this file a compiled location starts on: a notebook cell's own, shifted to its cell. */
+   public fileLine({ url, range }: DocumentLocation): number {
+      const cell = this.runnableNotebookCells?.find(
+         (c) => c.line !== undefined && c.modelDef?.modelID === url,
+      );
+      return range.start.line + (cell?.line ?? 0) + 1;
    }
 
    /** {@link physicalTableReads}'s memo, or `SerializedModel.physicalTableReads`: the worker's read of this IR, which never changes. */
@@ -3021,6 +3034,7 @@ export class Model {
          // file is: whether one is read depends on whether a grid report names
          // this view as a tile, which may be another file, so the package
          // decides once its reports are known (dropGridTileLayoutFindings).
+         assertResultTagCopies(result);
          const logs = filterPublisherOwnedRenderLogs(
             validateRenderTags(result),
             false,

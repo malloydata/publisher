@@ -107,6 +107,7 @@ import {
   macsToSkip,
   NOTE,
   ROLLUP,
+  runJobs,
 } from "./unavailable-macs.mjs";
 
 export const MIGRATIONS_PATH = "packages/server/src/storage/migrations";
@@ -919,13 +920,16 @@ export function collect(opts, io) {
     upgradeDoc,
     upgradeRows,
     surfacePatterns: codeownersPatterns(codeowners),
-    // A gate run's verdict is its marks, never CI.
+    // A gate run's verdict is its marks, never CI. On main its runs stay
+    // here, and one that lacks only Macs that never ran passes (mainGateRun).
     runs: runs
       .filter((r) => !gateRunIds.includes(r.databaseId))
       .map((r) =>
         r.workflowName === PLATFORM_WORKFLOW
           ? withMacs(io, fullRepo, tip, r, PLATFORM_PREFIX)
-          : r,
+          : branch === "main" && r.workflowName === GATE_WORKFLOW
+            ? mainGateRun(io, fullRepo, tip, r, statuses)
+            : r,
       ),
     gateRun,
     statuses,
@@ -975,6 +979,10 @@ function mergeIntoMain(io, tip) {
 const PLATFORM_WORKFLOW = "Cross Platform (macOS, Windows)";
 const PLATFORM_PREFIX = PLATFORM_CHECK.slice(0, -ROLLUP.length);
 
+/** The name of the release gates' workflow, and of its job that posts the marks. */
+const GATE_WORKFLOW = "Release gates";
+const MARK_JOB = "Mark the gates";
+
 /**
  * A macOS and Windows run that did not pass, with the Macs that never ran as
  * `macs` when they are all it lacks (macsToSkip, as the merge reads them). A run whose jobs
@@ -994,6 +1002,41 @@ function withMacs(io, fullRepo, tip, run, prefix) {
   } catch {
     return run;
   }
+}
+
+/**
+ * A gate run on main, with its missing Macs as `macs` (withMacs) only when the
+ * tip carries all three marks and every other gate job of the run, and the one
+ * that marks, passed or was skipped for a reused result. The marks alone do not
+ * show that: a run that posted none leaves an older run's in place.
+ */
+function mainGateRun(io, fullRepo, tip, run, statuses) {
+  if (Object.values(gateMarks(statuses)).some((s) => s !== "success"))
+    return run;
+  const read = withMacs(io, fullRepo, tip, run, GATE_PREFIX);
+  if (!read.macs) return run;
+  try {
+    const last = new Map();
+    for (const j of runJobs(run.databaseId, (args) => io.gh(args), fullRepo))
+      if (!((last.get(j.name)?.run_attempt ?? 0) > j.run_attempt))
+        last.set(j.name, j);
+    const others = [...last.values()].filter(
+      (j) => j.name.startsWith("Gate (") && !j.name.startsWith(GATE_PREFIX),
+    );
+    return last.get(MARK_JOB)?.conclusion === "success" &&
+      others.every((j) => ["success", "skipped"].includes(j.conclusion))
+      ? read
+      : run;
+  } catch {
+    return run;
+  }
+}
+
+/** The Macs a passing gate mark went without, its own run's or a reused one's. */
+function markNote(statuses, gate) {
+  const said = statuses.find((s) => s.context === gate)?.description ?? "";
+  const at = said.indexOf(NOTE);
+  return at === -1 ? "" : ` (${mdText(said.slice(at))})`;
 }
 
 /** A run's result, and the Macs it went without. */
@@ -1365,7 +1408,11 @@ export function renderMarkdown(r) {
             `The release gates have not been dispatched for this tip: \`gh workflow run release-gates.yml --ref ${r.branch}\` when it is the candidate.`,
             "",
           ]),
-    list(Object.entries(r.marks).map(([g, s]) => `- \`${g}\`: ${s}`)),
+    list(
+      Object.entries(r.marks).map(
+        ([g, s]) => `- \`${g}\`: ${s}${markNote(r.statuses, g)}`,
+      ),
+    ),
     "",
   );
   return out.join("\n");

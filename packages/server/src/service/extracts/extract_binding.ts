@@ -52,6 +52,8 @@
  * package, so an edit's targets are the ones its compile binds.
  */
 
+import "../core/native_type_names";
+import "../core/annotations/tag_copies";
 import { globRe } from "./glob_re";
 import {
    describeTurnedAwayByBroker,

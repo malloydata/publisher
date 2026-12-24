@@ -88,11 +88,8 @@ import {
    markDuckDBKiller,
    type WatchedStep,
 } from "../../duckdb_fatal";
-import {
-   duckDBInstanceId,
-   firstDuckDBWord,
-   tokenizeDuckDBSQL,
-} from "./duckdb_lockdown";
+import { duckDBInstanceId } from "./duckdb_lockdown";
+import { firstDuckDBWord, tokenizeDuckDBSQL } from "./duckdb_tokens";
 import { DUCKDB_STATEMENT_SEPARATOR } from "./single_select";
 import { assertTestSeam } from "../../test_seam";
 

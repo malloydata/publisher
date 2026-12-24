@@ -17,7 +17,7 @@ sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 
 import golden_routes as gr  # noqa: E402
 import ledger  # noqa: E402
-from boxes import pin, store, values  # noqa: E402
+from boxes import fixtures, pin, store, values  # noqa: E402,F401  (fixtures: quiet_git)
 
 CASES = [
     {"qid": "count", "question": "How many customers?", "split": "dev",

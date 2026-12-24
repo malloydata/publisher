@@ -38,7 +38,7 @@ import type {
    PersistedQueryName,
    PersistedViewName,
 } from "../domain/package_plan";
-import type { TablePlan } from "../domain/table_plans";
+import { readsOriginals, type TablePlan } from "../domain/table_plans";
 import { isFailedRead } from "../domain/types";
 import {
    type UpstreamSchemaReadings,
@@ -448,6 +448,7 @@ export function textAddressesOf(
          },
          tableFold: plan.tableFolds?.[sourceID],
          upstream,
+         ...(readsOriginals(table) ? { readsOriginals: true as const } : {}),
          ...("versionId" in files
             ? { versionId: files.versionId }
             : files.length > 0

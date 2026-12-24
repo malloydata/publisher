@@ -261,6 +261,8 @@ const KEPT_PARSES: Record<string, number> = {
    "service/core/annotations/note_shape_findings.ts": 2,
    "service/core/annotations/index_note.ts": 1,
    "service/core/annotations/rollup_note.ts": 1,
+   // A bound on a tag's size, which reads no value.
+   "service/core/annotations/tag_copies.ts": 1,
    "retrieval/model/package_entities.ts": 1,
    // Statements as written (a quoted value, a deletion), which the parsed
    // tag loses.

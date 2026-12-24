@@ -555,6 +555,7 @@ Rank follows depth in the tree (SD-K-D1). Peers of one rank are taken in identit
 | 70   | `adminTable`       | catalog-admin advisory lock                                                                                                                                                                                                                                            | Postgres; cross-process, try-or-refuse 503 `LOAD_BUSY`, keeps `maxWaitMs`                                                                                    |
 | 85   | `themeStore`       | SD-L8                                                                                                                                                                                                                                                                  | ThemeStore; takes `storeConn`                                                                                                                                |
 | 93   | `duckdbInstance`   | SD-L9                                                                                                                                                                                                                                                                  | the root `duckdbFiles` entry; reentrant by context                                                                                                           |
+| 94   | `duckdbSetup`      | none: two connections opening one locked instance could set it up at once                                                                                                                                                                                              | one instance: its connections' setups, when Malloy locks it                                                                                                  |
 | 95   | `storeConn`        | SD-L6                                                                                                                                                                                                                                                                  | Store; leaf                                                                                                                                                  |
 | 96   | `statementGate`    | SD-L7                                                                                                                                                                                                                                                                  | ConnectionHandle; leaf, reentrant by context                                                                                                                 |
 
@@ -1034,6 +1035,7 @@ What enforces each rank once B1 lands:
 | 70   | `adminTable`       | unchanged: a Postgres advisory lock in the warehouse                                                                                                                                             |
 | 85   | `themeStore`       | in-process (optimization) over the theme rows                                                                                                                                                    |
 | 93   | `duckdbInstance`   | in-process: it guards a process resource (an open DuckDB instance), which storage does not own                                                                                                   |
+| 94   | `duckdbSetup`      | in-process: as `duckdbInstance`, over the setups of the connections on one locked instance                                                                                                       |
 | 95   | `storeConn`        | in-process: the store's own connection (a pool on Postgres)                                                                                                                                      |
 | 96   | `statementGate`    | in-process: a connection handle's statements                                                                                                                                                     |
 
@@ -1113,7 +1115,8 @@ when it fixes a race that ships before B1. It becomes moot when B1 replaces what
   `DirKey`.
 - State: `Life`, `VersionPhase` (no `deleted` kind), `VersionSlotEvent`, `LEGAL_FROM`, `VersionSlotProblems`, `StoredTable.ownedBy`.
 - Locks: `server` (decided), `environment`, `connections`, `package`, `versionSlot`, `versionSlotFiles`, `tableSet` (`TableClaims`' lock),
-  `tableName`, `adminSchema`, `adminTable`, `themeStore`, `duckdbInstance`, `storeConn`, `statementGate`; module
+  `tableName`, `adminSchema`, `adminTable`, `themeStore`, `duckdbInstance`, `duckdbSetup`, `storeConn`,
+  `statementGate`; module
   `service/locks/` with `locks.root`, `locks.with`, `locks.within` (SD-N6), `locks.detach`, `Free`, `Held` and its
   per-scope forms.
 - Ownership: `VersionOwner`, `OwnerPolicy`, `ownerPolicy`, `parseOwner`, `formatOwner`, `transitionOwner`,

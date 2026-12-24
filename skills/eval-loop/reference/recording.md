@@ -224,6 +224,13 @@ older shape is refused, never read in part or converted: start a new record.
     commit and branch the edit starts from; `R decide`, `R predict` and
     `R reject` store the unified diff from there (to the new commit, or the
     working tree), leaving out the set's folder, cut at 200,000 bytes.
+    The text of each version of the model `R` names is in `<out>/model_text/`
+    (files up to 1 MB), which is what `R undo` writes back. It changes only the files this run's edits
+    changed, prints each, and names the others that differ. A file that may hold a person's own change (text
+    no edit of the run gave it, or a file added beside the model) stops it before it writes: `--others leave`
+    undoes the rest, `--others replace` undoes that file too. A file `R` holds no copy of is never written
+    over. Reruns serve other models from the same folder. When they end, or at the next command after a
+    kill, the folder holds what it held before. `R` names the files that are not as they were measured.
     `R pr` adds the pull request.
   - Per step: a label R writes ("Baseline, run a of check 1"), never a
     command's arguments or output.

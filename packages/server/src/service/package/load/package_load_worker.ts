@@ -12,6 +12,8 @@
  * Bundled separately by `build.ts` as `dist/package_load_worker.mjs` so
  * `new Worker(...)` does not load the whole server module graph.
  */
+import "../../core/native_type_names";
+import "../../core/annotations/tag_copies";
 import type { StoredAddressPort } from "../../materialization/domain/plan_input";
 import { storedAddressFilesOf } from "../stored_address_files";
 import { compileFacts } from "../../model/compile_facts";
@@ -2022,7 +2024,16 @@ async function compileNotebookModel(
       annotationFindings: modelDef
          ? [...modelAnnotationFindings(modelDef, { notebook: true })]
          : undefined,
-      authorSql: modelDef ? authorSqlInventory(modelDef) : undefined,
+      authorSql: modelDef
+         ? authorSqlInventory(
+              modelDef,
+              cells.map((cell) =>
+                 cell.type === "code"
+                    ? [cell.modelDef?.queryList, cell.query?.queryDef]
+                    : [],
+              ),
+           )
+         : undefined,
       physicalTableReads: modelDef ? physicalTableReads(modelDef) : undefined,
    };
 }

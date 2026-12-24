@@ -20,7 +20,11 @@ import {
 } from "../../core/annotations/annotations";
 import { declaredNotes } from "../../model/ir/declared_notes";
 import { SourceMap, reachableSourceIDs } from "../text/source_map";
-import { optedOutBeyond, reachedSourceIDsOf } from "./downstream_upstreams";
+import {
+   optedOutBeyond,
+   reachedSourceIDsOf,
+   readsInATimeZone,
+} from "./downstream_upstreams";
 import { overlayKey } from "../../core/overlay_key";
 import {
    type MaterializePlan,
@@ -282,7 +286,9 @@ function relativeImport(from: string, to: string): string {
  * Undefined when it reaches none, or `unusable` with why when one does not
  * qualify, when it reaches a pair table beside another, or when a stage
  * between reads one in another time zone than its table was built in (its
- * stored truncations would be truncated again).
+ * stored truncations would be truncated again). `readsOriginals` when each
+ * qualifies but a time zone is set in what it reads ({@link readsInATimeZone}):
+ * its build reads the original data.
  */
 export function storedMaterializeUpstreams(
    map: SourceMap,
@@ -291,7 +297,11 @@ export function storedMaterializeUpstreams(
    modelFile: string,
    materialized: MaterializedBases | undefined,
    options: { pairs?: boolean } = {},
-): StoredMaterializeBase[] | { unusable: string } | undefined {
+):
+   | StoredMaterializeBase[]
+   | { unusable: string }
+   | { readsOriginals: true }
+   | undefined {
    const contents = ((modelDef as { contents?: unknown } | undefined)
       ?.contents ?? {}) as Readonly<Record<string, unknown>>;
    // A `#(materialize)` source planned as one: an extension carries its
@@ -449,6 +459,12 @@ export function storedMaterializeUpstreams(
             `(${bases.map((b) => `'${b.plan.sourceName}'`).join(", ")}), ` +
             `one of them a pair table, which its build reads only alone`,
       };
+   }
+   if (
+      bases.some((b) => b.plan.readsOriginals) ||
+      readsInATimeZone(root, modelDef, map)
+   ) {
+      return { readsOriginals: true };
    }
    return bases;
 }

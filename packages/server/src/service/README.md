@@ -124,6 +124,7 @@ what it guards, taken with `run(fn)` or `acquire()`, nesting by hand in rank ord
 | `tableName`        |   60 | `materialization/run/table_ownership.ts`, keyed              |
 | `themeStore`       |   85 | `server_root/theme_store.ts`                                 |
 | `duckdbInstance`   |   93 | `duckdb/duckdb_lockdown.ts`, keyed by instance               |
+| `duckdbSetup`      |   94 | `duckdb/duckdb_instance_sharing.ts`, keyed by instance       |
 | `storeConn`        |   95 | the store's DuckDB and Postgres drivers (`../storage/`)      |
 | `statementGate`    |   96 | `duckdb/duckdb_statement_gate.ts`                            |
 
