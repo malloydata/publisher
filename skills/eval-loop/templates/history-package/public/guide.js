@@ -5,7 +5,7 @@
 // change and a reload. A step whose thing is not on its page is skipped.
 //
 // The two guides follow one real case from the rows, never a fixed id: the quality guide one question that was wrong
-// at the first measurement and right at the latest, after a kept change aimed at it; the latency guide the query that
+// at the measurement the latest is compared with and right at the latest, after a kept change aimed at it; the latency guide the query that
 // took the most time at the first replay and is answered from a stored table at the latest. The pickers and the step
 // lists are plain functions (tested in words.test.mjs); the engine at the end is the only part that touches the page.
 import { countText, secs, isTrue, verdictKey, diffFiles } from './words.js'
@@ -16,7 +16,7 @@ const rate = (failed, attempts) => (num(attempts) > 0 ? num(failed) / num(attemp
 const short = (name) => String(name || '').split(':')[0].trim() || 'A change'
 
 export const GUIDES = {
-  quality: { title: 'One question, from wrong to right', say: 'Follow one question the first measurement got wrong, to the change that fixed it.' },
+  quality: { title: 'One question, from wrong to right', say: 'Follow one question an earlier measurement got wrong, to the change that fixed it.' },
   latency: { title: 'One slow query, made fast', say: 'Follow the slowest query of the first replay, to the stored table that made it fast.' },
 }
 
@@ -27,10 +27,12 @@ const addedLines = (diff) => diffFiles(diff).reduce((n, f) => n + f.lines.filter
  * The question the quality guide follows, or null when none qualifies (the guide is then hidden). A good example is
  * one the loop itself would call fixed:
  *
- * 1. It was wrong on every try of the first measurement and right on every try of the latest. A question right on
+ * 1. It was wrong on every try of the earlier measurement and right on every try of the latest. A question right on
  *    some tries and wrong on others is unstable, and is never picked. (`firstTries` and `latestTries` are every
  *    try's answers; with neither given, only the try each measurement opens is read.)
- * 2. A kept quality change aimed at it and made it wrong less often.
+ * 2. A kept quality change aimed at it and made it wrong less often, and the change was kept between the two
+ *    measurements: the first one's model did not have it and the latest one's does (state_n, change_n). A change both
+ *    models have explains nothing of what moved between them.
  * 3. That change added a field the later answer's query uses and the earlier one does not (`usedAddition`), so the
  *    guide has a line of the change to ring and a query that uses it. When no question passes this, the ones that
  *    pass 1 and 2 are taken instead, and the guide says only what is true of them (qualitySteps).
@@ -38,13 +40,15 @@ const addedLines = (diff) => diffFiles(diff).reduce((n, f) => n + f.lines.filter
  * Preferred, in order: at first, search missed a field it needed, or had nothing to find because the model lacked
  * the definition; then the change that adds the fewest lines; then the newest change; then the question id, so the
  * pick is stable.
- * `first` and `latest` are quality_history rows; the answers are answers -> by_question rows; `evidence` is
+ * `first` and `latest` are quality_history rows, the latest and the one it is compared with (words.js comparedPair); the answers are answers -> by_question rows; `evidence` is
  * candidate_evidence -> by_question; `markers` is kept_changes -> markers; `edits` are the kept changes' model_edits
  * rows (candidate_id, diff).
  */
 export function pickQuestion({ first, latest, firstAnswers, latestAnswers, evidence, markers, firstTries = null, latestTries = null, edits = [] }) {
   if (!first || !latest || !first.open_run_id || first.open_run_id === latest.open_run_id) return null
-  const kept = new Map(arr(markers).filter((m) => m.kind === 'quality').map((m) => [m.candidate_id, m]))
+  if (!isTrue(latest.edit_between)) return null
+  const between = (m) => num(m.change_n) > (num(first.state_n) || 0) && num(m.change_n) <= (num(latest.state_n) || 0)
+  const kept = new Map(arr(markers).filter((m) => m.kind === 'quality' && between(m)).map((m) => [m.candidate_id, m]))
   const after = new Map(arr(latestAnswers).map((a) => [a.qid, a]))
   // Every try of a measurement gave this verdict for the question. With no tries given, the opening try stands alone.
   const every = (tries, qid, want) => !tries || arr(tries).every((t) => { const a = arr(t).find((x) => x.qid === qid); return a && !a.no_golden && verdictKey(a) === want })
@@ -209,7 +213,7 @@ export function qualitySteps(p) {
   const tries = String(p.first.right_tries || '').split(',').filter(Boolean).length
   const steps = [
     { at: ['overview'], find: { guide: 'quality-first-point' }, click: true,
-      say: `This is the first measurement: ${ofN(p.first)} ${tries > 1 ? `questions right on ${tries === 2 ? 'both of its two' : `every one of its ${tries}`} tries` : 'answers right'}. Click the point to open it.` },
+      say: `This is the measurement before the change: ${ofN(p.first)} ${tries > 1 ? `questions right on ${tries === 2 ? 'both of its two' : `every one of its ${tries}`} tries` : 'answers right'}. Click the point to open it.` },
     { at: ['measurement', p.first.open_run_id], find: { guide: 'not-right', qid: p.qid }, click: true,
       say: 'These are the answers it did not get right. We will follow this one. Click it to open the answer.' },
     { at: ['answer', p.firstKey], find: { guide: 'answer-pair' },

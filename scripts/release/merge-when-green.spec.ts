@@ -7,6 +7,7 @@
 import { describe, expect, it } from "bun:test";
 import {
   approvedAtHead,
+  askReasons,
   checksVerdict,
   coAuthors,
   exceptionLogged,
@@ -218,6 +219,18 @@ type Fixture = {
   matchStatus?: number;
   /** PLATFORM_CHECK runs by commit sha: [id, status, conclusion]. */
   platform?: Record<string, ([string, string, string] | [string, string, string, string])[]>;
+  /** The macOS and Windows runs at the head: their jobs, by run id. */
+  platformRuns?: Record<number, { name: string }[]>;
+  /** The summary of the head's macOS and Windows gate roll-up, when the gate run reused it. */
+  reusedSummary?: string;
+  /** Earlier gate runs, whose jobs are in platformRuns: the commit and branch each tested. */
+  earlierRuns?: { id: number; sha: string; branch: string }[];
+  /** Who opened the PR, as `gh pr view` names them; default a colleague into main, and the agents' account into a release branch. */
+  author?: { login: string; is_bot?: boolean };
+  title?: string;
+  body?: string;
+  /** Comments a design approval links, by REST id, as GraphQL's node. */
+  linked?: Record<string, unknown>;
   /** `gh workflow run` fails with a server error every time. */
   dispatchDown?: boolean;
 };
@@ -264,9 +277,27 @@ function fakeGh(fx: Fixture, headSequence?: string[]) {
       if (fx.dispatchDown) return { status: 1, stdout: "", stderr: "HTTP 502: Bad Gateway" };
       return { status: 0, stdout: "", stderr: "" };
     }
+    if (args[0] === "api" && args[1]?.includes("/check-runs?check_name=Gate")) {
+      if (fx.reusedSummary === "HTTP 502") return { status: 1, stdout: "", stderr: "HTTP 502: Bad Gateway" };
+      return tsv(fx.reusedSummary ? [[fx.reusedSummary]] : []);
+    }
     if (args[0] === "api" && args[1]?.includes("/check-runs?check_name=")) {
       const sha = args[1].split("/commits/")[1].split("/")[0];
       return tsv(fx.platform?.[sha] ?? []);
+    }
+    if (args[0] === "api" && args[2]?.includes("/check-runs?filter=all")) {
+      const prefix = JSON.parse(/startswith\((".*?")\)/.exec(args[4])![1]);
+      const at = Object.entries(fx.platformRuns ?? {})
+        .filter(([id, jobs]) => jobs.some((j) => j.name.startsWith(prefix)) && !fx.earlierRuns?.some((r) => r.id === Number(id)));
+      return tsv(at.map(([id]) => [`https://github.com/o/r/actions/runs/${id}/job/1`]));
+    }
+    if (args[0] === "api" && args[1]?.includes("/actions/workflows/")) {
+      const mine = args[1].includes("release-gates.yml") ? fx.earlierRuns ?? [] : [];
+      return tsv(mine.map((r) => [JSON.stringify({ ...r, title: "" })]));
+    }
+    if (args[0] === "api" && args[2]?.includes("/jobs?filter=all")) {
+      const id = /runs\/(\d+)\/jobs/.exec(args[2])![1];
+      return tsv((fx.platformRuns?.[Number(id)] ?? []).map((j) => [JSON.stringify(j)]));
     }
     if (args[0] === "api" && args[2]?.includes("/check-runs")) return tsv(fx.checkRuns ?? []);
     if (args[0] === "api" && args[2]?.includes("/actions/runs")) {
@@ -282,6 +313,11 @@ function fakeGh(fx: Fixture, headSequence?: string[]) {
       });
       return { status: 0, stdout: rows.join("\n"), stderr: "" };
     }
+    if (args[0] === "api" && args[1]?.includes("/issues/comments/")) {
+      const id = args[1].split("/").at(-1)!;
+      return fx.linked?.[id] ? { status: 0, stdout: `${id}\n`, stderr: "" } : { status: 1, stdout: "", stderr: "HTTP 404" };
+    }
+    if (args[0] === "api" && args[1] === "graphql" && args[3]?.startsWith("id=")) return out(fx.linked?.[args[3].slice(3)] ?? null);
     if (args[0] === "api" && args[1] === "graphql") {
       return { status: 0, stdout: (fx.gqlComments ?? []).map((c) => JSON.stringify(c)).join("\n"), stderr: "" };
     }
@@ -347,6 +383,9 @@ function fakeGh(fx: Fixture, headSequence?: string[]) {
         headRefName: fx.headRef ?? "fix/x",
       });
     }
+    if (fields === "title,body,author") {
+      return out({ title: fx.title ?? "fix: x", body: fx.body ?? "", author: fx.author ?? { login: fx.base?.startsWith("release/") ? "kylenesbit" : "colleague", is_bot: false } });
+    }
     if (fields === "reviews,comments") return out({ reviews: fx.reviews ?? [], comments: fx.comments ?? [] });
     if (fields === "comments") return out({ comments: fx.comments ?? [] });
     if (fields === "labels") return out({ labels: (fx.labels ?? []).map((name) => ({ name })) });
@@ -377,8 +416,17 @@ function fakeRepo(files: Record<string, string> = {}) {
     exists: (f: string) => f in files,
     read: (f: string) => files[f] ?? "",
     grep: (word: string) => Object.keys(files).filter((f) => files[f].includes(word)),
+    files: () => Object.keys(files),
   };
 }
+
+/** A macOS or Windows job of a run: it passed, unless `over` says otherwise. */
+const osJob = (prefix: string, os: string, over: object = {}) => ({
+  name: `${prefix}Platform: (${os}) server (1/3)`, status: "completed", conclusion: "success",
+  run_attempt: 1, runner_id: 7, labels: [os], steps: [{}], ...over,
+});
+const lost = { conclusion: "cancelled", runner_id: 0, steps: [] };
+const queued = { status: "queued", conclusion: null, runner_id: null, steps: [] };
 
 async function run(
   fx: Fixture,
@@ -419,7 +467,7 @@ async function run(
 describe("mergeWhenGreen", () => {
   it("merges an unowned PR pinned to its head", async () => {
     const r = await run({ checks: pass, files: ["README.md"] });
-    expect(r.merges).toEqual([["pr", "merge", "7", "--squash", "--admin", "--match-head-commit", HEAD]]);
+    expect(r.merges).toEqual([["pr", "merge", "7", "--squash", "--admin", "--subject", "fix: x (#7)", "--match-head-commit", HEAD]]);
     expect(r.result.merged).toEqual([7]);
   });
   it("waits for pending checks, then merges", async () => {
@@ -809,6 +857,7 @@ const reviewedAt = (tier: string, specs: string[] = []) =>
     `<!-- review: pass @${HEAD} tier: ${tier} checks: ${[ALWAYS_PASS, ...specs.map((x) => `spec:${x}=pass`)].join(",")} -->`,
   );
 const secReviewed = member(`<!-- security-review: pass @${HEAD} -->`);
+const approval = { author: { login: "kylenesbit" }, body: `Maintainer review (2026-12-23): approved at head ${HEAD}` };
 
 describe("markerAtHead", () => {
   it("takes a member's pass naming the head", () => {
@@ -943,7 +992,7 @@ describe("mergeWhenGreen into a release branch", () => {
   const into = { base: "release/0.29", required: ["DCO"], checks: [dco] };
   it("squash-merges with the review marker and no human approval", async () => {
     const r = await run({ ...into, files: ["packages/server/src/service/query/q.ts"], comments: [reviewed] });
-    expect(r.merges).toEqual([["pr", "merge", "7", "--squash", "--admin", "--match-head-commit", HEAD]]);
+    expect(r.merges).toEqual([["pr", "merge", "7", "--squash", "--admin", "--subject", "fix: x (#7)", "--match-head-commit", HEAD]]);
   });
   it("ignores CODEOWNERS on a release branch", async () => {
     // api-doc.yaml is code-owned on main; here it makes the PR high tier, not an owner's approval.
@@ -1146,7 +1195,7 @@ describe("mergeWhenGreen into a release branch", () => {
     expect(held.merges).toEqual([]);
     expect(held.lines).toContain("security-review: pass");
     expect(held.lines).toContain("given.ts");
-    const ok = await run({ ...into, files, comments: [reviewedAt("high"), secReviewed] });
+    const ok = await run({ ...into, files, comments: [reviewedAt("high"), secReviewed, approval] });
     expect(ok.result.merged).toEqual([7]);
   });
   it("catches a rename out of a security path", async () => {
@@ -1160,7 +1209,7 @@ describe("mergeWhenGreen into a release branch", () => {
     expect(hidden.merges).toEqual([]);
   });
   it("squashes a fork's branch named like a sync merge", async () => {
-    const r = await run({ ...into, ...pureSync(), cross: true, files: ["README.md"], comments: [reviewed] });
+    const r = await run({ ...into, ...pureSync(), cross: true, files: ["README.md"], comments: [reviewed, approval] });
     expect(r.merges[0][3]).toBe("--squash");
   });
   it("merges a sync merge with a merge commit", async () => {
@@ -1194,6 +1243,65 @@ describe("mergeWhenGreen landing a release branch on main", () => {
     const quarantine = scan("Cross Platform Tests / Linux: quarantined tests (not required)", "fail");
     const ok = await run({ ...landing, commits, reviews: [approve("ada")], allChecks: [...tipGreen, quarantine] });
     expect(ok.result.merged).toEqual([7]);
+  });
+  describe("whose tip lacks a Mac", () => {
+    const G = "Gate (macOS, Windows) / ";
+    const MAC = `${G}Platform: (macos-latest) server (1/3)`;
+    const rest = [...pass, ...scansPass, ...gates.slice(1)];
+    const rollup = scan(gates[0].name, "fail");
+    const land = (mac: object, win: object, allChecks: unknown[], before?: { mac: object; sha: string }) =>
+      run({
+        ...landing, commits: ["kylenesbit\tweb-flow"], reviews: [approve("ada")], allChecks: allChecks as Fixture["allChecks"],
+        ...(before ? { earlierRuns: [{ id: 8, sha: before.sha, branch: "release/0.29" }], onBranch: { [OLD]: [HEAD] } } : {}),
+        platformRuns: { ...(before ? { 8: [osJob(G, "macos-latest", before.mac)] } : {}), 9: [osJob(G, "windows-latest", win), osJob(G, "macos-latest", mac)] },
+      }, { dryRun: true });
+    const says = "Macs unavailable, so not run: server (1/3)";
+
+    it("lands without a Mac that was cancelled before a runner took it, and names it", async () => {
+      const r = await land(lost, {}, [...rest, rollup, scan(MAC, "cancel")]);
+      expect(r.lines).toContain("would merge (--merge)");
+      expect(r.lines).toContain(says);
+    });
+    it("lands without a Mac still queued, whose roll-up has not reported", async () => {
+      const r = await land(queued, {}, [...rest, scan(MAC, "pending")]);
+      expect(r.lines).toContain("would merge (--merge)");
+      expect(r.lines).toContain(says);
+      const early = await land(queued, { status: "in_progress", conclusion: null }, [...rest, scan(MAC, "pending")]);
+      expect(early.lines).toContain("would wait");
+    });
+    it("stops on a Mac that ran and failed, in this run or an earlier one, of the tip or a commit before it", async () => {
+      const failed = { conclusion: "failure" };
+      const r = await land(failed, {}, [...rest, rollup, scan(MAC, "fail")]);
+      expect(r.lines).toContain("is not green");
+      const at = (mac: object, sha: string) => land(lost, {}, [...rest, rollup, scan(MAC, "cancel")], { mac, sha });
+      for (const sha of [HEAD, OLD]) expect((await at(failed, sha)).lines).toContain("is not green");
+      expect((await at({}, OLD)).lines).toContain("would merge (--merge)");
+    });
+    it("stops on a Windows job that never started", async () => {
+      const r = await land(lost, lost, [...rest, rollup, scan(MAC, "cancel")]);
+      expect(r.lines).toContain("is not green");
+    });
+    it("names the Macs a reused roll-up went without, and lands the same when it cannot read them", async () => {
+      const at = (reusedSummary?: string, more: Fixture = {}) =>
+        run({ ...landing, commits: ["kylenesbit\tweb-flow"], reviews: [approve("ada")], reusedSummary, ...more }, { dryRun: true });
+      const passed = (said: string) => `Passed in https://github.com/o/r/actions/runs/5, a run of a commit with this tree (${said}).`;
+      const r = await at(passed("success; Macs unavailable: server (1/3), server (3/3)"));
+      expect(r.lines).toContain("would merge (--merge)");
+      expect(r.lines).toContain("Macs unavailable, so not run: server (1/3), server (3/3); landing approved");
+      for (const said of [undefined, passed("success"), "HTTP 502"]) {
+        const plain = await at(said);
+        expect(plain.lines).toContain("would merge (--merge)");
+        expect(plain.lines).not.toContain("Macs unavailable");
+      }
+      // It never makes a red tip green.
+      const red = await at(passed("success; Macs unavailable: server (1/3)"), { allChecks: [...tipGreen, scan("npx test", "fail")] });
+      expect(red.lines).toContain("is not green");
+    });
+    it("still stops on any other check", async () => {
+      const r = await land(lost, {}, [...rest.slice(0, -1), rollup, scan(MAC, "cancel"), scan(gates[2].name, "fail")]);
+      expect(r.lines).toContain("is not green");
+      expect(r.lines).toContain(gates[2].name);
+    });
   });
   it("refuses an approval from someone who wrote a commit on the branch", async () => {
     const r = await run({ ...landing, commits: ["kylenesbit\tweb-flow", "ada\tada"], reviews: [approve("ada")] });
@@ -1384,6 +1492,182 @@ describe("parseArgs", () => {
   });
 });
 
+describe("what the maintainer is asked about, on a PR of ours", () => {
+  const ours = { author: { login: "kylenesbit", is_bot: false } };
+  const main = { ...ours, checks: pass, comments: [reviewed] };
+  const into = { ...ours, base: "release/0.29", required: ["DCO"], checks: [dco], comments: [reviewed] };
+  const plain = ["packages/server/src/service/query/q.ts"];
+  const OWNED = ["packages/server/src/mcp/tools/a.ts"];
+  const ACCESS = ["packages/server/src/listener_auth.ts"];
+  const kyle = { __typename: "User", login: "kylenesbit", databaseId: 148360916 };
+  const LINK = "Design approved: https://github.com/malloydata/publisher/issues/50#issuecomment-900";
+  const design = {
+    body: "Maintainer design approval (2026-12-23): package lists return a short entry", isMinimized: false,
+    lastEditedAt: null, editor: null, author: kyle, issue: { number: 50 }, pullRequest: null,
+  };
+  const breaking = { title: "feat(server)!: x", files: plain };
+  /** The review marker, naming the design comments the reviewer compared the PR with. */
+  const accepts = (ids: string) => member(`<!-- review: pass @${HEAD} tier: medium checks: ${ALWAYS_PASS} design: ${ids} -->`);
+  const merged = async (fx: Fixture) => (await run(fx)).result.merged.length === 1;
+
+  it("merges a code-owned change into main on the independent review alone", async () => {
+    expect(await merged({ ...main, files: OWNED })).toBe(true);
+    const r = await run({ ...main, files: OWNED, comments: [] });
+    expect(r.merges).toEqual([]);
+    expect(r.lines).toContain("the independent review's marker");
+  });
+  it("needs the review marker at this head, and the security one on a security path", async () => {
+    expect(await merged({ ...main, files: OWNED, comments: [member(`<!-- review: pass @${OLD} -->`)] })).toBe(false);
+    const files = ["packages/server/src/errors.ts"];
+    const r = await run({ ...main, files });
+    expect(r.merges).toEqual([]);
+    expect(r.lines).toContain(`security-review: pass @${HEAD}`);
+    expect(await merged({ ...main, files, comments: [reviewed, secReviewed] })).toBe(true);
+    expect(await merged({ ...main, files, comments: [reviewed, approval] })).toBe(true);
+    expect(await merged({ ...main, files, comments: [approval] })).toBe(false);
+  });
+  it("asks about an access, secret, plan or gate path, into main and into a release branch", async () => {
+    for (const files of [ACCESS, ["docs/plans/0.99.0-plan.md"], ["x.ts<-packages/server/src/storage/secrets.ts"], [".github/CODEOWNERS"]]) {
+      const r = await run({ ...main, files, comments: [reviewed, secReviewed] });
+      expect(r.merges).toEqual([]);
+      expect(r.lines).toContain("asks the maintainer about changed paths");
+      expect(await merged({ ...main, files, comments: [reviewed, secReviewed, approval] })).toBe(true);
+    }
+    const comments = [reviewedAt("high"), secReviewed];
+    expect((await run({ ...into, files: ACCESS, comments })).lines).toContain("into release/0.29: asks the maintainer");
+    expect(await merged({ ...into, files: ACCESS, comments: [...comments, approval] })).toBe(true);
+  });
+  it("takes a plan edit the reviewer marks records-only, into main and into a release branch", async () => {
+    const files = ["docs/plans/0.99.0-plan.md"];
+    const marked = (plan: string) => [member(`<!-- review: pass @${HEAD} tier: high checks: ${ALWAYS_PASS}${plan} -->`), secReviewed];
+    for (const base of [main, into]) {
+      expect(await merged({ ...base, files, comments: marked(" plan: records-only") })).toBe(true);
+      for (const other of ["", " plan: changes-scope", " plan: records-only-mostly", " plan:", " plan: records only"]) {
+        expect(await merged({ ...base, files, comments: marked(other) })).toBe(false);
+      }
+      expect((await run({ ...base, files, comments: marked("") })).lines).toContain('says "plan: records-only"');
+    }
+    // It covers the plan only, and never a plan that is renamed or removed.
+    const comments = marked(" plan: records-only");
+    expect(await merged({ ...main, files: [...files, ...ACCESS], comments })).toBe(false);
+    expect(await merged({ ...main, files, removed: files, comments })).toBe(false);
+    expect(await merged({ ...main, files: [`docs/plans/0.98.0-plan.md<-${files[0]}`], comments })).toBe(false);
+    expect(await merged({ ...main, title: breaking.title, files, comments })).toBe(false);
+    const old = member(`<!-- review: pass @${OLD} plan: records-only -->`);
+    expect(await merged({ ...main, files, comments: [old, ...marked("")] })).toBe(false);
+  });
+  it("asks about a breaking title, a title it cannot read, and a changeset above patch or unreadable", async () => {
+    const changeset = ".changeset/a.md";
+    for (const fx of [
+      breaking,
+      { title: "Make lists shorter", files: plain },
+      { files: [...plain, changeset], repo: { [changeset]: '---\n"@malloy-publisher/server": minor\n---\n\nx\n' } },
+      { files: [...plain, changeset], repo: { [changeset]: "not a changeset" } },
+    ]) {
+      const r = await run({ ...main, ...fx });
+      expect(r.merges).toEqual([]);
+      expect(r.lines).toContain("asks the maintainer about a breaking change");
+      expect(await merged({ ...main, ...fx, comments: [reviewed, approval] })).toBe(true);
+    }
+    expect((await run({ ...into, ...breaking })).lines).toContain("asks the maintainer about a breaking change");
+    const patch = { files: [...plain, changeset], repo: { [changeset]: '---\n"@malloy-publisher/server": patch\n---\n\nx\n' } };
+    expect(await merged({ ...main, ...patch })).toBe(true);
+  });
+  it("takes the maintainer's design approval on an issue for a breaking change", async () => {
+    for (const base of [main, into]) {
+      expect(await merged({ ...base, ...breaking, comments: [accepts("900")], body: `Text.\n\n${LINK}\n`, linked: { 900: design } })).toBe(true);
+    }
+  });
+  it("asks when the review marker does not name exactly the design comments linked", async () => {
+    const fx = { ...main, ...breaking, body: LINK, linked: { 900: design, 901: design } };
+    for (const marker of [reviewed, accepts("901"), accepts("900,901"), accepts("900, x"), accepts("")]) {
+      expect(await merged({ ...fx, comments: [marker] })).toBe(false);
+    }
+    const two = { ...fx, body: `${LINK}\n${LINK.replace("900", "901")}` };
+    expect(await merged({ ...two, comments: [accepts("900")] })).toBe(false);
+    expect(await merged({ ...two, comments: [accepts("901,900")] })).toBe(true);
+  });
+  it("counts a marker for our PR into main, and plan: and design: anywhere, only unedited from the maintainer's account", async () => {
+    const colleague = (c: object) => ({ ...c, author: { login: "colleague" } });
+    const edited = (c: object) => ({ ...c, includesCreatedEdit: true });
+    const plan = member(`<!-- review: pass @${HEAD} tier: high checks: ${ALWAYS_PASS} plan: records-only -->`);
+    const designed = { ...breaking, body: LINK, linked: { 900: design } };
+    for (const other of [colleague, edited]) {
+      expect(await merged({ ...main, files: OWNED, comments: [other(reviewed)] })).toBe(false);
+      expect(await merged({ ...main, files: ["packages/server/src/errors.ts"], comments: [reviewed, other(secReviewed)] })).toBe(false);
+      for (const base of [main, into]) {
+        expect(await merged({ ...base, files: ["docs/plans/0.99.0-plan.md"], comments: [other(plan), secReviewed] })).toBe(false);
+        expect(await merged({ ...base, ...designed, comments: [other(accepts("900"))] })).toBe(false);
+      }
+      expect(await merged({ ...into, files: plain, comments: [other(reviewed)] })).toBe(true);
+    }
+    // A colleague's fail still voids a pass.
+    const fail = colleague(member(`<!-- review: fail @${HEAD} -->`));
+    expect(await merged({ ...main, files: OWNED, comments: [reviewed, fail] })).toBe(false);
+  });
+  it("asks about every PR into a release branch that is not ours, except a clean sync", async () => {
+    const colleague = { author: { login: "colleague", is_bot: false } };
+    expect(await merged({ ...into, ...pureSync(), files: plain, ...colleague })).toBe(true);
+    for (const who of [colleague, { cross: true }, { author: { login: "app/dependabot", is_bot: true } }]) {
+      const r = await run({ ...into, files: plain, ...who });
+      expect(r.merges).toEqual([]);
+      expect(r.lines).toContain("a PR that is not ours");
+      expect(await merged({ ...into, files: plain, comments: [reviewed, approval], ...who })).toBe(true);
+      expect(await merged({ ...into, ...breaking, comments: [accepts("900")], body: LINK, linked: { 900: design }, ...who })).toBe(false);
+    }
+  });
+  it("takes one on a plan's merged PR, or the approval that plan merged on", async () => {
+    const plan = { number: 50, merged: true, baseRefName: "main", headRefOid: OLD, files: { nodes: [{ path: "docs/plans/0.99.0-plan.md" }] } };
+    const on = (body: string, pullRequest: unknown) => ({
+      ...main, ...breaking, comments: [accepts("900")], body: LINK, linked: { 900: { ...design, body, issue: { number: 50 }, pullRequest } },
+    });
+    const line = `Maintainer review (2026-12-22): approved at head ${OLD}`;
+    expect(await merged(on(design.body, plan))).toBe(true);
+    expect(await merged(on(line, plan))).toBe(true);
+    for (const other of [
+      { ...plan, merged: false }, { ...plan, baseRefName: "release/0.30" }, { ...plan, headRefOid: HEAD },
+      { ...plan, files: { nodes: [{ path: "docs/other.md" }] } },
+    ]) expect(await merged(on(line, other))).toBe(false);
+  });
+  it("refuses a design approval by another account, edited, hidden, reworded, on another issue or missing", async () => {
+    for (const change of [
+      { author: { ...kyle, databaseId: 1 } }, { author: null }, { isMinimized: true }, { lastEditedAt: "2026-12-23T00:00:00Z" },
+      { editor: { login: "x" } }, { body: "Looks good" }, { issue: { number: 51 } },
+    ]) {
+      expect(await merged({ ...main, ...breaking, comments: [accepts("900")], body: LINK, linked: { 900: { ...design, ...change } } })).toBe(false);
+    }
+    const fx = { ...main, ...breaking, comments: [accepts("900")] };
+    expect(await merged({ ...fx, body: LINK })).toBe(false);
+    // Every line must hold, one that is no link, or links another repository, included.
+    for (const body of [`${LINK}\nDesign approved: yes`, LINK.replace("malloydata/publisher", "other/repo"), `<!--\n${LINK}\n-->`]) {
+      expect(await merged({ ...fx, body, linked: { 900: design } })).toBe(false);
+    }
+  });
+  it("never takes a design approval for a changed access path", async () => {
+    const fx = { ...main, title: breaking.title, files: ACCESS, comments: [accepts("900"), secReviewed], body: LINK, linked: { 900: design } };
+    expect(await merged(fx)).toBe(false);
+  });
+  it("asks about a sync merge's own difference only", async () => {
+    const sync = { ...into, ...pureSync(), files: ACCESS, comments: [reviewedAt("high"), secReviewed] };
+    expect(await merged(sync)).toBe(true);
+    const extra = [{ file: ACCESS[0], status: "modified", patch: "@@ -1 +1 @@\n-a\n+b" }];
+    expect((await run({ ...sync, mergeExtra: extra })).lines).toContain("asks the maintainer about changed paths");
+  });
+  it("keeps the code owner's rule for a colleague, a fork and another bot", async () => {
+    for (const who of [{}, { cross: true, ...ours }, { author: { login: "app/dependabot", is_bot: true } }]) {
+      const held = await run({ checks: pass, files: OWNED, comments: [reviewed], ...who });
+      expect(held.merges).toEqual([]);
+      expect(held.lines).toContain("touches code-owned paths");
+      expect(await merged({ checks: pass, files: OWNED, comments: [approval], ...who })).toBe(true);
+    }
+    expect(await merged({ ...main, files: OWNED, author: { login: "app/publisher-agent-author", is_bot: true } })).toBe(true);
+  });
+  it("names both kinds of reason", () => {
+    expect(askReasons({ title: "feat!: x", changes: [{ file: ACCESS[0], status: "modified" }], tree: null }))
+      .toEqual({ breaking: ["feat!: x"], paths: ACCESS });
+  });
+});
+
 describe("the real CODEOWNERS", () => {
   it("parses and owns its own file", async () => {
     const text = await Bun.file(new URL("../../.github/CODEOWNERS", import.meta.url)).text();
@@ -1550,7 +1834,7 @@ describe("a sync merge is compared with a clean merge of its parents", () => {
     const r = await run({ ...into, ...pureSync(), mergeExtra: undone, comments: [reviewedAt("high")] });
     expect(r.merges).toEqual([]);
     expect(r.lines).toContain("security paths: scripts/release/merge-when-green.mjs");
-    const ok = await run({ ...into, ...pureSync(), mergeExtra: undone, comments: [reviewedAt("high"), secReviewed] });
+    const ok = await run({ ...into, ...pureSync(), mergeExtra: undone, comments: [reviewedAt("high"), secReviewed, approval] });
     expect(ok.merges[0][3]).toBe("--merge");
   });
 });
@@ -1742,7 +2026,7 @@ describe("a PR into main labelled cross-platform", () => {
   it("merges once the platform suite passed at the pinned head", async () => {
     const r = await run({ ...labelled, platform: { [HEAD]: [passed] } });
     expect(r.dispatches).toEqual([]);
-    expect(r.merges).toEqual([["pr", "merge", "7", "--squash", "--admin", "--match-head-commit", HEAD]]);
+    expect(r.merges).toEqual([["pr", "merge", "7", "--squash", "--admin", "--subject", "fix: x (#7)", "--match-head-commit", HEAD]]);
     expect(r.calls.some((c) => c[1]?.includes(`commits/${HEAD}/check-runs?check_name=`))).toBe(true);
   });
 
@@ -1764,6 +2048,28 @@ describe("a PR into main labelled cross-platform", () => {
     expect(r.merges).toEqual([]);
     expect(r.dispatches).toEqual([]);
     expect(r.lines).toContain(`failed at ${HEAD.slice(0, 10)}`);
+  });
+
+  it("merges without a Mac that never ran, naming it, but not without Windows or past a Mac failure", async () => {
+    const P = "Cross Platform Tests / ";
+    const at = (mac: object, win: object, platform: Fixture["platform"], more: Fixture = {}) =>
+      run({
+        ...labelled, ...more, platform, platformRuns: { ...more.platformRuns, 9: [osJob(P, "windows-latest", win), osJob(P, "macos-latest", mac)] },
+      }, { dryRun: true });
+    const failed: Fixture["platform"] = { [HEAD]: [["3", "completed", "failure"]] };
+    // Given up by GitHub; still queued, with no roll-up yet.
+    for (const r of [await at(lost, {}, failed), await at(queued, {}, {})]) {
+      expect(r.lines).toContain("would merge");
+      expect(r.lines).toContain("Windows passed at");
+      expect(r.lines).toContain("Macs unavailable, so not run: server (1/3)");
+    }
+    expect((await at(lost, lost, failed)).lines).toContain(`failed at ${HEAD.slice(0, 10)}`);
+    expect((await at({ conclusion: "failure" }, {}, failed)).lines).toContain(`failed at ${HEAD.slice(0, 10)}`);
+    // The Mac failed at an earlier head of the PR's branch, and got no machine since.
+    const earlier = await at(lost, {}, failed, {
+      earlierRuns: [{ id: 8, sha: OLD, branch: "fix/x" }], platformRuns: { 8: [osJob(P, "macos-latest", { conclusion: "failure" })] },
+    });
+    expect(earlier.lines).toContain(`failed at ${HEAD.slice(0, 10)}`);
   });
 
   it("does not count a pass at an older head", async () => {

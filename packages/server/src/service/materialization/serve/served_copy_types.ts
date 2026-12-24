@@ -16,6 +16,7 @@ import type { readPreparedQuery } from "../../model/ir/prepared_query";
 import type { Binding } from "../domain/binding";
 import type { LegDecline, ServedCopyDeclineCode } from "../domain/leg_decline";
 import type { ServedCopyProblemReason } from "../domain/source_decline";
+import type { JoinedTruncations } from "./served_copy";
 
 export type VirtualMap = Map<string, Map<string, string>>;
 
@@ -168,6 +169,12 @@ export interface Compiled {
       string,
       { zone: string | undefined; names: ReadonlySet<string> }
    >;
+   /**
+    * Each re-root's timestamp truncations cut in the query of a source it
+    * joins, by its `sourceID` ({@link JoinedTruncations}): restated, and
+    * read only in the zone they were cut in (`checkZonedColumns`).
+    */
+   joinedTruncations?: ReadonlyMap<string, readonly JoinedTruncations[]>;
    /**
     * The join_ones each table answers from stored columns (an inlined join,
     * {@link InlinedJoin}), by table path, each with the joined fields the

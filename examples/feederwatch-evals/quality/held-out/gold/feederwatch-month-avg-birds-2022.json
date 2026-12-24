@@ -19,5 +19,313 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-09",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:39:48Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "c8b3423e8b540318",
+  "query": "run: observations -> { where: season = 2022; group_by: observation_month is observation_date.month; aggregate: birds_per_checklist; order_by: birds_per_checklist desc; limit: 1 }\n-> { select: `name` is substr(cast(`observation_month`::date as string), 1, 7), `value` is `birds_per_checklist` }",
+  "costUsd": 0.27176760000000005,
+  "verdict": "confirmed",
+  "why": "February 2023 has the highest average, 42.97 birds per checklist against 42.59 in January 2023, the runner-up. Averaging one row per checklist gives the same value, and February still leads after very large checklists are removed; there are no duplicate, null or zero-count rows, and season 2022 covers 2022-11-01 to 2023-04-29.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: season = 2022; group_by: m is observation_date.month; aggregate: n is count(), birds_counted, checklist_count, birds_per_checklist, d1 is min(observation_date), d2 is max(observation_date); order_by: m }",
+    "shows": "Season 2022 holds exactly the six months November 2022 to April 2023, and February 2023 leads with 1,743,090 birds on 40,568 checklists (42.97).",
+    "rows": [
+     {
+      "m": "2022-11-01T00:00:00.000Z",
+      "n": 445807,
+      "birds_counted": 1492707,
+      "checklist_count": 42531,
+      "birds_per_checklist": 35.09691754249841,
+      "d1": "2022-11-01T00:00:00.000Z",
+      "d2": "2022-11-30T00:00:00.000Z"
+     },
+     {
+      "m": "2022-12-01T00:00:00.000Z",
+      "n": 504250,
+      "birds_counted": 1906905,
+      "checklist_count": 46263,
+      "birds_per_checklist": 41.218792555605994,
+      "d1": "2022-12-01T00:00:00.000Z",
+      "d2": "2022-12-31T00:00:00.000Z"
+     },
+     {
+      "m": "2023-01-01T00:00:00.000Z",
+      "n": 508104,
+      "birds_counted": 1983970,
+      "checklist_count": 46581,
+      "birds_per_checklist": 42.59182928661901,
+      "d1": "2023-01-01T00:00:00.000Z",
+      "d2": "2023-01-31T00:00:00.000Z"
+     },
+     {
+      "m": "2023-02-01T00:00:00.000Z",
+      "n": 460890,
+      "birds_counted": 1743090,
+      "checklist_count": 40568,
+      "birds_per_checklist": 42.96711693945967,
+      "d1": "2023-02-01T00:00:00.000Z",
+      "d2": "2023-02-28T00:00:00.000Z"
+     },
+     {
+      "m": "2023-03-01T00:00:00.000Z",
+      "n": 478479,
+      "birds_counted": 1618106,
+      "checklist_count": 39467,
+      "birds_per_checklist": 40.998961157422656,
+      "d1": "2023-03-01T00:00:00.000Z",
+      "d2": "2023-03-31T00:00:00.000Z"
+     },
+     {
+      "m": "2023-04-01T00:00:00.000Z",
+      "n": 445422,
+      "birds_counted": 1229561,
+      "checklist_count": 34194,
+      "birds_per_checklist": 35.95838451190267,
+      "d1": "2023-04-01T00:00:00.000Z",
+      "d2": "2023-04-29T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2022; group_by: checklist_id, species_code, observation_date, site_id; aggregate: n is count(), b is bird_count.sum(), nulls is count() { where: bird_count is null }, mx is bird_count.max() } -> { group_by: m is observation_date.month; aggregate: groups is count(), row_total is n.sum(), dup_groups is count() { where: n > 1 }, null_counts is nulls.sum(), birds is b.sum(), checklists is count(checklist_id), biggest is mx.max(), birds_over_500 is b.sum() { where: mx > 500 }, rows_over_500 is count() { where: mx > 500 }; order_by: m }",
+    "shows": "No species is repeated within a checklist and no count is null, so birds and checklists are not double-counted.",
+    "rows": [
+     {
+      "m": "2022-11-01T00:00:00.000Z",
+      "groups": 445807,
+      "row_total": 445807,
+      "dup_groups": 0,
+      "null_counts": 0,
+      "birds": 1492707,
+      "checklists": 42531,
+      "biggest": 1000,
+      "birds_over_500": 1798,
+      "rows_over_500": 2
+     },
+     {
+      "m": "2022-12-01T00:00:00.000Z",
+      "groups": 504250,
+      "row_total": 504250,
+      "dup_groups": 0,
+      "null_counts": 0,
+      "birds": 1906905,
+      "checklists": 46263,
+      "biggest": 2000,
+      "birds_over_500": 3000,
+      "rows_over_500": 2
+     },
+     {
+      "m": "2023-01-01T00:00:00.000Z",
+      "groups": 508104,
+      "row_total": 508104,
+      "dup_groups": 0,
+      "null_counts": 0,
+      "birds": 1983970,
+      "checklists": 46581,
+      "biggest": 1500,
+      "birds_over_500": 2500,
+      "rows_over_500": 2
+     },
+     {
+      "m": "2023-02-01T00:00:00.000Z",
+      "groups": 460890,
+      "row_total": 460890,
+      "dup_groups": 0,
+      "null_counts": 0,
+      "birds": 1743090,
+      "checklists": 40568,
+      "biggest": 1600,
+      "birds_over_500": 3900,
+      "rows_over_500": 4
+     },
+     {
+      "m": "2023-03-01T00:00:00.000Z",
+      "groups": 478479,
+      "row_total": 478479,
+      "dup_groups": 0,
+      "null_counts": 0,
+      "birds": 1618106,
+      "checklists": 39467,
+      "biggest": 2000,
+      "birds_over_500": 2600,
+      "rows_over_500": 2
+     },
+     {
+      "m": "2023-04-01T00:00:00.000Z",
+      "groups": 445422,
+      "row_total": 445422,
+      "dup_groups": 0,
+      "null_counts": 0,
+      "birds": 1229561,
+      "checklists": 34194,
+      "biggest": 600,
+      "birds_over_500": 1200,
+      "rows_over_500": 2
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: checklists -> { where: season = 2022; group_by: m is observation_date.month; aggregate: checklist_count, ids is count(checklist_id), avg_birds_per_checklist, under_1000 is birds_on_checklist.avg() { where: birds_on_checklist < 1000 }, under_500 is birds_on_checklist.avg() { where: birds_on_checklist < 500 }, big is birds_on_checklist.max(); order_by: m }",
+    "shows": "Averaging the per-checklist totals gives the same 42.967 for February, which stays highest when checklists of 1,000 or more, or 500 or more, birds are excluded.",
+    "rows": [
+     {
+      "m": "2022-11-01T00:00:00.000Z",
+      "checklist_count": 42531,
+      "ids": 42531,
+      "avg_birds_per_checklist": 35.09691754249841,
+      "under_1000": 35.07387726310839,
+      "under_500": 34.991722321512555,
+      "big": 1015
+     },
+     {
+      "m": "2022-12-01T00:00:00.000Z",
+      "checklist_count": 46263,
+      "ids": 46263,
+      "avg_birds_per_checklist": 41.218792555605994,
+      "under_1000": 41.152893365902166,
+      "under_500": 41.08764457896444,
+      "big": 2038
+     },
+     {
+      "m": "2023-01-01T00:00:00.000Z",
+      "checklist_count": 46581,
+      "ids": 46581,
+      "avg_birds_per_checklist": 42.59182928661901,
+      "under_1000": 42.537473968955965,
+      "under_500": 42.49659688674181,
+      "big": 1575
+     },
+     {
+      "m": "2023-02-01T00:00:00.000Z",
+      "checklist_count": 40568,
+      "ids": 40568,
+      "avg_birds_per_checklist": 42.96711693945967,
+      "under_1000": 42.9027757235123,
+      "under_500": 42.71587798683205,
+      "big": 1647
+     },
+     {
+      "m": "2023-03-01T00:00:00.000Z",
+      "checklist_count": 39467,
+      "ids": 39467,
+      "avg_birds_per_checklist": 40.998961157422656,
+      "under_1000": 40.946434905995034,
+      "under_500": 40.91675957834989,
+      "big": 2114
+     },
+     {
+      "m": "2023-04-01T00:00:00.000Z",
+      "checklist_count": 34194,
+      "ids": 34194,
+      "avg_birds_per_checklist": 35.95838451190267,
+      "under_1000": 35.95838451190267,
+      "under_500": 35.90149454534819,
+      "big": 780
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: observation_date >= @2022-11-01 and observation_date < @2023-05-01; group_by: season, m is observation_date.month; aggregate: checklist_count, birds_per_checklist; order_by: m, season }",
+    "shows": "Filtering by date from November 2022 to April 2023 instead of by season gives the same checklists and averages, all in season 2022.",
+    "rows": [
+     {
+      "season": 2022,
+      "m": "2022-11-01T00:00:00.000Z",
+      "checklist_count": 42531,
+      "birds_per_checklist": 35.09691754249841
+     },
+     {
+      "season": 2022,
+      "m": "2022-12-01T00:00:00.000Z",
+      "checklist_count": 46263,
+      "birds_per_checklist": 41.218792555605994
+     },
+     {
+      "season": 2022,
+      "m": "2023-01-01T00:00:00.000Z",
+      "checklist_count": 46581,
+      "birds_per_checklist": 42.59182928661901
+     },
+     {
+      "season": 2022,
+      "m": "2023-02-01T00:00:00.000Z",
+      "checklist_count": 40568,
+      "birds_per_checklist": 42.96711693945967
+     },
+     {
+      "season": 2022,
+      "m": "2023-03-01T00:00:00.000Z",
+      "checklist_count": 39467,
+      "birds_per_checklist": 40.998961157422656
+     },
+     {
+      "season": 2022,
+      "m": "2023-04-01T00:00:00.000Z",
+      "checklist_count": 34194,
+      "birds_per_checklist": 35.95838451190267
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season_label = \"2022-23\"; group_by: m is observation_date.month; aggregate: rows_n is count(), zero_rows is count() { where: bird_count <= 0 }, unmatched_species is count() { where: species.species_code is null }, us_ca_avg is bird_count.sum() { where: country = \"US\" or country = \"CA\" } / count(checklist_id) { where: country = \"US\" or country = \"CA\" }; order_by: m }",
+    "shows": "Filtering by the season label 2022-23 gives the same row counts, with no zero-count rows or unmatched species, and February still leads when only US and CA checklists are kept.",
+    "rows": [
+     {
+      "m": "2022-11-01T00:00:00.000Z",
+      "rows_n": 445807,
+      "zero_rows": 0,
+      "unmatched_species": 0,
+      "us_ca_avg": 35.105301550697696
+     },
+     {
+      "m": "2022-12-01T00:00:00.000Z",
+      "rows_n": 504250,
+      "zero_rows": 0,
+      "unmatched_species": 0,
+      "us_ca_avg": 41.22988580327018
+     },
+     {
+      "m": "2023-01-01T00:00:00.000Z",
+      "rows_n": 508104,
+      "zero_rows": 0,
+      "unmatched_species": 0,
+      "us_ca_avg": 42.60535756482138
+     },
+     {
+      "m": "2023-02-01T00:00:00.000Z",
+      "rows_n": 460890,
+      "zero_rows": 0,
+      "unmatched_species": 0,
+      "us_ca_avg": 42.978493562866866
+     },
+     {
+      "m": "2023-03-01T00:00:00.000Z",
+      "rows_n": 478479,
+      "zero_rows": 0,
+      "unmatched_species": 0,
+      "us_ca_avg": 41.01204208391431
+     },
+     {
+      "m": "2023-04-01T00:00:00.000Z",
+      "rows_n": 445422,
+      "zero_rows": 0,
+      "unmatched_species": 0,
+      "us_ca_avg": 35.954332689719735
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

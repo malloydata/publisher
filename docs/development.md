@@ -14,7 +14,7 @@ SPDX-License-Identifier: MIT
 | --- | --- | --- |
 | [Bun](https://bun.sh/) | ≥ 1.4.4 | Primary runtime + package manager |
 | [Node.js](https://nodejs.org/) | ≥ 20 | DuckDB postinstall scripts and the `npx @malloy-publisher/server` bin shebang |
-| [Python](https://www.python.org/) | ≥ 3.12 | Only to run the skills' Python tests (`bun run test:skills-python`) |
+| [Python](https://www.python.org/) | ≥ 3.11 | Only to run the skills' Python tests (`bun run test:skills-python`); CI runs them on 3.11.2 |
 | Java | ≥ 21 (Corretto recommended) | Only if you regenerate API clients via `bun run generate-api-types` |
 
 The repo ships a `.tool-versions` file compatible with [mise](https://mise.jdx.dev/) and

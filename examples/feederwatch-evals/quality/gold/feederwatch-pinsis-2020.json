@@ -17,5 +17,402 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-08",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:31:10Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "d769612940c534a4",
+  "query": "run: observations -> { where: season = 2020 and species.common_name = 'Pine Siskin' aggregate: birds_counted }\n-> { select: `value` is `birds_counted` }",
+  "costUsd": 0.2515916,
+  "verdict": "confirmed",
+  "why": "444,515 is the sum of valid Pine Siskin counts for season 2020, which the definitions name as 2020-21. The rows run from 2020-11-14 to 2021-04-30, with no null counts, no join fan-out, no duplicate checklist rows, no other Pine Siskin code and no implausible outliers.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: species.common_name ~ \"%iskin%\" group_by: species.common_name, species_code, species.latin_name, season aggregate: birds_counted, observation_count, checklist_count, first_d is min(observation_date), last_d is max(observation_date), mx is max(bird_count), nulls is count() { where: bird_count is null } }",
+    "shows": "Season 2020 Pine Siskin rows cover 2020-11-14 to 2021-04-30, all under one code (pinsis), with 46,528 rows on 46,528 distinct checklists and no null counts.",
+    "rows": [
+     {
+      "common_name": "Pine Siskin",
+      "species_code": "pinsis",
+      "latin_name": "Spinus pinus",
+      "season": 2020,
+      "birds_counted": 444515,
+      "observation_count": 46528,
+      "checklist_count": 46528,
+      "first_d": "2020-11-14T00:00:00.000Z",
+      "last_d": "2021-04-30T00:00:00.000Z",
+      "mx": 400,
+      "nulls": 0
+     },
+     {
+      "common_name": "Pine Siskin",
+      "species_code": "pinsis",
+      "latin_name": "Spinus pinus",
+      "season": 2023,
+      "birds_counted": 144075,
+      "observation_count": 21343,
+      "checklist_count": 21343,
+      "first_d": "2023-11-01T00:00:00.000Z",
+      "last_d": "2024-04-29T00:00:00.000Z",
+      "mx": 150,
+      "nulls": 0
+     },
+     {
+      "common_name": "Pine Siskin",
+      "species_code": "pinsis",
+      "latin_name": "Spinus pinus",
+      "season": 2021,
+      "birds_counted": 132299,
+      "observation_count": 18736,
+      "checklist_count": 18736,
+      "first_d": "2021-11-13T00:00:00.000Z",
+      "last_d": "2022-04-29T00:00:00.000Z",
+      "mx": 250,
+      "nulls": 0
+     },
+     {
+      "common_name": "Pine Siskin",
+      "species_code": "pinsis",
+      "latin_name": "Spinus pinus",
+      "season": 2022,
+      "birds_counted": 53209,
+      "observation_count": 8945,
+      "checklist_count": 8945,
+      "first_d": "2022-11-01T00:00:00.000Z",
+      "last_d": "2023-04-29T00:00:00.000Z",
+      "mx": 240,
+      "nulls": 0
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2020 and species_code = \"pinsis\" group_by: checklist_id aggregate: n is count(), b is birds_counted, mx is max(bird_count) } -> { aggregate: checklists is count(), obs_rows is n.sum(), dup_checklists is count() { where: n > 1 }, total is b.sum(), total_dedup is mx.sum() }",
+    "shows": "Filtering by species code without the species name and summing per checklist gives the same 444,515, and no checklist has more than one Pine Siskin row.",
+    "rows": [
+     {
+      "checklists": 46528,
+      "obs_rows": 46528,
+      "dup_checklists": 0,
+      "total": 444515,
+      "total_dedup": 444515
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2020 and species_code = \"pinsis\" group_by: site_id, observation_date aggregate: n is count(), b is birds_counted, mx is max(bird_count) } -> { aggregate: site_dates is count(), dup_site_dates is count() { where: n > 1 }, total is b.sum(), total_dedup is mx.sum() }",
+    "shows": "Only 38 of 46,490 site-dates have more than one checklist; keeping just the largest count for each would change the total by only 548, so repeat submissions do not inflate it materially.",
+    "rows": [
+     {
+      "site_dates": 46490,
+      "dup_site_dates": 38,
+      "total": 444515,
+      "total_dedup": 443967
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2020 and species_code = \"pinsis\" group_by: ym is observation_date.month, country aggregate: birds_counted, observation_count, mx is max(bird_count) }",
+    "shows": "The counts fall only in November 2020 to April 2021, and every month in that span has data.",
+    "rows": [
+     {
+      "ym": "2021-04-01T00:00:00.000Z",
+      "country": "US",
+      "birds_counted": 22821,
+      "observation_count": 4078,
+      "mx": 83
+     },
+     {
+      "ym": "2021-04-01T00:00:00.000Z",
+      "country": "CA",
+      "birds_counted": 9778,
+      "observation_count": 1105,
+      "mx": 240
+     },
+     {
+      "ym": "2021-03-01T00:00:00.000Z",
+      "country": "CA",
+      "birds_counted": 15961,
+      "observation_count": 1384,
+      "mx": 215
+     },
+     {
+      "ym": "2021-03-01T00:00:00.000Z",
+      "country": "PM",
+      "birds_counted": 2,
+      "observation_count": 1,
+      "mx": 2
+     },
+     {
+      "ym": "2021-03-01T00:00:00.000Z",
+      "country": "US",
+      "birds_counted": 46053,
+      "observation_count": 6685,
+      "mx": 95
+     },
+     {
+      "ym": "2021-02-01T00:00:00.000Z",
+      "country": "US",
+      "birds_counted": 62113,
+      "observation_count": 7080,
+      "mx": 240
+     },
+     {
+      "ym": "2021-02-01T00:00:00.000Z",
+      "country": "CA",
+      "birds_counted": 16619,
+      "observation_count": 1183,
+      "mx": 170
+     },
+     {
+      "ym": "2021-02-01T00:00:00.000Z",
+      "country": "PM",
+      "birds_counted": 2,
+      "observation_count": 1,
+      "mx": 2
+     },
+     {
+      "ym": "2021-01-01T00:00:00.000Z",
+      "country": "US",
+      "birds_counted": 88904,
+      "observation_count": 8810,
+      "mx": 200
+     },
+     {
+      "ym": "2021-01-01T00:00:00.000Z",
+      "country": "CA",
+      "birds_counted": 22925,
+      "observation_count": 1367,
+      "mx": 250
+     },
+     {
+      "ym": "2021-01-01T00:00:00.000Z",
+      "country": "PM",
+      "birds_counted": 2,
+      "observation_count": 1,
+      "mx": 2
+     },
+     {
+      "ym": "2020-12-01T00:00:00.000Z",
+      "country": "CA",
+      "birds_counted": 19708,
+      "observation_count": 1167,
+      "mx": 235
+     },
+     {
+      "ym": "2020-12-01T00:00:00.000Z",
+      "country": "XX",
+      "birds_counted": 1,
+      "observation_count": 1,
+      "mx": 1
+     },
+     {
+      "ym": "2020-12-01T00:00:00.000Z",
+      "country": "PM",
+      "birds_counted": 1,
+      "observation_count": 1,
+      "mx": 1
+     },
+     {
+      "ym": "2020-12-01T00:00:00.000Z",
+      "country": "US",
+      "birds_counted": 89366,
+      "observation_count": 8004,
+      "mx": 325
+     },
+     {
+      "ym": "2020-11-01T00:00:00.000Z",
+      "country": "US",
+      "birds_counted": 42181,
+      "observation_count": 5039,
+      "mx": 250
+     },
+     {
+      "ym": "2020-11-01T00:00:00.000Z",
+      "country": "CA",
+      "birds_counted": 8076,
+      "observation_count": 620,
+      "mx": 400
+     },
+     {
+      "ym": "2020-11-01T00:00:00.000Z",
+      "country": "PM",
+      "birds_counted": 2,
+      "observation_count": 1,
+      "mx": 2
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: species -> { where: common_name ~ \"%iskin%\" or latin_name ~ \"Spinus%\" or species_code = \"pinsis\" or species_level_code = \"pinsis\" group_by: species_code, common_name, latin_name, species_level_code aggregate: n is count() }",
+    "shows": "The species list has exactly one entry for Pine Siskin, with no subspecies or alternate code that the name filter would miss.",
+    "rows": [
+     {
+      "species_code": "amegfi",
+      "common_name": "American Goldfinch",
+      "latin_name": "Spinus tristis",
+      "species_level_code": "amegfi",
+      "n": 1
+     },
+     {
+      "species_code": "goldfi",
+      "common_name": "new world goldfinch sp.",
+      "latin_name": "Spinus sp. (goldfinch sp.)",
+      "species_level_code": null,
+      "n": 1
+     },
+     {
+      "species_code": "lesgol",
+      "common_name": "Lesser Goldfinch",
+      "latin_name": "Spinus psaltria",
+      "species_level_code": "lesgol",
+      "n": 1
+     },
+     {
+      "species_code": "spinus1",
+      "common_name": "Spinus sp.",
+      "latin_name": "Spinus sp.",
+      "species_level_code": null,
+      "n": 1
+     },
+     {
+      "species_code": "pinsis",
+      "common_name": "Pine Siskin",
+      "latin_name": "Spinus pinus",
+      "species_level_code": "pinsis",
+      "n": 1
+     },
+     {
+      "species_code": "blhsis1",
+      "common_name": "Black-headed Siskin",
+      "latin_name": "Spinus notatus",
+      "species_level_code": "blhsis1",
+      "n": 1
+     },
+     {
+      "species_code": "lawgol",
+      "common_name": "Lawrence's Goldfinch",
+      "latin_name": "Spinus lawrencei",
+      "species_level_code": "lawgol",
+      "n": 1
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2020 and species_code = \"pinsis\" group_by: bird_count aggregate: n is count() order_by: bird_count desc limit: 25 }",
+    "shows": "The largest single count is 400 and high counts are rare, so no impossible value drives the total.",
+    "rows": [
+     {
+      "bird_count": 400,
+      "n": 1
+     },
+     {
+      "bird_count": 325,
+      "n": 1
+     },
+     {
+      "bird_count": 250,
+      "n": 2
+     },
+     {
+      "bird_count": 240,
+      "n": 2
+     },
+     {
+      "bird_count": 235,
+      "n": 1
+     },
+     {
+      "bird_count": 223,
+      "n": 1
+     },
+     {
+      "bird_count": 215,
+      "n": 1
+     },
+     {
+      "bird_count": 200,
+      "n": 13
+     },
+     {
+      "bird_count": 190,
+      "n": 1
+     },
+     {
+      "bird_count": 187,
+      "n": 1
+     },
+     {
+      "bird_count": 181,
+      "n": 1
+     },
+     {
+      "bird_count": 173,
+      "n": 1
+     },
+     {
+      "bird_count": 170,
+      "n": 1
+     },
+     {
+      "bird_count": 164,
+      "n": 1
+     },
+     {
+      "bird_count": 163,
+      "n": 1
+     },
+     {
+      "bird_count": 162,
+      "n": 2
+     },
+     {
+      "bird_count": 161,
+      "n": 1
+     },
+     {
+      "bird_count": 160,
+      "n": 2
+     },
+     {
+      "bird_count": 159,
+      "n": 1
+     },
+     {
+      "bird_count": 150,
+      "n": 9
+     },
+     {
+      "bird_count": 145,
+      "n": 1
+     },
+     {
+      "bird_count": 144,
+      "n": 1
+     },
+     {
+      "bird_count": 140,
+      "n": 6
+     },
+     {
+      "bird_count": 138,
+      "n": 1
+     },
+     {
+      "bird_count": 136,
+      "n": 1
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

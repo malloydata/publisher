@@ -53,19 +53,36 @@ last sample, each with a golden a separate agent derives.
    Note each change and why.
 6. `R sample-logs keys`. A separate agent derives each golden on the truth
    model (eval.toml `[truth]` names where it is served), never on the
-   target, or marks the question as having two readings or no answer
+   target (with no truth model, on the model server), or says it has no answer
    (eval-import `reference/deriving-a-golden.md`). A question the data cannot
    answer, confirmed by two queries, gets a refusal as its golden and is
-   scored. Each new case gets its group by `collect_rules.split_for`
+   scored. A question whose term nobody defines gets every reading as its
+   golden, and the set's policy for an unclear question scores it. Each new case gets its group by `collect_rules.split_for`
    (`../reference/sizing-a-set.md`), the tag `from_logs`, and its id as its
-   family. It appends the cases to `<set>`, seals them, re-runs both
-   derivations on the truth model (`verify_goldens.py --promote`), and stores
-   each golden `verified` when the two agree, else `needs_review`
-   (`../reference/set-states.md`). Both derivations come from the same agent's
-   reply, so `verified` here means its two queries agree. It writes the new
-   `case`, `golden` and `case_ask` rows: load them like every other CSV. It
-   exits 3 when the turn runs out: run it again next turn. Never open
-   `new_cases.jsonl`.
+   family. It appends the cases to `<set>` and seals them. For the goldens
+   that rest on the model's definition, and for those with a term nobody
+   defines, it then asks the golden agent, in one more paid call for all of
+   them, for a query over the served model that answers each question (a
+   route), and runs each on the model server. Only that call sees the served
+   model, so a term it defines moves its golden to that field. A step whose
+   only such goldens have an undefined term pays for the call for them. On a
+   model that is not merged (your own uncommitted edits, say), nobody is
+   asked about those, nor about a golden that rests on the model with no
+   truth server to check it: it says why, and prints the commands to run
+   once the edits are merged. The goldens are kept as derived. Then an agent
+   that did not write a golden checks its value, one paid call for each, and
+   each golden is stored `verified` or `needs_review`, or stays `provisional`
+   when the check had no usable answer
+   (`../reference/set-states.md`; the steps are in eval-import
+   `reference/deriving-a-golden.md`). With no raw data that is enough, and
+   `verifiedBy` says the model gave the value. Where raw data and the model
+   differ, the golden goes to a person with both values. It prints how many
+   were verified and on what, how many went to review and why, and the command
+   that checks the rest later.
+   It writes the new `case`, `golden` and `case_ask` rows, and `spend` rows
+   for the routes and the checks: load them like every other CSV. It exits 3 when the turn
+   runs out: run it again next turn, and nothing is paid for twice. Never
+   open `new_cases.jsonl`.
 7. **Enough?** Fewer than 5 new questions, or a window the logs could not be
    read for: say so; the measurement goes on with the set as it is.
 8. `R end`. Logs unreadable: `R end --status stopped --reason

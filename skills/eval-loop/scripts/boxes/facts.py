@@ -192,7 +192,7 @@ def num(v: Any) -> float | None:
 
 def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) -> dict[str, dict[tuple, dict[str, Any]]]:
     """Every fact of a record, from its stored rows: table -> the row's key -> its fact columns. `read`
-    gives a table's stored rows (record.read_rows). `now` is the time to read an unfinished step at."""
+    gives a table's stored rows (record_io.read_rows). `now` is the time to read an unfinished step at."""
     out: dict[str, dict[tuple, dict[str, Any]]] = {t: {} for t in (*COLUMNS, *ITEM_KINDS, OWN_ROUTES)}
 
     def put(table: str, key: tuple, **cols: Any) -> None:
@@ -222,6 +222,14 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
     for it in read("measurement_item"):
         if it.get("median_ms") not in (None, ""):
             items.setdefault(it["run_id"], []).append(it)
+    # Each question a Scorecard scored, and each a Routes value was checked for: what it asks, and its golden.
+    asks_of = {(x["workload_id"], x["qid"]): pin_rules.asked(json.loads(x["item_json"]))
+               for x in read("workload_item") if x.get("item_json")}
+    wl_of = {**{c["scorecard_id"]: c.get("workload_id") for c in cards},
+             **{r["routes_id"]: r.get("workload_id") for r in routes}}
+    by_question: dict[str, dict[str, tuple[str, str]]] = {}
+    for vid, x in [*((v["scorecard_id"], v) for v in read("verdict")), *((x["routes_id"], x) for x in read("route"))]:
+        by_question.setdefault(vid, {})[x["qid"]] = (asks_of.get((wl_of.get(vid), x["qid"]), ""), x.get("golden_sha") or "")
     made, card_of, usable = {}, {}, {}
     for m in meas:
         r = m["run_id"]
@@ -231,7 +239,8 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
         card_of[r] = card["scorecard_id"] if card else None
         p50 = (totals.get(card_of[r] or "") or {}).get("p50_ms")
         usable[r] = measure_rules.usable_replay(m.get("kind"), m.get("status"), p50, r in voided)
-        read_routes = pin_rules.routes_read(card.get("routes_id"), card.get("subject_id"), routes) if card else None
+        read_routes = pin_rules.routes_read(card.get("routes_id"), card.get("subject_id"), routes,
+                                            by_question.get(card["scorecard_id"], {}), by_question) if card else None
         if read_routes and card and read_routes == card.get("routes_id"):
             out[OWN_ROUTES][(r,)] = {}
         put("measurement", (r,), made_by=made[r], voided=r in voided, scorecard_id=card_of[r], facts_pending=False,
@@ -347,6 +356,13 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
         elif m.get("selection") in (None, "", "all") and (m.get("status") or "complete") == "complete":
             alone[(m.get("workflow_run_id") or "", f"alone:{r}")] = r
             tries_of[(m.get("workflow_run_id") or "", f"alone:{r}")] = {r: [r]}
+    # The questions each check took out of its counts: their golden went to review after the answers.
+    aside: dict[str, set[str]] = {}
+    for i in read("comparison_item"):
+        if i.get("why") == compare_rules.GOLDEN_GONE:
+            aside.setdefault(i["comparison_id"], set()).add(i["qid"])
+    gone = {(c["workflow_run_id"], str(int(float(c["check_n"])))): aside.get(c.get("comparison_id") or "", set())
+            for c in read("check")}
     check_counts: dict[tuple[str, str], dict[str, Any]] = {}
     results: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
     for (wf, n), tries in tries_of.items():
@@ -355,6 +371,11 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
         for q in sorted({q for t in merged for q in t}):
             got = compare_rules.check_reading([t[q]["outcome"] if q in t else None for t in merged])
             split = next((t[q].get("split") for t in merged if q in t and t[q].get("split")), None)
+            if q in gone.get((wf, n), ()):   # its row stays, with no reading: it is in no count
+                put(CHECK_ITEM[0], (f"{wf}|{n}", q), check_key=f"{wf}|{n}", workflow_run_id=wf, check_n=n, qid=q,
+                    run_id=None, split=split, target=by_run[next(iter(tries.values()))[0]].get("target"),
+                    tries=0, right_tries=0, reading=None)
+                continue
             count[{"every": "right_every", "some": "right_some", "no_try": "right_none", "none": "no_reading"}[got["reading"]]] += 1
             lone = alone.get((wf, n))
             put(CHECK_ITEM[0], (lone or f"{wf}|{n}", q), check_key=lone or f"{wf}|{n}", workflow_run_id=wf,

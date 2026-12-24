@@ -1505,31 +1505,71 @@ function secretStatementAt(words: string[], w: number): string | undefined {
  * pass a prefix check for `…/dir/` and read `…/other/`.
  */
 export function remotePathHasDotSegment(value: string): boolean {
-   // Each URL is read to the end of the text, not to the next space or
-   // quote: a string token's value is the whole literal (its doubled quotes
-   // unescaped), and a store reads a space or a quote as part of a name.
-   for (const match of value.matchAll(/([a-z][a-z0-9+.-]*):\/\//gi)) {
-      let rest = value
-         .slice(match.index + match[0].length)
-         .replace(/^[^/?#\\]*/, "");
-      // Only HTTP gives `?` and `#` their meaning; elsewhere they are a name.
-      if (/^https?$/i.test(match[1])) rest = rest.replace(/[?#].*$/s, "");
-      // Each valid `%XX` escape decoded on its own, so an invalid one
-      // elsewhere (`%zz`, a trailing `%`) cannot keep the rest encoded.
-      const decoded = rest.replace(/%[0-9a-fA-F]{2}/g, (escape) =>
-         String.fromCharCode(parseInt(escape.slice(1), 16)),
-      );
-      if (
-         [rest, decoded].some((text) =>
-            text
-               .split(/[/\\]/)
-               .some((segment) => segment === "." || segment === ".."),
-         )
-      ) {
+   // One pass, linear in the text. Each URL is read to the end of the text,
+   // not to the next space or quote: a string token's value is the whole
+   // literal (its doubled quotes unescaped), and a store reads a space or a
+   // quote as part of a name. A path that has begun therefore stays open, with
+   // any later URL inside it. Only HTTP gives `?` and `#` their meaning, and
+   // they end its path; elsewhere they are part of a name.
+   let schemeStart = -1; // the first letter of the scheme characters before `i`
+   let hostStart = -1; // of the last URL seen, which `urlIsHttp` describes
+   let urlIsHttp = false;
+   let hostIsHttp = false;
+   let inHost = false;
+   let inHttpPath = false;
+   let inOtherPath = false;
+   for (let i = 0; i < value.length; i++) {
+      if (i === hostStart) {
+         inHost = true;
+         hostIsHttp = urlIsHttp;
+      }
+      const c = value[i];
+      if (/[a-z]/i.test(c)) {
+         if (schemeStart < 0) schemeStart = i;
+         continue;
+      }
+      if (/[0-9+.-]/.test(c)) continue;
+      if (c === ":" && schemeStart >= 0 && value.startsWith("//", i + 1)) {
+         hostStart = i + 3;
+         urlIsHttp =
+            i - schemeStart <= 5 &&
+            /^https?$/i.test(value.slice(schemeStart, i));
+      }
+      schemeStart = -1;
+      if (/[/\\?#]/.test(c)) {
+         if (c === "?" || c === "#") inHttpPath = false;
+         else if (inHost && hostIsHttp) inHttpPath = true;
+         if (inHost && !hostIsHttp) inOtherPath = true;
+         inHost = false;
+      }
+      if (!inHttpPath && !inOtherPath) continue;
+      const separator = pathSeparatorLength(value, i);
+      if (separator === 0) continue;
+      const after = afterDotSegment(value, i + separator);
+      if (after === undefined) continue;
+      if (after === value.length || pathSeparatorLength(value, after) > 0) {
          return true;
       }
+      if (inHttpPath && /[?#]/.test(value[after])) return true;
    }
    return false;
+}
+
+/** The length of the `/` or `\\` at `i`, percent-encoded or not; 0 when there is none. */
+function pathSeparatorLength(value: string, i: number): number {
+   if (value[i] === "/" || value[i] === "\\") return 1;
+   return /^%(2f|5c)$/i.test(value.slice(i, i + 3)) ? 3 : 0;
+}
+
+/** Where the one or two dots at `i`, percent-encoded or not, end; undefined when there are none, or more. */
+function afterDotSegment(value: string, i: number): number | undefined {
+   let dots = 0;
+   for (;;) {
+      if (value[i] === ".") i += 1;
+      else if (/^%2e$/i.test(value.slice(i, i + 3))) i += 3;
+      else return dots === 1 || dots === 2 ? i : undefined;
+      if (++dots > 2) return undefined;
+   }
 }
 
 export function refusedOnLockedInstance(
@@ -1564,8 +1604,14 @@ export function refusedOnLockedInstance(
    );
    if (codeSchema) return `'${codeSchema}'`;
    const codeWords: string[] = [];
+   let previous: Token | undefined; // the last token before `token` that is no comment
+   let current: Token | undefined;
    for (let t = 0; t < tokens.length; t++) {
       const token = tokens[t];
+      if (token.kind !== "comment") {
+         previous = current;
+         current = token;
+      }
       if (
          (token.kind === "string" || token.kind === "word") &&
          remotePathHasDotSegment(token.value)
@@ -1588,11 +1634,9 @@ export function refusedOnLockedInstance(
       if (token.kind !== "word") continue;
       codeWords.push(token.value);
       if (!callsParsed && isRefusedOnlyAsCall(token.value)) {
-         const next = tokens.slice(t + 1).find((x) => x.kind !== "comment");
-         const previous = tokens
-            .slice(0, t)
-            .reverse()
-            .find((x) => x.kind !== "comment");
+         let n = t + 1;
+         while (tokens[n]?.kind === "comment") n++;
+         const next = tokens[n];
          if (
             (next?.kind === "punct" && next.value === "(") ||
             (previous?.kind === "word" &&

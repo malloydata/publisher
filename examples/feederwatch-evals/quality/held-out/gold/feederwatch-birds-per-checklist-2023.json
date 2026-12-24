@@ -17,5 +17,162 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-08",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:37:53Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "fd5ee499dbcbe712",
+  "query": "run: observations -> { where: season = 2023; aggregate: birds_per_checklist }\n-> { select: `value` is `birds_per_checklist` }",
+  "costUsd": 0.2671908,
+  "verdict": "confirmed",
+  "why": "Season 2023 has 8,739,298 birds on 233,750 distinct checklists, which is 37.39 per checklist. The model documents this measure as valid rows only, with checklists that have no valid row left out, and I found no duplicates, nulls or date errors that change it.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: checklists -> { where: season = 2023; aggregate: rows_n is count(), ids is count(checklist_id), avg_birds_per_checklist, total is birds_on_checklist.sum(), med_max is birds_on_checklist.max(), null_birds is count() { where: birds_on_checklist is null } }",
+    "shows": "Averaging one-row-per-checklist totals in the checklists source gives the same 37.387, over 233,750 unique checklists and 8,739,298 birds.",
+    "rows": [
+     {
+      "rows_n": 233750,
+      "ids": 233750,
+      "avg_birds_per_checklist": 37.38737112299465,
+      "total": 8739298,
+      "med_max": 1020,
+      "null_birds": 0
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023; aggregate: n is count(), chk_species is count(concat(checklist_id, \"|\", species_code)), checklists is checklist_count, birds is birds_counted, null_birds is count() { where: bird_count is null }, nonpos_birds is count() { where: bird_count <= 0 }, null_chk is count() { where: checklist_id is null }, null_species is count() { where: species_code is null }, max_birds is bird_count.max(), over500 is count() { where: bird_count >= 500 }, birds_over500 is birds_counted { where: bird_count >= 500 } }",
+    "shows": "Season 2023 has no null or non-positive counts and no null checklist or species codes; the largest count is 1,000, and the 5 rows of 500 or more hold only 3,250 birds.",
+    "rows": [
+     {
+      "n": 2566366,
+      "chk_species": 2566366,
+      "checklists": 233750,
+      "birds": 8739298,
+      "null_birds": 0,
+      "nonpos_birds": 0,
+      "null_chk": 0,
+      "null_species": 0,
+      "max_birds": 1000,
+      "over500": 5,
+      "birds_over500": 3250
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: observation_date >= @2023-10-01 and observation_date < @2024-07-01; group_by: season, season_label, m is observation_date.month; aggregate: n is count(), checklist_count, birds_counted, birds_per_checklist; order_by: season, m }",
+    "shows": "Every row dated October 2023 to June 2024 falls in season 2023, labelled 2023-24, across November to April, and the monthly birds and checklists add up to the season totals.",
+    "rows": [
+     {
+      "season": 2023,
+      "season_label": "2023-24",
+      "m": "2023-11-01T00:00:00.000Z",
+      "n": 400865,
+      "checklist_count": 41773,
+      "birds_counted": 1264879,
+      "birds_per_checklist": 30.27982189452517
+     },
+     {
+      "season": 2023,
+      "season_label": "2023-24",
+      "m": "2023-12-01T00:00:00.000Z",
+      "n": 432578,
+      "checklist_count": 43292,
+      "birds_counted": 1529507,
+      "birds_per_checklist": 35.33001478333179
+     },
+     {
+      "season": 2023,
+      "season_label": "2023-24",
+      "m": "2024-01-01T00:00:00.000Z",
+      "n": 479695,
+      "checklist_count": 43911,
+      "birds_counted": 1904084,
+      "birds_per_checklist": 43.36234656464212
+     },
+     {
+      "season": 2023,
+      "season_label": "2023-24",
+      "m": "2024-02-01T00:00:00.000Z",
+      "n": 427262,
+      "checklist_count": 38521,
+      "birds_counted": 1547200,
+      "birds_per_checklist": 40.1651047480595
+     },
+     {
+      "season": 2023,
+      "season_label": "2023-24",
+      "m": "2024-03-01T00:00:00.000Z",
+      "n": 458124,
+      "checklist_count": 37658,
+      "birds_counted": 1496673,
+      "birds_per_checklist": 39.743826013064954
+     },
+     {
+      "season": 2023,
+      "season_label": "2023-24",
+      "m": "2024-04-01T00:00:00.000Z",
+      "n": 367842,
+      "checklist_count": 28595,
+      "birds_counted": 996955,
+      "birds_per_checklist": 34.86466165413534
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023; group_by: checklist_id, species_code; aggregate: n is count(), b is birds_counted, mx is bird_count.max() } -> { aggregate: pairs is count(), dup_pairs is count() { where: n > 1 }, total is b.sum(), total_dedup is mx.sum(), chk is count(checklist_id) }",
+    "shows": "No checklist and species pair repeats, so no species count is added twice within a checklist.",
+    "rows": [
+     {
+      "pairs": 2566366,
+      "dup_pairs": 0,
+      "total": 8739298,
+      "total_dedup": 8739298,
+      "chk": 233750
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: checklists -> { where: season = 2023; group_by: site_id, observation_date; aggregate: n is count(), birds is birds_on_checklist.sum() } -> { group_by: n; aggregate: site_dates is count(), total is birds.sum(); order_by: n }",
+    "shows": "Only 332 of 233,400 site and start-date pairs have more than one checklist, too few to change the average materially.",
+    "rows": [
+     {
+      "n": 1,
+      "site_dates": 233068,
+      "total": 8718744
+     },
+     {
+      "n": 2,
+      "site_dates": 326,
+      "total": 19760
+     },
+     {
+      "n": 3,
+      "site_dates": 4,
+      "total": 284
+     },
+     {
+      "n": 4,
+      "site_dates": 1,
+      "total": 19
+     },
+     {
+      "n": 14,
+      "site_dates": 1,
+      "total": 491
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

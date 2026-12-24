@@ -25,7 +25,7 @@ per second), and storage by the GB-month. A query the warehouse answers costs
 nothing in the lake.
 
 The read forecast (`read_forecast`) is measured, not modeled, wherever it
-can be: see reference/optimization-loop.md, "Forecasting a table's speed".
+can be: see reference/query-performance.md, "4b. Simulate, before building".
 """
 from __future__ import annotations
 
@@ -38,8 +38,7 @@ DAY_S = 86_400
 
 # The price card: every `[performance]` input that prices a query, a build or
 # a stored byte, or bounds an option, as (column, type, allowed values). It is
-# the price card columns of record.py's `workflow` row, and the local
-# optimization package's price_card.csv; reference/latency-data.md gives each
+# the price card columns of record.py's `workflow` row; reference/latency-data.md gives each
 # its unit and what null means.
 PRICE_CARD: tuple[tuple[str, str, tuple[str, ...] | None], ...] = (
     ("warehouse_billing", "varchar", (*BILLINGS, "")),
@@ -89,12 +88,14 @@ DIALECT_NAMES = {"duckdb": "DuckDB", "motherduck": "MotherDuck", "ducklake": "Du
                  "sqlserver": "SQL Server", "bigquery": "BigQuery"}
 
 
-def not_priced_note(dialects: set[str] | None) -> str | None:
-    """Why the warehouse is not priced at list prices: every connection the
-    model reads has a known dialect, and none is one LIST_PRICES knows. None
-    when one is, or when a dialect is unknown (then BigQuery is assumed, as
-    before: the list is the only price there is)."""
-    if not dialects or None in dialects or any(d in LIST_PRICE_DIALECTS for d in dialects):
+def not_priced_note(dialects: set[str | None] | None) -> str | None:
+    """Why the warehouse is not priced at list prices: a connection the model
+    reads is of a type nobody could read, or every type is known and none is
+    one LIST_PRICES knows. None when the list applies. An unknown type is
+    never assumed to be BigQuery: its bytes are reported, not dollars."""
+    if not dialects or None in dialects:
+        return "not priced (no publisher.config.json found names the type of every connection the model reads)"
+    if any(d in LIST_PRICE_DIALECTS for d in dialects):
         return None
     names = ", ".join(DIALECT_NAMES.get(d, d) for d in sorted(dialects))
     return f"not priced ({names}: no list price)"
@@ -106,7 +107,7 @@ def with_list_prices(obj: dict[str, Any], dialects: set[str | None] | None = Non
     then, on a warehouse billed by bytes, the per-byte price, the per-query
     minimum and the storage price. The list is BigQuery's, so a warehouse
     billed by time or a fixed fee gets none of it, and neither does a model
-    whose connections' `dialects` are all known and none is BigQuery: its
+    whose connections' `dialects` are not known, or none is BigQuery: its
     unset prices stay unset, its dollars null, and `not_priced` says why
     (not_priced_note). A price the
     set gives wins. The lake's prices have no public list: an unset one stays
@@ -388,7 +389,8 @@ def read_forecast(table: dict[str, Any], row: dict[str, Any],
     4. `unmeasured large table`: anything else (a large rollup, a rollup
        whose count failed, or a stored copy whose rows nobody counted). The forecast is the live time, no
        gain, with a band from the small-table time to 30 times live: count
-       its rows (`simulate --count-rows`), or build it and measure.
+       its rows (`simulate --count-rows`), or build it and measure. An
+       unknown is not "no gain": `cannot_tell` says what is missing.
     """
     m = next((m for m in measurements(obj, row) if measured_here(m, table)), None)
     if m:
@@ -413,7 +415,12 @@ def read_forecast(table: dict[str, Any], row: dict[str, Any],
     # "Today" includes the runs the warehouse's cache answers, so no gain is
     # today's time, not the uncached one.
     live = row.get("today_ms", row["median_ms"])
-    return {"ms": live, "low": min(lo, live), "high": live * 30,
+    name = table.get("name") or f"the {table.get('kind')} of {table.get('source')}"
+    missing = (f"no replay has timed {name}, which holds {rows:,.0f} rows: build it and replay it" if rows is not None
+               else f"the rows of {name} are not known: "
+                    + ("the count failed" if table.get("rows_count_failed") else "simulate --count-rows counts them"))
+    return {"cannot_tell": missing,
+            "ms": live, "low": min(lo, live), "high": live * 30,
             "method": "unmeasured large table: no gain assumed until a build is measured"
                       + ("" if rows is not None else " (rows unknown: the count failed)"
                          if table.get("rows_count_failed") else " (rows unknown)")}

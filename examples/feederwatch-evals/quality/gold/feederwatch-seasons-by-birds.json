@@ -43,5 +43,379 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-09",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:34:20Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "5fc20f32a7c7ab40",
+  "query": "run: observations -> { where: season >= 2020 and season <= 2023 group_by: season aggregate: birds_counted order_by: birds_counted desc }\n-> { select: `name` is concat(substr(cast(`season` as string), 1, 4), '-', substr(cast(`season` + 1 as string), 3, 2)), `value` is `birds_counted`; order_by: `value` desc }",
+  "costUsd": 0.3085082,
+  "verdict": "confirmed",
+  "why": "The query sums bird counts on valid rows by season for exactly the four seasons asked, labels them correctly and ranks them most first. No duplicate species-on-checklist rows, null counts, join fan-out or missing months were found, and the totals match an independent recomputation.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { group_by: season, season_label aggregate: n is count(), s is bird_count.sum(), mx is bird_count.max(), nulls is count() { where: bird_count is null }, neg is count() { where: bird_count < 0 }, d0 is observation_date.min(), d1 is observation_date.max(), checklist_count, big is bird_count.sum() { where: bird_count >= 1000 } order_by: season }",
+    "shows": "The data holds only seasons 2020 to 2023, whose labels match the answer's names, with no null or negative counts and a largest single count of 5,000, so no impossible outlier drives the totals.",
+    "rows": [
+     {
+      "season": 2020,
+      "season_label": "2020-21",
+      "n": 2940981,
+      "s": 10804099,
+      "mx": 5000,
+      "nulls": 0,
+      "neg": 0,
+      "d0": "2020-11-07T00:00:00.000Z",
+      "d1": "2021-04-30T00:00:00.000Z",
+      "checklist_count": 253167,
+      "big": 16500
+     },
+     {
+      "season": 2021,
+      "season_label": "2021-22",
+      "n": 2635275,
+      "s": 9802457,
+      "mx": 5000,
+      "nulls": 0,
+      "neg": 0,
+      "d0": "2021-11-12T00:00:00.000Z",
+      "d1": "2022-10-31T00:00:00.000Z",
+      "checklist_count": 234659,
+      "big": 23500
+     },
+     {
+      "season": 2022,
+      "season_label": "2022-23",
+      "n": 2842952,
+      "s": 9974339,
+      "mx": 2000,
+      "nulls": 0,
+      "neg": 0,
+      "d0": "2022-11-01T00:00:00.000Z",
+      "d1": "2023-04-29T00:00:00.000Z",
+      "checklist_count": 249604,
+      "big": 11100
+     },
+     {
+      "season": 2023,
+      "season_label": "2023-24",
+      "n": 2566366,
+      "s": 8739298,
+      "mx": 1000,
+      "nulls": 0,
+      "neg": 0,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z",
+      "checklist_count": 233750,
+      "big": 1000
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: observation_date >= @2020-10-01 and observation_date < @2024-10-01 group_by: m is observation_date.month, season aggregate: n is count(), s is bird_count.sum() order_by: m }",
+    "shows": "Every season covers all six months from November to April and lines up with its dates, apart from 8 rows (52 birds) dated October 2022 in season 2021, too few to affect the ranking.",
+    "rows": [
+     {
+      "m": "2020-11-01T00:00:00.000Z",
+      "season": 2020,
+      "n": 340006,
+      "s": 1189699
+     },
+     {
+      "m": "2020-12-01T00:00:00.000Z",
+      "season": 2020,
+      "n": 545710,
+      "s": 2119460
+     },
+     {
+      "m": "2021-01-01T00:00:00.000Z",
+      "season": 2020,
+      "n": 607535,
+      "s": 2477986
+     },
+     {
+      "m": "2021-02-01T00:00:00.000Z",
+      "season": 2020,
+      "n": 535609,
+      "s": 2176005
+     },
+     {
+      "m": "2021-03-01T00:00:00.000Z",
+      "season": 2020,
+      "n": 534176,
+      "s": 1793047
+     },
+     {
+      "m": "2021-04-01T00:00:00.000Z",
+      "season": 2020,
+      "n": 377945,
+      "s": 1047902
+     },
+     {
+      "m": "2021-11-01T00:00:00.000Z",
+      "season": 2021,
+      "n": 278178,
+      "s": 956413
+     },
+     {
+      "m": "2021-12-01T00:00:00.000Z",
+      "season": 2021,
+      "n": 427542,
+      "s": 1629378
+     },
+     {
+      "m": "2022-01-01T00:00:00.000Z",
+      "season": 2021,
+      "n": 566532,
+      "s": 2375504
+     },
+     {
+      "m": "2022-02-01T00:00:00.000Z",
+      "season": 2021,
+      "n": 470002,
+      "s": 1931991
+     },
+     {
+      "m": "2022-03-01T00:00:00.000Z",
+      "season": 2021,
+      "n": 477756,
+      "s": 1712170
+     },
+     {
+      "m": "2022-04-01T00:00:00.000Z",
+      "season": 2021,
+      "n": 415257,
+      "s": 1196949
+     },
+     {
+      "m": "2022-10-01T00:00:00.000Z",
+      "season": 2021,
+      "n": 8,
+      "s": 52
+     },
+     {
+      "m": "2022-11-01T00:00:00.000Z",
+      "season": 2022,
+      "n": 445807,
+      "s": 1492707
+     },
+     {
+      "m": "2022-12-01T00:00:00.000Z",
+      "season": 2022,
+      "n": 504250,
+      "s": 1906905
+     },
+     {
+      "m": "2023-01-01T00:00:00.000Z",
+      "season": 2022,
+      "n": 508104,
+      "s": 1983970
+     },
+     {
+      "m": "2023-02-01T00:00:00.000Z",
+      "season": 2022,
+      "n": 460890,
+      "s": 1743090
+     },
+     {
+      "m": "2023-03-01T00:00:00.000Z",
+      "season": 2022,
+      "n": 478479,
+      "s": 1618106
+     },
+     {
+      "m": "2023-04-01T00:00:00.000Z",
+      "season": 2022,
+      "n": 445422,
+      "s": 1229561
+     },
+     {
+      "m": "2023-11-01T00:00:00.000Z",
+      "season": 2023,
+      "n": 400865,
+      "s": 1264879
+     },
+     {
+      "m": "2023-12-01T00:00:00.000Z",
+      "season": 2023,
+      "n": 432578,
+      "s": 1529507
+     },
+     {
+      "m": "2024-01-01T00:00:00.000Z",
+      "season": 2023,
+      "n": 479695,
+      "s": 1904084
+     },
+     {
+      "m": "2024-02-01T00:00:00.000Z",
+      "season": 2023,
+      "n": 427262,
+      "s": 1547200
+     },
+     {
+      "m": "2024-03-01T00:00:00.000Z",
+      "season": 2023,
+      "n": 458124,
+      "s": 1496673
+     },
+     {
+      "m": "2024-04-01T00:00:00.000Z",
+      "season": 2023,
+      "n": 367842,
+      "s": 996955
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season >= 2020 and season <= 2023 group_by: season, bird_count aggregate: n is count() } -> { group_by: season aggregate: n_rows is n.sum(), hand_total is sum(bird_count * n), total_without_100plus is sum(bird_count * n) { where: bird_count < 100 } order_by: hand_total desc }",
+    "shows": "Multiplying each distinct count value by its number of rows gives the same four totals, and the order is unchanged when counts of 100 or more are left out.",
+    "rows": [
+     {
+      "season": 2020,
+      "n_rows": 2940981,
+      "hand_total": 10804099,
+      "total_without_100plus": 10586333
+     },
+     {
+      "season": 2022,
+      "n_rows": 2842952,
+      "hand_total": 9974339,
+      "total_without_100plus": 9805522
+     },
+     {
+      "season": 2021,
+      "n_rows": 2635275,
+      "hand_total": 9802457,
+      "total_without_100plus": 9569776
+     },
+     {
+      "season": 2023,
+      "n_rows": 2566366,
+      "hand_total": 8739298,
+      "total_without_100plus": 8668364
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2021 and observation_date < @2022-02-01 group_by: checklist_id, species_code aggregate: n is count(), s is bird_count.sum(), m is bird_count.max() } -> { aggregate: pairs is count(), rows_all is n.sum(), dup_pairs is count() { where: n > 1 }, total is s.sum(), dedup_total is m.sum() }",
+    "shows": "Season 2021 before February has no repeated checklist and species pair, and its total is 4,961,295.",
+    "rows": [
+     {
+      "pairs": 1272252,
+      "rows_all": 1272252,
+      "dup_pairs": 0,
+      "total": 4961295,
+      "dedup_total": 4961295
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2021 and observation_date >= @2022-02-01 group_by: checklist_id, species_code aggregate: n is count(), s is bird_count.sum(), m is bird_count.max() } -> { aggregate: pairs is count(), rows_all is n.sum(), dup_pairs is count() { where: n > 1 }, total is s.sum(), dedup_total is m.sum() }",
+    "shows": "Season 2021 from February on has no repeated pair, and its 4,841,162 birds bring the season to 9,802,457.",
+    "rows": [
+     {
+      "pairs": 1363023,
+      "rows_all": 1363023,
+      "dup_pairs": 0,
+      "total": 4841162,
+      "dedup_total": 4841162
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2022 and observation_date < @2023-02-01 group_by: checklist_id, species_code aggregate: n is count(), s is bird_count.sum(), m is bird_count.max() } -> { aggregate: pairs is count(), rows_all is n.sum(), dup_pairs is count() { where: n > 1 }, total is s.sum(), dedup_total is m.sum() }",
+    "shows": "Season 2022 before February has no repeated checklist and species pair, and its total is 5,383,582.",
+    "rows": [
+     {
+      "pairs": 1458161,
+      "rows_all": 1458161,
+      "dup_pairs": 0,
+      "total": 5383582,
+      "dedup_total": 5383582
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2022 and observation_date >= @2023-02-01 group_by: checklist_id, species_code aggregate: n is count(), s is bird_count.sum(), m is bird_count.max() } -> { aggregate: pairs is count(), rows_all is n.sum(), dup_pairs is count() { where: n > 1 }, total is s.sum(), dedup_total is m.sum() }",
+    "shows": "Season 2022 from February on has no repeated pair, and its 4,590,757 birds bring the season to 9,974,339.",
+    "rows": [
+     {
+      "pairs": 1384791,
+      "rows_all": 1384791,
+      "dup_pairs": 0,
+      "total": 4590757,
+      "dedup_total": 4590757
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2020 and observation_date < @2021-02-01 group_by: checklist_id, species_code aggregate: n is count(), s is bird_count.sum(), m is bird_count.max() } -> { aggregate: pairs is count(), rows_all is n.sum(), dup_pairs is count() { where: n > 1 }, total is s.sum(), dedup_total is m.sum() }",
+    "shows": "Season 2020 before February has no repeated checklist and species pair, and its total is 5,787,145.",
+    "rows": [
+     {
+      "pairs": 1493251,
+      "rows_all": 1493251,
+      "dup_pairs": 0,
+      "total": 5787145,
+      "dedup_total": 5787145
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2020 and observation_date >= @2021-02-01 group_by: checklist_id, species_code aggregate: n is count(), s is bird_count.sum(), m is bird_count.max() } -> { aggregate: pairs is count(), rows_all is n.sum(), dup_pairs is count() { where: n > 1 }, total is s.sum(), dedup_total is m.sum() }",
+    "shows": "Season 2020 from February on has no repeated pair, and its 5,016,954 birds bring the season to 10,804,099.",
+    "rows": [
+     {
+      "pairs": 1447730,
+      "rows_all": 1447730,
+      "dup_pairs": 0,
+      "total": 5016954,
+      "dedup_total": 5016954
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023 and observation_date < @2024-02-01 group_by: checklist_id, species_code aggregate: n is count(), s is bird_count.sum(), m is bird_count.max() } -> { aggregate: pairs is count(), rows_all is n.sum(), dup_pairs is count() { where: n > 1 }, total is s.sum(), dedup_total is m.sum() }",
+    "shows": "Season 2023 before February has no repeated checklist and species pair, and its total is 4,698,470.",
+    "rows": [
+     {
+      "pairs": 1313138,
+      "rows_all": 1313138,
+      "dup_pairs": 0,
+      "total": 4698470,
+      "dedup_total": 4698470
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023 and observation_date >= @2024-02-01 group_by: checklist_id, species_code aggregate: n is count(), s is bird_count.sum(), m is bird_count.max() } -> { aggregate: pairs is count(), rows_all is n.sum(), dup_pairs is count() { where: n > 1 }, total is s.sum(), dedup_total is m.sum() }",
+    "shows": "Season 2023 from February on has no repeated pair, and its 4,040,828 birds bring the season to 8,739,298.",
+    "rows": [
+     {
+      "pairs": 1253228,
+      "rows_all": 1253228,
+      "dup_pairs": 0,
+      "total": 4040828,
+      "dedup_total": 4040828
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

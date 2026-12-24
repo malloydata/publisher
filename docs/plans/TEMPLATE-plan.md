@@ -167,7 +167,9 @@ PRs as well as this plan.
 
 Each change a downstream consumer must absorb, the consumer PR that absorbs it, who confirms it,
 and the step it must be confirmed before. A removal also needs a production usage scan showing nothing depends on it.
-[consumer-contract.md](../consumer-contract.md) lists what a consumer reads. The consumer's own
+[consumer-contract.md](../consumer-contract.md) lists what a consumer reads. A breaking change's exact old and new form
+[goes to the consumer before its code is written](../consumer-contract.md#a-breaking-change-goes-to-the-consumer-before-the-code).
+The consumer's own
 steps are rows in the ledger; for Credible they are the bump steps in the Credible service repository.
 
 | Change | Consumer PR | Confirmer | Before | Usage scan (removals) |

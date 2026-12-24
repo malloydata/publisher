@@ -192,12 +192,15 @@ describe("release branch CI", () => {
     const script = jobs.push_select.steps!.map((s) => s.run ?? "").join("\n");
     // One matcher for both lanes (docs/process-decisions.md, 2026-12-21).
     expect(script).toContain(
-      'node scripts/ci/cross-platform-match.mjs --git "${BASE:-$BEFORE}" "$HEAD_SHA"',
+      'node scripts/ci/cross-platform-match.mjs --git "$BASE" "$HEAD_SHA"',
     );
-    // Coalesced runs: the diff starts at the last push run that was not dropped.
+    // The diff starts at the last push run that passed, so what a dropped or a
+    // failed run covered is tested again. With none, the empty base matches:
+    // never the push's own base, which would leave the failed merge out.
     expect(script).toContain(
-      'select(.databaseId != $RUN_ID and .conclusion != \\"cancelled\\")',
+      'BASE=$(node scripts/release/platform-base.mjs "$BRANCH" "$RUN_ID" || true)',
     );
+    expect(script).not.toContain("BEFORE");
     expect(jobs.cross_platform_test.if).toContain(
       "github.event_name == 'push' && needs.push_select.outputs.match == 'true'",
     );

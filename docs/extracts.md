@@ -156,6 +156,9 @@ the managed connection has a readable schema named `<connection>`; a path that n
 is ambiguous in that way (`<connection>.<t>` where `<connection>` is also a readable schema) is
 refused.
 
+A reader compiles to a stable handle, and materialization decides which generation it is bound to
+([bindings](design/bindings.md)).
+
 A managed connection reads its catalog's `main`, the schemas its `readableSchemas` lists, and the
 `destinationSchema` of each storage destination over the same catalog, where Publisher writes
 extracts; all read-only. That is what its raw SQL routes read (below). Model text (a `.table()`

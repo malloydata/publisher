@@ -141,9 +141,10 @@ a failure.
 Merge with `node scripts/release/merge-when-green.mjs [--dry-run] [--base release/<minor>] <pr>...`, not `gh pr merge` by hand.
 It pins the head, waits for any queued or running run of a workflow that reports a required check,
 then for every check the base branch's rules require (passed or skipped), retries through GitHub
-outages, exits 2 naming what is still pending after `--wait-timeout` minutes (default 90), and refuses a PR that touches a
-`.github/CODEOWNERS` path until the code owner approved the pinned head (an approving review on that
-commit, or an owner comment whose first line is exactly `Maintainer review (YYYY-MM-DD): approved at
+outages, exits 2 naming what is still pending after `--wait-timeout` minutes (default 90), and refuses a PR
+[the maintainer is asked about](../../../docs/release-process.md#what-the-agent-decides-and-what-it-asks), or anyone else's PR into `main` that
+touches a `.github/CODEOWNERS` path, until the maintainer approved the pinned head (an approving review on that
+commit, or a comment whose first line is exactly `Maintainer review (YYYY-MM-DD): approved at
 head <the full 40-character sha>`). It merges with `--squash --admin --match-head-commit`, so a push after pinning is
 refused. Into a release branch it waits on `DCO` only, needs the reviewer's
 result block from `review-tier.mjs --run`, `<!-- review: pass @<full head sha> tier: <tier> checks: <check>=pass,... -->` (the tier never below what the diff needs, the checks exactly the ones it derives at that sha) (and the security

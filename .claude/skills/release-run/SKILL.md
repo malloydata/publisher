@@ -89,8 +89,8 @@ node scripts/release/ledger.mjs cost "$L" [--prices <prices.json>]
   Use the hand-edit only for `blocked` and `failed`. `done gates-on-main` needs `--commit` with
   the commit the gates passed on (a full SHA, or at least 10 characters).
 - `route-out` appends to `routedOut`; it does not touch the fix's steps.
-- `except` records a named exception when the maintainer approves it, not at release: each
-  `--add` is a patch-gate id (`<surface>:<item>`, as `patch-gate.mjs` prints it), and an id
+- `except` records a named exception when its PR passes review, not at release (`--approved-by` is the
+  account that posted the review marker): each `--add` is a patch-gate id (`<surface>:<item>`, as `patch-gate.mjs` prints it), and an id
   another exception already lists is refused.
 - `run` records one agent run in `runs`, tagged with the PR it worked on and its `kind`
   (`implement`, `review`, `security`, `mechanical`, `plan` or `doc`). With `--usage-from` it sums
@@ -163,7 +163,7 @@ Its files and lease are set in the process doc's
   rides without a slot; once `done` it must record the pass in `evidence`, as
   `{ "patchGate": "pass", "run": "<link>" }`, or `ledger.mjs validate` fails. A change that fails a
   patch gate is never marked this way: it is routed out.
-- `namedExceptions` lists each fix the maintainer let past a patch gate, with its `adds` list and
+- `namedExceptions` lists each small addition let past a patch gate, with its `adds` list and
   its `consumerRow`; it is `[]` when there are none. `routedOut` lists each fix moved to another
   release, or to `"backlog"` when no release is chosen yet, and why; it is present only when a fix
   was routed out.
@@ -208,8 +208,8 @@ Finish everything you can before you ask anything.
   second sighting appends its link; two within 7 days make it a patch fix, owned by the test's
   owner. A run that failed while `main` or the branch was red is rerun with a link to the fix
   instead (docs/release-process.md, "Flakes are diagnosed before a rerun").
-- **Ask:** public behavior, public API shape outside a plan the maintainer approved, a removal, a
-  security property, a consumer contract, or a reached cap. Mark the step `blocked` with the question
+- **Ask:** only what is on [the asked list](../../../docs/release-process.md#what-the-agent-decides-and-what-it-asks),
+  in the form it gives. Mark the step `blocked` with the question
   and your recommended answer. A question
   blocks only its own PR; keep the other lanes moving.
 - **Never:** admin actions, cloud permissions, repository settings, merges to `main`, a release
@@ -224,12 +224,12 @@ Finish everything you can before you ask anything.
 **How to ask.** Collect every pending decision into one daily digest on the tracking issue:
 numbered, each with its options and a recommendation, answerable with "all recommended" or by
 number. Post it once a day, or when every lane is blocked. In the evening, also
-send the pending approvals as one list ([Decisions](../../../docs/release-process.md#decisions)). A reversible process decision (a change
+send the pending questions as one list ([Decisions](../../../docs/release-process.md#decisions)). A reversible process decision (a change
 to repo scripts, CI thresholds, or review or process docs that one revert undoes, touching no
 published package, API, annotation, stored state, secret or permission) unanswered 24 hours after
 it was asked takes its recommended default: apply it, and log it as "default taken (<date>)"; the
-maintainer can overturn it at any time. Everything else waits for an answer
-(docs/release-process.md, "Decisions"). Write each answer back into the plan (Decisions) and the
+maintainer can overturn it at any time. What is on the asked list waits for an answer. Each status carries the
+status list that section describes. Write each answer back into the plan (Decisions) and the
 ledger, so nothing is asked twice.
 
 **The weekly standing review.** One area a week, in rotation:

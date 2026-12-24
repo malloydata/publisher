@@ -32,9 +32,10 @@ run-level kinds do not. `kind` is one of:
 | `input_tokens` / `output_tokens` / `cache_read_tokens` / `cache_write_tokens` | int or null | Answerer token usage, the four counts that reprice a run from its own ledger. Null when the host does not report it. `cost_usd` (the CLI's `total_cost_usd`) already includes cache reads and writes. `cache_write_tokens` is `cache_creation_input_tokens` upstream. **`input_tokens` counts only the tokens after the last cache breakpoint**, so a token total without the cache columns is not a size. |
 | `cost_usd` | float or null | Answerer cost for this attempt. |
 | `num_turns` / `wall_seconds` | int, float or null | |
-| `recovered_from` | object, absent unless recovered | Present on an attempt that is a case's second, made by `run --recover`. `reason` is `truncated` or `contaminated`, `cost_usd` and `num_turns` are the first attempt's, `breaches` is what breached, and `max_turns` is the cap this attempt ran under (double the run's for a truncated case). The run's `answererCostUsd` counts both attempts. |
+| `unfinished` | bool, absent unless true | The turn ended on a promise to answer ("I'll write the answer now") and no answer (`measure_rules.unfinished`). Every run asks such a question once more. Unfinished a second time, it scores `no_match` with `wrong_tag: unfinished`, with no judge: not right, and not a failure of the model, so diagnosis leaves it out. |
+| `recovered_from` | object, absent unless recovered | Present on an attempt that is a case's second. `reason` is `unfinished` (asked again on every run), or `truncated` or `contaminated` (asked again by `run --recover`), `cost_usd` and `num_turns` are the first attempt's, `breaches` is what breached, and `max_turns` is the cap this attempt ran under (double the run's for a truncated case). The run's `answererCostUsd` counts both attempts. |
 | `answer_text` | string or null | The answer the judge scored. Kept so a verdict can be re-read without the transcript. |
-| `skills_invoked` | list of string | The skills the answerer invoked through the `Skill` tool, deduplicated and sorted, counted from its own transcript. An empty list is a finding: the run granted skills and the agent loaded none. Absent on old runs, so readers take `or []`. Only explicit `Skill` calls to granted skills are counted; one outside `--answerer-skills` is a contamination breach and lands in `contamination_reasons`. |
+| `skills_invoked` | list of string | The skills the answerer invoked through the `Skill` tool, deduplicated and sorted, counted from its own transcript. An empty list is a finding: the run granted skills and the agent loaded none. Absent on old runs, so readers take `or []`. Only explicit `Skill` calls to granted skills are counted; one outside the granted skills (`answererSkills` in `run.json`) is a contamination breach and lands in `contamination_reasons`. |
 | `transcriptPath` | string | The answerer's transcript under `artifacts/`. |
 | `answer_captured` | bool | Whether the SOURCE of this attempt could carry the agent's prose at all. Absent or true for every spawned run. False only for a transcript rebuilt from a host's request logs, where the tool calls were recorded and the answer was not. Not the same fact as an empty `answer_text` (no prose produced). False forces `verdict: null` with reason `no_answer_captured`, and it also means `contaminated` is `"unknown"`, because a source that did not see the prose did not see a `Read` of a gold CSV either. |
 
@@ -48,7 +49,7 @@ One event per MCP `get_context` or `execute_query` the attempt made.
 | `traceId` | string or null | `get_context` only; look up in your host's trace store. |
 | `targets` | string, list or null | **What the answerer asked for**: the search terms it sent to `get_context`, each `"<target_type>: <search_text>"`. A target with no text is dropped. Null for `execute_query`. |
 | `target_shapes` | list or null | `get_context` only: one `{type, has_text}` per target, the bare ones included. |
-| `search_targets` | list or null | `get_context` only: the targets as sent, one `{target_type, search_text, example_values?}` each, in request order, `search_text` null on a bare target. What `score_targets.py` pairs with a case's `searchTargets`. Absent on runs written before it existed; the scorer then reads `targets` and `target_shapes`, which lose `example_values`. `--rebuild` re-derives it from the transcripts. |
+| `search_targets` | list or null | `get_context` only: the targets as sent, one `{target_type, search_text, example_values?}` each, in request order, `search_text` null on a bare target. `targets_from_run.py` (eval-import) copies them onto a case as its `searchTargets`. Absent on runs written before it existed; readers then have `targets` and `target_shapes`, which lose `example_values`. `--rebuild` re-derives it from the transcripts. |
 | `rankedSummary` | object | Copied at capture so evidence survives trace eviction: `entityIds` (identity, in response order), `hits` (one row per entity: `entity_id`, `source`, `relevance`, `matched_targets`, `position`, `position_in_source`), `resultCount`, `docTokens`. On a current Publisher the response order is the ranking (sources best first, each card's entities best first), so `position` orders by source and then by entity, and `relevance` is null: no score is sent. A run against an older server has `relevance` set, and its `position` interleaves cards, because that server sorted globally and then bucketed into cards; ask rank questions of `relevance` there. |
 | `rankedSummary.hits[].matched_targets` | list or null | Which of the caller's search targets matched this entity (with the server's own relevance on an older server; null on a current one). **`null` means no attribution was published**, which is not the same as `[]`: the server attaches it to entities only (a source card's attribution is discarded before an entity object exists) and only on the semantic path, because a lexical score is relative to its own query and comparing two of them means nothing. A lexical run therefore cannot say which target found what, and a reader must report that as unavailable rather than as "never asked". |
 | `retrieval_mode` | string or null | `get_context` only: the `retrieval` field of the response that answered, `semantic` or `lexical`. Null when the server named none, which means no embedding provider. Recorded per call because the semantic path can fall over partway through a run. |
@@ -112,7 +113,9 @@ What the null-verdict reasons mean:
   dead server among its reasons (`measure_rules.void_kind` reads the error
   first).
 - `judge_unparseable`, `judge_error: <text>`, `no_saved_verdict`: no usable
-  judge reply.
+  judge reply. `no_saved_verdict` is a rebuild that found neither a judge's reply
+  nor a script's verdict (`code_score.json`). `run.json` names all three in
+  `judgeErrors`.
 
 What a void does to the run (`status: incomplete`, `--recover`, when the rate
 is printed) is in eval-loop `reference/measurement.md` "Voided answers". Which
@@ -154,6 +157,8 @@ Run-level metrics fall out by counting:
 | `severity` / `confidence` | string | |
 | `sufficiency` | string | `sufficient` / `insufficient` / `unknown`. |
 | `standing` | string or absent | `primary` / `contributing` / `unfalsified` (eval-diagnose Step 5). Only a `primary` issue, or one with none, is acted on (`propose_rules.open_findings`). |
+| `passing` | true or absent | Every question it names was answered right on every try. eval-improve starts no agent on such an `UNDEFINED-TERM` issue, or on a mistake a golden's checker reported (`diagnosedBy` is `confirming agent`, listed for a person), unless `--only` names it; any other is worked on (`diagnose_rules.to_improve`). |
+| `sameAs` | string or absent | The issue that covers this one: the same owner, a field or source both name, and all its questions. One agent works on that one. |
 | `traceIds` | list | |
 | `diagnosis` | string | Written before any edit exists. |
 
@@ -179,9 +184,9 @@ rejected direction keeps its record.
 | `files` | Paths the edit touched. |
 | `diffSummary` | One line per file. |
 | `probes` | Query and result for each factual claim. May be empty for a `class: skill` candidate that asserts nothing about the data: a guide making no factual claim has nothing to probe. Empty is not a missing receipt there; a guide that DOES quote a number still needs one. |
+| `editKind` / `attestedBy` | The kind of edit the improver stated, and the source it named for a definition. |
 | `meaningChanged` | Entities whose *meaning* the edit changed; `[]` for a docs-only edit. |
 | `goldenSuspect` | Each `{qid, entity, stored, rederived}`: a golden this edit may have invalidated. Reported by the improver, never repaired by it. **Non-empty halts the acceptance check** until settled (eval-loop `reference/auditing-a-golden.md`). |
-| `goldenAudit` | The set's `verify_goldens.py` run against the edited model: `{ran, clean, model, tail}`. Catches drift and rubric-vs-model contradictions only, not a golden whose value moved (that is `goldenSuspect`). |
 
 ### `acceptance_check`
 

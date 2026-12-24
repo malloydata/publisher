@@ -18,5 +18,437 @@
   "note": "781182.0799999975 vs 781182.0799999975"
  },
  "derivedAt": "2026-09-21",
- "truthPackage": "storefront-tour-truth"
+ "truthPackage": "storefront-tour-truth",
+ "confirmation": {
+  "at": "2026-12-23T07:19:26Z",
+  "goldenSha": "2145f553910d4a3a",
+  "model": "e21b3803bc01250e973bc8d626670eaec82175562051e44dff5e5218035db575",
+  "query": "run: order_items -> { group_by: region; aggregate: revenue is total_sales; order_by: revenue desc; limit: 1 }",
+  "costUsd": 0.30039640000000006,
+  "verdict": "confirmed",
+  "why": "South leads with $781,182.08, about $292,000 ahead of West, using the model's own definitions of region (customer's home state) and total revenue (sum of sale price over all statuses). I found no join fan-out, duplicate keys, null regions or null prices, and South also leads within every order status.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: order_items -> { group_by: region; aggregate: total_sales, raw_rows is count(), order_count, states is count(customers.state), lo is min(created_at), hi is max(created_at), min_price is min(sale_price), null_price is count() { where: sale_price is null }; order_by: total_sales desc }",
+    "shows": "South has 781,182.08 against West 488,718.06, Midwest 419,726.95 and Northeast 408,550.88, with no null prices and all four regions covering 2023-01-01 to 2025-12-31.",
+    "rows": [
+     {
+      "region": "South",
+      "total_sales": 781182.0799999975,
+      "raw_rows": 9358,
+      "order_count": 4025,
+      "states": 16,
+      "lo": "2023-01-01T00:00:00.000Z",
+      "hi": "2025-12-31T00:00:00.000Z",
+      "min_price": 11.96,
+      "null_price": 0
+     },
+     {
+      "region": "West",
+      "total_sales": 488718.0599999981,
+      "raw_rows": 5948,
+      "order_count": 2556,
+      "states": 13,
+      "lo": "2023-01-01T00:00:00.000Z",
+      "hi": "2025-12-31T00:00:00.000Z",
+      "min_price": 11.96,
+      "null_price": 0
+     },
+     {
+      "region": "Midwest",
+      "total_sales": 419726.95000000036,
+      "raw_rows": 5125,
+      "order_count": 2245,
+      "states": 12,
+      "lo": "2023-01-01T00:00:00.000Z",
+      "hi": "2025-12-31T00:00:00.000Z",
+      "min_price": 11.96,
+      "null_price": 0
+     },
+     {
+      "region": "Northeast",
+      "total_sales": 408550.8799999982,
+      "raw_rows": 4925,
+      "order_count": 2174,
+      "states": 9,
+      "lo": "2023-01-01T00:00:00.000Z",
+      "hi": "2025-12-31T00:00:00.000Z",
+      "min_price": 11.96,
+      "null_price": 0
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: regions -> { group_by: state, region; aggregate: n is count(); order_by: state }",
+    "shows": "The regions lookup has 50 states with one row each and four consistently spelled regions, so the join cannot count a line twice or split a region.",
+    "rows": [
+     {
+      "state": "Alabama",
+      "region": "South",
+      "n": 1
+     },
+     {
+      "state": "Alaska",
+      "region": "West",
+      "n": 1
+     },
+     {
+      "state": "Arizona",
+      "region": "West",
+      "n": 1
+     },
+     {
+      "state": "Arkansas",
+      "region": "South",
+      "n": 1
+     },
+     {
+      "state": "California",
+      "region": "West",
+      "n": 1
+     },
+     {
+      "state": "Colorado",
+      "region": "West",
+      "n": 1
+     },
+     {
+      "state": "Connecticut",
+      "region": "Northeast",
+      "n": 1
+     },
+     {
+      "state": "Delaware",
+      "region": "South",
+      "n": 1
+     },
+     {
+      "state": "Florida",
+      "region": "South",
+      "n": 1
+     },
+     {
+      "state": "Georgia",
+      "region": "South",
+      "n": 1
+     },
+     {
+      "state": "Hawaii",
+      "region": "West",
+      "n": 1
+     },
+     {
+      "state": "Idaho",
+      "region": "West",
+      "n": 1
+     },
+     {
+      "state": "Illinois",
+      "region": "Midwest",
+      "n": 1
+     },
+     {
+      "state": "Indiana",
+      "region": "Midwest",
+      "n": 1
+     },
+     {
+      "state": "Iowa",
+      "region": "Midwest",
+      "n": 1
+     },
+     {
+      "state": "Kansas",
+      "region": "Midwest",
+      "n": 1
+     },
+     {
+      "state": "Kentucky",
+      "region": "South",
+      "n": 1
+     },
+     {
+      "state": "Louisiana",
+      "region": "South",
+      "n": 1
+     },
+     {
+      "state": "Maine",
+      "region": "Northeast",
+      "n": 1
+     },
+     {
+      "state": "Maryland",
+      "region": "South",
+      "n": 1
+     },
+     {
+      "state": "Massachusetts",
+      "region": "Northeast",
+      "n": 1
+     },
+     {
+      "state": "Michigan",
+      "region": "Midwest",
+      "n": 1
+     },
+     {
+      "state": "Minnesota",
+      "region": "Midwest",
+      "n": 1
+     },
+     {
+      "state": "Mississippi",
+      "region": "South",
+      "n": 1
+     },
+     {
+      "state": "Missouri",
+      "region": "Midwest",
+      "n": 1
+     },
+     {
+      "state": "Montana",
+      "region": "West",
+      "n": 1
+     },
+     {
+      "state": "Nebraska",
+      "region": "Midwest",
+      "n": 1
+     },
+     {
+      "state": "Nevada",
+      "region": "West",
+      "n": 1
+     },
+     {
+      "state": "New Hampshire",
+      "region": "Northeast",
+      "n": 1
+     },
+     {
+      "state": "New Jersey",
+      "region": "Northeast",
+      "n": 1
+     },
+     {
+      "state": "New Mexico",
+      "region": "West",
+      "n": 1
+     },
+     {
+      "state": "New York",
+      "region": "Northeast",
+      "n": 1
+     },
+     {
+      "state": "North Carolina",
+      "region": "South",
+      "n": 1
+     },
+     {
+      "state": "North Dakota",
+      "region": "Midwest",
+      "n": 1
+     },
+     {
+      "state": "Ohio",
+      "region": "Midwest",
+      "n": 1
+     },
+     {
+      "state": "Oklahoma",
+      "region": "South",
+      "n": 1
+     },
+     {
+      "state": "Oregon",
+      "region": "West",
+      "n": 1
+     },
+     {
+      "state": "Pennsylvania",
+      "region": "Northeast",
+      "n": 1
+     },
+     {
+      "state": "Rhode Island",
+      "region": "Northeast",
+      "n": 1
+     },
+     {
+      "state": "South Carolina",
+      "region": "South",
+      "n": 1
+     },
+     {
+      "state": "South Dakota",
+      "region": "Midwest",
+      "n": 1
+     },
+     {
+      "state": "Tennessee",
+      "region": "South",
+      "n": 1
+     },
+     {
+      "state": "Texas",
+      "region": "South",
+      "n": 1
+     },
+     {
+      "state": "Utah",
+      "region": "West",
+      "n": 1
+     },
+     {
+      "state": "Vermont",
+      "region": "Northeast",
+      "n": 1
+     },
+     {
+      "state": "Virginia",
+      "region": "South",
+      "n": 1
+     },
+     {
+      "state": "Washington",
+      "region": "West",
+      "n": 1
+     },
+     {
+      "state": "West Virginia",
+      "region": "South",
+      "n": 1
+     },
+     {
+      "state": "Wisconsin",
+      "region": "Midwest",
+      "n": 1
+     },
+     {
+      "state": "Wyoming",
+      "region": "West",
+      "n": 1
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: order_items -> { group_by: status; aggregate: total_sales, order_item_count, south is total_sales { where: region = \"South\" }, west is total_sales { where: region = \"West\" }, midwest is total_sales { where: region = \"Midwest\" }, northeast is total_sales { where: region = \"Northeast\" } }",
+    "shows": "South has the highest revenue within every status, so leaving out cancelled or returned lines would not change the leading region.",
+    "rows": [
+     {
+      "status": "Complete",
+      "total_sales": 1348889.9400000214,
+      "order_item_count": 16326,
+      "south": 500486.5799999993,
+      "west": 315539.1799999999,
+      "midwest": 270807.2099999996,
+      "northeast": 262056.97000000006
+     },
+     {
+      "status": "Shipped",
+      "total_sales": 323029.2299999992,
+      "order_item_count": 3884,
+      "south": 119865.74000000021,
+      "west": 73937.86000000009,
+      "midwest": 65542.36000000006,
+      "northeast": 63683.270000000055
+     },
+     {
+      "status": "Processing",
+      "total_sales": 233737.99000000005,
+      "order_item_count": 2828,
+      "south": 89976.79999999999,
+      "west": 56021.56999999998,
+      "midwest": 42999.549999999945,
+      "northeast": 44740.07000000001
+     },
+     {
+      "status": "Returned",
+      "total_sales": 104947.3300000001,
+      "order_item_count": 1257,
+      "south": 41148.35999999998,
+      "west": 22199.82,
+      "midwest": 21898.629999999986,
+      "northeast": 19700.519999999997
+     },
+     {
+      "status": "Cancelled",
+      "total_sales": 87573.48,
+      "order_item_count": 1061,
+      "south": 29704.600000000006,
+      "west": 21019.630000000012,
+      "midwest": 18479.199999999997,
+      "northeast": 18370.050000000003
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: customers -> { aggregate: n is count(), ids is count(customer_id), no_state is count() { where: state is null } }",
+    "shows": "The 1,000 customer rows have 1,000 distinct customer ids and no missing state, so the customer join does not repeat lines.",
+    "rows": [
+     {
+      "n": 1000,
+      "ids": 1000,
+      "no_state": 0
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: order_items -> { aggregate: n is count(), ids is count(id), total_sales, no_region is count() { where: region is null }, no_customer is count() { where: customers.customer_id is null } }",
+    "shows": "There are 25,356 line items with 25,356 distinct ids, none without a customer or region, and the total of 2,098,177.97 equals the sum of the four regions.",
+    "rows": [
+     {
+      "n": 25356,
+      "ids": 25356,
+      "total_sales": 2098177.9700000403,
+      "no_region": 0,
+      "no_customer": 0
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: order_items -> { group_by: order_id, product_id, customer_id, sale_price, created_at, status, region; aggregate: n is count() } -> { group_by: region; aggregate: line_groups is count(), extra_rows is sum(n - 1), extra_sales is sum((n - 1) * sale_price) }",
+    "shows": "Lines that match on order, product, customer, price, date and status but have different ids amount to only 1,153.87 in South, far too little to affect the ranking.",
+    "rows": [
+     {
+      "region": "South",
+      "line_groups": 9341,
+      "extra_rows": 17,
+      "extra_sales": 1153.87
+     },
+     {
+      "region": "West",
+      "line_groups": 5937,
+      "extra_rows": 11,
+      "extra_sales": 815.43
+     },
+     {
+      "region": "Midwest",
+      "line_groups": 5114,
+      "extra_rows": 11,
+      "extra_sales": 831.88
+     },
+     {
+      "region": "Northeast",
+      "line_groups": 4913,
+      "extra_rows": 12,
+      "extra_sales": 1016.3100000000001
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

@@ -82,6 +82,15 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
     set_aside = set(set_aside)
     matched = dict(matched or {})
 
+    # Every `detail` below is printed to the agent conducting the run, so it counts the held-out questions
+    # and names none (decide_rules.names_of). The lists beside the rules keep the ids: they are the record.
+    hidden = {q for q, s in split.items() if s in dr.HELD_OUT_SPLITS}
+
+    def named_(words: Iterable[str]) -> str:
+        """Questions, each an id or "<id> (<what it did>)", as a detail says them."""
+        by = {w.split(" (", 1)[0]: w for w in words}
+        return dr.names_of(list(by), hidden, by.get)
+
     def tally(side: dict[str, Tally], q: str) -> Tally:
         return side.get(q, (0, 0, 0))
 
@@ -166,10 +175,10 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
         # check does not pass. Undecided, unless a rule fails on its own.
         ok, code = None, "aimed_not_compared"
         detail = "nothing it aimed at could be compared: " + "; ".join(
-            [f"{', '.join(set_aside_targets)} {'is' if len(set_aside_targets) == 1 else 'are'} set aside (the "
+            [f"{named_(set_aside_targets)} {'is' if len(set_aside_targets) == 1 else 'are'} set aside (the "
              f"question or golden changed, or a try of it had its fields served unpicked)"] * bool(set_aside_targets)
-            + [f"{', '.join(held_targets)} held for repair (the judge doubts the golden)"] * bool(held_targets)
-            + [f"{', '.join(not_dev)} not a working question"] * bool(not_dev))
+            + [f"{named_(held_targets)} held for repair (the judge doubts the golden)"] * bool(held_targets)
+            + [f"{named_(not_dev)} not a working question"] * bool(not_dev))
     elif not targets:
         ok, detail = True, "no targets"
     elif voided:
@@ -270,21 +279,21 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
     if suspects:
         rules["regressions"] = {"ok": None, "detail": "more runs needed: failed with the candidate, which "
                                 "cannot yet tell a regression from a question unstable on both models; "
-                                f"rerun: {', '.join(suspects + unmeasured)}"}
+                                f"rerun: {named_(suspects + unmeasured)}"}
         rerun_cand += [q for q in suspect_cand + unmeasured if q not in rerun_cand]
         rerun_base += [q for q in suspect_base if q not in rerun_base]
     elif unmeasured:
         rules["regressions"] = {"ok": None, "detail": (
             "undecided: " if final else "more runs needed: ") + "a stable pass got no verdict on "
-            f"any candidate try (voided), so whether it held is unknown: {', '.join(unmeasured)}"}
+            f"any candidate try (voided), so whether it held is unknown: {named_(unmeasured)}"}
         if not final:
             rerun_cand += [q for q in unmeasured if q not in rerun_cand]
     else:
         # A held-out question that broke is reported once, by its own rule below.
         dev_regressions = [r for r in regressions if r not in holdout_regressions]
         rules["regressions"] = {"ok": True, "detail": (", ".join(dev_regressions) or "none") + (
-            f" (failed once, noise: {', '.join(noise)})" if noise else "") + (
-            f" (unstable on both, not a regression: {', '.join(unstable_both)})" if unstable_both else "")}
+            f" (failed once, noise: {named_(noise)})" if noise else "") + (
+            f" (unstable on both, not a regression: {named_(unstable_both)})" if unstable_both else "")}
 
     def more_tries(side: dict[str, Tally], q: str, is_base: bool) -> int:
         """How many more tries of `q` this side needs before the check can say."""
@@ -380,15 +389,15 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
         rules["score rises"] = {"ok": sc["ok"], "detail": score_words}
     # No held-out question broke: no holdout stable pass regresses. Read per
     # question, not as a pooled rate: one noisy failure among stable holdout
-    # passes would drop a pooled rate and reject a good edit. The decision
-    # names each that broke by its id, never its golden.
+    # passes would drop a pooled rate and reject a good edit. The detail
+    # counts them; `heldOutBroke` holds their ids for the record.
     one_group = "holdout" not in split.values()
     rules[HOLDOUT_RULE] = {"ok": False if holdout_regressions else None if short_holdout else True,
                              "detail": (NO_HOLDOUT if one_group else
-                                        "a held-out question broke: " + ", ".join(holdout_regressions)
+                                        f"a held-out question broke: {named_(holdout_regressions)}"
                                         if holdout_regressions else
                                         "undecided: too few base tries to call these stable passes, and "
-                                        "they failed with it: " + ", ".join(short_holdout)
+                                        f"they failed with it: {named_(short_holdout)}"
                                         if short_holdout else
                                         "no holdout question that passed every try before failed with it")}
 
@@ -431,11 +440,11 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
         rules["score rises"] = {"ok": None, "detail": "hinges on a doubted golden; " + score_words}
     if doubted_void:
         halt_why.append("no try with the edit got a verdict on the doubted question(s) "
-                        + ", ".join(doubted_void) + ", which passed every try before")
+                        + named_(doubted_void) + ", which passed every try before")
     doubted_holdout = [r for r in holdout_regressions if r.split(" (")[0] in doubted_]
     if doubted_holdout and len(doubted_holdout) == len(holdout_regressions):
         halt_why.append("the holdout drops only on the doubted question(s)")
-        rules[HOLDOUT_RULE] = {"ok": None, "detail": "hinges on a doubted golden: " + ", ".join(doubted_holdout)}
+        rules[HOLDOUT_RULE] = {"ok": None, "detail": f"hinges on a doubted golden: {named_(doubted_holdout)}"}
     halted = doubted_ if halt_why else []
     if halted and triggers.get("easy_lost"):
         # A loss on a golden the decision waits on is not explained yet: the golden is repaired first.
@@ -594,8 +603,8 @@ def from_comparison(c: Any, aims: list[str] | None, final: bool = False,
     """`keep` over a pooled Comparison: the keep rule's reading of it. Every
     caller reads the same facts from the Comparison: the settings that moved
     are the Scorecards' (`settings_moved`), and a doubted golden a candidate
-    try matched is counted from the tries. So accept.py, R decide, the
-    scheduled routine and box.py reach the same reading of the same
+    try matched is counted from the tries. So accept.py, R decide
+    and box.py reach the same reading of the same
     Comparison. `extra_rules` is the replay's rule, which only the standalone
     `eval.py accept --replay` adds. `other_pins` and `matched` are for a
     test that plants them."""
@@ -622,12 +631,27 @@ def from_comparison(c: Any, aims: list[str] | None, final: bool = False,
                 final=final, numbers=numbers, measured={i["qid"]: i.get("candidate_measured") or 0 for i in c.items})
 
 
-def rerun_words(r: dict[str, Any]) -> str:
-    def times(t: dict[str, int]) -> str:
-        return ", ".join(f"{q} {k} more time{'s' if k != 1 else ''}" for q, k in t.items())
+def held_out_of(c: Any) -> frozenset[str]:
+    """The held-out questions of a Comparison (or of one read from a result's file): a line counts them."""
+    items = c.get("items") if isinstance(c, dict) else c.items
+    return frozenset(i["qid"] for i in items or [] if i.get("split") in dr.HELD_OUT_SPLITS)
+
+
+def times_words(tries: dict[str, int], hidden: frozenset[str]) -> str:
+    """"q1 2 more times and 1 held out 3 more times": a held-out question is counted, with the most tries
+    any of them needs."""
+    def times(k: int) -> str:
+        return f"{k} more time{'s' if k != 1 else ''}"
+    held = [k for q, k in tries.items() if q in hidden]
+    return (dr.names_of(list(tries), hidden, lambda q: f"{q} {times(tries[q])}")
+            + (f" {times(max(held))}" if held else ""))
+
+
+def rerun_words(r: dict[str, Any], hidden: frozenset[str] = frozenset()) -> str:
     tries = r.get("rerunTries") or {}
     tb, tc = tries.get("baseline") or {}, tries.get("candidate") or {}
-    parts = ([f"{times(tb)} on the base"] if tb else []) + ([f"{times(tc)} on the candidate"] if tc else [])
+    parts = ([f"{times_words(tb, hidden)} on the base"] if tb else []) + (
+        [f"{times_words(tc, hidden)} on the candidate"] if tc else [])
     return ("; rerun " + " and ".join(parts)) if parts else ""
 
 
@@ -757,6 +781,7 @@ def condition(cond: dict[str, Any], c: Any, aims: list[str],
     caller has it (`read`)."""
     p = cond.get("params") or {}
     r = read(c, aims, p, keep)
+    hidden = held_out_of(c)
     name = cond["rule"]
     if name == CONFIRM:
         # The confirm check's one rule (decide_rules.confirm_quality), three-valued, with its own code.
@@ -777,15 +802,15 @@ def condition(cond: dict[str, Any], c: Any, aims: list[str],
         return True, f"the edits kept at search beneath it ({under}) lost no question on its answer check"
     if name == "doubt":
         if r.get("doubtedGoldens"):
-            return None, (f"the judge doubts the golden on {', '.join(r['doubtedGoldens'])}, and the decision "
+            return None, (f"the judge doubts the golden on {dr.names_of(r['doubtedGoldens'], hidden)}, and the decision "
                           f"hinges on it: {r.get('haltWhy') or ''}; a person repairs the golden first")
         held = r.get("heldForRepair") or []
-        return True, "no doubted golden decides it" + (f"; held for repair: {', '.join(held)}" if held else "")
+        return True, "no doubted golden decides it" + (f"; held for repair: {dr.names_of(held, hidden)}" if held else "")
     if name == "explain":
         # The flip trigger reads earlier kept decisions, which the rule
         # carries as data (`earlier`: {"gained": {qid: cid}, "lost": {...}}).
         fired_, _ = fired(r, p)
-        said = "; ".join(f"{k}: {', '.join(v)}" for k, v in fired_.items())
+        said = "; ".join(f"{k}: {dr.names_of(v, hidden)}" for k, v in fired_.items())
         if not said:
             return True, "no trigger needs a written reason"
         missing = dr.reason_missing(fired_, p.get("explanation"))
@@ -798,5 +823,5 @@ def condition(cond: dict[str, Any], c: Any, aims: list[str],
         return None, f"the keep rule's reading holds no \"{name}\" rule"
     detail = str(rule.get("detail") or "")
     if rule.get("ok") is None and name in ("targets tried", "regressions"):
-        detail += rerun_words(r)
+        detail += rerun_words(r, hidden)
     return rule.get("ok"), detail, rule.get("code")
