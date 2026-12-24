@@ -32,7 +32,7 @@ import {
    type RunCollaborators,
 } from "./materialization_service";
 import { SWEPT_DROP_TIMED_OUT_CODE } from "./reclaimer";
-import { writeTargetsIn } from "../domain/serving_line";
+import { withWriteTargets, writeTargetsIn } from "../domain/serving_line";
 import { runStoreBindingResolverFor } from "./run_history";
 import { autoRunTableName } from "../../../test_helpers/readable_table_name";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
@@ -389,23 +389,65 @@ describe("reclaiming an archived version's tables", () => {
    }
 
    /**
-    * Record `table`'s entry on run `id` as a later release's ingest does (a
-    * `dlt` block), then restart, so a reclaim reads it back from the store.
+    * Mark `table` on run `id` as a later release's ingest does (a `dlt`
+    * block), on its manifest entry or else its recorded write, then restart,
+    * so a reclaim reads it back from the store.
     */
    async function recordAsIngested(id: string, table: string): Promise<void> {
-      const { manifest } = (await repo.getMaterializationById(id))!;
-      const entries = Object.fromEntries(
-         Object.entries(manifest!.entries!).map(([key, e]) => [
-            key,
-            e.physicalTableName === table
-               ? { ...e, dlt: { digest: "sha256:0" } }
-               : e,
-         ]),
+      const { manifest, metadata } = (await repo.getMaterializationById(id))!;
+      const mark = <T extends { physicalTableName: string }>(e: T): T =>
+         e.physicalTableName === table
+            ? { ...e, dlt: { digest: "sha256:0" } }
+            : e;
+      await repo.updateMaterialization(
+         id,
+         manifest
+            ? {
+                 manifest: {
+                    ...manifest,
+                    entries: Object.fromEntries(
+                       Object.entries(manifest.entries!).map(([key, e]) => [
+                          key,
+                          mark(e),
+                       ]),
+                    ),
+                 },
+              }
+            : {
+                 metadata: withWriteTargets(
+                    metadata ?? null,
+                    writeTargetsIn(metadata ?? null).map(mark),
+                 ),
+              },
       );
-      await repo.updateMaterialization(id, {
-         manifest: { ...manifest!, entries },
-      });
       await restart();
+   }
+
+   /**
+    * Version 1.0.0 with a committed run whose TABLE_V1 an ingest filled, and
+    * then a run that failed after recording it writes the same two tables.
+    */
+   async function ingestThenFailedRun(): Promise<string[]> {
+      await publish("1.0.0", 1, "version", { detail: true });
+      const committed = await build({ versionId: VersionRef.parse("1.0.0") });
+      service = newService(env, failingFirstCommit);
+      const failed = await build({
+         versionId: VersionRef.parse("1.0.0"),
+         forceRefresh: true,
+      });
+      expect([committed.status, failed.status]).toEqual([
+         "MANIFEST_FILE_READY",
+         "FAILED",
+      ]);
+      expect(failed.manifest ?? null).toBeNull();
+      expect(
+         writeTargetsIn(failed.metadata ?? null)
+            .map((t) => t.physicalTableName)
+            .sort(),
+      ).toEqual([DETAIL_V1, TABLE_V1].sort());
+      await recordAsIngested(committed.id, TABLE_V1);
+      expect(await tablesIn(env)).toEqual([DETAIL_V1, TABLE_V1]);
+      return [committed.id, failed.id];
    }
 
    const statusOf = async (id: string) =>
@@ -958,6 +1000,37 @@ describe("reclaiming an archived version's tables", () => {
       expect(await statusOf(v1.id)).toBeNull();
    });
 
+   for (const ended of ["deleted", "archived"] as const) {
+      it(`a version ${ended} after a failed run named an ingest's table keeps it, drops the runs' other table and deletes both runs`, async () => {
+         const ids = await ingestThenFailedRun();
+         await publish("2.0.0", 2, "version");
+
+         if (ended === "archived") await archive("1.0.0");
+         else await env.getVersionService()!.deleteVersion(PKG, "1.0.0");
+         await Promise.all(reclaims);
+         expect(await tablesIn(env)).toEqual([TABLE_V1]);
+         expect(await Promise.all(ids.map(statusOf))).toEqual([null, null]);
+      });
+   }
+
+   it("deleting a version keeps a table only a failed first pull's recorded write marks, and drops the run's other table", async () => {
+      await publish("1.0.0", 1, "version", { detail: true });
+      await publish("2.0.0", 2, "version");
+      service = newService(env, failingFirstCommit);
+      const failed = await build({ versionId: VersionRef.parse("1.0.0") });
+      expect([failed.status, failed.manifest ?? null]).toEqual([
+         "FAILED",
+         null,
+      ]);
+      await recordAsIngested(failed.id, TABLE_V1);
+      expect(await tablesIn(env)).toEqual([DETAIL_V1, TABLE_V1]);
+
+      await env.getVersionService()!.deleteVersion(PKG, "1.0.0");
+      await Promise.all(reclaims);
+      expect(await tablesIn(env)).toEqual([TABLE_V1]);
+      expect(await statusOf(failed.id)).toBeNull();
+   });
+
    it("deleting a package's only version drops its tables and takes the package's records", async () => {
       await publish("1.0.0", 1, "version");
       const v1 = await build({ versionId: VersionRef.parse("1.0.0") });
@@ -1395,6 +1468,16 @@ describe("reclaiming an archived version's tables", () => {
          const v1 = await build({ versionId: VersionRef.parse("1.0.0") });
          expect(await tablesIn(env)).toEqual([DETAIL_V1, TABLE_V1]);
          await recordAsIngested(v1.id, TABLE_V1);
+         wireReclaim();
+
+         await deletePackage();
+         expect(await tablesIn(env)).toEqual([TABLE_V1]);
+         expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
+         expect(await repo.listMaterializations(ENV_ID, PKG)).toEqual([]);
+      });
+
+      it("a table an ingest filled is left when a failed run names it too, and the delete finishes", async () => {
+         await ingestThenFailedRun();
          wireReclaim();
 
          await deletePackage();
@@ -1948,6 +2031,15 @@ describe("reclaiming an archived version's tables", () => {
       it("leave an ingest's table whose name ends the way Publisher's own do, and drop the run's other table", async () => {
          await publish("1.0.0", 1, "version", { detail: true });
          const swept = await sweptRun("1.0.0", {}, { rowsReady: true });
+         await recordAsIngested(swept.id, TABLE_V1);
+         await service.reclaimSweptRunTables(ENV, PKG);
+         expect(await tablesIn(env)).toEqual([TABLE_V1]);
+         expect(await targetsOf(swept.id)).toEqual([TABLE_V1]);
+      });
+
+      it("leave a table only the killed run's recorded write marks as an ingest's, and drop the run's other table", async () => {
+         await publish("1.0.0", 1, "version", { detail: true });
+         const swept = await sweptRun("1.0.0");
          await recordAsIngested(swept.id, TABLE_V1);
          await service.reclaimSweptRunTables(ENV, PKG);
          expect(await tablesIn(env)).toEqual([TABLE_V1]);

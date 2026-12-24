@@ -151,11 +151,14 @@ export function isExtractGeneration(
 }
 
 /**
- * Whether a later release's ingest filled the entry's table: its `dlt`
- * says so, a field this release never writes and keeps as stored.
- * No reclaim drops one, since its rows may exist nowhere else.
+ * Whether a later release's ingest filled the table a manifest entry or a
+ * recorded write names: its `dlt` says so, a field this release never writes
+ * and keeps as stored. No reclaim drops one, since its rows may exist
+ * nowhere else.
  */
-export function isIngestedTable(entry: ManifestEntry): boolean {
+export function isIngestedTable(
+   entry: Pick<ManifestEntry, "physicalTableName">,
+): boolean {
    return ((entry as { dlt?: unknown }).dlt ?? null) !== null;
 }
 

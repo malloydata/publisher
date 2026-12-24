@@ -392,6 +392,26 @@ describe.skipIf(process.platform === "win32")(
          expect(await drop([failed], { lake })).toBe("absent");
       });
 
+      it("404s TABLE_NOT_FOUND for a gone table when only a failed ingest's recorded write, in a schema of its own, has the name", async () => {
+         const ingest = {
+            ...failed,
+            metadata: {
+               [WRITES_KEY]: [
+                  {
+                     sourceEntityId: "a",
+                     physicalTableName: `shop.${TABLE}`,
+                     connectionName: "pg",
+                     storageDestinationName: DEST,
+                     dlt: {},
+                  },
+               ],
+            },
+         } as unknown as Materialization;
+         expect(await refusal(drop([ingest], { lake }))).toBeInstanceOf(
+            TableNotFoundError,
+         );
+      });
+
       it("404s TABLE_NOT_FOUND once no run record names it", async () => {
          const error = await refusal(drop([replaced], { table: OLD, lake }));
          expect(error).toBeInstanceOf(TableNotFoundError);

@@ -11,7 +11,7 @@ import {
    UNVERSIONED_ENVIRONMENT,
    withQueryMetadataOn,
 } from "../../../test_helpers/materialization_service_harness";
-import { Reclaimer } from "./reclaimer";
+import { Reclaimer, tablesIngested } from "./reclaimer";
 import { resetMaterializationTelemetryForTesting } from "../../../materialization_metrics";
 import {
    startMetricsHarness,
@@ -237,6 +237,7 @@ describe("dropManifestEntries", () => {
       dialectName = "duckdb",
       environment: unknown = { getApiConnection: () => undefined },
       skipped?: Parameters<Reclaimer["dropManifestEntries"]>[8],
+      stillReferenced = new Set<string>(),
    ) {
       return reclaimer().dropManifestEntries(
          environment as never,
@@ -245,7 +246,7 @@ describe("dropManifestEntries", () => {
          "mat-1",
          "reclaim",
          entries,
-         new Set(),
+         stillReferenced,
          async () => ({ runSQL, dialectName }) as never,
          skipped,
       );
@@ -276,7 +277,7 @@ describe("dropManifestEntries", () => {
       expect(owed).toEqual([entry]);
    });
 
-   it("skips a table a later release's ingest filled, in a destination or a connection, and drops the next entry", async () => {
+   it("skips a table a run marks as a later release's ingest filled, in a destination or a connection, named with the mark or without, and drops the next entry", async () => {
       const environment = buildEnvironmentStub({
          destinations: { lake: { name: "lake", type: "postgres" } },
          environmentPath: "/test",
@@ -289,7 +290,12 @@ describe("dropManifestEntries", () => {
          destination: "lake",
          dlt,
       };
-      const inConnection = { ...ORDERS, physicalTableName: "shop.items", dlt };
+      // As a run that recorded writing it and never committed names it.
+      const inConnection = { ...ORDERS, physicalTableName: "shop.items" };
+      const ingested = tablesIngested([
+         { manifest: { entries: { se1: landed } } },
+         { metadata: { writes: [{ ...inConnection, dlt }] } },
+      ] as never);
       const runSQL = sinon.stub().resolves();
       const skipped: Parameters<Reclaimer["dropManifestEntries"]>[5] = [];
       const owed = await drop(
@@ -298,6 +304,7 @@ describe("dropManifestEntries", () => {
          "duckdb",
          { ...UNVERSIONED_ENVIRONMENT, ...environment },
          skipped,
+         ingested,
       );
 
       expect(owed).toEqual([]);

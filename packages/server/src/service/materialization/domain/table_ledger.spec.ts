@@ -16,6 +16,7 @@ import {
    supersededGenerations,
    type LineRun,
 } from "./table_ledger";
+import { WRITES_KEY, writeRecordsIn } from "./serving_line";
 import type { ManifestEntry } from "./types";
 
 /** Every fact in the direction that lets the old table go. */
@@ -133,8 +134,19 @@ describe("dropVerdict", () => {
 });
 
 describe("isIngestedTable", () => {
-   it("is one by any dlt value but null", () => {
+   it("is one by any dlt value but null, on an entry or a recorded write", () => {
       const entry = (dlt: unknown) => ({ dlt }) as unknown as ManifestEntry;
+      const [write] = writeRecordsIn({
+         [WRITES_KEY]: [
+            {
+               sourceEntityId: "a",
+               physicalTableName: "shop.orders",
+               connectionName: "lake",
+               dlt: {},
+            },
+         ],
+      });
+      expect(isIngestedTable(write)).toBe(true);
       expect(isIngestedTable(entry({ digest: "sha256:0" }))).toBe(true);
       expect(isIngestedTable(entry("unreadable"))).toBe(true);
       expect(isIngestedTable(entry(null))).toBe(false);

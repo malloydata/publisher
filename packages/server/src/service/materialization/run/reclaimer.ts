@@ -79,6 +79,7 @@ import {
    WRITES_TABLES_KEY,
    withWriteTargets,
    withForgottenGenerations,
+   writeRecordsIn,
    writeTargetsIn,
    type WriteTarget,
 } from "../domain/serving_line";
@@ -139,6 +140,7 @@ import {
    mayBeSameTable,
    recordedTableKey,
    referencedTableKey,
+   schemaTableKey,
 } from "../domain/physical_table";
 import { previousDestinationOf, type RenamedTable } from "./run_instructions";
 import { hasReservedTableSuffix } from "../domain/table_name";
@@ -466,6 +468,7 @@ function reclaimableEntries(m: Materialization): ManifestEntry[] {
          ...(target.storageDestinationName
             ? { storageDestinationName: target.storageDestinationName }
             : {}),
+         ...(isIngestedTable(target) ? { dlt: target.dlt } : {}),
       });
    }
    return entries;
@@ -513,16 +516,12 @@ function sweptTablesOwed(m: Materialization): WriteTarget[] {
    ) {
       return [];
    }
-   const entries = Object.values(m.manifest?.entries ?? {});
-   const built = new Set(entries.map(recordedTableKey));
-   // Kept here, not at the drop: the drop rebuilds the entry without `dlt`.
-   const ingested = new Set(
-      entries.filter((e) => isIngestedTable(e)).map(recordedTableKey),
+   const built = new Set(
+      Object.values(m.manifest?.entries ?? {}).map(recordedTableKey),
    );
    return writeTargetsIn(m.metadata ?? null).filter(
       (t) =>
          !isExtractGeneration(t) &&
-         !ingested.has(recordedTableKey(t)) &&
          (hasReservedTableSuffix(t.physicalTableName) ||
             built.has(recordedTableKey(t))),
    );
@@ -795,6 +794,44 @@ function tablesStillReferenced(
       }
    }
    return stillReferenced;
+}
+
+/** The key {@link tablesIngested} holds a table under. */
+function ingestReferenceKey(physicalTableName: string): string {
+   return `\u0000ingested:${schemaTableKey(physicalTableName)}`;
+}
+
+/**
+ * The key of every table any `listed` run marks as filled by a later
+ * release's ingest ({@link isIngestedTable}), on a manifest entry or a
+ * recorded write. Every run counts, failed or being reclaimed, since another
+ * may name the table with no mark. By schema and table, not place: two
+ * destination names may be one lake, and the package's own table may share
+ * the bare name in another schema.
+ */
+export function tablesIngested(
+   listed: readonly Pick<Materialization, "manifest" | "metadata">[],
+): Set<string> {
+   const ingested = new Set<string>();
+   for (const m of listed) {
+      for (const e of [
+         ...Object.values(m.manifest?.entries ?? {}),
+         ...writeRecordsIn(m.metadata ?? null),
+      ]) {
+         if (isIngestedTable(e) && e.physicalTableName) {
+            ingested.add(ingestReferenceKey(e.physicalTableName));
+         }
+      }
+   }
+   return ingested;
+}
+
+/** Whether `keep` holds the entry's table as an ingest's ({@link tablesIngested}). */
+function heldByIngest(keep: Set<string>, entry: ManifestEntry): boolean {
+   return (
+      !!entry.physicalTableName &&
+      keep.has(ingestReferenceKey(entry.physicalTableName))
+   );
 }
 
 /**
@@ -2763,6 +2800,8 @@ export class Reclaimer {
     *   its own guards, as the renamed-table reclaim does);
     * - a table a run of the package other than `writer` is writing now: an
     *   active run's recorded writes and write targets, and `inFlight`;
+    * - a table any run of the package marks as an ingest's, whichever run
+    *   names it ({@link tablesIngested});
     * - a table any loaded copy of any package in the environment is bound
     *   to ({@link boundCopies}).
     *
@@ -2804,6 +2843,7 @@ export class Reclaimer {
       ]) {
          keep.add(leafReferenceKey(table));
       }
+      for (const key of tablesIngested(listed)) keep.add(key);
       const copies = (
          await this.boundCopies(environment, environmentId)
       ).filter((c) => c.packageName !== options.exceptPackage);
@@ -3151,6 +3191,20 @@ export class Reclaimer {
          skipped?.push(...kept);
          entries = entries.filter((e) => !isExtractGeneration(e));
       }
+      for (const entry of entries.filter((e) =>
+         heldByIngest(stillReferenced, e),
+      )) {
+         logger.info(
+            "Skipping drop: a later release's ingest filled this table",
+            {
+               runId: m.id,
+               physicalTableName: entry.physicalTableName,
+               destinationName: entryDestination(entry) ?? entry.connectionName,
+            },
+         );
+         skipped?.push(entry);
+      }
+      entries = entries.filter((e) => !heldByIngest(stillReferenced, e));
       const reach = {
          ...dropReach(
             environment,
@@ -3169,18 +3223,6 @@ export class Reclaimer {
          }
          const connectionName = entry.connectionName;
          const physicalTableName = entry.physicalTableName;
-         if (isIngestedTable(entry)) {
-            logger.info(
-               "Skipping drop: a later release's ingest filled this table",
-               {
-                  runId: m.id,
-                  physicalTableName,
-                  destinationName: entryDestination(entry) ?? connectionName,
-               },
-            );
-            skipped?.push(entry);
-            continue;
-         }
          if (!connectionName || !physicalTableName) {
             logger.warn("Skipping manifest entry with no connection/table", {
                runId: m.id,
@@ -3830,6 +3872,7 @@ export class Reclaimer {
             (t) =>
                !present.has(recordedTableKey(t[0])) &&
                listed.has(entryDestination(t[0]) ?? "") &&
+               !heldByIngest(stillReferenced, t[0]) &&
                !stillReferenced.has(referencedTableKey(t[0])) &&
                !stillReferenced.has(leafReferenceKey(t[0].physicalTableName)),
          )
@@ -4806,6 +4849,7 @@ export class Reclaimer {
                         listed,
                         (o) => !reclaimed.has(o.id),
                      ),
+                     ...tablesIngested(listed),
                      ...activeWrites(listed).map(leafReferenceKey),
                   ]);
                   const tables = runs
@@ -5059,6 +5103,7 @@ export class Reclaimer {
             const stillReferenced = new Set([
                ...kept.keep,
                ...tablesStillReferenced(listed, (o) => !reclaimed.has(o.id)),
+               ...tablesIngested(listed),
                ...activeWrites(listed).map(leafReferenceKey),
             ]);
             const tables = runs
@@ -5159,7 +5204,7 @@ export class Reclaimer {
             ? skipped.filter(
                  (e) =>
                     // Never dropped, so no later reclaim needs its record.
-                    !isIngestedTable(e) &&
+                    !heldByIngest(stillReferenced, e) &&
                     kept.boundOnly.has(leafReferenceKey(e.physicalTableName)),
               )
             : [];

@@ -131,6 +131,15 @@ export function leafKey(physicalTableName: string): string {
    return segments[segments.length - 1];
 }
 
+/**
+ * A written name's schema and table segments, unquoted and case-folded: what
+ * tells `shop.orders` from a bare `orders`, whichever catalog or place
+ * either is written under.
+ */
+export function schemaTableKey(physicalTableName: string): string {
+   return foldedSegments(physicalTableName).slice(-2).join(".");
+}
+
 /** The table's {@link leafKey}, in its place. */
 export function placedLeafKey(t: PhysicalTable): string {
    return JSON.stringify([t.place.kind, t.place.name, leafKey(t.name)]);
