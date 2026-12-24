@@ -1,6 +1,6 @@
 ---
-id: a-database-name-in-a-missing-schema-is-refused-at-plan
-tags: naming, refusal, operator
+id: a-database-name-in-a-missing-schema-warns-and-fails-its-build
+tags: naming, build-plan, operator
 package: cnf
 ---
 
@@ -9,24 +9,23 @@ Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
-# A database `name=` in a schema that does not exist is refused at plan, not failed at build
+# A database `name=` in a schema that does not exist warns at publish and fails its build
 
 A database `#(materialize)` is built in its own warehouse, at its
-`name=`. No build creates the schema a `name=` names: its owner does. Before,
-a `name=` naming a schema that did not exist planned cleanly, with no
-refusal and no warning, and every build then failed on the warehouse's own
-"schema does not exist". Now the plan reads each target schema once, and
-refuses a table whose schema is missing as `container_not_found`, with a
-`persist-not-built` warning naming the schema and the fix. The source answers
-live. Once the operator creates the schema and the package is planned again,
-it builds there.
+`name=`. No build creates the schema a `name=` names: its owner does. A
+published version's plan does not depend on what the warehouse holds when it
+loads, so a missing schema leaves the source in the plan. The publish warns
+`materialize-not-built`, naming the schema and the fix, and the source answers
+live. A build checks the schema before it writes, and fails naming it. Once the
+operator creates the schema, the next build writes there, with no reload.
 
 Proves, against a real Postgres warehouse:
 
-- the source is refused at plan as `container_not_found`, on the database tier;
-- the package warns `persist-not-built`, naming the schema;
-- after the operator creates the schema and the server reloads, a build
-  writes the table into it.
+- the source is in the build plan, and is not refused;
+- the package warns, naming the schema, and the source answers live;
+- a build fails with Publisher's own message, naming the schema;
+- after the operator creates the schema, the same server builds the table into
+  it, with no restart.
 
 ## Publisher
 
@@ -52,13 +51,22 @@ source: daily_orders is orders -> {
 }
 ```
 
+## Build targets
+
+The plan keeps the source.
+
+Expect:
+
+| source       | writes                   |
+| ------------ | ------------------------ |
+| daily_orders | cnf_reports.daily_orders |
+
 ## Build refusals
 
 Expect:
 
-| source       | tier     | reason              |
-| ------------ | -------- | ------------------- |
-| daily_orders | database | container_not_found |
+| source |
+| ------ |
 
 ## Warns
 
@@ -66,7 +74,7 @@ cites: cnf_reports
 
 ## Query rollup
 
-Refused at plan, so answered live.
+No table is built, so it is answered live.
 
 ```malloy
 run: daily_orders -> { select: order_date, total_amount; order_by: order_date asc }
@@ -79,6 +87,10 @@ Expect:
 | 2026-01-01 | 150          |
 | 2026-01-02 | 200          |
 
+## Build refused
+
+cites: its name= places its table in schema
+
 ## Operator orders_pg
 
 The operator provisions the schema in the warehouse.
@@ -87,18 +99,9 @@ The operator provisions the schema in the warehouse.
 CREATE SCHEMA IF NOT EXISTS cnf_reports;
 ```
 
-## Restart
-
-The package is planned again, and its schema is found.
-
-## Build refusals
-
-Expect:
-
-| source |
-| ------ |
-
 ## Publish
+
+The same server, not restarted, builds it.
 
 ## Operator orders_pg
 
