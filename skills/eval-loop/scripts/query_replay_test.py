@@ -477,11 +477,12 @@ class Compare(unittest.TestCase):
         self.assertEqual((c["rewritten"], c["query_changed"]), (["by-month"], ["other"]))
         self.assertEqual([e["qid"] for e in c["faster"]], ["by-month"])
         self.assertFalse(c["blocked"])
-        self.assertIn("compared across a rewrite", "\n".join(qr.fmt_compare(c, "x", "y")))
+        self.assertIn("returned the old text's rows for 1 of 1: by-month", "\n".join(qr.fmt_compare(c, "x", "y")))
         # The rewrite must return the old text's rows.
         new[0]["rows_sha"] = "s2"
         c = compare(old, new, band=0.2, min_delta_ms=10, rewritten={"by-month"})
         self.assertEqual((c["rows_changed"], c["blocked"]), (["by-month"], True))
+        self.assertIn("rows for 0 of 1. Not for by-month", "\n".join(qr.fmt_compare(c, "x", "y")))
         # Without the declaration a changed text is left out, as before.
         c = compare(old, new, band=0.2, min_delta_ms=10)
         self.assertEqual(c["query_changed"], ["by-month", "other"])
@@ -608,7 +609,7 @@ class SameData(unittest.TestCase):
         self.assertEqual(decide_rules.latency_keep(one), ("undecided", "no_measured_gain"))
         self.assertEqual(decide_rules.latency_keep(one, aimed={"a"}), ("undecided", "data_moved"))
         faster = compare(old, [new[0], result("b", 40, "s1", source="users")], band=0.2, moved={"orders": [500, 520]})
-        self.assertEqual(decide_rules.latency_keep(faster), ("kept", "latency_rule_held"))
+        self.assertEqual(decide_rules.latency_keep(faster, changes_code=False), ("kept", "latency_rule_held"))
 
     def test_a_source_that_could_not_be_counted_is_not_assumed_to_have_moved(self):
         self.assertEqual(qr.data_moved({"orders": None}, {"orders": 520}), {})
