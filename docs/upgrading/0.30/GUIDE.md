@@ -93,10 +93,11 @@ models on 0.27.4, before you upgrade.
 | `"fallback": "stale_ok"` under `materialization.freshness` in `publisher.json` | loads as `refuse`, warns | no code; the message names `stale_ok` | 0.28.0 | write `"refuse"`, or remove the key | [0.28](../../upgrading-to-0.28.md#1-package-authors-models) |
 | `freshness.` keys on a source or a rollup that is served from another source's table | loads, warns | `freshness-key-on-follower` | 0.28.0 | move the keys to the source that is stored | [0.28](../../upgrading-to-0.28.md#1-package-authors-models) |
 | Two stored sources that share one table and set different `freshness.` keys | loads, warns | `freshness-shared-table-mismatch` | 0.28.0 | set the same keys on both | [0.28](../../upgrading-to-0.28.md#1-package-authors-models) |
-| A stored source that extends another stored source and sets a shorter `freshness.window` | loads, warns | `freshness-reader-fresher-than-input` | 0.28.0 | make the window at least as long as that of the source it extends | [0.28](../../upgrading-to-0.28.md#1-package-authors-models) |
+| A stored source with a `freshness.window` that extends another stored source, when that base has a longer window or none | loads, warns | `freshness-reader-fresher-than-input` | 0.28.0 | give the base (the source it extends) a window that is not longer, or remove the window of the other source | [0.28](../../upgrading-to-0.28.md#1-package-authors-models) |
 | `freshness.max` shorter than the `freshness.window` that `publisher.json` sets | loads, warns | `freshness-max-below-window` | 0.28.0 | make `freshness.max` at least as long as the window | [0.28](../../upgrading-to-0.28.md#1-package-authors-models) |
 | `freshness.max` shorter than the time between two runs of `materialization.schedule` | loads, warns | `freshness-max-below-schedule-gap` | 0.28.0 | raise `freshness.max`, or run the schedule more often | [0.28](../../upgrading-to-0.28.md#1-package-authors-models) |
 | `freshness.window` on an `#(index)` in a package that has a `materialization.schedule` | loads, warns | `freshness-schedule-with-window` | 0.28.0 | keep the schedule or the window, not both | [0.28](../../upgrading-to-0.28.md#1-package-authors-models) |
+| A version that is already published, whose `publisher.json` has a `materialization.schedule` and where `publisher.json` or a stored table has a `freshness.window` | loads, warns; a new publish is refused | `freshness-schedule-with-window` | 0.28.0 | publish a new version with the schedule or the window, not both | [0.28](../../upgrading-to-0.28.md#1-package-authors-models) |
 | `freshness.fallback` on an `#(index)` | loads, warns | `freshness-fallback-not-allowed` | 0.28.0 | remove the key | [0.28](../../upgrading-to-0.28.md#1-package-authors-models) |
 | `refresh=` on an `#(index)`, or a key other than `window` and `fallback` under `materialization.freshness` in `publisher.json` | loads, warns | `freshness-key-unknown` (`materialization-key-unknown` for `max`) | 0.28.0 | remove the key; set `freshness.max` on each table that needs it | [0.28](../../upgrading-to-0.28.md#1-package-authors-models) |
 | An unknown key under `materialization` in `publisher.json` | loads, warns | `materialization-key-unknown` | 0.28.0 | remove the key | [0.28](../../upgrading-to-0.28.md#1-package-authors-models) |
@@ -221,12 +222,17 @@ builds the new table under the same name, in place of the old one.
   attach a catalog of format 1.1, and every package that reads it fails to load. 0.30.0 creates one only
   if you set `ducklake.newCatalogFormat` to `1.1`, or with an `ATTACH` in SQL of your own that does not
   pass `DUCKLAKE_VERSION '1.0'`. Do neither until you are sure that you will not roll back.
-- **Remove new settings first.** 0.27.4 does not start when `publisher.config.json` has a key it does
-  not know: `auth`, `ducklake.newCatalogFormat`, `tracing.sqlStatementsEnabled`, `store.secretsKey`,
-  `store.secretsKeyPrevious`, `materialization.resumeOnBoot`, `materialization.runTimeoutSeconds` or
+- **Remove new settings first.** 0.27.4 does not start when `publisher.config.json` has a key, or the
+  command line has a flag, that it does not know. It ignores a new environment variable. The new
+  settings are `auth`, `ducklake.newCatalogFormat`, `tracing.sqlStatementsEnabled`, `store.secretsKey`,
+  `store.secretsKeyPrevious`, `materialization.resumeOnBoot`, `materialization.runTimeoutSeconds` and
   `materialization.schedulerMaxRuns`.
 - **0.27.4 does not check bearer tokens.** If you set `auth.bearerTokens`, make sure that your gateway
   is the only way to reach the ports before you roll back.
+- **0.27.4 sends SQL text to your trace collector again,** if you export traces: it is on the spans of the `pg`, `mysql2` and
+  `tedious` database clients. No setting stops that. To keep the text out, set
+  `OTEL_NODE_DISABLED_INSTRUMENTATIONS=pg,mysql2,tedious` before you roll back, which removes those
+  spans ([0.29](../../upgrading-to-0.29.md#rolling-back)).
 
 ## 1. Package authors (models)
 
