@@ -38,19 +38,24 @@ API clients and hosts:
   run, not under `buildPlan.refusedSources`, and an extract that reads the source answers 409 with a
   different finding.
 - A published version answers before its tables are checked for drift.
+- In a run's `targets`, `updatedAt` also moves every 30 seconds while a table is being built.
+- The package warning for a build plan that could not be derived has the severity `error`, not `warn`.
 
 Operators:
 
-- A CI step that runs `--check` now fails on a package whose build plan cannot be made. With
-  `--check-fail-on-warnings` it also fails on the warnings this release adds: `description-deprecated`,
-  `markdown-misplaced`, `annotation-rule-in-text`, `upstream-types-unread`, and `annotation-near-miss`
-  for more words and places.
+- A CI step that runs `--check` now fails on a package whose build plan cannot be made.
+- A model file that a published version refused stays refused until the version loads again, even when
+  it compiles.
 - `publisher_heap_used_bytes` and `publisher_memory_native_bytes` count the package-load workers' heaps
   as JS heap.
 - Under Bun, four `v8js_memory_heap_*` series are gone from `/metrics`.
 - With `refuseOnDrift` off, a published version no longer adopts a changed upstream table.
 - Connections and storage destinations are read from `settings` and `secrets`, and a row whose secret is
   missing is refused.
+
+New warnings are not breaking changes, but a CI step that runs `--check` with `--check-fail-on-warnings`
+now fails on the ones this release adds: `description-deprecated`, `markdown-misplaced`,
+`annotation-rule-in-text`, `upstream-types-unread`, and `annotation-near-miss` for more words and places.
 
 ## 1. Package authors (models)
 
