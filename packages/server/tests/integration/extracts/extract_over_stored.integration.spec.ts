@@ -1060,7 +1060,7 @@ describe.skipIf(!url)("an extract over a stored source", () => {
                `run: ${source} -> { ${tz} group_by: id, order_day; order_by: id }`,
             );
          const live = (await read("chosen", `timezone: '${zone}'`)).rows;
-         expect(live.length).toBeGreaterThan(0);
+         expect(live?.length).toBeGreaterThan(0);
          expect((await read(`e_oz${i}`)).rows).toEqual(live);
          expect((await read(`e_og${i}`)).rows).toEqual(live);
       }
