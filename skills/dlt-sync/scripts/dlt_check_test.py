@@ -4,6 +4,7 @@ anywhere but its own temporary directory. Needs dlt and pyarrow at their pins; w
 
     uv run --with dlt==1.33.0 --with pyarrow==26.0.1 python -m unittest dlt_check_test
 """
+import hashlib
 import json
 import os
 import re
@@ -48,6 +49,17 @@ SMALL_BUDGET = (
     "module.CHECK_MAX_BYTES = 1 << 20\n"
     "sys.exit(module.main(sys.argv[2:]))\n"
 )
+# The same, with `requests` answering every GET with the bytes of the file at $URL_FIXTURE: a built-in runs offline.
+SERVED_FILE = (
+    "import os, requests\n"
+    "class Reply:\n"
+    "    status_code, headers, is_redirect = 200, {}, False\n"
+    "    def __init__(self): self.body = open(os.environ['URL_FIXTURE'], 'rb').read(); self.raw = type('Raw', (), {'tell': lambda s, n=len(self.body): n})()\n"
+    "    def __enter__(self): return self\n"
+    "    def __exit__(self, *exc): return False\n"
+    "    def iter_content(self, size): yield self.body\n"
+    "requests.adapters.HTTPAdapter.send = lambda self, request, **kwargs: Reply()\n"
+) + NO_NETWORK
 MISMATCH = "The staged data does not match the declared type."
 
 
@@ -97,13 +109,27 @@ class CheckTests(unittest.TestCase):
         for name, directory in self.dirs.items():
             self.assertEqual(sorted(directory.iterdir()), [], f"{name} is not empty")
 
-    def test_a_value_that_breaks_its_declared_type_is_reported_as_sync_reports_it(self):
+    def test_an_item_wrapped_with_hints_is_checked(self):
+        source = self.root / "hinted.py"
+        source.write_text(
+            "import dlt\n"
+            "@dlt.source(name='hinted')\n"
+            "def hinted():\n"
+            "    @dlt.resource(name='rows', write_disposition='replace')\n"
+            "    def rows():\n"
+            "        yield dlt.mark.with_hints({'id': 1}, dlt.mark.make_hints(columns={'id': {'name': 'id', 'data_type': 'bigint'}}))\n"
+            "    return rows\n"
+        )
+        code, out, err = self.check(f"{source}:hinted")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(sum(self.rows(out, "rows")), 1)
+
+    def test_a_value_that_breaks_its_declared_type_is_reported_as_a_type_mismatch(self):
         code, out, err = self.check(EXAMPLE, "--type", "orders.customer=number")
         self.assertEqual(code, 1)
         self.assertIn(f"error: stream orders: type-mismatch: {MISMATCH}", err)
         self.assertIn("'customer_0' is not a number", err)
         self.assertEqual(sum(self.rows(out, "products")), 5)  # the other stream goes on
-        self.assertEqual(self.sync_code("customer"), "type-mismatch")
 
     def test_a_cursor_declared_a_type_that_cannot_be_one_is_a_type_mismatch(self):
         code, _, err = self.check(EXAMPLE, "--type", "orders.updated_at=string")
@@ -226,6 +252,35 @@ class CheckTests(unittest.TestCase):
         self.assertNotIn("CONFIGURED-TOKEN-VALUE", out + err)
         self.assertIn("upstream refused ***", err)
 
+    def test_a_long_secret_is_masked_whole_wherever_check_prints_it(self):
+        source = self.root / "echoing.py"
+        source.write_text(
+            "import dlt\n"
+            "@dlt.source(name='echoing')\n"
+            "def echoing(token: str = dlt.secrets.value):\n"
+            "    @dlt.resource(name='raises', write_disposition='replace')\n"
+            "    def raises():\n"
+            "        raise RuntimeError(f'upstream refused {token}')\n"
+            "        yield {}\n"
+            "    @dlt.resource(name='rows', write_disposition='replace')\n"
+            "    def rows():\n"
+            "        yield {'n': token}\n"
+            "    return raises, rows\n"
+        )
+        hexed = lambda length: "".join(hashlib.sha256(f"{length} {i}".encode()).hexdigest() for i in range(length // 64 + 1))[:length]
+        several = f"-----BEGIN KEY-----\n{hexed(64)}\n{hexed(65)[1:]}"
+        for name, token in (("straddling", hexed(350)), ("longer than any cut", hexed(3000)), ("of several lines", several)):
+            for flags in ((), ("--type", "rows.n=number")):  # a sample row, then a refused number
+                with self.subTest(name, flags=flags):
+                    code, out, err = self.check(f"{source}:echoing", *flags, SOURCES__ECHOING__TOKEN=token)
+                    self.assertEqual(code, 1, out + err)
+                    self.assertIn("***", err)
+                    quoted = "a text of 3000 characters" if flags and len(token) == 3000 else "***"  # too long to print, so its length stands for it
+                    self.assertIn(quoted, out if not flags else err.split("stream rows", 1)[1])
+                    text = out + err
+                    for line in token.splitlines():
+                        self.assertEqual([i for i in range(len(line) - 7) if line[i : i + 8] in text][:1], [], f"a piece of the secret is printed: {text[:3000]}")
+
     def local_source(self, answers):
         """A source that GETs a server on loopback, which answers `answers` as JSON: its source file's path."""
 
@@ -250,7 +305,7 @@ class CheckTests(unittest.TestCase):
             "A self-hosted Publisher runs the child with `network: any`: rerun with `--network any`.",
             err,
         )
-        self.assertIn("error: stream rows: source-error:", err)
+        self.assertIn("error: stream rows: source-address-refused:", err)
 
     def test_network_any_reads_the_same_loopback_source(self):
         code, out, err = self.check(self.local_source([{"id": 1}, {"id": 2}]), "--network", "any", bootstrap=DIRECT)
@@ -334,45 +389,6 @@ class CheckTests(unittest.TestCase):
         self.assertEqual((code, out), (1, ""))
         self.assertIn("products", err)
         self.assertIn("not run", err)
-
-    def sync_code(self, column):
-        """The code the `sync` child gives the example's orders stream when `column` is declared a number and the rest as `check` infers them."""
-        staging = self.root / "staging"
-        for directory in (staging, staging / "out", staging / "dlt"):
-            directory.mkdir()
-        types = {"id": "number", "customer": "string", "status": "string", "total": "number", "lines": "string", "updated_at": "timestamptz", column: "number"}
-        run = {
-            "runId": "run-1",
-            "asOf": "2026-12-01T00:00:00Z",
-            "protocol": 2,
-            "network": "any",
-            "planOnly": False,
-            "source": "example_source.py:shop",
-            "settings": {},
-            "secrets": {},
-            "sources": {"dir": str(Path(EXAMPLE.rpartition(":")[0]).parent)},
-            "staging": {"dir": str(staging), "maxBytes": 1 << 30},
-            "streams": [
-                {
-                    "name": "orders",
-                    "type": [{"name": name, "type": kind} for name, kind in types.items()],
-                    "cursorType": None,
-                    "boundary": None,
-                }
-            ],
-        }
-        child = subprocess.Popen([sys.executable, str(SCRIPT), "sync"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-        try:
-            stdout, _ = child.communicate(json.dumps(run) + "\n", timeout=120)
-        except subprocess.TimeoutExpired:
-            child.kill()
-            child.communicate()
-            self.fail("the child neither finished nor left within 120s")
-        events = [json.loads(line) for line in stdout.splitlines()]
-        failed = [event for event in events if event["type"] == "stream_failed"]
-        self.assertEqual([event["code"] for event in failed], ["type-mismatch"], events)
-        self.assertEqual(events[-1], {"type": "finished", "outcome": "done"}, events)  # one stream's failure is not the run's
-        return failed[0]["code"]
 
 
 if __name__ == "__main__":

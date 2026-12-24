@@ -1,0 +1,583 @@
+{
+  "builtins": [
+    {
+      "auth": [
+        "bearer",
+        "api_key",
+        "http_basic",
+        "oauth2_client_credentials"
+      ],
+      "name": "rest_api",
+      "secrets": {
+        "apiKey": {
+          "required": false
+        },
+        "clientId": {
+          "required": false
+        },
+        "clientSecret": {
+          "required": false
+        },
+        "password": {
+          "required": false
+        },
+        "token": {
+          "required": false
+        },
+        "username": {
+          "required": false
+        }
+      },
+      "settings": {
+        "base_url": {
+          "maxLength": 2048,
+          "pattern": "^https://[^\\s\\x00-\\x1f\\x7f/?#@\\\\{}]+(/[^\\s\\x00-\\x1f\\x7f?#{}]*)?$",
+          "required": true,
+          "role": "address",
+          "type": "string"
+        },
+        "columns": {
+          "additionalProperties": {
+            "pattern": "^(?:\\$|(?!(?:where|wherenot)(?![A-Za-z0-9_@-]))@?[A-Za-z_][A-Za-z0-9_@-]*|\\[(?:-?[0-9]+|'(?!\\*')[^'\"`\\\\\\x00-\\x1f\\x7f]+'|\"(?!\\*\")[^'\"`\\\\\\x00-\\x1f\\x7f]+\")\\])(?:\\.(?!(?:where|wherenot)(?![A-Za-z0-9_@-]))@?[A-Za-z_][A-Za-z0-9_@-]*|\\[(?:-?[0-9]+|'(?!\\*')[^'\"`\\\\\\x00-\\x1f\\x7f]+'|\"(?!\\*\")[^'\"`\\\\\\x00-\\x1f\\x7f]+\")\\])*$",
+            "type": "string"
+          },
+          "required": false,
+          "type": "object"
+        },
+        "cursor": {
+          "pattern": "^[\\s\\S]+$",
+          "required": false,
+          "role": "cursor",
+          "type": "string"
+        },
+        "cursor_end_param": {
+          "pattern": "^(?!_[Mm][Ee][Tt][Hh][Oo][Dd]$)(?![\\s\\S]*\\{(?:incremental|resources)\\.)[\\s\\S]+$",
+          "required": false,
+          "role": "param_name",
+          "type": "string"
+        },
+        "cursor_format": {
+          "defaults": [
+            {
+              "value": "unix",
+              "when": {
+                "$cursorType": [
+                  "number"
+                ]
+              }
+            },
+            {
+              "value": "date",
+              "when": {
+                "$cursorType": [
+                  "date"
+                ]
+              }
+            },
+            {
+              "value": "rfc3339",
+              "when": {
+                "$cursorType": [
+                  "timestamp",
+                  "timestamptz"
+                ]
+              }
+            }
+          ],
+          "enum": [
+            "rfc3339",
+            "date",
+            "unix",
+            "unix_ms"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "cursor_param": {
+          "pattern": "^(?!_[Mm][Ee][Tt][Hh][Oo][Dd]$)(?![\\s\\S]*\\{(?:incremental|resources)\\.)[\\s\\S]+$",
+          "required": false,
+          "role": "param_name",
+          "type": "string"
+        },
+        "data_selector": {
+          "pattern": "^(?:(?:\\$|(?!(?:where|wherenot)(?![A-Za-z0-9_@-]))@?[A-Za-z_][A-Za-z0-9_@-]*|\\[(?:-?[0-9]+|'(?!\\*')[^'\"`\\\\\\x00-\\x1f\\x7f]+'|\"(?!\\*\")[^'\"`\\\\\\x00-\\x1f\\x7f]+\")\\])(?:\\.(?!(?:where|wherenot)(?![A-Za-z0-9_@-]))@?[A-Za-z_][A-Za-z0-9_@-]*|\\[(?:-?[0-9]+|'(?!\\*')[^'\"`\\\\\\x00-\\x1f\\x7f]+'|\"(?!\\*\")[^'\"`\\\\\\x00-\\x1f\\x7f]+\")\\])*(?:\\[\\*\\](?:\\.(?!(?:where|wherenot)(?![A-Za-z0-9_@-]))@?[A-Za-z_][A-Za-z0-9_@-]*|\\[(?:-?[0-9]+|'(?!\\*')[^'\"`\\\\\\x00-\\x1f\\x7f]+'|\"(?!\\*\")[^'\"`\\\\\\x00-\\x1f\\x7f]+\")\\])*)?|\\[\\*\\](?:\\.(?!(?:where|wherenot)(?![A-Za-z0-9_@-]))@?[A-Za-z_][A-Za-z0-9_@-]*|\\[(?:-?[0-9]+|'(?!\\*')[^'\"`\\\\\\x00-\\x1f\\x7f]+'|\"(?!\\*\")[^'\"`\\\\\\x00-\\x1f\\x7f]+\")\\])*)$",
+          "required": true,
+          "type": "string"
+        },
+        "headers": {
+          "additionalProperties": {
+            "pattern": "^(?! )(?![\\s\\S]* $)(?:(?!\\{incremental\\.(?!(?:start|end)_value\\})|\\{resources\\.)[\\x20-\\x7e\\xa0-\\xff])*$",
+            "type": "string"
+          },
+          "propertyNames": {
+            "pattern": "^(?!(?:[Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn]|[Cc][Oo][Oo][Kk][Ii][Ee]|[Hh][Oo][Ss][Tt]|[Cc][Oo][Nn][Tt][Ee][Nn][Tt][-_][Ll][Ee][Nn][Gg][Tt][Hh]|[Tt][Rr][Aa][Nn][Ss][Ff][Ee][Rr][-_][Ee][Nn][Cc][Oo][Dd][Ii][Nn][Gg]|[Cc][Oo][Nn][Nn][Ee][Cc][Tt][Ii][Oo][Nn]|(?:[Xx][-_])?(?:[Hh][Tt][Tt][Pp][-_])?[Mm][Ee][Tt][Hh][Oo][Dd](?:[-_][Oo][Vv][Ee][Rr][Rr][Ii][Dd][Ee])?)$|[Pp][Rr][Oo][Xx][Yy][-_])[!#$%&'*+.^_`\\|~0-9A-Za-z\\-]+$"
+          },
+          "required": false,
+          "role": "headers",
+          "type": "object"
+        },
+        "json": {
+          "required": false,
+          "type": "object"
+        },
+        "method": {
+          "default": "GET",
+          "enum": [
+            "GET",
+            "POST"
+          ],
+          "required": false,
+          "role": "method",
+          "type": "string"
+        },
+        "missing_is_empty": {
+          "default": false,
+          "required": false,
+          "type": "boolean"
+        },
+        "paginator": {
+          "additionalProperties": false,
+          "properties": {
+            "base_page": {
+              "defaults": [
+                {
+                  "required": true,
+                  "when": {
+                    "type": [
+                      "page_number"
+                    ]
+                  }
+                }
+              ],
+              "minimum": 0,
+              "type": "integer"
+            },
+            "cursor_body_path": {
+              "defaults": [
+                {
+                  "value": null,
+                  "when": {
+                    "type": [
+                      "cursor"
+                    ]
+                  }
+                }
+              ],
+              "pattern": "^[A-Za-z_@][A-Za-z0-9_@-]*(?:\\.[A-Za-z_@][A-Za-z0-9_@-]*)*$",
+              "type": "string"
+            },
+            "cursor_key": {
+              "defaults": [
+                {
+                  "value": "next",
+                  "when": {
+                    "type": [
+                      "header_cursor"
+                    ]
+                  }
+                }
+              ],
+              "pattern": "^[\\s\\S]+$",
+              "type": "string"
+            },
+            "cursor_param": {
+              "defaults": [
+                {
+                  "value": "cursor",
+                  "when": {
+                    "cursor_body_path": null,
+                    "type": [
+                      "cursor",
+                      "header_cursor"
+                    ]
+                  }
+                }
+              ],
+              "pattern": "^(?!_[Mm][Ee][Tt][Hh][Oo][Dd]$)(?![\\s\\S]*\\{(?:incremental|resources)\\.)[\\s\\S]+$",
+              "role": "param_name",
+              "type": "string"
+            },
+            "cursor_path": {
+              "defaults": [
+                {
+                  "required": true,
+                  "when": {
+                    "type": [
+                      "cursor"
+                    ]
+                  }
+                }
+              ],
+              "pattern": "^(?:\\$|(?!(?:where|wherenot)(?![A-Za-z0-9_@-]))@?[A-Za-z_][A-Za-z0-9_@-]*|\\[(?:-?[0-9]+|'(?!\\*')[^'\"`\\\\\\x00-\\x1f\\x7f]+'|\"(?!\\*\")[^'\"`\\\\\\x00-\\x1f\\x7f]+\")\\])(?:\\.(?!(?:where|wherenot)(?![A-Za-z0-9_@-]))@?[A-Za-z_][A-Za-z0-9_@-]*|\\[(?:-?[0-9]+|'(?!\\*')[^'\"`\\\\\\x00-\\x1f\\x7f]+'|\"(?!\\*\")[^'\"`\\\\\\x00-\\x1f\\x7f]+\")\\])*$",
+              "type": "string"
+            },
+            "has_more_path": {
+              "defaults": [
+                {
+                  "value": null,
+                  "when": {
+                    "type": [
+                      "page_number",
+                      "offset",
+                      "cursor"
+                    ]
+                  }
+                }
+              ],
+              "pattern": "^(?:\\$|(?!(?:where|wherenot)(?![A-Za-z0-9_@-]))@?[A-Za-z_][A-Za-z0-9_@-]*|\\[(?:-?[0-9]+|'(?!\\*')[^'\"`\\\\\\x00-\\x1f\\x7f]+'|\"(?!\\*\")[^'\"`\\\\\\x00-\\x1f\\x7f]+\")\\])(?:\\.(?!(?:where|wherenot)(?![A-Za-z0-9_@-]))@?[A-Za-z_][A-Za-z0-9_@-]*|\\[(?:-?[0-9]+|'(?!\\*')[^'\"`\\\\\\x00-\\x1f\\x7f]+'|\"(?!\\*\")[^'\"`\\\\\\x00-\\x1f\\x7f]+\")\\])*$",
+              "type": "string"
+            },
+            "limit": {
+              "defaults": [
+                {
+                  "required": true,
+                  "when": {
+                    "type": [
+                      "offset"
+                    ]
+                  }
+                }
+              ],
+              "minimum": 1,
+              "type": "integer"
+            },
+            "limit_body_path": {
+              "defaults": [
+                {
+                  "value": null,
+                  "when": {
+                    "type": [
+                      "offset"
+                    ]
+                  }
+                }
+              ],
+              "pattern": "^[A-Za-z_@][A-Za-z0-9_@-]*(?:\\.[A-Za-z_@][A-Za-z0-9_@-]*)*$",
+              "type": "string"
+            },
+            "limit_param": {
+              "defaults": [
+                {
+                  "value": "limit",
+                  "when": {
+                    "limit_body_path": null,
+                    "type": [
+                      "offset"
+                    ]
+                  }
+                }
+              ],
+              "pattern": "^(?!_[Mm][Ee][Tt][Hh][Oo][Dd]$)(?![\\s\\S]*\\{(?:incremental|resources)\\.)[\\s\\S]+$",
+              "role": "param_name",
+              "type": "string"
+            },
+            "links_next_key": {
+              "defaults": [
+                {
+                  "value": "next",
+                  "when": {
+                    "type": [
+                      "header_link"
+                    ]
+                  }
+                }
+              ],
+              "pattern": "^[\\s\\S]+$",
+              "type": "string"
+            },
+            "maximum_offset": {
+              "defaults": [
+                {
+                  "value": null,
+                  "when": {
+                    "type": [
+                      "offset"
+                    ]
+                  }
+                }
+              ],
+              "minimum": 1,
+              "type": "integer"
+            },
+            "maximum_page": {
+              "defaults": [
+                {
+                  "value": null,
+                  "when": {
+                    "type": [
+                      "page_number"
+                    ]
+                  }
+                }
+              ],
+              "minimum": 1,
+              "type": "integer"
+            },
+            "next_url_path": {
+              "defaults": [
+                {
+                  "required": true,
+                  "when": {
+                    "type": [
+                      "json_link"
+                    ]
+                  }
+                }
+              ],
+              "pattern": "^(?:\\$|(?!(?:where|wherenot)(?![A-Za-z0-9_@-]))@?[A-Za-z_][A-Za-z0-9_@-]*|\\[(?:-?[0-9]+|'(?!\\*')[^'\"`\\\\\\x00-\\x1f\\x7f]+'|\"(?!\\*\")[^'\"`\\\\\\x00-\\x1f\\x7f]+\")\\])(?:\\.(?!(?:where|wherenot)(?![A-Za-z0-9_@-]))@?[A-Za-z_][A-Za-z0-9_@-]*|\\[(?:-?[0-9]+|'(?!\\*')[^'\"`\\\\\\x00-\\x1f\\x7f]+'|\"(?!\\*\")[^'\"`\\\\\\x00-\\x1f\\x7f]+\")\\])*$",
+              "type": "string"
+            },
+            "offset": {
+              "defaults": [
+                {
+                  "value": 0,
+                  "when": {
+                    "type": [
+                      "offset"
+                    ]
+                  }
+                }
+              ],
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offset_body_path": {
+              "defaults": [
+                {
+                  "value": null,
+                  "when": {
+                    "type": [
+                      "offset"
+                    ]
+                  }
+                }
+              ],
+              "pattern": "^[A-Za-z_@][A-Za-z0-9_@-]*(?:\\.[A-Za-z_@][A-Za-z0-9_@-]*)*$",
+              "type": "string"
+            },
+            "offset_param": {
+              "defaults": [
+                {
+                  "value": "offset",
+                  "when": {
+                    "offset_body_path": null,
+                    "type": [
+                      "offset"
+                    ]
+                  }
+                }
+              ],
+              "pattern": "^(?!_[Mm][Ee][Tt][Hh][Oo][Dd]$)(?![\\s\\S]*\\{(?:incremental|resources)\\.)[\\s\\S]+$",
+              "role": "param_name",
+              "type": "string"
+            },
+            "page": {
+              "defaults": [
+                {
+                  "from": "base_page",
+                  "when": {
+                    "type": [
+                      "page_number"
+                    ]
+                  }
+                }
+              ],
+              "minimum": 0,
+              "type": "integer"
+            },
+            "page_body_path": {
+              "defaults": [
+                {
+                  "value": null,
+                  "when": {
+                    "type": [
+                      "page_number"
+                    ]
+                  }
+                }
+              ],
+              "pattern": "^[A-Za-z_@][A-Za-z0-9_@-]*(?:\\.[A-Za-z_@][A-Za-z0-9_@-]*)*$",
+              "type": "string"
+            },
+            "page_param": {
+              "defaults": [
+                {
+                  "value": "page",
+                  "when": {
+                    "page_body_path": null,
+                    "type": [
+                      "page_number"
+                    ]
+                  }
+                }
+              ],
+              "pattern": "^(?!_[Mm][Ee][Tt][Hh][Oo][Dd]$)(?![\\s\\S]*\\{(?:incremental|resources)\\.)[\\s\\S]+$",
+              "role": "param_name",
+              "type": "string"
+            },
+            "stop_after_empty_page": {
+              "defaults": [
+                {
+                  "value": true,
+                  "when": {
+                    "type": [
+                      "page_number",
+                      "offset"
+                    ]
+                  }
+                },
+                {
+                  "value": false,
+                  "when": {
+                    "type": [
+                      "cursor"
+                    ]
+                  }
+                }
+              ],
+              "type": "boolean"
+            },
+            "total_path": {
+              "defaults": [
+                {
+                  "value": null,
+                  "when": {
+                    "type": [
+                      "page_number",
+                      "offset"
+                    ]
+                  }
+                }
+              ],
+              "pattern": "^(?:\\$|(?!(?:where|wherenot)(?![A-Za-z0-9_@-]))@?[A-Za-z_][A-Za-z0-9_@-]*|\\[(?:-?[0-9]+|'(?!\\*')[^'\"`\\\\\\x00-\\x1f\\x7f]+'|\"(?!\\*\")[^'\"`\\\\\\x00-\\x1f\\x7f]+\")\\])(?:\\.(?!(?:where|wherenot)(?![A-Za-z0-9_@-]))@?[A-Za-z_][A-Za-z0-9_@-]*|\\[(?:-?[0-9]+|'(?!\\*')[^'\"`\\\\\\x00-\\x1f\\x7f]+'|\"(?!\\*\")[^'\"`\\\\\\x00-\\x1f\\x7f]+\")\\])*$",
+              "type": "string"
+            },
+            "type": {
+              "enum": [
+                "single_page",
+                "page_number",
+                "offset",
+                "cursor",
+                "header_cursor",
+                "header_link",
+                "json_link"
+              ],
+              "type": "string"
+            }
+          },
+          "required": true,
+          "type": "object",
+          "valueKey": "type"
+        },
+        "params": {
+          "additionalProperties": {
+            "pattern": "^(?:(?!\\{incremental\\.(?!(?:start|end)_value\\})|\\{resources\\.)[\\s\\S])*$",
+            "type": "string"
+          },
+          "propertyNames": {
+            "pattern": "^(?!_[Mm][Ee][Tt][Hh][Oo][Dd]$)(?![\\s\\S]*\\{(?:incremental|resources)\\.)[\\s\\S]+$"
+          },
+          "required": false,
+          "role": "params",
+          "type": "object"
+        },
+        "path": {
+          "pattern": "^(?![A-Za-z][A-Za-z0-9+.\\-]*:)(?![\\s\\S]*//)(?!(?:[\\s\\S]*/)?(?:\\.|%2[Ee]){2}(?:/|$))[^\\s\\x00-\\x1f\\x7f?#{}]+$",
+          "required": true,
+          "type": "string"
+        },
+        "primary_key": {
+          "required": false,
+          "role": "key",
+          "type": "array"
+        }
+      },
+      "streams": [
+        {
+          "cursor": null,
+          "key": null,
+          "mode": "replace",
+          "name": "rows"
+        }
+      ]
+    },
+    {
+      "atLeastOne": [
+        [
+          "settings.url",
+          "secrets.url"
+        ]
+      ],
+      "auth": [
+        "url"
+      ],
+      "name": "url",
+      "secrets": {
+        "url": {
+          "required": false
+        }
+      },
+      "settings": {
+        "format": {
+          "enum": [
+            "csv",
+            "parquet",
+            "xlsx",
+            "json"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "delimiter": {
+              "default": ",",
+              "pattern": "^[\\x01-\\x09\\x0b\\x0c\\x0e-\\x21\\x23-\\x7f]$",
+              "type": "string"
+            },
+            "header": {
+              "default": true,
+              "type": "boolean"
+            },
+            "sheet": {
+              "pattern": "^[\\s\\S]+$",
+              "type": "string"
+            },
+            "skip": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": false,
+          "type": "object"
+        },
+        "params": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "required": false,
+          "role": "params",
+          "type": "object"
+        },
+        "url": {
+          "maxLength": 2048,
+          "pattern": "^https://[^\\s\\x00-\\x1f\\x7f/?#@\\\\]+(/[^\\s\\x00-\\x1f\\x7f?#]*)?$",
+          "required": false,
+          "role": "address",
+          "type": "string"
+        }
+      },
+      "streams": [
+        {
+          "cursor": null,
+          "key": null,
+          "mode": "replace",
+          "name": "file"
+        }
+      ]
+    }
+  ],
+  "schema": 1
+}
