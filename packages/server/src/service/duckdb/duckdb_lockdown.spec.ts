@@ -41,6 +41,7 @@ import {
    lockDownDuckDBSession,
    networkedDuckDBOptions,
    removeRetiredSharedSecretDirectory,
+   resetNoCaBundleWarningForTesting,
    runAsInternalStatement,
    runInternalSQL,
    sandboxedDuckDBOptions,
@@ -1308,6 +1309,9 @@ describe("the CA bundle httpfs reads under the lock", () => {
       else process.env.SSL_CERT_FILE = savedBundle;
    });
 
+   /** DuckDB holds an allowed path with forward slashes, on Windows too. */
+   const asDuckDBPath = (file: string) => file.replaceAll(path.sep, "/");
+
    /**
     * Lock a connection that reads `prefix`, after `setup`, and hand `use` it
     * and the instance's settings.
@@ -1334,10 +1338,15 @@ describe("the CA bundle httpfs reads under the lock", () => {
             duckDBInstanceOf(connection) as DuckDBInstance
          ).connect();
          const reader = await other.runAndReadAll(
-            "SELECT name, value FROM duckdb_settings() WHERE name IN ('allowed_paths', 'ca_cert_file')",
+            // As a list: its text form quotes a path by the characters in it.
+            "SELECT to_json(current_setting('allowed_paths')) AS allowed, current_setting('ca_cert_file') AS bundle",
          );
          other.closeSync();
-         await use(connection, Object.fromEntries(reader.getRows()));
+         const [[allowed, ca_cert_file]] = reader.getRows();
+         await use(connection, {
+            allowed_paths: JSON.parse(String(allowed)),
+            ca_cert_file,
+         });
       } finally {
          await connection.close();
       }
@@ -1379,7 +1388,7 @@ describe("the CA bundle httpfs reads under the lock", () => {
       process.env.SSL_CERT_FILE = bundle;
       await locked({}, async (connection, settings) => {
          expect(settings).toEqual({
-            allowed_paths: `[${bundle}]`,
+            allowed_paths: [asDuckDBPath(bundle)],
             ca_cert_file: bundle,
          });
          for (const file of ["beside.pem", "own.pem", "*", "../ca-*/*"]) {
@@ -1401,7 +1410,7 @@ describe("the CA bundle httpfs reads under the lock", () => {
          { setup: `SET ca_cert_file='${own}'` },
          async (connection, settings) => {
             expect(settings).toEqual({
-               allowed_paths: `[${own}]`,
+               allowed_paths: [asDuckDBPath(own)],
                ca_cert_file: own,
             });
             await refused(connection, `SELECT * FROM read_text('${bundle}')`);
@@ -1413,13 +1422,15 @@ describe("the CA bundle httpfs reads under the lock", () => {
       process.env.SSL_CERT_FILE = bundle;
       const prefix = path.join(root, "pkg");
       await locked({ prefix }, async (connection, settings) => {
-         expect(settings).toEqual({ allowed_paths: "[]", ca_cert_file: "" });
+         expect(settings).toEqual({ allowed_paths: [], ca_cert_file: "" });
          await refused(connection, `SELECT * FROM read_text('${bundle}')`);
       });
    });
 
    it("allows nothing on a host that has none, and warns once", async () => {
       delete process.env.SSL_CERT_FILE;
+      // A host with no bundle has warned already, at an earlier spec's lock.
+      resetNoCaBundleWarningForTesting();
       const access = spyOn(fs, "accessSync").mockImplementation(() => {
          throw new Error("simulated: unreadable");
       });
@@ -1428,7 +1439,7 @@ describe("the CA bundle httpfs reads under the lock", () => {
          for (const setup of ["SELECT 1", "SELECT 2"]) {
             await locked({ setup }, async (_, settings) => {
                expect(settings).toEqual({
-                  allowed_paths: "[]",
+                  allowed_paths: [],
                   ca_cert_file: "",
                });
             });

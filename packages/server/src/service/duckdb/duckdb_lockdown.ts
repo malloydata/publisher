@@ -65,6 +65,7 @@ import {
 import { externalEnv } from "../../settings";
 import { markSessionSetupFailure } from "../../errors";
 import { logger } from "../../logger";
+import { assertTestSeam } from "../../test_seam";
 import {
    attachedSystemSchemaIn,
    attachedSystemSchemaInParts,
@@ -665,6 +666,12 @@ export function hostCaBundlePath(
 }
 
 let warnedNoCaBundle = false;
+
+/** Test seam: warn again on the next lock that finds no CA bundle. */
+export function resetNoCaBundleWarningForTesting(): void {
+   assertTestSeam("resetNoCaBundleWarningForTesting");
+   warnedNoCaBundle = false;
+}
 
 /**
  * Point httpfs at one CA bundle, the file the connection's setup named or
