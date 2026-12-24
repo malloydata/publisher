@@ -4239,29 +4239,62 @@ def served_against_disk(base: str, env: str, target: str, repo: pathlib.Path) ->
                    if p not in shown and not domains.ARTIFACT.search(text.decode("utf-8", "replace"))))
 
 
-def only_described(base: str, env: str, data_url: str, cenv: str, target: str, models: dict[str, str],
+def package_texts(base: str, env: str, target: str, models: dict[str, str] | None = None,
+                  hidden: bool = False) -> dict[str, str]:
+    """The text of every file a server answers queries at: its models (`models`, when read already) and its
+    reports, which the model list leaves out. "" for one it withholds or does not give (a legacy notebook)."""
+    if models is None:
+        models = publisher_rest.package_models(base, env, target, hidden=hidden)
+    out = dict(models)
+    for path in publisher_rest.report_paths(base, env, target):
+        if path not in out:
+            try:
+                out.update(publisher_rest.package_models(base, env, target, [path], hidden=hidden))
+            except urllib.error.HTTPError as exc:
+                if exc.code >= 500:
+                    raise
+                out[path] = ""
+    return out
+
+
+def only_described(base: str, env: str, data_url: str, cenv: str, target: str, texts: dict[str, str],
                    published: dict[str, str], differ: list[str]) -> list[str] | None:
-    """The files that differ between the served models and the published ones, when descriptions are all that
-    differs in them (propose_rules.only_describes), else None. A file only one side has, or whose text a server
-    withholds, is more than a description. So is a difference in a file the package's index.malloy hides: with
-    one, both servers must show every file, or this is refused."""
+    """The files that differ between the served package and the published one (package_texts of each), when
+    descriptions are all that differs in them (propose_rules.only_describes). None when more differs. `differ` are
+    those seen to differ so far: none when only the two content hashes do. Refused when
+    that cannot be told, because a server does not show every file: a text it withholds, a publisher.json with
+    `explores`, or files index.malloy hides that both servers do not show when asked."""
     def describes(was: dict[str, str], now_: dict[str, str], paths: list[str]) -> bool:
         return propose_rules.only_describes((p, was.get(p) or None, now_.get(p) or None) for p in paths)
-    if not describes(published, models, differ):
+
+    def cannot_tell(why: str, show: str = "") -> Refused:
+        seen = f"whether only descriptions differ ({', '.join(differ)})" if differ else "what differs"
+        return Refused(f"the served {target} is not its published version, and {seen} cannot be told: {why}.",
+                       "publish the descriptions, or put the published text back, then measure" + show)
+    shown = [p for p in differ if texts.get(p) != "" and published.get(p) != ""]
+    if shown and not describes(published, texts, shown):
         return None
-    if "index.malloy" not in {*models, *published}:
-        return differ
+    sides = ((base, env), (data_url, cenv))
     try:
-        now_ = publisher_rest.package_models(base, env, target, hidden=True)
-        was = publisher_rest.package_models(data_url, cenv, target, hidden=True)
-    except (OSError, ValueError) as exc:
-        raise Refused(f"the served {target} differs from its published version in descriptions ({', '.join(differ)}), "
-                      f"and its index.malloy hides files that may differ in more: a server does not show them ({exc}).",
-                      "start both servers with PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES=true, or publish the "
-                      "descriptions or put the published text back, then measure") from None
-    # A withheld text is "": nothing shows whether it differs, so it is taken as a difference.
-    every = sorted(p for p in {*was, *now_} if not was.get(p) or was.get(p) != now_.get(p))
-    return every if describes(was, now_, every) else None
+        surfaces = [publisher_rest.get_json(b, f"api/v0/environments/{urllib.parse.quote(e)}/packages/"
+                                               f"{urllib.parse.quote(target)}").get("explores") or [] for b, e in sides]
+    except (OSError, ValueError, AttributeError) as exc:
+        raise cannot_tell(f"a server does not say which files the package hides ({exc})") from None
+    if any(x != ["index.malloy"] for x in surfaces if x):
+        raise cannot_tell("its publisher.json has `explores`, which hides files that may differ in more")
+    was, now_ = published, texts
+    if any(surfaces) or "index.malloy" in {*texts, *published}:
+        try:
+            now_, was = (package_texts(b, e, target, hidden=True) for b, e in sides)
+        except (OSError, ValueError) as exc:
+            raise cannot_tell(f"its index.malloy hides files that may differ in more, and a server does not show "
+                              f"them ({exc})", ". Where you start both servers yourself, "
+                              "PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES=true shows them") from None
+    withheld = sorted(p for p in {*was, *now_} if "" in (was.get(p), now_.get(p)))
+    if withheld:
+        raise cannot_tell(f"a server does not show the text of {some_paths(withheld)}")
+    every = sorted(p for p in {*was, *now_} if was.get(p) != now_.get(p))
+    return every if not every or describes(was, now_, every) else None
 
 
 def served_guards(a, st: State, role: str) -> None:
@@ -4325,15 +4358,23 @@ def served_guards(a, st: State, role: str) -> None:
               file=sys.stderr)
         return
     cenv = cfg.get("published", "environment") or env
+    # A replay times the queries of reports too, so for one their text is compared as well.
+    latency = "latency" in TASK_KIND.get(st.task(), "")
     try:
         published = publisher_rest.package_models(data_url, cenv, target)
+        if latency:
+            models, published = package_texts(base, env, target, models), package_texts(data_url, cenv, target, published)
     except (OSError, ValueError) as exc:
-        raise Refused(f"cannot read {target}'s published models from {data_url} ({exc}).",
+        raise Refused(f"cannot compare {target} with its published version at {data_url} ({exc}).",
                       "check [published] publisher and environment in eval.toml, and export "
                       "EVAL_PUBLISHER_TOKEN if that server needs one (your host's setup says how), then measure")
     sha = lambda t: hashlib.sha256(t.encode()).hexdigest()  # noqa: E731
     differ = sorted(p for p in set(published) | set(models) if sha(published.get(p, "\0")) != sha(models.get(p, "\0")))
-    if differ and "latency" in TASK_KIND.get(st.task(), ""):
+    # Nothing seen differs, and the two hashes of every model file do: the change is in a file a server hides.
+    # The same hash, or none said, is taken as before.
+    hashes = [(identity_or_none(b, e, target) or {}).get("sourceContentSha")
+              for b, e in ((base, env), (data_url, cenv))] if latency and not differ else []
+    if latency and (differ or None not in hashes and len(set(hashes)) == 2):
         a.described = only_described(base, env, data_url, cenv, target, models, published, differ)
         if a.described:
             print(f"# the served {target} differs from its published version only in descriptions, which change no "

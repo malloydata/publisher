@@ -10077,6 +10077,9 @@ class ServedGuardTest(Base):
     index = [{"status": "ready"}]  # what embedding-index answers, one per read; the last repeats
     loads: list = []  # what the package's status answers (its served load), one per read; the last repeats
 
+    explores = None  # publisher.json's, on both sides; an index.malloy makes a server say ["index.malloy"]
+    reports: tuple = ({}, {})  # (the published reports, the served ones): path -> text, None for a 404
+
     old_server = False  # a server older than 0.27.0: no watchedEnvironment, and the watch-mode route
 
     def http(self, base, path, timeout=30):
@@ -10105,6 +10108,16 @@ class ServedGuardTest(Base):
         if path.endswith("/packages"):
             return [{"name": n} for n in pkgs]
         pkg = parts[5]
+        reports = self.reports[base == "http://box"]
+        if parts[-1] == "reports":
+            return [{"path": p} for p in reports]
+        if len(parts) == 6 and not asked:
+            index = ["index.malloy"] if "index.malloy" in pkgs[pkg] else None
+            return {"name": pkg, "explores": self.explores or index}
+        if parts[-1] in reports:
+            if reports[parts[-1]] is None:
+                raise urllib.error.HTTPError("u", 404, "Not Found", {}, None)
+            return {"sourceText": reports[parts[-1]]}
         if parts[-1] == "models":
             return [{"path": m} for m in pkgs[pkg]]
         return {"sourceText": pkgs[pkg][urllib.parse.unquote(parts[-1])]}
@@ -11231,6 +11244,53 @@ class ServedGuardTest(Base):
                 self.assertIn("is not its published version", self.refused("measure"))
         self.assertEqual(self.replays(), [])
 
+    def test_a_report_that_lost_a_filter_is_no_change_of_descriptions(self):
+        """/models lists no report, so nobody compared one: beside a new description, or alone, it was let through."""
+        self.on_published()
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        story = '## artifact { layout="linear" tiles=["t"] }\nquery: t is s -> { where: a = 1; aggregate: n }'
+        less = story.replace("where: a = 1; ", "")
+        for text in (self.DRAFT, self.served[TARGET]["m.malloy"]):
+            for now in ({"story.malloy": less}, {}, {"story.malloy": story, "new.malloy": story}):
+                with self.subTest(text=text, now=now):
+                    self.served[TARGET]["m.malloy"], self.reports = text, ({"story.malloy": story}, now)
+                    self.assertIn("is not its published version", self.refused("measure"))
+        self.assertEqual(self.replays(), [])
+        self.reports = ({"story.malloy": story}, {"story.malloy": "// A story.\n" + story})
+        self.assertEqual(self.R("measure")[0], 0)
+        self.assertEqual([w for w in self.replays()[-1] if w == "story.malloy"], ["story.malloy"])
+
+    def test_a_draft_with_a_file_no_server_shows_cannot_be_told_to_differ_in_descriptions(self):
+        self.on_published()
+        self.served[TARGET]["m.malloy"] = self.DRAFT
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        for explores, reports, why in ((["m.malloy"], ({}, {}), "its publisher.json has `explores`"),
+                                       (None, ({"old.malloynb": None},) * 2, "does not show the text of old.malloynb")):
+            with self.subTest(why):
+                self.explores, self.reports = explores, reports
+                msg = self.refused("measure")
+                self.assertIn(why, msg)
+                self.assertIn("Fix: publish the descriptions, or put the published text back", msg)
+        self.explores, self.reports = None, ({}, {})
+        self.served[TARGET]["w.malloy"] = self.published[TARGET]["w.malloy"] = ""
+        self.assertIn("does not show the text of w.malloy", self.refused("measure"))
+        self.assertEqual(self.replays(), [])
+
+    def test_a_change_in_a_file_both_servers_hide_is_found_by_the_content_hash(self):
+        """A hidden file that lost a filter, with every text that is shown the same: the draft was said to match."""
+        self.on_published()
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        sha = {"http://box": "h1", "https://data": "h2"}
+        with mock.patch.object(record, "identity_or_none", lambda b, e, t: {"sourceContentSha": sha[b]} if sha else None), \
+                mock.patch.object(record, "files_served", lambda *a: None):
+            self.assertEqual(self.R("measure")[0], 0)  # nothing is hidden: the texts are the whole model
+            self.explores = ["m.malloy"]
+            self.assertIn("what differs cannot be told: its publisher.json has `explores`", self.refused("measure"))
+            sha["http://box"] = "h2"
+            self.assertEqual(self.R("measure")[0], 0)
+            sha.clear()  # a server that says no hash
+            self.assertEqual(self.R("measure")[0], 0)
+
     def test_descriptions_change_answers_so_a_quality_run_on_them_is_refused(self):
         self.on_published()
         self.served[TARGET]["m.malloy"] = self.DRAFT
@@ -11243,7 +11303,9 @@ class ServedGuardTest(Base):
         self.published[TARGET].update(index)
         self.served[TARGET] = {"m.malloy": self.DRAFT, **index}
         self.R("begin", "--task", "measure-latency", "--target", TARGET)
-        self.assertIn("PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES=true", self.refused("measure"))
+        msg = self.refused("measure")
+        self.assertIn("Fix: publish the descriptions, or put the published text back", msg)
+        self.assertIn("PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES=true", msg)
         hidden, now = {"base.malloy": "source: b is d.table('y')"}, {}
         real = self.http
 
