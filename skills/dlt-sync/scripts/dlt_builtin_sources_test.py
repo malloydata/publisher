@@ -2,8 +2,7 @@
 """The built-in sources (`sources/`) against small mocks of their upstreams, under the script's pins.
 The cases live in `source_tests/`; where the pins are not installed this file has none and says so.
 
-    uv run --with dlt==1.33.0 --with pyarrow==26.0.1 --with requests==2.34.2 --with openpyxl==3.1.5 \\
-        --with defusedxml==0.7.1 python -m unittest dlt_builtin_sources_test
+    uv run --with-requirements ../requirements.lock.txt python -m unittest dlt_builtin_sources_test
 """
 import os
 import unittest

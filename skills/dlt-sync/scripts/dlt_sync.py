@@ -140,8 +140,13 @@ RENAME_SAMPLE_ROWS = 1000
 # ---------------------------------------------------------------------------- pure rules
 
 
-def check_pins(dlt_version: str, pyarrow_version: str) -> list[str]:
-    """Warnings for a version other than the builder's pin; a pyarrow below 19 has no JSON type, so it refuses."""
+def check_pins(dlt_version: str, pyarrow_version: str, json_writer: str) -> list[str]:
+    """Warnings for a version other than the builder's pin; a pyarrow below 19 has no JSON type, so it refuses, as it does unless dlt writes JSON with the patched orjson fork."""
+    if json_writer != "meteorjson":  # orjson itself has CVE-2026-120506, and without either dlt falls back to simplejson, which fails on a nested NaN
+        raise Refusal(
+            f"dlt would write rows with {json_writer}, not meteorjson",
+            "install meteorjson[orjson]==3.13.0 in this Python, or start the script with `uv run`",
+        )
     if int(pyarrow_version.split(".")[0]) < MIN_PYARROW_MAJOR:
         raise Refusal(
             f"pyarrow {pyarrow_version} has no JSON type",
@@ -1180,11 +1185,12 @@ def watch_reader(wire: Wire, cleanup: Callable[[], None]) -> threading.Thread:
 # ---------------------------------------------------------------------------- dlt and pyarrow adapters
 
 
-def versions() -> tuple[str, str]:
+def versions() -> tuple[str, str, str]:
     import dlt
     import pyarrow
+    from dlt.common.json import json as writer
 
-    return dlt.__version__, pyarrow.__version__
+    return dlt.__version__, pyarrow.__version__, sys.modules["orjson"].__name__ if writer._impl_name == "orjson" else writer._impl_name
 
 
 def snake_case() -> Callable[[str], str]:
