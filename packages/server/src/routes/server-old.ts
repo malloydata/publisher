@@ -398,13 +398,18 @@ export function registerLegacyRoutes(
             // As the /environments route: a publish also answers what the
             // version reads and the contract it captured (docs/inputs.md, §2),
             // and what its load refused (§4, §5).
-            return _package
-               ? {
-                    ..._package.getPackageMetadata(),
-                    ..._package.inputsAnswer(),
-                    ...loadFindingsAnswer(_package),
-                 }
-               : undefined;
+            if (!_package) return undefined;
+            const environment = await environmentStore.getEnvironment(
+               parseEnvironmentName(req.params.projectName),
+               false,
+            );
+            const contentHash = environment.contentHashOf(_package);
+            return {
+               ..._package.getPackageMetadata(),
+               ...(contentHash === undefined ? {} : { contentHash }),
+               ..._package.inputsAnswer(),
+               ...loadFindingsAnswer(_package),
+            };
          },
          { cancelOnDisconnect: true },
       ),

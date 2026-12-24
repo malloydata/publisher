@@ -87,11 +87,9 @@ def check_model(cfg: config.Config) -> tuple[list[str], list[str]]:
                             f"under [model] in {cfg.file_hint}")
     repo = cfg.get("model", "repo")
     if repo is None and cfg.get("model", "publisher"):
-        # Someone else serves the model, so a run needs no files of it. Only
-        # improve edits them, and the routine refuses improve without a repo.
-        notes.append("no [model] repo: runs record no model git sha, and "
-                     "`--mode improve` cannot run. Add `repo = \"<path>\"` under "
-                     f"[model] in {cfg.file_hint} to have either")
+        # Someone else serves the model, so a run needs no files of it.
+        notes.append("no [model] repo: runs record no model git sha. Add "
+                     f"`repo = \"<path>\"` under [model] in {cfg.file_hint} to have it")
     elif repo is None:
         problems.append(f"no [model] repo, the model package directory. Fix: "
                         f"add `repo = \"<path>\"` under [model] in {cfg.file_hint}")

@@ -121,6 +121,7 @@ import { enterSessionScope } from "../../sessions/scope";
 import {
    buildGeneration,
    createTableAndDescribe,
+   ducklakeSelect,
    issuePassthroughRead,
    withDestinationSession,
    type BuildSessionDeps,
@@ -860,7 +861,10 @@ async function buildChained(
             }
             pinned.set(u.address, { table: u.table, snapshot: own.snapshot });
          }
-         const sql = renameIdentifiers(planned.sql, pinned, extractSchema);
+         const sql = await ducklakeSelect(
+            session,
+            renameIdentifiers(planned.sql, pinned, extractSchema),
+         );
          if (order.mode === "incremental") {
             return commitDelta(
                order,

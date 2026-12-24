@@ -396,7 +396,7 @@ conditions 1 and 3 only (SD-HO-K12).
 ### 1.5 The VersionSlot's runtime state and the binding
 
 Status: built in part. The VersionSlot's fields and `VersionPhase` are on `main` (SD-P3, #2697, `version_slot.ts`),
-and so are the bind-policy table and coordinator (SD-P6 5a, #2702, `service/binding/`) and one guard set for every bind
+and so are the bind-policy table and coordinator (SD-P6 5a, #2702, now `service/environment/binding/`) and one guard set for every bind
 (5b/5c, #2703). A `VersionSlot` object is made lazily by its `PackageNode` and dropped once it holds no lock and no
 state, so it is not one object for the version's whole life;
 SD-K-D3's move of the binding to the VersionSlot is in the first minor after v1's `/api/v1` ships, once v1's B3 has landed. On `main` the per-version state is the `Environment`
@@ -475,7 +475,7 @@ A reload beside the served copy is not a phase event; `/status`'s `loading` and 
 `PackageLoadTracker`. `LEGAL_FROM` is strict under test, and production logs a violation (SD-N3). A version slot is `forget`-ed
 when it dies, timers included.
 
-**The binding belongs to the VersionSlot (SD-K-D3).** Today its facts are split three ways: per copy (`BindingLifecycle`),
+**The binding belongs to the VersionSlot (SD-K-D3).** The rule is in [bindings](bindings.md). Today its facts are split three ways: per copy (`BindingLifecycle`),
 per version in `Environment`, and in the row. Two copies of one version slot can disagree. In the target the VersionSlot's
 Binding holds what is bound (database entries, extract generations, URI, digest, status, revision) with one
 writer, and each Copy holds only the immutable `Snapshot` it compiled over, so a draining retired copy reads what
@@ -554,6 +554,7 @@ Rank follows depth in the tree (SD-K-D1). Peers of one rank are taken in identit
 | 70   | `adminTable`       | catalog-admin advisory lock                                                                                                                                                                                                                                            | Postgres; cross-process, try-or-refuse 503 `LOAD_BUSY`, keeps `maxWaitMs`                                                                                    |
 | 85   | `themeStore`       | SD-L8                                                                                                                                                                                                                                                                  | ThemeStore; takes `storeConn`                                                                                                                                |
 | 93   | `duckdbInstance`   | SD-L9                                                                                                                                                                                                                                                                  | the root `duckdbFiles` entry; reentrant by context                                                                                                           |
+| 94   | `duckdbSetup`      | none: two connections opening one locked instance could set it up at once                                                                                                                                                                                              | one instance: its connections' setups, when Malloy locks it                                                                                                  |
 | 95   | `storeConn`        | SD-L6                                                                                                                                                                                                                                                                  | Store; leaf                                                                                                                                                  |
 | 96   | `statementGate`    | SD-L7                                                                                                                                                                                                                                                                  | ConnectionHandle; leaf, reentrant by context                                                                                                                 |
 
@@ -941,7 +942,7 @@ which is a breaking minor anyway, so 0.28.0 stays free for the address flip.
 | **0.28.0**                                | nothing of this design's. The release is the **address flip**, from the addressing design ([addressing-design.md](../addressing-design.md)): Address 3 with D6 and D15 (D13 and D14 not taken, 2026-12-17), and then K-E. It is gated on that design's G1–G3. SD-B5 step 2, which was to ride D15 in SD-P9, waits for v1's B1 as well as D15 (SD-Q11)       |
 | **0.29.0**                                | the fence (SD-D3), opt-in and additive (moved from 0.28.x, 2026-12-20; it stays opt-in in 0.29.0, D2 decided 2026-12-20); SD-H6 if delta-planner PR 3 and #2557 have landed, otherwise the first minor after both (SD-H6 moved to the Backlog on 2026-12-19: its dependencies have not landed)                                                              |
 | **0.30.0**                                | not this design's: DuckDB 2.0.1 ([#2500](https://github.com/malloydata/publisher/pull/2500)) and connection secrets sealed at rest. DuckDB 2.0.1 never ships with 0.28.0's address flip, so that rolling back the engine never forces a second cold rebuild. The fence's stored-generation check (W4) made unconditional (D2, decided 2026-12-20) was planned here and moved to **0.31.0** on 2026-12-23 |
-| **The first minor after `/api/v1` ships** | SD-H3 if it missed 0.27.0; SD-H5 if built; SD-K-D3's move of the binding to the VersionSlot, which also needs v1's B3 (its #2745 may follow 1.0.0, proposed). v1's routes ship as 0.31.x patches at the earliest, once the API review is approved (decided 2026-12-22)                                                                                      |
+| **The first minor after `/api/v1` ships** | SD-H3 if it missed 0.27.0; SD-H5 if built; SD-K-D3's move of the binding to the VersionSlot, which also needs v1's B3 (its #2745 is planned for 0.31.0). v1's routes ship as 0.32.x patches at the earliest, once the API review is approved (decided 2026-12-23)                                                                                      |
 | **The last 0.x minor, at the latest**     | SD-H4 (breaking, v1 only; proposed 2026-12-22, not decided, in place of the first minor after `/api/v1`), once its gate is met                                                                                                                                                                                                                              |
 
 **0.27.0 in waves** (planned; nothing in a wave has merged). A wave starts when what it depends on has merged.
@@ -1033,6 +1034,7 @@ What enforces each rank once B1 lands:
 | 70   | `adminTable`       | unchanged: a Postgres advisory lock in the warehouse                                                                                                                                             |
 | 85   | `themeStore`       | in-process (optimization) over the theme rows                                                                                                                                                    |
 | 93   | `duckdbInstance`   | in-process: it guards a process resource (an open DuckDB instance), which storage does not own                                                                                                   |
+| 94   | `duckdbSetup`      | in-process: as `duckdbInstance`, over the setups of the connections on one locked instance                                                                                                       |
 | 95   | `storeConn`        | in-process: the store's own connection (a pool on Postgres)                                                                                                                                      |
 | 96   | `statementGate`    | in-process: a connection handle's statements                                                                                                                                                     |
 
@@ -1063,7 +1065,7 @@ What enforces each invariant once B1 lands:
 | SD-I21, SD-I22 | in-process: a copy's facts and a version's load phase are memory                                                                                                                                            |
 
 **Which 0.27.0 phases are worth doing before storage takes over.** v1's track B lands after v1's step 3: B1
-before 1.0.0 (written beside the old records in 0.31.x, read from 0.32.0; decided 2026-12-22), B4 possibly after it (proposed). So the locks stay the correctness mechanism for at least one more minor. A phase is worth
+before 1.0.0 (written beside the old records from 0.32.0, read from 0.33.0; decided 2026-12-23), B4 possibly after it (proposed). So the locks stay the correctness mechanism for at least one more minor. A phase is worth
 doing now when what it builds stays in memory under v1 (v1 keeps in-memory objects as caches of the catalog), or
 when it fixes a race that ships before B1. It becomes moot when B1 replaces what it builds. The maintainer approved these verdicts on 2026-12-16 (SD-Q11); they are the plan.
 
@@ -1112,7 +1114,8 @@ when it fixes a race that ships before B1. It becomes moot when B1 replaces what
   `DirKey`.
 - State: `Life`, `VersionPhase` (no `deleted` kind), `VersionSlotEvent`, `LEGAL_FROM`, `VersionSlotProblems`, `StoredTable.ownedBy`.
 - Locks: `server` (decided), `environment`, `connections`, `package`, `versionSlot`, `versionSlotFiles`, `tableSet` (`TableClaims`' lock),
-  `tableName`, `adminSchema`, `adminTable`, `themeStore`, `duckdbInstance`, `storeConn`, `statementGate`; module
+  `tableName`, `adminSchema`, `adminTable`, `themeStore`, `duckdbInstance`, `duckdbSetup`, `storeConn`,
+  `statementGate`; module
   `service/locks/` with `locks.root`, `locks.with`, `locks.within` (SD-N6), `locks.detach`, `Free`, `Held` and its
   per-scope forms.
 - Ownership: `VersionOwner`, `OwnerPolicy`, `ownerPolicy`, `parseOwner`, `formatOwner`, `transitionOwner`,

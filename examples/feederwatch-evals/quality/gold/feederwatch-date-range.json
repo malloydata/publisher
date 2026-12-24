@@ -19,5 +19,106 @@
   "note": "agree on first, last"
  },
  "derivedAt": "2026-12-09",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:21:32Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "1d050a5dcc59cdc9",
+  "query": "run: observations -> { aggregate: earliest_count_date is min(observation_date), latest_count_date is max(observation_date) }\n-> { select: `first` is cast(`earliest_count_date`::date as string), `last` is cast(`latest_count_date`::date as string) }",
+  "costUsd": 0.24269419999999997,
+  "verdict": "confirmed",
+  "why": "The model's valid-only observations run from 2020-11-07 to 2024-04-29. The raw year, month and day columns give the same endpoints, no dates are null, and both end dates hold real rows, though 2020-11-07 rests on a single checklist.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations extend { dimension: ymd is `Year`*10000+`Month`*100+`Day` } -> { aggregate: n is count(), first_ymd is min(ymd), last_ymd is max(ymd) }",
+    "shows": "The minimum and maximum built numerically from the raw Year, Month and Day columns over all 10,985,574 valid rows are 20201107 and 20240429, so the string-to-date cast does not shift the endpoints.",
+    "rows": [
+     {
+      "n": 10985574,
+      "first_ymd": 20201107,
+      "last_ymd": 20240429
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { group_by: season; aggregate: n is count(), first_date is min(observation_date), last_date is max(observation_date), date_count is count(observation_date), null_dates is count() { where: observation_date is null }; order_by: season }",
+    "shows": "The four seasons, 2020 to 2023, have no null dates; the first starts on 2020-11-07, the last ends on 2024-04-29, and the season row counts add up to the total.",
+    "rows": [
+     {
+      "season": 2020,
+      "n": 2940981,
+      "first_date": "2020-11-07T00:00:00.000Z",
+      "last_date": "2021-04-30T00:00:00.000Z",
+      "date_count": 170,
+      "null_dates": 0
+     },
+     {
+      "season": 2021,
+      "n": 2635275,
+      "first_date": "2021-11-12T00:00:00.000Z",
+      "last_date": "2022-10-31T00:00:00.000Z",
+      "date_count": 170,
+      "null_dates": 0
+     },
+     {
+      "season": 2022,
+      "n": 2842952,
+      "first_date": "2022-11-01T00:00:00.000Z",
+      "last_date": "2023-04-29T00:00:00.000Z",
+      "date_count": 180,
+      "null_dates": 0
+     },
+     {
+      "season": 2023,
+      "n": 2566366,
+      "first_date": "2023-11-01T00:00:00.000Z",
+      "last_date": "2024-04-29T00:00:00.000Z",
+      "date_count": 181,
+      "null_dates": 0
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: observation_date < @2020-11-10 or observation_date > @2024-04-26; group_by: observation_date, season; aggregate: n is count(), checklist_count, site_count; order_by: observation_date }",
+    "shows": "The first date has 11 valid rows from one checklist and the last date has 16,107 rows from 1,245 checklists, both in the expected seasons.",
+    "rows": [
+     {
+      "observation_date": "2020-11-07T00:00:00.000Z",
+      "season": 2020,
+      "n": 11,
+      "checklist_count": 1,
+      "site_count": 1
+     },
+     {
+      "observation_date": "2024-04-27T00:00:00.000Z",
+      "season": 2023,
+      "n": 29846,
+      "checklist_count": 2223,
+      "site_count": 2221
+     },
+     {
+      "observation_date": "2024-04-28T00:00:00.000Z",
+      "season": 2023,
+      "n": 10170,
+      "checklist_count": 769,
+      "site_count": 767
+     },
+     {
+      "observation_date": "2024-04-29T00:00:00.000Z",
+      "season": 2023,
+      "n": 16107,
+      "checklist_count": 1245,
+      "site_count": 1245
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

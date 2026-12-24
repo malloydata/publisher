@@ -137,7 +137,7 @@ KEY_PLACES = [
     (re.compile(r"\bopt[._]golden\b|\bopt_golden__"), "the stored golden table"),
     (re.compile(r"\bopt[._](?:answer|verdict)\b|\bopt_(?:answer|verdict)__|(?:^|/)rows/(?:answer|verdict|golden)/"),
      "the stored answer or golden rows"),
-    # The same two tables as the history model exports them, stored_<table> (record.stored_source).
+    # The same two tables as the history model exports them, stored_<table> (record_schema.stored_source).
     (re.compile(r"\bstored_golden\b"), "the stored golden table, as the history model exports it"),
     (re.compile(r"\bstored_verdict\b"), "the stored verdicts, as the history model exports them"),
     (re.compile(r"\b(?:answer_text|judge_reason)\b"), "the answer text or judge reason columns"),

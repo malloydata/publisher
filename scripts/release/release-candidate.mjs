@@ -83,6 +83,7 @@ import {
   verifyRecord,
 } from "./record.mjs";
 import { GATES, latestByContext, passed, readStatuses } from "./statuses.mjs";
+import { NOTE } from "./unavailable-macs.mjs";
 
 const PUBLISHER_LINE = LINES.find((line) => line.id === "publisher");
 
@@ -157,6 +158,12 @@ export async function chooseCandidate({
     );
   }
   return sha;
+}
+
+/** What a commit's marks say of Macs its gate run went without, or null. */
+export function macsNote(latest) {
+  const said = latest.get("publisher/cross-platform")?.description ?? "";
+  return said.includes(NOTE) ? said : null;
 }
 
 /** A plan's shape for destinations(), from a release's tags alone. */
@@ -386,15 +393,24 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     )
       .split("\n")
       .filter(Boolean);
+    const marksOf = async (sha) =>
+      latestByContext(await readStatuses(sha), creator);
     const candidate = await chooseCandidate({
       shas,
       commit,
       skipGates,
-      marksOf: async (sha) => latestByContext(await readStatuses(sha), creator),
+      marksOf,
     }).catch((err) => {
       console.error(`::error title=Release commit::${err.message}`);
       process.exit(1);
     });
+    const macs =
+      candidate && !skipGates ? macsNote(await marksOf(candidate)) : null;
+    if (macs) {
+      console.error(
+        `::warning title=Release commit::${candidate.slice(0, 7)}: publisher/cross-platform is ${macs}`,
+      );
+    }
     let plan = null;
     if (!candidate) {
       console.error(

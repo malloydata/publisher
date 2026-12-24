@@ -231,6 +231,12 @@ export interface Snapshot {
     * reads its own bound entries ({@link extractEntriesOf}).
     */
    readonly extractsHeld: boolean;
+   /**
+    * Whether a connection edit has unbound any of `addresses` since this
+    * snapshot was made (`PlanLifecycle.unboundSince`). Absent on a snapshot
+    * no package made.
+    */
+   readonly unboundSince?: (addresses: Iterable<string>) => boolean;
 }
 
 /** The reserved prefix of a built stored table's handle. */
@@ -410,6 +416,40 @@ export function withExtracts(
       handles.set(handle, h);
    }
    return Object.freeze({ ...snapshot, handles, extractsHeld: true });
+}
+
+/**
+ * `snapshot` serving none of the stored tables at `addresses`: a source
+ * that refuses live is refused as withdrawn, any other answers live.
+ */
+export function withoutStoredTables(
+   snapshot: Snapshot,
+   addresses: ReadonlySet<string>,
+): Snapshot {
+   const handles = new Map<Handle, HandleEntry>();
+   for (const [handle, h] of snapshot.handles) {
+      if (h.kind !== "stored" || !addresses.has(h.address)) {
+         handles.set(handle, h);
+      } else if (h.refusing) {
+         const held = h.entries.length > 0 || h.bindings.length > 0;
+         handles.set(handle, {
+            ...h,
+            entries: [],
+            bindings: [],
+            refusing: held ? { ...h.refusing, withdrawn: true } : h.refusing,
+         });
+      }
+   }
+   return Object.freeze({
+      ...snapshot,
+      bindings: Object.freeze(
+         snapshot.bindings.filter((b) => !addresses.has(b.virtualHandle)),
+      ),
+      entries: Object.fromEntries(
+         Object.entries(snapshot.entries).filter(([id]) => !addresses.has(id)),
+      ),
+      handles,
+   });
 }
 
 /**

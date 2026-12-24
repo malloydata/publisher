@@ -18,5 +18,207 @@
   "note": "gross 912857.17 less excluded 78641.55 = 834215.62"
  },
  "derivedAt": "2026-09-21",
- "truthPackage": "storefront-tour-truth"
+ "truthPackage": "storefront-tour-truth",
+ "confirmation": {
+  "at": "2026-12-23T07:19:21Z",
+  "goldenSha": "2b54e650bed345f9",
+  "model": "e21b3803bc01250e973bc8d626670eaec82175562051e44dff5e5218035db575",
+  "query": "run: order_items -> { where: created_at.year = @2025, status != 'Cancelled' and status != 'Returned'; aggregate: net_sales is total_sales }",
+  "costUsd": 0.20705679999999999,
+  "verdict": "confirmed",
+  "why": "The query sums sale_price per order line for 2025 and leaves out Cancelled and Returned, which matches the stated definition of net. The three remaining statuses add up to 834,215.62, and I found no duplicate ids, nulls, spelling variants or gaps in the dates.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: order_items -> { where: created_at.year = @2025; group_by: status; aggregate: n is count(), ids is count(id), s is sale_price.sum(), total_sales, mn is min(created_at), mx is max(created_at), neg is count() { where: sale_price <= 0 }, nul is count() { where: sale_price is null } }",
+    "shows": "2025 has exactly five statuses, with no spelling variants. Complete 535,629.08, Shipped 161,672.18 and Processing 136,914.36 add up to 834,215.62, which leaves out Cancelled 38,860.57 and Returned 39,780.98, and no price is null, zero or negative.",
+    "rows": [
+     {
+      "status": "Complete",
+      "n": 6501,
+      "ids": 6501,
+      "s": 535629.0799999983,
+      "total_sales": 535629.0799999983,
+      "mn": "2025-01-01T00:00:00.000Z",
+      "mx": "2025-12-31T00:00:00.000Z",
+      "neg": 0,
+      "nul": 0
+     },
+     {
+      "status": "Shipped",
+      "n": 1936,
+      "ids": 1936,
+      "s": 161672.18000000034,
+      "total_sales": 161672.18000000034,
+      "mn": "2025-01-04T00:00:00.000Z",
+      "mx": "2025-12-31T00:00:00.000Z",
+      "neg": 0,
+      "nul": 0
+     },
+     {
+      "status": "Processing",
+      "n": 1652,
+      "ids": 1652,
+      "s": 136914.35999999978,
+      "total_sales": 136914.35999999978,
+      "mn": "2025-01-01T00:00:00.000Z",
+      "mx": "2025-12-31T00:00:00.000Z",
+      "neg": 0,
+      "nul": 0
+     },
+     {
+      "status": "Cancelled",
+      "n": 474,
+      "ids": 474,
+      "s": 38860.56999999998,
+      "total_sales": 38860.56999999998,
+      "mn": "2025-01-03T00:00:00.000Z",
+      "mx": "2025-12-31T00:00:00.000Z",
+      "neg": 0,
+      "nul": 0
+     },
+     {
+      "status": "Returned",
+      "n": 455,
+      "ids": 455,
+      "s": 39780.98,
+      "total_sales": 39780.98,
+      "mn": "2025-01-01T00:00:00.000Z",
+      "mx": "2025-10-31T00:00:00.000Z",
+      "neg": 0,
+      "nul": 0
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: order_items -> { group_by: id, order_id, product_id, customer_id, created_at, sale_price, status; aggregate: n is count() } -> { aggregate: grps is count(), lines is n.sum(), ids is count(id), dup_groups is count() { where: n > 1 }, null_dates is count() { where: created_at is null }, null_status is count() { where: status is null }, mn is min(created_at), mx is max(created_at) }",
+    "shows": "All 25,356 lines have a distinct id, with no fully duplicated rows and no null dates or statuses, and the data covers 2023-01-01 to 2025-12-31.",
+    "rows": [
+     {
+      "grps": 25356,
+      "lines": 25356,
+      "ids": 25356,
+      "dup_groups": 0,
+      "null_dates": 0,
+      "null_status": 0,
+      "mn": "2023-01-01T00:00:00.000Z",
+      "mx": "2025-12-31T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: order_items -> { where: created_at.year = @2025; group_by: order_id, product_id, sale_price, created_at, status; aggregate: n is count() } -> { group_by: n; aggregate: g is count(), s is sale_price.sum() }",
+    "shows": "Only 24 pairs of 2025 lines share the same order, product, price, date and status. Each line has its own id and the table has no quantity field, so these read as two units bought rather than duplicate rows.",
+    "rows": [
+     {
+      "n": 1,
+      "g": 10970,
+      "s": 909328.9299999997
+     },
+     {
+      "n": 2,
+      "g": 24,
+      "s": 1764.12
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: order_items -> { where: created_at.year = @2025; group_by: m is created_at.month; aggregate: n is count(), kept is sale_price.sum() { where: status = \"Complete\" or status = \"Shipped\" or status = \"Processing\" }, returned is count() { where: status = \"Returned\" }, cancelled is count() { where: status = \"Cancelled\" }; order_by: m }",
+    "shows": "All twelve months of 2025 have data, and the monthly sales for the three kept statuses add up to the same 834,215.62.",
+    "rows": [
+     {
+      "m": "2025-01-01T00:00:00.000Z",
+      "n": 664,
+      "kept": 52905.54000000001,
+      "returned": 41,
+      "cancelled": 26
+     },
+     {
+      "m": "2025-02-01T00:00:00.000Z",
+      "n": 636,
+      "kept": 46960.260000000024,
+      "returned": 33,
+      "cancelled": 24
+     },
+     {
+      "m": "2025-03-01T00:00:00.000Z",
+      "n": 717,
+      "kept": 52455.79999999998,
+      "returned": 48,
+      "cancelled": 14
+     },
+     {
+      "m": "2025-04-01T00:00:00.000Z",
+      "n": 791,
+      "kept": 59617.42000000011,
+      "returned": 55,
+      "cancelled": 38
+     },
+     {
+      "m": "2025-05-01T00:00:00.000Z",
+      "n": 809,
+      "kept": 61235.39000000003,
+      "returned": 56,
+      "cancelled": 22
+     },
+     {
+      "m": "2025-06-01T00:00:00.000Z",
+      "n": 822,
+      "kept": 62965.77999999993,
+      "returned": 42,
+      "cancelled": 25
+     },
+     {
+      "m": "2025-07-01T00:00:00.000Z",
+      "n": 844,
+      "kept": 66523.13000000003,
+      "returned": 32,
+      "cancelled": 38
+     },
+     {
+      "m": "2025-08-01T00:00:00.000Z",
+      "n": 896,
+      "kept": 65888.01000000001,
+      "returned": 52,
+      "cancelled": 36
+     },
+     {
+      "m": "2025-09-01T00:00:00.000Z",
+      "n": 913,
+      "kept": 68320.08,
+      "returned": 40,
+      "cancelled": 57
+     },
+     {
+      "m": "2025-10-01T00:00:00.000Z",
+      "n": 1012,
+      "kept": 72699.9,
+      "returned": 56,
+      "cancelled": 45
+     },
+     {
+      "m": "2025-11-01T00:00:00.000Z",
+      "n": 1366,
+      "kept": 104469.80000000005,
+      "returned": 0,
+      "cancelled": 81
+     },
+     {
+      "m": "2025-12-01T00:00:00.000Z",
+      "n": 1548,
+      "kept": 120174.50999999988,
+      "returned": 0,
+      "cancelled": 68
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

@@ -78,11 +78,18 @@ import {
    releaseDeadInstanceIfIdle,
    duckDBCallsInFlight,
    whenDuckDBCallsDrain,
+   boundDuckDBInstanceOf,
 } from "./duckdb_hard_close";
 import {
    differsOnlyInLockedSetup,
    duckDBInstanceId,
+   duckDBInstanceOf,
+   duckDBSetupLockOf,
    isInstanceLocked,
+   isLockedByOptions,
+   isNativeInstanceLocked,
+   lockNativeInstance,
+   assertExternalAccessOff,
    markInstanceLocked,
    isNetworkedTempDirectory,
    openTimeLockdownOptions,
@@ -157,6 +164,8 @@ interface DuckDBConnectionInternals {
    shareKey: string;
    setupError?: Error;
    connecting?: Promise<void>;
+   /** `@malloydata/db-duckdb`'s private memo of the setup its statements wait for. */
+   isSetup?: Promise<void>;
    init(): Promise<void>;
    close(): Promise<void>;
    detachInstance(): void;
@@ -288,7 +297,9 @@ const closedAfterOverdue = new WeakSet<DuckDBActiveInstance>();
 /**
  * A first open of a file in flight. A second connection to the same file waits
  * for it rather than opening the file again: both would otherwise find no open
- * instance and each create one.
+ * instance and each create one. A no-file instance (in-memory, MotherDuck)
+ * shares an entry here too, under a key carrying a NUL so no file path can
+ * collide with it.
  */
 const pendingOpens = new Map<string, Promise<void>>();
 /**
@@ -647,10 +658,12 @@ export function installDuckDBInstanceSharing(): void {
    // per-session TimeZone and file_search_path included (set globally before
    // the lock). Its own setupSQL still runs, as on any shared instance: each
    // connection runs its own (see the header), confined like the first.
-   proto.setupOnce = async function (
+   const setUp = async function (
       this: DuckDBConnectionInternals,
+      /** The instance this connection's own handle is on, when Malloy locks it: the lock state and the mark follow it, not the share key. */
+      pinned?: object,
    ): Promise<void> {
-      if (isInstanceLocked(this)) {
+      if (pinned ? isNativeInstanceLocked(pinned) : isInstanceLocked(this)) {
          // Malloy's own split (duckdb_connection.ts, splitSetupSQL).
          const setupSQL = this.normalized.setupSQL ?? "";
          await runAsOperatorSetup(async () => {
@@ -676,10 +689,64 @@ export function installDuckDBInstanceSharing(): void {
          await setupOnce.call(this);
          // A joiner must know the native instance is locked.
          if (!reattachOnly && this.normalized.lockConfiguration === true) {
-            markInstanceLocked(this);
+            if (pinned) lockNativeInstance(pinned);
+            else markInstanceLocked(this);
          }
          if (!reattachOnly) await recordSetupMemoryLimit(this);
       });
+   };
+
+   // On an instance Malloy locks, the check and the setup are one step: two
+   // connections that open one sandbox at once would both find it unlocked,
+   // and the lock the first takes refuses the second's next SET. One at a
+   // time, the second finds it locked and joins it as any later one does.
+   // A lock of its own, not `duckdbInstance`: a holder of that one may run a
+   // statement that waits for this very setup, started by another caller.
+   // A setup that fails lets the next one run, which locks the instance or
+   // fails too, so no connection is ever used on one left unlocked.
+   proto.setupOnce = async function (
+      this: DuckDBConnectionInternals,
+   ): Promise<void> {
+      // The native instance this connection's own handle opened, not its
+      // share key: two cold opens of one key each register an instance, and
+      // the share key then names whichever registered last (proto.init
+      // serializes them so this is normally the only one, but the lock
+      // follows the handle regardless). boundDuckDBInstanceOf gives the shared
+      // entry this wrapper bound to; its `.instance` is the native object the
+      // lock functions key on, the same one duckDBInstanceOf reads by share key.
+      const instance = isLockedByOptions(this)
+         ? (boundDuckDBInstanceOf(this)?.instance ?? duckDBInstanceOf(this))
+         : undefined;
+      if (instance === undefined) return setUp.call(this);
+      try {
+         const locked = await duckDBSetupLockOf(instance).run(async () => {
+            if (isNativeInstanceLocked(instance)) return false;
+            await setUp.call(this, instance);
+            return true;
+         });
+         // Joining takes no turn: its setupSQL holds up no other opener.
+         if (!locked) await setUp.call(this, instance);
+      } catch (error) {
+         // Malloy keeps a failed setup for good; the connection's next
+         // statement tries it again instead. Not with a setupSQL, which may
+         // not be safe to run twice.
+         // MALLOY-GAP(unfiled): a public DuckDBConnection way to have a failed setup run again, in place of clearing the private isSetup
+         if ((this.normalized.setupSQL ?? "").trim() === "") {
+            this.isSetup = undefined;
+         }
+         throw error;
+      }
+      // Confirm the setup on the connection's own handle, and refuse the
+      // connection when it is incomplete. Only options that ask for
+      // confinement (a security policy, or external access explicitly off)
+      // have it to confirm; a connection Publisher locks itself is set up in
+      // duckdb_lockdown.ts, which fails when one of its steps does.
+      if (
+         this.normalized.enableExternalAccess === false ||
+         (this.normalized.securityPolicy ?? "none") !== "none"
+      ) {
+         await assertExternalAccessOff(this);
+      }
    };
 
    // A confined connection's allowlist also takes its root's cwd-anchored
@@ -732,13 +799,29 @@ export function installDuckDBInstanceSharing(): void {
             listIfCurrent(this, heldBy, "abandoned_cap");
             return Promise.resolve();
          }
+         // A no-file instance shares one entry per share key, the same way a
+         // file shares one per path. Serialize its opens through pendingOpens
+         // too, under a key no file path can have (a file path never holds a
+         // NUL), so a later open of this share key joins the first instance
+         // rather than opening a second one beside it.
+         const noFileKey = "\x00" + this.shareKey;
+         const pendingNoFile = pendingOpens.get(noFileKey);
+         if (pendingNoFile) {
+            // Another connection with this share key is opening its instance
+            // now: wait for it, then join that instance (the branch below
+            // finds it cached), as a later open always does.
+            return pendingNoFile.then(
+               () => proto.init.call(this),
+               () => proto.init.call(this),
+            );
+         }
          let cached: DuckDBActiveInstance | undefined =
             DuckDBConnection.activeDBs[this.shareKey];
          if (cached && !scopeMatches(cached, scope)) {
             openPrivately(this);
             cached = undefined;
          }
-         return (
+         const openedNoFile = (
             cached
                ? pinnedWhile(cached, () => init.call(this), this)
                : init.call(this)
@@ -753,6 +836,18 @@ export function installDuckDBInstanceSharing(): void {
                instanceShareKeys.set(activeDB, this.shareKey);
             }
          });
+         if (!cached) {
+            // A first open: hold later opens of this share key until it
+            // settles, so the next one joins this instance.
+            const settled = openedNoFile.finally(() => {
+               if (pendingOpens.get(noFileKey) === settled) {
+                  pendingOpens.delete(noFileKey);
+               }
+            });
+            pendingOpens.set(noFileKey, settled);
+            return settled;
+         }
+         return openedNoFile;
       }
 
       const pending = pendingOpens.get(file);

@@ -606,11 +606,36 @@ export function managedCatalogMessage(
  * which it draws from every schema of every attached catalog, so a guessed
  * name would enumerate the tables a managed connection may not name.
  */
-const SUGGESTION = /[ \t]*\n?[ \t]*Did you mean [^\n]*/g;
+const SUGGESTION = "Did you mean ";
 
 /** `message` without DuckDB's near-name suggestions. */
 export function withoutCatalogSuggestions(message: string): string {
-   return message.replace(SUGGESTION, "");
+   let kept = "";
+   let from = 0; // what `message` holds before this is in `kept`, or dropped
+   for (;;) {
+      const at = message.indexOf(SUGGESTION, from);
+      if (at < 0) return kept + message.slice(from);
+      // With the blanks before it, across one line break.
+      let start = blanksBefore(message, at, from);
+      if (start > from && message[start - 1] === "\n") {
+         start = blanksBefore(message, start - 1, from);
+      }
+      kept += message.slice(from, start);
+      const lineEnd = message.indexOf("\n", at);
+      from = lineEnd < 0 ? message.length : lineEnd;
+   }
+}
+
+/** Where the spaces and tabs that end at `end` start, no earlier than `from`. */
+function blanksBefore(text: string, end: number, from: number): number {
+   let start = end;
+   while (
+      start > from &&
+      (text[start - 1] === " " || text[start - 1] === "\t")
+   ) {
+      start--;
+   }
+   return start;
 }
 
 /**

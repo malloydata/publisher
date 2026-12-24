@@ -31,7 +31,12 @@ import { MODULE_PUBLIC } from "../packages/server/module_public.mjs";
 import { SCRIPTS_DIR } from "./ci/os-sensitive.mjs";
 import { HUB_MODULES, SECURITY_TEST_PATHS } from "./ci/flake-security.mjs";
 import { ALLOWED as WINDOWS_ALLOWED } from "./ci/windows-hazards.mjs";
-import { parseCodeowners } from "./release/merge-when-green.mjs";
+import {
+  ownersOf,
+  parseCodeowners,
+  patternToRegex,
+} from "./release/merge-when-green.mjs";
+import { BESIDE_ANNOTATIONS } from "./release/review-tier.mjs";
 import { MESSAGE_DIRS, MESSAGE_FILES, PATHS } from "./release/patch-gate.mjs";
 import {
   MIGRATIONS,
@@ -291,6 +296,18 @@ describe("path-keyed guards", () => {
         .filter((r) => !tracked.some((f) => r.regex.test(f)))
         .map((r) => r.pattern),
     ).toEqual([]);
+  });
+
+  it("every review-tier.mjs BESIDE_ANNOTATIONS pattern matches a tracked file with no code owner", () => {
+    const rules = parseCodeowners(
+      readFileSync(path.join(ROOT, ".github/CODEOWNERS"), "utf8"),
+    );
+    expect(BESIDE_ANNOTATIONS.length).toBeGreaterThan(0);
+    for (const p of BESIDE_ANNOTATIONS) {
+      const files = tracked.filter((f) => patternToRegex(p).test(f));
+      expect([p, files.length > 0]).toEqual([p, true]);
+      expect(files.filter((f) => ownersOf(rules, f))).toEqual([]);
+    }
   });
 });
 

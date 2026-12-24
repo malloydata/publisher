@@ -16,6 +16,7 @@ import {
    ConnectionPoolExhaustedError,
    ContainerNotFoundError,
    MaterializationEligibilityError,
+   UnsupportedCatalogFormatError,
 } from "../../../errors";
 import {
    classifyBuildError,
@@ -67,6 +68,12 @@ describe("classifyBuildError", () => {
       ],
    ])("reads %s as transient", (_label, message) => {
       expect(classifyBuildError(new Error(message))).toBe(true);
+   });
+
+   it("reads a type the catalog's format does not hold as deterministic", () => {
+      expect(
+         classifyBuildError(new UnsupportedCatalogFormatError("format 1.0")),
+      ).toBe(false);
    });
 
    it("reads DuckDB's read-only crypto refusal as transient only when its connection marked it a spill", () => {

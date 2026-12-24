@@ -38,7 +38,7 @@ import {
    getConfiguredDuckDBMemoryLimit,
 } from "../../../config";
 import { settings } from "../../../settings";
-import { BadRequestError } from "../../../errors";
+import { BadRequestError, catalogFormatRefusal } from "../../../errors";
 import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";
 import { errMessage } from "../../../utils";
@@ -62,6 +62,7 @@ import {
    keepsWarehouseType,
    type DeclaredColumn,
 } from "../stored_column_types";
+import { selectAsStored } from "../ducklake_column_types";
 import { recordStoredColumnTypeMismatch } from "./run_telemetry";
 import { resultRows, type BuildReadCost } from "./build_read_cost";
 import {
@@ -1551,7 +1552,7 @@ export async function inTransaction<T>(
             : undefined;
       const buildErr =
          fromSnapshot === undefined
-            ? failure
+            ? (catalogFormatRefusal(failure) ?? failure)
             : new CommitOutcomeUnknownError(failure, fromSnapshot);
       try {
          await session.runSQL("ROLLBACK");
@@ -1638,6 +1639,27 @@ async function countStoredRows(
       });
       return null;
    }
+}
+
+/**
+ * `selectSQL` with each column as the type a DuckLake table stores it as
+ * (ducklake_column_types.ts). A SELECT that does not describe is
+ * returned as it is: the statement that runs it reports the error.
+ */
+export async function ducklakeSelect(
+   session: DuckDBConnection,
+   selectSQL: string,
+): Promise<string> {
+   let described: WireColumn[];
+   try {
+      described = await describeTable(session, `(${selectSQL}\n)`);
+   } catch {
+      return selectSQL;
+   }
+   return selectAsStored(
+      selectSQL,
+      described.map((c) => ({ name: c.name ?? "", type: c.type ?? "" })),
+   );
 }
 
 async function describeTable(

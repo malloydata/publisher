@@ -30,6 +30,7 @@ import { logStoreExporter } from "../service/logs/log_store_exporter";
 import { publisherMeter } from "../telemetry";
 import { SERVER_VERSION } from "../version";
 import { EventLoopLag } from "./event_loop_lag";
+import { withoutHeapSpaceMetrics } from "./runtime_metrics";
 
 /**
  * The process's one SDK and its Prometheus exporter. Kept on `globalThis`
@@ -115,7 +116,9 @@ function instrument() {
       preventServerStart: true,
    });
 
-   const instrumentations = autoInstrumentations();
+   const instrumentations = process.versions.bun
+      ? withoutHeapSpaceMetrics(autoInstrumentations().flat())
+      : autoInstrumentations();
 
    // Both lists are always passed, empty or not: given none, the SDK builds
    // its own OTLP exporters, aimed at localhost:4318. The span list is never

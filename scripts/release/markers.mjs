@@ -10,10 +10,12 @@
 //   RELEASE_BRANCH, releaseMinor(ref)      release/<minor>, minor x.y or x.y.z
 //   SYNC_BRANCH, syncBranch(ref)           sync/<minor>-<main sha10>, a sync of main into release/<minor>
 //   newestMarker, newestMarkerAnywhere, markerAtHead
-//                                          <!-- review|security-review: pass|fail @<full sha>[ tier: t][ checks: a=pass,...] -->
+//                                          <!-- review|security-review: pass|fail @<full sha>[ tier: t][ checks: a=pass,...][ plan: p][ design: id,...] -->
 //   formatMarker                           the same, written
 //   newestBatchRecord, formatBatchRecord   Batch record (release/<minor>): ..., one record for PRs checked together
 //   maintainerStatement, maintainerLine    Maintainer review (YYYY-MM-DD): approved at head <full sha>
+//   designStatement, designApprovalLinks   Maintainer design approval (YYYY-MM-DD): <what changes>, and a PR's
+//                                          "Design approved: <comment link>" lines
 //   exceptionLogged                        a named exception, docs/process-decisions/exceptions/<pr>.md
 //   SECURITY_REVIEW_LINE, approvesQuarantine   Security-review: approved (a backstop quarantine)
 //   markerAuthorTrusted                    whose comment counts
@@ -26,7 +28,7 @@
 // passes (a member with write access for gate markers, the named accounts for
 // the quarantine line).
 
-import { appsOn, isMaintainer, trustedMarkerAuthor } from "./identities.mjs";
+import { appsOn, IDENTITIES, isMaintainer, trustedMarkerAuthor } from "./identities.mjs";
 import { checksVerdict } from "./required-checks.mjs";
 
 // ---- Branches --------------------------------------------------------------
@@ -82,15 +84,21 @@ export function markerAuthorTrusted({
 
 // ---- Gate markers ----------------------------------------------------------
 
+/**
+ * A review marker's `plan:` when the PR's edits to release plans only record what
+ * was already decided. Any other value, or none, and the maintainer is asked.
+ */
+export const PLAN_RECORDS_ONLY = "records-only";
+
 /** The gate marker kinds. */
 export const MARKER_KINDS = ["review", "security-review"];
 
-/** A gate marker, written: `<!-- <kind>: <verdict> @<full sha>[ tier: <t>][ checks: a=pass,...] -->`. */
-export function formatMarker({ kind, verdict = "pass", sha, tier, checks }) {
+/** A gate marker, written: `<!-- <kind>: <verdict> @<full sha>[ tier: <t>][ checks: a=pass,...][ plan: <p>][ design: <id>,...] -->`. */
+export function formatMarker({ kind, verdict = "pass", sha, tier, checks, plan, design }) {
   const list = checks?.length
     ? ` checks: ${checks.map((c) => (c.includes("=") ? c : `${c}=pass`)).join(",")}`
     : "";
-  return `<!-- ${kind}: ${verdict} @${sha}${tier ? ` tier: ${tier}` : ""}${list} -->`;
+  return `<!-- ${kind}: ${verdict} @${sha}${tier ? ` tier: ${tier}` : ""}${list}${plan ? ` plan: ${plan}` : ""}${design?.length ? ` design: ${design.join(",")}` : ""} -->`;
 }
 
 /** The comments a gate reads: not hidden, by a trusted author (markerAuthorTrusted), and with the Apps on, never edited. */
@@ -108,7 +116,7 @@ export const SHORT_SHA = "marker names a short sha; post the full sha";
 
 /**
  * The newest marker of `kind` naming `head`, not hidden, by a trusted author
- * (markerAuthorTrusted): `{ verdict, tier?, checks, results, why? }`, or null.
+ * (markerAuthorTrusted): `{ verdict, tier?, plan?, design?, checks, results, why? }`, or null.
  * A marker names a commit by its full 40-character sha, compared for
  * equality: a prefix names every commit that shares it. Anything that looks
  * like a marker of the kind and names the head counts, whatever surrounds the
@@ -151,7 +159,7 @@ function readMarkers({
   );
   const item = "[^\\s,=]+=[a-z]+";
   const checksRe = new RegExp(
-    `^\\s*(?:tier:\\s*(low|medium|high)\\s*)?(?:checks:\\s*(${item}(?:\\s*,\\s*${item})*)\\s*)?$`,
+    `^\\s*(?:tier:\\s*(low|medium|high)\\s*)?(?:checks:\\s*(${item}(?:\\s*,\\s*${item})*)\\s*)?(?:plan:\\s*([a-z-]+)\\s*)?(?:design:\\s*(\\d+(?:,\\d+)*)\\s*)?$`,
   );
   let found = null;
   for (const c of gateComments({ comments, canWrite, env })) {
@@ -181,12 +189,31 @@ function readMarkers({
         verdict,
         ...(head === null ? { head: named } : {}),
         ...(rest?.[1] ? { tier: rest[1] } : {}),
+        ...(rest?.[3] ? { plan: rest[3] } : {}),
+        ...(rest?.[4] ? { design: rest[4].split(",") } : {}),
         checks: Object.keys(results),
         results,
       };
     }
   }
   return found;
+}
+
+/** Whether a comment was ever edited: its author may not have written what it says. */
+const edited = (c) => Boolean(c.includesCreatedEdit || c.lastEditedAt || c.editor);
+
+/**
+ * newestMarker, and, when that is a pass, the newest one in an unedited comment
+ * from the maintainer's account or the reviewer App. It is what stands in for
+ * the maintainer's own approval; a fail by any trusted author still voids it.
+ */
+export function maintainerMarker(opts) {
+  const newest = newestMarker(opts);
+  if (newest?.verdict !== "pass") return newest;
+  const ours = ({ author }) =>
+    trustedMarkerAuthor(author) ||
+    (!appsOn(opts.env) && IDENTITIES.maintainers.some((m) => login(m.login) === login(author?.login)));
+  return newestMarker({ ...opts, comments: opts.comments.filter((c) => !edited(c) && ours(c)) });
 }
 
 /** Whether the newest marker of `kind` naming `head` says pass. */
@@ -283,10 +310,42 @@ export function maintainerStatement(body) {
 export function maintainerSaid({ comment, head, people, env = process.env }) {
   const s = maintainerStatement(comment.body);
   if (s?.sha !== head) return false;
-  const { isMinimized, includesCreatedEdit, lastEditedAt, editor } = comment;
-  if (isMinimized || includesCreatedEdit || lastEditedAt || editor) return false;
+  if (comment.isMinimized || edited(comment)) return false;
   if (!people.has(login(comment.author?.login))) return false;
   return appsOn(env) ? isMaintainer(comment.author) : true;
+}
+
+/**
+ * The maintainer's approval of a design, given before the code exists, on an
+ * issue or a plan's PR: "Maintainer design approval (YYYY-MM-DD): <what changes>".
+ * merge-when-green.mjs checks who wrote it and where.
+ */
+const DESIGN_LINE = /^Maintainer design approval \((\d{4}-\d{2}-\d{2})\): (\S.*)$/;
+
+/** `{ date, what }` of a comment's first line, or null. */
+export function designStatement(body) {
+  const m = String(body ?? "").split(/\r?\n/)[0].trim().match(DESIGN_LINE);
+  return m ? { date: m[1], what: m[2] } : null;
+}
+
+/**
+ * The comments a PR's body names as its design approvals, one line each:
+ * "Design approved: https://github.com/malloydata/publisher/issues/<n>#issuecomment-<id>"
+ * (or `pull/<n>`), as `{ number, comment }`. A line that starts so and is not
+ * exactly that is null, so it never counts; one inside an HTML comment, which a
+ * reader does not see, is no line.
+ */
+export function designApprovalLinks(body) {
+  return String(body ?? "")
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, "")
+    .split(/\r?\n/)
+    .filter((l) => /^design approved:/i.test(l.trim()))
+    .map((l) => {
+      const m = l.trim().match(
+        /^Design approved: https:\/\/github\.com\/malloydata\/publisher\/(?:issues|pull)\/(\d+)#issuecomment-(\d+)$/,
+      );
+      return m ? { number: Number(m[1]), comment: m[2] } : null;
+    });
 }
 
 // ---- Named exceptions ------------------------------------------------------

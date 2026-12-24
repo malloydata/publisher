@@ -17,5 +17,350 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-09",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:39:34Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "8d0f5a1656e478d5",
+  "query": "run: observations -> { where: country = 'CA', season >= 2020 and season <= 2023; group_by: state_province; aggregate: seasons is count(season) } -> { where: seasons = 4; aggregate: provinces_and_territories is count() }\n-> { select: `value` is `provinces_and_territories` }",
+  "costUsd": 0.2650166,
+  "verdict": "confirmed",
+  "why": "Twelve CA-* codes (all 10 provinces plus NT and YT) have valid counts in each of seasons 2020 to 2023; only Nunavut falls short, with a single season. The result also holds when seasons are rebuilt from the November to April observation dates.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { group_by: country, state_province; where: season >= 2020 and season <= 2023, country != \"US\"; aggregate: n is count(), s is count(season), s20 is count() {where: season=2020}, s21 is count() {where: season=2021}, s22 is count() {where: season=2022}, s23 is count() {where: season=2023}; order_by: country, state_province; limit: 100 }",
+    "shows": "Per-season row counts for every non-US code: 12 CA-* codes have rows in all four seasons, CA-NU has one row in 2022 only, and the other codes (XX-, PM-, MN-061) are not Canadian provinces.",
+    "rows": [
+     {
+      "country": "CA",
+      "state_province": "CA-AB",
+      "n": 72550,
+      "s": 4,
+      "s20": 20313,
+      "s21": 18774,
+      "s22": 17200,
+      "s23": 16263
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-BC",
+      "n": 206970,
+      "s": 4,
+      "s20": 60578,
+      "s21": 53427,
+      "s22": 47218,
+      "s23": 45747
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-MB",
+      "n": 46567,
+      "s": 4,
+      "s20": 11405,
+      "s21": 10917,
+      "s22": 11987,
+      "s23": 12258
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-NB",
+      "n": 30871,
+      "s": 4,
+      "s20": 7769,
+      "s21": 7256,
+      "s22": 9047,
+      "s23": 6799
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-NL",
+      "n": 6721,
+      "s": 4,
+      "s20": 1156,
+      "s21": 1592,
+      "s22": 1956,
+      "s23": 2017
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-NS",
+      "n": 53552,
+      "s": 4,
+      "s20": 13885,
+      "s21": 12495,
+      "s22": 14798,
+      "s23": 12374
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-NT",
+      "n": 514,
+      "s": 4,
+      "s20": 128,
+      "s21": 188,
+      "s22": 27,
+      "s23": 171
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-NU",
+      "n": 1,
+      "s": 1,
+      "s20": 0,
+      "s21": 0,
+      "s22": 1,
+      "s23": 0
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-ON",
+      "n": 866890,
+      "s": 4,
+      "s20": 235082,
+      "s21": 218019,
+      "s22": 229642,
+      "s23": 184147
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-PE",
+      "n": 7019,
+      "s": 4,
+      "s20": 2095,
+      "s21": 1551,
+      "s22": 1479,
+      "s23": 1894
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-QC",
+      "n": 172067,
+      "s": 4,
+      "s20": 40280,
+      "s21": 49609,
+      "s22": 45502,
+      "s23": 36676
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-SK",
+      "n": 23714,
+      "s": 4,
+      "s20": 5844,
+      "s21": 5992,
+      "s22": 6377,
+      "s23": 5501
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-YT",
+      "n": 3828,
+      "s": 4,
+      "s20": 629,
+      "s21": 452,
+      "s22": 1535,
+      "s23": 1212
+     },
+     {
+      "country": "MN",
+      "state_province": "MN-061",
+      "n": 43,
+      "s": 2,
+      "s20": 0,
+      "s21": 31,
+      "s22": 12,
+      "s23": 0
+     },
+     {
+      "country": "PM",
+      "state_province": "PM-",
+      "n": 765,
+      "s": 4,
+      "s20": 271,
+      "s21": 165,
+      "s22": 172,
+      "s23": 157
+     },
+     {
+      "country": "XX",
+      "state_province": "XX-",
+      "n": 3663,
+      "s": 4,
+      "s20": 838,
+      "s21": 1167,
+      "s22": 846,
+      "s23": 812
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season >= 2020 and season <= 2023; aggregate: null_province is count() {where: state_province is null}, null_season is count() {where: season is null}, odd_case is count() {where: upper(state_province) != state_province}, n is count() }",
+    "shows": "No row in the four seasons has a null province, a null season or a code in lower case, so none is lost or split by spelling.",
+    "rows": [
+     {
+      "null_province": 0,
+      "null_season": 0,
+      "odd_case": 0,
+      "n": 10985574
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { group_by: season; where: country = \"CA\"; aggregate: first_day is observation_date.min(), last_day is observation_date.max(), n is count(), provinces is count(state_province), nonpositive is count() {where: bird_count <= 0 or bird_count is null}; order_by: season }",
+    "shows": "Each of the four seasons is present for Canada with 12, 12, 13 and 12 provinces, and no row has a zero or missing bird count.",
+    "rows": [
+     {
+      "season": 2020,
+      "first_day": "2020-11-13T00:00:00.000Z",
+      "last_day": "2021-04-29T00:00:00.000Z",
+      "n": 399164,
+      "provinces": 12,
+      "nonpositive": 0
+     },
+     {
+      "season": 2021,
+      "first_day": "2021-11-13T00:00:00.000Z",
+      "last_day": "2022-10-31T00:00:00.000Z",
+      "n": 380272,
+      "provinces": 12,
+      "nonpositive": 0
+     },
+     {
+      "season": 2022,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z",
+      "n": 386769,
+      "provinces": 13,
+      "nonpositive": 0
+     },
+     {
+      "season": 2023,
+      "first_day": "2023-11-01T00:00:00.000Z",
+      "last_day": "2024-04-29T00:00:00.000Z",
+      "n": 325059,
+      "provinces": 12,
+      "nonpositive": 0
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { group_by: state_province; where: country = \"CA\", season >= 2020 and season <= 2023, month(observation_date) >= 11 or month(observation_date) <= 4; aggregate: seasons is count(season), s20 is count(checklist_id) {where: observation_date >= @2020-11-01 and observation_date < @2021-05-01}, s21 is count(checklist_id) {where: observation_date >= @2021-11-01 and observation_date < @2022-05-01}, s22 is count(checklist_id) {where: observation_date >= @2022-11-01 and observation_date < @2023-05-01}, s23 is count(checklist_id) {where: observation_date >= @2023-11-01 and observation_date < @2024-05-01}; order_by: state_province }",
+    "shows": "Counting distinct checklists by November to April dates still gives 12 provinces and territories with counts in all four seasons, the thinnest being CA-NT with at least 13 checklists each season.",
+    "rows": [
+     {
+      "state_province": "CA-AB",
+      "seasons": 4,
+      "s20": 3030,
+      "s21": 2742,
+      "s22": 2729,
+      "s23": 2373
+     },
+     {
+      "state_province": "CA-BC",
+      "seasons": 4,
+      "s20": 6141,
+      "s21": 5723,
+      "s22": 5284,
+      "s23": 4847
+     },
+     {
+      "state_province": "CA-MB",
+      "seasons": 4,
+      "s20": 1734,
+      "s21": 1666,
+      "s22": 1870,
+      "s23": 1770
+     },
+     {
+      "state_province": "CA-NB",
+      "seasons": 4,
+      "s20": 799,
+      "s21": 802,
+      "s22": 987,
+      "s23": 787
+     },
+     {
+      "state_province": "CA-NL",
+      "seasons": 4,
+      "s20": 216,
+      "s21": 254,
+      "s22": 327,
+      "s23": 322
+     },
+     {
+      "state_province": "CA-NS",
+      "seasons": 4,
+      "s20": 1435,
+      "s21": 1336,
+      "s22": 1507,
+      "s23": 1347
+     },
+     {
+      "state_province": "CA-NT",
+      "seasons": 4,
+      "s20": 25,
+      "s21": 37,
+      "s22": 13,
+      "s23": 41
+     },
+     {
+      "state_province": "CA-NU",
+      "seasons": 1,
+      "s20": 0,
+      "s21": 0,
+      "s22": 1,
+      "s23": 0
+     },
+     {
+      "state_province": "CA-ON",
+      "seasons": 4,
+      "s20": 25567,
+      "s21": 23799,
+      "s22": 25511,
+      "s23": 21373
+     },
+     {
+      "state_province": "CA-PE",
+      "seasons": 4,
+      "s20": 298,
+      "s21": 218,
+      "s22": 232,
+      "s23": 289
+     },
+     {
+      "state_province": "CA-QC",
+      "seasons": 4,
+      "s20": 4954,
+      "s21": 5885,
+      "s22": 5569,
+      "s23": 4598
+     },
+     {
+      "state_province": "CA-SK",
+      "seasons": 4,
+      "s20": 1060,
+      "s21": 1067,
+      "s22": 1103,
+      "s23": 971
+     },
+     {
+      "state_province": "CA-YT",
+      "seasons": 4,
+      "s20": 88,
+      "s21": 78,
+      "s22": 282,
+      "s23": 247
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

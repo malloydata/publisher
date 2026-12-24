@@ -26,20 +26,20 @@ On the case:
 On `set.json`: `name`, `description`, `datasetVersion: 1`, `targetModelPath`,
 `targetPackage` (the package under test; it arms the guard that refuses a truth
 server also serving it), and a `sourceNote` saying where the questions came from
-and in what shape. `truthPackage` is usually absent at import. Until it exists
-no golden can be promoted. `init_truth_package.py` (eval-answer skill) scaffolds
-one.
+and in what shape. `truthPackage` is usually absent at import. A golden can be
+verified without one. With one, raw data checks the values too.
+`init_truth_package.py` (eval-answer skill) scaffolds it.
 
 ## A set that arrives with goldens
 
 Before `verify_goldens.py --promote` can verify a golden with a value, the golden holds the result:
-`golden.value` (or for rows, `golden.path` naming a file under `gold/`) is the truth query's result, the
+`golden.value` (or for rows, `golden.path` naming a file under `gold/`) is its query's result, the
 rows or `{"column": value}` for a scalar. With the query alone, the value check fails with "kind=rows but
 value is not a list". A query someone ran to get the number is provenance: put it in `sourceNote`.
 
 Who has the authority over each answer, and so what makes it verified, is the golden agent's to state:
-`reference/deriving-a-golden.md` says both, once. Run `convert_set.py --set <set> --write` on a set written
-before goldens stated an authority: it marks what is still to supply (`toSupply`) and guesses none of it.
+`reference/deriving-a-golden.md` says both, once. What nobody has stated yet stays in the golden's
+`toSupply`.
 
 `conventions` in set.json defines terms the way the business uses them, one object each:
 
@@ -71,6 +71,7 @@ Map an arriving JSONL explicitly, and write the mapping in `sourceNote`:
 | `criteria`, `rubric`, `assertions`, `must_include` | prose criteria | apply `SKILL.md` step 4 to EACH one |
 | `id`, `case_id`, `uuid` | their id | keep it, prefixed, or two sets collide |
 | `difficulty`, `category`, `tags` | their labels | copy into the case's `tags` (a `category` of `joins` becomes the tag `joins`) so a slice can select them. Never make one the `split` |
+| `user`, `role`, `tenant`, a filter their app sets | the givens the question is asked with | when the model declares givens, the case's `givens`: `{"REGION": "West"}`. Without them a gated model refuses every query for it |
 | `critical`, `must_pass`, a priority | a question that must stay right | add the tag `critical` only when they said so. The keep rule asks for judgement before keeping an edit that loses it |
 
 A field you cannot map goes verbatim under `sourceFields` on the case, and is a
@@ -150,11 +151,10 @@ Two optional fields under `context`:
 
 - `context.priorQuestions`: the earlier questions a follow-up needs, oldest
   first, at most three. A run asks them first, in the same session, and judges
-  only the case's own question. `eval.py build-set` writes it from what
-  production judging recorded in `depends_on`; write it by hand otherwise. Derive
+  only the case's own question. Write it by hand. Derive
   the golden with them in mind.
-- `context.earlierMessages` and `context.nextMessage`: written only on a judging
-  set (`eval.py judge-sample pick`): the session's earlier user messages (each
+- `context.earlierMessages` and `context.nextMessage`: for a question taken
+  from a real session: the session's earlier user messages (each
   with `question`, `kind` and an `answer` excerpt) and what the person said next.
   The judge reads both. Read the earlier messages before you derive a golden for
   such a case: "all summers, year over year" after "Ray-Ban summer sales" is

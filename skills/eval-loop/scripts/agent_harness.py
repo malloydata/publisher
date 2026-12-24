@@ -34,7 +34,7 @@ the seen-set.
 
 A group's skills only `skill:`-reference inside their own group (enforced by
 `packages/skills/src/manifest.spec.ts`), so this closure never leaves the group.
-Doctrine from another role -- `malloy-gotchas-modeling` for an improver,
+Doctrine from another role -- `malloy-gotchas-modeling` for a conductor,
 `malloy-analysis` for an answerer -- is supplied by passing that manifest
 group's skills in `names`, not by reference-following.
 
@@ -50,8 +50,9 @@ import pathlib
 import re
 import shutil
 import subprocess
-import tempfile
 import sys
+import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Sequence
@@ -72,8 +73,8 @@ SKILL_REF = re.compile(r"skill:([a-z0-9][a-z0-9-]*)")
 #
 # This list, not a two-name one, is what every spawned agent gets. It used to
 # hold only the network pair while `BLOCKED_TOOLS` (below) held the real
-# fence, so the answerer was confined and the judge, the clustering agent and
-# the improver were not: measured 2026-09-08, the clustering agent was offered
+# fence, so the answerer was confined and the judge and the clustering agent
+# were not: measured 2026-09-08, the clustering agent was offered
 # `Bash`, `Task` and `ReportFindings` among 25 built-ins, which made its own
 # `blocked=NO_EDITS` decorative -- `bash -c` edits whatever Edit cannot.
 ALWAYS_BLOCKED = (
@@ -99,12 +100,24 @@ ALWAYS_BLOCKED = (
 )
 
 # The role-dependent half, and the reason it cannot join ALWAYS_BLOCKED:
-# `--disallowedTools` beats `--allowedTools`, and `skill:eval-improve` is the
-# one role that must edit the model and run its reload script, so naming `Bash`
-# globally would make its `Bash(bash ./sync_and_reload.sh)` unusable. Every
-# other role adds both groups.
+# `--disallowedTools` beats `--allowedTools`, and the conductor's roles
+# (optimize.py) must edit the model, so naming these globally would leave them
+# unable to. Every other role adds both groups.
 NO_EDITS = ("Edit", "Write", "NotebookEdit")
 NO_SHELL = ("Bash",)
+
+
+def set_denied(set_dir: pathlib.Path | None) -> tuple[str, ...]:
+    """Permission rules that keep an agent out of the set's folder, where
+    every case's key is. A set usually sits under the model package, the
+    diagnosing agent's working directory, so Read over the model would
+    otherwise reach them. `//` marks an absolute path in a Claude Code
+    permission rule, and the CLI applies a Read rule to Grep and Glob too, and
+    to the shell commands it knows to read files. A program the shell may
+    run is not held by it."""
+    if set_dir is None:
+        return ()
+    return (f"Read(/{pathlib.Path(set_dir).resolve()}/**)",)
 
 
 HERE_SKILLS = pathlib.Path(__file__).resolve().parent.parent.parent
@@ -115,8 +128,8 @@ HERE_REPO = HERE_SKILLS.parent
 # one (`eval-diagnose/reference/output-contract.md`); a `skill:` name inside a
 # file listed here installs nothing more. The `malloy-*` skills are the
 # modeling doctrine the role works with, taken from the modeling group the
-# diagnoser and the improver held before (a diagnoser needs a good model's
-# vocabulary to call a doc ambiguous or a measure missing). `optimize.py`'s
+# diagnoser held before (it needs a good model's vocabulary to call a doc
+# ambiguous or a measure missing). `optimize.py`'s
 # roles also read workflow files by path, through SKILLS_DIR. The judge's list
 # is run_baseline.JUDGE_SKILLS.
 ROLE_FILES: dict[str, tuple[str, ...]] = {
@@ -124,11 +137,8 @@ ROLE_FILES: dict[str, tuple[str, ...]] = {
                   "eval-loop/reference/query-performance.md",
                   "malloy-model", "malloy-gotchas-modeling", "malloy-queries", "malloy-analysis"),
     "cluster": ("eval-diagnose/SKILL.md", "eval-diagnose/reference/output-contract.md"),
-    "improver": ("eval-improve/SKILL.md", "eval-improve/reference/output-contract.md",
-                 "eval-loop/reference/latency-concepts.md", "eval-loop/reference/query-performance.md",
-                 "malloy-model", "malloy-document", "malloy-gotchas-modeling", "malloy-queries",
-                 "malloy-materialization"),
     "deriver": ("eval-import/reference/deriving-a-golden.md", "eval-loop/reference/framework.md", "malloy-queries"),
+    "confirmer": ("malloy-analysis", "malloy-queries"),
     "reviewer": ("eval-transcript-review/SKILL.md", "malloy-analysis"),
     "model_reader": ("malloy-review", "eval-loop/reference/framework.md", "malloy-queries"),
     "conductor-edit": ("eval-loop/workflows/improve-quality.md", "eval-loop/workflows/concepts.md",
@@ -136,6 +146,8 @@ ROLE_FILES: dict[str, tuple[str, ...]] = {
                        "malloy-modeling/reference/same-answer-every-time.md",
                        "malloy-gotchas-modeling", "malloy-queries"),
     "conductor-explain": ("eval-loop/reference/keep-rule.md", "eval-loop/workflows/concepts.md"),
+    "conductor-define": ("eval-improve/SKILL.md", "eval-loop/workflows/concepts.md",
+                         "malloy-document", "malloy-gotchas-modeling", "malloy-queries"),
     "repair": ("eval-loop/reference/repair-agent.md", "eval-loop/workflows/concepts.md",
                "eval-loop/reference/set-states.md", "eval-loop/reference/auditing-a-golden.md",
                "eval-import/reference/deriving-a-golden.md", "malloy-queries"),
@@ -207,7 +219,6 @@ def find_skill(name: str, roots: Iterable[pathlib.Path]) -> pathlib.Path | None:
 # one manifest per surface; Publisher ships one manifest with a group per role.
 ROLE_MANIFESTS = {
     "analysis": ("analysis-app", "publisher-local#analysis"),
-    "modeling": ("modeling-app", "publisher-local#modeling"),
 }
 
 
@@ -321,10 +332,112 @@ def no_text(events: list[dict[str, Any]], text: str) -> bool:
     return not text.strip()
 
 
+# Every fence and setting the loop's commands use. A CLI without `--restricted`
+# or `--tools` starts an answerer holding file tools it must not have.
+# `--max-turns` is left out: the CLI takes it and its help does not list it.
+NEEDED_FLAGS = ("--model", "--output-format", "--restricted", "--setting-sources", "--strict-mcp-config",
+                "--mcp-config", "--tools", "--allowedTools", "--disallowedTools", "--add-dir",
+                "--effort", "--resume")
+_CLI_CHECKED: dict[str, str | None] = {}   # path -> why it is refused, or None
+_CLI_LOCK = threading.Lock()
+
+
+def cli_problem(path: str) -> str | None:
+    """Why the `claude` at `path` cannot run the loop, or None. `--help` and
+    `--version` call no model, so this is free."""
+    def ask(flag: str) -> str:
+        p = subprocess.run([path, flag], capture_output=True, text=True, timeout=60)
+        return p.stdout + p.stderr
+    try:
+        shown, version = ask("--help"), ask("--version").strip().split("\n")[0]
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"{path} did not answer --help and --version ({exc}). Fix: reinstall Claude Code, or run `claude update`"
+    missing = [f for f in NEEDED_FLAGS if not re.search(re.escape(f) + r"(?![\w-])", shown)]
+    if not missing:
+        return None
+    return (f"the claude CLI at {path} (version {version or 'unknown'}) has no {', '.join(missing)}, so an agent "
+            f"would run without the limits this loop sets. No model was called. Fix: run `claude update`, or put a "
+            f"newer claude first on PATH (`which -a claude` lists every one)")
+
+
+def check_cli(name: str) -> None:
+    """Refuse a `claude` that lacks a flag the loop needs, once per process.
+    One not on PATH is left to run_cli, which reports it on the call."""
+    path = shutil.which(name)
+    if path is None:
+        return
+    with _CLI_LOCK:
+        if path not in _CLI_CHECKED:
+            _CLI_CHECKED[path] = cli_problem(path)
+    if _CLI_CHECKED[path]:
+        raise SystemExit(_CLI_CHECKED[path])
+
+
+def model_reported(events: Iterable[dict[str, Any]]) -> str | None:
+    """The model the CLI says the session ran on, from its init event."""
+    for e in events:
+        if isinstance(e, dict) and e.get("type") == "system" and e.get("subtype") == "init" and e.get("model"):
+            return str(e["model"])
+    return None
+
+
+MODEL_FAMILY = re.compile(r"opus|sonnet|haiku|fable")
+
+
+def model_differs(asked: str | None, used: str | None) -> bool:
+    """Whether the model used is another family or version than the one asked
+    for. An alias (`opus`) names a family and no version, so only the family
+    is compared; a name with no known family is not compared at all."""
+    def read(name: str | None) -> tuple[str | None, list[str]]:
+        n = re.sub(r"\[.*?\]|\d{8}|@.*|-v\d+(:\d+)?$", "", (name or "").lower())
+        fam = MODEL_FAMILY.search(n)
+        return (fam.group() if fam else None), re.findall(r"(?<![a-z0-9])\d+", n)
+    (a_fam, a_ver), (u_fam, u_ver) = read(asked), read(used)
+    if not a_fam or not u_fam:
+        return False
+    return a_fam != u_fam or bool(a_ver and u_ver and a_ver != u_ver)
+
+
+_MODEL_WARNED: set[tuple[str, str]] = set()
+
+
+def warn_model(asked: str | None, used: str | None) -> None:
+    """Say once per pair that a call ran on another model than it asked for."""
+    if asked and used and model_differs(asked, used) and (asked, used) not in _MODEL_WARNED:
+        _MODEL_WARNED.add((asked, used))
+        print(f"! asked claude for the model {asked} and it ran on {used}, so results are {used}'s. Fix: check "
+              f"`claude --version` and the model setting, or ask for {used}", file=sys.stderr, flush=True)
+
+
+# What one agent call is counted at when it reported no cost, for a caller that names no estimate of its own.
+CUT_OFF_USD = 0.25
+# A line beside a call's events (cost_of): what it spent that no `result` event of its reply says.
+OTHER_COST = "other_cost"
+
+
+def result_of(events: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """The last `result` event, which says what the call cost and how it ended; {} with none."""
+    return next((e for e in reversed(list(events)) if e.get("type") == "result"), {})
+
+
+def cost_of(events: Iterable[dict[str, Any]]) -> tuple[float | None, float]:
+    """(what the call cost, how much of that is an estimate): its `result` event's cost and its OTHER_COST
+    lines. None when nothing says."""
+    events = list(events)
+    known = result_of(events).get("total_cost_usd")
+    more = [e for e in events if e.get("type") == OTHER_COST]
+    if known is None and not more:
+        return None, 0.0
+    return (float(known or 0) + sum(e["usd"] for e in more),
+            sum(e["usd"] for e in more if e.get("estimated")))
+
+
 def run_cli(cmd: list[str], *, cwd: str, timeout: int,
             retry_when: Any = no_events, retries: int = 2,
             backoff: float = 20.0,
-            env: dict[str, str] | None = None) -> tuple[list[dict[str, Any]],
+            env: dict[str, str] | None = None,
+            estimate_usd: float = CUT_OFF_USD,
+            bill: list[dict[str, Any]] | None = None) -> tuple[list[dict[str, Any]],
                                                         str, str, int, float]:
     """Run one stream-json `claude -p` command; retry while `retry_when` holds.
 
@@ -336,17 +449,33 @@ def run_cli(cmd: list[str], *, cwd: str, timeout: int,
     or a crash comes back as empty events with the reason in stderr; naming the
     failure is the caller's job, because the two callers put it in different
     places in their own records.
+
+    Every agent the scripts start goes through here, so this is where the CLI
+    itself is checked (`check_cli`, before the first call) and where a model
+    other than the one asked for is said.
+
+    What was paid is never lost with the reply. `bill` gets an OTHER_COST line for each attempt that was
+    retried, and for one that reported no cost although it ran: a call cut off by the timeout, or killed
+    partway, may have been billed, so `estimate_usd` is counted for it, marked `estimated`, and said on
+    stderr. An attempt that printed nothing and was not cut off is taken as never billed. A call whose
+    `result` event had arrived when the time ran out is read as the finished call it is.
     """
+    if cmd[0] == "claude":
+        check_cli(cmd[0])
     events: list[dict[str, Any]] = []
     text, stderr, attempt, wall = "", "", 1, 0.0
     for attempt in range(1, retries + 2):
         t0 = time.time()
+        cut = False
         try:
             p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
                                timeout=timeout, env=env)
             stdout, stderr = p.stdout, p.stderr
-        except subprocess.TimeoutExpired:
-            stdout, stderr = "", f"timeout after {timeout}s"
+        except subprocess.TimeoutExpired as exc:
+            # What it had printed comes back as bytes, whatever `text` says.
+            stdout = (exc.stdout or b"").decode("utf-8", "replace") if not isinstance(exc.stdout, str) else exc.stdout
+            cut = not re.search(r'^\s*\{"type":\s*"result"', stdout, re.M)
+            stdout, stderr = "" if cut else stdout, f"timeout after {timeout}s"
         except OSError as exc:                      # claude not on PATH, etc.
             stdout, stderr = "", str(exc)
         wall = round(time.time() - t0, 1)
@@ -366,11 +495,26 @@ def run_cli(cmd: list[str], *, cwd: str, timeout: int,
                     if c.get("type") == "text":
                         text += c["text"]
 
-        if not retry_when(events, text):
+        again = retry_when(events, text)
+        paid = result_of(events).get("total_cost_usd")
+        line = None
+        if paid is None and (cut or events):
+            line = {"type": OTHER_COST, "usd": estimate_usd, "estimated": True, "why": stderr[-200:] if cut else
+                    "the call ended with no cost reported"}
+            print(f"# an agent call {'was cut off (' + stderr + ')' if cut else 'ended partway'} and reported no "
+                  f"cost. It may have been billed, so ${estimate_usd:.2f} is counted for it, as an estimate.",
+                  file=sys.stderr)
+        elif paid and again and attempt <= retries:
+            line = {"type": OTHER_COST, "usd": float(paid), "estimated": False, "why": "an attempt made again"}
+        if line and bill is not None:
+            bill.append(line)
+        if not again:
             break
         if attempt <= retries:
             time.sleep(backoff * attempt)
 
+    if "--model" in cmd:
+        warn_model(cmd[cmd.index("--model") + 1], model_reported(events))
     return events, text, stderr, attempt, wall
 
 
@@ -379,7 +523,9 @@ class AgentResult:
     text: str = ""
     json: dict[str, Any] | None = None
     events: list[dict[str, Any]] = field(default_factory=list)
+    # What every attempt of the call cost, and how much of it is an estimate (cost_of).
     cost_usd: float | None = None
+    cost_estimated_usd: float = 0.0
     num_turns: int | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
@@ -662,7 +808,9 @@ def spawn_agent(prompt: str, *, skills: Iterable[str],
                 mcp_server: str = "publisher",
                 files: Iterable[str] | None = None,
                 subagents: bool = False,
-                builtins: Iterable[str] | None = None) -> AgentResult:
+                builtins: Iterable[str] | None = None,
+                estimate_usd: float = CUT_OFF_USD,
+                max_usd: float | None = None) -> AgentResult:
     """Run one agent to completion, retrying while it returns no usable text.
 
     The retry and its reasoning live in `run_cli`, which the answerer in
@@ -684,6 +832,9 @@ def spawn_agent(prompt: str, *, skills: Iterable[str],
     and stay with `tools`. None leaves the built-ins as they were. An MCP
     server's tools all exist in the session unless `blocked` names them: a
     role that holds only some passes `mcp_denied(...)` there.
+
+    `estimate_usd` is what a call that reports no cost is counted at (run_cli).
+    `max_usd` is where the CLI stops a call for its cost (`--max-budget-usd`).
     """
     # The MCP server's NAME is part of the OAuth cache key and of every tool
     # name (mcp__<server>__<tool>), so a hosted target has to say what it is.
@@ -718,6 +869,8 @@ def spawn_agent(prompt: str, *, skills: Iterable[str],
     cmd += ["--strict-mcp-config"]
     if mcp_url:
         cmd += ["--mcp-config", str(work / "mcp.json")]
+    if max_usd:
+        cmd += ["--max-budget-usd", str(max_usd)]
     if builtins is not None:
         cmd += ["--tools", *(list(builtins) or [""])]
     if tools:
@@ -730,17 +883,19 @@ def spawn_agent(prompt: str, *, skills: Iterable[str],
         cmd += ["--add-dir", str(work)]
 
     res = AgentResult()
+    bill: list[dict[str, Any]] = []
     events, text, stderr, res.attempts, res.wall_seconds = run_cli(
         cmd, cwd=run_cwd, timeout=timeout, retry_when=no_text,
-        retries=retries, backoff=backoff, env=env)
+        retries=retries, backoff=backoff, env=env, estimate_usd=estimate_usd, bill=bill)
     res.events = events
+    res.cost_usd, res.cost_estimated_usd = cost_of([*events, *bill])
+    if res.cost_usd is None and not events and not text:
+        res.cost_usd = 0.0  # nothing ran: run_cli bills a call that was cut off
     if text.strip():
-        result = next((e for e in reversed(events)
-                       if e.get("type") == "result"), {})
+        result = result_of(events)
         usage = result.get("usage") or {}
         res.text = text
         res.json = last_json_object(text)
-        res.cost_usd = result.get("total_cost_usd")
         res.num_turns = result.get("num_turns")
         res.input_tokens = usage.get("input_tokens")
         res.output_tokens = usage.get("output_tokens")
@@ -751,7 +906,7 @@ def spawn_agent(prompt: str, *, skills: Iterable[str],
     if save_transcript is not None:
         save_transcript.parent.mkdir(parents=True, exist_ok=True)
         save_transcript.write_text(
-            "".join(json.dumps(e) + "\n" for e in res.events))
+            "".join(json.dumps(e) + "\n" for e in [*res.events, *bill]))
     shutil.rmtree(work, ignore_errors=True)
     return res
 
@@ -792,7 +947,8 @@ def claude(prompt: str, cwd: str, model: str, *, mcp: str | None,
     """One `claude -p` run. `resume` continues that session (a follow-up
     question after the earlier ones), with every fence below set again. With `skills=True` the workspace's
     `.claude/skills/` is loaded; see ISOLATION in the module docstring for how
-    the answerer is confined once `--restricted` is off."""
+    the answerer is confined once `--restricted` is off. What an attempt cost beyond the reply returned
+    follows the events as OTHER_COST lines: read the cost with `cost_of`."""
     cmd = ["claude", "-p", prompt, "--model", model,
            "--output-format", "stream-json", "--verbose",
            "--max-turns", str(turns)]
@@ -841,11 +997,12 @@ def claude(prompt: str, cwd: str, model: str, *, mcp: str | None,
     # default and not a constant: instrumentation callers pass their own, and
     # the parameter is what reaches `run_cli` -- passing the default literally
     # here would silently disable every caller's predicate.
+    bill: list[dict[str, Any]] = []
     events, _text, stderr, _attempts, _wall = run_cli(
         cmd, cwd=cwd, timeout=timeout, retry_when=retry_when,
-        retries=retry, backoff=backoff)
+        retries=retry, backoff=backoff, bill=bill)
     if not events:
         subtype = "timeout" if "timeout after" in (stderr or "") else "no_output"
         events = [{"type": "result", "subtype": subtype, "is_error": True,
                    "stderr": (stderr or "")[-500:]}]
-    return events
+    return [*events, *bill]

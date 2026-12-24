@@ -60,6 +60,11 @@ describe("gate markers", () => {
     expect(newestMarker({ kind: "review", head: HEAD, comments: [member(text)], env: OFF })).toEqual({
       verdict: "pass", tier: "low", checks: ["drift", "lint"], results: { drift: "pass", lint: "fail" },
     });
+    const named = formatMarker({ kind: "review", sha: HEAD, plan: "records-only", design: ["9", "10"] });
+    expect(named).toBe(`<!-- review: pass @${HEAD} plan: records-only design: 9,10 -->`);
+    expect(newestMarker({ kind: "review", head: HEAD, comments: [member(named)], env: OFF })).toMatchObject({
+      verdict: "pass", plan: "records-only", design: ["9", "10"],
+    });
   });
   it("with the Apps off, takes a member with write access; on, only the reviewer App or a maintainer by id", () => {
     const text = formatMarker({ kind: "security-review", sha: HEAD });

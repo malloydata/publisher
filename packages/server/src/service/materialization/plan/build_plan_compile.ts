@@ -40,6 +40,7 @@ import {
 } from "./plan_diagnostics";
 import {
    type BuildPlanPackage,
+   modelsOfTables,
    type StoredAddressPort,
 } from "../domain/plan_input";
 import { loadGateText } from "./load_gate_text";
@@ -324,7 +325,7 @@ export async function compilePackageBuildPlan(
       keepIncrementalUnbuildable,
       ...upstreamReaderOf(pkg, "run"),
       // Each table's text address, from the connections as built.
-      ...(await storedAddressPortOf(pkg)),
+      ...(await storedAddressPortOf(pkg, parts)),
    });
 }
 
@@ -356,7 +357,7 @@ export async function computeLoadPlan(
          extractReaderStored: (await pkg.extractReaderStored?.()) ?? [],
          ...upstreamReaderOf(pkg, "load"),
          // The load's plan addresses each table as the run that builds it.
-         ...(await storedAddressPortOf(pkg)),
+         ...(await storedAddressPortOf(pkg, parts)),
       });
       return derivePackagePlan(compiled, pkg.getMaterializationConfig());
    });
@@ -384,11 +385,16 @@ export function runLoadGateText(
    return loadGateText(packagePlan, judgement);
 }
 
-/** The package's answers for its tables' text addresses, when it gives them. */
+/**
+ * The package's answers for its tables' text addresses, when it gives them;
+ * none when the plan stores nothing ({@link modelsOfTables}).
+ */
 async function storedAddressPortOf(
    pkg: BuildPlanPackage,
+   parts: Pick<BuildPlanParts, "tables">,
 ): Promise<{ storedAddressPort?: StoredAddressPort }> {
-   const port = await pkg.storedAddressPort?.();
+   const models = modelsOfTables(parts.tables);
+   const port = models && (await pkg.storedAddressPort?.(models));
    return port ? { storedAddressPort: port } : {};
 }
 

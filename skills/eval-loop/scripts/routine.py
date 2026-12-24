@@ -15,7 +15,6 @@ agent). There are two kinds, and each reports one number:
                    is answered once more (run --recover)
     4. diagnose    each failure, then cluster them
     5. package     the run's page, on the truth server
-    6. history     the set's history page, rebuilt
 
   speed     times the stored queries again. The number is their total time.
     1. check
@@ -23,28 +22,9 @@ agent). There are two kinds, and each reports one number:
                      first time: the passing queries of the last record run)
     3. diagnose      slow, refused and unbuilt sources, with no agent
     4. package       the replay's page
-    5. history
 
-`--mode improve` goes on after the number: for the largest diagnosed cluster the
-model's repository owns (`--max-edits` of them), one agent makes one edit, the
-edit is re-asked twice as an experiment beside the main package, and the
-acceptance rules decide. When they need more tries, the reruns they name are
-run on both models, for at most two rounds, and the last check is --final.
-It decides each edit the way R decide does (boxes/decide.py decide, with
-decide.answer_rule): an edit a trigger asks a written reason for is left
-undecided, since nobody is there to write it. A kept edit is left as a
-commit on the branch eval/<label> in the model's repository; a dropped or
-undecided one is taken off and recorded. It stops trying edits as the loop's
-stop rules say (boxes/loop_rules.py): `--max-edits`, `--max-cost-usd`, and
-`--max-dropped` dropped in a row (an undecided edit is not a drop). Nothing
-is pushed or published (improve_mode.py).
-
-For speed, `--mode improve` tries a `#(rollup)` or a `#(materialize)` on the
-source that costs most, builds it as an experiment, replays twice, and keeps
-it only if the latency keep rule (boxes/decide_rules.py latency_keep) keeps
-it on both replays. Each replay is compared and decided by the functions
-`R measure --confirm` uses (boxes/chain.py confirm_replay). `--queries
-<file>` times a file of logged queries in place of the stored ones.
+`--queries <file>` times a file of logged queries in place of the stored
+ones, for speed.
 
 `--max-cost-usd` bounds a quality routine's model spend: answering stops once
 answerers have cost that much, and a run that reached it is not diagnosed.
@@ -56,17 +36,14 @@ the kind needs and stops the ones it started. It publishes nothing: run
 `eval.py publish` first when the model on disk is what should be measured.
 
 What happened is written to <workdir>/routines/<label>.json, and its path is
-the last line printed. Each decision `--mode improve` makes on a speed edit is
-a stored Decision, with its Comparison, in <workdir>/routines/<label>.record:
-the record's own rows, written by the writer R uses (boxes/store.py). The exit status says whether the number can be used:
+the last line printed. The exit status says whether the number can be used:
 
   0  done: the number is recorded
   1  a step failed; nothing after it ran
   3  could not start (the set's config, or no run to take queries from)
   4  done, and something needs a person: a case was voided twice and left
      out, the diagnosis was skipped at the cost cap, a stored answer's rows
-     changed, a query errored, or improve made an edit that something stopped
-     before it was measured. The number is recorded
+     changed, or a query errored. The number is recorded
   5  the run did not finish, stopped at the cost cap, more than half its
      cases are voided or could not be judged, or no case was decided, so
      there is no number
@@ -90,7 +67,7 @@ sys.path.insert(0, str(HERE))
 import ledger  # noqa: E402
 import rules  # noqa: E402
 from score_retrieval import split_line  # noqa: E402
-from boxes import decide_rules, loop_rules, score_rules  # noqa: E402
+from boxes import score_rules  # noqa: E402
 
 DONE, STEP_FAILED, CANNOT_START, NEEDS_A_LOOK, NO_NUMBER = 0, 1, 3, 4, 5
 KINDS = ("quality", "speed")
@@ -196,44 +173,6 @@ def secondary(run: pathlib.Path, set_dir: pathlib.Path | None) -> dict[str, Any]
                                   if e.get("input_tokens") is not None else None for e in att])}}
 
 
-def improve_said(imp: dict[str, Any]) -> str:
-    """One sentence on what the improve half left behind."""
-    said = improve_outcome(imp)
-    if imp.get("edits"):
-        said += f". The edits cost ${imp.get('costUsd') or 0:.2f}"
-        if imp.get("capped"):
-            said += f". {imp['capped'][0].upper()}{imp['capped'][1:]}"
-    return said
-
-
-def improve_blocked(imp: dict[str, Any] | None) -> bool:
-    """An edit was tried and none reached the acceptance check: something
-    stopped it (the golden's check, a doubted golden, a leaked answer) that
-    a person has to settle, so the routine exits 4, not 0. An agent that
-    looked and made no edit (`noEdit`) is a correct no-op, not a block. A
-    night whose every edit was undecided is blocked too: the check could
-    not decide, and the same cause comes back every night until fixed."""
-    stopped = [e for e in (imp or {}).get("edits") or [] if not e.get("noEdit")]
-    decided = [e for e in stopped if e.get("outcome") in ("kept", "dropped")]
-    return bool(stopped and not decided)
-
-
-def improve_outcome(imp: dict[str, Any]) -> str:
-    if not imp.get("edits"):
-        return f"No edit was tried: {imp.get('capped') or imp.get('why')}"
-    n, tried = imp.get("kept", 0), len(imp["edits"])
-    if imp.get("branch") and n:
-        return (f"{n} of {tried} edit(s) kept, on the branch {imp['branch']}. Nothing is "
-                f"pushed or published: open a pull request from it")
-    if imp.get("measured"):
-        return (f"{imp['measured']} edit(s) measured and none kept"
-                + (f"; the attempt is recorded on the branch {imp['branch']}"
-                   if imp.get("branch") else ""))
-    # Nothing reached the acceptance check. Say why, for the first: it is
-    # usually the thing a person has to do next.
-    return f"No edit was measured: {imp['edits'][0].get('why')}"
-
-
 def speed_number(run: pathlib.Path) -> dict[str, Any]:
     """What a speed routine reports: the stored queries' time, and what moved."""
     s = read_json(run / "summary.json")
@@ -281,7 +220,7 @@ class Routine:
         self.run_dir = cfg.workdir() / "runs" / label
         self.started: list[str] = []
         self.result: dict[str, Any] = {
-            "label": label, "kind": a.kind, "mode": a.mode, "set": cfg.set_name,
+            "label": label, "kind": a.kind, "set": cfg.set_name,
             "started": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
             "run": label, "steps": [], "number": None, "shared": None}
 
@@ -333,9 +272,9 @@ class Routine:
             print(f"\n! {self.result['shared']}")
 
     def pages(self, *steps: tuple) -> tuple:
-        """The steps that build the run's page and the history page, unless
-        --no-pages: a machine that is thrown away after the run has no one to
-        read them, and may not hold their templates."""
+        """The step that builds the run's page, unless --no-pages: a machine
+        that is thrown away after the run has no one to read it, and may not
+        hold its template."""
         return () if self.a.no_pages else steps
 
     def quality(self) -> tuple[int, str]:
@@ -387,7 +326,7 @@ class Routine:
             ("diagnose", "diagnose", *self.s, "--label", self.label,
              "--verdicts", "no_match"),
             *self.pages(("package", "package", *self.s, "--label", self.label)))
-        for name, *args in later + self.pages(("history", "history", *self.s)):
+        for name, *args in later:
             code = self.do(name, *args)
             if code != 0:
                 # The steps before it ran and were paid for: read the number
@@ -419,23 +358,11 @@ class Routine:
         if "test" in n["bySplit"]:
             t = n["bySplit"]["test"]
             said += f" ({t['passed']} of {t['decided']} on the test split, the number to quote)"
-        if self.a.mode == "improve" and not capped:
-            import improve_mode
-            self.result["improve"] = imp = improve_mode.improve_quality(self)
-            said += ". " + improve_said(imp)
-            if imp.get("branch"):
-                body = self.cfg.workdir() / "routines" / f"{self.label}.pr.md"
-                body.parent.mkdir(parents=True, exist_ok=True)
-                body.write_text(improve_mode.pr_body(self, imp))
-                imp["prBody"] = str(body)
-                said += f". The pull request body is {body}"
         if capped:
             return NEEDS_A_LOOK, (f"{said}. The run and its judging cost ${spent:.2f}, at or "
                                   f"over --max-cost-usd {self.a.max_cost_usd:g}, so it was not "
                                   f"diagnosed. Fix: eval.py diagnose --set {self.a.set_dir} "
                                   f"--label {self.label}")
-        if improve_blocked(self.result.get("improve")):
-            return NEEDS_A_LOOK, said
         voided = n["truncated"] + n["contaminated"] + n["failed"]
         if voided:
             # Each was answered twice and is still voided. The number stands
@@ -478,17 +405,12 @@ class Routine:
             return NO_NUMBER, (f"the replay is {status}: {n['errors']} of {n['queries']} "
                                f"queries errored. No number is recorded")
         for name, *args in (("diagnose", "diagnose", *self.s, "--label", self.label),
-                            *self.pages(("package", "package", *self.s, "--label", self.label),
-                                        ("history", "history", *self.s))):
+                            *self.pages(("package", "package", *self.s, "--label", self.label))):
             code = self.do(name, *args)
             if code != 0:
                 return STEP_FAILED, f"stopped at {name} (exit {code}); nothing after it ran"
         self.share()
         said = f"{n['queries']} queries in {n['totalMs']} ms"
-        if self.a.mode == "improve":
-            import improve_mode
-            self.result["improve"] = imp = improve_mode.improve_speed(self)
-            said += ". " + improve_said(imp)
         c = n["compare"] or {}
         if c.get("rowsChanged") or c.get("broke"):
             # After an edit meant to change answers this is expected. Either way
@@ -497,30 +419,12 @@ class Routine:
                                   f"rows and {len(c['broke'])} now error, against {c['baseline']}")
         if n["errors"]:
             return NEEDS_A_LOOK, f"{said}. {n['errors']} query(ies) errored"
-        if improve_blocked(self.result.get("improve")):
-            return NEEDS_A_LOOK, said
         return DONE, said
-
-    def improve_unready(self) -> str | None:
-        if self.a.mode != "improve":
-            return None
-        repo = self.cfg.get("model", "repo")
-        if repo is None:
-            return (f"no [model] repo in {self.cfg.file_hint}, so there is no repository "
-                    f"to leave an edit in. Fix: add `repo = \"<path to the package>\"` "
-                    f"under [model]")
-        import improve_mode
-        return improve_mode.repo_not_ready(pathlib.Path(repo))
 
     def go(self) -> int:
         code, reason = CANNOT_START, "did not start"
         try:
-            unready = self.improve_unready()
-            if unready:
-                # Before anything is spent: improve mode would otherwise run
-                # and diagnose, then find it has nowhere to leave an edit.
-                code, reason = CANNOT_START, f"improve mode cannot start: {unready}"
-            elif self.a.serve and self.serve() != 0:
+            if self.a.serve and self.serve() != 0:
                 code, reason = STEP_FAILED, "a server did not start"
             else:
                 code, reason = self.quality() if self.a.kind == "quality" else self.speed()
@@ -542,17 +446,6 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--set", dest="set_dir", required=True)
     ap.add_argument("--kind", required=True, choices=KINDS,
                     help="quality: answer and score every case. speed: time the stored queries")
-    ap.add_argument("--mode", choices=("run", "improve"), default="run",
-                    help="run: report the number. improve: then try to close what the "
-                         "diagnosis found, and leave each kept edit on a branch")
-    ap.add_argument("--max-edits", type=int, default=loop_rules.ROUTINE_MAX_EDITS,
-                    help="improve mode: how many diagnosed clusters to try an edit for, "
-                         "largest first. Each costs an improving agent and two runs of "
-                         "the cases it aimed at")
-    ap.add_argument("--max-dropped", type=int, default=loop_rules.ROUTINE_MAX_DROPPED_IN_A_ROW,
-                    help="improve mode: stop trying edits after this many in a row were "
-                         "dropped (an undecided edit is not a drop), and say so. 0 means "
-                         "never stop for that")
     ap.add_argument("--label", default=None,
                     help="default: <kind>-<UTC date and time, to the second>. A label "
                          "already used is refused")
@@ -564,14 +457,11 @@ def main(argv: list[str] | None = None) -> int:
                          "`count`, `modelPath`, `givens`. The day's queries from a host's logs")
     ap.add_argument("--max-cost-usd", type=float, default=None,
                     help="stop answering once answerers have cost this much (no number), "
-                         "skip the diagnosis when the run and its judging already reached "
-                         "it, and in improve mode try no further edit once the run and the "
-                         "edits so far reached it. Checked before each edit, so the last "
-                         "edit can pass it by what one edit costs")
+                         "and skip the diagnosis when the run and its judging already "
+                         "reached it")
     ap.add_argument("--no-pages", action="store_true",
-                    help="skip building the run's page and the history page (eval.py "
-                         "package and history), as on a hosted machine that is thrown "
-                         "away after the run")
+                    help="skip building the run's page (eval.py package), as on a "
+                         "hosted machine that is thrown away after the run")
     ap.add_argument("--max-turns", default="40")
     ap.add_argument("--parallel", default="4")
     a = ap.parse_args(argv)

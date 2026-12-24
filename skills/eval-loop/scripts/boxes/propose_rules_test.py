@@ -1,13 +1,14 @@
 """Propose's rules, from their one home (boxes/propose_rules.py)."""
 import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
 
+import json
 import pathlib
+import tempfile
 import unittest
 
 from boxes import propose_rules as pr
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent.parent
-SKILLS = SCRIPTS.parent.parent
 
 
 def issue(iid, owner="model", qids=("q1",), component="get_context/model", code="MISSING"):
@@ -37,14 +38,37 @@ class OpenFindings(unittest.TestCase):
         events = found + [{"kind": "issue_status", "issue_id": e["issue_id"], "status": "open"} for e in found]
         self.assertEqual([e["issue_id"] for e in pr.open_findings(events)], ["a", "p", "w"])
 
-    def test_no_second_copy_of_which_findings_are_open(self):
-        improve_mode = (SCRIPTS / "improve_mode.py").read_text()
-        self.assertNotIn('NO_EDIT_CODES = ("', improve_mode)
-        self.assertNotIn('status.get(e["issue_id"]', improve_mode)
-        improve = (SKILLS / "eval-improve" / "scripts" / "improve.py").read_text()
-        self.assertNotIn("def golden_keys(", improve)
-        self.assertNotIn("HELD_OUT_LEAK = {", improve)
-        self.assertNotIn('status.get(e["issue_id"], "open")', improve)
+
+class Leaks(unittest.TestCase):
+    """What an edit's diff says of the set's goldens, as the conductor may see it (propose_rules.leaks)."""
+    QUERY = "run: orders -> { where: status != 'Returned' aggregate: net is sale_price.sum() }"
+    GOLDEN = {"kind": "scalar", "value": {"n": 464861.37}, "canonicalQuery": QUERY,
+              "rubric": "Accept $440,000-$450,000 (the realised basis). Reject $512,300."}
+
+    def leaks(self, line):
+        with tempfile.TemporaryDirectory() as d:
+            (pathlib.Path(d) / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in (
+                {"qid": "q1", "question": "net sales?", "golden": self.GOLDEN},
+                {"qid": "h1", "question": "Held?", "split": "holdout",
+                 "golden": {"kind": "scalar", "status": "verified", "value": {"n": 731942}}})))
+            return pr.leaks("+  " + line + "\n", pathlib.Path(d))
+
+    def test_a_value_a_figure_the_rubric_accepts_and_a_golden_query_are_leaks(self):
+        for line, kind in (("#(doc) Net sales, about 464,861 last year", "value"),
+                           ("#(doc) Realised net sales were about 445K", "value"), ("// " + self.QUERY, "query")):
+            self.assertIn(("q1", kind), [(x["qid"], x["kind"]) for x in self.leaks(line)], line)
+        self.assertEqual(self.leaks("#(doc) Net sales. Excludes returned lines."), [])
+
+    def test_a_held_out_answer_is_reported_without_its_case_or_figure(self):
+        line = "#(doc) Orders were about 732K last year"
+        [leak] = self.leaks(line)
+        self.assertEqual(leak, {**pr.HELD_OUT_LEAK, "line": line})
+        # Nothing from the held-out record, and not which figure of the edit's own line matched it.
+        self.assertIsNone(leak["found"])
+        for secret in ("h1", "731942", "731,942"):
+            self.assertNotIn(secret, json.dumps(leak))
+        self.assertEqual(pr.leak_said(leak), f"an edit states a held-out answer in the line {line!r}: take the "
+                                             "figures in that line out")
 
 
 class CheckCandidate(unittest.TestCase):
@@ -206,6 +230,173 @@ class KindsOfEdit(unittest.TestCase):
         self.assertEqual(pr.attested_source("define", "the finance handbook, section 3", [])[1], None)
 
 
+class ProposedDefinitions(unittest.TestCase):
+    TERM = {"term": "active user", "qids": ["q1"]}
+
+    def proposal(self, evidence, **more):
+        return pr.proposal({"term": "active user", "rule": "seen in 90 days", "evidence": evidence,
+                            "edit": [{"file": "m.malloy"}], **more}, self.TERM,
+                           docs={"guide.md": "An active  user was\nseen in 90 days."}, queries=["w1"], fields=["s.seen"])
+
+    def test_an_unattended_define_edit_rests_on_conventions_alone(self):
+        conventions = [{"id": "summer", "source": {"document": "questions.md; page 2"}},
+                       {"id": "sales", "term": "Best", "source": {"by": "the owner"}}, {"id": "bare", "term": "best"},
+                       {"id": "fiscal", "term": "fiscal year", "source": {"by": "the owner"}}]
+        # One the question's golden cites, and one of the term nobody defines.
+        goldens = [None, {"definitions": [{"term": "summer months", "source": "attested", "convention": "summer"},
+                                          {"term": "best", "source": "nobody"}]}]
+        kept = pr.attested_sources("define", ["summer", "sales"], conventions)[0]
+        self.assertIsNone(pr.unattended_define("define", kept, conventions, goldens=goldens))
+        other = pr.attested_sources("define", ["fiscal"], conventions)[0]
+        for source in ("", "the finance handbook", kept + "; the finance handbook", "bare", None, other,
+                       f"{kept}; {other}"):
+            got = pr.unattended_define("define", source, conventions, goldens=goldens)
+            self.assertEqual((got["check"], got["passable"]), ("source_missing", False), source)
+            self.assertIn("R definitions", got["fix"])
+        self.assertIsNone(pr.unattended_define("describe", "", conventions, goldens=goldens))
+        # A new field for a question that rests on such a term defines it, whatever its author calls the edit.
+        for kind in ("structure", "describe", "curate", "index", None):
+            got = pr.unattended_define(kind, "fiscal", conventions, goldens=goldens, new_field=True)
+            self.assertIn("says what the term means", got["said"])
+            self.assertIsNone(pr.unattended_define(kind, "sales; summer", conventions, goldens=goldens, new_field=True))
+            self.assertIsNone(pr.unattended_define(kind, "", conventions, goldens=[{"value": 1}], new_field=True))
+
+    def test_a_diagnosis_that_gives_a_missing_definition_counts_as_the_golden_saying_so(self):
+        diff = "diff --git a/m.malloy b/m.malloy\n+  measure: best_seller is max(x)\n"
+        sales = [{"id": "sales", "term": "best seller", "source": {"by": "the owner"}}]
+        held = lambda f, source="", kind="structure": pr.unattended_define(  # noqa: E731
+            kind, pr.attested_source(kind, source, sales)[0], sales, new_field=True, goldens=[{"authority": "data", "value": 3}],
+            findings=[{"qids": ["q1"], **f}])
+        for code in (pr.MISSING_DEFINITION, pr.UNDEFINED_TERM):
+            self.assertEqual(held({"primary_code": code, "subject": "best seller"})["passable"], False, code)
+            self.assertEqual(held({"primary_code": code})["passable"], False, "a finding that names no term")
+            self.assertIsNone(held({"primary_code": code, "subject": "orders:best_seller"}, "sales", "define"))
+        self.assertIsNone(held({"primary_code": "WRONG-FIELD", "subject": "best seller"}))
+        # One a kept edit closed is no cause any more.
+        self.assertIsNone(pr.unattended_define("structure", "", sales, new_field=True, fixed=["q1"], findings=[
+            {"primary_code": pr.MISSING_DEFINITION, "subject": "best seller", "qids": ["q1"]}]))
+
+    def test_an_edit_adds_a_field_when_it_names_one_it_does_not_take_away(self):
+        for lines, adds in (("+  dimension: best is a > 3", True), ("+  dimension:\n+    ok is a\n+    b\n+      is 2", True),
+                            ("-  measure: n is count()\n+  measure: n is count(id)", False),
+                            ("+  #(doc) best is the top one\n+  // so x is y", False), ("+  where: a is not null", False),
+                            ("-  measure: n is count()\n+  measure: m is count()", True), ("", False)):
+            self.assertEqual(pr.adds_field("diff --git a/m.malloy b/m.malloy\n--- a/m.malloy\n+++ b/m.malloy\n" + lines),
+                             adds, lines)
+        self.assertFalse(pr.adds_field("diff --git a/guide.md b/guide.md\n+best is the top one\n"))
+        self.assertTrue(pr.adds_field(None))   # nobody could read the edit
+
+    def test_the_terms_nobody_defined(self):
+        nobody = lambda t: {"definitions": [{"term": t, "source": "nobody"}]}  # noqa: E731
+        cases = [{"qid": "q1", "split": "dev", "golden": nobody("Active user")},
+                 {"qid": "q2", "split": "dev", "golden": nobody("summer")}, {"qid": "q3", "split": "dev"},
+                 {"qid": "h1", "split": "holdout", "golden": nobody("held term")}]
+        findings = [{**issue("i1", qids=("q3", "h1"), code="UNDEFINED-TERM"), "subject": "active user"},
+                    {**issue("i2", qids=("h1",), code="UNDEFINED-TERM"), "subject": "held too"},
+                    {**issue("i3", qids=("q3",)), "subject": "orders:net_sales"},
+                    {**issue("i4", qids=("q3",), code="AMBIGUOUS"), "subject": "date"}]
+        conventions = [{"id": "s", "term": "Summer"}]
+        self.assertEqual(pr.undefined_terms(cases, findings, conventions),
+                         [{"term": "Active user", "qids": ["q1", "q3"]}, {"term": "net sales", "qids": ["q3"]}])
+        # A kept edit that aimed at the missing definition's question closed it; the undefined term stays.
+        self.assertEqual([t["term"] for t in pr.undefined_terms(cases, findings, conventions, ["q3"])], ["Active user"])
+
+    def test_a_term_a_convention_or_a_kept_define_edit_settles_is_not_asked_about_again(self):
+        """A real run asked a person about "customer" and "summer": both conventions of the set, and both
+        written into the model by the edit it had just kept."""
+        cases = [{"qid": "q1", "split": "dev"}, {"qid": "q2", "split": "dev"},
+                 {"qid": "q3", "split": "dev", "golden": {"definitions": [{"term": "best", "source": "nobody"}]}}]
+        lacks = lambda term, *qids: {**issue("i", qids=qids, code="UNDEFINED-TERM"), "subject": term}  # noqa: E731
+        asked = lambda findings, *more, **kw: [t["term"] for t in pr.undefined_terms(cases, findings, *more, **kw)]  # noqa: E731
+        customer, summer = lacks("customer, on customers", "q1"), lacks("summer (sales season dates), on order_items", "q2")
+        # The judge names a term as "term, on source": the convention's term is the part before the source.
+        self.assertEqual(asked([customer, lacks("customer, new, on customers", "q1")], [{"id": "c", "term": "customer"}]),
+                         ["best", "customer, new"])
+        self.assertEqual(asked([summer], [{"id": "summer", "term": "summer"}]), ["best"])  # its note is no other term
+        # A kept define edit settles the term it defined: the one missing definition found on its questions.
+        missing = lambda term, q="q2": {**issue("i", qids=[q], code="MISSING"), "subject": term}  # noqa: E731
+        loyal, all_q2 = lacks("loyal customer, on orders", "q2"), {"fixed": ["q2"], "defined": [["q2"]]}
+        self.assertEqual(asked([missing("term: summer (season window)"), summer, loyal], **all_q2),
+                         ["best", "loyal customer"])
+        # Two were missing there, or none was found: nothing says which it wrote, so each is asked about.
+        self.assertEqual(asked([missing("summer"), missing("loyal customer"), summer, loyal], **all_q2),
+                         ["best", "summer (sales season dates)", "loyal customer"])
+        self.assertEqual(asked([summer, loyal], **all_q2), ["best", "summer (sales season dates)", "loyal customer"])
+        # A golden that says nobody defined its term still stands.
+        self.assertEqual(asked([], fixed=["q3"], defined=[["q3"]]), ["best"])
+
+    def test_evidence_that_is_not_there_defines_nothing(self):
+        real = {"kind": "docs", "where": "guide.md", "says": "active user was seen in 90 days"}
+        data = {"kind": "data", "where": "run: s", "says": "most are recent"}
+        got = self.proposal([data, real])
+        self.assertEqual(([e["kind"] for e in got["evidence"]], got["weak"]), (["docs", "data"], False))
+        self.assertTrue(self.proposal([data])["weak"])
+        for bad in ({**real, "says": "active means paid"}, {**real, "where": "other.md"},
+                    {"kind": "query", "where": "w9", "says": "x"}, {"kind": "field", "where": "s.gone", "says": "x"},
+                    {"kind": "hunch", "where": "x", "says": "x"}):
+            got = self.proposal([bad])
+            self.assertIn("question", got, bad)
+            self.assertNotIn("edit", got)
+
+    def test_a_definition_only_adds_a_documented_field(self):
+        files = {"m.malloy": "source: s\n}\n", "guide.md": "}\n"}
+        edit = lambda new, old="}\n", file="m.malloy": pr.definition_edit(  # noqa: E731
+            [{"file": file, "old": old, "new": new}], files)
+        good = "#(doc) seen in 90 days\ndimension: a is 1\n}\n"
+        self.assertEqual(edit(good), ({"m.malloy": "source: s\n" + good}, None))
+        for got, why in ((edit("#(doc) x\n"), "only adds"), (edit("dimension: a\n}\n"), "no #(doc)"),
+                         (edit(good, old="gone"), "exactly once"), (edit(good, file="guide.md"), "no model file"),
+                         (pr.definition_edit([], files), "no edit")):
+            self.assertEqual(got[0], {})
+            self.assertIn(why, got[1])
+        a, b, v = ({"source": "s", "name": n, "kind": k} for n, k in (("a", "dimension"), ("b", "measure"), ("v", "view")))
+        self.assertEqual(pr.new_definition_fields([a], [a, b]), ([b], None))
+        for before, after, why in (([a], [a, b, v], "adds a view"), ([a], [b], "took a field away"),
+                                   ([a], [a], "no dimension or measure"), ([a], None, "could not be read")):
+            self.assertIn(why, pr.new_definition_fields(before, after)[1])
+
+    def test_a_definition_cannot_change_what_the_model_already_answers(self):
+        """An added source-level `where:` kept every line and every field, and changed every measure's rows."""
+        body = ("source: s is d.table('t') extend {\n  where: ok\n  #(doc) all\n  measure: n is count()\n"
+                "  dimension: a is x\n    b is y\n}\n")
+        doc, add = "\n  #(doc) paid: seen in 90 days", "\n  measure: paid is count() { where: status = 'paid' }"
+
+        block = {"m.malloy": body.replace("#(doc) all", "#|(doc) all\n  of them\n  |#")}
+        self.assertIn("description", pr.definition_edit([{"file": "m.malloy", "old": "  measure: n is", "new":
+                                                          doc.lstrip("\n") + add + "\n  measure: n is"}], block)[1])
+
+        def edit(after, text):
+            return pr.definition_edit([{"file": "m.malloy", "old": after, "new": after + text}], {"m.malloy": body})
+        for after, text in (("extend {", doc + add), ("  measure: n is count()", doc + add),
+                            ("extend {", doc + "\n  public dimension: is_paid is status = 'where: } {'  // where: no"),
+                            ("extend {", doc + add + "\n  # percent\n  dimension: `r` is 1")):
+            self.assertIsNone(edit(after, text)[1], text)
+        for after, text, why in (
+                ("extend {", doc + "\n  where: status = 'paid'" + add, "`where:`"),
+                ("extend {", doc + add + "\n  where: status = 'paid'", "`where:`"),
+                ("extend {", doc + add + "\n  join_one: u with id", "`join_one:`"),
+                ("extend {", doc + add + "\n  except: x", "`except:`"),
+                ("extend {", doc + add + "\n}\nsource: z is s extend {", "bracket"),
+                ("extend {", doc + "\n  is_paid is true", "dimension:"),
+                ("measure: n is count()", " { where: x = 1 }" + doc + add, "lines of its own"),
+                ("measure: n is count(", ")" + doc + "\n  measure: p is count(", "lines of its own"),
+                ("extend {", doc + add + "\n  #(doc) left over", "description"),
+                ("extend {", "\n  ##! experimental" + doc + add, "`##`"),
+                ("  #(doc) all\n", doc.lstrip("\n") + add + "\n", "description"),
+                ("dimension: a is x\n", "  #(doc) p\n  measure: p is count()\n", "middle"),
+                ("measure: n is count", doc + add, "lines of its own"),
+                # A comment, a description or a word on the same line takes in, or loses, the model's own.
+                ("source: s is d.table('t') ", doc + add + " // paid", "lines of its own"), ("source: s is", doc + add + " # percent", "lines of its own"),
+                ("extend {", doc + add + "\n  /*", "start with"),
+                ("extend {", doc + "\n  dimension: q is d ~ r'\\' where: ok //'", "escaped quote"),
+                ("extend {", doc + add + "# x\n  where: status = 'void'", "`where:`"),
+                ("extend {", doc + add.replace("measure", "MEASURE") + "\n  WHERE: ok", "`WHERE:`")):
+            with self.subTest(text=text, after=after):
+                got, said = edit(after, text)
+                self.assertEqual(got, {})
+                self.assertIn(why, said)
+
+
 DIFF_GUIDE = "diff --git a/skills/guide/SKILL.md b/skills/guide/SKILL.md\n@@ -1 +1,2 @@\n+Sales means net sales.\n"
 DIFF_MODEL = "diff --git a/storefront.malloy b/storefront.malloy\n@@ -1 +1,2 @@\n+#(doc) Sales means net sales.\n"
 
@@ -246,19 +437,10 @@ class EditChecks(unittest.TestCase):
         self.assertIn("it was person; it is now review_agent, turned on by ana", said)
         self.assertEqual(self.checks(pr.edit_refusals("describe", signoff=said)), [("signoff_changed", False)])
 
-    def test_an_edit_stated_with_its_reply_is_checked_in_one_call(self):
-        self.assertEqual(pr.stated_edit("describe", "", diff=DIFF_MODEL), ("describe", "", []))
-        kind, source, got = pr.stated_edit(None, "", diff=DIFF_MODEL)
-        self.assertEqual((kind, self.checks(got)), ("", [("kind_unstated", False)]))
-        kind, source, got = pr.stated_edit("define", "", diff=DIFF_MODEL)
-        # A define edit that names no source is flagged: a reason passes it. One that names nobody is refused.
-        self.assertEqual((kind, source, self.checks(got)), ("define", "", [("source_missing", True)]))
-        self.assertTrue(pr.unattested(kind, source))
-        self.assertEqual(self.checks(pr.stated_edit("define", "me", diff=DIFF_MODEL)[2]), [("source_missing", False)])
+    def test_a_source_is_named_or_the_edit_is_flagged(self):
+        self.assertTrue(pr.unattested("define", ""))
         self.assertFalse(pr.unattested("define", "the finance handbook"))
         self.assertFalse(pr.unattested("describe", ""))
-        kind, source, got = pr.stated_edit("define", "the finance handbook", diff=DIFF_GUIDE)
-        self.assertEqual((source, self.checks(got)), ("the finance handbook", [("define_outside_model", True)]))
 
     def test_an_edit_that_changed_the_models_fields_is_sent_the_searches_already_sent(self):
         """Paid run 7, item 1: a define edit added a field no stored search returned, and both paid tries
@@ -368,5 +550,5 @@ class EditChecks(unittest.TestCase):
             "tiles": 1, "failed": [{"report": "r", "tile": "t", "why": "w"}]}, apps={
             "models": ["m"], "failed": [{"model": "m", "why": "w"}]}) + pr.edit_refusals("define", diff=DIFF_GUIDE)
         got += pr.edit_refusals("define", reach=[{"qid": "q", "status": "never", "missing": ["dimension:s:f"]}])
-        got += pr.stated_edit("", "")[2] + pr.stated_edit("define", "")[2]
+        got.append(pr.unattended_define("define", ""))
         self.assertEqual({r["check"] for r in got}, set(pr.KIND_CHECKS))

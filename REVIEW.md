@@ -23,12 +23,12 @@ thread on this pull request is not raised again.
 
 **On a PR into a release branch, the diff sets the depth.** `scripts/release/review-tier.mjs`
 gives the tier: low (docs and tests only: the scripted checks, no agent review), medium (code: a
-medium-effort review), high (a security path, an annotation or API surface, a contract surface, a
-migration or a workflow: a high-effort review plus the agent security review). A deleted test, a new
-skip or suppression, or an edited workflow moves it up one. The same script derives the local
+medium-effort review), high (a security path, an annotation or API surface, a guide, a skill,
+a cache or an index beside it, a contract surface, a migration or a workflow: a high-effort review plus the agent
+security review). A deleted test, a new skip or suppression, or an edited workflow moves it up one. The same script derives the local
 checks (drift, typecheck and lint, the specs the diff touches, each changed module's own spec, and
-the specs importing a changed module, one hop out), and `--run` runs them and prints the result
-block the review marker carries (`tier: <tier> checks: <check>=pass,...`). The merge check
+the specs importing a changed module, one hop out, or for a golden spec through its test helpers),
+and `--run` runs them and prints the result block the review marker carries (`tier: <tier> checks: <check>=pass,...`). The merge check
 recomputes both at the pinned sha, and refuses a lower tier, a different check list, or a check
 that did not pass; a low-tier PR merges on the block alone
 ([docs/release-process.md](docs/release-process.md#review-depth)).
@@ -86,6 +86,9 @@ mode runs at.
    - A path that can answer from a stored or materialized copy → it gives the same rows as the
      live query for the types, time zones, collations and dialects the change touches, or
      declines.
+   - Code outside materialization works out whether a stored table or an extract still matches
+     (from the build plan, an address, a column list or an age) → it reads the binding instead
+     ([docs/design/bindings.md](docs/design/bindings.md)).
 2. **Data.**
    - A write, rename, delete or multi-step update → running it twice (a retry, a restart, a
      reconcile) or stopping between two steps leaves a state the next run handles.

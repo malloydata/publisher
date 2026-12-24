@@ -1479,12 +1479,12 @@ describe("a DuckDB instance that died of a fatal error", () => {
    });
 });
 
-describe("a first open still in its preload when a joiner kills the instance", () => {
+describe("a joiner waits for a first open still in its preload", () => {
    beforeAll(() => installDuckDBHardClose());
 
    afterEach(() => resetDuckDBDeathForTests());
 
-   it("is bound to that instance, closed, and lets it drain", async () => {
+   it("waits out the preload and then joins the one instance", async () => {
       const options = {
          databasePath: ":memory:",
          workingDirectory: dir,
@@ -1509,18 +1509,31 @@ describe("a first open still in its preload when a joiner kills the instance", (
       };
       try {
          const first = open(options);
+         // The first registers its instance (the read a joiner used to bind
+         // from) before it preloads it.
          await waitFor(() => activeDBOf(first) !== undefined);
-         const dead = activeDBOf(first);
+         const instance = activeDBOf(first);
+         // A second open of the same share key, started while the first is
+         // still in its preload, now waits for that open instead of reaching
+         // the instance mid-preload: its own open has not settled yet.
          const joiner = open(options);
-         await (joiner as unknown as { connecting: Promise<void> }).connecting;
-         expect(activeDBOf(joiner)).toBe(dead);
-
-         await kill(joiner);
-         expect(activeDBOf(first)).toBeUndefined();
+         const joinerConnecting = (
+            joiner as unknown as { connecting: Promise<void> }
+         ).connecting;
+         let joined = false;
+         void joinerConnecting.then(() => {
+            joined = true;
+         });
+         await settle();
+         expect(joined).toBe(false);
+         // Once the first finishes its preload, the joiner's open completes on
+         // that same instance.
          releasePreload();
+         await joinerConnecting;
          await (first as unknown as { connecting: Promise<void> }).connecting;
-         expect(await deadInstanceClosed(dead)).toBe("closed");
-         expect((first as unknown as { closed: boolean }).closed).toBe(true);
+         expect(activeDBOf(joiner)).toBe(instance);
+         expect(activeDBOf(first)).toBe(instance);
+         expect((await joiner.runSQL("SELECT 1 AS n")).rows[0].n).toBe(1);
       } finally {
          nativeProto.run = run;
          releasePreload();

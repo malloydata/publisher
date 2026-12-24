@@ -311,6 +311,31 @@ A package cannot declare its own warehouse connection. Connections to BigQuery, 
 Postgres, and the rest are defined per environment, in the server's config; the name `duckdb` is
 reserved for the per-package sandbox. See [connections.md](connections.md).
 
+### Regular expressions in DuckDB SQL
+
+DuckDB 2, which Publisher runs since 0.30.0, changed the regular expression operators `~` and `!~`
+with no error. In DuckDB 1.5 the pattern had to match the whole text; in DuckDB 2 it matches any part
+of it. `'abc' ~ 'b'` was false and is true, so a filter can return more rows, and one written with
+`!~` fewer.
+
+The load, a publish, a `package`-scope compile and `--check` report `duckdb-regex-partial-match` (a
+`warn` in the package's `warnings`) for each use it finds in the package's own SQL that DuckDB runs, with the
+file, line and column: `.sql()` on a DuckDB-backed connection, and the `sql_*` functions
+(`sql_boolean("…")`) on its sources. A use in a `.malloynb` cell has no line. Nothing is refused, and
+no answer changes. Write what you mean, and the warning goes away:
+
+| Meaning                                     | Write                                  |
+| ------------------------------------------- | -------------------------------------- |
+| The whole text matches (`~` in 1.5)         | `regexp_full_match(text, pattern)`     |
+| Any part of the text matches (`~` in 2)     | `regexp_matches(text, pattern)`        |
+| The whole text does not match (`!~` in 1.5) | `NOT regexp_full_match(text, pattern)` |
+
+At most 20 uses are listed for a package; one more warning counts the rest and names their files. SQL
+that another database runs is not read, and neither is a connection's `setupSQL`, which belongs to
+the server's config: check that yourself. `SIMILAR TO` still matches the whole text, the `LIKE`
+operators (`~~`, `!~~`) and the bitwise `~5` are as they were, and `~*` and `!~*` are new in DuckDB 2.
+Malloy's own `~` is not affected.
+
 ### Symbolic links in a package
 
 A published version holds only regular files and directories. When a version is published (or

@@ -239,6 +239,7 @@ import {
 import type { AuthorSqlInventory } from "../model/author_sql_inventory";
 import {
    authorSqlRefusals,
+   type AuthorSqlWarning,
    duckDBInstanceId,
    sandboxedDuckDBOptions,
 } from "../duckdb/duckdb_lockdown";
@@ -344,6 +345,7 @@ import {
    deprecatedFormatWarnings,
    recordDeprecatedFormatUsage,
 } from "../deprecated/lints";
+import { duckDBRegexWarnings } from "../model/duckdb_regex_operator";
 import {
    isPublisherTableName,
    PHYSICAL_TABLE_READ_BY_NAME,
@@ -581,6 +583,7 @@ interface ClassificationMemo {
    summary?: { value: ApiClassificationSummary | undefined };
    warnings?: ApiPackageWarning[];
    joinBypass?: string[];
+   duckDBRegex?: ApiPackageWarning[];
 }
 type ApiWorkflow = components["schemas"]["Workflow"];
 type ApiWorkflowSummary = components["schemas"]["WorkflowSummary"];
@@ -642,6 +645,7 @@ const COMPUTED_PACKAGE_FIELDS: readonly string[] = [
    "boundManifestDigest",
    "servedRevision",
    "sourceContentSha",
+   "contentHash",
    "serveVerdicts",
    "buildPlan",
    "secureGivens",
@@ -696,11 +700,14 @@ function boundedWait<T>(
 /**
  * Malloy's problem codes for a failure to read what a model reads, rather
  * than a fault in its text: a table's or a `.sql()` source's schema that
- * could not be fetched, and a connection that could not be found.
+ * could not be fetched, and a connection that could not be found. Malloy
+ * gives every failed `.sql()` schema read `invalid-sql-source`, a refused
+ * login and SQL that is wrong in itself alike, so both are here.
  */
 const READ_FAILURE_CODES = new Set([
    "failed-to-fetch-table-schema",
    "failed-to-fetch-sql-source-schema",
+   "invalid-sql-source",
    "invalid-connection-for-table-source",
    "invalid-connection-for-sql-source",
 ]);
@@ -2288,9 +2295,9 @@ export class Package implements LoadGatedPackage {
    }
 
    /**
-    * The render-tag and report findings a reload of this outcome would put on
-    * `warnings`, for the package-scope compile. Runs the reload's own steps on
-    * a throwaway Package, so a what-if never touches the served one.
+    * The render-tag, report and DuckDB SQL findings a reload of this outcome
+    * would put on `warnings`, for the package-scope compile. Runs the reload's
+    * own steps on a throwaway Package, so a what-if never touches the served one.
     *
     * Not covered: notebook findings (the compile reports those), and warnings
     * that need the build plan or a bound manifest, which only a real load has.
@@ -2346,6 +2353,7 @@ export class Package implements LoadGatedPackage {
          return {
             renderTagWarnings: pkg.surfacedRenderTagWarnings(renderTagWarnings),
             reportWarnings: [
+               ...pkg.duckDBRegexWarnings(),
                {
                   code: "report-lint-incomplete",
                   message:
@@ -2369,7 +2377,11 @@ export class Package implements LoadGatedPackage {
       }
       return {
          renderTagWarnings: pkg.surfacedRenderTagWarnings(renderTagWarnings),
-         reportWarnings: [...pkg.reportWarnings, ...pkg.entitiesWarnings],
+         reportWarnings: [
+            ...pkg.reportWarnings,
+            ...pkg.entitiesWarnings,
+            ...pkg.duckDBRegexWarnings(),
+         ],
       };
    }
 
@@ -3742,8 +3754,11 @@ export class Package implements LoadGatedPackage {
     * connection's stored identity, and its files as a published version's
     * hashes name them.
     */
-   public storedAddressPort(): Promise<StoredAddressPort> {
+   public storedAddressPort(
+      models?: readonly string[],
+   ): Promise<StoredAddressPort> {
       return storedAddressPortOf({
+         ...(models ? { models } : {}),
          packagePath: this.packagePath,
          environmentName: this.environmentName,
          packageName: this.packageName,
@@ -4509,6 +4524,8 @@ export class Package implements LoadGatedPackage {
          ...this.gateLoadWarnings(),
          ...this.inputContractWarnings(),
          ...this.physicalTableReadWarnings(),
+         ...this.duckDBRegexWarnings(),
+         ...this.authorSqlWarnings,
          // The 404s a broken surface causes name models that are not broken.
          ...this.brokenSurfaceWarnings(),
          ...(this.surfaceWidenedWarning !== undefined
@@ -4559,9 +4576,12 @@ export class Package implements LoadGatedPackage {
    }
 
    /** See PlanLifecycle.markStale. */
-   public markBuildPlanStale(changedConnections: Iterable<string> = []): void {
+   public markBuildPlanStale(
+      changedConnections: Iterable<string> = [],
+      movedConnections: Iterable<string> = [],
+   ): void {
       this.connectionEdits++;
-      this.mz.plan.markStale(changedConnections);
+      this.mz.plan.markStale(changedConnections, movedConnections);
    }
 
    /**
@@ -5144,15 +5164,36 @@ export class Package implements LoadGatedPackage {
     * Author SQL in this package's models that would not run read-only on a
     * DuckDB connection, one line per refusal (duckdb_lockdown.ts).
     */
-   public formatAuthorSqlRefusals(): Promise<string> {
-      return Package.authorSqlRefusalText(
+   public async formatAuthorSqlRefusals(): Promise<string> {
+      const warnings = new Map<string, ApiPackageWarning>();
+      const byUrl = this.modelPathsByImportUrl();
+      const refusals = await Package.authorSqlRefusalText(
          (connectionName) => this.getMalloyConnection(connectionName),
          [...this.models].map(([modelPath, model]) => [
             modelPath,
             model.authorSqlInventory(),
          ]),
+         (modelPath, { at, code, message }) => {
+            // An imported query is named in its own file, once.
+            const written = (at && byUrl.get(at.url)) ?? modelPath;
+            const line = at && this.models.get(written)?.fileLine(at);
+            const where =
+               line === undefined ? written : `${written}, line ${line}`;
+            const text = `${where}: ${message}`;
+            warnings.set(text, {
+               model: written,
+               code,
+               severity: "warn",
+               message: text,
+            });
+         },
       );
+      this.authorSqlWarnings = [...warnings.values()];
+      return refusals;
    }
+
+   /** What the last {@link formatAuthorSqlRefusals} let load with a warning. */
+   private authorSqlWarnings: ApiPackageWarning[] = [];
 
    /**
     * {@link formatAuthorSqlRefusals} over each model's author SQL inventory
@@ -5161,6 +5202,7 @@ export class Package implements LoadGatedPackage {
    private static async authorSqlRefusalText(
       connectionOf: (connectionName: string) => Promise<Connection>,
       authorSql: readonly (readonly [string, AuthorSqlInventory])[],
+      warn?: (modelPath: string, warning: AuthorSqlWarning) => void,
    ): Promise<string> {
       const lines: string[] = [];
       // A connection the model compiled against resolves; one that no longer
@@ -5191,6 +5233,7 @@ export class Package implements LoadGatedPackage {
                managedSchemas: schemasOf,
                extractScope,
                publisherSchemas,
+               warn: (warning) => warn?.(modelPath, warning),
             })),
          );
       }
@@ -5332,6 +5375,18 @@ export class Package implements LoadGatedPackage {
          }
       }
       return warnings;
+   }
+
+   /** One for each use of DuckDB's `~` or `!~` in the package's SQL (duckdb_regex_operator.ts). */
+   private duckDBRegexWarnings(): ApiPackageWarning[] {
+      const memo = this.currentClassificationMemo();
+      memo.duckDBRegex ??= duckDBRegexWarnings(
+         Array.from(this.models, ([modelPath, model]) => [
+            modelPath,
+            model.duckDBRegexUses(),
+         ]),
+      );
+      return memo.duckDBRegex;
    }
 
    /**

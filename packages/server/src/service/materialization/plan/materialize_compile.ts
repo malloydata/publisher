@@ -72,6 +72,7 @@ import {
    crossFileEntries,
    crossFileJoinedCandidates,
    withCrossFileJoinedStored,
+   withOriginalsPassedOn,
    type ModelContext,
    planModelMaterialize,
    materializedUnbuiltReason,
@@ -85,6 +86,7 @@ import { type MaterializePlan } from "../domain/table_plans";
 import {
    UPSTREAM_TABLE_UNUSABLE_REASON,
    optsOutOwn,
+   readsInATimeZone,
 } from "./downstream_upstreams";
 import type { TermUse } from "../domain/read_time_terms";
 import { declarationOf } from "./materialize_read_time";
@@ -162,6 +164,50 @@ function materializeCompanionURL(packagePath: string, modelPath: string): URL {
    // the overlay key must match the URL Malloy normalizes to.
    return pathToFileURL(
       `${path.join(packagePath, modelPath)}${MATERIALIZE_COMPANION_SUFFIX}`,
+   );
+}
+
+/**
+ * `foreign` with each plan that builds from the original data passed on to
+ * the plans over it ({@link withOriginalsPassedOn}), none keeping a parent.
+ */
+function overOriginalsOnly(foreign: CrossFileParents): CrossFileParents {
+   const plans = withOriginalsPassedOn(foreign.plans);
+   const unlinked = new Set(
+      plans.flatMap((p) => (p.readsOriginals ? [p.sourceID] : [])),
+   );
+   return {
+      ...foreign,
+      plans,
+      parents: new Map(
+         [...foreign.parents].filter(([id]) => !unlinked.has(id)),
+      ),
+   };
+}
+
+/**
+ * Whether a build of `sourceID` over stored `sides` of other files must read
+ * the original data: a time zone is set in what it or a side reads. A side is
+ * read in its own file, which sees a zone this one's import can hide.
+ */
+function linksInATimeZone(
+   sourceID: string,
+   map: SourceMap,
+   contents: unknown,
+   sides: { sourceID: string; plan?: MaterializePlan; map?: SourceMap }[],
+): boolean {
+   return (
+      readsInATimeZone(map.node(sourceID)?.def, { contents }, map) ||
+      sides.some(
+         (side) =>
+            side.plan?.readsOriginals ||
+            (side.map !== undefined &&
+               readsInATimeZone(
+                  side.map.node(side.sourceID)?.def,
+                  side.map.model(),
+                  side.map,
+               )),
+      )
    );
 }
 
@@ -293,6 +339,7 @@ export async function tryCompileMaterializeCompanion(args: {
          return undefined;
       });
       if (joined) foreign = { ...foreign, ...joined };
+      foreign = overOriginalsOnly(foreign);
       const compile = companionCompiler(args, modelFile, refused, foreign);
       let round = await compile(foreign.plans);
       // Three checks of a compiled round, each once and in this order,
@@ -2600,6 +2647,13 @@ async function crossFileParents(
                );
                break;
             }
+            const { plan: above } = found.parent;
+            const map = SourceMap.of(companion.modelDef);
+            const sides = [{ sourceID: above.sourceID, plan: above, map }];
+            if (linksInATimeZone(plan.sourceID, ownMap, args.contents, sides)) {
+               chained.set(plan.sourceID, { ...plan, readsOriginals: true });
+               break;
+            }
             chained.set(plan.sourceID, found.plan);
             parents.set(plan.sourceID, { ...found.parent, ...closure });
             break;
@@ -2768,6 +2822,17 @@ async function crossFileJoined(
       plans,
       map,
       new Map([...sides].map(([id, s]) => [id, s] as const)),
+      (plan, joinedSides) =>
+         linksInATimeZone(
+            plan.sourceID,
+            map,
+            args.contents,
+            joinedSides.map(({ sourceID }) => ({
+               sourceID,
+               plan: sides.get(sourceID)?.plan,
+               map: sideMaps.get(sourceID),
+            })),
+         ),
    );
    // Past each joined side in another file, the stored sources it reaches
    // through its own joins, in its file or beyond, live sources included.

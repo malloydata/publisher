@@ -107,6 +107,60 @@ export function reachedUpstreams(
    return out;
 }
 
+/**
+ * Whether anything `root` reads sets a query time zone other than UTC:
+ * `root` itself, or a source it reaches, in any part of its definition. A
+ * stored table keeps the values its build cut, and a build copy re-roots a
+ * source without the zone it inherits, so a build over a stored table could
+ * cut a timestamp in another zone than the live query does. Such a build
+ * reads the original data instead (`MaterializePlan.readsOriginals`). It
+ * asks for any zone, not for two that differ: a build that reads more data
+ * than it must is right, and one over a table it should not read is not.
+ */
+export function readsInATimeZone(
+   root: unknown,
+   modelDef: unknown,
+   map: SourceMap,
+): boolean {
+   const contents =
+      (modelDef as { contents?: Record<string, unknown> }).contents ?? {};
+   const { unzoned } = map;
+   const seen = new Set<unknown>();
+   const defs: object[] = [];
+   const pending = [root];
+   while (pending.length > 0) {
+      const node = pending.pop();
+      if (node === null || typeof node !== "object") continue;
+      if (seen.has(node) || unzoned.has(node)) continue;
+      seen.add(node);
+      const def = node as Record<string, unknown>;
+      const zone = def.queryTimezone;
+      if (zone !== undefined && zone !== "UTC") return true;
+      if (Array.isArray(def.fields)) defs.push(node);
+      // A source named rather than written in place: by its sourceID, or, in
+      // a named query, by its name. An extension of a table-backed source
+      // names no base in its definition; the map resolves it.
+      for (const key of SOURCE_NAMES) {
+         const id = def[key];
+         if (typeof id !== "string" || seen.has(id)) continue;
+         seen.add(id);
+         const named = map.node(id);
+         pending.push(named?.def ?? contents[id], named?.base);
+      }
+      for (const value of Object.values(def)) pending.push(value);
+   }
+   for (const def of defs) unzoned.add(def);
+   return false;
+}
+
+/** The keys a compiled definition names another source by. */
+const SOURCE_NAMES = [
+   "sourceID",
+   "referenceID",
+   "extends",
+   "structRef",
+] as const;
+
 /** Whether `id`'s own notes opt it out of a stored table (`#@ -persist`). */
 export function optsOutOwn(map: SourceMap, id: string): boolean {
    const { blockNotes = [], notes = [] } = ((

@@ -25,7 +25,11 @@ MODEL = {
 }
 
 
-def fake_get_context(_url, targets, _env, _pkg, timeout=60):
+GIVENS_SENT: list = []
+
+
+def fake_get_context(_url, targets, _env, _pkg, timeout=60, givens=None):
+    GIVENS_SENT.append(givens)
     """A model that answers only a right-typed search for a name it has."""
     t = targets[0]
     eid = MODEL.get((t["target_type"], t["search_text"]))
@@ -186,6 +190,20 @@ class GoldenTargetsAsWritten(unittest.TestCase):
     def test_a_target_with_no_key_is_not_searched(self):
         _, rows = self.targets({"target_type": "source", "search_text": "x"})
         self.assertEqual(rows, [])
+
+
+class CaseGivens(unittest.TestCase):
+    def test_both_checks_search_with_the_questions_givens(self):
+        """A host that hides a gated source from a caller with no givens finds nothing without them."""
+        g = {"STORES": ["north"]}
+        c = {**case("q", ["measure:flights:flight_count"]), "givens": g, "searchTargets": [
+            {"target_type": "measure", "search_text": "flight count",
+             "expectedEntities": {"required": ["measure:flights:flight_count"]}}]}
+        GIVENS_SENT.clear()
+        with unittest.mock.patch.object(check_findable, "get_context", fake_get_context):
+            check_findable.check([c], "http://x/mcp", "e", "p")
+            check_findable.check_targets([c], "http://x/mcp", "e", "p")
+        self.assertEqual(GIVENS_SENT, [g, g])
 
 
 class ServerCannotSearch(unittest.TestCase):
