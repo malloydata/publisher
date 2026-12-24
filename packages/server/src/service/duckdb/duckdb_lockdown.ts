@@ -95,7 +95,7 @@ import {
    countStatements,
    DUCKDB_STATEMENT_SEPARATOR,
    judgeSQL,
-   serializeSQL,
+   type ParsedSQL,
 } from "./single_select";
 import { sqlString } from "../core/quoting";
 import {
@@ -1685,9 +1685,7 @@ export function refusedOnLockedInstance(
  * parse is refused (DuckDB would refuse it too); other statement kinds are
  * left to {@link refusedOnLockedInstance}, which reads every statement.
  */
-function refusedByParser(
-   parsed: Awaited<ReturnType<typeof serializeSQL>>,
-): string | undefined {
+function refusedByParser(parsed: ParsedSQL): string | undefined {
    if (parsed.error) {
       return /^parser/i.test(parsed.errorType ?? "")
          ? "SQL DuckDB's parser rejects"
@@ -1894,7 +1892,9 @@ const admitted = new AdmittedStatements();
  * session) runs only Publisher's SQL and is not gated. Author SQL inside a
  * model is held to one SELECT when the package loads
  * ({@link authorSqlRefusals}), and a caller's raw SQL at its route, so a
- * statement here may be several (Publisher's own build scripts are).
+ * statement here may be several (Publisher's own build scripts are). Rejects
+ * with a 503 when the parser has no memory left to judge `sql`; a statement
+ * Publisher marked its own is not parsed, so never for one.
  */
 export async function assertStatementAllowed(
    connection: unknown,
@@ -1903,17 +1903,17 @@ export async function assertStatementAllowed(
    if (!isConfigurationFrozen(connection)) return;
    const digest = AdmittedStatements.digest(sql);
    if (admitted.has(digest)) return;
-   const internal = isInternalStatement(sql);
-   const parsed = await serializeSQL(sql);
+   if (isInternalStatement(sql)) return;
+   const parsed = await judgeSQL(sql);
    const reason =
       refusedOnLockedInstance(sql, parsed.statements !== undefined) ??
       refusedByParser(parsed);
-   if (reason && !internal) throw new DuckDBStatementRefusedError(reason);
+   if (reason) throw new DuckDBStatementRefusedError(reason);
    // One statement per call for anything not Publisher's own (its setup, or a
    // script it marked by exact text): SQL a caller or an author shaped, a
    // build's CTAS of the author's query included, cannot end the statement
    // it is in and start another.
-   if (!internal && !operatorSetup.getStore()) {
+   if (!operatorSetup.getStore()) {
       // The parse above already read one SELECT. Only a NUL can make the count
       // differ from it, since the count reads the text up to the NUL.
       const count =

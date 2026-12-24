@@ -163,7 +163,8 @@ export async function serializeSQL(sql: string): Promise<{
 
 /**
  * How many statements DuckDB's own parser reads in `sql` (of any kind), or
- * undefined when it does not parse.
+ * undefined when it does not parse. Rejects with a 503 when the parser ran out
+ * of memory, which says nothing of `sql`.
  */
 export async function countStatements(
    sql: string,
@@ -174,29 +175,40 @@ export async function countStatements(
       return (await connection.extractStatements(sql)).count;
    } catch (error) {
       resetParserOnFatal(error, instance);
+      if (isOutOfMemory(error)) throw parserOutOfMemory(error);
       return undefined;
    } finally {
       connection.closeSync();
    }
 }
 
+/** What {@link serializeSQL} reads in a text. */
+export type ParsedSQL = Awaited<ReturnType<typeof serializeSQL>>;
+
 /**
  * {@link serializeSQL} for a check whose answer is the parse: a parse that ran
  * out of the parser instance's memory says nothing of `sql`, so it is a 503 to
  * retry. DuckDB reports it as the parse's error or throws it.
  */
-export async function judgeSQL(
-   sql: string,
-): Promise<Awaited<ReturnType<typeof serializeSQL>>> {
+export async function judgeSQL(sql: string): Promise<ParsedSQL> {
    let cause: unknown;
    try {
       const parsed = await serializeSQL(sql);
       if (parsed.errorType !== "out of memory") return parsed;
    } catch (error) {
-      if (!/^Out of Memory Error/.test((error as Error)?.message)) throw error;
+      if (!isOutOfMemory(error)) throw error;
       cause = error;
    }
-   throw new ServiceUnavailableError(
+   throw parserOutOfMemory(cause);
+}
+
+function isOutOfMemory(error: unknown): boolean {
+   return /^Out of Memory Error/.test((error as Error)?.message);
+}
+
+/** The 503 of a check whose parse ran out of the parser instance's memory. */
+function parserOutOfMemory(cause: unknown): ServiceUnavailableError {
+   return new ServiceUnavailableError(
       "The server could not check a SQL statement: its SQL parser had no " +
          "memory left for it. Retry shortly; if it keeps failing, the " +
          "statement is too large to check.",

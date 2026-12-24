@@ -3,7 +3,7 @@
 
 /** A check whose parse runs out of the parser's memory answers a 503 to retry. */
 
-import { DuckDBPreparedStatement } from "@duckdb/node-api";
+import { DuckDBConnection, DuckDBPreparedStatement } from "@duckdb/node-api";
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import {
    internalErrorToHttpError,
@@ -16,7 +16,11 @@ import {
    moveTableReferences,
 } from "../connections/managed_catalog_scope";
 import type { AuthorSqlInventory } from "../model/author_sql_inventory";
-import { authorSqlRefusals } from "./duckdb_lockdown";
+import {
+   assertStatementAllowed,
+   authorSqlRefusals,
+   runAsInternalStatement,
+} from "./duckdb_lockdown";
 import { assertSingleSelect } from "./single_select";
 
 const run = DuckDBPreparedStatement.prototype.run;
@@ -59,7 +63,16 @@ const onLake = inventory({
    ],
 });
 
+const locked = { normalized: { lockConfiguration: true } };
+let unique = 0;
+/** A SELECT the statement gate has not admitted yet, so it parses it. */
+const fresh = () => `SELECT 'parser memory ${unique++}'`;
+
 const CHECKS: [string, () => Promise<unknown>][] = [
+   [
+      "a statement about to run on a locked connection",
+      () => assertStatementAllowed(locked, fresh()),
+   ],
    ["raw SQL", () => assertSingleSelect("duck", "SELECT 1")],
    [
       "a managed connection's SQL",
@@ -142,6 +155,28 @@ describe("a check whose parse runs out of memory", () => {
          }
       });
    }
+
+   it("answers a 503 when the count of a statement's parts runs out", async () => {
+      // The parse serializes no CREATE, so its statements are counted.
+      await assertStatementAllowed(locked, "CREATE TABLE a AS SELECT 1");
+      const extract = spyOn(DuckDBConnection.prototype, "extractStatements");
+      spies.push(extract);
+      extract.mockRejectedValue(
+         new Error("Out of Memory Error: failed to allocate data"),
+      );
+      await expect(
+         assertStatementAllowed(locked, "CREATE TABLE b AS SELECT 1"),
+      ).rejects.toBeInstanceOf(ServiceUnavailableError);
+   });
+
+   it("runs a statement Publisher marked its own, which it does not parse", async () => {
+      const sql = "SELECT * FROM duckdb_extensions()";
+      const failing = failParse(1, "thrown");
+      await runAsInternalStatement(sql, () =>
+         assertStatementAllowed(locked, sql),
+      );
+      expect(failing.count()).toBe(0);
+   });
 
    it("leaves any other parse error as it was", async () => {
       await expect(assertSingleSelect("duck", "SELEC 1")).rejects.toThrow(
