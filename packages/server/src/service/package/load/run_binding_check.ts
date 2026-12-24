@@ -25,11 +25,14 @@ import { errorCodeOf } from "../../../error_code";
 import { backoffDelayMs } from "../../../http_retry";
 import { logger } from "../../../logger";
 import { errMessage } from "../../../utils";
+import { unaliasedExpressions } from "../../duckdb/select_list";
 import {
    affirmativeUnreadCode,
+   asCapturedNames,
    checkIncomplete,
    checkReadInput,
    contractLarge,
+   movedNames,
    targetAsPredicted,
    virtualTypeConflict,
    type CheckRead,
@@ -124,7 +127,7 @@ export async function runBindingCheck(
          if (relation === AWAITING_BUILD) continue;
          const result = checkReadInput(
             input,
-            relation,
+            await underCapturedNames(input, relation, read),
             read.sources,
             // Told of a column the table gained: the sources with a plain
             // read of it, not one through a declared type, `table('t')::T`.
@@ -156,6 +159,24 @@ export async function runBindingCheck(
          ),
       };
    }
+}
+
+/**
+ * `relation` with each column DuckDB names by its expression, and this
+ * release's DuckDB names otherwise, under its captured name. As it is when
+ * the SQL text does not show it is the same column, or could not be parsed.
+ */
+async function underCapturedNames(
+   input: InputContract,
+   relation: LiveRelation,
+   read: CheckRead,
+): Promise<LiveRelation> {
+   const moved = movedNames(input, relation, read);
+   if (moved.length === 0 || read.selectStr === undefined) return relation;
+   const unaliased = await unaliasedExpressions(read.selectStr).catch(
+      () => undefined,
+   );
+   return asCapturedNames(input, relation, moved, unaliased);
 }
 
 /** An extract's target with no generation bound. */

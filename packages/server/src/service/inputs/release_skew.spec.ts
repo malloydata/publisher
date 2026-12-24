@@ -36,7 +36,11 @@ import {
    setInputCheckModeForTests,
    type FindingDraft,
 } from "./binding_check";
-import { decodeContract, type InputContract } from "./contract";
+import {
+   decodeContract,
+   type InputContract,
+   type VersionContract,
+} from "./contract";
 import { currentRelease } from "./release";
 
 usePackageLoadPool();
@@ -227,4 +231,80 @@ describe("columns an earlier reader spelled another way", () => {
          );
       });
    }
+});
+
+describe("a version DuckDB 1.5.5 captured with expressions that have no alias", () => {
+   // 1.5.5's name for each expression, by this DuckDB's.
+   const OLD: Record<string, string> = {
+      "\"trim\"(' a ')": "main.\"trim\"(' a ')",
+      "CAST('2024-01-01' AS date)": "CAST('2024-01-01' AS \"DATE\")",
+      "list_value(1, 2)": "main.list_value(1, 2)",
+      "struct_pack(k := 1)": "main.struct_pack(k := 1)",
+   };
+   const SELECT =
+      "select 1 as id, trim(' a '), cast('2024-01-01' as date), [1, 2], {'k': 1}";
+   const quoted = `\`${OLD["\"trim\"(' a ')"]}\``;
+   const model = (column: string) => `
+source: free is duckdb.sql("""${SELECT}""") extend { measure: n is count() }
+source: joined is duckdb.sql("select 1 as id") extend { join_one: free on id = free.id }
+source: used is duckdb.sql("""${SELECT}, 2 as other""") extend { dimension: d is ${column} }
+`;
+   const loaded: Package[] = [];
+   const temps: { cleanup: () => void }[] = [];
+
+   afterAll(async () => {
+      setInputCheckModeForTests(undefined);
+      for (const p of loaded) await p.releaseConnections();
+      for (const t of temps) t.cleanup();
+   });
+
+   async function load(
+      text: string,
+      versionId: string,
+      contract?: VersionContract,
+   ): Promise<Package> {
+      const temp = writeTempPackage(
+         { "model.malloy": text },
+         { name: "names" },
+      );
+      temps.push(temp);
+      const pkg = await Package.create(
+         "env",
+         "names",
+         temp.dir,
+         new MalloyConfig({ connections: {} }),
+         false,
+         { versionId, ...(contract ? { inputs: { contract } } : {}) },
+      );
+      loaded.push(pkg);
+      return pkg;
+   }
+
+   it("refuses only a source whose old name the model uses", async () => {
+      setInputCheckModeForTests("enforce");
+      const now = await load(model("id"), "1.0.0");
+      let text = JSON.stringify(now.getInputContract());
+      for (const [name, old] of Object.entries(OLD)) {
+         const from = `"name":${JSON.stringify(name)}`;
+         // A DuckDB that names it otherwise needs its name here.
+         expect(text).toContain(from);
+         text = text.replaceAll(from, `"name":${JSON.stringify(old)}`);
+      }
+      const pkg = await load(
+         model(quoted),
+         "1.0.1",
+         decodeContract(JSON.parse(text)),
+      );
+      const bySource = (severity: string) =>
+         pkg
+            .getInputFindings()
+            .filter((f) => f.severity === severity)
+            .map((f) => `${f.location?.sourceName} ${f.code}`)
+            .sort();
+      expect(bySource("error")).toEqual(["used load-type-field-missing"]);
+      expect(bySource("warn")).toEqual([
+         "free load-type-field-remapped",
+         "joined load-type-field-remapped",
+      ]);
+   });
 });

@@ -432,3 +432,107 @@ source: v is lake.virtual('shop.orders')::T`;
       ).toEqual(["id", "amount"]);
    });
 });
+
+describe("the columns of an .sql() source nothing names", () => {
+   const SELECT = `source: s is lake.sql("""SELECT id, note, trim(note), 5 FROM orders""")`;
+   let generated: string;
+
+   beforeAll(async () => {
+      // This DuckDB's own name for the expression.
+      const { rows } = await lake.runSQL(
+         "SELECT column_name FROM (DESCRIBE SELECT trim(note) FROM orders)",
+      );
+      generated = String(rows[0].column_name);
+   });
+
+   async function unnamed(
+      model: string,
+      surface: ColumnReadOptions["surface"] = "all",
+   ): Promise<string[]> {
+      const runtime = new Runtime({
+         urlReader: new InMemoryURLReader(
+            new Map([[`${ROOT}m.malloy`, model]]),
+         ),
+         connections,
+      });
+      const compiled = await runtime
+         .loadModel(new URL(`${ROOT}m.malloy`), {
+            importBaseURL: new URL(ROOT),
+         })
+         .getModel();
+      const reads = new ColumnReads();
+      reads.addModel(modelDefOf(compiled), { surface });
+      const [read] = [...reads.inputs.values()].filter((r) => r.kind === "sql");
+      expect(read).toBeDefined();
+      return reads.unnamedColumns(read).sort();
+   }
+
+   const col = () => `\`${generated.replaceAll("`", "\\`")}\``;
+
+   it("are those no field, query or note reads, a join and a count included", async () => {
+      expect(generated).toContain("trim");
+      expect(await unnamed(SELECT)).toEqual([generated]);
+      expect(
+         await unnamed(`${SELECT} extend {
+   dimension: twice is id * 2
+   measure: n is count()
+   view: v is { group_by: twice; aggregate: n }
+}
+source: o is lake.table('orders') extend { join_one: s on id = s.id }
+query: q is o -> { group_by: s.id }`),
+      ).toEqual([generated]);
+   });
+
+   it("exclude one a field, filter, view, join or query reads", async () => {
+      for (const use of [
+         () => `extend { dimension: d is ${col()} }`,
+         () => `extend { rename: d is ${col()} }`,
+         () => `extend { where: ${col()} != 'q' }`,
+         () => `extend { view: v is { group_by: ${col()} } }`,
+         () =>
+            `extend { join_one: c is lake.table('customers') on ${col()} = c.name }`,
+         () => `\nquery: q is s -> { group_by: ${col()} }`,
+         () => `\nsource: d is s -> { select: * }`,
+         () => `\nrun: s -> { select: * }`,
+      ]) {
+         expect(await unnamed(`${SELECT} ${use()}`)).not.toContain(generated);
+      }
+   });
+
+   it("exclude one the source drops, hides or annotates, or a note's text names", async () => {
+      for (const model of [
+         () => `${SELECT} extend { except: ${col()} }`,
+         () => `${SELECT} extend { accept: id }`,
+         () => `##! experimental.access_modifiers
+${SELECT} include { private: ${col()} public: * }`,
+         () => `##! experimental.access_modifiers
+${SELECT} include { public: *
+   #(classification) "phi"
+   ${col()} }`,
+         () => `#(doc) see ${generated}
+${SELECT}`,
+         () => `##(note) see ${generated}
+${SELECT}`,
+      ]) {
+         expect(await unnamed(model())).not.toContain(generated);
+      }
+   });
+
+   it("are none when a build stores the source whole, or raw SQL reads it", async () => {
+      expect(
+         await unnamed(`##! experimental.persistence
+#(materialize)
+${SELECT}`),
+      ).toEqual([]);
+      expect(
+         await unnamed(`##! experimental.sql_functions
+${SELECT} extend { dimension: d is sql_string("upper(note)") }`),
+      ).toEqual([]);
+      expect(
+         await unnamed(`${SELECT}
+source: e is lake.sql("""SELECT * FROM (%{ s -> { select: id } })""")`).then(
+            (n) => n.includes(generated),
+         ),
+      ).toBe(false);
+   });
+});

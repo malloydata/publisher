@@ -76,6 +76,14 @@ export interface InputRead {
     * columns on purpose). A source read only through `::T` is not in it.
     */
    plainSources?: Set<string>;
+   /**
+    * For an `.sql()` source, the columns every compiled struct of it still
+    * holds as the SQL answers them: not renamed, dropped, annotated or given
+    * an access modifier.
+    */
+   untouched?: Set<string>;
+   /** For an `.sql()` source, the columns something in a model names; `all` when it may name any. */
+   named?: Set<string> | "all";
 }
 
 /** What counts as the published surface, and the gates' field usage. */
@@ -159,14 +167,24 @@ export class ColumnReads {
    /** How many field resolutions ran, remembered ones not counted again: a test's visit bound. */
    resolutions = 0;
    private readonly surfaced = new WeakSet<object>();
+   private readonly sqlStructs = new WeakSet<object>();
+   /** Every annotation text of the models added: a rule names a column in one. */
+   private readonly notes = new Set<string>();
 
    /** Add the reads of one compiled model. */
    addModel(modelDef: unknown, options: ColumnReadOptions): void {
       if (!isObj(modelDef) || !isObj(modelDef.contents)) return;
       const contents = modelDef.contents as Record<string, unknown>;
       const surface = options.surface;
+      for (const model of Object.values(modelDef.modelAnnotations ?? {})) {
+         if (!isObj(model)) continue;
+         for (const text of annotationTexts(model.ownNotes)) {
+            this.notes.add(text);
+         }
+      }
       for (const [name, entry] of Object.entries(contents)) {
          if (!isObj(entry)) continue;
+         this.addNotes(entry, 0);
          if (entry.type === "query") {
             this.walkQuery(entry, contents, name, 0);
             continue;
@@ -179,6 +197,7 @@ export class ColumnReads {
          if (surface === "all" || surface.has(name) || isBuilt(entry)) {
             this.surface(entry, contents, name, 0);
          }
+         if (isBuilt(entry)) this.nameAll(entry, name);
       }
       // A model's anonymous `run:` queries (a notebook cell's, a report's).
       for (const query of Array.isArray(modelDef.queryList)
@@ -218,6 +237,50 @@ export class ColumnReads {
       if (!isSourceStruct(entry)) return;
       this.walkStruct(entry, contents, name, 0);
       this.surface(entry, contents, name, 0);
+   }
+
+   /**
+    * The columns of the `.sql()` input `read` that no model added names in
+    * any way: every struct of it holds them as the SQL answers them, no
+    * field, filter, join, gate or query reads them, no build stores them,
+    * and no annotation's text holds their name. Only names that are not an
+    * identifier, as an expression's generated name is not.
+    */
+   unnamedColumns(read: InputRead): string[] {
+      const { named, untouched } = read;
+      if (read.kind !== "sql" || named === "all" || !untouched) return [];
+      const candidates = [...untouched].filter(
+         (n) => !/^\w+$/.test(n) && !named?.has(n),
+      );
+      if (candidates.length === 0) return [];
+      // A note quotes and escapes a name its own way.
+      const bare = (text: string) => text.replace(/[\\`]/g, "");
+      const notes = [...this.notes].map(bare);
+      return candidates.filter((n) => !notes.some((t) => t.includes(bare(n))));
+   }
+
+   /** Keep the annotation texts of `entry`, its fields and its joins' fields. */
+   private addNotes(entry: Obj, depth: number): void {
+      for (const text of annotationTexts(entry.annotations)) {
+         this.notes.add(text);
+      }
+      if (depth > MAX_DEPTH) return;
+      for (const field of fieldsOf(entry)) this.addNotes(field, depth + 1);
+   }
+
+   /** Note that a build stores `struct` whole: every column of it is named. */
+   private nameAll(struct: Obj, sourceName: string, depth = 0): void {
+      if (depth > MAX_DEPTH) return;
+      if (struct.type === "sql_select") {
+         const read = this.relationOf(struct, sourceName);
+         if (read) read.named = "all";
+      }
+      for (const member of membersOf(struct)) {
+         this.nameAll(member, sourceName, depth + 1);
+      }
+      for (const field of fieldsOf(struct)) {
+         if (isRealJoin(field)) this.nameAll(field, sourceName, depth + 1);
+      }
    }
 
    /** The input a relation struct is, created on first sight; undefined for a non-relation. */
@@ -292,6 +355,16 @@ export class ColumnReads {
          }
       }
       read.sources.add(sourceName);
+      if (kind === "sql" && !this.sqlStructs.has(struct)) {
+         this.sqlStructs.add(struct);
+         const held = fieldsOf(struct).filter(isUntouchedColumn).map(nameOf);
+         const before = read.untouched;
+         read.untouched = new Set(
+            held.filter(
+               (n): n is string => n !== undefined && before?.has(n) !== false,
+            ),
+         );
+      }
       if (kind === "table" && !isTypedTable(struct)) {
          (read.plainSources ??= new Set()).add(sourceName);
       }
@@ -309,12 +382,15 @@ export class ColumnReads {
          return;
       }
       const read = this.relationOf(struct, sourceName);
-      if (!read || read.columns === "all") return;
+      if (!read || (read.columns === "all" && read.kind !== "sql")) return;
       // A renamed column is read by its own name, which `name` keeps.
       const field = fieldsOf(struct).find((f) => nameOf(f) === column);
       const physical =
          field && typeof field.name === "string" ? field.name : column;
-      read.columns.add(physical);
+      if (read.columns !== "all") read.columns.add(physical);
+      if (read.kind === "sql" && read.named !== "all") {
+         read.named = (read.named ?? new Set()).add(physical);
+      }
    }
 
    /** Widen every relation `struct` is rooted on to all of its columns. */
@@ -331,7 +407,9 @@ export class ColumnReads {
          return;
       }
       const read = this.relationOf(struct, sourceName);
-      if (read) read.columns = "all";
+      if (!read) return;
+      read.columns = "all";
+      if (read.kind === "sql") read.named = "all";
    }
 
    /**
@@ -621,6 +699,11 @@ export class ColumnReads {
             this.surface(field, contents, sourceName, depth + 1);
             continue;
          }
+         if (struct.type === "sql_select" && field.e === undefined) {
+            // Its contract holds every column; being there is not being named.
+            this.relationOf(struct, sourceName);
+            continue;
+         }
          this.resolve(struct, [name], contents, sourceName, depth + 1);
       }
    }
@@ -735,6 +818,18 @@ export class ColumnReads {
 
 /** The routes a build reads a source's every column for. */
 const BUILD_ROUTES = new Set(["materialize", "rollup", "extract", "@"]);
+
+/** Whether `field` is a column of its relation just as the relation answers it. */
+function isUntouchedColumn(field: Obj): boolean {
+   return (
+      field.e === undefined &&
+      !isRealJoin(field) &&
+      field.type !== "turtle" &&
+      (field.as === undefined || field.as === field.name) &&
+      field.accessModifier === undefined &&
+      annotationTexts(field.annotations).length === 0
+   );
+}
 
 /** Whether `struct` carries a note a build is declared by. */
 function isBuilt(struct: Obj): boolean {

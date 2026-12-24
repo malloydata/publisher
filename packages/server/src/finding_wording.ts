@@ -101,8 +101,8 @@ function wordingFor(
          };
       case "load-type-field-remapped":
          return {
-            message: `${s.it} reads a column this release reads with another spelling of its type.`,
-            why: "A column in the version's inferred contract reads, on this release, as another spelling of the same type: a native-type synonym, another case, or another Malloy reading of one native type (a number kind, a zoned timestamp, or `sql native` on one side and a type of its own on the other, a record's or an array's members included). The table did not change; the release that captured the contract read it differently. Nothing is refused: the column is checked as this release reads it. Republish the version to capture the contract on this release.",
+            message: `${s.it} reads a column this release reads with another spelling of its type or name.`,
+            why: "A column in the version's inferred contract reads, on this release, as another spelling of the same type: a native-type synonym, another case, or another Malloy reading of one native type (a number kind, a zoned timestamp, or `sql native` on one side and a type of its own on the other, a record's or an array's members included), or is an SQL expression with no alias, which this release's DuckDB names otherwise. The table did not change; the release that captured the contract read it differently. Nothing is refused: the column is checked as this release reads it. The database refuses a query that names such an expression's column until it has an alias. Republish the version to capture the contract on this release.",
          };
       case "load-type-field-precision":
          return {

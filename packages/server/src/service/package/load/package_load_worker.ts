@@ -2283,6 +2283,10 @@ function checkReadsOf(
             ...(read.typeConflicts?.length
                ? { typeConflicts: [...read.typeConflicts] }
                : {}),
+            // A walk cut short may have missed a use of one.
+            ...(kind === "sql" && jobInputs.readError === undefined
+               ? { unnamedColumns: jobInputs.reads.unnamedColumns(read) }
+               : {}),
          };
       }),
    );

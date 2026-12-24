@@ -913,6 +913,7 @@ target, the record says `healed`, and the source serves. No reload: the path is 
 | A contract column changes Malloy type | `load-type-field-mismatch`, for declared and inferred contracts alike |
 | A column widens under an inferred contract (`INT` → `BIGINT`, `DECIMAL(10,2)` → `DECIMAL(18,2)`) | the warning `load-type-field-widened`; the input is accepted. A narrowing change, or a change of kind, is a mismatch |
 | A column reads, on a new release, as another spelling of the same type (a native-type synonym, another case, or another Malloy reading of one native type) | the warning `load-type-field-remapped`; the input is accepted ([below](#a-contract-captured-by-another-release)) |
+| DuckDB names a column of a `.sql()` source otherwise on a new release, because its expression has no alias | the warning `load-type-field-remapped` and the input is accepted, when nothing in the package names the column ([below](#a-contract-captured-by-another-release)); else refused as a column gone |
 | A column outside the contract changes | nothing |
 | A column is added to a table or query an inferred contract reads | the information finding `load-input-columns-added`, naming each column in `detail.columnsAdded`. Nothing is refused: the version's contract, fixed at publish, does not hold the column. Publish a new version to serve it. Never for a declared contract (`virtual('h')::T` or `table('t')::T`), whose type names its columns on purpose |
 | A field is added inside a record the contract covers | refused, until Malloy compares records by subset |
@@ -966,6 +967,18 @@ compares such a column as this release reads both sides, and reports it, never r
   Snowflake's members are sampled), says nothing of the members: there a lost or retyped member
   refuses. Without a native type that spells them, each such member's raw type on both sides must
   show one native type.
+
+- **An SQL expression with no alias** in a DuckDB `.sql()` source, which DuckDB names by its own
+  text, spelled another way by another version of it (`main."trim"(x)` on 1.5.5, `"trim"(x)` on
+  2.0.1). It is the same column only when the unchanged SQL text shows it: the source has one
+  `SELECT` whose list holds no `*`, `COLUMNS(…)` or `unnest`, each column whose name changed is such
+  an expression at the same position, every other column keeps its name, and the type agrees.
+  Nothing in the package may name the old column: no field, filter, join, gate, view or query, no
+  `rename:`, `accept:`, `except:` or access modifier, no annotation on it or whose text holds its
+  name, and no build that stores the source whole. Otherwise the source is refused, as for a column
+  gone. The version still compiles with the captured name, so a query that names the column (or
+  `select: *`) is refused by the database with a 400, and every other query answers. Give the
+  expression an alias and republish.
 
 Each is the warning `load-type-field-remapped`, naming the columns in
 `detail.tableColumns`, the capturing release in `detail.capturedBy` when the contract recorded one,
@@ -1368,7 +1381,7 @@ code upper-cased.
 | `load-type-field-missing` | error | a contract field is absent from the bound table | the sources on the handle, with dependents |
 | `load-type-field-mismatch` | error | a contract field is present with another Malloy type, or, for an inferred contract, a narrower native type or another kind; another kind or a zoned-timestamp reading over one native type is `load-type-field-remapped` | the same |
 | `load-type-field-widened` | warn | under an inferred contract, a column widened (`INT` → `BIGINT`, `DECIMAL(10,2)` → `DECIMAL(18,2)`) | nothing |
-| `load-type-field-remapped` | warn | under an inferred contract, a column reads, on this release, as another spelling of the same type than the release that captured the contract read (a native-type synonym on its dialect, another case, another number kind or zoned-timestamp reading over one native type, `sql native` on one side and a type of its own on the other over the same native type, in either direction, a record's or an array's members likewise); cause `contract`, `detail.capturedBy` the capturing release when recorded ([§6](#a-contract-captured-by-another-release)) | nothing |
+| `load-type-field-remapped` | warn | under an inferred contract, a column reads, on this release, as another spelling of the same type than the release that captured the contract read (a native-type synonym on its dialect, another case, another number kind or zoned-timestamp reading over one native type, `sql native` on one side and a type of its own on the other over the same native type, in either direction, a record's or an array's members likewise), or is an SQL expression with no alias that this release's DuckDB names otherwise; cause `contract`, `detail.capturedBy` the capturing release when recorded ([§6](#a-contract-captured-by-another-release)) | nothing |
 | `load-type-field-precision` | warn | a declared `number` over a bigint, or over a decimal beyond 2^53; values beyond 2^53 are rounded. Never on an inferred contract | nothing |
 | `load-table-missing` | error | the bound table does not exist: the database's own error for that one table (DuckDB's `Table with name … does not exist`, Postgres's `relation "…" does not exist` or db-postgres's empty schema read, BigQuery's `Not found: Table`, MySQL's `doesn't exist`, SQL Server's `Invalid object name`, Databricks's `TABLE_OR_VIEW_NOT_FOUND`, Trino's `Table '…' does not exist`, a local file not found), still missing on a second read a few seconds later (0.25.1) | the sources on the handle, with dependents |
 | `load-table-unreadable` | error | a declared contract's type check failed other than by a missing field or a type mismatch, or an extract the binder refused with no code of its own. Since 0.25.1 a read the database refused (permission denied, or Snowflake's `does not exist or not authorized`) is no longer reported as it: it is `load-check-incomplete` | the same |

@@ -111,6 +111,8 @@ export interface CheckRead {
    plainSources?: string[];
    /** See `InputRead.typeConflicts`. */
    typeConflicts?: string[];
+   /** For an `.sql()` source, the columns nothing in the package names (`ColumnReads.unnamedColumns`). */
+   unnamedColumns?: string[];
 }
 
 /** What the check read of one input's bound relation. */
@@ -127,6 +129,8 @@ export interface LiveRelation {
     * never taken as unchanged ({@link checkIncomplete}).
     */
    incomplete?: ("structure" | "native")[];
+   /** The columns `schema` holds by their captured names, not by DuckDB's names for them now ({@link asCapturedNames}). */
+   renamed?: string[];
 }
 
 function normalizeNative(t: string): string {
@@ -492,6 +496,80 @@ export function affirmativeUnreadCode(
    return isTableAbsent(error) ? "load-table-missing" : undefined;
 }
 
+/**
+ * The positions at which `live`, the same SQL text's columns read now, has
+ * another name than `input` captured, when each may be DuckDB's own name for
+ * an expression with no alias, which changes with DuckDB's version. Empty
+ * when none moved, or when one of them cannot be: the relations are then
+ * compared by name alone. The caller checks the expressions
+ * ({@link asCapturedNames}).
+ */
+export function movedNames(
+   input: InputContract,
+   live: LiveRelation,
+   read: CheckRead,
+): number[] {
+   if (
+      input.kind !== "sql" ||
+      input.selectStr === undefined ||
+      input.selectStr !== read.selectStr ||
+      sharedDialect(input.schema, live.schema) !== "duckdb"
+   ) {
+      return [];
+   }
+   const names = (schema: unknown) => fieldsOf(schema).map((f) => f.name);
+   const before = names(input.schema);
+   const now = names(live.schema);
+   if (before.length !== now.length) return [];
+   const moved = before.flatMap((n, i) => (n === now[i] ? [] : [i]));
+   const fold = (all: unknown[]) =>
+      new Set(all.map((n) => String(n).toLowerCase()));
+   const [captured, current] = [fold(before), fold(now)];
+   const unnamed = new Set<unknown>(read.unnamedColumns);
+   // A name on both sides, or one the package uses, is never taken for another.
+   return moved.every(
+      (i) =>
+         unnamed.has(before[i]) &&
+         !current.has(String(before[i]).toLowerCase()) &&
+         !captured.has(String(now[i]).toLowerCase()),
+   )
+      ? moved
+      : [];
+}
+
+/**
+ * `live` with the columns at `moved` ({@link movedNames}) under the names
+ * `input` captured, when `unaliased` (the SQL's result columns that are
+ * expressions with no alias, by position; undefined when the text does not
+ * fix them) holds for each. The same text at the same position is then the
+ * same column, whose type is still compared; else `live` as it is.
+ */
+export function asCapturedNames(
+   input: InputContract,
+   live: LiveRelation,
+   moved: readonly number[],
+   unaliased: readonly boolean[] | undefined,
+): LiveRelation {
+   const captured = fieldsOf(input.schema).map((f) => String(f.name));
+   if (
+      unaliased?.length !== captured.length ||
+      !moved.every((i) => unaliased[i])
+   ) {
+      return live;
+   }
+   return {
+      ...live,
+      schema: {
+         ...(live.schema as object),
+         fields: fieldsOf(live.schema).map((f, i) => ({
+            ...f,
+            name: captured[i],
+         })),
+      },
+      renamed: moved.map((i) => captured[i]),
+   };
+}
+
 /** A draft per `sources` reading the input, one per code. */
 function drafts(
    input: InputContract,
@@ -677,7 +755,8 @@ export function checkInferred(
    const missing = namesOf(diff, "gone");
    const mismatched = namesOf(diff, "changed");
    const widened = namesOf(diff, "widened");
-   const remapped = namesOf(diff, "remapped");
+   const renamed = (live.renamed ?? []).filter((n) => !mismatched.includes(n));
+   const remapped = [...new Set([...namesOf(diff, "remapped"), ...renamed])];
    const added = columnsAdded(input, liveColumns);
    return [
       ...(missing.length

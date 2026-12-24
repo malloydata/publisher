@@ -19,7 +19,7 @@ patches defined here. It is not the catalog store's DuckDB driver, which is
 ## Interface
 
 **Public files:** `duckdb_instance_sharing.ts`, `duckdb_lockdown.ts`,
-`duckdb_regex_match.ts` and `duckdb_session_setup.ts`.
+`duckdb_regex_match.ts`, `duckdb_session_setup.ts` and `select_list.ts`.
 
 Other files are imported from outside only on allowlisted edges.
 
@@ -33,6 +33,9 @@ Other files are imported from outside only on allowlisted edges.
 - [`duckdb_regex_match.ts`](./duckdb_regex_match.ts): `duckDBRegexMatches`,
   where SQL uses `~` or `!~` as the match operator. Used by `model/` for the
   `duckdb-regex-partial-match` warning.
+- [`select_list.ts`](./select_list.ts): `unaliasedExpressions`, which result
+  columns of a SELECT are expressions with no alias, by DuckDB's own parse.
+  Used by `package/load/` for the binding check.
 - [`duckdb_session_setup.ts`](./duckdb_session_setup.ts):
   `applySessionResourceLimits`, `applyExtensionSessionSettings`,
   `installAndLoadExtension`, `escapeSQL`, `runSQLRows`. Used by
