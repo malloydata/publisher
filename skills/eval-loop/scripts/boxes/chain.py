@@ -119,9 +119,7 @@ def replay_keys(base: values.Measurement | None, w: values.Workload) -> values.G
     each query is keyed by its id, and Score says when its text differs."""
     if base is None:
         return values.Golden(workload_id=w.id, items=[])
-    return values.Golden(workload_id=w.id, items=[
-        {**{k: it["event"].get(k) for k in score_replay.KEY_FIELDS if k in it["event"]}, "qid": it["qid"],
-         "measurement_id": base.id} for it in base.items])
+    return values.Golden(workload_id=w.id, items=score_replay.goldens(base, base.workload_id).items)
 
 
 def replay_base(st: box_store.Store, run_dir: pathlib.Path, base: str | None) -> values.Measurement | None:

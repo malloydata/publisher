@@ -21,6 +21,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import run_baseline as rb  # noqa: E402
 from boxes import pin_rules  # noqa: E402
 import agent_harness  # noqa: E402
+from boxes import fixtures  # noqa: E402,F401  (quiet_git)
 from boxes import measure_answer as ma  # noqa: E402
 from boxes import score_answer as sa  # noqa: E402
 
