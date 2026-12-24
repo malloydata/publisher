@@ -126,7 +126,7 @@ older shape is refused, never read in part or converted: start a new record.
 | `routes` | `routes_id` | 7 |  |
 | `scorecard` | `scorecard_id` | 53 |  |
 | `scorer` | `target` and `scorer_id` | 9 |  |
-| `search_try` | kind and the kind's key | 46 | `search_try`, `search_need`, `try_field` |
+| `search_try` | kind and the kind's key | 45 | `search_try`, `search_need`, `try_field` |
 | `set_member` | `target` and `set_sha` and `qid` | 8 |  |
 | `set_meta` | `target` | 5 |  |
 | `set_version` | `target` and `set_sha` | 8 |  |
@@ -180,7 +180,7 @@ older shape is refused, never read in part or converted: start a new record.
     `host_build_unit`, `scripts/host_build_rows.py`), with `overlaps_replay`
     when a build ran during the replay. Save the package's build runs, as your
     host's setup lists them, as JSON to `host_builds.json` in the replay's
-    folder, then record or backfill it. No file, no rows: the builds are
+    folder before R records the replay. No file, no rows: the builds are
     unknown, not none.
   - Per diagnosed issue (`findings.jsonl`), a `finding` row of kind `issue`
     and a `finding_item` row for each question it names: its `code` (eval-diagnose's, or
@@ -250,11 +250,6 @@ answerer: `R measure` refuses otherwise.
 - **Blanking stored text**: `R redact --target T --qid Q` (or `--run R`)
   stores those answers again with their text blank, verdicts and numbers kept.
   With a loader command, pass `--rows` with the rows to blank.
-- **Storing older runs again**: `R backfill --target T` stores each replay and
-  quality run of the target again from its run folder, for columns and tables
-  added since. A run folder not on this machine is named and skipped; a
-  redacted answer stays blank. With a loader command, pass `--rows` and
-  `--runs`.
 - **A person corrects a verdict**: `R override --run R --qid Q --outcome
   pass|fail --reviewer P --why "..."`. Only the person runs it, after reading
   the answer and its golden in the app; you never do. The judge's row stays,
@@ -467,13 +462,13 @@ before its first candidate.
 
 ## One path, one writer
 
-A decision is asked for four ways: `box.py decide`, `R` (`R decide`, `R measure --confirm`,
-`R measure --search`), `eval.py optimize` (which drives R) and the scheduled routine (`improve_mode.py`).
-All four go one way. Compare makes a Comparison. `boxes/decide.py` (`decide`) applies the instrument's
+A decision is asked for three ways: `box.py decide`, `R` (`R decide`, `R measure --confirm`,
+`R measure --search`) and `eval.py optimize` (which drives R).
+All three go one way. Compare makes a Comparison. `boxes/decide.py` (`decide`) applies the instrument's
 rule to it: `answer_rule`, `confirm_rule`, `SEARCH_RULE` or `replay_rule`. `boxes/store.py`
 (`write_decision`) stores the Decision, and it is the only writer of a `decision` row.
 `boxes/chain.py` (`confirm_replay`) is the whole latency path in one function, which `R measure
---confirm` and the routine both call.
+--confirm` calls.
 
 No caller reads a rule's result its own way. The reason code is `decide.reason_code`. What only a
 workflow knows rides in the rule as data: the earlier kept edits the flip trigger reads, and the edits
@@ -481,9 +476,6 @@ kept at search that a candidate's answer check also measured. With no Comparison
 undecided and says what is missing (`decide.without_comparison`). A candidate a person or the conductor
 dropped with no rule applied (`R reject`) is a Decision too (`decide.stated`), and it is never a kept one.
 
-The routine stores its decisions in its own record, `<workdir>/routines/<label>.record`, in these same
-rows. Nothing pushes that record to the history store yet.
-
-`scripts/entry_points_test.py` sends the same evidence through all four entry points and holds the
+`scripts/entry_points_test.py` sends the same evidence through all three entry points and holds the
 decision, the reason code and the stored row equal. An entry point that cannot express a case is named
 there with why.

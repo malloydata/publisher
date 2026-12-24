@@ -3,23 +3,17 @@
 The loop is not a box: it decides nothing about a candidate (that is
 Decide's, boxes/decide_rules.py). It counts what was decided and says when
 to stop trying. Every loop asks here: the search loop (boxes/search_loop.py),
-the attended improve run under optimize.py and R candidate, and the nightly
-routine's improve mode (improve_mode.py).
+and the improve run under optimize.py and R candidate.
 
 A loop stops at the first of these that holds (`stops`):
 
   candidates   the most candidates it may try (its budget of tries)
-  dropped      this many candidates dropped in a row
   no_gain      this many changes in a row gave no question a better search
                outcome (the search loop's: it is stalled)
-  cost         the money spent reached its cap
   nothing_left no open finding the model owns is left to aim at
   gain         the gain the paid answer check needs was reached (the
                search loop does not stop on it: it says whether the bar is
                reached, and its phase runs on while a finding is open)
-
-A kept candidate resets "dropped in a row". An undecided one counts as tried
-and neither resets nor adds to it: it is not a drop.
 """
 from __future__ import annotations
 
@@ -30,16 +24,12 @@ from typing import Any, Iterable
 from boxes import compare_rules, decide_rules, measure_rules
 from boxes.propose_rules import ACTIONABLE_OWNERS
 
-# Candidates that cost an answer check one attended improve run
+# Candidates that cost an answer check one improve run
 # (optimize.py, R candidate) tries before it stops; R candidate asks for
 # --why past it. A candidate decided at the search check is not
 # counted: the search loop has its own limits (SEARCH). Chosen by judgement:
 # three edits cover the largest clusters a run usually finds.
 MAX_CANDIDATES = 3
-# The nightly routine: edits a night tries (each costs two answer runs and
-# the reruns), and the drops in a row after which it stops.
-ROUTINE_MAX_EDITS = 1
-ROUTINE_MAX_DROPPED_IN_A_ROW = 3
 # The search loop (the search-first design, "Decided"; the owner's goal of 2026-12-15): up to ten
 # candidates, and stalled after two changes in a row that gave no question a better search outcome. The
 # bar: the share of working items search finds rose by at least five points and two items with no found
@@ -196,23 +186,9 @@ def search_phase(*, open_loop: bool, next_step: str, next_why: str, not_found: i
 
 STOP_WORDS = {"all_right": "every working question was right on every try of the newest check",
               "candidates": "the most candidates it may try were tried",
-              "dropped": "too many candidates were dropped in a row",
               "no_gain": "too many changes in a row gave no question a better search outcome",
-              "cost": "the money spent reached its cap",
               "nothing_left": "no open finding the model owns is left",
               "gain": "the gain the answer check needs was reached"}
-
-
-def dropped_in_a_row(results: Iterable[str | None]) -> int:
-    """Candidates dropped in a row at the end of `results` (kept, dropped,
-    undecided, oldest first). Kept resets the count; undecided is skipped."""
-    n = 0
-    for r in results:
-        if r == "kept":
-            n = 0
-        elif r == "dropped":
-            n += 1
-    return n
 
 
 def open_owned(findings: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -221,23 +197,18 @@ def open_owned(findings: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     return [f for f in findings if f.get("owner") in ACTIONABLE_OWNERS and f.get("status", "open") == "open"]
 
 
-def stops(*, tried: int, results: Iterable[str | None] = (), max_candidates: int | None = None,
-          max_dropped: int | None = None, spent: float | None = None, cap: float | None = None,
+def stops(*, tried: int, max_candidates: int | None = None,
           findings: Iterable[dict[str, Any]] | None = None, gain_reached: bool = False,
           gains: Iterable[int | None] = (), max_no_gain: int | None = None) -> list[str]:
     """Every stop that holds now, as codes (STOP_WORDS), in the order above.
-    A limit given as None (or 0 for `max_dropped` and `max_no_gain`) is not
+    A limit given as None (or 0 for `max_no_gain`) is not
     checked; with `findings` None the findings are not readable here and not
     checked. `gains` is no_gain_in_a_row's."""
     out = []
     if max_candidates is not None and tried >= max_candidates:
         out.append("candidates")
-    if max_dropped and dropped_in_a_row(results) >= max_dropped:
-        out.append("dropped")
     if max_no_gain and no_gain_in_a_row(gains) >= max_no_gain:
         out.append("no_gain")
-    if cap is not None and spent is not None and spent >= cap:
-        out.append("cost")
     if findings is not None and not open_owned(findings):
         out.append("nothing_left")
     if gain_reached:

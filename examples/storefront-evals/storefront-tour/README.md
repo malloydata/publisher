@@ -233,11 +233,7 @@ It scores the six cases that store searches, and prints recall by tag:
 
 **3. Run the arm.** About $2.90 for the fifteen cases with sonnet answering and
 judging (measured: the third paid improve run's answer runs cost $2.64 to
-$2.92 each). It first measures **coverage** -- whether the model can express an
-answer to each question at all, read from the model with no answerer and no
-warehouse -- because a question the model cannot express was never winnable,
-and a score that cannot separate those from wrong answers is not worth much.
-`--no-coverage` skips it.
+$2.92 each).
 
 ```bash
 python3 $EVAL run --set $SET --label baseline-01 --max-turns 40 --parallel 4

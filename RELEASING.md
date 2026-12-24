@@ -282,7 +282,7 @@ person uses the merge queue, which may land several PRs in one push. The jobs li
    ([release-process.md](docs/release-process.md#roll-out)).
    Each marks the commit it tested with a commit status, `publisher/cross-platform`,
    `publisher/main-thread` and `publisher/upgrade`, success or failure. A gate passes only when its own jobs ran and passed:
-   macOS and Windows both, not just a green run. They run only when dispatched, never on a push:
+   macOS and Windows both, not just a green run, except a Mac job that never got a machine, which the mark names. They run only when dispatched, never on a push:
    `gh workflow run release-gates.yml --ref main -f commit=<sha>` gates that commit on `main` (a
    patch's candidate, or a minor's landing merge commit), and `--ref release/<minor>` gates a
    release branch's tip, which posts no marks but records its result, so the landing commit, with
@@ -716,8 +716,10 @@ of what shipped.
 Re-run the gate run; the newest mark on a commit wins. A run takes twelve hosted runners (nine test jobs:
 seven macOS and Windows jobs, the main-thread check and the upgrade test; and three small Linux
 jobs), two of them macOS, whose capacity is the scarcer: a macOS job that waits too long for one is cancelled ("The job
-was not acquired by Runner of type hosted"), which fails the run. A runner outage on macOS or Windows
-holds releases until it ends. If a fix cannot wait, a repository admin can release past the gates, on the
+was not acquired by Runner of type hosted"), which fails the run. A runner outage on Windows holds
+releases until it ends, minors too. One on macOS holds none: the gate's mark passes and names the Macs that never ran.
+A patch can also go out past a Mac test already on record as unreliable
+([Mac failures that do not hold a release](docs/release-process.md#mac-failures-that-do-not-hold-a-release)). If a fix cannot wait, a repository admin can release past the gates, on the
 maintainer's explicit yes for that one release, with the failing tests fixed right after it: run the
 `Release` workflow with the task `release` and `skip_gates` checked. It releases `main`'s newest
 commit without its gate marks, and the release notes say so and name who started it. Everything

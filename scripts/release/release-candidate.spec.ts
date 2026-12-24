@@ -15,6 +15,7 @@ import { formatRecord, verifyRecord } from "./record.mjs";
 import {
   destinations,
   chooseCandidate,
+  macsNote,
   newestPassing,
   reconcile,
   releasesOfTags,
@@ -151,6 +152,17 @@ describe("chooseCandidate", () => {
     await expect(
       chooseCandidate({ shas, marksOf, commit: "main" }),
     ).rejects.toThrow(/not a git sha/);
+  });
+});
+
+describe("macsNote", () => {
+  const mark = (description: string) =>
+    new Map([["publisher/cross-platform", { state: "success", description }]]);
+  it("repeats a mark that names the Macs its run went without", () => {
+    const said = "success; Macs unavailable: server (1/3)";
+    expect(macsNote(mark(said))).toBe(said);
+    expect(macsNote(mark("success"))).toBeNull();
+    expect(macsNote(new Map())).toBeNull();
   });
 });
 

@@ -578,8 +578,8 @@ class Store:
                        workflow: dict[str, Any] | None = None) -> str:
         """THE ONE WRITER OF A DECISION. Every caller stores its Decision here:
         `box.py decide` and `redo`, `R decide` (the keep rule, the confirm
-        check, the edits its answer check covered), `R measure --search`,
-        `R measure --confirm`, and the scheduled routine. So every decision
+        check, the edits its answer check covered), `R measure --search`
+        and `R measure --confirm`. So every decision
         row has the same shape, whoever made it:
 
           the Decision's id, its Comparison's and its Candidate's (the

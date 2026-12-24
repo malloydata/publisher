@@ -522,7 +522,7 @@ nothing else. It takes:
 - The answer run's Measure reads a run `run_baseline.py` finished, and its Score reads the judge replies that
   run saved. Starting the answerer and the judge, the server checks, recovering voided cases and the cost cap
   stay in `run_baseline.py`.
-- `R measure`, `R decide` and the routine's improve mode run on the boxes; `R check` does not yet.
+- `R measure` and `R decide` run on the boxes; `R check` does not yet.
   `query_replay.py` and `simulate.py` call the boxes' code for their timing and forecast.
 - Diagnose: the search check's, and the answer run's stale routes (`diagnose_answer.py`); an answer's
   causes are eval-diagnose's agent. The model reader is `read_model.py`.

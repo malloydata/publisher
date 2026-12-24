@@ -38,6 +38,8 @@ DEFINE_USD = 1.0
 # A kept edit, before and after its pull request is recorded.
 KEPT = ("kept", "pr_opened")
 PR_TEXT = "pull-request.md"
+# Who a commit is by when the repository names no one.
+IDENTITY = ("-c", "user.name=eval-loop", "-c", "user.email=eval-loop@localhost")
 # The files the agent reads: the model, the package's documents and guides.
 TEXT_FILES = (".malloy", ".malloynb", ".md", ".txt")
 MAX_FILE = 200_000
@@ -135,7 +137,6 @@ class Repo:
             return self.git("write-tree", env=env)
 
     def commit(self, tree: str, parent: str, message: str) -> str:
-        from improve_mode import IDENTITY
         known = self.R.git(self.dir, "config", "user.email")
         return self.git(*(() if known else IDENTITY), "commit-tree", tree, "-p", parent, "-F", "-", text=message)
 

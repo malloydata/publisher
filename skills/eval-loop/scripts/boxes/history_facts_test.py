@@ -483,10 +483,8 @@ class Ranges(unittest.TestCase):
         self.assertLess(low95, low90)
         self.assertGreater(high95, high90)
         self.assertEqual((round(low90, 4), round(high90, 4)), (0.2693, 0.7307))
-        import predictions
         import record as record_py
         self.assertIs(record_py.wilson, score_rules.wilson)
-        self.assertFalse(hasattr(predictions, "wilson"))
 
     def test_a_replays_shares_are_the_models(self):
         fx = record("latency-run-3")

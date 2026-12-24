@@ -25,7 +25,7 @@ per second), and storage by the GB-month. A query the warehouse answers costs
 nothing in the lake.
 
 The read forecast (`read_forecast`) is measured, not modeled, wherever it
-can be: see reference/optimization-loop.md, "Forecasting a table's speed".
+can be: see reference/query-performance.md, "4b. Simulate, before building".
 """
 from __future__ import annotations
 
@@ -38,8 +38,7 @@ DAY_S = 86_400
 
 # The price card: every `[performance]` input that prices a query, a build or
 # a stored byte, or bounds an option, as (column, type, allowed values). It is
-# the price card columns of record.py's `workflow` row, and the local
-# optimization package's price_card.csv; reference/latency-data.md gives each
+# the price card columns of record.py's `workflow` row; reference/latency-data.md gives each
 # its unit and what null means.
 PRICE_CARD: tuple[tuple[str, str, tuple[str, ...] | None], ...] = (
     ("warehouse_billing", "varchar", (*BILLINGS, "")),

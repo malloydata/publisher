@@ -14,7 +14,7 @@ depends on the model server's connection:
   first.
 - **A proxy to a host** (`type: "publisher"`): the tables are the host's. The
   candidate ends `predicted` and is confirmed on the host after a person
-  publishes. `eval.py publish`, `experiment start` and `R measure --confirm`
+  publishes. `eval.py publish` and `R measure --confirm`
   refuse here, and their Fix line says what to do.
 
 An extract needs a managed DuckLake destination

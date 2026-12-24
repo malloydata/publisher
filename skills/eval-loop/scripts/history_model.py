@@ -84,9 +84,7 @@ SAFE_TARGET = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 SAFE_RUN = re.compile(r"^[a-z0-9_]{1,128}$")  # a workflow run id, as record.py writes it
 PACKAGE_TEMPLATE = pathlib.Path(__file__).resolve().parent.parent / "templates" / "history-package"
 TEMPLATE = PACKAGE_TEMPLATE / "public"
-# The history package's manifest: the one the optimization package template
-# ships (optimization_package.py lays it down for the local loop too).
-MANIFEST = pathlib.Path(__file__).resolve().parent.parent / "templates" / "optimization-package" / "publisher.json.tmpl"
+MANIFEST = PACKAGE_TEMPLATE / "publisher.json.tmpl"
 # The data app kit the app is built on: the malloy-html-data-apps skill's.
 # It sits beside eval-loop in skills/, or in publisher-skills/ beside skills/
 # when a package keeps its copy of the malloy-* skills there.

@@ -1,7 +1,7 @@
 """Decide's rules: the keep rule per instrument, its numbers, and its words. Stdlib only.
 
 The one home for what a decision is. Every caller (R decide and R measure
---confirm in record.py, improve mode, the routine, optimize.py, the boxes'
+--confirm in record.py, optimize.py, the boxes'
 Decide, the flip table, the query replay and the history app) asks this
 module and keeps no copy. The rules here are applied in one place, the Decide
 box (boxes/decide.py), and every decision is stored by one writer
@@ -21,8 +21,7 @@ makes its decision the same way: boxes/decide.decide over the pooled
 Comparison with decide.answer_rule (the rule, the triggers that ask for a
 written reason, and the flip trigger). With nobody there to write the reason,
 a trigger makes the result undecided, never kept. A measurement that is not
-valid, or a held-out golden read, is settled before the rule runs: R refuses,
-and the unattended routine records the edit undecided.
+valid, or a held-out golden read, is settled before the rule runs: R refuses.
 
 THE CONFIRM CHECK (`confirm_quality`): the kept edits together, on every
 question. Edits kept at search are kept when it loses no question; any
@@ -125,7 +124,7 @@ def min_delta_of(cfg: Any = None) -> float:
 def bounds_of(meta: dict[str, Any] | None, cfg: Any = None) -> tuple[float, float]:
     """The band and floor a replay is decided by: the ones it compared times
     by (its run.json `latencyBand` and `minDeltaMs`), else the set's
-    (band_of, min_delta_of). The same for R and the scheduled routine."""
+    (band_of, min_delta_of)."""
     band, floor = (meta or {}).get("latencyBand"), (meta or {}).get("minDeltaMs")
     return (float(band) if band is not None else band_of(cfg),
             float(floor) if floor is not None else min_delta_of(cfg))
@@ -709,36 +708,6 @@ def latency_keep(cmp_: dict[str, Any] | None, *, answered: dict[str, str | None]
     return "kept", LATENCY_HELD
 
 
-# The scheduled routine confirms a latency edit against one replay of the
-# unchanged model (the night's), so no noise is measured across replays as R
-# measures it (two base replays). It replays the edit this many times instead.
-UNATTENDED_REPLAYS = 2
-
-
-def replays_agree(decided: Iterable[tuple[str, str | None]],
-                  needed: int = UNATTENDED_REPLAYS) -> tuple[str, str | None, int | None]:
-    """A latency edit over several replays of it, each already decided by the
-    keep rule (a stored Decision: decide.replay_rule). It reads those
-    Decisions and nothing else: no row, no time, no summary.
-
-      dropped    any replay's Decision dropped it
-      kept       at least `needed` replays were decided and every one kept it
-      undecided  otherwise
-
-    Returns (result, reason code, which replay gave the reason, counted from
-    1; None when no single replay did). The reason is that replay's own:
-    the first that dropped it, else the first that left it undecided. Every
-    replay kept and fewer than `needed` of them is `more_runs`."""
-    got = list(decided)
-    for want in ("dropped", "undecided"):
-        hit = next(((n, reason) for n, (result, reason) in enumerate(got, 1) if result == want), None)
-        if hit:
-            return want, hit[1], hit[0]
-    if len(got) < needed:
-        return "undecided", "more_runs", None
-    return "kept", LATENCY_HELD, None
-
-
 # ------------------------------------------------------------------ the app
 def _other_numbers(cfg: Any = None) -> dict[str, Any]:
     """Numbers other boxes own that the app shows, read from their homes."""
@@ -820,8 +789,7 @@ def _search_rules() -> dict[str, Any]:
             "outcome_order": list(score_rules.SEARCH_STATUSES),
             "sentence": {"main": score_rules.SEARCH_SENTENCE, "undecided": score_rules.SEARCH_SENTENCE_UNDECIDED,
                          "ranked": score_rules.SEARCH_SENTENCE_RANKED, "never": score_rules.SEARCH_SENTENCE_NEVER,
-                         "never_named": score_rules.SEARCH_SENTENCE_NEVER_NAMED,
-                         "converted": score_rules.SEARCH_CONVERTED},
+                         "never_named": score_rules.SEARCH_SENTENCE_NEVER_NAMED},
             # Who picked the fields of the answers, said after how they were ranked.
             "picked": dict(score_rules.SEARCH_PICKED_WORDS),
             # Why a candidate of the server's trace was not served (measure_rules.CUT_WORDS).

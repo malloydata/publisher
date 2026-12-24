@@ -991,11 +991,11 @@ def checker_mistake(e: dict[str, Any]) -> bool:
 
 
 def to_improve(found: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Of the open findings an edit may act on (propose_rules.open_findings), the ones an improve agent is
-    paid for unasked: not a term the judge alone called undefined on questions all answered right, not a
+    """Of the open findings an edit may act on (propose_rules.open_findings), the ones an edit is
+    made for unasked: not a term the judge alone called undefined on questions all answered right, not a
     checker_mistake, and one issue where several cover the same cause. A right answer whose first search missed a
     field, or that took far more effort, is work: the first_search objective is about it. The count diagnose prints
-    and the issues eval-improve takes both come from here."""
+    comes from here."""
     left = [e for e in found if not (e.get("passing") and e.get("primary_code") == "UNDEFINED-TERM")
             and not checker_mistake(e)]
     ids = {e.get("issue_id") for e in left}
@@ -1010,7 +1010,7 @@ def left_out_line(found: list[dict[str, Any]], taken: list[dict[str, Any]]) -> s
                      f"({', '.join(e.get('qids') or [])}): {e.get('diagnosis')}" for e in left if checker_mistake(e))
     return (f"{len(left)} more open issue(s) left out: a term the judge called undefined on right answers only, a "
             f"mistake a golden's checker reported on right answers only, or another issue covers them. To work on one "
-            f"anyway: eval.py improve --only <issue_id>{listed}")
+            f"anyway: R candidate --targets <its questions>{listed}")
 
 
 def finding_key(target: str, code: str | None, component: str | None, subject: str | None) -> str:

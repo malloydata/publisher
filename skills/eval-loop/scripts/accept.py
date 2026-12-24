@@ -240,7 +240,7 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
     is the one Decide makes of the same Comparison (keep_answer.read). The
     result holds that Comparison whole.
 
-    `record` is a record folder (R's out folder, or the routine's): each
+    `record` is a record folder (R's out folder): each
     Scorecard read here that it does not hold is stored there, with its
     Scorer, so the Comparison's parents are in the record and the decision
     made on it can be made again (box.py redo). `record_names` are the
@@ -397,7 +397,7 @@ def main(argv: list[str] | None = None) -> int:
     except CannotCheck as e:
         print(f"could not check: {e}", file=sys.stderr)
         # The reason goes to --result too, so a caller that ran this check
-        # (improve mode) can record it with the attempt.
+        # can record it with the attempt.
         if a.result:
             a.result.parent.mkdir(parents=True, exist_ok=True)
             a.result.write_text(json.dumps({"result": "undecided", "reason": "cannot_check",

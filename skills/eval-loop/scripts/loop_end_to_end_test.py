@@ -269,8 +269,8 @@ SUMMER = "storefront-tour-summer-sales-2025"
 
 
 class ImproveQuality(EndToEnd):
-    """workflows/improve-quality.md, one candidate: the base check, its diagnosis, `eval.py improve`'s edit,
-    the candidate's own check and `R decide`. Four questions, two of them wrong on the model as it is; the edit
+    """workflows/improve-quality.md, one candidate: the base check, its diagnosis, the edit (this test makes
+    it, as the conductor), the candidate's own check and `R decide`. Four questions, two of them wrong on the model as it is; the edit
     defines one of the two terms the model lacks."""
     QUESTIONS = (SUMMER, "storefront-tour-customer-count-basis", "storefront-tour-top-category",
                  "storefront-tour-orders-per-customer")
@@ -288,13 +288,14 @@ class ImproveQuality(EndToEnd):
         a, b = [r for r in loop.runs() if r.name.startswith("q-")]
         loop.exec("diagnose", "--run", a, "--compare-run", b, "--both-arms", "--verdicts", "no_match",
                   "--only", f"{SUMMER},storefront-tour-customer-count-basis")
-        cls.improved = loop.exec("improve", "--run", a, "--watch-mode", "--limit", "1")
-        cls.events = [json.loads(x) for x in (a / "events.jsonl").read_text().splitlines()]
-        (patch,) = a.glob("artifacts/clusters/*/edit.patch")
         loop.R("candidate", "--targets", SUMMER, "--title", "define the summer sales season",
                "--edit-kind", "define", "--attested-by", "summer",
                "--why", "what the first search missed is not what made the answer wrong")
-        loop.run("git", "-C", loop.model, "apply", patch)
+        edit = json.loads((STAND_INS / "storefront-planted.json").read_text())["edit"]
+        model = loop.model / edit["file"]
+        was = model.read_text()
+        assert was.count(edit["after"]) == 1, "the line the edit goes after moved"
+        model.write_text(was.replace(edit["after"], edit["after"] + edit["insert"]))
         # Straight after the edit: R waits for the watching server to serve it before it pays for an answer.
         loop.R("measure")
         loop.R("measure")
@@ -302,14 +303,6 @@ class ImproveQuality(EndToEnd):
         cls.decided = loop.R("decide")
         cls.ended = loop.R("end")
         loop.R("push")
-
-    def test_the_improver_s_edit_is_in_the_run_s_events_with_its_kind_and_source(self):
-        """The ledger refuses a field its event does not name, so a field improve.py writes and ledger.py does
-        not list stops the command here, after the agent was paid."""
-        (event,) = [e for e in self.events if e["kind"] == "candidate"]
-        self.assertEqual(event["editKind"], "define")
-        self.assertIn("the set's convention summer", event["attestedBy"])
-        self.assertIn("1/1 clusters produced an edit", self.improved)
 
     def test_the_candidate_is_kept_and_says_why(self):
         """One question gained on two tries is not enough to decide, so `R decide` runs it again on both models

@@ -59,7 +59,6 @@ as `server_version`, answers None; either way the token is never sent.
 """
 from __future__ import annotations
 
-import datetime as dt
 import ipaddress
 import json
 import os
@@ -946,9 +945,9 @@ def package_version(base: str, environment: str, package: str) -> dict[str, Any]
 
     `{"id", "latest", "contentHash", "archived"}`, read from `GET …/packages/{pkg}`
     (`versionId`, `latestVersion`) and `GET …/versions/{id}` (`contentHash`).
-    `{"id": None}` for a package with no published versions, which is every
-    package unless the server runs with `PUBLISHER_PACKAGE_VERSIONING=on` and
-    the package was published. `{}` when the server cannot be read.
+    `{"id": None}` for a package with no published versions: one a watched
+    environment mounts, or one registered without a location. `{}` when the
+    server cannot be read.
 
     `contentHash` covers every file in the version except `.git`, so it is the
     version's identity; `id` is the name a person uses for it.
@@ -1118,23 +1117,3 @@ def logs_rows(base: str, source: str, fields: list[str], where: str | None = Non
         if len(batch) < page:
             return out
         after = batch[-1]["event_id"]
-
-
-def utc_iso(value: Any) -> str | None:
-    """A stored time (`recorded_at`) as an ISO 8601 time in UTC, or None."""
-    if value in (None, ""):
-        return None
-    t = dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    t = t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
-    return t.astimezone(dt.timezone.utc).isoformat()
-
-
-def json_object(value: Any) -> dict[str, Any]:
-    """A stored `json` column as an object: the query route answers it as text."""
-    if isinstance(value, dict):
-        return value
-    try:
-        out = json.loads(value) if isinstance(value, str) else None
-    except ValueError:
-        return {}
-    return out if isinstance(out, dict) else {}

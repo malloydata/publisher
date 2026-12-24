@@ -57,6 +57,8 @@ interface World {
   gateRecord?: { tree: string; marks: unknown[] } | null;
   /** The runs of release-gates.yml on the tip; default: the listed runs named "Release gates". */
   gateRuns?: { workflowName?: string; [k: string]: unknown }[];
+  /** The jobs of a run, by its id. */
+  jobs?: Record<number, object[]>;
   /** The tip's merge into origin/main: the files that conflict, or none (clean). */
   mainConflicts?: string[];
   /** `git merge-tree` against origin/main fails (exit 128) with this stderr. */
@@ -273,6 +275,15 @@ function io(world: World) {
           const who = args[1].split("/")[4];
           if ((world.writers ?? ["kylenesbit"]).includes(who)) return "write\n";
           throw new Error("404");
+        }
+        if (args[0] === "api" && args[1]?.includes("/actions/workflows/")) {
+          return "";
+        }
+        if (args[0] === "api" && args[2]?.includes("/jobs?filter=all")) {
+          const id = /runs\/(\d+)\/jobs/.exec(args[2])![1];
+          const jobs = world.jobs?.[Number(id)];
+          if (!jobs) throw new Error("404");
+          return jobs.map((j) => JSON.stringify(j)).join("\n");
         }
         if (args[0] === "api" && args[1].includes("code-scanning")) {
           return JSON.stringify(world.alerts ?? []);
@@ -1093,6 +1104,60 @@ describe("landing-report", () => {
     expect(r.err).toContain(
       "the newest gate run on the tip concluded cancelled (https://example.test/run/9)",
     );
+  });
+
+  it("reports a Mac that never ran, and no gap for it, unless a Mac or Windows job failed", () => {
+    const G = "Gate (macOS, Windows) / Platform: ";
+    const C = "Cross Platform Tests / Platform: ";
+    const job = (prefix: string, os: string, over: object = {}) => ({
+      name: `${prefix}(${os}) server (1/3)`,
+      status: "completed",
+      conclusion: "success",
+      run_attempt: 1,
+      runner_id: 7,
+      labels: [os],
+      steps: [{}],
+      ...over,
+    });
+    const lost = { conclusion: "cancelled", runner_id: 0, steps: [] };
+    const at = (id: number, workflowName: string) => ({
+      databaseId: id,
+      workflowName,
+      event: "workflow_dispatch",
+      status: "completed",
+      conclusion: "failure",
+      url: `https://example.test/run/${id}`,
+      createdAt: "2026-12-20T13:00:00Z",
+    });
+    const report = (mac: object, win: object) =>
+      run(
+        ["0.30"],
+        io(
+          release(syncPr("**clean merge, no review needed.**"), {
+            statuses: [],
+            runs: [at(8, "Cross Platform (macOS, Windows)")],
+            gateRuns: [at(9, "Release gates")],
+            jobs: {
+              8: [job(C, "windows-latest", win), job(C, "macos-latest", mac)],
+              9: [job(G, "windows-latest", win), job(G, "macos-latest", mac)],
+            },
+          }),
+        ).io,
+      );
+    const r = report(lost, {});
+    expect(r.err).not.toContain("not green");
+    expect(r.err).not.toContain("the newest gate run");
+    expect(
+      r.out.split("failure (Macs unavailable: server (1/3))"),
+    ).toHaveLength(3);
+    for (const [mac, win] of [
+      [{ conclusion: "failure" }, {}],
+      [lost, lost],
+    ]) {
+      const bad = report(mac, win);
+      expect(bad.err).toContain("not green (Cross Platform (macOS, Windows)");
+      expect(bad.err).toContain("the newest gate run on the tip concluded");
+    }
   });
 
   it("names the open landing PR, or none, and the tip's merge into main", () => {

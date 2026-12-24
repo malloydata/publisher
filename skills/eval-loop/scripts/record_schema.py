@@ -1172,9 +1172,6 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("named_in_docs", "varchar", V),
         # Who picked the fields of this try's answers (measure_rules.PICKED), read from the answers.
         ("picked_by", "varchar", ("model", "none", "degraded", "")),
-        # True on a try an older loop's converter made from a search check stored before this measure: the old
-        # check sent ONE merged request a question, so the try cannot show a second search or a listing.
-        ("converted", "boolean", V),
         # Whether this try's first get_context call was a search that held every field of one route
         # (score_rules.first_call_complete). Empty: not in that count, or stored before it.
         ("first_call_complete", "varchar", (*score_rules.FIRST_CALL_READINGS, "")),
