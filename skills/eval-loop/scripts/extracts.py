@@ -24,7 +24,9 @@ Publisher's contract is its `docs/extracts.md`. The rules simulate applies:
 4. **The join closure.** Two extracts join; an extract joined to a live
    warehouse table is a join across two connections, which Malloy refuses.
    So every source a workload query reads must be extracted with it, or the
-   query fails.
+   query fails. A source that extends an extracted source (`fw is
+   observations extend { … }`) reads the same copy, so it counts as
+   extracted.
 5. **A warehouse table that reads an extracted source is refused**
    (`extract_reader_stored`): a rollup or a stored copy on it, on a source
    that extends it, or on one that joins it.
@@ -176,10 +178,11 @@ def read_model(repo: pathlib.Path | None) -> dict[str, Any]:
     """From the model's text: each source's fields (`fields`: name ->
     expression, its own over its parent's), its joins (`joins`: alias ->
     (source, its own key columns, the joined source's key columns)), its
-    primary key, and each source written as a query (`query_shaped`: name ->
-    the columns its query outputs, None when the text does not say). An
-    estimate, as every reading of the text is."""
-    out: dict[str, Any] = {"fields": {}, "joins": {}, "keys": {}, "query_shaped": {}}
+    primary key, the source it extends (`extends`), and each source written
+    as a query (`query_shaped`: name -> the columns its query outputs, None
+    when the text does not say). An estimate, as every reading of the text
+    is."""
+    out: dict[str, Any] = {"fields": {}, "joins": {}, "keys": {}, "query_shaped": {}, "extends": {}}
     if not repo or not repo.is_dir():
         return out
     own: dict[str, dict[str, str]] = {}
@@ -220,6 +223,7 @@ def read_model(repo: pathlib.Path | None) -> dict[str, Any]:
                 if name in parent and name not in seen and parent[name] not in seen else {})
         return {**base, **table.get(name, {})}
 
+    out["extends"] = parent
     for n in set(own) | set(joins):
         out["fields"][n] = resolve(n, own)
         out["joins"][n] = resolve(n, joins)
@@ -280,13 +284,26 @@ def needs(row: dict[str, Any], model: dict[str, Any]) -> dict[str, set[str]]:
     return out
 
 
+def copy_read(source: str | None, model: dict[str, Any], extracted: dict[str, dict[str, Any]]) -> str | None:
+    """The extracted source whose copy `source` reads: itself, or the nearest
+    source it extends that is extracted. None when it reads no copy."""
+    seen: set[str] = set()
+    while source and source not in seen:
+        if source in extracted:
+            return source
+        seen.add(source)
+        source = (model.get("extends") or {}).get(source)
+    return None
+
+
 def propose(live: list[dict[str, Any]], model: dict[str, Any],
             skip: set[str] | None = None,
             why: list[str] | None = None) -> list[dict[str, Any]]:
     """One extract per source the live queries `live` read, their own or
     through a join: the columns those queries read (rule 1), and `requires`,
     the extracts of the sources its queries join (rule 4). Each source left
-    out is said, with why, in `why` when given."""
+    out is said, with why, in `why` when given. A source's copy also holds
+    the columns read through each source that extends it, and needs their joins."""
     cols: dict[str, set[str]] = {}
     joined: dict[str, set[str]] = {}
     for r in live:
@@ -296,6 +313,14 @@ def propose(live: list[dict[str, Any]], model: dict[str, Any],
             cols.setdefault(s, set()).update(c)
         if src:
             joined.setdefault(src, set()).update(s for s in got if s != src)
+    for s in [*cols]:
+        base, seen = (model.get("extends") or {}).get(s), {s}
+        while base and base not in seen:
+            if base in cols:
+                cols[base] |= cols[s]
+                joined.setdefault(base, set()).update(joined.get(s, set()) - {base})
+            seen.add(base)
+            base = (model.get("extends") or {}).get(base)
     out = []
     for s in sorted(set(cols) & (skip or set())):
         if why is not None:
@@ -325,19 +350,21 @@ def fails(row: dict[str, Any], model: dict[str, Any], extracted: dict[str, dict[
     extracted fails, and so does one that needs a column the copy lacks. The
     column list is read off the model's text, so the second is an estimate."""
     src = (row.get("shape") or {}).get("sourceName")
-    reads = ({src} if src else set()) | joined
-    if not reads & set(extracted):
+    # Each source it reads, with the extracted source whose copy it reads.
+    reads = {s: copy_read(s, model, extracted) for s in ({src} if src else set()) | joined}
+    if not any(reads.values()):
         return None
-    live = sorted(reads - set(extracted))
+    live = sorted(s for s, copy in reads.items() if not copy)
     if live:
-        return (f"EXTRACT_JOIN_LIVE: it reads {', '.join(sorted(reads & set(extracted)))} from an extract "
-                f"and {', '.join(live)} live, a join across two connections")
+        return (f"EXTRACT_JOIN_LIVE: it reads {', '.join(sorted(s for s, copy in reads.items() if copy))} from an "
+                f"extract and {', '.join(live)} live, a join across two connections")
     for s, need in needs(row, model).items():
-        if s not in extracted or extracted[s].get("columns") is None:
+        copy = copy_read(s, model, extracted)
+        if copy is None or extracted[copy].get("columns") is None:
             continue
-        lacking = sorted(need - set(extracted[s]["columns"]))
+        lacking = sorted(need - set(extracted[copy]["columns"]))
         if lacking:
-            return (f"EXTRACT_MISSING_COLUMN: the extract of {s} does not select {', '.join(lacking)}, "
+            return (f"EXTRACT_MISSING_COLUMN: the extract of {copy} does not select {', '.join(lacking)}, "
                     f"so the query does not compile (estimate: the columns are read off the model's text)")
     return None
 

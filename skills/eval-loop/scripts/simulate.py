@@ -2070,8 +2070,9 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         fail = extracts.fails(r, model, extracted, joined_sources(r, obj)) if extracted else None
         if fail:
             failing.append(r["qid"])
-        elif src in extracted:
-            hit = extracted[src]
+        elif extracted:
+            # Its own copy, or the copy of the source it extends.
+            hit = extracted.get(extracts.copy_read(src, model, extracted) or "")
         evidence = (obj.get("stored_reads") or {}).get(str(r.get("qid"))) or {}
         gap, probed_out = (obj.get("probe_gaps") or {}).get(str(src)), False
         for t in [] if (fail or hit) else routed:
@@ -2834,7 +2835,8 @@ def options(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     first), feasible ones before the rest:
 
     - `baseline`: today, every query as it is answered now;
-    - each table alone, and every table together;
+    - each table alone, every extract together (`all-extracts`), and every
+      table together (`all`);
     - `fastest`: the lowest objective within every limit set;
     - `fastest-100`, `fastest-110`, `fastest-150`: the same, spending at most
       100%, 110% and 150% of today's cost, when no budget is set, so a person
@@ -2855,6 +2857,12 @@ def options(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         sets.append(("candidate", tables, None))
     else:
         sets += [(option_label(t), [t], None) for t in tables]
+        # An extract joined to a live table fails, so extracts are scored
+        # together too, apart from the warehouse tables they cannot be mixed
+        # with.
+        copies = [t for t in tables if t["kind"] == extracts.KIND]
+        if len(copies) > 1:
+            sets.append(("all-extracts", copies, None))
         if len(tables) > 1:
             sets.append(("all", tables, None))
     failed: list[tuple[str, str]] = []
