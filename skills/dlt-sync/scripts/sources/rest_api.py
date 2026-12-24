@@ -19,10 +19,11 @@
                                 and a `*_body_path` is keys joined by dots
     secrets:  the fields of a bearer, api_key, http_basic or oauth2_client_credentials credential; only the session reads them
 
-A start is sent one unit of `cursor_format` early, since an API may give only what comes after it. The bounds may also
-stand in a string of `params`, `headers` or `json` as `{incremental.start_value}` and `{incremental.end_value}`. The
-module fills them in and gives dlt no `incremental`, whose comparison of a row's value as text drops rows; the child
-drops the rows outside a range itself. Every other brace is sent as written.
+A start is sent one unit of `cursor_format` early, since an API may give only what comes after it. Under `date`, and for
+a `date` cursor in any format, both bounds are sent a day wider too, since an API may read or show a day in its own
+zone. The bounds may also stand in a string of `params`, `headers` or `json` as `{incremental.start_value}` and
+`{incremental.end_value}`. The module fills them in and gives dlt no `incremental`, whose comparison of a row's value as
+text drops rows; the child drops the rows outside a range itself. Every other brace is sent as written.
 
 A pull lands every row the API gives for the range or fails: each row is an object that holds a declared column, and a
 paginator that would loop, or read more than EMPTY_PAGES_MAX pages in a row with no rows, fails it. However it stops, a
@@ -443,8 +444,8 @@ def _bounds(request: dlt_sync_support.PullRequest, params: dict[str, Any], start
         return {}, {}
     kind, cursor_format = request.columns[settings["cursor"]], _cursor_format(request)
     low, high = request.window
-    # An API may read a date in its own zone, so one made from a time is a day wider; the child drops what falls outside.
-    margin = timedelta(days=1 if cursor_format == "date" and kind != "date" else 0)
+    # An API may read a date it is sent, or show a row's, in its own zone; the child drops what falls outside.
+    margin = timedelta(days=1 if "date" in (cursor_format, kind) else 0)
     # An API may send only what comes after its start, which would lose the rows on it for good.
     early = -margin - UNITS[cursor_format]
     if start_at is not None:

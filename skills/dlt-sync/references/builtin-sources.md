@@ -83,7 +83,7 @@ These fail the pull `source-error`:
 
 **A cursor from the last row.** For an API that takes the last row's id as its cursor and sends no next one, set `paginator.cursor_path="data[-1].id"` and `paginator.has_more_path`, since the last page has a last row too.
 
-**`cursor` is the time a row last changed.** Under a `created` cursor, a row edited after it landed is never read again. A row that first appears more than an hour after its cursor time is never read either: for such an API leave `cursor` out, and the table is replaced whole. The start is sent one unit of `cursor_format` early, since an API may give only what comes after it, and the child drops the rows outside the range. A pull with no boundary whose rows all lack a cursor value is `type-mismatch`.
+**`cursor` is the time a row last changed.** Under a `created` cursor, a row edited after it landed is never read again. A row that first appears more than an hour after its cursor time is never read either: for such an API leave `cursor` out, and the table is replaced whole. The start is sent one unit of `cursor_format` early, since an API may give only what comes after it. Under `date`, and for a `date` cursor in any format, both bounds are also sent a day wider, since an API may read or show a day in its own zone, so an end can lie up to two days past the run's time. The child drops the rows outside the range. A pull with no boundary whose rows all lack a cursor value is `type-mismatch`.
 
 Appendix L says how to choose `data_selector`, the paginator and the cursor.
 

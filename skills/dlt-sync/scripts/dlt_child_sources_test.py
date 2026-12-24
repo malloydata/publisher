@@ -623,6 +623,39 @@ class KeysetContractTests(ChildCase):
                     self.assertEqual((ids, codes), (([], ["source-error"]) if said else ([*range(60)], [])), stderr)
                     self.assertIn(said or "", stderr)
 
+    def zoned_api(self, hours, count=210):
+        """An API whose row `i` is `i` hours after T0 and shows its day `hours` from UTC; it compares both bounds with the time itself."""
+
+        def moment(text):
+            return datetime.fromisoformat(text).replace(tzinfo=UTC).timestamp()
+
+        def respond(query, *_):
+            low, high = moment(query.get("since", "1970-01-01")), moment(query.get("until", "9999-01-01"))
+            items = [{"id": i, "at": datetime.fromtimestamp(T0 + 3600 * (i + hours), UTC).date().isoformat()} for i in range(count) if low <= T0 + 3600 * i < high]
+            return 200, {}, {"items": items[100 * (int(query.get("page", 1)) - 1) :][:100]}
+
+        return self.api(respond)
+
+    def test_a_date_cursors_rows_land_once_over_several_ranges_whatever_zone_its_days_are_in(self):
+        keyset, numbered = {"type": "keyset", "limit": 100}, {"type": "page_number", "base_page": 1}
+        for hours, fmt, paginator in ((3, "rfc3339", keyset), (-5, "date", keyset), (9, "rfc3339", numbered), (-11, "rfc3339", numbered), (14, "date", numbered)):
+            with self.subTest(hours=hours, fmt=fmt, paginator=paginator["type"]):
+                mock = self.zoned_api(hours)
+                ids, codes, stderr = self.keyset(mock, fmt, settings={"cursor_end_param": "until", "paginator": paginator}, columns=[("id", "number"), ("at", "date")])
+                self.assertEqual((ids, codes, self.staged), ([*range(210)], [], 210), stderr)
+                self.assertGreater(len({dict(parse_qsl(urlsplit(line).query)).get("until") for line in mock.lines}), 7, "several ranges")
+
+    def test_a_row_of_the_boundary_day_that_comes_late_lands_in_the_next_pull(self):
+        """The boundary is the day the API shows for row 180, and the late row is the first of that day."""
+        for hours in (-11, 14):
+            with self.subTest(hours):
+                day = datetime.fromtimestamp(T0 + 3600 * (180 + hours), UTC).date().isoformat()
+                late = min(i for i in range(210) if datetime.fromtimestamp(T0 + 3600 * (i + hours), UTC).date().isoformat() == day)
+                settings = {"cursor_end_param": "until", "paginator": {"type": "page_number", "base_page": 1}}
+                ids, codes, stderr = self.keyset(self.zoned_api(hours), "rfc3339", settings=settings, columns=[("id", "number"), ("at", "date")], boundary=day, cursorType="date")
+                self.assertEqual((codes, self.staged), ([], len(ids)), stderr)
+                self.assertIn(late, ids)
+
     def test_a_keyset_page_that_shares_no_row_is_a_full_second_where_it_fills_one(self):
         """An API with no stable order inside one second gives other rows of it to each request."""
         for label, size, seconds, said in (
