@@ -39,6 +39,58 @@ class Conventions(unittest.TestCase):
         self.assertIn('"convention": "<id>"', asked[0])
         self.assertNotIn("q-summer", asked[0])
 
+    def test_the_deriver_of_a_new_question_is_told_its_givens_and_what_was_asked_before(self):
+        line = {"question": "and last year?", "givens": {"ORG": "acme"}, "context": {"priorQuestions": ["how many birds?"]}}
+        with tempfile.TemporaryDirectory() as t:
+            d = pathlib.Path(t)
+            (d / "candidates.jsonl").write_text(json.dumps(line) + "\n")
+            asked = []
+
+            def spawn(prompt, **kw):
+                asked.append(prompt)
+                return types.SimpleNamespace(text="{}", cost_usd=0.1, cost_estimated_usd=0)
+            with mock.patch.object(derive_keys.agent_harness, "spawn_agent", spawn), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                derive_keys.main(["--candidates", str(d / "candidates.jsonl"), "--set", t, "--source", "s"])
+            (case,) = [json.loads(x) for x in (d / "new_cases.jsonl").read_text().splitlines()]
+        self.assertIn("how many birds?", asked[0])
+        self.assertIn('"ORG": "acme"', asked[0])
+        # The question keeps both, so the agent that checks its golden is told the same.
+        self.assertEqual((case["givens"], case["context"]), (line["givens"], line["context"]))
+
+    def test_the_writer_is_given_the_model_and_what_it_reads_and_no_other_file(self):
+        with tempfile.TemporaryDirectory() as t:
+            pkg, logs = pathlib.Path(t).resolve() / "pkg", pathlib.Path(t).resolve() / "logs"
+            for name, body in {
+                    "m.malloy": "source: s is duckdb.table('data/birds.csv') extend { join_one: f is t }\n",
+                    "sub/n.malloy": 'source: t is duckdb.table("data/part-*.parquet")\n',
+                    "data/birds.csv": "n\n1\n", "data/part-1.parquet": "p", "data/other.csv": "n\n2\n",
+                    "tests/questions.json": '["how many birds?"]', "notes.md": "how many birds? 41907",
+                    "evals/s/cases.jsonl": "", "evals/s/set.json": "{}", "evals/s/truth.malloy": "source: x is t\n",
+                    "evals/s/eval.toml": f'[model]\nrepo = "{pkg}"\n'}.items():
+                (pkg / name).parent.mkdir(parents=True, exist_ok=True)
+                (pkg / name).write_text(body)
+            logs.mkdir()
+            (logs / "candidates.jsonl").write_text(json.dumps({"question": "how many birds?"}) + "\n")
+            seen = []
+
+            def spawn(prompt, **kw):
+                seen.append((kw, {f.relative_to(kw["cwd"]).as_posix() for f in kw["cwd"].rglob("*") if f.is_file()}))
+                return types.SimpleNamespace(text="{}", cost_usd=0.1, cost_estimated_usd=0)
+            for flags in ([], ["--target-dir", str(pkg)]):
+                (logs / "new_cases.jsonl").unlink(missing_ok=True)
+                with mock.patch.object(derive_keys.agent_harness, "spawn_agent", spawn), \
+                        contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    derive_keys.main(["--candidates", str(logs / "candidates.jsonl"), "--set", str(pkg / "evals" / "s"),
+                                      "--source", "s", "--mcp-url", "http://127.0.0.1:9/mcp", *flags])
+        self.assertEqual(len(seen), 2)
+        for kw, files in seen:
+            self.assertEqual(files, {"m.malloy", "sub/n.malloy", "data/birds.csv", "data/part-1.parquet"})
+            self.assertEqual(kw["builtins"], ("Read", "Grep", "Glob"))
+            for rule in ("Bash", "mcp__publisher__get_skill", f"Read(/{pkg}/**)", f"Read(/{logs}/new_cases.jsonl)"):
+                self.assertIn(rule, kw["blocked"])
+            self.assertFalse(kw["cwd"].exists(), "the copy is removed")
+
     def test_a_set_with_no_convention_adds_nothing(self):
         with tempfile.TemporaryDirectory() as t:
             self.assertEqual(derive_keys.conventions_text(pathlib.Path(t)), "")
@@ -757,6 +809,147 @@ class Rewrite(unittest.TestCase):
                 self.assertRaises(OSError):
             self.rewrite()
         self.assertEqual(self.files(), before)
+
+    def with_cases(self, *cases):
+        """More questions in the set, chosen and split already."""
+        f = self.set / "cases.jsonl"
+        f.write_text(f.read_text() + "".join(json.dumps(c) + "\n" for c in cases))
+
+    def test_the_writer_is_told_the_question_s_givens_and_what_was_asked_before_it(self):
+        """A model that refuses a query without a given refused the writer, which nobody had told of the given, and
+        a follow-up was read as a question of its own. The agent that checks the golden is told both."""
+        self.with_cases({"qid": "after", "question": "and last year?", "split": "dev", "givens": {"ORG": "acme"},
+                         "context": {"priorQuestions": ["how many lists did we get?"]},
+                         "golden": held_value({"value": 3})})
+        self.replies["and last year?"] = self.key({"n": 3}, "run: last")
+        self.rows["run: last"] = [{"n": 3}]
+        sent = []
+        real = self.send
+
+        def send(*args, **kw):
+            sent.append((args[4].split("\n")[0], kw.get("givens")))
+            return real(*args, **kw)
+        with mock.patch.object(golden_routes, "SEND", send):
+            self.rewrite("--qid", "after")
+        (prompt, _), = self.calls
+        self.assertIn("how many lists did we get?", prompt)
+        self.assertIn('"ORG": "acme"', prompt)
+        self.assertIn("on every execute_query call", prompt)
+        self.assertIn(("run: last", {"ORG": "acme"}), sent)
+        # They are part of what a reply is for: with another given it is asked again.
+        cases = [json.loads(x) for x in (self.set / "cases.jsonl").read_text().splitlines()]
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(
+            {**c, "givens": {"ORG": "other"}} if c["qid"] == "after" else c) + "\n" for c in cases))
+        self.rewrite("--qid", "after")
+        self.assertEqual(len(self.calls), 2)
+
+    def test_a_question_asked_alone_adds_nothing_to_the_prompt(self):
+        self.rewrite("--qid", "count")
+        self.assertNotIn("askedAfter", self.calls[0][0])
+
+    def test_a_question_with_no_golden_gets_its_first_under_its_own_id_and_split(self):
+        self.with_cases({"qid": "q-01", "question": "how many wrens?", "split": "dev", "tags": ["t"]},
+                        {"qid": "hidden", "question": "how many owls?", "split": "test"})
+        self.replies["how many wrens?"] = {**self.key({"wrens": 5}, "run: wrens"),
+                                           "expectedEntities": {"required": ["measure:birds:wrens"]}}
+        self.replies["how many owls?"] = self.key({"owls": 90210}, "run: owls")
+        self.rows.update({"run: wrens": [{"wrens": 5}], "run: owls": [{"owls": 90210}]})
+        rc, said = self.rewrite()
+        self.assertEqual(rc, 0, said)
+        got = self.cases()
+        c = got["q-01"]
+        self.assertEqual((c["split"], c["tags"], c["goldenRevision"], c["expectedEntities"]),
+                         ("dev", ["t"], 1, {"required": ["measure:birds:wrens"]}))
+        self.assertEqual({k: c["golden"].get(k) for k in ("kind", "value", "status", "authority", "modelQuery")},
+                         {"kind": "scalar", "value": {"wrens": 5}, "status": "provisional",
+                          "authority": "model_definition", "modelQuery": "run: wrens"})
+        self.assertEqual(got["hidden"]["golden"]["value"], {"owls": 90210})
+        self.assertIn("first: 2 (q-01, 1 held out)", said)
+        self.assertNotIn("hidden", said)
+        for text in (said, self.open_files()):
+            self.assertNotIn("90210", text)
+        before, calls = self.files(), len(self.calls)
+        self.rewrite()   # a finished folder pays for nothing and changes nothing
+        self.assertEqual((self.files(), len(self.calls)), (before, calls))
+
+    def test_the_fields_a_person_said_the_answer_needs_are_kept(self):
+        mine = {"required": ["measure:birds:mine"], "requiredAnyOf": [["dimension:birds:a"], ["dimension:birds:b"]]}
+        self.with_cases({"qid": "q-01", "question": "how many wrens?", "split": "dev", "expectedEntities": mine})
+        self.replies["how many wrens?"] = {**self.key({"wrens": 5}, "run: wrens"),
+                                           "expectedEntities": {"required": ["measure:birds:wrens"]}}
+        self.rows["run: wrens"] = [{"wrens": 5}]
+        self.rewrite("--qid", "q-01")
+        c = self.cases()["q-01"]
+        self.assertEqual((c["golden"]["value"], c["expectedEntities"]), ({"wrens": 5}, mine))
+
+    def test_the_query_of_a_first_golden_is_run_with_the_question_s_givens(self):
+        self.with_cases({"qid": "q-01", "question": "how many wrens?", "split": "dev", "givens": {"ORG": "acme"}})
+        self.replies["how many wrens?"] = self.key({"wrens": 5}, "run: wrens")
+        sent = []
+
+        def send(publisher, environment, package, path, query, givens=None, **kw):
+            sent.append(givens)
+            return {"rows": [{"wrens": 5 if givens == {"ORG": "acme"} else 90}], "error": None}
+        with mock.patch.object(golden_routes, "SEND", send):
+            _, said = self.rewrite("--qid", "q-01")
+        self.assertEqual((self.cases()["q-01"].get("golden") or {}).get("value"), {"wrens": 5}, said)
+        self.assertTrue(sent and all(g == {"ORG": "acme"} for g in sent), sent)
+
+    def test_a_first_golden_is_not_written_from_a_value_its_query_does_not_give(self):
+        self.with_cases({"qid": "q-01", "question": "how many wrens?", "split": "dev"})
+        self.replies["how many wrens?"] = self.key({"wrens": 5}, "run: wrens")
+        self.rows["run: wrens"] = [{"wrens": 6}]
+        _, said = self.rewrite("--qid", "q-01")
+        self.assertNotIn("golden", self.cases()["q-01"])
+        self.assertIn("failed: 1 (q-01)", said)
+
+    def test_a_kill_after_a_first_golden_is_written_leaves_it_as_written(self):
+        self.with_cases({"qid": "q-01", "question": "how many wrens?", "split": "dev"})
+        self.replies["how many wrens?"] = self.key({"wrens": 5}, "run: wrens")
+        self.rows["run: wrens"] = [{"wrens": 5}]
+        self.killed("--qid", "q-01", at={(ledger, "seal_set"): 1})
+        before = self.cases()["q-01"]
+        self.assertTrue(before["golden"])
+        rc, said = self.rewrite("--qid", "q-01")
+        self.assertEqual((rc, self.cases()["q-01"], len(self.calls)), (0, before, 0), said)
+
+    def test_a_first_golden_written_before_a_stop_is_left_as_it_is_when_the_data_moved(self):
+        self.with_cases({"qid": "q-01", "question": "which wrens?", "split": "dev"})
+        self.replies["which wrens?"] = self.key([{"bird": "Wren"}], "run: wrens")
+        self.rows["run: wrens"] = [{"name": "Wren"}]
+        self.killed("--qid", "q-01", at={(ledger, "seal_set"): 1})
+        before = self.cases()["q-01"]
+        self.assertTrue(before["golden"])
+        self.rows["run: wrens"] = [{"name": "Junco"}]
+        rc, said = self.rewrite("--qid", "q-01")
+        self.assertEqual((rc, self.cases()["q-01"]), (0, before), said)
+
+    def test_rows_with_no_value_are_no_golden_and_no_rows_that_match_are_one(self):
+        self.with_cases({"qid": "bare", "question": "which wrens?", "split": "dev"},
+                        {"qid": "empty", "question": "which owls?", "split": "dev"},
+                        {"qid": "some", "question": "which hawks?", "split": "dev"})
+        self.replies["which wrens?"] = self.key([], "run: wrens")
+        self.replies["which wrens?"]["golden"]["value"] = None
+        self.replies["which wrens?"]["golden"]["kind"] = "rows"
+        self.replies["which owls?"] = self.key([], "run: owls")
+        self.replies["which hawks?"] = self.key([], "run: hawks")
+        self.rows.update({"run: wrens": [], "run: owls": [], "run: hawks": [{"name": "Hawk"}]})
+        self.rewrite("--qid", "bare", "--qid", "empty", "--qid", "some")
+        got = self.cases()
+        self.assertEqual([q for q in ("bare", "empty", "some") if got[q].get("golden")], ["empty"])
+        self.assertEqual((got["empty"]["golden"]["value"], got["empty"]["golden"]["modelQuery"]), ([], "run: owls"))
+
+    def test_a_first_golden_that_is_a_refusal_or_two_readings_is_written_as_it_was_given(self):
+        self.with_cases({"qid": "none", "question": "how many in 1950?", "split": "dev"},
+                        {"qid": "two", "question": "who is best?", "split": "dev"})
+        self.replies["how many in 1950?"] = {"not_answerable": "no", "missing": "1950", "evidence": [
+            {"query": "run: a", "result": "1"}, {"query": "run: b", "result": "0 rows"}]}
+        self.replies["who is best?"] = {"two_readings": {"term": "best", "readings": [
+            {"reading": "most birds"}, {"reading": "most lists"}]}}
+        self.rewrite("--qid", "none", "--qid", "two")
+        got = self.cases()
+        self.assertEqual((got["none"]["golden"]["kind"], got["none"]["golden"]["status"]), ("unanswerable", "provisional"))
+        self.assertEqual(got["two"]["golden"]["authority"], "nobody")
 
     def test_only_the_named_questions_are_written(self):
         self.assertEqual(self.rewrite("--qid", "count")[0], 0)

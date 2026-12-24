@@ -1509,7 +1509,7 @@ def resolve(set_dir: pathlib.Path, qid: str, side: str, by: str, why: str,
     if not golden_rules.may_sign(who, "value_repair"):
         raise SystemExit("Refused: this signer may not settle a value (golden_rules.REVIEW_AGENT_MAY).")
     try:
-        g = golden_rules.resolve_disagreement(cases[qid]["golden"], side, by, why, now())
+        g = golden_rules.resolve_disagreement(cases[qid].get("golden") or {}, side, by, why, now())
     except ValueError as e:
         raise SystemExit(f"Refused: {e}") from None
     rewrite_cases(set_dir, {qid: g})

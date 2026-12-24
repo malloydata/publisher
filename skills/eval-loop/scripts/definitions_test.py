@@ -186,7 +186,7 @@ class DefinitionsTest(optimize_test.GitOptimizeBase):
         self.R(*begin)
         self.assertEqual((self.text(), self.state().get("owed")), ("source: s\n// base\n", None))
 
-    def test_a_kill_between_two_files_says_so_and_names_the_command_that_restores_them(self):
+    def test_a_kill_between_two_files_is_put_back_by_the_next_command(self):
         (self.repo / "n.malloy").write_text("source: z\n")
         self.git("add", "-A")
         self.git("commit", "-qm", "n")
@@ -195,13 +195,13 @@ class DefinitionsTest(optimize_test.GitOptimizeBase):
         self.reply = [two, {"term": "churn"}]
         pid = os.fork()
         if pid == 0:
-            real = pathlib.Path.write_bytes
+            real = os.replace
 
-            def write(path, body):
-                if b"zz" in body:
+            def move(src, dst):
+                if str(dst).endswith("n.malloy"):
                     os.kill(os.getpid(), signal.SIGKILL)
-                return real(path, body)
-            pathlib.Path.write_bytes = write
+                return real(src, dst)
+            os.replace = move
             try:
                 self.optimize()
             finally:
@@ -209,10 +209,6 @@ class DefinitionsTest(optimize_test.GitOptimizeBase):
         self.assertTrue(os.WIFSIGNALED(os.waitpid(pid, 0)[1]))
         self.assertIn("is_active", self.text())
         self.assertNotIn("zz", (self.repo / "n.malloy").read_text())
-        msg = self.refused("definitions")
-        self.assertIn("R was stopped between two files", msg)
-        self.assertNotIn("edit made since", msg)
-        subprocess.run(re.search(r"git -C .*?(?=, then R definitions again)", msg).group(), shell=True, check=True)
         self.R("definitions")
         self.back()
 

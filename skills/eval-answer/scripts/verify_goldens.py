@@ -122,8 +122,9 @@ EXIT CODES
      With --definitions, a set whose every value-bearing case rests on
      validated definitions exits 0 instead: the values were not re-derived,
      but the definitions they rest on were checked, which is the other half
-     of the same rule. So does --promote when every golden with a value rests
-     on the model alone.
+     of the same rule. So does --promote when it promoted every golden
+     it tried, or none was waiting. With one held back it exits 3, with a
+     truth server too, and says which kind.
 
 3 is load-bearing and it is why the codes are enumerated here. A caller that
 gates an edit on this check has to tell "your edit may have invalidated a golden" from "the
@@ -1894,9 +1895,12 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
             "unvalidated": unvalidated, "tally": tally, "drifted": drifted,
             "findings": findings, "refreshed": refreshed,
             "promoted": promoted, "attested": attested, "onModelAlone": on_model,
-            # Whether every golden with a value now rests on the model alone, so a truth server has none to run.
-            "allOnModel": all(golden_rules.rests_on_model_alone(c.get("golden")) for c in chosen
-                              if needs_value_check(c)),
+            # Each golden a --promote tried and did not promote, and why in a word (CONFIRM_OUTCOMES), or its status.
+            "heldBack": {q: (confirmed.get(q) or {}).get("outcome") or golden_rules.status_of(c["golden"])
+                         for c in keyed if (q := c["qid"]) not in promoted and (
+                             q in {where_only(n) for n in promotion_notes}
+                             or golden_rules.status_of(c["golden"]) == "provisional")} if promote else {},
+            "goldens": len(keyed), "heldOut": {c["qid"] for c in chosen if ledger.is_held_out(c)},
             "confirmed": confirmed, "promotionNotes": promotion_notes,
             "figureReceipts": figure_receipts}
 
@@ -2061,16 +2065,24 @@ def main(argv: list[str] | None = None) -> int:
     # obeying the contract would throw away the one fact this run produced.
     if r["drifted"] or hard:
         return 1
-    if args.promote and not r.get("promoted") and r.get("promotionNotes"):
-        # Asked to promote, promoted nothing, and every candidate was held
-        # back: the set is exactly as unscorable as before. 0 read as "done"
-        # and the next run refused with the same message.
-        print(f"\n--promote promoted 0 of {len(r['promotionNotes'])} candidate(s); "
-              f"the set is still unscorable. Each line above says what is "
-              f"missing.", file=sys.stderr)
+    if args.promote and r["heldBack"]:
+        # One golden it tried and did not promote is enough: 0 read as "done", and nobody looked at that golden.
+        kinds: dict[str, list[str]] = {}
+        for q, kind in r["heldBack"].items():
+            kinds.setdefault(kind, []).append(q)
+        print(f"\n--promote promoted {len(r['promoted'])} golden(s) and held back {len(r['heldBack'])}: "
+              + "; ".join(f"{kind}: {names(qs, r['heldOut'])}" for kind, qs in sorted(kinds.items()))
+              + ("" if r["promoted"] else ". The set is still unscorable")
+              + ". The lines above say what each one needs.", file=sys.stderr)
         return CANNOT_RUN
-    if r.get("skipped") and args.promote and r["onModelAlone"] and r["allOnModel"]:
-        return 0  # what was asked is done: no golden here waits for a truth server
+    if r.get("skipped") and args.promote and r["goldens"]:
+        # What was asked is done: no golden here waits for a truth server.
+        print(f"{len(r['promoted'])} golden(s) promoted with no truth server: "
+              + ("none waited for it" if not r["promoted"] else
+                 f"{len(r['onModelAlone'])} rest on the published model alone, with no raw data check" if r["onModelAlone"]
+                 else "none of them holds a value to check on raw data")
+              + ". Goldens verified before were not derived again.", file=sys.stderr)
+        return 0
     if r.get("skipped"):
         if r.get("ledgerValidated"):
             print("No truth server, and none needed here: every value-bearing "
