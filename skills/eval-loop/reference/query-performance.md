@@ -47,6 +47,13 @@ change is meant, replay once with no `--baseline` to start a new record.
 
 `--target-version 1.1.0` pins a published version on every request.
 
+**Stopped part way** (a host that ends a command after ten minutes): each
+finished query's time is kept, and the same command with the same `--label`
+goes on from there. It starts over instead, and says why, when the model, its
+tables, the server, the queries or a setting changed, or the last time is over
+two hours old. Until every query is timed the folder has no `run.json`, so
+nothing reads it as a replay. `run.json`'s `continued` says when it went on.
+
 `run.json` records the package's `materialization` state at the start. **A
 reload unbinds the tables.** After any edit, `eval.py publish` publishes the
 package, runs the build and waits for it; time nothing before that. The

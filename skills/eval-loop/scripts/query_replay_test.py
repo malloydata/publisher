@@ -3,14 +3,17 @@
 comparison rule, and a whole replay against a stub server."""
 import argparse
 import contextlib
+import gc
 import http.server
 import io
 import json
 import pathlib
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import unittest.mock
 import urllib.error
@@ -763,6 +766,8 @@ class StubPublisher(http.server.BaseHTTPRequestHandler):
     status = None
     # Other GET routes a test serves: path -> (HTTP status, body).
     routes: dict = {}
+    # (text, event): a query that holds the text is answered only once the event is set.
+    hold: tuple | None = None
 
     def log_message(self, *a):
         pass
@@ -786,6 +791,8 @@ class StubPublisher(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         StubPublisher.bodies.append(body)
+        if StubPublisher.hold and StubPublisher.hold[0] in (body.get("query") or ""):
+            StubPublisher.hold[1].wait(30)
         if StubPublisher.fail:
             self.send_response(StubPublisher.fail if isinstance(StubPublisher.fail, int)
                                and not isinstance(StubPublisher.fail, bool) else 500)
@@ -997,8 +1004,8 @@ class Extracts(unittest.TestCase):
             self.assertEqual((len(sent), row["error_reason"]), (3, reason), reason)
 
 
-class Replay(unittest.TestCase):
-    """A whole replay, then a second one compared with it, against a stub server."""
+class ReplayBase(unittest.TestCase):
+    """A set of two queries and a stub server to replay them against."""
 
     def setUp(self):
         self.root = pathlib.Path(tempfile.mkdtemp())
@@ -1025,11 +1032,15 @@ class Replay(unittest.TestCase):
         with unittest.mock.patch.object(qr, "package_version", return_value={"id": "1.0.0"}), \
                 unittest.mock.patch.object(qr, "materialization_state", return_value=mat or {}), \
                 unittest.mock.patch.object(qr.publisher_rest, "package_identity",
-                                           return_value={"sourceContentSha": sha}), \
+                                           return_value={"sourceContentSha": sha} if sha else {}), \
                 contextlib.redirect_stdout(out):
             code = qr.main(["--set", str(self.set), *(["--from", run] if run else []), "--label", label,
                             "--publisher", self.url, *extra])
         return code, out.getvalue(), self.root / "w" / "runs" / label
+
+
+class Replay(ReplayBase):
+    """A whole replay, then a second one compared with it, against a stub server."""
 
     STALE = {"operationalState": "serving", "loadErrors": [
         {"environment": "e", "package": "other", "message": "not this one", "stale": True},
@@ -1388,6 +1399,139 @@ class Replay(unittest.TestCase):
         self.assertEqual(names[:2], ["1.2.0 (unpublished)", "1.1.0 (unpublished)"])
 
 
+
+
+class StoppedReplay(ReplayBase):
+    """A replay a host's time limit or a person kills: each finished timing is kept, the same command goes on
+    from it, and what is there until then is no run."""
+
+    def sent(self):
+        return [b["query"] for b in StubPublisher.bodies if "query" in b]
+
+    def stopped(self, label, **kw):
+        """A replay stopped on its second query, the first one timed."""
+        real = qr.time_one
+
+        def time_one(q, a, version):
+            if q["qid"] == "q2":
+                raise KeyboardInterrupt
+            return real(q, a, version)
+        with unittest.mock.patch.object(qr, "time_one", time_one), self.assertRaises(KeyboardInterrupt):
+            self.replay(label, **kw)
+        gc.collect()  # the stopped command's process would have ended, and its lock with it
+        del StubPublisher.bodies[:]
+        d = self.root / "w" / "runs" / label
+        self.assertEqual([x["row"]["qid"] for x in self.lines(d) if "row" in x], ["q1"])
+        return d
+
+    def lines(self, d):
+        return [json.loads(x) for x in (d / qr.UNFINISHED).read_text().splitlines()]
+
+    def test_a_killed_replay_keeps_its_timings_and_the_same_command_goes_on(self):
+        pkg = "/api/v0/environments/e/packages/p"
+        words = ["--set", str(self.set), "--from", "base", "--label", "perf-k", "--publisher", self.url]
+        d, go = self.root / "w" / "runs" / "perf-k", threading.Event()
+        del StubPublisher.bodies[:]
+        with unittest.mock.patch.dict(StubPublisher.routes, {pkg + "/status": (200, {"sourceContentSha": "s1"})}):
+            with unittest.mock.patch.object(StubPublisher, "hold", ("items", go)):
+                p = subprocess.Popen([sys.executable, str(HERE / "query_replay.py"), *words],
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                try:
+                    until = time.monotonic() + 30
+                    while not any("items" in q for q in self.sent()) and time.monotonic() < until:
+                        time.sleep(0.02)
+                finally:
+                    p.kill()
+                    p.wait()
+                    go.set()
+            self.assertEqual([x["row"]["qid"] for x in self.lines(d) if "row" in x], ["q1"])
+            # Half a replay is no run: nothing lists it, and it is no replay to compare with or replay from.
+            self.assertFalse((d / "run.json").exists() or (d / "results.jsonl").exists())
+            self.assertNotIn("perf-k", [r["run"] for r in ri.runs(self.root / "w")])
+            for flag in ("--baseline", "--from"):
+                with self.assertRaises(SystemExit) as e:
+                    qr.main([*(words[:2] if flag == "--from" else words[:4]), flag, "perf-k", "--publisher", self.url])
+                self.assertIn(f"Invalid {flag} 'perf-k'", str(e.exception))
+            del StubPublisher.bodies[:]
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(qr.main(words), 0)
+        self.assertIn("going on: 1 of 2 queries are timed already", out.getvalue())
+        self.assertFalse([q for q in self.sent() if "orders -> a" in q], "q1 is not timed again")
+        self.assertEqual([json.loads(x)["qid"] for x in (d / "results.jsonl").read_text().splitlines()], ["q1", "q2"])
+        self.assertEqual(json.loads((d / "rows" / "q1.json").read_text()), StubPublisher.rows)
+        self.assertEqual(json.loads((d / "summary.json").read_text())["total_ms"], 24)
+        meta = json.loads((d / "run.json").read_text())
+        self.assertEqual((meta["status"], [x["timed"] for x in meta["continued"]]), ("complete", [1]))
+        self.assertFalse((d / qr.UNFINISHED).exists())
+
+    def test_timings_of_another_model_workload_or_setting_are_put_aside(self):
+        cold = ("--cold",)
+        for i, (then, now, extra, why) in enumerate((
+                ({}, {"sha": "s2"}, (), "the model changed since"),
+                ({"mat": {"mode": "live"}}, {"mat": {"mode": "simulated"}}, (), "the tables changed since"),
+                ({"mat": {}}, {"mat": {"persistSources": ["orders"], "bound": True}}, (), "the tables changed since"),
+                ({}, {}, ("--only", "q1", "--only", "q2", "--repeats", "3"), "the settings changed since"),
+                ({}, {}, cold, "the settings changed since"),
+                ({}, {}, ("--only", "q1"), "the queries changed since"),
+                ({"sha": None}, {"sha": None}, (), "the server did not say which model"))):
+            with self.subTest(why, i=i):
+                d = self.stopped(f"perf-{i}", **then)
+                code, out, _ = self.replay(f"perf-{i}", *extra, **now)
+                self.assertEqual(code, 0)
+                self.assertIn(why, out)
+                self.assertTrue([q for q in self.sent() if "orders -> a" in q], "q1 is timed again")
+                self.assertTrue((d / "unfinished-1.jsonl").is_file())
+                self.assertNotIn("continued", json.loads((d / "run.json").read_text()))
+
+    def test_timings_hours_old_are_put_aside(self):
+        d = self.stopped("perf-old")
+        f = d / qr.UNFINISHED
+        f.write_text("".join(json.dumps({**x, **({"at": "2026-01-01T00:00:00Z"} if "at" in x else {})}) + "\n"
+                             for x in self.lines(d)))
+        self.assertIn("hours old", self.replay("perf-old")[1])
+
+    def test_a_server_that_does_not_say_its_model_now_is_refused_and_the_timings_kept(self):
+        for then, now in (({}, {"sha": None}), ({"mat": {"mode": "live"}}, {"mat": {}})):
+            with self.subTest(now):
+                label = f"perf-{len(then)}"
+                d = self.stopped(label, **then)
+                with self.assertRaises(SystemExit) as e:
+                    self.replay(label, **now)
+                self.assertIn("run the same command again once the server answers", str(e.exception))
+                e = None
+                gc.collect()
+                self.assertIn("going on: 1 of 2", self.replay(label, **then)[1])
+
+    def test_a_line_the_kill_cut_short_and_a_failed_query_are_asked_again(self):
+        d = self.stopped("perf-cut")
+        f = d / qr.UNFINISHED
+        bad = {**self.lines(d)[-1]["row"], "qid": "q2", "error": "HTTP 500", "median_ms": None}
+        f.write_text(f.read_text() + json.dumps({"at": qr.ledger.now(), "row": bad}) + "\n" + '{"at": "2026', )
+        code, out, _ = self.replay("perf-cut")
+        self.assertEqual(code, 0)
+        self.assertIn("going on: 1 of 2", out)
+        rows = [json.loads(x) for x in (d / "results.jsonl").read_text().splitlines()]
+        self.assertEqual([(r["qid"], r["error"]) for r in rows], [("q1", None), ("q2", None)])
+
+    def test_a_replay_still_running_is_never_joined_by_a_second(self):
+        d = self.stopped("perf-two")
+        first = qr.Unfinished(d)
+        with self.assertRaises(SystemExit) as e:
+            self.replay("perf-two")
+        self.assertIn("another command is replaying into", str(e.exception))
+        first.file.close()
+
+    def test_a_model_edited_while_the_replay_ran_is_no_result(self):
+        served = iter([{"sourceContentSha": "s1"}, {"sourceContentSha": "s2"}])
+        with unittest.mock.patch.object(qr, "package_version", return_value={"id": "1.0.0"}), \
+                unittest.mock.patch.object(qr, "materialization_state", return_value={}), \
+                unittest.mock.patch.object(qr.publisher_rest, "package_identity", side_effect=lambda *a: next(served)), \
+                contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as e:
+            qr.main(["--set", str(self.set), "--from", "base", "--label", "perf-e", "--publisher", self.url])
+        self.assertIn("the model of p changed while the replay ran", str(e.exception))
+        d = self.root / "w" / "runs" / "perf-e"
+        self.assertEqual(sorted(f.name for f in d.iterdir()), ["unfinished-1.jsonl"])
 
 
 class WorkloadRows(unittest.TestCase):

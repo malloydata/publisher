@@ -97,6 +97,15 @@ OUTPUT, in <workdir>/runs/<label>/ unless --out says otherwise:
   results.jsonl  one row per query
   rows/<qid>.json
   summary.json   p50, p95, total, slow queries, per source, and the comparison
+
+STOPPED PART WAY (a host that ends a command after ten minutes, a kill), nothing
+above is written: run.json comes last, and a folder without it is no run. Each
+finished query's row is in unfinished.jsonl, and the same command with the same
+--label goes on from there. It goes on only when the server, the model, its
+tables, the queries and the settings are the ones those rows were timed with and
+the last is under two hours old (Unfinished). Otherwise the rows are put aside
+and every query is timed again. run.json's `continued` says when it was taken up
+again. A query that failed is asked again.
 """
 from __future__ import annotations
 import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
@@ -1018,11 +1027,172 @@ def unlike_baseline(a: argparse.Namespace) -> str | None:
             f"Fix: replay with the baseline's settings, or replay the baseline again with these")
 
 
+# The timings of a replay that has not ended, in its folder.
+UNFINISHED = "unfinished.jsonl"
+# A replay is gone on with only this soon after its last timing: later, the data and the load on the warehouse may
+# have moved, and the first timings are no longer beside the last.
+CONTINUE_WITHIN_S = 2 * 3600
+
+
+def served_content(a: argparse.Namespace, version: dict[str, Any] | None) -> str | None:
+    """What tells the model the server answers with from any other: the pinned version's content hash, else the
+    package's, else a hash of its models' texts, each with the word that says which. None when the server says
+    none of them. Only two of one kind compare (another_model)."""
+    if (version or {}).get("contentHash"):
+        return f"version {version['contentHash']}"
+    sha = served_sha(a)
+    if sha:
+        return f"package {sha}"
+    try:
+        texts = publisher_rest.package_models(a.publisher, a.environment, a.package,
+                                              version=getattr(a, "target_version", None))
+    except Exception:  # noqa: BLE001 -- not known, and said so
+        return None
+    return ("texts " + hashlib.sha256(json.dumps(texts, sort_keys=True).encode()).hexdigest()
+            if texts and all(texts.values()) else None)
+
+
+def another_model(was: str | None, now: str | None) -> bool | None:
+    """Whether two served_content name two models; None when they cannot be compared."""
+    return was != now if was and now and was.split()[0] == now.split()[0] else None
+
+
+def timed_with(a: argparse.Namespace, queries: list[dict[str, Any]], version: dict[str, Any] | None,
+               mat: dict[str, Any], boot: str | None) -> dict[str, Any]:
+    """Everything a timing depends on that a later command could change, by the words a refusal says it in. Two
+    commands whose answers are equal time the same thing."""
+    tables = {k: mat[k] for k in ("persistSources", "refusedSources", "extractSources", "manifestBindingStatus",
+                                  "manifestEntryCount", "storageServeBindings", "mode", "notServing",
+                                  "latestMaterialization") if k in mat}
+    if "extracts" in mat:
+        tables["extracts"] = [[x.get(k) for k in ("source", "state", "generation")] for x in mat["extracts"]]
+    out = {"model": served_content(a, version), "server start": boot, "tables": tables,
+           "server": ledger.public_url(a.publisher), "package version": [a.environment, a.package, (version or {}).get("id")],
+           "queries": hashlib.sha256(json.dumps(queries, sort_keys=True, default=str).encode()).hexdigest(),
+           "settings": {"repeats": a.repeats, "cold": getattr(a, "cold", False) is True, "timeout": a.timeout,
+                        "as_of": getattr(a, "as_of", None), "time_field": getattr(a, "time_field", None) or []},
+           "replay script": hashlib.sha256(b"".join(pathlib.Path(f).read_bytes() for f in (
+               __file__, measure_replay.__file__))).hexdigest()}
+    return json.loads(json.dumps(out, default=str))
+
+
+class Unfinished:
+    """The timings of a replay that has not ended, one line each as its query finishes, so a command that is killed
+    loses only the query it was on. The first line is what they were timed with (timed_with). One command at a time
+    writes them: a host may end a command and leave the replay it started running."""
+
+    def __init__(self, out: pathlib.Path):
+        self.out, self.path = out, out / UNFINISHED
+        self.started, self.continued = ledger.now(), []
+        out.mkdir(parents=True, exist_ok=True)
+        self.open()
+        if (out / "run.json").exists():
+            self.file.close()
+            raise SystemExit(holds_a_run(out, ["run.json"]))
+
+    def open(self) -> None:
+        import fcntl
+        self.file = self.path.open("a+b")
+        try:
+            fcntl.flock(self.file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            self.file.close()
+            raise SystemExit(f"Refused: another command is replaying into {self.out} now, perhaps one a time limit "
+                             f"left running. Fix: wait until it writes run.json, or stop it and run this again") from None
+
+    def write(self, line: dict[str, Any]) -> None:
+        self.file.write(json.dumps(line, default=str).encode() + b"\n")
+        self.file.flush()
+        os.fsync(self.file.fileno())
+
+    def add(self, row: dict[str, Any]) -> None:
+        self.write({"at": ledger.now(), "row": row})
+
+    def read(self) -> list[dict[str, Any]]:
+        """The whole lines. One a kill cut short is taken off the file."""
+        self.file.seek(0)
+        lines, good = [], 0
+        for raw in self.file.read().splitlines(keepends=True):
+            try:
+                if not raw.endswith(b"\n"):
+                    break
+                lines.append(json.loads(raw))
+            except ValueError:
+                break
+            good += len(raw)
+        self.file.truncate(good)
+        return lines
+
+    def put_aside(self) -> pathlib.Path:
+        k = 1
+        while (to := self.out / f"unfinished-{k}.jsonl").exists():
+            k += 1
+        self.path.rename(to)
+        self.file.close()
+        return to
+
+    def go_on(self, now: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        """The rows to keep, by qid: those with no error, when they were timed with what `now` is."""
+        lines = self.read()
+        rows = {x["row"]["qid"]: x["row"] for x in lines if "row" in x}
+        if rows:
+            was, last = lines[0]["timed_with"], max(x["at"] for x in lines if "row" in x)
+            why = self.not_these(was, now, last)
+            if why:
+                print(f"! {len(rows)} timings a stopped replay left here are not used: {why}. They are in "
+                      f"{self.put_aside()}. Every query is timed again", flush=True)
+                self.open()
+                rows = {}
+        if not rows:
+            self.file.truncate(0)
+            self.write({"timed_with": now, "started": self.started})
+            return {}
+        kept = {q: r for q, r in rows.items() if not r.get("error")}
+        self.started = lines[0]["started"]
+        self.continued = [x["continued"] for x in lines if "continued" in x] + [{"at": ledger.now(), "timed": len(kept)}]
+        self.write({"continued": self.continued[-1]})
+        return kept
+
+    def not_these(self, was: dict[str, Any], now: dict[str, Any], last: str) -> str | None:
+        """Why rows timed with `was` cannot stand beside ones timed `now`, or None. What the server said then and
+        does not say now is refused and nothing is put aside: it may only be busy."""
+        if was["model"] is None:
+            return "the server did not say which model it served, so another may answer now"
+        differ = [k for k in was if k not in ("model", "tables") and None not in (was[k], now[k]) and was[k] != now[k]]
+        moved = another_model(was["model"], now["model"])
+        if moved:
+            differ.insert(0, "model")
+        both = was["tables"].keys() & now["tables"].keys()
+        if any(was["tables"][k] != now["tables"][k] for k in both) or now["tables"].keys() - both:
+            differ.append("tables")
+        if differ:
+            return f"the {' and the '.join(differ)} changed since they were timed"
+        age = (datetime.datetime.now(datetime.timezone.utc)
+               - datetime.datetime.fromisoformat(last.replace("Z", "+00:00"))).total_seconds()
+        if age > CONTINUE_WITHIN_S:
+            return f"the last is {age / 3600:.1f} hours old, and the data or the warehouse's load may have moved"
+        silent = [k for k in was if k != "model" and was[k] is not None and now[k] is None]
+        silent += ["model"] if moved is None else []
+        if silent or was["tables"].keys() - both:
+            raise SystemExit(f"Refused: the server does not say its {' and its '.join(silent or ['tables'])} now, so "
+                             f"nothing shows that the timings in {self.path} are of what it serves. They are kept. "
+                             f"Fix: run the same command again once the server answers, or pass a new --label to time "
+                             f"every query again")
+        return None
+
+    def done(self) -> None:
+        self.path.unlink(missing_ok=True)
+        self.file.close()
+
+
+def holds_a_run(out: pathlib.Path, files: list[str]) -> str:
+    return f"{out} already holds a run ({', '.join(files)}). Fix: pass a new --label or --out."
+
+
 def replay(a: argparse.Namespace, cfg: config.Config) -> int:
     held = [f for f in ("run.json", "results.jsonl") if (a.out / f).exists()]
-    if held:
-        raise SystemExit(f"{a.out} already holds a run ({', '.join(held)}). "
-                         "Fix: pass a new --label or --out.")
+    if held and ("run.json" in held or not (a.out / UNFINISHED).exists()):
+        raise SystemExit(holds_a_run(a.out, held))
     if a.baseline and unlike_baseline(a):
         raise SystemExit(unlike_baseline(a))
     # Before anything is timed: a stale package answers from an older model,
@@ -1096,15 +1266,23 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
               + ". An extract never answers live, so each query on one fails (EXTRACT_AWAITING_BUILD "
                 "until it is built). Build first unless that refusal is what you mean to measure.",
               flush=True)
-    a.out.mkdir(parents=True, exist_ok=True)
-    started = ledger.now()
+    now = timed_with(a, queries, version, mat, served_model.get("bootId"))
+    unfinished = Unfinished(a.out)
+    kept = unfinished.go_on(now)
+    print(f"[{a.label}] " + (f"going on: {len(kept)} of {len(queries)} queries are timed already" if kept else
+                             f"each timing is kept as it finishes. If this is stopped, run the same command with "
+                             f"--label {a.label} to go on"), flush=True)
     rows = []
     for i, q in enumerate(queries, 1):
         q["tags"] = tags.get(q["qid"], q.get("tags") or [])
-        row = time_one(q, a, vid)
+        row = kept.get(q["qid"]) or time_one(q, a, vid)
         row["slow"] = bool(a.budget_ms and row.get("median_ms") is not None
                            and row["median_ms"] > a.budget_ms)
         rows.append(row)
+        if q["qid"] in kept:
+            row["tags"] = q["tags"]
+            continue
+        unfinished.add(row)
         print(f"[{a.label}] {i}/{len(queries)} {q['qid'][:40]:40s} "
               + (f"ERROR {row['error'][:60]}" if row.get("error")
                  else f"{'no rows':>12s}  not timed" if row.get("empty")
@@ -1117,7 +1295,13 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
     other = pin_rules.other_server(a.publisher, served_model.get("bootId"), model_status(
         a.publisher, a.environment, a.package, getattr(a, "target_version", None)).get("bootId"))
     if other:
+        unfinished.put_aside()
         raise SystemExit(f"stopped: {other}")
+    if another_model(now["model"], served_content(a, version)):
+        unfinished.put_aside()
+        raise SystemExit(f"stopped: the model of {a.package} changed while the replay ran, so some timings are of "
+                         f"another model. Nothing of this run is recorded as a result. Fix: run it again, and change "
+                         f"no model file until it ends")
     count_calls: dict[str, Any] = {}
     counted = source_rows(a, rows, vid, count_calls)
     settle_empty(rows, counted)
@@ -1167,7 +1351,7 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
     answered = answering_version(a.publisher, a.environment, a.package)
     pins: dict[str, Any] = {
         "runId": a.out.name, "label": a.label, "target": "local", "answererModel": None,
-        "phase": PHASE, "started": started, "status": status,
+        "phase": PHASE, "started": unfinished.started, "status": status,
         "packageVersion": version, "fromRun": origin.name,
         # What the server says it served (a hash over every model file), so a
         # later run can tell the same model from another when no version
@@ -1209,13 +1393,17 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         pins["slice"] = picked or {"name": "only", "qids": sorted(set(a.only))}
     if a.queries:
         pins["mode"] = "workload"
-    pin_rules.write_pins(a.out, pins)
+    if unfinished.continued:
+        pins["continued"] = unfinished.continued
+    # run.json last: until it is there the folder is no run, whatever else a kill left in it.
     (a.out / "rows").mkdir(exist_ok=True)
     for r in rows:
         (a.out / "rows" / f"{r['qid']}.json").write_text(json.dumps(r.pop("rows", []), indent=1,
                                                                     default=str))
     ledger.write_events(a.out / "results.jsonl", rows)
     (a.out / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
+    pin_rules.write_pins(a.out, pins)
+    unfinished.done()
 
     s = summary
     base = (version or {}).get("baseVersion")

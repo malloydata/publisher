@@ -362,6 +362,9 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 "bootId",
                 # A latency replay's workload file, hashed: what it timed.
                 "workloadSha",
+                # A replay that was stopped and gone on with: each time it was
+                # taken up again, and how many queries were timed by then.
+                "continued",
                 # The questions with no usable route on the served model
                 # version, from the answer run's routes lint. `staleEntityNames`
                 # is what a run before the routes wrote in its place; no run
