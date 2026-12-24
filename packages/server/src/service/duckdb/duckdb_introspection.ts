@@ -96,8 +96,10 @@ export const DUCKLAKE_FUNCTION_PREFIX = "ducklake_";
  * own reads, and read them back), or that run SQL taken from text the gate
  * cannot see through (`query`, `query_table`, `json_execute_serialized_sql`,
  * `json_serialize_plan` and MotherDuck's `try_bind`, which plan or bind it,
- * `import_database`). Checked against `duckdb_functions()` on 1.5.5 with
- * json, icu, excel, ducklake and httpfs loaded.
+ * `import_database`), or that change the parser of the whole instance
+ * (`enable_peg_parser`, `disable_peg_parser`). Checked against
+ * `duckdb_functions()` on 1.5.5 with json, icu, excel, ducklake and httpfs
+ * loaded.
  *
  * Refused wherever the name appears as a word (in code, a comment, a string
  * literal, at any depth): none is a plausible column or table name, so the
@@ -128,6 +130,8 @@ const STATEMENT_REFUSED_NAMES: ReadonlySet<string> = new Set([
    "json_serialize_plan",
    "try_bind",
    "import_database",
+   "enable_peg_parser",
+   "disable_peg_parser",
 ]);
 
 /** Refused only as a call: a column or alias named `query` is common. */

@@ -26,6 +26,7 @@ const CALLS: [string, string][] = [
    ["bigquery_scan", "SELECT * FROM system.main.bigquery_scan('p.d.t')"],
    ["mysql_query", "SELECT (SELECT 1 FROM mysql_query('m', 'SELECT 1'))"],
    ["get_md_token", "SELECT * FROM get_md_token()"],
+   ["enable_peg_parser", "SELECT * FROM enable_peg_parser()"],
 ];
 /** `sql` as a Malloy source on the package's own DuckDB connection. */
 const source = (sql: string) => `duckdb.sql("""${sql}""")`;

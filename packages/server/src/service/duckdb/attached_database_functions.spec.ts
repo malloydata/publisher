@@ -90,6 +90,14 @@ describe("raw SQL calling an attached database's extension functions", () => {
       await expect(check(sql)).rejects.toThrow(`may not name '${name}'`);
    });
 
+   // They change the parser of the whole instance.
+   it.each([
+      ["enable_peg_parser", "SELECT * FROM enable_peg_parser()"],
+      ["disable_peg_parser", 'FROM main."Disable_PEG_Parser" /* c */ ()'],
+   ])("refuses %s: %p", async (name, sql) => {
+      await expect(check(sql)).rejects.toThrow(`may not name '${name}'`);
+   });
+
    it.each([
       "SELECT * FROM bigquery_prod.sales.orders",
       "SELECT snowflake_id, md_user, mysql_host FROM lake.main.orders",
@@ -109,6 +117,8 @@ describe("raw SQL calling an attached database's extension functions", () => {
       "CALL bigquery_execute('p', 'SELECT 1')",
       "CALL mysql_execute('m', 'SELECT 1')",
       "CALL try_bind('SELECT 1')",
+      "CALL enable_peg_parser()",
+      "PRAGMA disable_peg_parser",
       "PRAGMA print_md_token",
       "PRAGMA md_connect",
    ])("a locked instance refuses %p", (sql) => {
