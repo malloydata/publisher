@@ -66,6 +66,20 @@ describe("unavailableMacs", () => {
       macs(job(WIN), job(MAC, failed), job(MAC, { ...lost, run_attempt: 2 })),
     ).toEqual([]);
   });
+  it("names a Mac that got no machine after it last passed, whatever came before the pass", () => {
+    const tries = (...overs: object[]) =>
+      macs(
+        job(WIN),
+        ...overs.map((o, i) => job(MAC, { ...o, run_attempt: i + 1 })),
+      );
+    expect(tries(failed, {}, lost)).toEqual([MAC]);
+    expect(tries(failed, {}, queued)).toEqual([MAC]);
+    expect(tries(failed, lost, {}, lost)).toEqual([MAC]);
+    expect(tries({}, failed, lost)).toEqual([]);
+    expect(tries(failed, lost, lost)).toEqual([]);
+    expect(tries({}, { conclusion: "cancelled" }, lost)).toEqual([]);
+    expect(tries(lost, {}, failed)).toEqual([]);
+  });
   it("names none when a Windows job never started, failed, or is not there", () => {
     for (const over of [lost, queued, failed, { conclusion: "skipped" }])
       expect(macs(job(WIN, over), job(MAC, lost))).toEqual([]);
@@ -99,7 +113,11 @@ describe("macsToSkip", () => {
     title?: string;
     /** The commit whose workflow files it ran; default: the one it tested. */
     ran?: string;
+    /** The hour its last attempt ended; default: its id. */
+    ended?: number;
+    status?: string;
   };
+  const hour = (n: number) => new Date(Date.UTC(2026, 11, 1, n)).toISOString();
   /** `history`: the commits before `sha`; `notes`: the annotations of a job by id. */
   const gh =
     (runs: Run[], history: string[] = [older], notes: string[] = []) =>
@@ -110,8 +128,14 @@ describe("macsToSkip", () => {
       if (at.includes("/annotations")) return rows(notes);
       if (at.includes("/compare/")) {
         const [base, head] = at.split("/compare/")[1].split("...");
-        expect([sha, "main"]).toContain(head);
-        const line = head === "main" ? [...history, onMain] : history;
+        expect([sha, "main", ...history]).toContain(head);
+        // `history` is oldest first.
+        const line =
+          head === "main"
+            ? [...history, onMain]
+            : head === sha
+              ? history
+              : history.slice(0, history.indexOf(head) + 1);
         return line.includes(base) ? "ahead\n" : "diverged\n";
       }
       const file = /workflows\/([^/]+)\/runs\?event=(\w+)/.exec(at);
@@ -125,11 +149,16 @@ describe("macsToSkip", () => {
               title: r.title ?? `Release gates on ${r.sha}`,
               sha: r.ran ?? r.sha,
               branch: r.branch ?? "main",
+              status: r.status ?? "completed",
+              updated_at: hour(r.ended ?? r.id),
             })),
         );
       }
       const id = Number(/runs\/(\d+)\/jobs/.exec(at)![1]);
-      return rows(runs.find((r) => r.id === id)!.jobs);
+      const r = runs.find((r) => r.id === id)!;
+      return rows(
+        r.jobs.map((j) => ({ completed_at: hour(r.ended ?? r.id), ...j })),
+      );
     };
   const now: Run = { id: 9, sha, jobs: [job(WIN), job(MAC, lost)] };
   const skip = (runs: Run[], over: object = {}, ...rest: string[][]) =>
@@ -157,6 +186,74 @@ describe("macsToSkip", () => {
     // A run in between that got no machine says nothing.
     expect(skip([before(8, lost), before(7, failed)])).toEqual([]);
     expect(skip([before(8, {}), before(7, failed)])).toEqual([P + MAC]);
+  });
+  it("lets the run's own earlier attempt clear a failure before it, never one after it", () => {
+    const own = (more: Partial<Run> = {}, first: object = {}): Run => ({
+      ...now,
+      jobs: [job(WIN), job(MAC, first), job(MAC, { ...lost, run_attempt: 2 })],
+      ...more,
+    });
+    const read = (mine: Run, ...runs: Run[]) =>
+      skip([], { gh: gh([mine, ...runs]) });
+    expect(read(own(), before(8, failed))).toEqual([P + MAC]);
+    expect(read(own({}, lost), before(8, failed))).toEqual([]);
+    expect(read(own(), before(10, failed), before(8, {}))).toEqual([]);
+    // Its pass counts only when its workflow files were reviewed.
+    expect(read(own({ ran: edited }), before(8, failed))).toEqual([]);
+  });
+  it("goes by when each job ran, not by the run's number: an old run can be rerun", () => {
+    const at = (n: number) => ({ completed_at: hour(n) });
+    const own: Run = {
+      ...now,
+      ended: 20,
+      jobs: [
+        job(WIN),
+        job(MAC, at(10)),
+        job(MAC, { ...lost, run_attempt: 2, ...at(20) }),
+      ],
+    };
+    const read = (...runs: Run[]) => skip([], { gh: gh(runs) });
+    const rerun = (over: object, n: number, more: Partial<Run> = {}) =>
+      before(8, { ...over, ...at(n) }, { ended: n, ...more });
+    // Its failure came after this run's own pass, or before it.
+    expect(read(own, rerun(failed, 12))).toEqual([]);
+    expect(read(own, rerun(failed, 9))).toEqual([P + MAC]);
+    // Still going, whatever its last update says.
+    expect(
+      read(own, rerun(failed, 12, { ended: 5, status: "in_progress" })),
+    ).toEqual([]);
+    // The same between two earlier runs of one commit, both ways.
+    const seven = (over: object, n: number) =>
+      before(7, { ...over, ...at(n) }, { ended: n });
+    expect(read(now, rerun({}, 8), seven(failed, 12))).toEqual([]);
+    expect(read(now, rerun(failed, 8), seven({}, 12))).toEqual([P + MAC]);
+    // A result with no time never clears, and always holds.
+    const none = { completed_at: null };
+    expect(read(now, before(8, none), before(7, failed))).toEqual([]);
+    expect(
+      read(now, before(8, {}), before(7, { ...failed, ...none }, { ended: 8 })),
+    ).toEqual([]);
+  });
+  it("lets a pass clear only failures of its own commit or one before it", () => {
+    const first = "d".repeat(40);
+    const line = [first, older];
+    const on = (id: number, commit: string, over: object, n: number) =>
+      before(id, { ...over, completed_at: hour(n) }, { sha: commit, ended: n });
+    const read = (...runs: Run[]) => skip(runs, {}, line);
+    // The older commit rerun, to see whether the failure is new.
+    expect(read(on(8, older, failed, 8), on(7, first, {}, 12))).toEqual([]);
+    // The older commit in a new run.
+    expect(read(on(7, older, failed, 7), on(8, first, {}, 8))).toEqual([]);
+    // Also when that pass is read first and an earlier one covers the commit.
+    expect(
+      read(on(8, older, failed, 8), on(7, first, {}, 12), on(6, older, {}, 6)),
+    ).toEqual([]);
+    expect(read(on(8, first, failed, 8), on(7, older, {}, 12))).toEqual([
+      P + MAC,
+    ]);
+    expect(
+      read(on(8, older, failed, 8), on(7, first, {}, 12), on(6, older, {}, 10)),
+    ).toEqual([P + MAC]);
   });
   it("reads the branch's own runs of the suite too", () => {
     const jobs = [{ ...job(MAC, failed), name: CROSS + MAC }];
@@ -189,6 +286,15 @@ describe("macsToSkip", () => {
         ).toEqual([]);
     // main's head is reviewed, and can be newer than the commit it gates.
     expect(skip([before(8, {}, { ran: onMain }), failure])).toEqual([P + MAC]);
+    // Nor does its own rerun clear a failure in such a run.
+    const attempts = [
+      job(WIN),
+      job(MAC, { ...failed, completed_at: "2026-12-01T01:00:00Z" }),
+      job(MAC, { run_attempt: 2 }),
+    ];
+    const twice = (ran: string) => before(8, {}, { ran, jobs: attempts });
+    expect(skip([twice(edited)])).toEqual([]);
+    expect(skip([twice(older)])).toEqual([P + MAC]);
     // A failure needs no such proof.
     expect(skip([before(8, failed, { sha, ran: edited })])).toEqual([]);
     // For a pull request, only its reviewed head.
