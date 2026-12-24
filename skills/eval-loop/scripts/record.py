@@ -4380,6 +4380,7 @@ def served_guards(a, st: State, role: str) -> None:
             print(f"# the served {target} differs from its published version only in descriptions, which change no "
                   f"query's time: {', '.join(a.described)}. The replay's run.json records it", file=sys.stderr)
             return
+        differ = differ or (["files its published surface hides"] if a.described is None else [])
     if differ:
         raise Refused(f"the served {target} is not its published version: {', '.join(differ)} differ. A chat "
                       f"takes over any open draft, so these may be someone else's unmerged edits.",
@@ -8549,40 +8550,23 @@ def replay_label(a, st: State, role: str, cid: str, workload, extra: list[str]) 
 
 
 def replay_command(a, st: State, words: list[str], label: str, said: str) -> tuple[int, int]:
-    """Run one replay; its exit code and step. A replay that wrote its run.json before the command that began it was
-    killed is taken as it is, when the server still serves the model it timed. One of another model is no
-    measurement of this one: it is moved to set-aside/ and the replay is run."""
+    """Run one replay; its exit code and step. query_replay finds what an earlier command left under the label,
+    a replay stopped part way or one that ended, and uses its timings or times every query again (its `unusable`).
+    R asks for it each time and judges nothing itself. replay_recorded ends that."""
     run = run_dir(a, label)
-    steps = record_io.read_rows(pathlib.Path(a.out), "step", workflow_run_id=st.wf, run_id=label)
-    if steps and run.is_dir():
-        end_interrupted(a, st, steps, file_time(max((f for f in run.iterdir() if f.is_file()), default=run,
-                                                    key=lambda f: f.stat().st_mtime)))
-    if (run / "run.json").is_file():
-        import config
-        cfg, meta = config.load(a.set_dir), json.loads((run / "run.json").read_text())
-        now_ = identity_or_none(cfg.model_publisher(), cfg.get("model", "environment"), meta.get("package")) or {}
-        if meta.get("packageSha") and meta["packageSha"] == now_.get("sourceContentSha"):
-            print(f"# {label} had ended when its command was stopped: it is recorded now, and nothing is timed "
-                  f"again", file=sys.stderr)
-            try:
-                blocked = (json.loads((run / "summary.json").read_text()).get("compare") or {}).get("blocked")
-            except (OSError, ValueError):
-                blocked = True
-            rc, seq = int(bool(blocked) or replay_status(run) != "complete"), st.next_seq()
-            status, reason = loop_rules.command_status(rc)
-            write_step(a, st, seq, "started", st.task(), command=True, run_id=label, label=said)
-            write_step(a, st, seq, "ended", st.task(), command=True, status=status, reason=reason, run_id=label,
-                       label=said)
-            return rc, seq
-        aside, k = workdir(a) / "set-aside", 1
-        aside.mkdir(parents=True, exist_ok=True)
-        while (aside / f"{label}-{k}").exists():
-            k += 1
-        run.rename(aside / f"{label}-{k}")
-        print(f"# {label} had ended when its command was stopped, and nothing shows the server still serves the "
-              f"model it timed: moved to {aside / f'{label}-{k}'} and run again", file=sys.stderr)
-    rc, _, seq = command_step(a, st, words, run_id=label, label=said)
+    files = [f for f in run.iterdir() if f.is_file()] if run.is_dir() else []
+    end_interrupted(a, st, record_io.read_rows(pathlib.Path(a.out), "step", workflow_run_id=st.wf, run_id=label),
+                    file_time(max(files, key=lambda f: f.stat().st_mtime)) if files else None)
+    rc, _, seq = command_step(a, st, [*words, "--until-recorded"], run_id=label, label=said)
     return rc, seq
+
+
+def replay_recorded(a, st: State, *labels: str) -> None:
+    """The replay the last command began is recorded: the next command makes one of its own."""
+    st.pop("replaying", None)
+    st.save()
+    for label in labels:
+        (run_dir(a, label) / "timings.jsonl").unlink(missing_ok=True)
 
 
 def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: list[str]) -> int:
@@ -8678,7 +8662,7 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
     base_name = pathlib.Path(base).name if base else None
     sc = record_measurement(a, st, run, seq, "latency", role, cand, cid, base=base_name,
                             workload=str(workload))["scorecard"]
-    st.pop("replaying", None)
+    replay_recorded(a, st, label, f"{label}b")
     # The confirm's Comparison is stored whatever the run's status: the app
     # shows each query before and with the candidate.
     beside_pkg = bool(getattr(a, "baseline_package", None) or getattr(a, "baseline_version", None))
@@ -9101,8 +9085,6 @@ def side_by_side_baseline(a, st: State, label: str, workload: pathlib.Path, extr
     return its label for the confirm replay to compare with. None when it
     could not be measured."""
     blabel = f"{label}b"
-    if (st.get("replaying") or {}).get("base") == blabel:
-        return blabel  # recorded by the command that was killed after it
     # The flags after `--` name the candidate's package or version when it is
     # served apart; the baseline is never replayed there.
     words = ["EVAL", "query-replay", "--set", str(a.set_dir), "--queries", str(workload), "--label", blabel,
@@ -9117,16 +9099,18 @@ def side_by_side_baseline(a, st: State, label: str, workload: pathlib.Path, extr
         print(f"# the baseline replay of {what} did not complete (exit {rc}); the confirm was not replayed",
               file=sys.stderr)
         return None
+    started = json.loads((run / "run.json").read_text()).get("started")
+    if started and (st.get("replaying") or {}).get("base") == started:
+        return blabel  # the command that was killed after it recorded it
     record_measurement(a, st, run, seq, "latency", "baseline", None, "")
     if replay_status(run) != "complete":
         st["incomplete_replays"] = [*(st.get("incomplete_replays") or []), blabel]
         print(f"# the baseline replay {blabel} of {what} is {replay_status(run)}: it is kept as a run and is no "
               f"baseline; the confirm was not replayed. Fix what its first error names, then run the command "
               f"again.", file=sys.stderr)
-        st.pop("replaying", None)
-        st.save()
+        replay_recorded(a, st, blabel)
         return None
-    st["replaying"]["base"] = blabel
+    st["replaying"]["base"] = started
     st.save()
     return blabel
 

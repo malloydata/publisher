@@ -63,7 +63,8 @@ can build and confirm a candidate here (`../reference/optimizing-locally.md`,
    measure --confirm <candidate>`: it compares with the candidate's baseline
    and decides by the latency keep rule (`../reference/latency-concepts.md`).
    - Stopped by a time limit: run the same command again, as often as it
-     takes. It goes on from the queries already timed.
+     takes. It goes on from the queries already timed, and a query that needs
+     longer than one command gets is recorded as failed.
    - A query whose source's row count moved between the replays is set
      aside. To settle it, replay the baseline and the candidate together,
      right after a refresh.

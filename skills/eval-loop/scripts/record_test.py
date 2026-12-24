@@ -8996,19 +8996,17 @@ class KilledReplayTest(Base):
             if how == "part":
                 fake.calls.append(list(words))
                 d = pathlib.Path(words[words.index("--out") + 1])
-                d.mkdir(parents=True)
-                (d / "unfinished.jsonl").write_text("{}\n")
+                d.mkdir(parents=True, exist_ok=True)
+                (d / "timings.jsonl").write_text("{}\n")
                 raise KeyboardInterrupt
             got = fake(words, *args, **kw)
+            if words[:2] == ["EVAL", "query-replay"]:
+                (pathlib.Path(words[words.index("--out") + 1]) / "timings.jsonl").write_text("{}\n")
             if how == "whole":
                 raise KeyboardInterrupt
             return got
         record.call = call
-        self.fake.replay_meta = {"packageSha": "s1"}
-        self.served = {"sourceContentSha": "s1"}
-        guard = mock.patch.object(record, "identity_or_none", lambda *a: self.served)
-        guard.start()
-        self.addCleanup(guard.stop)
+        self.fake.replay_meta = {"started": "2026-12-24T01:00:00Z"}
 
     def killed(self, *how, words=("measure",)):
         self.kill = list(how)
@@ -9040,36 +9038,62 @@ class KilledReplayTest(Base):
         self.R("measure", "--", "--repeats", "5")
         self.assertEqual(self.labels(), [f"l-{wf}-1", f"l-{wf}-2"])
 
-    def test_a_replay_that_had_ended_is_recorded_and_not_timed_again(self):
+    def test_a_replay_that_had_ended_is_asked_for_again_under_its_label_and_recorded_once(self):
+        """query_replay alone says whether its timings may be used (query_replay_test.StoppedReplay). R took one with
+        the served content's hash alone: weeks old, or of a workload changed since."""
         self.R("begin", "--task", "measure-latency", "--target", TARGET)
         wf = self.state()["workflow"]
-        self.fake.replay_summary = {"queries": 3}
         self.killed("whole")
         self.assertEqual(self.R("measure")[0], 0)
-        self.assertEqual(self.labels(), [f"l-{wf}-1"])
+        self.assertEqual(self.labels(), [f"l-{wf}-1"] * 2)
+        self.assertTrue(all("--until-recorded" in c for c in self.fake.calls if c[:2] == ["EVAL", "query-replay"]))
         self.assertEqual([r["run_id"] for r in self.rows("opt_measurement__")], [f"l-{wf}-1"])
-        # One of a model the server no longer serves is no measurement of this one.
-        self.killed("whole")
-        self.served = {"sourceContentSha": "s2"}
-        self.assertEqual(self.R("measure")[0], 0)
-        self.assertEqual(self.labels()[-2:], [f"l-{wf}-2"] * 2)
-        self.assertTrue((self.work / "set-aside" / f"l-{wf}-2-1" / "run.json").is_file())
+        self.assertFalse((self.work / "runs" / f"l-{wf}-1" / "timings.jsonl").exists(), "recorded: it is of no more use")
 
-    def test_a_confirm_killed_after_the_baseline_beside_it_does_not_replay_that_again(self):
+    def test_the_step_of_a_killed_replay_whose_folder_is_gone_is_ended(self):
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        self.killed("part")
+        shutil.rmtree(self.work / "runs")
+        self.assertEqual(self.R("measure")[0], 0)
+        steps = [r["event"] for r in self.rows("opt_step__") if r["run_id"]]
+        self.assertEqual(sorted(steps), ["ended", "ended", "started", "started"])
+
+    def confirm_begun(self):
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         wf = self.state()["workflow"]
         self.R("measure"), self.R("measure")
         self.options("fastest")
         self.R("candidate", "--option", "fastest", "--title", "store the source")
         self.R("predict", "--metric", "p95_ms", "--before", "2600", "--after", "300", "--basis", "predicted")
-        confirm = ("measure", "--confirm", f"{wf}_c1", "--baseline-package", "untouched")
+        return wf, ("measure", "--confirm", f"{wf}_c1", "--baseline-package", "untouched")
+
+    def beside(self, wf):
+        return [r["started_at"][:19] for r in self.rows("opt_measurement__") if r["run_id"].startswith(f"l-{wf}-3b")]
+
+    def test_a_baseline_beside_a_killed_confirm_is_asked_for_again_and_recorded_once(self):
+        wf, confirm = self.confirm_begun()
         self.killed(None, "part", words=confirm)
+        self.assertEqual(len(self.beside(wf)), 1)
         self.R(*confirm)
-        self.assertEqual(self.labels()[2:], [f"l-{wf}-3b", f"l-{wf}-3", f"l-{wf}-3"])
+        self.assertEqual(self.labels()[2:], [f"l-{wf}-3b", f"l-{wf}-3"] * 2)
+        self.assertEqual(len(self.beside(wf)), 1)
+        for x in ("3", "3b"):
+            self.assertFalse((self.work / "runs" / f"l-{wf}-{x}" / "timings.jsonl").exists())
         # A baseline beside it that did not finish is asked again under a new name, never taken as it is.
-        self.fake.replay_meta = {"packageSha": "s1", "status": "incomplete"}
+        self.fake.replay_meta = {"status": "incomplete"}
         self.R(*confirm), self.R(*confirm)
         self.assertEqual(self.labels()[-2:], [f"l-{wf}-4b", f"l-{wf}-5b"])
+
+    def test_a_baseline_beside_it_that_was_timed_again_is_the_one_recorded_and_compared_with(self):
+        """R took the first baseline by its name: of any age, of a changed model, and with its folder gone, when
+        every later confirm failed the same way."""
+        wf, confirm = self.confirm_begun()
+        self.killed(None, "part", words=confirm)
+        shutil.rmtree(self.work / "runs")
+        self.fake.replay_meta = {"started": "2026-12-24T05:00:00Z"}  # query_replay timed every query again
+        self.assertEqual(self.R(*confirm)[0], 0)
+        self.assertEqual(self.labels()[-2:], [f"l-{wf}-3b", f"l-{wf}-3"])
+        self.assertEqual({x.replace(" ", "T") for x in self.beside(wf)}, {"2026-12-24T01:00:00", "2026-12-24T05:00:00"})
 
 
 class BatchedLoadTest(Base):

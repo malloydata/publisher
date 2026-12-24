@@ -49,9 +49,12 @@ change is meant, replay once with no `--baseline` to start a new record.
 
 **Stopped part way** (a host that ends a command after ten minutes): each
 finished query's time is kept, and the same command with the same `--label`
-goes on from there. It starts over instead, and says why, when the model, its
-tables, the server, the queries or a setting changed, or the last time is over
-two hours old. Until every query is timed the folder has no `run.json`, so
+goes on from there. It asks the queries it had not reached first. One that
+failed is asked once more after them. One that no command had time to finish is
+kept as failed, so the replay always ends. It starts over instead, and says why,
+when the model was edited or loaded again, or its tables, the server, the
+queries or a setting changed, or the last time is over two hours old. A replay
+whose model or tables change before it ends records nothing. Until every query is timed the folder has no `run.json`, so
 nothing reads it as a replay. `run.json`'s `continued` says when it went on.
 
 `run.json` records the package's `materialization` state at the start. **A
