@@ -928,6 +928,7 @@ describe("service/package/package", () => {
             "boundManifestDigest",
             "servedRevision",
             "sourceContentSha",
+            "contentHash",
          ]) {
             expect(metadata).not.toHaveProperty(field);
          }
@@ -941,9 +942,17 @@ describe("service/package/package", () => {
             name: "testPackage",
             secureGivens: [{ name: "X", type: "string", modelPaths: [] }],
             buildPlan: null,
+            sourceContentSha: "abc",
+            contentHash: "the hash of the version read before",
          } as never);
-         expect(pkg.getPackageMetadata()).not.toHaveProperty("secureGivens");
-         expect(pkg.getPackageMetadata()).not.toHaveProperty("buildPlan");
+         for (const field of [
+            "secureGivens",
+            "buildPlan",
+            "sourceContentSha",
+            "contentHash",
+         ]) {
+            expect(pkg.getPackageMetadata()).not.toHaveProperty(field);
+         }
       });
    });
 

@@ -48,6 +48,7 @@ const READ_ONLY_PACKAGE_FIELDS = new Set([
    "secureGivens",
    "servedRevision",
    "sourceContentSha",
+   "contentHash",
    "materializationSummary",
    "reloadMode",
 ]);

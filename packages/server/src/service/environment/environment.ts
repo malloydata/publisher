@@ -2866,6 +2866,7 @@ export class Environment {
             loaded: loaded !== undefined,
             archived: row.archived,
             status: this.describePackageStatus(packageName, row.versionId),
+            ...this.contentHashField(row, loaded),
             ...this.notLoadedFields(row, loaded !== undefined),
             ...loaded?.getOperationalFields(),
             ...servingVerdicts(loaded),
@@ -4638,7 +4639,7 @@ export class Environment {
    /**
     * A loaded package's metadata as a response carries it. For a published
     * version that adds the package's current `latestVersion` (it moves, so it
-    * is read now, not at load) and the version's own serving status, and the
+    * is read now, not at load) and the copy's `contentHash`, and the
     * description is the package's own when a request set one (the version's
     * publisher.json description otherwise).
     */
@@ -4655,6 +4656,7 @@ export class Environment {
          ...metadata,
          ...(description !== null ? { description } : {}),
          latestVersion: await this.versionService.latestOf(packageName),
+         ...this.contentHashField(undefined, pkg),
       };
    }
 
@@ -4749,6 +4751,7 @@ export class Environment {
             archived: row.archived,
             loaded: loaded !== undefined,
             status: this.describePackageStatus(row.packageName, row.versionId),
+            ...this.contentHashField(row, loaded),
             ...this.appliedGenerationField(row.packageName, row.versionId),
             ...this.notLoadedFields(row, loaded !== undefined),
          });
@@ -5024,6 +5027,7 @@ export class Environment {
             archived: row.archived,
             loaded: loaded !== undefined,
             status: this.describePackageStatus(row.packageName, row.versionId),
+            ...this.contentHashField(row, loaded),
             ...this.appliedGenerationField(row.packageName, row.versionId),
             ...this.notLoadedFields(row, loaded !== undefined),
          });
@@ -5059,6 +5063,7 @@ export class Environment {
                archived: false,
                loaded: true,
                status: this.describePackageStatus(packageName, versionId),
+               ...this.contentHashField(undefined, loaded),
                ...this.appliedGenerationField(packageName, versionId),
             });
             entries.set(packageName, list);
@@ -6381,7 +6386,28 @@ export class Environment {
       );
    }
 
-   /** A `/status` version entry's `appliedGeneration`, when one is applied. */
+   /**
+    * A version's `contentHash`, for its `/status` entry and its status read:
+    * the loaded copy's own (`contentOf`), never its row's, since a version
+    * deleted and published again can have a row for other content than the
+    * copy still in memory; the row's when no copy is loaded. Nothing for a
+    * loaded copy whose hash was not recorded: a guess would hide that case.
+    */
+   private contentHashField(
+      row: { contentHash: string } | undefined,
+      loaded: Package | undefined,
+   ): { contentHash?: string } {
+      const contentHash = loaded
+         ? this.contentHashOf(loaded)
+         : row?.contentHash;
+      return contentHash === undefined ? {} : { contentHash };
+   }
+
+   /** The `contentHash` a loaded version's copy was loaded from; undefined for a package without versions. */
+   public contentHashOf(loaded: Package): string | undefined {
+      return this.contentOf.get(loaded);
+   }
+
    /**
     * Why a published version is not loaded, for its `/status` entry and its
     * status read; nothing while it is. `archived`, which never loads, first;
@@ -6431,6 +6457,7 @@ export class Environment {
       }
    }
 
+   /** A `/status` version entry's `appliedGeneration`, when one is applied. */
    private appliedGenerationField(
       packageName: string,
       versionId: string,
