@@ -15,9 +15,13 @@ type Quote = (name: string) => string;
 /** What a column of no type is stored as: `JSON` when a JSON reader found it null in every row. */
 export type UntypedAs = "INTEGER" | "JSON";
 
-/** A JSON reader, or a file DuckDB reads by its JSON extension. */
+/**
+ * A JSON reader, or a file DuckDB reads by its JSON extension, a URL's query
+ * string after it included. A string constant that ends the same way
+ * (`f = 'x.json'`) reads as a file too.
+ */
 const JSON_READ =
-   /\bread_(?:nd)?json(?:_auto)?\s*\(|\.(?:json|jsonl|ndjson)(?:\.\w+)?['"]/i;
+   /\bread_(?:nd)?json(?:_auto)?\s*\(|\.(?:json|jsonl|ndjson)(?:\.\w+)?(?:\?[^'"]*)?['"]/i;
 
 /**
  * What `sql`'s untyped columns are stored as. DuckDB does not say which part

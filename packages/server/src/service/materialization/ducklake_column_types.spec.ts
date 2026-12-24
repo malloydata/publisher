@@ -164,6 +164,7 @@ describe("the type names", () => {
       for (const sql of [
          "SELECT * FROM 'a.json'",
          'SELECT * FROM "data/a.ndjson.gz"',
+         "SELECT * FROM 'https://h/a.json?sig=1&e=2'",
          "SELECT * FROM read_json_auto(['a'])",
          "SELECT * FROM read_ndjson('x')",
       ]) {
