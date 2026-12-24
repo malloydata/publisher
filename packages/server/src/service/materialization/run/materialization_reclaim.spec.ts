@@ -1881,6 +1881,52 @@ describe("reclaiming an archived version's tables", () => {
             expect(await tablesIn(env)).toEqual(["summary"]);
          });
 
+         /** A run whose build throws once its table is in place, marked. */
+         async function failedAfterSwap(): Promise<Materialization> {
+            await publishSources("1.0.0", [
+               'source: base is warehouse.sql("SELECT 5 AS answer")',
+               '#(materialize) name="summary"',
+               "source: summary is base -> { group_by: answer }",
+            ]);
+            service = newService(env, (real) => ({
+               buildOneSource: async (options) => {
+                  await real.buildOneSource(options);
+                  throw new Error("failed after the swap");
+               },
+            }));
+            const run = await build();
+            expect(run.status).toBe("FAILED");
+            expect(
+               (await repo.listMaterializationTargets(run.id)).map(
+                  (t) => t.phase,
+               ),
+            ).toEqual(["failed"]);
+            expect(await tablesIn(env)).toEqual(["summary"]);
+            return run;
+         }
+
+         it("a caller's drop naming a run that failed after its swap drops the table it built", async () => {
+            const run = await failedAfterSwap();
+            await expect(
+               service.dropMaterializedTable(ENV, PKG, "warehouse", "summary"),
+            ).rejects.toMatchObject({ reason: "TABLE_OWNERSHIP_UNVERIFIED" });
+            await service.dropMaterializedTable(
+               ENV,
+               PKG,
+               "warehouse",
+               "summary",
+               { materializationId: run.id },
+            );
+            expect(await tablesIn(env)).toEqual([]);
+         });
+
+         it("a package delete drops the table of a run that failed after its swap", async () => {
+            wireReclaim();
+            await failedAfterSwap();
+            await deletePackage();
+            expect(await tablesIn(env)).toEqual([]);
+         });
+
          it("a package delete drops the staging table a failed build left, its name free", async () => {
             wireReclaim();
             const run = await failedRun();

@@ -192,7 +192,7 @@ step it guards, so a row never says less than the warehouse may hold:
 | `built`    | the swap                                                                             | A complete staging table whose contract was read                                                                      |
 | `swapping` | the swap's first statement                                                           | Either table under the served name; off Postgres and DuckDB, possibly none, with the previous one at `<name>_o`       |
 | `swapped`  | nothing more (written once the table is in place, with its manifest entry)           | This run's table under the served name                                                                                |
-| `failed`   | nothing (written once the build stopped)                                             | The previous table under the served name                                                                              |
+| `failed`   | nothing (written once the build stopped)                                             | The previous table under the served name; this run's, if the build failed after its swap                              |
 
 A phase that cannot be written stops the build before its step: the build fails, its staging table is
 dropped and the previous table keeps serving. A delta also records the range it applies
