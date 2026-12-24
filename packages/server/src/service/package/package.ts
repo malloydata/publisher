@@ -642,6 +642,7 @@ const COMPUTED_PACKAGE_FIELDS: readonly string[] = [
    "boundManifestDigest",
    "servedRevision",
    "sourceContentSha",
+   "contentHash",
    "serveVerdicts",
    "buildPlan",
    "secureGivens",
