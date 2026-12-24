@@ -41,6 +41,10 @@ API clients and hosts:
 
 Operators:
 
+- A CI step that runs `--check` now fails on a package whose build plan cannot be made. With
+  `--check-fail-on-warnings` it also fails on the warnings this release adds: `description-deprecated`,
+  `markdown-misplaced`, `annotation-rule-in-text`, `upstream-types-unread`, and `annotation-near-miss`
+  for more words and places.
 - `publisher_heap_used_bytes` and `publisher_memory_native_bytes` count the package-load workers' heaps
   as JS heap.
 - Under Bun, four `v8js_memory_heap_*` series are gone from `/metrics`.
