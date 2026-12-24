@@ -5365,7 +5365,7 @@ paths:
             name the holder.
           * 409 `TABLE_OWNERSHIP_UNVERIFIED`: the table carries no ownership
             mark this route accepts, and the run `materializationId` names
-            (terminal, of this package) does not record it on this
+            (terminal, of this package) does not record building it on this
             connection; or who holds the name could not be read. A mark is
             accepted only when it names this package and the very place the
             warehouse's catalog says the name resolves to now (its fully

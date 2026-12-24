@@ -75,6 +75,7 @@ import {
    type ServingReader,
    SUPERSEDED_TABLES_KEY,
    tableNamesIn,
+   WRITES_KEY,
    WRITES_TABLES_KEY,
    withWriteTargets,
    withForgottenGenerations,
@@ -471,6 +472,45 @@ function reclaimableEntries(m: Materialization): ManifestEntry[] {
 }
 
 /**
+ * The `entries` of run `m` ({@link reclaimableEntries}) at an author's
+ * `name=` that it recorded as targets and never began to build: its
+ * ownership check refused the name, or the run stopped first. Such a name
+ * may hold a table nobody of this package made, so an unmarked one is not
+ * dropped. Read from the run's own rows, which say `planned` until a build
+ * is about to write (docs/local-state.md, "What a run records as it builds").
+ */
+async function neverBegunTargets(
+   store: Pick<RunStore, "listMaterializationTargets">,
+   m: Materialization,
+   entries: ManifestEntry[],
+): Promise<ReadonlySet<ManifestEntry>> {
+   const committed = new Set(Object.values(m.manifest?.entries ?? {}));
+   const targets = entries.filter(
+      (e) => !committed.has(e) && !hasReservedTableSuffix(e.physicalTableName),
+   );
+   if (targets.length === 0) return new Set();
+   const rows = await store.listMaterializationTargets(m.id);
+   // A release before 0.28.0 wrote no rows, and no WRITES_KEY: what its run
+   // began is not known, so its targets are dropped as built.
+   if (rows.length === 0 && m.metadata?.[WRITES_KEY] === undefined) {
+      return new Set();
+   }
+   const begun = rows.filter(
+      (r) => r.phase !== "planned" || (r.owes?.length ?? 0) > 0,
+   );
+   return new Set(
+      targets.filter(
+         (e) =>
+            !begun.some(
+               (r) =>
+                  r.physicalTableName === e.physicalTableName &&
+                  r.statementHandles?.connectionName === e.connectionName,
+            ),
+      ),
+   );
+}
+
+/**
  * How long a reclaim of swept runs may go on starting drops. Past it no
  * further drop starts, and every table not yet dropped stays recorded for
  * the next derivation. A drop already running is awaited, the package's
@@ -797,7 +837,9 @@ function tablesStillReferenced(
  * committed run still references its table, or another package has marked
  * the table as its own since this run built it (it holds that package's
  * `name=` now), so it is no longer this package's to drop: retired, not owed
- * (table_ownership.ts). `owed` when the ownership probe could not be read
+ * (table_ownership.ts), or the run never began to build it
+ * ({@link neverBegunTargets}) and it is not marked as this package's.
+ * `owed` when the ownership probe could not be read
  * (its catalog connection busy or refusing, or the site not reached at all):
  * the drop waits for a sweep that can read it, since the table may be
  * another package's by now. `unreachable`, for a delete only
@@ -814,7 +856,11 @@ async function keptInPlace(
       siteContext,
       owner,
       leaveUnreachable,
-   }: ReturnType<typeof dropReach> & { leaveUnreachable: boolean },
+      neverBegun,
+   }: ReturnType<typeof dropReach> & {
+      leaveUnreachable: boolean;
+      neverBegun?: ReadonlySet<ManifestEntry>;
+   },
    materializationId: string,
 ): Promise<"kept" | "owed" | "drop" | "unreachable"> {
    const destForKey = entryDestination(entry) ?? connectionName;
@@ -848,11 +894,13 @@ async function keptInPlace(
    }
    const {
       markedBy,
+      ours,
       unread,
       unreadCode,
       unreachable,
    }: {
       markedBy?: string;
+      ours?: true;
       unread?: string;
       unreadCode?: string;
       unreachable?: true;
@@ -924,6 +972,17 @@ async function keptInPlace(
          },
       );
       return "owed";
+   }
+   if (!ours && neverBegun?.has(entry)) {
+      logger.info(
+         "Skipping drop: the run never began to build this table, and it is not marked as the package's",
+         {
+            runId: materializationId,
+            physicalTableName,
+            destinationName: destForKey,
+         },
+      );
+      return "kept";
    }
    return "drop";
 }
@@ -2496,10 +2555,14 @@ export class Reclaimer {
       const written = recorded
          ? undefined
          : ordered.flatMap((m) => reclaimableEntries(m)).find(site.recordsHere);
+      const namedHere = named
+         ? reclaimableEntries(named).filter(site.recordsHere)
+         : [];
+      const neverBegun = named
+         ? await neverBegunTargets(this.repository, named, namedHere)
+         : undefined;
       return {
-         namedRecordsIt:
-            named !== undefined &&
-            reclaimableEntries(named).some(site.recordsHere),
+         namedRecordsIt: namedHere.some((e) => !neverBegun?.has(e)),
          ...(recorded ? { recorded } : {}),
          ...(written ? { written } : {}),
       };
@@ -3029,7 +3092,8 @@ export class Reclaimer {
                     `run's record exists`
                : `it carries no Publisher ownership mark this route can ` +
                     `match to where the table is, and run ` +
-                    `${materializationId} does not record it on this connection`,
+                    `${materializationId} does not record building it on this ` +
+                    `connection`,
          );
       }
       const leftoversOf = evidence.recorded?.sourceEntityId;
@@ -3135,6 +3199,8 @@ export class Reclaimer {
       // and logged, not owed, so it cannot hold the delete for ever. Every
       // other pass keeps it owed: the connection may be configured again.
       leaveUnreachable = false,
+      // Those of `entries` the run never began to build (neverBegunTargets).
+      neverBegun?: ReadonlySet<ManifestEntry>,
    ): Promise<ManifestEntry[]> {
       const m = { id: materializationId };
       const owed: ManifestEntry[] = [];
@@ -3153,6 +3219,7 @@ export class Reclaimer {
             connectionFor,
          ),
          leaveUnreachable,
+         neverBegun,
       };
       for (const [index, entry] of entries.entries()) {
          if (signal?.aborted) {
@@ -4847,6 +4914,11 @@ export class Reclaimer {
       for (const m of runs) {
          const skipped: ManifestEntry[] = [];
          const entries = reclaimableEntries(m);
+         const neverBegun = await neverBegunTargets(
+            this.repository,
+            m,
+            entries,
+         );
          const owed = await this.deps.dropManifestEntries(
             environment,
             environmentName,
@@ -4862,6 +4934,7 @@ export class Reclaimer {
             undefined,
             // A delete: a table no retry could reach does not hold it.
             true,
+            neverBegun,
          );
          droppedGenerations.push(
             ...entries.filter(
@@ -4876,15 +4949,26 @@ export class Reclaimer {
             continue;
          }
          owedTables.push(...owed.map((e) => e.physicalTableName));
+         // Kept as targets: in the manifest, a retry would read them as built.
+         const owedTargets = new Set(
+            owed.filter((e) => neverBegun.has(e)).map(recordedTableKey),
+         );
          await this.repository.updateMaterialization(m.id, {
             manifest: {
                ...(m.manifest ?? {}),
                entries: Object.fromEntries(
-                  owed.map((e) => [e.sourceEntityId, e]),
+                  owed
+                     .filter((e) => !neverBegun.has(e))
+                     .map((e) => [e.sourceEntityId, e]),
                ),
             } as Materialization["manifest"],
             metadata: {
-               ...withWriteTargets(m.metadata ?? null, []),
+               ...withWriteTargets(
+                  m.metadata ?? null,
+                  writeTargetsIn(m.metadata ?? null).filter((t) =>
+                     owedTargets.has(recordedTableKey(t)),
+                  ),
+               ),
                [SUPERSEDED_TABLES_KEY]: [
                   ...new Set([
                      ...tableNamesIn(m.metadata, SUPERSEDED_TABLES_KEY),
@@ -5357,7 +5441,10 @@ type ManifestEntryPlace = Pick<
 
 /** What the run records say about a table a caller drops. */
 interface DropEvidence {
-   /** The run `materializationId` names records it at the site. */
+   /**
+    * The run `materializationId` names records it at the site, and began to
+    * build it ({@link neverBegunTargets}).
+    */
    namedRecordsIt: boolean;
    /** A terminal run's manifest entry recording it at the site. */
    recorded?: ManifestEntry;

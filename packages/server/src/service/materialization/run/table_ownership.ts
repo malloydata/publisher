@@ -610,13 +610,19 @@ export async function stampStagingTable(
  * The package other than `owner` whose mark the table `physicalTableName`
  * names at `site` carries (`markedBy`), or why the probe could not tell
  * (`unread`). Neither for no such mark, no table (its dataset or schema
- * gone included), or a dialect that cannot be asked. Never throws.
+ * gone included), or a dialect that cannot be asked. `ours` when the mark is
+ * `owner`'s. Never throws.
  */
 export async function markedElsewhere(
    site: Pick<TableSite, "dialect" | "segments" | "run">,
    physicalTableName: string,
    owner: string,
-): Promise<{ markedBy?: string; unread?: string; unreadCode?: string }> {
+): Promise<{
+   markedBy?: string;
+   ours?: true;
+   unread?: string;
+   unreadCode?: string;
+}> {
    if (!tableOwnershipDialectSupported(site.dialect)) return {};
    let rows: Record<string, unknown>[];
    try {
@@ -636,7 +642,7 @@ export async function markedElsewhere(
       const marked = parseOwnedTableComment(field(row, "comment"));
       if (marked !== undefined && marked !== owner) return { markedBy: marked };
    }
-   return {};
+   return tableHolderOf(rows, owner).state === "ours" ? { ours: true } : {};
 }
 
 /**

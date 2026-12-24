@@ -34,6 +34,7 @@ import {
 import { SWEPT_DROP_TIMED_OUT_CODE } from "./reclaimer";
 import { writeTargetsIn } from "../domain/serving_line";
 import { runStoreBindingResolverFor } from "./run_history";
+import { ownedTableComment } from "./table_ownership";
 import { autoRunTableName } from "../../../test_helpers/readable_table_name";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
 import {
@@ -1469,6 +1470,270 @@ describe("reclaiming an archived version's tables", () => {
          await deletePackage("plain");
          expect(await tablesIn(env)).toEqual([]);
          expect(await repo.listMaterializations(ENV_ID, "plain")).toEqual([]);
+      });
+
+      describe("a table the ownership check refused the package", () => {
+         const OTHERS = ownedTableComment(`${ENV}/${OTHER}`);
+
+         /** A `summary` this package never built, with `mark` or none. */
+         async function plant(mark?: string): Promise<void> {
+            const warehouse = await env.getMalloyConnection("warehouse");
+            await warehouse.runSQL("CREATE TABLE summary AS SELECT 99 AS mine");
+            if (mark) {
+               await warehouse.runSQL(`COMMENT ON TABLE summary IS '${mark}'`);
+            }
+         }
+
+         const refusedRun = async (packageName = PKG) => {
+            const run = await build({}, packageName);
+            expect(run.status).toBe("FAILED");
+            expect(run.error).toContain("table_owned_elsewhere");
+            return run;
+         };
+
+         for (const [holder, mark] of [
+            ["an unmarked hand-made table", undefined],
+            ["another package's table", OTHERS],
+         ] as const) {
+            it(`a package delete keeps ${holder}`, async () => {
+               wireReclaim();
+               await publish("1.0.0", 1, "package");
+               await publish("2.0.0", 2, "package");
+               await plant(mark);
+               await refusedRun();
+               await deletePackage();
+               expect(await tablesIn(env)).toEqual(["summary"]);
+            });
+
+            it(`a delete of the last version keeps ${holder}`, async () => {
+               wireReclaim();
+               await publish("1.0.0", 1, "package");
+               await plant(mark);
+               await refusedRun();
+               await env.getVersionService()!.deleteVersion(PKG, "1.0.0");
+               expect(await tablesIn(env)).toEqual(["summary"]);
+            });
+
+            it(`archiving, then deleting, one version of several keeps ${holder}`, async () => {
+               await publish("1.0.0", 1, "package");
+               await plant(mark);
+               await refusedRun();
+               await publish("2.0.0", 2, "package");
+               await archive("1.0.0");
+               expect(await tablesIn(env)).toEqual(["summary"]);
+               await env.getVersionService()!.deleteVersion(PKG, "1.0.0");
+               await Promise.all(reclaims);
+               expect(await tablesIn(env)).toEqual(["summary"]);
+            });
+
+            it(`an unversioned package's delete keeps ${holder}`, async () => {
+               wireReclaim();
+               writePackageFiles(
+                  path.join(envPath, "plain"),
+                  {
+                     "model.malloy": [
+                        "##! experimental.persistence",
+                        'source: base is warehouse.sql("SELECT 7 AS answer")',
+                        '#(materialize) name="summary"',
+                        "source: summary is base -> { group_by: answer }",
+                        "",
+                     ].join("\n"),
+                  },
+                  { manifest: { name: "plain", description: "fixture" } },
+               );
+               await env.addPackage("plain");
+               await plant(mark);
+               await refusedRun("plain");
+               await deletePackage("plain");
+               expect(await tablesIn(env)).toEqual(["summary"]);
+            });
+
+            it(`a caller's drop naming the refused run keeps ${holder}`, async () => {
+               await publish("1.0.0", 1, "package");
+               await plant(mark);
+               const run = await refusedRun();
+               await expect(
+                  service.dropMaterializedTable(
+                     ENV,
+                     PKG,
+                     "warehouse",
+                     "summary",
+                     { materializationId: run.id },
+                  ),
+               ).rejects.toMatchObject({
+                  reason: mark
+                     ? "TABLE_OWNED_ELSEWHERE"
+                     : "TABLE_OWNERSHIP_UNVERIFIED",
+               });
+               expect(await tablesIn(env)).toEqual(["summary"]);
+            });
+         }
+
+         /** A version whose `summary` reads a stored `first`, so builds after it. */
+         async function publishTwoSteps(version: string): Promise<void> {
+            const dir = path.join(sourcesPath, `two-steps-${version}`);
+            writePackageFiles(
+               dir,
+               {
+                  "model.malloy": [
+                     "##! experimental.persistence",
+                     'source: base is warehouse.sql("SELECT 5 AS answer")',
+                     '#(materialize) name="first"',
+                     "source: first is base -> { group_by: answer }",
+                     '#(materialize) name="summary"',
+                     "source: summary is first -> { group_by: answer }",
+                     "",
+                  ].join("\n"),
+               },
+               {
+                  manifest: {
+                     name: PKG,
+                     version,
+                     materialization: { scope: "package" },
+                  },
+               },
+            );
+            await env.getVersionService()!.publish(
+               PKG,
+               async (stagingPath) => {
+                  await fs.promises.cp(dir, stagingPath, { recursive: true });
+               },
+               { sourceLocation: dir, promotion: "on-publish" },
+            );
+         }
+
+         /** A run stopped while it builds `first`: `summary` never begins. */
+         async function stoppedRun(): Promise<Materialization> {
+            service = newService(env, () => ({
+               buildOneSource: async ({ buildMetadata }) => {
+                  await service.stopMaterialization(
+                     ENV,
+                     PKG,
+                     buildMetadata!.publisherRunId!,
+                  );
+                  throw new Error("stopped");
+               },
+            }));
+            const run = await build();
+            expect(run.status).toBe("CANCELLED");
+            expect(
+               writeTargetsIn(run.metadata ?? null).map(
+                  (t) => t.physicalTableName,
+               ),
+            ).toContain("summary");
+            return run;
+         }
+
+         /** Take `summary`'s mark off, as a build whose mark write failed. */
+         const unmark = async () =>
+            (await env.getMalloyConnection("warehouse")).runSQL(
+               "COMMENT ON TABLE summary IS NULL",
+            );
+
+         it("a package delete keeps an unmarked table a run stopped before its ownership check", async () => {
+            wireReclaim();
+            await publishTwoSteps("1.0.0");
+            await plant();
+            await stoppedRun();
+            await deletePackage();
+            expect(await tablesIn(env)).toEqual(["summary"]);
+         });
+
+         it("a package delete keeps an unmarked table a run stopped before it recorded its plan", async () => {
+            wireReclaim();
+            await publish("1.0.0", 1, "package");
+            await plant();
+            const planned = spyOn(
+               repo,
+               "writeMaterializationTargets",
+            ).mockRejectedValueOnce(new Error("the store is down"));
+            const run = await build();
+            planned.mockRestore();
+            expect(run.status).toBe("FAILED");
+            expect(run.error).toContain("the store is down");
+            await deletePackage();
+            expect(await tablesIn(env)).toEqual(["summary"]);
+         });
+
+         it("a retried package delete still keeps an unmarked table the first try left owed", async () => {
+            wireReclaim();
+            await publishTwoSteps("1.0.0");
+            await plant();
+            await stoppedRun();
+            service = newService(env, () => ({
+               // As a drop whose ownership probe could not be read.
+               dropManifestEntries: async (...args) => args[5],
+            }));
+            await expect(deletePackage()).rejects.toThrow(
+               /could not be dropped/,
+            );
+            service = newService(env);
+            await deletePackage();
+            expect(await tablesIn(env)).toEqual(["summary"]);
+         });
+
+         it("a package delete drops the table the same run built, and keeps the one it was refused", async () => {
+            wireReclaim();
+            await publish("1.0.0", 1, "package", { detail: true });
+            await plant();
+            const run = await build();
+            expect(run.status).toBe("MANIFEST_FILE_READY");
+            expect((await tablesIn(env)).sort()).toEqual(["detail", "summary"]);
+            await deletePackage();
+            expect(await tablesIn(env)).toEqual(["summary"]);
+         });
+
+         it("a package delete drops a failed run's table whose mark write failed", async () => {
+            wireReclaim();
+            await publish("1.0.0", 1, "package");
+            service = newService(env, failingFirstCommit);
+            const run = await build();
+            expect([run.status, run.manifest]).toEqual(["FAILED", null]);
+            await unmark();
+            await deletePackage();
+            expect(await tablesIn(env)).toEqual([]);
+         });
+
+         it("a package delete drops an unmarked table a failed run of a release without target rows recorded", async () => {
+            wireReclaim();
+            await publish("1.0.0", 1, "package");
+            service = newService(env, failingFirstCommit);
+            const run = await build();
+            await unmark();
+            const { writes, ...metadata } = run.metadata ?? {};
+            await repo.updateMaterialization(run.id, {
+               metadata: { ...metadata, writesTargets: writes },
+            });
+            await db.run(
+               "DELETE FROM materialization_targets WHERE materialization_id = ?",
+               [run.id],
+            );
+            await deletePackage();
+            expect(await tablesIn(env)).toEqual([]);
+         });
+
+         it("a package delete drops an unmarked table an older run built, whatever a later run never began", async () => {
+            wireReclaim();
+            await publish("1.0.0", 1, "package");
+            const built = await build();
+            expect(built.status).toBe("MANIFEST_FILE_READY");
+            await publishTwoSteps("2.0.0");
+            await stoppedRun();
+            await unmark();
+            await deletePackage();
+            expect(await tablesIn(env)).toEqual([]);
+         });
+
+         it("a package delete drops a table marked as the package's that only a run which never began it records", async () => {
+            wireReclaim();
+            await publish("1.0.0", 1, "package");
+            const built = await build();
+            await publishTwoSteps("2.0.0");
+            await stoppedRun();
+            await repo.deleteMaterialization(built.id);
+            await deletePackage();
+            expect(await tablesIn(env)).toEqual([]);
+         });
       });
    });
 
