@@ -17,6 +17,7 @@ import { VersionController } from "../../../controller/version.controller";
 import {
    INTERRUPTED_RUN_ERROR,
    type Materialization,
+   type MaterializationTargetPhase,
 } from "../../../storage/DatabaseInterface";
 import { DuckDBConnection } from "../../../storage/duckdb/DuckDBConnection";
 import { createDuckDBRepository } from "../../../storage/duckdb/DuckDBRepository";
@@ -36,6 +37,7 @@ import { SWEPT_DROP_TIMED_OUT_CODE } from "./reclaimer";
 import { withWriteTargets, writeTargetsIn } from "../domain/serving_line";
 import { runStoreBindingResolverFor } from "./run_history";
 import { ownedTableComment } from "./table_ownership";
+import { parseBuildStampComment } from "./table_mark_sql";
 import { autoRunTableName } from "../../../test_helpers/readable_table_name";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
 import {
@@ -1881,7 +1883,7 @@ describe("reclaiming an archived version's tables", () => {
             expect(await tablesIn(env)).toEqual([]);
          });
 
-         it("a package delete drops the staging table a failed build left, its name free", async () => {
+         it("a package delete drops a staging table named without its generation, as builds before generations named it, beside a free name", async () => {
             wireReclaim();
             const run = await failedRun();
             const [target] = writeTargetsIn(run.metadata ?? null);
@@ -1977,6 +1979,235 @@ describe("reclaiming an archived version's tables", () => {
             await deletePackage();
             expect(await tablesIn(env)).toEqual([]);
          });
+
+         /** The names of the tables a delete warned it kept. */
+         const keptWarnings = (warn: { mock: { calls: unknown[][] } }) =>
+            warn.mock.calls
+               .filter(([message]) =>
+                  String(message).startsWith("Keeping a table a delete"),
+               )
+               .map(
+                  ([, meta]) =>
+                     (meta as { physicalTableName: string }).physicalTableName,
+               )
+               .sort();
+
+         /** Whether a delete drops an unmarked table its run left in each phase. */
+         const DROPS_UNMARKED: Record<MaterializationTargetPhase, boolean> = {
+            planned: false,
+            building: false,
+            built: false,
+            failed: false,
+            swapping: true,
+            swapped: true,
+            parked: true,
+         };
+         const PHASES = Object.keys(
+            DROPS_UNMARKED,
+         ) as MaterializationTargetPhase[];
+         const tableOf = (phase: string) => `t_${phase}`;
+         const ANOTHER_RUN = {
+            address: "f".repeat(64),
+            generation: 77,
+            reseed: false,
+            run: "another-run",
+         };
+
+         for (const [mark, comment, isKept, warns] of [
+            [
+               "no mark",
+               null,
+               (p: MaterializationTargetPhase) => !DROPS_UNMARKED[p],
+               true,
+            ],
+            [
+               "this package's mark, stamped by another run",
+               ownedTableComment(`${ENV}/${PKG}`, undefined, ANOTHER_RUN),
+               () => false,
+               false,
+            ],
+            [
+               "another package's mark",
+               ownedTableComment(`${ENV}/${OTHER}`, undefined, ANOTHER_RUN),
+               () => true,
+               false,
+            ],
+         ] as const) {
+            it(`a package delete decides by phase a failed run's table with ${mark}`, async () => {
+               wireReclaim();
+               await publishSources("1.0.0", [
+                  'source: base is warehouse.sql("SELECT 5 AS answer")',
+                  ...PHASES.flatMap((phase) => [
+                     `#(materialize) name="${tableOf(phase)}"`,
+                     `source: ${tableOf(phase)} is base -> { group_by: c_${phase} is answer }`,
+                  ]),
+               ]);
+               service = newService(env, failingFirstCommit);
+               const run = await build();
+               expect([run.status, run.manifest]).toEqual(["FAILED", null]);
+               const warehouse = await env.getMalloyConnection("warehouse");
+               for (const phase of PHASES) {
+                  await warehouse.runSQL(
+                     `COMMENT ON TABLE ${tableOf(phase)} IS ${comment === null ? "NULL" : `'${comment}'`}`,
+                  );
+                  await db.run(
+                     "UPDATE materialization_targets SET phase = ? WHERE materialization_id = ? AND physical_name = ?",
+                     [phase, run.id, tableOf(phase)],
+                  );
+               }
+               expect(
+                  (await repo.listMaterializationTargets(run.id))
+                     .map((t) => [t.physicalTableName, t.phase])
+                     .sort(),
+               ).toEqual(PHASES.map((p) => [tableOf(p), p]).sort());
+               const { rows } = await warehouse.runSQL(
+                  "SELECT comment FROM duckdb_tables()",
+               );
+               expect(
+                  rows.map((r) => parseBuildStampComment(r.comment)?.run),
+               ).toEqual(
+                  PHASES.map(() =>
+                     comment === null ? undefined : ANOTHER_RUN.run,
+                  ),
+               );
+               expect(run.id).not.toBe(ANOTHER_RUN.run);
+
+               const warn = spyOn(logger, "warn");
+               try {
+                  await deletePackage();
+                  const kept = PHASES.filter(isKept).map(tableOf).sort();
+                  expect(await tablesIn(env)).toEqual(kept);
+                  expect(keptWarnings(warn)).toEqual(warns ? kept : []);
+               } finally {
+                  warn.mockRestore();
+               }
+            });
+         }
+
+         it("a package delete drops an unmarked table a failed run had begun a delta on", async () => {
+            wireReclaim();
+            await publish("1.0.0", 1, "package");
+            service = newService(env, failingFirstCommit);
+            const run = await build();
+            await unmark();
+            await db.run(
+               "UPDATE materialization_targets SET phase = 'failed', delta_range = ? WHERE materialization_id = ?",
+               ['{"start":1}', run.id],
+            );
+            await deletePackage();
+            expect(await tablesIn(env)).toEqual([]);
+         });
+
+         it("a package delete keeps an unmarked table whose name a run wrote on another connection only", async () => {
+            wireReclaim();
+            await publish("1.0.0", 1, "package");
+            service = newService(env, failingFirstCommit);
+            const run = await build();
+            await unmark();
+            await db.run(
+               "UPDATE materialization_targets SET statement_handles = ? WHERE materialization_id = ?",
+               ['{"connectionName":"elsewhere"}', run.id],
+            );
+            expect(
+               (await repo.listMaterializationTargets(run.id)).map((t) => [
+                  t.phase,
+                  t.statementHandles?.connectionName,
+               ]),
+            ).toEqual([["swapped", "elsewhere"]]);
+            await deletePackage();
+            expect(await tablesIn(env)).toEqual(["summary"]);
+         });
+
+         it("a package delete drops an unmarked table only the manifest of a run that carried it names", async () => {
+            wireReclaim();
+            await publish("1.0.0", 1, "package");
+            const built = await build();
+            await publish("2.0.0", 1, "package", { detail: true });
+            const carried = await build();
+            expect(carried.status).toBe("MANIFEST_FILE_READY");
+            expect(
+               Object.values(carried.manifest?.entries ?? {})
+                  .map((e) => e.physicalTableName)
+                  .sort(),
+            ).toEqual(["detail", "summary"]);
+            expect(
+               (await repo.listMaterializationTargets(carried.id)).map(
+                  (t) => t.physicalTableName,
+               ),
+            ).toEqual(["detail"]);
+            await repo.deleteMaterialization(built.id);
+            await unmark();
+            await deletePackage();
+            expect(await tablesIn(env)).toEqual([]);
+         });
+
+         it("a package delete drops an unmarked table Publisher named, whatever phase its run left it in", async () => {
+            wireReclaim();
+            await publishSources("1.0.0", [
+               'source: base is warehouse.sql("SELECT 5 AS answer")',
+               "#(materialize)",
+               "source: summary is base -> { group_by: answer }",
+            ]);
+            service = newService(env, failingFirstCommit);
+            const run = await build();
+            const [table] = await tablesIn(env);
+            expect(table).toMatch(/__p[0-9a-f]{8}$/);
+            await (
+               await env.getMalloyConnection("warehouse")
+            ).runSQL(`COMMENT ON TABLE "${table}" IS NULL`);
+            await db.run(
+               "UPDATE materialization_targets SET phase = 'failed' WHERE materialization_id = ?",
+               [run.id],
+            );
+            await deletePackage();
+            expect(await tablesIn(env)).toEqual([]);
+         });
+
+         it("a package delete finishes and leaves a view that holds a name a run was refused", async () => {
+            wireReclaim();
+            await publish("1.0.0", 1, "package");
+            const warehouse = await env.getMalloyConnection("warehouse");
+            await warehouse.runSQL("CREATE VIEW summary AS SELECT 99 AS mine");
+            await refusedRun();
+            await deletePackage();
+            expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
+            const { rows } = await warehouse.runSQL(
+               "SELECT view_name FROM duckdb_views() WHERE NOT internal",
+            );
+            expect(rows).toEqual([{ view_name: "summary" }]);
+         });
+
+         for (const where of ["the ownership probe", "the connection"]) {
+            it(`a package delete finishes without a kept-table warning when ${where} finds the dataset gone`, async () => {
+               wireReclaim();
+               await publish("1.0.0", 1, "package");
+               await plant();
+               await refusedRun();
+               const connection = await env.getMalloyConnection("warehouse");
+               const gone = async () => {
+                  throw new Error(
+                     "Not found: Dataset proj:analytics was not found",
+                  );
+               };
+               const failing =
+                  where === "the connection"
+                     ? spyOn(
+                          env.peekVersion(PKG, "1.0.0")!,
+                          "getMalloyConnection",
+                       ).mockImplementation(gone)
+                     : spyOn(connection, "runSQL").mockImplementation(gone);
+               const warn = spyOn(logger, "warn");
+               try {
+                  await deletePackage();
+                  expect(failing).toHaveBeenCalled();
+                  expect(keptWarnings(warn)).toEqual([]);
+               } finally {
+                  warn.mockRestore();
+                  failing.mockRestore();
+               }
+               expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
+            });
+         }
 
          it("a package delete drops a table marked as the package's that only a run which never began it records", async () => {
             wireReclaim();

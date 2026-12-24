@@ -151,7 +151,7 @@ the run may have been killed before its ownership check, so the name may hold a 
 Two more keeps apply to every interrupted run. An orchestrated run's tables are its host's, and are
 never dropped. A table whose name any loaded copy of any package in the environment is bound to is
 kept, whatever connection that copy's table is on: a name does not say where its table is, so the
-reclaim keeps by name alone. Such a table stays recorded on the run, and the reclaim of swept runs does not try it again. A `scope: version` version's archive or delete drops it once nothing binds the name. A table at an author's exact `name=` belongs to a `scope: package` version, and only the delete of the package, or of its last version, drops it. Until then it stays, unless a later build writes that name again or an operator drops it.
+reclaim keeps by name alone. Such a table stays recorded on the run, and the reclaim of swept runs does not try it again. A `scope: version` version's archive or delete drops it once nothing binds the name. A table at an author's exact `name=` belongs to a `scope: package` version, and only the delete of the package, or of its last version, can drop it: when the table carries the package's mark, or a run of the package recorded that it wrote the name. A table with neither is kept, and the server logs a warning naming it. Until then it stays, unless a later build writes that name again or an operator drops it.
 
 ### What a name serves after an interrupted run
 

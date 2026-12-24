@@ -60,8 +60,8 @@ import type { DropOccasion } from "../../../materialization_metrics";
 import {
    isSweptRun,
    Materialization,
-   OWES_DROPS_KEY,
    MaterializationTargetPhase,
+   OWES_DROPS_KEY,
 } from "../../../storage/DatabaseInterface";
 import { errMessage } from "../../../utils";
 import { parseEnvironmentName, parsePackageName } from "../../core/identity";
@@ -505,7 +505,9 @@ async function unwrittenTargets(
    if (targets.length === 0) return new Set();
    const rows = await store.listMaterializationTargets(m.id);
    // A release before 0.28.0 wrote no rows, and no WRITES_KEY: what its run
-   // wrote is not known, so its targets are dropped as built.
+   // wrote is not known, so its targets are dropped as built. Not those of an
+   // interrupted run once dropOneSweptRun has rewritten them under WRITES_KEY:
+   // they read as never written, so an unmarked one is kept.
    if (rows.length === 0 && m.metadata?.[WRITES_KEY] === undefined) {
       return new Set();
    }
@@ -901,8 +903,8 @@ function heldByIngest(keep: Set<string>, entry: ManifestEntry): boolean {
  * the drop waits for a sweep that can read it, since the table may be
  * another package's by now. `unreachable`, for a delete only
  * (`leaveUnreachable`), when the table's connection is no longer configured:
- * left, and not owed. A dataset or schema found gone is no mark: `drop`, as
- * otherwise. Logged each way.
+ * left, and not owed. A dataset or schema found gone holds no table: `drop`,
+ * whether or not the run wrote it. Logged each way.
  */
 async function keptInPlace(
    entry: ManifestEntry,
@@ -977,17 +979,22 @@ async function keptInPlace(
          // not resolve): ownership is unread too, so the drop stays owed.
          // Two exceptions: a delete whose connection is no longer configured
          // leaves the table (nothing can reach it), and a dataset or schema
-         // found gone holds no mark.
+         // found gone holds no table.
          (
             err: unknown,
-         ): { unread?: string; unreadCode?: string; unreachable?: true } => {
+         ): {
+            unheld?: true;
+            unread?: string;
+            unreadCode?: string;
+            unreachable?: true;
+         } => {
             if (
                leaveUnreachable &&
                err instanceof UnconfiguredConnectionError
             ) {
                return { unreachable: true };
             }
-            if (isContainerGone(err)) return {};
+            if (isContainerGone(err)) return { unheld: true };
             return { unread: errMessage(err), unreadCode: errorCodeOf(err) };
          },
       )) ?? {};
