@@ -16,6 +16,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any, Callable
 from urllib.parse import quote, quote_plus
+from uuid import UUID
 
 INTEGER_TEXT = re.compile(r"[+-]?[0-9]+")
 HEX_TEXT = re.compile(r"0x[0-9a-fA-F]+")
@@ -214,14 +215,15 @@ def map_key(key: Any) -> str:
     return json.dumps(key) if key is None or isinstance(key, (bool, int, float)) else _scalar(key)
 
 
-def _jsonable(value: Any) -> Any:
+def jsonable(value: Any) -> Any:
+    """A nested value with NaN and infinity as null, a UUID as text and each key as text, which JSON can hold."""
     if isinstance(value, float):
         return value if math.isfinite(value) else None
     if isinstance(value, dict):
-        return {map_key(k): _jsonable(v) for k, v in value.items()}
+        return {map_key(k): jsonable(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
-        return [_jsonable(v) for v in value]
-    return value
+        return [jsonable(v) for v in value]
+    return str(value) if isinstance(value, UUID) else value
 
 
 def dumps(value: Any) -> str:
@@ -229,7 +231,7 @@ def dumps(value: Any) -> str:
     try:
         return json.dumps(value, **kwargs)
     except (ValueError, TypeError):
-        return json.dumps(_jsonable(value), **kwargs)
+        return json.dumps(jsonable(value), **kwargs)
 
 
 def text_of(value: Any) -> str:

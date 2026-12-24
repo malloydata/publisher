@@ -251,6 +251,7 @@ class FailedJobReasonTests(unittest.TestCase):
 class SettingsTests(unittest.TestCase):
     def test_the_environment_pins_failed_jobs_to_raise(self):
         self.assertEqual(dlt_sync.DLT_ENV["LOAD__RAISE_ON_FAILED_JOBS"], "true")
+        self.assertEqual(dlt_sync.DLT_ENV["DLT_USE_JSON"], "simplejson")
 
 
 class SelectStreamsTests(unittest.TestCase):
