@@ -5,7 +5,6 @@
   python3 eval.py simulate --set <set-dir> --from perf-01 --candidate <dir>  # one edited package, dry-run
   python3 eval.py simulate --set <set-dir> --check sim-01 --against perf-02  # prediction vs measurement
 
-Step 4 of the optimization loop (reference/optimization-loop.md), for speed.
 It reads a query replay (`--from`), whose results hold each query's time, how
 often it ran, what answered it and its shape (the path report's grouped-by,
 filtered-by and measures), and the speed objective in eval.toml's
@@ -3415,76 +3414,6 @@ def write_package(dir_: pathlib.Path, sim: dict[str, Any]) -> pathlib.Path:
     return pkg
 
 
-def history_options(sim: dict[str, Any], named: list[str] | None = None) -> list[str]:
-    """The options worth keeping as forecasts: the baseline and what the
-    chooser picked (an option with `how_found`), plus any named. A forecast
-    of every single-table candidate would bury the ones a change ships."""
-    names = {o["option"] for o in sim["options"]}
-    unknown = sorted(set(named or []) - names)
-    if unknown:
-        raise SystemExit(f"Invalid --history-option {', '.join(unknown)}: {sim['label']} has no such "
-                         f"option. Fix: one of {', '.join(sorted(names))}")
-    return [o["option"] for o in sim["options"]
-            if o["option"] == "baseline" or o.get("how_found") or o["option"] in (named or [])]
-
-
-def history_rows(sim: dict[str, Any], package: str | None, at: str,
-                 options: list[str] | None = None) -> tuple[list, list]:
-    """The simulation as forecast history: one prod_queries row per run of
-    each query a day (a query that ran 3 times is 3 rows) and one
-    prod_table_builds row per build a day, each with `scenario`
-    <simulation>:<option>. The history model reads them with the same
-    measures as what happened, so a forecast and its outcome compare in one
-    query, and every existing view still reads only `actual` rows."""
-    queries, builds = [], []
-    for o in sim["options"]:
-        if options is not None and o["option"] not in options:
-            continue
-        scenario = f"{sim['label']}:{o['option']}"
-        for p in (p for p in sim["predictions"] if p["option"] == o["option"]):
-            for i in range(int(p.get("count") or 1)):
-                queries.append({
-                    "execution_id": f"pred|{scenario}|{p['qid']}|{i}", "at": at,
-                    "package": package, "source": p.get("source"), "origin": "forecast",
-                    "served_by": p.get("answered_by"), "table_id": p.get("table"),
-                    "duration_ms": p["predicted_ms"], "low_ms": p.get("low_ms"),
-                    "high_ms": p.get("high_ms"),
-                    "bytes_scanned": p.get("bytes"),
-                    # A query an extract cannot answer fails: 409 or 400, never live.
-                    "status": "error" if p.get("fails") else "ok",
-                    # Where the query ran: where its table lives.
-                    "engine": rules.LAKE if p.get("ran_on") == LAKE else rules.WAREHOUSE,
-                    "shape_key": p["qid"], "scenario": scenario})
-        per_day = o.get("refreshes_per_day") or 0
-        for b in o.get("builds") or []:
-            for i in range(max(1, math.ceil(per_day))):
-                builds.append({
-                    "build_id": f"pred|{scenario}|{b['table']}|{i}", "package": package,
-                    "table_id": b["table"], "source": b["source"], "kind": b["kind"],
-                    "grain": b["grain"], "started_at": at, "build_ms": b["ms"],
-                    "bytes_scanned": b["bytes"], "status": "ok",
-                    "storage_destination": rules.LAKE if b.get("location") == LAKE else None,
-                    "scenario": scenario})
-    return queries, builds
-
-
-def to_history(cfg: Any, sim: dict[str, Any], at: str,
-               named: list[str] | None = None) -> tuple[int, int]:
-    """Append the simulation's forecast rows to the set's history tables.
-    Rows are keyed by simulation, option and query, so writing the same
-    simulation again adds nothing."""
-    from optimization_package import APPENDED, append, install_for, read
-    data = install_for(cfg)
-    q, b = history_rows(sim, cfg.get("model", "package"), at, history_options(sim, named))
-    counts = []
-    for table, key, rows in (("prod_queries", "execution_id", q), ("prod_table_builds", "build_id", b)):
-        have = {r[key] for r in read(data / f"{table}.csv")}
-        new = [r for r in rows if r[key] not in have]
-        append(data / f"{table}.csv", APPENDED[table][2], new)
-        counts.append(len(new))
-    return counts[0], counts[1]
-
-
 def candidate_dry_run_lines(outcome: str, failure: dict[str, Any] | None = None,
                             unreported: list[str] | None = None) -> list[str]:
     """The report's lines for a candidate's dry run, each naming the R step
@@ -4413,13 +4342,6 @@ def main(argv: list[str] | None = None) -> int:
                     help="propose no stored result (on by default for each slow live query no rollup "
                          "or copy serves; [performance] stored_results = false does the same)")
     ap.add_argument("--label", default=None)
-    ap.add_argument("--to-history", action="store_true",
-                    help="also write each option's forecast into the set's history tables, as "
-                         "rows with scenario <label>:<option>, for the model to compare with what "
-                         "happens after the change ships")
-    ap.add_argument("--history-option", action="append", default=[],
-                    help="with --to-history: also keep this option's forecast (repeatable); the "
-                         "baseline and the chooser's picks are always kept")
     ap.add_argument("--package", action="store_true",
                     help="also write the options app, a servable package, under the simulation")
     a = ap.parse_args(argv)
@@ -4738,11 +4660,6 @@ def main(argv: list[str] | None = None) -> int:
                         "extracts": sorted(obj.get("declared", {}).get("extracts") or [])}}
     write(sims / label, sim)
     print(report(sim))
-    if a.to_history:
-        import datetime
-        nq, nb = to_history(cfg, sim, datetime.datetime.now(datetime.timezone.utc)
-                            .isoformat(timespec="seconds"), a.history_option)
-        print(f"\nforecast history: {nq} query rows and {nb} build rows, scenario {label}:<option>")
     if a.package:
         print(f"\noptions app: {write_package(sims / label, sim)}")
     for e in errors:

@@ -221,8 +221,7 @@ allowed golden status, that nothing claims `verified` without the evidence, that
 no question drifted from its stamp, and each golden's shape (its authority, its
 definitions against set.json's `conventions`, its rubric's parts); it lists what
 is still to supply, and `--stamp` writes each convention's questions. Exit 0
-clean, 1 with a finding, 2 on a usage error. A set written before goldens stated
-an authority: run `scripts/convert_set.py --set evals/<set> --write` first.
+clean, 1 with a finding, 2 on a usage error.
 
 Then tell the user what arrived, in these terms:
 

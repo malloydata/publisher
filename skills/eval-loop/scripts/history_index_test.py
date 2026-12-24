@@ -20,6 +20,7 @@ sys.path.insert(0, str(HERE))
 import history_model  # noqa: E402
 import pull_set  # noqa: E402
 import record  # noqa: E402
+import record_schema  # noqa: E402
 
 SKILLS = HERE.parent.parent
 APP = history_model.TEMPLATE / "app.js"
@@ -59,7 +60,7 @@ def page_reads() -> dict[str, set[str]]:
     record. Only a name this model declares counts (another is a target's own), and never the record file's name
     for a stored table (`workload`): a page that says one means the table."""
     known = (declared() - set(history_model.record_sources("local").values())) | {
-        record.stored_source(t) for t in record.SCHEMA}
+        record_schema.stored_source(t) for t in record_schema.SCHEMA}
     out = {}
     for page in sorted(SKILLS.glob("eval-*/**/*.md")):
         text, name = page.read_text(), str(page.relative_to(SKILLS))
@@ -95,7 +96,7 @@ class Index(unittest.TestCase):
         self.assertEqual(len(history_model.PUBLISHED), len(set(history_model.PUBLISHED)))
 
     def test_every_reader_queries_the_index(self):
-        self.assertIn(f"const MODEL = '{record.HISTORY_INDEX}'", APP.read_text())
+        self.assertIn(f"const MODEL = '{record_schema.HISTORY_INDEX}'", APP.read_text())
         for page in SKILLS.glob("eval-*/**/*.md"):
             self.assertNotIn("models/history.malloy", page.read_text(), page)
 

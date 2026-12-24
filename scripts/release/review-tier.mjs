@@ -9,7 +9,8 @@
 //           targeted specs for the changed files), no agent review;
 //   medium  code: a medium-effort independent review;
 //   high    a security path (security-paths.mjs), a code-owned annotation or
-//           API surface (.github/CODEOWNERS), a contract surface the patch
+//           API surface (.github/CODEOWNERS), a guide, a skill, a cache or an
+//           index beside that surface (BESIDE_ANNOTATIONS), a contract surface the patch
 //           gate reads (the REST and v1 specs, the errors and tools goldens,
 //           the settings registry, deprecations), a migration, or
 //           .github/workflows: a high-effort review plus the agent security
@@ -77,6 +78,32 @@ export const SURFACES = [
 export const MIGRATIONS = "packages/server/src/storage/migrations/";
 export const WORKFLOWS = ".github/workflows/";
 
+/**
+ * Files that need no code owner's approval but keep the high tier: the guides and skills that
+ * explain annotations, a cache of render-tag findings and the docs search index. They left
+ * .github/CODEOWNERS on 2026-12-23, when it was narrowed to API and annotation changes, and keep
+ * the depth of review they had. (The four engines that left with them are security paths.)
+ * CODEOWNERS-style patterns; path-guards.spec.ts fails one that names no file.
+ */
+export const BESIDE_ANNOTATIONS = [
+  "/packages/server/src/service/model/render_tag_findings_cache*.ts",
+  "/packages/server/src/mcp/tools/docs_search/",
+  "/docs/materialization.md",
+  "/docs/preaggregation.md",
+  "/docs/extracts.md",
+  "/docs/freshness.md",
+  "/docs/reports.md",
+  "/docs/givens.md",
+  "/docs/classification.md",
+  "/docs/discovery-and-access.md",
+  "/skills/malloy-reports/",
+  "/skills/malloy-materialization/",
+  "/skills/malloy-classify/",
+  "/skills/malloy-model/",
+  "/skills/malloy-modeling/",
+  "/skills/malloy-document/",
+];
+
 /** Documentation, never a security path: REVIEW.md and the review briefs are the gate's own rules. */
 export const isDoc = (f) =>
   !isSecurity(f) &&
@@ -105,6 +132,9 @@ function owned(f) {
   );
   return ownersOf(codeowners, f) !== null;
 }
+let beside = null;
+const isBesideAnnotations = (f) =>
+  (beside ??= BESIDE_ANNOTATIONS.map(patternToRegex)).some((re) => re.test(f));
 let security = null;
 const isSecurity = (f) =>
   (security ??= SECURITY_PATHS.map(patternToRegex)).some((re) => re.test(f));
@@ -152,6 +182,8 @@ export function computeTier(
       raise(2, `${p}: a contract surface`);
     else if (isOwned(p))
       raise(2, `${p}: a code-owned annotation or API surface`);
+    else if (isBesideAnnotations(p))
+      raise(2, `${p}: a guide, a skill, a cache or an index beside the annotation and API surfaces`);
   }
   const upgrades = [];
   for (const f of files) {

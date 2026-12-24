@@ -47,6 +47,21 @@ TODO: the exact list of message patterns the Credible service classifies lives i
 service repository. Copy the patterns here, or link a public list, so a patch can be checked
 without access to that repository.
 
+## A breaking change goes to the consumer before the code
+
+When the design of a breaking change is finished, and before its code is written:
+
+1. **Send the exact old and new form** to the known consumer: the path, field, value, status, error code, log field,
+   metric or file, what a reader that knows only the old form would see, and the earliest release. A detail that is
+   still open is named as open.
+2. **The consumer searches its code and answers within one working day:** what reads the old form, and what must
+   change first.
+3. **With no answer, the release can still ship.** The consumer does not move to that version until it has answered.
+   This does not replace the usage scan that a removal needs.
+
+The answer goes in the plan's part 6 ([the template](plans/TEMPLATE-plan.md#6-consumers);
+[decision of 2026-12-23](process-decisions/accepted/2026-12-23-breaking-changes-go-to-the-consumer-first.md)).
+
 ## Checking a patch
 
 Run the patch gate against the previous release tag:

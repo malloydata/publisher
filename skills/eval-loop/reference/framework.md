@@ -270,8 +270,7 @@ A default goes in the field's description in the model, not only in the package'
 means `net_revenue`" goes on `net_revenue` and `total_sales`, and it is a define edit, so it names where the
 business said so (the question list, a person, a document).
 
-Every edit states its kind when its candidate is opened (`R candidate --edit-kind`, or `editKind` in an
-improver's reply), and it is kept with the candidate. An agent makes the edit. A script only checks it
+Every edit states its kind when its candidate is opened (`R candidate --edit-kind`), and it is kept with the candidate. An agent makes the edit. A script only checks it
 afterwards, before it is measured and again before it is decided (`propose_rules.edit_refusals`):
 
 <!-- table: edit_checks -->

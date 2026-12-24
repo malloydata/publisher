@@ -85,6 +85,73 @@ class Confirm(Base):
             patch.start()
             self.addCleanup(patch.stop)
 
+    YEARS = "run: order_items -> { aggregate: last is max(year) }"
+
+    def refusal(self, result, rows, **golden):
+        """The set with one refusal, whose query gives `rows` now."""
+        (self.set / "cases.jsonl").write_text(json.dumps({**CASES[0], "golden": {
+            "authority": "data", "kind": "unanswerable", "status": "provisional", "rubric": {"notes": NOTE},
+            "evidence": [{"query": self.YEARS, "result": result}], **golden}}) + "\n")
+        self.answers[self.YEARS] = ok(rows)
+        self.forget()
+
+    def test_a_refusal_whose_query_finds_rows_is_decided_by_the_agent(self):
+        for verdict, outcome, status in (("confirmed", "verified", "verified"), ("wrong", "wrong", "needs_review"),
+                                         ("cannot_tell", "cannot_tell", "needs_review")):
+            with self.subTest(verdict=verdict):
+                self.refusal("One row: last 2017", [{"last": 2017}])
+                self.said = {**self.said, "verdict": verdict, "missing": "a person's word"}
+                n = len(self.prompts)
+                self.assertEqual(self.confirm()["rev"]["outcome"], outcome)
+                self.assertEqual((self.golden()["status"], len(self.prompts)), (status, n + 1))
+        self.assertEqual(self.golden()["needsReviewBecause"], "unchecked")
+        item = json.loads(self.prompts[0][self.prompts[0].rindex('\n{\n "question"'):])
+        self.assertEqual(item, {"question": "Revenue?", "evidence": [
+            {"query": self.YEARS, "said": "One row: last 2017", "rowsNow": [{"last": 2017}]}]})
+        self.assertIn("this data cannot answer the question", self.prompts[0])
+        self.assertNotIn(NOTE, self.prompts[0])
+
+    def test_a_refusal_s_verdict_is_kept_until_its_rows_change_and_its_own_query_is_no_check(self):
+        self.refusal("One row: last 2017", [{"last": 2017}])
+        self.confirm()
+        self.assertEqual(self.golden()["verifiedBy"], golden_rules.VERIFIED_BY_CRITERIA)
+        case = gr.cases_by_qid(self.set)["rev"]
+        case["golden"]["status"] = "provisional"
+        (self.set / "cases.jsonl").write_text(json.dumps(case) + "\n")
+        self.confirm()
+        self.assertEqual((len(self.prompts), self.golden()["status"]), (1, "verified"))
+        (self.set / "cases.jsonl").write_text(json.dumps(case) + "\n")
+        self.answers[self.YEARS] = ok([{"last": 2019}])
+        self.runs = [self.YEARS]
+        self.assertEqual((self.confirm()["rev"]["outcome"], len(self.prompts)), ("no_check", 2))
+
+    def test_a_refusal_the_data_settles_or_no_server_answers_asks_nobody(self):
+        self.refusal('[{"last": 2017}]', [{"last": 2017}])
+        self.assertEqual((self.confirm()["rev"]["outcome"], self.golden()["status"]), ("verified", "verified"))
+        self.refusal("One row", [{"last": 2017}])
+        self.answers[self.YEARS] = {"rows": None, "error": "timed out"}
+        self.assertEqual((self.confirm()["rev"]["outcome"], self.golden()["status"]), ("unknown", "provisional"))
+        self.refusal("One row", [{"last": 2017}], rubric={})
+        self.assertEqual((self.confirm()["rev"]["outcome"], self.golden()["status"]), ("not_settled", "provisional"))
+        self.assertEqual(self.prompts, [])
+
+    def test_a_refusal_with_no_merged_model_is_looked_at_on_the_raw_data(self):
+        self.refusal("One row: last 2017", [{"last": 2017}])
+        self.with_raw(ok([]))
+        self.on_raw[self.YEARS] = ok([{"last": 2017}])
+        with mock.patch.object(gr, "unmerged", return_value="the eval loop made the model served"):
+            self.assertEqual(self.confirm()["rev"]["outcome"], "verified")
+        self.assertEqual(self.model_files, "source: raw_orders")
+
+    def test_a_convention_written_as_plain_text_is_refused_before_any_call(self):
+        meta = json.loads((self.set / "set.json").read_text())
+        (self.set / "set.json").write_text(json.dumps({**meta, "conventions": ["revenue is the price paid"]}))
+        with self.assertRaises(SystemExit) as e:
+            cg.confirm(self.set)
+        self.assertIn("conventions[0] is str, expected an object", str(e.exception))
+        self.assertIn("Fix: ", str(e.exception))
+        self.assertEqual(self.calls, [])
+
     def agent(self, prompt, **kw):
         self.prompts.append(prompt)
         self.calls.append(kw)
@@ -125,6 +192,11 @@ class Confirm(Base):
 
     def golden(self, qid="rev"):
         return gr.cases_by_qid(self.set)[qid]["golden"]
+
+    def test_the_agent_is_told_that_a_tie_at_a_limit_loses_its_check(self):
+        """3 of 52 confirmed goldens stayed unverified: a check's `limit` cut between tied rows (2026-12-23)."""
+        self.confirm()
+        self.assertIn("order by enough fields that no two rows tie at the cut", self.prompts[0])
 
     def test_a_confirmed_golden_with_a_check_that_holds_is_verified(self):
         done = self.confirm()["rev"]
@@ -553,7 +625,7 @@ class Confirm(Base):
     def test_no_call_starts_after_the_minutes_and_the_next_run_takes_the_rest(self):
         first = cg.confirm(self.set, self.server, parallel=1, minutes=0)
         self.assertEqual((list(first), len(self.prompts)), (["rev"], 1))
-        self.assertEqual(sorted(cg.confirm(self.set, self.server, parallel=1)), ["held", "months"])
+        self.assertEqual(sorted(cg.confirm(self.set, self.server, parallel=1)), ["gap", "held", "months"])
 
     def test_an_agent_is_never_shown_part_of_the_model(self):
         self.partial = "1 of the package's files could not be read"

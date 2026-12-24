@@ -186,7 +186,7 @@ class ModelText(unittest.TestCase):
 
 
 class ExitCodes(unittest.TestCase):
-    """The three-way signal improve.py's acceptance gate reads.
+    """The three-way signal a caller reads: drifted, clean, or not checked.
 
     An uncaught traceback exits 1 by default, and 1 is the code meaning "a
     golden drifted" -- so a missing cases.jsonl used to send someone to settle a
@@ -252,7 +252,7 @@ class ExitCodes(unittest.TestCase):
 
     def test_a_set_with_no_truth_package_exits_3_not_0(self):
         # 0 claimed "every golden re-derived, no findings" about a run that
-        # re-derived nothing, and improve.py recorded it as `clean`. No
+        # re-derived nothing. No
         # --publisher here on purpose: nothing is contacted.
         model = self.audit_set("measure:order_items:total_sales")
         p = self.run_it("--set", str(self.tmp), "--model", str(model))
@@ -554,8 +554,7 @@ class AValueFreeSetNeedsNoTruthServer(unittest.TestCase):
     The whole `if promote:` block sat inside the value-check loop, which
     `skipped` empties -- including the branch for goldens that hold no value
     and by their own reasoning need no truth server. And a set naming no
-    truthPackage now exits 3, which `improve.py` blocks on with no opt-out. So
-    such a set could not be promoted here and could not pass the gate there,
+    truthPackage now exits 3. So such a set could not be promoted here,
     and the repair offered elsewhere ("name a truthPackage") is exactly what a
     set with no value to re-derive has nothing to put in.
     """
@@ -683,13 +682,13 @@ class AValueFreeSetNeedsNoTruthServer(unittest.TestCase):
 
     def test_a_query_meant_to_find_nothing_that_finds_something_holds_it_back(self):
         promoted, _, said = self.refuse(
-            {"run: range": ([{"first": 1950, "last": 2019}], None), "run: y2019 -> n": ([{"n": 162}], None)},
+            {"run: range": ([{"first": 1950, "last": 2017}], None), "run: y2019 -> n": ([{"n": 162}], None)},
             evidence=[self.RANGE, self.GAP])
         self.assertEqual(promoted, [])
-        self.assertIn("evidence query 2 should find nothing and returned 1 row(s)", said)
+        self.assertIn("evidence query 2 returned 1 row(s) with a value", said)
         promoted, _, said = self.refuse({"run: it": ([{"n": 5}], None)}, canonicalQuery="run: it")
         self.assertEqual(promoted, [])
-        self.assertIn("canonicalQuery should find nothing", said)
+        self.assertIn("canonicalQuery returned 1 row(s) with a value", said)
 
     def test_a_refusal_whose_query_fails_is_held_back(self):
         promoted, _, said = self.refuse({"run: range": ([], "HTTP 400: no such field")}, evidence=[self.RANGE])
@@ -742,16 +741,67 @@ class AValueFreeSetNeedsNoTruthServer(unittest.TestCase):
         self.assertEqual(sent, ["run: y2019 -> { aggregate: n }", "run: y2019 -> { aggregate: rows__ is count() }"])
         self.assertIn("the eval loop made the model served", r["promotionNotes"][0])
 
-    def test_what_a_recorded_result_says_was_found(self):
-        for said, nothing in (("no rows", True), ("0 rows", True), ("[]", True), ('[{"n": 0}]', True),
-                              ("null", True), ("0", True), ("No matching rows.", True), ("", False),
-                              ("1950 to 2017", False), ('[{"last": 2017}]', False), ("10 rows", False)):
-            self.assertEqual(verify_goldens.expects_nothing(said), nothing, said)
+    def test_a_refusal_s_query_written_on_the_model_runs_there_when_the_raw_data_has_no_such_source(self):
+        """A golden written again on the model carries queries the truth package cannot run (2026-12-23)."""
+        undefined = {"run: y2019 -> n": ([], "HTTP 400: Reference to undefined object 'y2019'")}
+        for model, promoted, why in (((lambda q: ([{"n": 0 if "rows__" not in q else 5}], None)), ["q0"], "none contradicts it"),
+                                     ((lambda q: ([{"n": 162}], None)), [], "returned 1 row(s) with a value"),
+                                     ((lambda q: ([], "HTTP 400: model")), [], "undefined object 'y2019'"),
+                                     (None, [], "undefined object 'y2019'")):
+            with self.subTest(why=why), \
+                    unittest.mock.patch.object(verify_goldens, "model_asker", return_value=(model, "not merged")):
+                got, _, said = self.refuse(undefined, evidence=[self.GAP])
+                self.assertEqual(got, promoted)
+                self.assertIn(why, said)
+
+    def test_a_refusal_s_query_that_fails_on_the_raw_data_for_another_reason_does_not_run_on_the_model(self):
+        for why in ("HTTP 404: no package 'truth'", "HTTP 400: a given is required", "HTTP 503: starting", "HTTP 403: denied",
+                    "HTTP 400: missing '}' at '<EOF>'"):
+            with self.subTest(why=why), unittest.mock.patch.object(
+                    verify_goldens, "model_asker", side_effect=AssertionError("asked the model")):
+                got, _, said = self.refuse({"run: y2019 -> n": ([], why)}, evidence=[self.GAP])
+                self.assertEqual(got, [])
+                self.assertIn(why, said)
+
+    def test_rows_a_refusal_s_query_finds_are_settled_by_comparing_data_and_never_by_words(self):
+        one, years = [{"n": 12}], [{"first": 1950, "last": 2017}]
+        for said, rows, settled in (
+                ('[{"n": 12}]', one, True), ('{"n": 12}', one, True), ('[{"n": "12"}]', one, True),
+                ('[{"n": 12}]: none of the 12 has a family', one, True), ('[{"first": 1950, "last": 2017}]', years, True),
+                ('[{"d": "2019-05-01"}]', [{"d": "2019-05-01T00:00:00.000Z"}], True),
+                ('[{"b": "Wren"}, {"b": "Junco"}]', [{"b": "Junco"}, {"b": "Wren"}], True),
+                ('[{"b": "Wren", "x": null}]', [{"b": "Wren", "x": None}], True),
+                ('[{"d": "2019-05-01"}]', [{"d": "2019-05-01T10:00:00.000Z"}], False),
+                ('[{"name": null}]', [{"name": "Wren"}], False), ('[{"last": 2017}]', years, False),
+                ('[{"first": 1950, "last": 2017}]', [{"first": 1950, "last": 2019}], False),
+                ('[{"n": 12, "x": 1}]', one, False), ('[{"m": 12}]', one, False), ('[{"n": 12}, {"n": 12}]', one, False),
+                ('[{"b": "Wren"}, {"b": "Wren"}]', [{"b": "Junco"}, {"b": "Wren"}], False),
+                ("[]", one, False), ('[{"n": 0}]', one, False), ("[12]", one, False), ("12", one, False), ("[{", one, False),
+                ("One row: 0 of 12", one, False), ("One row: n 12", one, False), ("n = 12", one, False),
+                ("1 record checked: no rows", one, False), ("no rows", one, False), ("", one, False), (None, one, False),
+                ("One row: n 12", [{"n": 0}], True), ("anything", [], True)):
+            with self.subTest(said=said, rows=rows):
+                got = verify_goldens.refusal_check(
+                    {"evidence": [{"query": "run: a -> n", "result": said}]},
+                    lambda q: ([{"rows__": 5}] if "rows__" in q else rows, None))
+                self.assertEqual((bool(got.why), got.unclear), (not settled, not settled), got.why)
+                self.assertEqual(got.evidence, [{"query": "run: a -> n", "said": said, "rowsNow": rows}])
+
+    def test_a_refusal_no_agent_can_look_at_goes_to_a_person_and_a_verified_one_is_left_alone(self):
+        years = {"run: range": ([{"last": 2017}], None)}
+        words = [{"query": "run: range", "result": "One row: last 2017"}]
+        promoted, _, said = self.refuse(years, evidence=words)
+        self.assertEqual(promoted, [])
+        self.assertIn("evidence query 1 returned 1 row(s) with a value", said)
+        g = json.loads((self.tmp / "cases.jsonl").read_text().splitlines()[0])["golden"]
+        self.assertEqual((g["status"], g["needsReviewBecause"]), ("needs_review", "unchecked"))
+        promoted, ran, _ = self.refuse(years, evidence=words, status="verified")
+        g = json.loads((self.tmp / "cases.jsonl").read_text().splitlines()[0])["golden"]
+        self.assertEqual((promoted, ran, g["status"]), ([], [], "verified"))
 
     def test_a_value_free_set_is_not_reported_as_a_skipped_check(self):
         # There is nothing a truth server would have re-derived, so a missing
-        # one is not a check that did not happen -- and exit 3 would block
-        # `improve.py` over a check that does not apply.
+        # one is not a check that did not happen.
         self.write({"status": "verified", "kind": "criteria", "rubric": "r"})
         self.assertIsNone(verify(self.tmp, None, "samples",
                                  quiet=True)["skipped"])

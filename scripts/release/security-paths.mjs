@@ -35,6 +35,10 @@ export const SECURITY_PATHS = [
   "/packages/server/src/service/materialization/serve/read_admission.ts", // stored-table read admission
   "/packages/server/src/service/materialization/serve/rollup_gates.ts", // gates on rollup serving
   "/packages/server/src/service/materialization/plan/access_closure.ts", // gate closure when building tables
+  "/packages/server/src/service/materialization/plan/rollup_plan.ts", // plans what a rollup answers
+  "/packages/server/src/service/materialization/plan/materialize_plan.ts", // plans what a stored table holds
+  "/packages/server/src/service/extracts/extract_scan.ts", // reads what an extract declares
+  "/packages/server/src/service/extracts/extract_binding.ts", // binds what an extract's readers read
   "/packages/server/src/retrieval/search/authorize.ts", // filters what discovery shows
   "/packages/server/src/usecases/query.ts", // query use case that takes givens
   "/packages/server/src/usecases/run_model_query.ts", // model query use case that takes givens
@@ -91,6 +95,7 @@ export const SECURITY_PATHS = [
   "/scripts/release/train.mjs", // merge train
   "/scripts/release/statuses.mjs", // requires marks from a named creator
   "/scripts/release/gate-reuse.mjs", // marks a commit from an earlier gate run
+  "/scripts/release/unavailable-macs.mjs", // lets a gate pass without a Mac that never ran
   "/scripts/release/check.mjs", // the Release check
   "/scripts/release/release-candidate.mjs", // has --skip-gates
   "/scripts/release/publish-npm.mjs", // npm publish
@@ -212,6 +217,7 @@ export const ASK_PATHS = [
   "/scripts/release/required-checks.mjs", // which checks a merge needs
   "/scripts/release/review-tier.mjs", // how deep a review it needs
   "/scripts/release/release-candidate.mjs", // has --skip-gates
+  "/scripts/release/unavailable-macs.mjs", // lets a merge or a gate pass without a Mac
   "/scripts/release/process-decisions.mjs",
   "/scripts/release/identities.mjs",
   "/scripts/release/agent-identities.json",

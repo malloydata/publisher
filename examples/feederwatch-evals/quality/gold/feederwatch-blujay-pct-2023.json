@@ -17,5 +17,216 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-08",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:20:57Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "1dfd54de24eaad8e",
+  "query": "run: observations -> { where: season = 2023; aggregate: blue_jay_checklist_share is checklist_count { where: species.common_name = 'Blue Jay' } / checklist_count }\n-> { select: `value` is `blue_jay_checklist_share` }",
+  "costUsd": 0.2785668,
+  "verdict": "confirmed",
+  "why": "In season 2023, 122,377 of 233,750 distinct valid checklists have a Blue Jay row, which is 52.35%. Rebuilding the share one checklist at a time gives the same value, and I found no duplicates, nulls, zero counts, split species codes or date problems that would change it. The denominator leaves out checklists with no valid rows, as the model's definition states.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: season = 2023; group_by: season_label, is_bj is species_code = \"blujay\"; aggregate: n is count(), c is count(checklist_id), dmin is observation_date.min(), dmax is observation_date.max(), zero is count() { where: bird_count = 0 }, nullcnt is count() { where: bird_count is null }, nosub is count() { where: checklist_id is null }, nospecies is count() { where: species.common_name is null } }",
+    "shows": "Season 2023 is labelled 2023-24 and runs from 2023-11-01 to 2024-04-29, with no null checklist ids, no unmatched species, and no zero or null counts; the 122,377 Blue Jay rows fall on 122,377 distinct checklists.",
+    "rows": [
+     {
+      "season_label": "2023-24",
+      "is_bj": false,
+      "n": 2443989,
+      "c": 233541,
+      "dmin": "2023-11-01T00:00:00.000Z",
+      "dmax": "2024-04-29T00:00:00.000Z",
+      "zero": 0,
+      "nullcnt": 0,
+      "nosub": 0,
+      "nospecies": 0
+     },
+     {
+      "season_label": "2023-24",
+      "is_bj": true,
+      "n": 122377,
+      "c": 122377,
+      "dmin": "2023-11-01T00:00:00.000Z",
+      "dmax": "2024-04-29T00:00:00.000Z",
+      "zero": 0,
+      "nullcnt": 0,
+      "nosub": 0,
+      "nospecies": 0
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: species -> { where: lower(common_name) ~ \"%blue jay%\" or species_level_code = \"blujay\" or species_code = \"blujay\" or lower(common_name) ~ \"% jay%\"; group_by: species_code, common_name, species_level_code; aggregate: n is count() }",
+    "shows": "Blue Jay is a single species code (blujay) with one row in the species list and no subspecies codes; the only other entry naming it is a Steller's x Blue Jay hybrid, which is not counted as a full species.",
+    "rows": [
+     {
+      "species_code": "grnjay",
+      "common_name": "Green Jay",
+      "species_level_code": "grnjay",
+      "n": 1
+     },
+     {
+      "species_code": "gryjay",
+      "common_name": "Canada Jay",
+      "species_level_code": "gryjay",
+      "n": 1
+     },
+     {
+      "species_code": "gryjay1",
+      "common_name": "Canada Jay (Boreal)",
+      "species_level_code": "gryjay",
+      "n": 1
+     },
+     {
+      "species_code": "gryjay3",
+      "common_name": "Canada Jay (Pacific)",
+      "species_level_code": "gryjay",
+      "n": 1
+     },
+     {
+      "species_code": "brnjay",
+      "common_name": "Brown Jay",
+      "species_level_code": "brnjay",
+      "n": 1
+     },
+     {
+      "species_code": "stejay",
+      "common_name": "Steller's Jay",
+      "species_level_code": "stejay",
+      "n": 1
+     },
+     {
+      "species_code": "blujay",
+      "common_name": "Blue Jay",
+      "species_level_code": "blujay",
+      "n": 1
+     },
+     {
+      "species_code": "x00622",
+      "common_name": "Steller's x Blue Jay (hybrid)",
+      "species_level_code": null,
+      "n": 1
+     },
+     {
+      "species_code": "mexjay4",
+      "common_name": "Mexican Jay",
+      "species_level_code": "mexjay4",
+      "n": 1
+     },
+     {
+      "species_code": "sabjay",
+      "common_name": "San Blas Jay",
+      "species_level_code": "sabjay",
+      "n": 1
+     },
+     {
+      "species_code": "pinjay",
+      "common_name": "Pinyon Jay",
+      "species_level_code": "pinjay",
+      "n": 1
+     },
+     {
+      "species_code": "mexjay",
+      "common_name": "Mexican/Transvolcanic Jay",
+      "species_level_code": null,
+      "n": 1
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023; group_by: checklist_id; aggregate: bj is count() { where: species_code = \"blujay\" }, bjpos is count() { where: species_code = \"blujay\" and bird_count > 0 }, locs is count(site_id), dates is count(observation_date) } -> { aggregate: checklists is count(), with_bj is count() { where: bj > 0 }, with_bjpos is count() { where: bjpos > 0 }, dup_bj is count() { where: bj > 1 }, multi_loc is count() { where: locs > 1 }, multi_date is count() { where: dates > 1 }, share is count() { where: bj > 0 } / count() }",
+    "shows": "Collapsing to one row per checklist gives 233,750 checklists, 122,377 of them with a Blue Jay, a share of 0.52354; no checklist has a repeated Blue Jay row or spans several sites or dates.",
+    "rows": [
+     {
+      "checklists": 233750,
+      "with_bj": 122377,
+      "with_bjpos": 122377,
+      "dup_bj": 0,
+      "multi_loc": 0,
+      "multi_date": 0,
+      "share": 0.5235379679144385
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: species.common_name ~ \"%Jay%\"; group_by: species_code, species.common_name, species.species_level_code; aggregate: c is count(checklist_id), c2023 is count(checklist_id) { where: season = 2023 } }",
+    "shows": "Among names containing 'Jay' in the observations, only the code blujay is spelled Blue Jay, with 122,377 checklists in season 2023, so the name filter misses no variant.",
+    "rows": [
+     {
+      "species_code": "blujay",
+      "common_name": "Blue Jay",
+      "species_level_code": "blujay",
+      "c": 510150,
+      "c2023": 122377
+     },
+     {
+      "species_code": "stejay",
+      "common_name": "Steller's Jay",
+      "species_level_code": "stejay",
+      "c": 41460,
+      "c2023": 10940
+     },
+     {
+      "species_code": "cowscj1",
+      "common_name": "California Scrub-Jay",
+      "species_level_code": "cowscj1",
+      "c": 34137,
+      "c2023": 8368
+     },
+     {
+      "species_code": "wooscj2",
+      "common_name": "Woodhouse's Scrub-Jay",
+      "species_level_code": "wooscj2",
+      "c": 10571,
+      "c2023": 2326
+     },
+     {
+      "species_code": "gryjay",
+      "common_name": "Canada Jay",
+      "species_level_code": "gryjay",
+      "c": 5447,
+      "c2023": 1248
+     },
+     {
+      "species_code": "pinjay",
+      "common_name": "Pinyon Jay",
+      "species_level_code": "pinjay",
+      "c": 1231,
+      "c2023": 249
+     },
+     {
+      "species_code": "grnjay",
+      "common_name": "Green Jay",
+      "species_level_code": "grnjay",
+      "c": 507,
+      "c2023": 132
+     },
+     {
+      "species_code": "mexjay4",
+      "common_name": "Mexican Jay",
+      "species_level_code": "mexjay4",
+      "c": 145,
+      "c2023": 58
+     },
+     {
+      "species_code": "wesjay",
+      "common_name": "California/Woodhouse's Scrub-Jay",
+      "species_level_code": null,
+      "c": 18,
+      "c2023": 0
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

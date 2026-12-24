@@ -119,8 +119,7 @@ A target that passed every try is **solved**; one that passed some is
 The script has already applied the rule above. This section is the part left
 to you. Any of these triggers makes `R decide` refuse to record **kept** until
 someone writes one explanation of at least 20 characters with
-`R decide --explain "..."`. With nobody there to write it (the nightly
-routine), the candidate is undecided (`needs_reason`), never kept:
+`R decide --explain "..."`. With nobody there to write it, the candidate is undecided (`needs_reason`), never kept:
 
 - **a ton of movement:** net is above 0 and lost is at least net
   (`CHURN_LOST_PER_NET`). +200/-199 fires; +100/-2 and +12/-4 do not. This

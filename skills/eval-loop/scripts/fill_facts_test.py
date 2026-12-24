@@ -15,6 +15,8 @@ import unittest
 
 import fill_facts
 import record
+import record_io
+import record_schema
 from boxes import facts, golden_rules, pin_rules
 
 WF, T = "wf1", "t"
@@ -153,7 +155,7 @@ class Fill(unittest.TestCase):
         self.out = pathlib.Path(self.tmp.name) / "opt"
         with contextlib.redirect_stdout(io.StringIO()):
             for table, stored in rows().items():
-                record.write(self.out, table, "one", stored)
+                record_io.write(self.out, table, "one", stored)
 
     def fill(self, *args: str) -> tuple[int, str]:
         buf = io.StringIO()
@@ -164,13 +166,13 @@ class Fill(unittest.TestCase):
     def test_the_facts_are_written_on_the_rows_that_own_them_with_the_rules_that_made_them(self):
         rc, said = self.fill()
         self.assertEqual(rc, 0, said)
-        (check,) = record.read_rows(self.out, "check")
+        (check,) = record_io.read_rows(self.out, "check")
         self.assertEqual((check["right_every"], check["right_some"], check["passed_a"]), ("1", "2", "3"))
         self.assertEqual(check["fact_rules"], "compare_rules.check_reading=1,score_rules.recently_asked=1")
-        m = {r["run_id"]: r for r in record.read_rows(self.out, "measurement")}
+        m = {r["run_id"]: r for r in record_io.read_rows(self.out, "measurement")}
         self.assertEqual((m["x"]["voided"], m["a"]["voided"], m["a"]["scorecard_id"], m["a"]["made_by"]),
                          ("true", "false", "sc-a", "run"))
-        self.assertEqual(len(record.read_rows(self.out, "check_item")), 3)
+        self.assertEqual(len(record_io.read_rows(self.out, "check_item")), 3)
         # The row's own batch was written again: no second batch shadows a later write by its writer.
         self.assertEqual(sorted(f.name for f in self.out.glob("opt_measurement__*")), ["opt_measurement__one.csv"])
         # A second fill changes nothing.
@@ -179,22 +181,22 @@ class Fill(unittest.TestCase):
     def test_a_rule_that_changed_is_run_again(self):
         self.fill()
         with contextlib.redirect_stdout(io.StringIO()):
-            record.write(self.out, "review", "one", [r for r in rows()["review"] if r["revision"] == 1])
-            record.write(self.out, "answer_override", "one", [{**rows()["answer_override"][0], "outcome": "fail"}])
+            record_io.write(self.out, "review", "one", [r for r in rows()["review"] if r["revision"] == 1])
+            record_io.write(self.out, "answer_override", "one", [{**rows()["answer_override"][0], "outcome": "fail"}])
         rc, said = self.fill()
         self.assertIn("check row", said)
-        (check,) = record.read_rows(self.out, "check")
+        (check,) = record_io.read_rows(self.out, "check")
         self.assertEqual((check["right_every"], check["right_some"], check["right_none"]), ("1", "1", "1"))
 
     def test_a_whole_record_is_written_to_another_folder(self):
         to = pathlib.Path(self.tmp.name) / "rebuilt"
         rc, said = self.fill("--to", str(to))
         self.assertEqual(rc, 0, said)
-        self.assertEqual(record.read_rows(self.out, "check")[0]["right_every"], "")  # the record itself is untouched
-        self.assertEqual(record.read_rows(to, "check")[0]["right_every"], "1")
-        self.assertEqual({t: len(record.read_rows(to, t)) for t in ("verdict", "golden", "step")},
+        self.assertEqual(record_io.read_rows(self.out, "check")[0]["right_every"], "")  # the record itself is untouched
+        self.assertEqual(record_io.read_rows(to, "check")[0]["right_every"], "1")
+        self.assertEqual({t: len(record_io.read_rows(to, t)) for t in ("verdict", "golden", "step")},
                          {"verdict": 7, "golden": 2, "step": 2})
-        self.assertEqual(record.read_rows(to, "golden"), record.read_rows(self.out, "golden"))  # the set is as it was
+        self.assertEqual(record_io.read_rows(to, "golden"), record_io.read_rows(self.out, "golden"))  # the set is as it was
         rc, said = self.fill("--to", str(to))
         self.assertEqual(rc, 2)
         self.assertIn("Fix: name a new folder", said)
@@ -222,10 +224,10 @@ class FactsThatSpanRuns(unittest.TestCase):
     def kept(self, out: pathlib.Path, n: int, origin: str) -> None:
         wf, at = f"w{n}", f"2026-03-0{n}T10:00:00+00:00"
         with contextlib.redirect_stdout(io.StringIO()):
-            record.write(out, "workflow", wf, [{"workflow_run_id": wf, "target": T, "origin": origin, "started_at": at}])
-            record.write(out, "candidate", wf, [{"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "target": T,
+            record_io.write(out, "workflow", wf, [{"workflow_run_id": wf, "target": T, "origin": origin, "started_at": at}])
+            record_io.write(out, "candidate", wf, [{"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "target": T,
                                                  "kind": "quality", "n": 1}])
-            record.write(out, "candidate_event", wf, [{"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "target": T,
+            record_io.write(out, "candidate_event", wf, [{"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "target": T,
                                                        "at": at, "event": "kept", "reason": "keep_rule_held"}])
 
     def test_a_folder_holding_one_run_of_two_writes_no_change_number_and_says_so(self):
@@ -236,17 +238,17 @@ class FactsThatSpanRuns(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             record.fill_facts(whole)
             record.write_facts(type("A", (), {"out": one})())
-        (c,) = record.read_rows(one, "candidate")
+        (c,) = record_io.read_rows(one, "candidate")
         # Its own facts are written; its change number, which needs the first run, is not: it would read 1, not 2.
         self.assertEqual((c["status"], c["kept"], c["change_n"]), ("kept", "true", ""))
         self.assertIn("decide_rules.kept_changes=pending", c["fact_rules"])
-        (w,) = record.read_rows(one, "workflow")
+        (w,) = record_io.read_rows(one, "workflow")
         self.assertEqual(w["facts_pending"], "true")
         # Over the whole record the same change is number 2, and nothing is pending.
-        got = {r["candidate_id"]: r for r in record.read_rows(whole, "candidate")}
+        got = {r["candidate_id"]: r for r in record_io.read_rows(whole, "candidate")}
         self.assertEqual((got["w1_c1"]["change_n"], got["w2_c1"]["change_n"]), ("1", "2"))
         self.assertNotIn("pending", got["w2_c1"]["fact_rules"])
-        self.assertEqual({r["facts_pending"] for r in record.read_rows(whole, "workflow")}, {"false"})
+        self.assertEqual({r["facts_pending"] for r in record_io.read_rows(whole, "workflow")}, {"false"})
 
 
 class ReviewedRules(unittest.TestCase):
@@ -306,9 +308,9 @@ class ReviewedRules(unittest.TestCase):
         self.addCleanup(lambda: __import__("shutil").rmtree(out, ignore_errors=True))
         with contextlib.redirect_stdout(io.StringIO()):
             for t, rows_ in stored.items():
-                record.write(out, t, "fx", rows_)
+                record_io.write(out, t, "fx", rows_)
             record.fill_facts(out)
-        rows_ = record.read_rows(out, facts.CANDIDATE_ROUTE[0])
+        rows_ = record_io.read_rows(out, facts.CANDIDATE_ROUTE[0])
         self.assertEqual({(r["candidate_id"], r["qid"]): r["routes_id"] for r in rows_}, rule)
         self.assertEqual({r["fact_rules"] for r in rows_}, {f"pin_rules.change_routes={pin_rules.CHANGE_ROUTES_VERSION}"})
 
@@ -371,9 +373,9 @@ class ReviewedRules(unittest.TestCase):
         self.addCleanup(lambda: __import__("shutil").rmtree(out, ignore_errors=True))
         with contextlib.redirect_stdout(io.StringIO()):
             for t, rows_ in stored.items():
-                record.write(out, t, "fx", rows_)
+                record_io.write(out, t, "fx", rows_)
             record.fill_facts(out, whole=False)
-        rules = {r["run_id"]: r["fact_rules"].split(",") for r in record.read_rows(out, "measurement")}
+        rules = {r["run_id"]: r["fact_rules"].split(",") for r in record_io.read_rows(out, "measurement")}
         self.assertIn(f"pin_rules.routes_read={pin_rules.ROUTES_OF_VERSION}", rules["a"])
         self.assertIn("pin_rules.routes_read=pending", rules["k"])
         self.assertIn("decide_rules.measured_change=pending", rules["a"])
@@ -400,14 +402,14 @@ class ReviewedRules(unittest.TestCase):
             out = pathlib.Path(d)
             with contextlib.redirect_stdout(io.StringIO()):
                 for table, stored in self.change().items():
-                    record.write(out, table, "one", stored)
+                    record_io.write(out, table, "one", stored)
                 record.fill_facts(out)
-                self.assertEqual(record.read_rows(out, "candidate")[0]["effect_after"], "1")
+                self.assertEqual(record_io.read_rows(out, "candidate")[0]["effect_after"], "1")
                 # Every try of the change is voided: it has no effect any more, not the one an earlier fill wrote.
-                record.write(out, "measurement_void", "one", [{"run_id": "k", "workflow_run_id": WF, "target": T,
+                record_io.write(out, "measurement_void", "one", [{"run_id": "k", "workflow_run_id": WF, "target": T,
                                                                "at": AT, "by": "ana", "why": "wrong model"}])
                 record.fill_facts(out)
-            (c,) = record.read_rows(out, "candidate")
+            (c,) = record_io.read_rows(out, "candidate")
             self.assertEqual((c["effect_kind"], c["effect_after"], c["candidate_out_of"]), ("", "", ""))
 
     def test_only_the_row_a_key_is_read_from_is_filled(self):
@@ -415,15 +417,15 @@ class ReviewedRules(unittest.TestCase):
             out = pathlib.Path(d)
             with contextlib.redirect_stdout(io.StringIO()):
                 for table, stored in self.change().items():
-                    record.write(out, table, "one", stored)
+                    record_io.write(out, table, "one", stored)
                 w = self.change()["workflow"][0]
-                record.write(out, "workflow", f"{WF}_row1", [{**w, "caveat": "old"}])
-                record.write(out, "workflow", f"{WF}_row2", [{**w, "caveat": "new"}])
+                record_io.write(out, "workflow", f"{WF}_row1", [{**w, "caveat": "old"}])
+                record_io.write(out, "workflow", f"{WF}_row2", [{**w, "caveat": "new"}])
                 older = {f.name: f.read_bytes() for f in out.glob("opt_workflow__*.csv") if "row2" not in f.name}
                 record.fill_facts(out)
             # The older batches are as they were; the newest holds the facts and the newest caveat.
             self.assertEqual({f.name: f.read_bytes() for f in out.glob("opt_workflow__*.csv") if f.name in older}, older)
-            (row,) = record.read_rows(out, "workflow")
+            (row,) = record_io.read_rows(out, "workflow")
             self.assertEqual((row["caveat"], row["facts_pending"]), ("new", "false"))
 
 
@@ -492,9 +494,9 @@ class PartOfTheRecord(unittest.TestCase):
         FactsThatSpanRuns.kept(None, one, 2, "hosted")
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(fill_facts.main([str(one), "--run-only"]), 0)
-        (c,) = record.read_rows(one, "candidate")
+        (c,) = record_io.read_rows(one, "candidate")
         self.assertEqual((c["kept"], c["change_n"]), ("true", ""))
-        self.assertEqual(record.read_rows(one, "workflow")[0]["facts_pending"], "true")
+        self.assertEqual(record_io.read_rows(one, "workflow")[0]["facts_pending"], "true")
 
     def test_two_local_runs_written_to_two_folders_are_numbered_across_the_store(self):
         import shutil
@@ -506,8 +508,8 @@ class PartOfTheRecord(unittest.TestCase):
             FactsThatSpanRuns.kept(None, out, n, "local")
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 record.write_facts(type("A", (), {"out": out})())   # the run's own folder: its change is number 1
-                record.local_load(store, sorted(out.glob(f"{record.PREFIX}*.csv"), key=record.name_order), out)
-        got = {r["candidate_id"]: r["change_n"] for r in record.read_rows(store, "candidate")}
+                record.local_load(store, sorted(out.glob(f"{record_schema.PREFIX}*.csv"), key=record_io.name_order), out)
+        got = {r["candidate_id"]: r["change_n"] for r in record_io.read_rows(store, "candidate")}
         self.assertEqual(got, {"w1_c1": "1", "w2_c1": "2"})
 
     def test_a_hosted_run_reads_no_stored_record_when_its_step_ends(self):
@@ -527,9 +529,9 @@ class PartOfTheRecord(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             record.write_facts(type("A", (), {"out": out, "set_dir": sset})())
         self.assertEqual(queries, [])
-        (c,) = record.read_rows(out, "candidate")
+        (c,) = record_io.read_rows(out, "candidate")
         self.assertEqual((c["kept"], c["change_n"]), ("true", ""))
-        self.assertEqual(record.read_rows(out, "workflow")[0]["facts_pending"], "true")
+        self.assertEqual(record_io.read_rows(out, "workflow")[0]["facts_pending"], "true")
 
     def test_a_resumed_run_writes_the_facts_of_the_rows_its_resume_fetched(self):
         """A run resumed on a new computer holds the rows it stored before only as the rows its resume fetched.
@@ -548,36 +550,36 @@ class PartOfTheRecord(unittest.TestCase):
                            "kind": "measure_quality", "command": False}
                 with contextlib.redirect_stdout(io.StringIO()):
                     for wf in ("w0", "w1"):
-                        record.write(before, "workflow", wf, [{"workflow_run_id": wf, "target": T, "origin": "hosted",
+                        record_io.write(before, "workflow", wf, [{"workflow_run_id": wf, "target": T, "origin": "hosted",
                                                                "started_at": "2026-03-01T10:00:00+00:00"}])
-                    record.write(before, "step", "w1_1_b", [{**started, "event": "started", "at": "2026-03-01T10:00:00+00:00"}])
+                    record_io.write(before, "step", "w1_1_b", [{**started, "event": "started", "at": "2026-03-01T10:00:00+00:00"}])
                 fetched.mkdir(parents=True)
                 if layout == "csv in out":
-                    for f in before.glob(f"{record.PREFIX}*.csv"):
+                    for f in before.glob(f"{record_schema.PREFIX}*.csv"):
                         shutil.copy2(f, fetched / f.name)
                 else:
                     for t in ("workflow", "workflow_event"):
-                        (fetched / f"{t}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in record.stored_rows_of(before, t)))
+                        (fetched / f"{t}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in record_io.stored_rows_of(before, t)))
                 out.mkdir(parents=True, exist_ok=True)
                 (out / "state.json").write_text(json.dumps({"workflow": "w1", "target": T, "rows_dir": str(fetched)}))
                 printed = io.StringIO()
                 with contextlib.redirect_stdout(printed):
-                    record.write(out, "step", "w1_1_e", [{**started, "event": "ended", "status": "done",
+                    record_io.write(out, "step", "w1_1_e", [{**started, "event": "ended", "status": "done",
                                                          "at": "2026-03-01T11:00:00+00:00"}])
                     record.write_facts(type("A", (), {"out": out})())
-                w = {r["workflow_run_id"]: r for r in record.read_rows(out, "workflow")}["w1"]
+                w = {r["workflow_run_id"]: r for r in record_io.read_rows(out, "workflow")}["w1"]
                 self.assertEqual((w["ended_at"], w["workflows_done"], w["steps_running"], w["facts_pending"]),
                                  ("2026-03-01T11:00:00+00:00", "1", "0", "true"))
                 # In a batch of its own, printed to load, holding this run's row and no other run's.
-                name = record.table_name("workflow", record.FACTS_BATCH + "1")
+                name = record_io.table_name("workflow", record.FACTS_BATCH + "1")
                 self.assertIn(name, printed.getvalue())
                 with (out / f"{name}.csv").open(newline="") as fh:
                     self.assertEqual([r["workflow_run_id"] for r in csv.DictReader(fh)], ["w1"])
                 # It sorts before every other batch of its table: the run's next write of its row is read after it.
                 with contextlib.redirect_stdout(io.StringIO()):
-                    record.write(out, "workflow", "w1", [{"workflow_run_id": "w1", "target": T, "origin": "hosted",
+                    record_io.write(out, "workflow", "w1", [{"workflow_run_id": "w1", "target": T, "origin": "hosted",
                                                           "started_at": "2026-03-01T10:00:00+00:00",
                                                           "caveat": "written after the fill"}])
-                self.assertEqual(sorted(out.glob(f"{record.PREFIX}workflow__*.csv"), key=record.name_order)[0].stem, name)
-                w = {r["workflow_run_id"]: r for r in record.read_rows(out, "workflow")}["w1"]
+                self.assertEqual(sorted(out.glob(f"{record_schema.PREFIX}workflow__*.csv"), key=record_io.name_order)[0].stem, name)
+                w = {r["workflow_run_id"]: r for r in record_io.read_rows(out, "workflow")}["w1"]
                 self.assertEqual(w["caveat"], "written after the fill")

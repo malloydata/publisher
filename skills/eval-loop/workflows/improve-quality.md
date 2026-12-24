@@ -258,7 +258,7 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
 
    1. **Diagnose and choose.**
       - (person-run) Read the dropped candidates for this target (the
-        history's `rejected_candidates` view and `<out>/notes/`). The search
+        history's `dropped_candidates` view and `<out>/notes/`). The search
         phase reads only the findings `R measure --search` wrote.
         Once in the answer phase (phase 2 above), run the one paid diagnose
         command `R show` prints for the newest valid check of the base
@@ -309,8 +309,7 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
         change for the agent>"`. It prints which rule kept each target.
         Report a question you leave out with diagnose's evidence.
       - Stable failures, largest cluster first. Never repeat a dropped
-        candidate unless you can say what differs (with `improve.py`,
-        `--repeat-ok <issue> --why "<what differs>"`). A question a kept
+        candidate unless you can say what differs (`--why "<what differs>"`). A question a kept
         edit targeted may be targeted again while it is still wrong; `R
         candidate` leaves out one the base now gets right, unless
         `--target-ok <qid> --why "..."`.

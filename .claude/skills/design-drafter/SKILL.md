@@ -60,7 +60,8 @@ branch when its author asked for that. No other branch, no labels.
    MCP tool, setting or default, reason value, error code and message, placed by its resource, with
    what a consumer one version older can still do and the Consumers row it needs. One list, so the
    maintainer signs it once (`API surface signed (YYYY-MM-DD): <maintainer>`); leave that line for
-   them.
+   them. Give each breaking change its exact old and new form, which
+   [goes to the consumer before the code](../../../docs/consumer-contract.md#a-breaking-change-goes-to-the-consumer-before-the-code).
 2. **Architecture (2.4):** the component that owns each new responsibility; each new call,
    dependency, background loop or stored state; what happens when each dependency is down, and when
    the two sides are one deploy apart. Check each against the layers in server-structure.md §2.
@@ -70,7 +71,9 @@ branch when its author asked for that. No other branch, no labels.
    each, the edit to that doc the plan PR should carry, or a decision for part 10 to accept the gap,
    with the rows it blocks.
 5. **Row checks:** flag a row whose Design cell your draft does not cover, a row that crosses more
-   than one domain directory, and a row likely over 100 files; each should be split.
+   than one domain directory, and a row likely over 100 files; each should be split. Flag a row
+   whose design your draft cannot settle, or that something blocks: it
+   [does not go into the plan](../../../docs/release-process.md#the-brief-and-the-simplification-review).
 
 ## Decide, ask, never
 

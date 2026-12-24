@@ -16,7 +16,7 @@ not need it.
 | Blind answerer | `run_baseline.py` | sonnet (`--model`) | answer with `get_context` and `execute_query`; end with the number and the final query | the analysis skills and the package's skills; no eval file |
 | Judge | `run_baseline.py run_judge`; `check_judge.py` | sonnet (`--judge-model`) | the case, the reply format, and follow skill:eval-judge | eval-judge `SKILL.md` and its `reference/` |
 | Flip classifier | `flip_triage.py`, inside `R check` | opus (`--model`), 4 turns | four classes and two tie-breaks, complete in the prompt | nothing (no skill is installed) |
-| Golden deriver (the golden agent) | `derive_keys.py` (`R sample-logs keys`, judge-sample, build-set); `golden_routes.py ask` for routes | opus (`--model`) | follow eval-import `reference/deriving-a-golden.md`; reply in one of three shapes, or with the routes `golden_routes.REQUEST` shows | eval-import `reference/deriving-a-golden.md`, `reference/framework.md` |
+| Golden deriver (the golden agent) | `derive_keys.py` (`R sample-logs keys`; `--rewrite` for an existing set's goldens); `golden_routes.py ask` for routes | opus (`--model`) | follow eval-import `reference/deriving-a-golden.md`; reply in one of three shapes, or with the routes `golden_routes.REQUEST` shows | eval-import `reference/deriving-a-golden.md`, `reference/framework.md` |
 | Confirming agent | `confirm_golden.py`, started by `verify_goldens.py --promote`, `R sample-logs keys` and `R measure`, one per golden | opus (`--confirm-model`), 40 turns; Read, Grep and Glob in its own folder, and the script's `query` command | the question, the golden's query and value, and the model's files, never what its writer reasoned; reply confirmed, wrong or cannot tell, with the checks it ran | malloy-analysis and malloy-queries `SKILL.md` |
 | Second deriver | the repair agent, with its own agent tool | the repair agent's choice | only the question and the raw tables (`reference/repair-agent.md` step 4.1) | nothing |
 | Repair agent | `optimize.py agent` (role `repair`), asked by `R repair` | `--model` in `$OPTIMIZE_CLAUDE_FLAGS`, else opus | follow `reference/repair-agent.md`; do not run `R repair`; reply with its JSON | `reference/repair-agent.md`, `workflows/concepts.md` "Who reads which golden", `reference/set-states.md` |
@@ -24,7 +24,6 @@ not need it.
 | Figure judge | `verify_goldens.py --verify-figures` | sonnet (`--figure-model`) | query the data to check one quoted figure | nothing named |
 | Diagnoser | `diagnose.py`, one per failed answer | sonnet (`--model`) | apply eval-diagnose to one case; reply per `## Per case` | eval-diagnose `SKILL.md` and `reference/output-contract.md`; for a speed finding, eval-loop `reference/query-performance.md` |
 | Cluster agent | `diagnose.py cluster` | opus (`--cluster-model`), no MCP | apply Step 5; reply per `## Per run, clustering` | eval-diagnose Step 5 and `reference/output-contract.md` |
-| Improver | `improve.py`, one per group of failures | opus (`--model`) | apply eval-improve to one group; never repeat a dropped edit | eval-improve `SKILL.md` and `reference/output-contract.md`; for latency, eval-loop `reference/latency-concepts.md` and `reference/query-performance.md` |
 | Model reader | `read_model.py ask`, once per run before the base check (`eval.py optimize` runs it too) | opus (`--model`), 30 turns; Read, Grep, Glob, `get_context` and `compile_model`, and no other tool | follow the malloy-review skill over every model file; report only `read_model.REQUEST`'s codes, each with a claim a script checks | the malloy-review skill, `reference/framework.md`, malloy-queries |
 | Search probe | `R measure --search --probe` (`search_probe.py`), one call a question | the model and skills of the base's answer runs (sonnet with none before the base check), 12 turns; `get_context`, and Read, Skill, Glob, Grep for its skills; no query tool | search as an analyst would until it has the fields the question needs, name them, and give no answer; its calls become a run of tries the search check sends | `search_probe.PROMPT`, and the answering skills it is given |
 | Transcript reviewer | `review_transcripts.py` | opus (`--model`) | follow skill:eval-transcript-review; the rubric is pasted in | eval-transcript-review `SKILL.md` |
@@ -47,7 +46,7 @@ this file must agree; the prompt should only point here.
 - Judge: eval-judge `SKILL.md` (prompt: `boxes/score_answer.py` `JUDGE_PROMPT`).
 - Flip classifier: its prompt only (`flip_triage.py` `PROMPT`); the classes are `diagnose_rules.FLIP_CLASSES`.
 - Golden deriver: eval-import `reference/deriving-a-golden.md` (prompt: `derive_keys.py` `PROMPT`).
-- Confirming agent: its prompt (`confirm_golden.py` `PROMPT`) and malloy-analysis; what its reply comes to is `golden_rules.confirm_outcome`.
+- Confirming agent: its prompt (`confirm_golden.py` `FRAME`, with `VALUE` or `REFUSAL`) and malloy-analysis; what its reply comes to is `golden_rules.confirm_outcome`.
 - Second deriver: `reference/repair-agent.md` step 4.1, which the repair agent passes on.
 - Repair agent: `reference/repair-agent.md` (prompt: `optimize.py` `PROMPTS`).
 - Coverage checker: its prompt only (`check_coverage.py` `PROMPT`).
@@ -148,7 +147,7 @@ step changes the model's code, an agent makes the change and a script checks it.
 | Golden | Derive a golden: query and value | Agent (`derive_keys.py`, or the importer by hand) | What a question means is judgement. |
 | Golden | Compare a golden's value with what its queries give, on the model and on the raw data | Script (`confirm_golden.py`, `golden_rules.rows_disagreement`) | Row comparison. Where the two differ, a person decides. |
 | Golden | Verify a golden's value | Agent that did not write it (`confirm_golden.py`); script runs its checks again | What could make an answer wrong is judgement. Whether a check still gives its rows is not. |
-| Golden | What search must find (`expectedEntities`) | Agent writes it; script checks it against the compiled model (`check_findable`, `run_baseline.expected_entity_lint`) | The agent types what the golden query already names. |
+| Golden | What search must find (`expectedEntities`) | Agent writes it; script checks it against the compiled model (`check_findable.py`, `verify_goldens.py --model`) | The agent types what the golden query already names. |
 | Golden | Search targets (`searchTargets`) | Agent (the importer); or a script copies one blind run's searches (`targets_from_run.py`) | How a question splits into searches is judgement. The copy is a replay fixture only. |
 | Golden | Re-derive values, find drift, check rubric numbers and names | Script (`verify_goldens.py`) | Row and text checks. |
 | Golden | Check a figure quoted in a prose golden | Agent, when asked (`eval.py verify --verify-figures`, the figure model) | The figure carries no query, so something must read the prose. |
@@ -166,7 +165,7 @@ step changes the model's code, an agent makes the change and a script checks it.
 | Diagnose | Group failures by cause | Agent (the cluster agent); script checks each failure is in one group (`diagnose_rules.check_groups`). `cluster_failures.py` also groups by rule, when run by hand. | Judgement. |
 | Diagnose | Search-check and latency findings | Script (`diagnose_search.py`, `perf_findings.py`) | Causes read off stored data. |
 | Diagnose | Why an answer flipped between two runs | Script for "the run failed" (`diagnose_rules.failed_run`); agent for the rest (`flip_triage.py`) | Which reading an answer took is judgement; a failed run is a fact. |
-| Propose | Edit the model or a package skill for quality | Agent (the conductor, or `eval.py improve`); script checks the candidate (`propose_rules.check_candidate`) | An edit is judgement. |
+| Propose | Edit the model or a package skill for quality | Agent (the conductor); script checks the candidate (`propose_rules.check_candidate`) | An edit is judgement. |
 | Propose | Choose which stored tables to try | Script (`simulate.py`) | A forecast from timings and sizes. |
 | Propose | Write the stored-table annotation into the model | Agent, which then loads the package without building (`eval.py simulate --candidate`) and fixes what it names; `R candidate --option` checks only that the option exists. `propose_rules.option_mismatch` compares the tables the edit declares with the option's kind, source and grain; R does not call it yet | An edit to model code. |
 | Compare | Pair, pool, set aside, stable pass, regression | Script (`compare.py`, `compare_rules`) | Rules. |
@@ -174,5 +173,5 @@ step changes the model's code, an agent makes the change and a script checks it.
 | Decide | The written reason the keep rule sometimes asks for | Agent or person (`R decide --explain`); script checks its length, and for a ton of movement that it names each lost question | A judgement on a trade. |
 | The loop | Which finding to act on next | Agent (the conductor) | Judgement. |
 | The loop | When to stop | Script (`loop_rules`, the budget in `optimize.py`); the conductor may also stop | Rules. |
-| The report | Tables, case matrix, recall numbers, history app | Script (`eval.py package`, `eval.py history`) | Computed. |
+| The report | Tables, case matrix, recall numbers, history app | Script (`eval.py package`, `R publish-recording`) | Computed. |
 | The report | The written summary and "What to do next" | Agent (skill:eval-report) | Writing; the next-step table is a fixed list the writer applies by hand. |

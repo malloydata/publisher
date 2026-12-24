@@ -25,11 +25,12 @@ counted.
                                             "dimension:products:category"]]}}]}
 ```
 
-- The targets are the `searchTargets` an answer run scores against
-  (`skill:eval-answer`'s `reference/ledger-schema.md`), validated by
-  `import_cases.py`. `target_type` and `search_text` are sent as written; a
-  target with no `search_text` lists every entity of its type.
-  `example_values` is sent on a `dimension` target, the only type that takes it.
+- The targets are the case's `searchTargets` (`skill:eval-answer`'s
+  `reference/ledger-schema.md`), validated by `import_cases.py`. Only this
+  replay scores against them; an answer run's search is scored on the golden's
+  routes. `target_type` and `search_text` are sent as written; a target with
+  no `search_text` lists every entity of its type. `example_values` is sent on
+  a `dimension` target, the only type that takes it.
 - A target's `expectedEntities` is that one search's label: what it should
   return. `required`, `requiredAnyOf` and `acceptable` mean what
   `reference/ledger-schema.md` says. The case's labels are every target's,
