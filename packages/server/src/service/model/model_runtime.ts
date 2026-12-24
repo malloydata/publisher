@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import "../core/native_type_names";
 import {
    FixedConnectionMap,
    MalloyConfig,
