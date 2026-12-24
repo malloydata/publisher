@@ -1882,6 +1882,8 @@ class OptionMatchTest(ModelRepoBase):
         self.R("candidate", "--option", "o1", "--title", "t", "--targets", "w0")  # nothing edited yet: not checked
         self.edit("-- a comment\n#(materialize)\nsource: other is t\nsource: s is t\n")
         wf = self.state()["workflow"]
+        self.assertIn("make its `kind` the annotation's", self.refused(
+            "predict", "--metric", "p95_ms", "--before", "9", "--after", "1", "--basis", "predicted", "--dry-run", "serves"))
         self.assertIn("the edit declares a stored copy of other", self.refused("measure", "--confirm", f"{wf}_c1"))
         self.edit("-- a comment\n#(materialize)\nsource: s is t\n")
         self.assertEqual(record.propose_rules.option_mismatch(
@@ -2092,6 +2094,21 @@ class LatencyRetryTest(ModelRepoBase):
         (self.repo / "model" / "added.malloy").unlink()
         self.assertEqual(self.R("measure")[0], 0)
 
+    def test_undo_after_a_dropped_confirm_takes_out_every_file_of_its_edit(self):
+        # Live: no tree was recorded at the confirm, so one file was taken for a person's and the other left.
+        real = record.option_checks
+
+        def second_file(*args, **kw):
+            real(*args, **kw)
+            if kw.get("finished"):
+                (self.repo / "model" / "dash.malloy").write_text('import "m.malloy"\n')
+        with mock.patch.object(record, "option_checks", second_file):
+            self.dropped()
+        with mock.patch.object(record, "write_and_reload", lambda a, st, *w: record.write_tree(a, *w)):
+            self.assertEqual(self.R("undo")[0], 0)
+        self.assertEqual((self.repo / "model" / "m.malloy").read_text(), "-- a comment\nsource: s is t\n")
+        self.assertFalse((self.repo / "model" / "dash.malloy").exists())
+
     def test_the_same_option_again_asks_what_is_different(self):
         self.dropped()
         self.git("restore", "--staged", "--worktree", "--", ".")
@@ -2260,6 +2277,7 @@ class LatencyNextStepsTest(ModelRepoBase):
                               f"then R predict --metric p95_ms --before <x> --after <y> --basis predicted --dry-run "
                               f"serves (step 3.6), or R reject --reason <why>")
         self.said_next(nxt)
+        self.edit("-- a comment\n#(materialize)\nsource: s is t\n")
         self.R("predict", "--metric", "p95_ms", "--before", "7250", "--after", "1140", "--basis", "predicted",
                "--dry-run", "serves")
         # R predict says what it stored, then what comes next.
@@ -2274,7 +2292,6 @@ class LatencyNextStepsTest(ModelRepoBase):
         waits = json.loads(self.R("show", "--json")[1])["waiting_for"]
         self.assertTrue(waits[1].startswith("on a proxy to a host: propose it instead (improve-latency.md, step 4)"),
                         waits)
-        self.edit("-- a comment\n#(materialize)\nsource: s is t\n")
         self.fake.replay_extra = {0: {"served_by": {"kind": "materialized"}, "served_from": ["storage"],
                                       "median_ms": 4.0}}
         self.R("measure", "--confirm", cid)
@@ -2293,6 +2310,14 @@ class LatencyNextStepsTest(ModelRepoBase):
         self.assertEqual(nxt, f"propose it (improve-latency.md, step 4): a pull request of {cid} opened from the copy, "
                               f"then R pr --url <url>; where sending the edit publishes it, put the write-up in the "
                               f"reply and skip R pr. Then R end, with no --reason")
+        # One opened after the keep comes first until it is decided; dropped, the kept one is proposed again.
+        state = self.state()
+        for last, first in (("open", "edit the copy"), ("predicted", "build and confirm"),
+                            ("dropped", f"R undo, if the copy still holds the edit of {wf}_c2; then propose it")):
+            cands = {**state["candidates"], "2": {**state["candidates"]["1"], "id": f"{wf}_c2", "last": last}}
+            (self.out / "state.json").write_text(json.dumps({**state, "candidates": cands}))
+            self.assertTrue(self.first_next().startswith(first), last)
+        (self.out / "state.json").write_text(json.dumps(state))
         # A kept latency candidate takes its pull request.
         self.assertEqual(self.R("pr", "--url", "https://x/pull/9")[0], 0)
         nxt = self.first_next()

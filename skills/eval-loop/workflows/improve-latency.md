@@ -209,19 +209,23 @@ simulated time as a table's.
         (`aim_not_measured`): the confirm replay must run every query the
         candidate aimed at. Replay it again with no `--only` or `--slice`
         that leaves one out.
-      Kept: calibrate (above), then go to step 4. A keep ends the loop: do
-      not simulate or open another candidate. Dropped or undecided: put the
-      model back (the watched package still holds the edit; `R measure`
-      refuses until it is back and prints the command), then back to 3.1,
-      until the stop rules end the loop.
+      Kept, or `needs_approval`: calibrate (above) and commit the edit in the
+      copy, one that waits for a person on a branch of its own (step 4). Only
+      "A new source for a shared key", when the report names one, or a rewrite
+      somebody asked for may follow; then step 4. Dropped, or undecided
+      for any other reason: `R undo`, then back to 3.1, until the stop rules
+      end the loop.
 4. **Propose it** (`predicted`, or measured in step 7; one refused in step 7
    is not proposed). Write up the diff; every option with p50 and p95 before
    and after, build time a refresh and a day against the budget, cadence,
    stored size, and why chosen or not; `fastest` query by query; and how each
-   number is known. Where your host opens a pull request, open it with that
-   body and `R pr --url <url>`; never merge it. Where sending the edit
-   publishes it, do not send it: leave it in the copy, skip `R pr`, and put
-   the write-up in the reply. Never build on a host or through a proxy.
+   number is known. When callers must change, say who changes each, and what
+   the builds cost a day against the query time they save. An edit that waits
+   for a person goes on its own branch (`git switch -c proposal/<name>`, then
+   commit), so a kept edit can ship without it. Where your host opens a pull
+   request, open it with that body and `R pr --url <url>`; never merge it.
+   Where sending the edit publishes it, do not send it: leave it in the copy,
+   skip `R pr`, and put the write-up in the reply. Never build on a host or through a proxy.
 5. `R end` (it gives back the lock), with no `--reason` after a keep:
    `nothing_to_do` is only for a run that ends at step 3.2.
 6. **The history app:** `R publish-recording` after `R end`, even when the
@@ -268,13 +272,14 @@ and change its callers:
 
 1. `R exec -- EVAL simulate --set <set> --from <baseline replay>
    --count-rows --rewrite-callers` prints the `query:` to add (and the export).
-   A result that nests, reads a given, or sits behind a row-level gate is
-   never proposed. Choose and open the candidate as in steps 3.2 and 3.3.
+   A result that nests, reads a given, groups by nothing, or sits behind a
+   row-level gate is never proposed; one that groups by nothing works as a
+   source of one row ("A new source for a shared key", step 3). Choose and
+   open the candidate as in steps 3.2 and 3.3.
 2. In the copy, add each named query with `#(materialize)` and its export.
    Copy the workload to `<set>/workloads/<name>-rewritten.jsonl` and change
    only those queries' `query` to `run: <name>`, keeping qid, count and
-   surface. Say in the write-up who sends each query; a person changes the
-   callers.
+   surface. A person changes the callers.
 3. Dry run with `--candidate <copy dir> --rewritten-workload <that file>`,
    then build as in step 3.7.
 4. `R measure --confirm <candidate> --workload <rewritten file> --rewritten
@@ -315,13 +320,13 @@ person approves it.
    step 2: change only `query`, and keep qid and count.
 5. **Check the rows, before any build.** With the copy served, replay the
    rewritten file: `R exec -- EVAL query-replay --set <set> --queries <rewritten
-   file> --label <label> --baseline <base replay> --rewritten <qid,qid>`. Every
-   rewritten query must return the rows its old text returned. Fix each one
-   that does not, or put its old text back and say so.
+   file> --label <label> --cold --baseline <base replay> --rewritten
+   <qid,qid>`. It says for how many the new text returned the old text's rows.
+   Fix each one that did not, or put its old text back and say so.
 6. **Dry-run it (step 3.5), then `R predict`** (step 3.6). `predicted` means a
    person decides. Propose it (step 4) with the source, each rewritten query
-   before and after, the rows check, and who sends each query. When no query
-   can be rewritten with the same rows, `R reject --reason other` and say why.
+   before and after, and the rows check. When no query can be rewritten with
+   the same rows, `R reject --reason other` and say why.
 
 It is never kept by itself. A confirm replay (step 3.7, with `--workload
 <rewritten file> --rewritten <qid,qid>`) measures it, and when every rule holds

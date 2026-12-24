@@ -7113,7 +7113,8 @@ def latency_steps(a, st: State) -> list[str]:
     to do, each after it the way on when the first does not apply. A kept
     candidate ends the loop: calibrate, propose it (step 4), then R end with
     no reason. `R end --reason nothing_to_do` is for a run whose fastest
-    option is the model as it is."""
+    option is the model as it is. A candidate opened after a kept one comes
+    first until it is decided."""
     begun = (st.get("replaying") or {}).get("label")
     if begun and (run_part_done(run_dir(a, begun)) or run_part_done(run_dir(a, f"{begun}b"))):
         return [f"{begun} has not ended: when nothing is running it, the same R measure command again goes on from the "
@@ -7132,24 +7133,28 @@ def latency_steps(a, st: State) -> list[str]:
     last = cands[-1] if cands else None
     end = f"R end, with no --reason ({IL}, step 5)"
     kept = next((c for c in reversed(cands) if c.get("last") in KEPT_STATES or awaits_approval(c)), None)
-    if kept:
+    going = bool(last) and last.get("last") in ("open", "predicted")
+    if kept and not going:
         if kept.get("pr_url"):
             return [end]
-        propose = (f"propose it ({IL}, step 4): a pull request of {kept['id']} opened from the copy, then R pr --url "
+        beyond = beyond_fastest(a, st) if kept is last and not awaits_approval(kept) else ""
+        after = [f"{beyond}. That new source is the one candidate that may follow this keep; then propose both"] if beyond else []
+        undo = "" if kept is last else f"R undo, if the copy still holds the edit of {last['id']}; then "
+        propose = (f"{undo}propose it ({IL}, step 4): a pull request of {kept['id']} opened from the copy, then R pr --url "
                    f"<url>; where sending the edit publishes it, put the write-up in the reply and skip R pr. Then "
                    f"R end, with no --reason")
         if (kept.get("last") == "kept" or awaits_approval(kept)) and kept.get("confirm_replay") and not calibrated(a, kept):
             return [f"calibrate ({IL}, step 3.7): R exec -- EVAL simulate --set {a.set_dir} --check "
                     f"{kept.get('simulation') or '<the simulation>'} --against {kept['confirm_replay']} --option "
-                    f"{kept.get('option') or '<option>'}; then propose it (step 4)", propose]
-        return [propose]
+                    f"{kept.get('option') or '<option>'}; then propose it (step 4)", propose, *after]
+        return [propose, *after]
     base = st.get("base_replays") or []
     if retry:
         return [retry]
     if len(base) < 2 and not st.get("baseline_replay"):
         return [f"the baseline, two replays of the unchanged model ({IL}, step 1): R measure, then R measure again; "
                 f"the second is the base"]
-    if len(base) < 2:
+    if not going and len(base) < 2:
         return [f"the second replay of the unchanged model ({IL}, step 1): R measure; it is the base"]
     base_dir = run_dir(a, st["baseline_replay"])
     if last and last.get("last") == "open":
@@ -8822,6 +8827,8 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
         if mine and mine.get("option"):
             # The finished edit: its declared tables are the option's.
             option_checks(a, st, mine["option"], mine.get("base_tree") or mine.get("base_commit"), finished=True)
+        if mine and model_repo(a) and not getattr(a, "candidate_package", None) and not getattr(a, "candidate_version", None):
+            record_tree(a, st, mine)  # the edit as it is measured: what R undo takes out when it is not kept
         base = pinned.get("baseline")
         if getattr(a, "baseline_package", None) or getattr(a, "baseline_version", None):
             # The untouched package (or version) on the same host, replayed
@@ -11472,7 +11479,10 @@ def option_checks(a, st: State, option: str, base: str | None, finished: bool) -
     if wrong:
         raise Refused(f"the edit's declared tables do not match the option it writes: {'; '.join(wrong)}.",
                       f"declare exactly the tables option {option} costs (R options shows them), or name the "
-                      f"option the edit writes")
+                      f"option the edit writes. For a table you wrote in a --tables file, make its `kind` the "
+                      f"annotation's (`materialized` for a source, `answer` for a view or query, `extract`), then "
+                      f"R exec -- EVAL simulate --set {a.set_dir} --from <base replay> --tables <file> and "
+                      f"R options --simulation <its folder>")
 
 
 def candidate_checks(a, st: State, targets: list[str], base_runs: list[str],
@@ -13288,6 +13298,11 @@ def cmd_predict(a) -> int:
     oc = st.open_candidate()
     if not oc or oc[1].get("kind") != "latency":
         raise Refused("no open latency candidate.", "R candidate --option ... first")
+    if a.dry_run == "serves" and oc[1].get("option"):
+        # The edit is finished: a table the option did not cost is said now, not after the build.
+        option_checks(a, st, oc[1]["option"], oc[1].get("base_tree") or oc[1].get("base_commit"), finished=True)
+    if model_repo(a):
+        record_tree(a, st, oc[1])
     extra = {"dry_run": a.dry_run} if a.dry_run else {}
     event(a, st, oc[1]["id"], "predicted", metric=a.metric, before=a.before, after=a.after, basis=a.basis,
           **extra)
@@ -13450,10 +13465,12 @@ def cmd_undo(a) -> int:
     if ok and serve_command(a) and last:
         side, who, _ = model_before(st, last)
         ok = serve_as(a, st, side, who, snapshot_tree(a))
-    if not ok:
-        raise Refused(f"the model is not back to {what} (the line above says why).",
-                      "fix what the line above names, then R undo again")
     left = [*plan["left"], *(plan["unsure"] if others != "replace" else [])]
+    if not ok:
+        raise Refused(f"the model is not back to {what} (the line above says why)."
+                      + (f" R left {some_paths(sorted(left))} as it is, since it knows of no edit of this run there; "
+                         f"it may read something the undone files no longer hold." if left else ""),
+                      "fix what the line above names, then R undo again")
     print(f"# the model's files are {what} again" + (
         f", but for {some_paths(sorted(left))}, left as it is (no edit of this run changed it, or you asked)"
         if left else "") + ", and the server serves it", file=sys.stderr)

@@ -477,11 +477,12 @@ class Compare(unittest.TestCase):
         self.assertEqual((c["rewritten"], c["query_changed"]), (["by-month"], ["other"]))
         self.assertEqual([e["qid"] for e in c["faster"]], ["by-month"])
         self.assertFalse(c["blocked"])
-        self.assertIn("compared across a rewrite", "\n".join(qr.fmt_compare(c, "x", "y")))
+        self.assertIn("returned the old text's rows for 1 of 1: by-month", "\n".join(qr.fmt_compare(c, "x", "y")))
         # The rewrite must return the old text's rows.
         new[0]["rows_sha"] = "s2"
         c = compare(old, new, band=0.2, min_delta_ms=10, rewritten={"by-month"})
         self.assertEqual((c["rows_changed"], c["blocked"]), (["by-month"], True))
+        self.assertIn("rows for 0 of 1. Not for by-month", "\n".join(qr.fmt_compare(c, "x", "y")))
         # Without the declaration a changed text is left out, as before.
         c = compare(old, new, band=0.2, min_delta_ms=10)
         self.assertEqual(c["query_changed"], ["by-month", "other"])
