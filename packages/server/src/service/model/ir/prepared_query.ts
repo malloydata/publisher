@@ -663,6 +663,121 @@ export function queryFieldUsagePaths(
    return unreadable ? undefined : out;
 }
 
+/** One query an answer runs, and the relations its own stages read. */
+export interface QueryStages {
+   view: PreparedQueryView;
+   /**
+    * The source its first stage reads and each join its stages reach, as
+    * compiled: never one that a query of its own computes, which is an entry
+    * of its own.
+    */
+   relations: Record<string, unknown>[];
+}
+
+/**
+ * Every query an answer runs, the caller's first: then the query of each
+ * query-shaped source it reads (`by_day is visits -> { … }`), however deep,
+ * on its chain, through a join its stages reach, or in a `%{ … }` of an
+ * `.sql()` source. Each computes in its own stages' zone, which the caller's
+ * query never shows. `gateNames` are the names the entry point's gates read,
+ * which reach a join too; undefined (gates that cannot be read) takes every
+ * join, as a stage that records no join usage does.
+ */
+export function queriesRun(
+   view: PreparedQueryView,
+   modelDef: ModelDef,
+   gateNames: ReadonlySet<string> | undefined,
+): QueryStages[] {
+   type Obj = Record<string, unknown>;
+   const out: QueryStages[] = [];
+   const seen = new Set<unknown>();
+   const visit = (
+      v: PreparedQueryView,
+      gates: ReadonlySet<string> | undefined,
+   ): void => {
+      const relations: Obj[] = [];
+      out.push({ view: v, relations });
+      const active = activeJoinPaths(v.pipeline);
+      const reached = (path: readonly string[], name: string) =>
+         active === undefined ||
+         gates === undefined ||
+         active.has(JSON.stringify(path)) ||
+         gates.has(name);
+      const inner = (query: IrQueryLike): void => {
+         if (seen.has(query)) return;
+         seen.add(query);
+         // `query` without the source it reads, whose zones are not its own.
+         const { structRef, compositeResolvedSourceDef, ...rest } = query;
+         visit(
+            {
+               query: rest,
+               structRef,
+               compositeResolvedSourceDef,
+               location: rest.location,
+               pipeline: rest.pipeline,
+               modelDef: v.modelDef,
+            },
+            new Set(),
+         );
+      };
+      const relation = (struct: Obj): void => {
+         if (struct.query) return inner(struct.query as IrQueryLike);
+         relations.push(struct);
+         // An `.sql()` source's embeds, a composite's members.
+         for (const part of [
+            ...objectsOf(struct.selectSegments),
+            ...objectsOf(struct.sources),
+         ]) {
+            if (part.type === "query") inner(part);
+            else if (part.type !== undefined) relation(part);
+         }
+      };
+      const joins = (fields: unknown, path: readonly string[]): void => {
+         for (const f of objectsOf(fields)) {
+            if (f.join === undefined) continue;
+            const name = String(f.as ?? f.name);
+            const at = [...path, name];
+            if (!reached(at, name)) continue;
+            relation(f);
+            joins(f.fields, at);
+         }
+      };
+      const input = (v.compositeResolvedSourceDef ??
+         resolveStructRefSource(v.structRef, modelDef)) as Obj | undefined;
+      if (input) {
+         relation(input);
+         joins(input.fields, []);
+      }
+      for (const stage of objectsOf(v.pipeline)) joins(stage.extendSource, []);
+   };
+   visit(view, gateNames);
+   return out;
+}
+
+/** The objects of a list; none for anything else. */
+function objectsOf(value: unknown): Record<string, unknown>[] {
+   return Array.isArray(value)
+      ? value.filter((v) => v !== null && typeof v === "object")
+      : [];
+}
+
+/**
+ * The join paths a pipeline's stages reach, nested ones included, each as
+ * JSON; undefined when a stage records none.
+ */
+function activeJoinPaths(pipeline: unknown): Set<string> | undefined {
+   if (objectsOf(pipeline).some((s) => !Array.isArray(s.activeJoins))) {
+      return undefined;
+   }
+   const out = new Set<string>();
+   eachQueryNode(pipeline, (n) => {
+      for (const { path } of objectsOf(n.activeJoins)) {
+         out.add(JSON.stringify(path));
+      }
+   });
+   return out;
+}
+
 /** An aggregate node: `x.sum()`, `count()`, or an aggregate function call. */
 function isAggregateNode(n: IrExprLike): boolean {
    return (
