@@ -181,6 +181,12 @@ export class SourceMap {
 
    private readonly nodesById = new Map<string, SourceNode>();
    private readonly idsByName = new Map<string, string>();
+   /**
+    * The definitions a finished walk found no time zone in or beneath
+    * (`readsInATimeZone`): sources share their joins and bases, so each is
+    * walked once for all of a model's tables.
+    */
+   readonly unzoned = new WeakSet<object>();
 
    private constructor(private readonly modelDef: unknown) {
       const model = modelDef as IrModel | undefined;

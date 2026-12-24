@@ -1160,6 +1160,163 @@ describe("landing-report", () => {
     }
   });
 
+  describe("a patch on main whose gate run did not pass", () => {
+    const job = (name: string, os: string, over: object = {}) => ({
+      name,
+      status: "completed",
+      conclusion: "success",
+      run_attempt: 1,
+      runner_id: 7,
+      labels: [os],
+      steps: [{}],
+      ...over,
+    });
+    const failed = { conclusion: "failure" };
+    const lost = { conclusion: "cancelled", runner_id: 0, steps: [] };
+    const marks = (states: object = {}, said = "success") =>
+      Object.entries({
+        "publisher/cross-platform": "success",
+        "publisher/main-thread": "success",
+        "publisher/upgrade": "success",
+        ...states,
+      }).map(([context, state]) => ({
+        context,
+        state,
+        description: context === "publisher/cross-platform" ? said : state,
+      }));
+    /** The run's jobs, each overridden by its key; the conclusion and marks as given. */
+    const report = (
+      over: Record<string, object> = {},
+      statuses: unknown[] = marks(),
+      conclusion = "cancelled",
+    ) => {
+      const P = "Gate (macOS, Windows) / Platform: ";
+      const w = io({
+        commits: [squash(101, "c1")],
+        prs: [101],
+        changed: ["packages/server/src/service/package/package.ts"],
+        statuses,
+        runs: [
+          {
+            databaseId: 3,
+            workflowName: "Build",
+            event: "push",
+            status: "completed",
+            conclusion: "success",
+            createdAt: "2026-12-20T11:00:00Z",
+          },
+          {
+            databaseId: 9,
+            workflowName: "Release gates",
+            event: "workflow_dispatch",
+            status: "completed",
+            conclusion,
+            createdAt: "2026-12-20T13:00:00Z",
+          },
+        ],
+        jobs: {
+          9: [
+            job(
+              `${P}(windows-latest) server (1/3)`,
+              "windows-latest",
+              over.win,
+            ),
+            job(`${P}(macos-latest) server (1/3)`, "macos-latest", {
+              ...lost,
+              ...over.mac,
+            }),
+            job("Gate (upgrade) / upgrade test", "ubuntu-latest", over.upgrade),
+            job(
+              "Gate (main thread) / main-thread regression",
+              "ubuntu-latest",
+              over.thread,
+            ),
+            job("Mark the gates", "ubuntu-latest", over.mark),
+          ],
+        },
+      });
+      return run(["--patch", "0.29.3", "v0.29.2..abc1234"], w.io);
+    };
+    const RED = "not green (Release gates: ";
+
+    it("has no gap when it lacks only Macs that never ran and the marks passed", () => {
+      for (const conclusion of ["cancelled", "failure"]) {
+        const r = report({}, marks(), conclusion);
+        expect(r.err).toBe("nothing flagged");
+        expect(r.code).toBe(0);
+        expect(r.out).toContain(
+          `- Release gates: ${conclusion} (Macs unavailable: server (1/3))`,
+        );
+      }
+      // A gate reused from a run of the same tree ran no job here.
+      expect(report({ upgrade: { conclusion: "skipped" } }).code).toBe(0);
+    });
+    it("holds on a failed job, even under marks an earlier run left", () => {
+      for (const key of ["win", "mac", "upgrade", "thread", "mark"]) {
+        const r = report({ [key]: failed }, marks(), "failure");
+        expect(r.code).toBe(1);
+        expect(r.err).toContain(`${RED}failure)`);
+      }
+      expect(report({ win: lost }).err).toContain(RED);
+      expect(report({ upgrade: { conclusion: "cancelled" } }).err).toContain(
+        RED,
+      );
+    });
+    it("holds on a mark that failed or is missing", () => {
+      for (const context of [
+        "publisher/cross-platform",
+        "publisher/main-thread",
+        "publisher/upgrade",
+      ]) {
+        const bad = report({}, marks({ [context]: "failure" }));
+        expect(bad.err).toContain(`gate mark ${context} is failure`);
+        expect(bad.err).toContain(RED);
+        const none = report(
+          {},
+          marks().filter((m) => m.context !== context),
+        );
+        expect(none.err).toContain(`gate mark ${context} is missing`);
+        expect(none.err).toContain(RED);
+      }
+    });
+    it("names the Macs a mark went without, reused or not, and says nothing more of the others", () => {
+      const r = report(
+        {},
+        marks(
+          {},
+          "success; Macs unavailable: server (1/3), server (3/3) (reused: same tree)",
+        ),
+      );
+      expect(r.out).toContain(
+        "- `publisher/cross-platform`: success (Macs unavailable: server (1/3), server (3/3) (reused: same tree))\n- `publisher/main-thread`: success\n",
+      );
+    });
+  });
+
+  it("names the Macs of a release branch's reused mark, whose own run passed", () => {
+    const r = run(
+      ["0.30"],
+      io(
+        release(syncPr("**clean merge, no review needed.**"), {
+          gateRecord: {
+            tree: "tip0000000aaaa",
+            marks: [
+              {
+                context: "publisher/cross-platform",
+                state: "success",
+                description: "success; Macs unavailable: server (2/3)",
+                url: "https://example.test/run/2",
+              },
+            ],
+          },
+        }),
+      ).io,
+    );
+    expect(r.out).toContain(
+      "- `publisher/cross-platform`: success (Macs unavailable: server (2/3))",
+    );
+  });
+
   it("names the open landing PR, or none, and the tip's merge into main", () => {
     const base = () =>
       release(syncPr("**clean merge, no review needed.**"), {});

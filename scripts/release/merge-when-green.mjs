@@ -1327,6 +1327,25 @@ function withoutUnavailableMacs({ gh, sha, checks }) {
   return { checks: kept, macs };
 }
 
+/**
+ * The Macs a passing roll-up of the gates went without, when the gate run took
+ * it from a run of the same tree: release-gates.yml copies that mark's
+ * description into its summary. Only the explanation names them, so a failed
+ * read names none.
+ */
+function reusedMacs({ gh, sha }) {
+  try {
+    const r = ghCall(gh, [
+      "api", `repos/{owner}/{repo}/commits/${sha}/check-runs?check_name=${encodeURIComponent(GATE_PREFIX + ROLLUP)}&per_page=100`,
+      "--jq", '.check_runs | max_by(.id) | select(.output.title == "Reused: same tree") | .output.summary // ""',
+    ]);
+    if (r.status !== 0) return [];
+    return new RegExp(`${NOTE}: ([\\w ()/,&-]+)\\)\\.`).exec(r.stdout)?.[1].split(", ") ?? [];
+  } catch {
+    return [];
+  }
+}
+
 /** A patch line's version, `x.y.z` with z above 0: `x.y.0` is a minor. */
 const PATCH_LINE = /^\d+\.\d+\.[1-9]\d*$/;
 
@@ -1382,7 +1401,8 @@ function decideLanding({ gh, rules, pr, pinned, now, changes, env, landingTree }
     macs = without.macs;
     tip = tipVerdict(without.checks);
   }
-  const green = `required checks pass, ${now.headRefName} green at its tip${macNote(macs)}`;
+  const green = () =>
+    `required checks pass, ${now.headRefName} green at its tip${macNote([...new Set([...macs.map((n) => macNames([n])), ...reusedMacs({ gh, sha: pinned })])])}`;
   if (tip.state === "fail") {
     return { action: "skip", why: `${now.headRefName} is not green at ${short}: ${tip.names.join("; ")} failed` };
   }
@@ -1449,7 +1469,7 @@ function decideLanding({ gh, rules, pr, pinned, now, changes, env, landingTree }
   if (approvers.length) {
     return {
       action: "merge", method: LANDING_METHOD, landing: true,
-      why: `${green}; landing approved at ${short} by ${approvers.join(", ")}, who wrote no commit on ${now.headRefName}`,
+      why: `${green()}; landing approved at ${short} by ${approvers.join(", ")}, who wrote no commit on ${now.headRefName}`,
     };
   }
   const maintainers = ownersOf(rules, ".github/CODEOWNERS") ?? [];
@@ -1468,7 +1488,7 @@ function decideLanding({ gh, rules, pr, pinned, now, changes, env, landingTree }
   if (maintainer && reviewed && (patch || logged)) {
     return {
       action: "merge", method: LANDING_METHOD, landing: true,
-      why: `${green}; maintainer approved at ${short} with the independent review, ` +
+      why: `${green()}; maintainer approved at ${short} with the independent review, ` +
         (patch ? "a patch needs no exception file" : `exception logged in ${exceptionPath(pr)}`),
     };
   }

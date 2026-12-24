@@ -94,8 +94,8 @@ APP_PHASES = {"start": {"label": "Before any change",
 # settle this one, and it holds the search phase's gate shut like any open question.
 NOT_FOUND_FIRST_STATES = {
     "aimed": "a change not decided yet aims at it",
-    "left": "left: no cause of it is one a search change can act on, or the search phase was ended with a "
-            "written reason",
+    "left": "left: no cause of it is one a search change can act on, an edit that aims at it waits for its answer "
+            "check, or the search phase was ended with a written reason",
     "open": "open: no change still to be decided aims at it, and nothing says why it is left",
 }
 
@@ -111,22 +111,30 @@ def not_found_first(verdicts: Iterable[dict[str, Any]], working: Iterable[str]) 
             and v.get("status") not in score_rules.SEARCH_FOUND]
 
 
-def not_found_first_state(*, aimed_by: Iterable[str], cannot: Iterable[str], reason: str = "") -> tuple[str, str]:
+def not_found_first_state(*, aimed_by: Iterable[str], cannot: Iterable[str], reason: str = "",
+                          held: Iterable[str] = ()) -> tuple[str, str]:
     """(a NOT_FOUND_FIRST_STATES key, why) for one question the first search did not find.
 
       aimed_by  the changes not decided yet that aim at it (a change decided, kept or dropped, is not one)
       cannot    for each cause Diagnose named for it, why no search change acts on it
                 (diagnose_rules.search_fixable; "" when one can)
       reason    the written reason the search phase was ended with ("" while it was not)
+      held      the changes that aim at it and wait for the answer phase (decide.ANSWERS_DECIDE)
 
-    Aimed when a change not decided yet aims at it. Left when it has a cause and none is one a search change can act on
-    (the rule's own words say why), or a reason was written. Open otherwise: a question nobody named a
+    Left when a held change aims at it, or when it has a cause and none is one a search change can act on (the
+    rule's own words say why): also while an open change aims at it, since only answers decide that change, and the
+    search phase must not open again under it. Else aimed when a change not decided yet aims at it, and left when a
+    reason was written. Open otherwise: a question nobody named a
     cause for is open, never left by default."""
-    aimed, cannot = list(aimed_by), list(cannot)
-    if aimed:
-        return "aimed", f"{', '.join(aimed)} aim{'s' if len(aimed) == 1 else ''} at it"
+    aimed, cannot, held = list(aimed_by), list(cannot), list(held)
+    if held:
+        one = len(held) == 1
+        return "left", (f"{', '.join(held)}, which aim{'s' if one else ''} at it, wait{'s' if one else ''} for "
+                        f"{'its' if one else 'their'} answer check")
     if cannot and all(cannot):
         return "left", "; ".join(dict.fromkeys(cannot))
+    if aimed:
+        return "aimed", f"{', '.join(aimed)} aim{'s' if len(aimed) == 1 else ''} at it"
     if reason:
         return "left", reason
     return "open", ""
@@ -150,7 +158,7 @@ SEARCH_PHASE_VERSION = 1
 
 
 def search_phase(*, open_loop: bool, next_step: str, next_why: str, not_found: int, not_left: int, ended: str,
-                 reconfirm: int) -> tuple[str, str]:
+                 reconfirm: int, held: int = 0) -> tuple[str, str]:
     """(phase, why the search phase ended; "" while it is open).
 
     The search phase stays open while a question the first search did not find is not left, whatever
@@ -167,7 +175,8 @@ def search_phase(*, open_loop: bool, next_step: str, next_why: str, not_found: i
       not_left   those of them not in the state `left` (not_found_first_state): open, or aimed at by a
                  change not decided yet
       ended      why the conductor ended the search phase itself ("" when it did not)
-      reconfirm  edits reopened after a check dropped them with others, waiting for their own check"""
+      reconfirm  edits reopened after a check dropped them with others, waiting for their own check
+      held       those not found that an edit held for the answer phase aims at"""
     if reconfirm:
         return "confirm", "edits reopened after a check dropped them with others wait for their own answer check"
     if not open_loop:
@@ -181,7 +190,8 @@ def search_phase(*, open_loop: bool, next_step: str, next_why: str, not_found: i
     if not not_found:
         return "answer", "the first search finds every working question that has a route"
     return "answer", (f"stalled: each of the {not_found} question{'s' if not_found != 1 else ''} the first search "
-                      f"did not find is left, with a cause no search change can act on")
+                      f"did not find is left, with a cause no search change can act on"
+                      + (f" or, for {held}, an edit that waits for its answer check" if held else ""))
 
 
 STOP_WORDS = {"all_right": "every working question was right on every try of the newest check",

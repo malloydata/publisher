@@ -104,9 +104,12 @@ lockdown, spill marking. The gate goes before the hard close so a queued
 statement counts as in flight; spill marking goes last so it sees the error
 the caller gets.
 
-**Concurrency.** Two lock kinds from [`locks/`](../locks/README.md):
+**Concurrency.** Three lock kinds from [`locks/`](../locks/README.md):
 `duckdbInstance` (rank 93, per instance, in `duckdb_lockdown.ts`), which
-serializes an instance's lockdown and attach steps, and `statementGate` (rank
+serializes an instance's lockdown and attach steps; `duckdbSetup` (rank 94, per
+instance, in `duckdb_instance_sharing.ts`), which runs the setups of the
+connections on an instance Malloy locks one at a time, so the second finds it
+locked and joins it; and `statementGate` (rank
 96, per connection, in `duckdb_statement_gate.ts`), which holds each
 statement, and each stream to its end, behind the one before it. The other
 module state is weak maps keyed by instance or connection, and process-wide

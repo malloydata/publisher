@@ -90,8 +90,9 @@ export function runJobs(run, gh, repo = "{owner}/{repo}") {
  * has to be judged as it stands. `jobs` are the run's, of all its attempts;
  * only those whose name starts with `prefix` are read, the roll-up aside.
  * There are some only when every other job is done: each Windows job passed (one
- * that never started did not), and each Mac job passed or never got a machine,
- * in every attempt. This run alone is read: macsToSkip reads the earlier ones.
+ * that never started did not), and each Mac job passed, or got no machine in its
+ * last attempt and passed the last time it ran in this run, if it did.
+ * This run alone is read: macsToSkip reads the earlier ones.
  */
 export function unavailableMacs(jobs, prefix) {
   const byName = new Map();
@@ -101,10 +102,14 @@ export function unavailableMacs(jobs, prefix) {
   const missing = [];
   let windows = false;
   for (const [name, all] of byName) {
-    const last = all.reduce((a, b) => (b.run_attempt > a.run_attempt ? b : a));
+    const newest = (js) =>
+      js.reduce((a, b) => (b.run_attempt > a.run_attempt ? b : a));
+    const last = newest(all);
     if (isMacJob(last)) {
       if (last.conclusion === "success") continue;
-      if (!all.every((j) => j.conclusion === "success" || idle(j))) return [];
+      if (!idle(last)) return [];
+      const ran = all.filter((j) => !idle(j));
+      if (ran.length && newest(ran).conclusion !== "success") return [];
       missing.push(name);
     } else {
       const ok = isWindowsJob(last) ? ["success"] : ["success", "skipped"];
@@ -125,20 +130,25 @@ export function macNames(names) {
 /** A job's name without the workflow that calls it, so a gate run and a branch's own run compare. */
 const bare = (name) => name.slice(name.indexOf("Platform: ("));
 
-/** Each Mac job's last result in a run: whether it passed, for those that ran to one. */
-function macResults(jobs) {
-  const out = new Map();
-  for (const j of [...jobs].sort((a, b) => a.run_attempt - b.run_attempt)) {
-    if (!isMacJob(j) || !j.conclusion) continue;
-    if (["cancelled", "skipped"].includes(j.conclusion)) continue;
-    out.set(bare(j.name), j.conclusion === "success");
-  }
-  return out;
-}
+/** The Mac jobs that ran to a result in a run, in every attempt: whether each passed, and when. */
+const macResults = (jobs) =>
+  jobs
+    .filter(
+      (j) =>
+        isMacJob(j) &&
+        j.conclusion &&
+        !["cancelled", "skipped"].includes(j.conclusion),
+    )
+    .map((j) => ({
+      name: bare(j.name),
+      ok: j.conclusion === "success",
+      at: Date.parse(j.completed_at ?? ""),
+    }));
 
 /**
- * The recent runs of the workflows that run the suite, newest first: `sha` is the
- * commit each tested, `ran` the commit whose workflow files it ran.
+ * The recent runs of the workflows that run the suite, the last to end first:
+ * `sha` is the commit each tested, `ran` the commit whose workflow files it ran,
+ * `ended` when its last attempt did, or Infinity for one that has not.
  */
 function suiteRuns(gh, repo) {
   return [
@@ -152,24 +162,31 @@ function suiteRuns(gh, repo) {
           "api",
           `repos/${repo}/actions/workflows/${file}/runs?event=${event}&per_page=100`,
           "--jq",
-          ".workflow_runs[] | {id, title: .display_title, sha: .head_sha, branch: .head_branch} | tojson",
+          ".workflow_runs[] | {id, title: .display_title, sha: .head_sha, branch: .head_branch, status, updated_at} | tojson",
         ]),
       ),
     )
     .map((r) => ({
       ...r,
       ran: r.sha,
+      ended:
+        (r.status === "completed" && Date.parse(r.updated_at ?? "")) ||
+        Infinity,
       // A gate run on main can test an older commit, which its name gives.
       sha:
         /^Release gates on ([0-9a-f]{40})$/.exec(r.title ?? "")?.[1] ?? r.sha,
     }))
-    .sort((a, b) => b.id - a.id);
+    .sort((a, b) => (a.ended === b.ended ? b.id - a.id : b.ended - a.ended));
 }
 
 /**
  * The Mac jobs of `run`, a run of the suite on `sha`, that may be gone without:
  * unavailable there (unavailableMacs), and none of them failed the last time it
  * ran. A failure so stays until that same job passes, whatever commits follow.
+ * An earlier attempt of `run` that passed counts like any other pass. A pass
+ * clears a failure when that job ran later (an old run can be rerun, so the
+ * jobs' times decide) and on the commit that failed or one after it: a later
+ * pass on an older commit says nothing of what a newer one broke.
  * Any of the runs below can hold with a failure. A pass clears one only when
  * the run's workflow files were reviewed, since a dispatch runs its own
  * branch's: files of a commit in `sha`'s history or main's, or for a pull
@@ -187,7 +204,8 @@ export function macsToSkip({
   branch = null,
   repo = "{owner}/{repo}",
 }) {
-  const missing = unavailableMacs(runJobs(run, gh, repo), prefix);
+  const jobs = runJobs(run, gh, repo);
+  const missing = unavailableMacs(jobs, prefix);
   const open = new Set(missing.map(bare));
   if (!open.size) return [];
   // Each commit is compared once: many runs share one.
@@ -209,23 +227,36 @@ export function macsToSkip({
     }
     return compared.get(range);
   };
-  const inHistory = (r) =>
-    /^(main|release\/.+)$/.test(r.branch ?? "") && isIn(r.sha, sha);
   const reviewed = (r) =>
     branch ? r.ran === sha : isIn(r.ran, sha) || isIn(r.ran, "main");
+  // Each job's failures, and its passes in reviewed runs: when, on which commit.
+  const failures = [];
+  const passes = [];
+  const cleared = (name, commit, at) =>
+    passes.some(
+      (p) =>
+        p.name === name && p.at > at && (p.sha === sha || isIn(commit, p.sha)),
+    );
   for (const r of suiteRuns(gh, repo)) {
-    if (!open.size) break;
-    if (String(r.id) === String(run)) continue;
-    const same = r.sha === sha;
-    if (!same && !(branch ? r.branch === branch : inHistory(r))) continue;
-    const results = macResults(runJobs(r.id, gh, repo));
-    for (const name of [...open]) {
-      if (!results.has(name)) continue;
-      if (!results.get(name)) return [];
-      if (reviewed(r)) open.delete(name);
+    const own = String(r.id) === String(run);
+    const mine = own || r.sha === sha;
+    const line = branch
+      ? r.branch === branch
+      : /^(main|release\/.+)$/.test(r.branch ?? "");
+    if (!mine && !line) continue;
+    // Whatever failed in it, a pass already read clears.
+    if ([...open].every((name) => cleared(name, r.sha, r.ended))) continue;
+    if (!mine && !branch && !isIn(r.sha, sha)) continue;
+    for (const j of macResults(own ? jobs : runJobs(r.id, gh, repo))) {
+      if (!open.has(j.name)) continue;
+      // Fails closed: with no time, a failure is never cleared and a pass clears none.
+      if (!j.ok)
+        failures.push({ name: j.name, sha: r.sha, at: j.at || Infinity });
+      else if (j.at && reviewed(r))
+        passes.push({ name: j.name, sha: r.sha, at: j.at });
     }
   }
-  return missing;
+  return failures.every((f) => cleared(f.name, f.sha, f.at)) ? missing : [];
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
