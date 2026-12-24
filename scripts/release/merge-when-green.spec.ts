@@ -221,6 +221,8 @@ type Fixture = {
   platform?: Record<string, ([string, string, string] | [string, string, string, string])[]>;
   /** The macOS and Windows runs at the head: their jobs, by run id. */
   platformRuns?: Record<number, { name: string }[]>;
+  /** The summary of the head's macOS and Windows gate roll-up, when the gate run reused it. */
+  reusedSummary?: string;
   /** Earlier gate runs, whose jobs are in platformRuns: the commit and branch each tested. */
   earlierRuns?: { id: number; sha: string; branch: string }[];
   /** Who opened the PR, as `gh pr view` names them; default a colleague into main, and the agents' account into a release branch. */
@@ -274,6 +276,10 @@ function fakeGh(fx: Fixture, headSequence?: string[]) {
       dispatches.push(args);
       if (fx.dispatchDown) return { status: 1, stdout: "", stderr: "HTTP 502: Bad Gateway" };
       return { status: 0, stdout: "", stderr: "" };
+    }
+    if (args[0] === "api" && args[1]?.includes("/check-runs?check_name=Gate")) {
+      if (fx.reusedSummary === "HTTP 502") return { status: 1, stdout: "", stderr: "HTTP 502: Bad Gateway" };
+      return tsv(fx.reusedSummary ? [[fx.reusedSummary]] : []);
     }
     if (args[0] === "api" && args[1]?.includes("/check-runs?check_name=")) {
       const sha = args[1].split("/commits/")[1].split("/")[0];
@@ -1274,6 +1280,22 @@ describe("mergeWhenGreen landing a release branch on main", () => {
     it("stops on a Windows job that never started", async () => {
       const r = await land(lost, lost, [...rest, rollup, scan(MAC, "cancel")]);
       expect(r.lines).toContain("is not green");
+    });
+    it("names the Macs a reused roll-up went without, and lands the same when it cannot read them", async () => {
+      const at = (reusedSummary?: string, more: Fixture = {}) =>
+        run({ ...landing, commits: ["kylenesbit\tweb-flow"], reviews: [approve("ada")], reusedSummary, ...more }, { dryRun: true });
+      const passed = (said: string) => `Passed in https://github.com/o/r/actions/runs/5, a run of a commit with this tree (${said}).`;
+      const r = await at(passed("success; Macs unavailable: server (1/3), server (3/3)"));
+      expect(r.lines).toContain("would merge (--merge)");
+      expect(r.lines).toContain("Macs unavailable, so not run: server (1/3), server (3/3); landing approved");
+      for (const said of [undefined, passed("success"), "HTTP 502"]) {
+        const plain = await at(said);
+        expect(plain.lines).toContain("would merge (--merge)");
+        expect(plain.lines).not.toContain("Macs unavailable");
+      }
+      // It never makes a red tip green.
+      const red = await at(passed("success; Macs unavailable: server (1/3)"), { allChecks: [...tipGreen, scan("npx test", "fail")] });
+      expect(red.lines).toContain("is not green");
     });
     it("still stops on any other check", async () => {
       const r = await land(lost, {}, [...rest.slice(0, -1), rollup, scan(MAC, "cancel"), scan(gates[2].name, "fail")]);
