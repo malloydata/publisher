@@ -663,6 +663,10 @@ function isTrue(value: unknown): boolean {
    return value === true || value === "true";
 }
 
+function isFalse(value: unknown): boolean {
+   return value === false || value === "false";
+}
+
 /**
  * Native instances whose configuration is locked; a lock is never lifted.
  * Keyed on the instance, not the connection: a later connection joining a
@@ -746,6 +750,43 @@ export function markInstanceLocked(connection: unknown): void {
 /** Whether the native `instance` is known to be locked (a lock Publisher applied or recorded). */
 export function isNativeInstanceLocked(instance: object): boolean {
    return lockedInstances.has(instance);
+}
+
+/** Record that the native `instance` is locked. By the instance a connection's own handle is on, not its share key. */
+export function lockNativeInstance(instance: object): void {
+   lockedInstances.add(instance);
+}
+
+/**
+ * Refuse `connection` unless its own handle reads external file access as
+ * disabled, confirmed after its setup so a connection whose setup did not
+ * take is never served. Read as an internal statement, so a locked instance
+ * admits it. The message carries no path.
+ */
+export async function assertExternalAccessOff(
+   connection: unknown,
+): Promise<void> {
+   // Read straight on the handle (runDuckDBQuery), not through runSQL: it is
+   // called from inside the connection's own setup, and runSQL would
+   // await that very setup. Marked internal so the locked instance admits the
+   // current_setting read.
+   const sql = "SELECT current_setting('enable_external_access') AS v";
+   const result = await runAsInternalStatement(sql, () =>
+      (
+         connection as { runDuckDBQuery(sql: string): Promise<unknown> }
+      ).runDuckDBQuery(sql),
+   );
+   const value = (result as { rows?: { v?: unknown }[] }).rows?.[0]?.v;
+   // Fail closed: refuse unless the handle's own read says external file
+   // access is off. A missing, null or unreadable answer is refused too.
+   if (!isFalse(value)) {
+      logger.error(
+         "A confined DuckDB connection did not read external file access as disabled after setup; refusing the connection",
+      );
+      throw new Error(
+         "DuckDB connection setup left external file access enabled",
+      );
+   }
 }
 
 /** Whether `connection`'s instance is known to be locked. */
@@ -914,7 +955,7 @@ async function runExclusiveOnKey<T>(
    // where waiting for itself would deadlock.
    const held = exclusiveLanesHeld.getStore() ?? [];
    if (held.some((lane) => lane.active && lane.key === key)) return step();
-   return instanceLaneOf(key).run(async () => {
+   return instanceLocksOf(key).lane.run(async () => {
       // Active only while the step runs: work it started without awaiting,
       // which inherits this context, must queue once the lane is released.
       const lane = { key, active: true };
@@ -931,19 +972,29 @@ const exclusiveLanesHeld = new AsyncLocalStorage<
    readonly { key: object; active: boolean }[]
 >();
 
-/** Each instance's exclusive lane (`duckdbInstance`, rank 93), keyed by its id. */
-const instanceLanes = new WeakMap<object, Lock>();
+/**
+ * Each instance's locks, keyed by its id: its exclusive lane
+ * (`duckdbInstance`, rank 93), and the one its connections' setups take in
+ * turn when Malloy locks it (`duckdbSetup`, rank 94).
+ */
+const instanceLocks = new WeakMap<object, { lane: Lock; setup: Lock }>();
 
-function instanceLaneOf(key: object): Lock {
-   let lane = instanceLanes.get(key);
-   if (!lane) {
-      lane = new Lock(
-         "duckdbInstance",
-         String(duckDBInstanceId(undefined, key)),
-      );
-      instanceLanes.set(key, lane);
+function instanceLocksOf(key: object): { lane: Lock; setup: Lock } {
+   let locks = instanceLocks.get(key);
+   if (!locks) {
+      const id = String(duckDBInstanceId(undefined, key));
+      locks = {
+         lane: new Lock("duckdbInstance", id),
+         setup: new Lock("duckdbSetup", id),
+      };
+      instanceLocks.set(key, locks);
    }
-   return lane;
+   return locks;
+}
+
+/** `instance`'s setup lock: held while one connection sets it up and locks it (duckdb_instance_sharing.ts). */
+export function duckDBSetupLockOf(instance: object): Lock {
+   return instanceLocksOf(instance).setup;
 }
 
 /** One {@link lockDownDuckDBSession}, with no other on its instance. */
