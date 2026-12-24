@@ -9,6 +9,7 @@
  * the parses. Plain data, so it crosses the worker boundary as it is.
  */
 import type { DocumentLocation } from "@malloydata/malloy";
+import { invalidCast } from "../core/native_type_names";
 
 export interface AuthorSqlInventory {
    /** Each `.sql()` source's SELECT text, once, in the order first met. */
@@ -23,6 +24,8 @@ export interface AuthorSqlInventory {
       what: string;
       sql: string;
    }[];
+   /** Why each cast that may not be written into SQL may not, on any database. */
+   invalidCasts?: string[];
 }
 
 export interface AuthorSqlExpression {
@@ -131,6 +134,7 @@ export function authorSqlInventory(
    const tablePaths = new Set<string>();
    const expressions: AuthorSqlExpression[] = [];
    const byConnection: AuthorSqlInventory["byConnection"] = [];
+   const invalidCasts = new Set<string>();
    const model = (modelDef ?? {}) as Record<string, unknown>;
    const contents = (model.contents ?? {}) as Record<string, unknown>;
 
@@ -237,6 +241,10 @@ export function authorSqlInventory(
       };
       if (!firstRead(node, here)) continue;
       if (here.place) list(record, here.place);
+      if (record.node === "cast") {
+         const message = invalidCast(record, here.place?.dialect);
+         if (message !== undefined) invalidCasts.add(message);
+      }
       if (record.node === "genericSQLExpr") {
          standings.set(record, [...(standings.get(record) ?? []), here]);
       }
@@ -275,5 +283,6 @@ export function authorSqlInventory(
       tablePaths: [...tablePaths],
       expressions,
       byConnection,
+      ...(invalidCasts.size > 0 ? { invalidCasts: [...invalidCasts] } : {}),
    };
 }

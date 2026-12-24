@@ -1663,7 +1663,9 @@ export async function authorSqlRefusals(
    } = {},
 ): Promise<string[]> {
    const { sqlSources, tablePaths, expressions, byConnection } = inventory;
-   const refusals: string[] = [];
+   const refusals = (inventory.invalidCasts ?? []).map(
+      (message) => `${modelPath}: ${message}.`,
+   );
    const bound = new Map<string, BoundCatalogScope | undefined>();
    if (options.extractScope) {
       for (const { connection } of byConnection) {
