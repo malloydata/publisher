@@ -158,6 +158,7 @@ class FakeEval:
         self.attempt: dict = {}  # extra fields of every attempt event
         self.score: dict = {}    # extra fields of every score event
         self.after_run = None    # called after a quality run is written
+        self.pull = None         # called for pull_set.py, with the words after it: R begin --resume's fetch
         self.replay_extra: dict[int, dict] = {}  # extra fields of a replay's row i
         # The same, one entry a replay, taken in order before `replay_extra`: a command that replays twice.
         self.replay_queue: list[dict[int, dict]] = []
@@ -177,6 +178,8 @@ class FakeEval:
         self.calls.append(list(words))
         def flag(f):
             return words[words.index(f) + 1] if f in words else None
+        if words[:2] == ["SCRIPT", "pull_set.py"]:
+            return self.pull(words[2:]), ""
         if words[:2] == ["SCRIPT", "check_judge.py"] and flag("--only"):
             pathlib.Path(flag("--out")).write_text(json.dumps({"rows": [
                 {"qid": flag("--only"), "got": [self.judge_got.get(pathlib.Path(flag("--from-run")).name,
@@ -1581,7 +1584,7 @@ class DamagedStateTest(Base):
                 self.damage(how)
                 said = self.refused("show")
                 self.assertNotIn(f"--rows {self.out}", said)
-                self.assertIn("--rows <dir>", said)
+                self.assertIn("R begin --resume ", said)
                 (self.out / "state.json").write_text(whole)
 
     def test_a_folder_with_no_rows_says_how_to_begin_again(self):
@@ -2005,6 +2008,11 @@ class OptionMatchTest(ModelRepoBase):
         self.assertIn(again, self.err)
         self.resume()
         self.assertIn(again, " ".join(json.loads(self.R("show", "--json")[1])["waiting_for"]))
+        # From rows in another folder, with nothing of the run in this one.
+        here, self.out = self.out, self.tmp / "elsewhere"
+        self.R("begin", "--resume", wf, "--rows", str(here), "--target", TARGET)
+        self.assertIn(again, " ".join(json.loads(self.R("show", "--json")[1])["waiting_for"]))
+        self.out = here
         self.fake.replay_extra = {0: {**table, "median_ms": 4.0}}
         self.R("measure", *ran)
         # Both confirms can land in one second, so the decision is found by its reason, not its time.
@@ -9592,80 +9600,27 @@ class BatchedLoadTest(Base):
         self.assertIn("no stored row of workflow run", self.refused("begin", "--resume", "261204070312_3fa9c1",
                                                                      "--rows", str(empty), "--target", TARGET))
 
-    def test_print_queries_names_each_table_s_stored_source_and_never_a_derived_one(self):
-        # A resume rebuilds the run's state in Python from the rows as stored. The queries named derived
-        # sources of the history model: `steps` gave one row a step with no `event` column, and the resume
-        # crashed; `measurements` left the search measurements out, and the resume lost the search phase. Each
-        # query now names the stored table's own source, which the model exports as stored_<table>.
-        _, out = self.R("begin", "--resume", "261204070312_3fa9c1", "--print-queries")
-        q = {json.loads(l)["table"]: json.loads(l)["query"] for l in out.splitlines()}
-        self.assertEqual(set(q), set(record.RESUME_TABLES))
-        text = {form: history_model.model_text(form) for form in ("local", "hosted")}
-        for table, query in q.items():
-            self.assertEqual(query, f"run: {record_schema.resume_source(table)} -> {{ where: workflow_run_id = "
-                                    f"'261204070312_3fa9c1'; select: *; limit: {record.RESUME_ROW_LIMIT} }}", table)
-            # A table that holds a golden's content is read through named columns of its stored source
-            # (the next test); every other one is read from its stored source itself.
-            source = record_schema.stored_source(table)
-            if table in record_schema.RESUME_SOURCES:
-                continue
-            self.assertEqual(record_schema.resume_source(table), source)
-            for form, model in text.items():
-                # The model exports the record file's source for the table under that name (a line of its one
-                # import from record.malloy), that source is the table itself, and nothing else has the name.
-                named = history_model.record_sources(form)[table]
-                self.assertIn(f"  {source} is {named}", model, (form, table))
-                self.assertRegex(model, rf"(?m)^source: {named} is \w+\.table\('[\w./]*{table}(\.parquet)?'\)", (form, table))
-                self.assertNotRegex(model, rf"(?m)^source: {source} is", (form, table))
+    def test_the_fetch_reads_each_table_s_stored_source_and_of_a_golden_no_content(self):
+        # A resume rebuilds the run's state in Python from the rows as stored, never from a derived source. Of a
+        # golden it reads which question, which revision and its status: a conductor never reads a held-out golden.
+        import golden_audit
+        import pull_set
+        asked = []
+        pull_set.write_answers(lambda q: asked.append(q) or [], TARGET, "w1", self.tmp / "none")
+        named = [re.match(r"run: (\w+) ->", q)[1] for q in asked]
+        self.assertEqual(named, [record_schema.resume_source(t) for t in record.RESUME_TABLES])
+        self.assertEqual(set(record_schema.RESUME_COLUMNS), {"golden"})
+        cols = record_schema.RESUME_COLUMNS["golden"]
+        self.assertEqual([c for c in cols if c in golden_audit.CONTENT_COLUMNS["golden"]], [])
+        self.assertNotIn(record_schema.stored_source("golden"), named)
+        for form in ("local", "hosted"):
+            model = history_model.model_text(form)
+            self.assertIn(f"source: golden_statuses is stored_golden -> {{ select: {', '.join(cols)} }}\n", model)
+            for table in record.RESUME_TABLES:
+                self.assertIn(f"  {record_schema.stored_source(table)} is {history_model.record_sources(form)[table]}", model)
         # Every stored table is exported that way, not only the ones a resume reads.
         self.assertEqual(set(history_model.record_sources("local")), set(record_schema.SCHEMA))
 
-    def test_no_printed_query_returns_a_column_that_can_hold_a_golden_s_content(self):
-        # The rows of these queries land in a folder the conductor's session reads, and a conductor never
-        # reads a held-out golden. So no printed query returns a column that can hold a golden's value, query
-        # or rows, or a judge's reason, which quotes them (golden_audit.CONTENT_COLUMNS): a table that has one
-        # is read through a source that leaves it out, and the model defines that source over the stored table.
-        import golden_audit
-        _, out = self.R("begin", "--resume", "261204070312_3fa9c1", "--print-queries")
-        printed = {json.loads(l)["table"]: json.loads(l)["query"] for l in out.splitlines()}
-        self.assertEqual(sorted(t for t in printed if t in golden_audit.CONTENT_COLUMNS), ["golden"])
-        text = {form: history_model.model_text(form) for form in ("local", "hosted")}
-        for table, query in printed.items():
-            source = re.match(r"run: (\w+) -> \{ where: workflow_run_id = '[\w]+'; select: \*; limit: \d+ \}$", query)[1]
-            columns = [c for c, *_ in record_schema.SCHEMA[table][1]]
-            if source != record_schema.stored_source(table):
-                # A source of its own, never the stored table's: the model defines it as named columns of
-                # the stored table, each row as stored, and nothing else.
-                columns = list(record_schema.RESUME_COLUMNS[table])
-                self.assertEqual(source, record_schema.resume_source(table))
-                for form, model in text.items():
-                    self.assertIn(f"source: {source} is {record_schema.stored_source(table)} -> {{ select: {', '.join(columns)} }}\n",
-                                  model, (form, table))
-                self.assertEqual([c for c in columns if c not in [c for c, *_ in record_schema.SCHEMA[table][1]]], [])
-            self.assertEqual([c for c in columns if c in golden_audit.CONTENT_COLUMNS.get(table, ())], [], table)
-            # And the audit does not count the query as a read of a golden: a conductor that runs what R
-            # printed is not voided for it.
-            self.assertEqual([w for rx, w in golden_audit.KEY_PLACES if rx.search(query)], [], table)
-        # The content columns are columns the tables have.
-        for table, cols in golden_audit.CONTENT_COLUMNS.items():
-            self.assertEqual([c for c in cols if c not in [c for c, *_ in record_schema.SCHEMA[table][1]]], [], table)
-        # What a resume reads of a golden: which question, which revision, its status, and the run that stored it.
-        self.assertEqual(record_schema.RESUME_COLUMNS, {"golden": ("workflow_run_id", "target", "qid", "revision", "status")})
-
-    def test_a_table_cut_at_the_query_s_limit_is_refused(self):
-        # Publisher cuts a query at its limit and says so only in the response. A file with as many rows as
-        # the limit was cut: the resume refuses it.
-        rows = self.tmp / "cut"
-        rows.mkdir()
-        wf = "261204070312_3fa9c1"
-        (rows / "workflow.jsonl").write_text(json.dumps({"workflow_run_id": wf, "target": TARGET}) + "\n")
-        with mock.patch.object(record, "RESUME_ROW_LIMIT", 3):
-            (rows / "workflow_event.jsonl").write_text("".join(json.dumps(
-                {"from_table": "step", "kind_key": f"{wf}|{n}|started", "key": f"step|{wf}|{n}|started",
-                 "workflow_run_id": wf, "seq": n, "event": "started", "task": "improve-quality"}) + "\n" for n in range(1, 4)))
-            msg = self.refused("begin", "--resume", wf, "--rows", str(rows), "--target", TARGET)
-        self.assertIn("workflow_event holds 3 rows, the limit of its query", msg)
-        self.assertIn("so rows may be missing", msg)
 
 class StepStatusTest(Base):
     def test_the_next_step_ends_the_one_left_open(self):
@@ -9744,7 +9699,7 @@ class StepStatusTest(Base):
         (self.out / "state.json").unlink()
         msg = self.refused("begin", "--resume", wf, "--rows", str(part), "--target", TARGET)
         self.assertIn("no workflow row of workflow run", msg)
-        self.assertIn("--print-queries", msg)
+        self.assertIn(f"R begin --resume {wf}, which fetches every row of the run", msg)
 
     def test_a_resume_of_a_run_a_newer_loop_began_refuses(self):
         # A later loop stores another record shape: this loop refuses its run rather than read it in its own.
@@ -12532,24 +12487,21 @@ class ResumeOnAnotherMachineTest(ModelRepoBase, SearchFirstBase):
             self.fake.verdicts[f"q-{self.wf}-{lab}"] = {**self.fake.default, **(misses or {})}
             self.fake.run_meta[f"q-{self.wf}-{lab}"] = {"modelSha": sha}
 
-    def another_machine(self, answers: bool) -> None:
-        """Another machine: no run folder, an empty out folder, and the rows R begin --print-queries fetches; with
-        `answers`, the ones pull_set.py --answers fetches too."""
+    def another_machine(self) -> None:
+        """Another machine: no run folder, an empty out folder, and the rows R begin --resume fetches."""
         shutil.rmtree(self.work / "runs")
-        old, self.out, self.fetched = self.out, self.tmp / "resumed", self.tmp / "rows"
-        self.fetched.mkdir()
-        self.old = old
-        for f in old.glob(f"{record_schema.PREFIX}*.csv"):
-            if record_io.table_of(f) in {*record.RESUME_TABLES, "workflow_event"}:
-                shutil.copy(f, self.fetched / f.name)
-        if answers:
-            self.pull_answers()
-        self.R("begin", "--resume", self.wf, "--rows", str(self.fetched), "--target", TARGET)
+        old, self.out, self.fetched = self.out, self.tmp / "resumed", self.tmp / "resumed-rows"
+        (self.set / "eval.toml").write_text('[truth]\npublisher = "http://box"\nenvironment = "e"\n')
 
-    def pull_answers(self) -> None:
-        for t in ("verdict", "comparison_item", "finding", "finding_item"):
-            for f in self.old.glob(f"{record_schema.PREFIX}{t}__*.csv"):
-                shutil.copy(f, self.fetched / f.name)
+        def pull(words):
+            self.assertEqual(words[words.index("--rows-out") + 1], str(self.fetched.resolve()))
+            self.fetched.mkdir(exist_ok=True)
+            for f in old.glob(f"{record_schema.PREFIX}*.csv"):
+                if record_io.table_of(f) in record.RESUME_TABLES:
+                    shutil.copy(f, self.fetched / f.name)
+            return 0
+        self.fake.pull = pull
+        self.R("begin", "--resume", self.wf, "--target", TARGET)
 
     def decided(self) -> dict:
         """The Comparison the last decision read, from its result file."""
@@ -12560,7 +12512,7 @@ class ResumeOnAnotherMachineTest(ModelRepoBase, SearchFirstBase):
         self.to_the_answer_check()
         copy = self.tmp / "with_folders"
         shutil.copytree(self.work, copy)
-        self.another_machine(answers=True)
+        self.another_machine()
         self.assertEqual(self.R("show")[0], 0)
         self.assertEqual(self.R("decide")[0], 0)
         self.assertEqual(self.state()["candidates"]["2"]["last"], "kept", self.err)
@@ -12576,20 +12528,6 @@ class ResumeOnAnotherMachineTest(ModelRepoBase, SearchFirstBase):
                                  runs("2a", "2b", "c2r1c1", "c2r1c2", "c2r1c3"), ["q2"], None)["comparison"]
         self.assertEqual(read["items"], again["items"])
 
-    def test_the_refusal_before_the_verdicts_are_fetched_names_a_fix_that_works(self):
-        self.to_the_answer_check()
-        self.another_machine(answers=False)
-        self.assertIn("these rows hold no verdict", self.err)
-        for verb in ("show", "decide"):
-            said = self.refused(verb)
-            self.assertIn(f"--answers {self.wf} --rows-out {self.fetched.resolve()}", said)
-            shlex.split(said.partition("python3 ")[2].splitlines()[0])  # one a shell reads whole
-            self.assertNotIn("measure the baseline again", said)
-        self.pull_answers()  # what that command writes (pull_set_test: write_answers)
-        self.assertEqual(self.R("show")[0], 0)
-        self.assertEqual(self.R("decide")[0], 0)
-        self.assertEqual(self.state()["candidates"]["2"]["last"], "kept", self.err)
-
     def test_a_lost_question_whose_verdicts_are_missing_refuses_and_is_never_kept(self):
         """q3 was right before and is wrong after. Without its rows the edit read as kept, with nothing lost."""
         self.R("measure", "--search")
@@ -12599,7 +12537,7 @@ class ResumeOnAnotherMachineTest(ModelRepoBase, SearchFirstBase):
         self.served = "best"
         self.answers_as("2a", "2b", sha="hash-best", misses={"q3": "no_match"})
         self.R("measure"), self.R("measure"), self.R("check")
-        self.another_machine(answers=True)
+        self.another_machine()
         whole = {f: f.read_text() for f in self.fetched.glob("opt_verdict__*.csv")}
         for after_only in (True, False):
             for f, text in whole.items():
@@ -12609,37 +12547,27 @@ class ResumeOnAnotherMachineTest(ModelRepoBase, SearchFirstBase):
                     w = csv.DictWriter(h, fieldnames=list(rows[0]))
                     w.writeheader()
                     w.writerows(r for r in rows if r["qid"] != "q3" or after_only and not lost)
-            self.assertRegex(self.refused("decide"), r"is of 10 question\(s\), and 9 of 10 are here")
+            said = self.refused("decide")
+            self.assertRegex(said, r"is of 10 question\(s\), and 9 of 10 are here")
+            self.assertIn("R begin --resume <W>, which fetches them again", said)
             self.assertNotEqual(self.state()["candidates"]["2"]["last"], "kept")
 
-    def test_a_question_whose_golden_changed_since_a_stored_run_was_judged_is_set_aside(self):
+    def test_a_resume_that_cannot_fetch_every_row_refuses(self):
         self.to_the_answer_check()
-        self.another_machine(answers=True)
-        cases = [json.loads(x) for x in (self.set / "cases.jsonl").read_text().splitlines()]
-        cases[2]["golden"]["rubric"] = "another reading"
-        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
-        # The change is signed off, so the run's own pin is today's golden: only the stored verdicts are of the old one.
-        st = record.State.load(self.out)
-        st["first_pin"]["q2"] = next(x["golden_sha"] for x in pin.workload(self.set).shas if x["qid"] == "q2")
-        st.save()
-        with contextlib.suppress(SystemExit):
-            self.R("decide")
-        q2 = next(i for i in self.decided()["items"] if i["qid"] == "q2")
-        self.assertEqual(q2["moved"], "set_aside")
+        self.another_machine()
+        whole, self.out = self.fake.pull, self.tmp / "again"
+        self.fetched = self.tmp / "again-rows"
+        self.fake.pull = lambda words: 1
+        self.assertIn("could not be fetched from http://box", self.refused("begin", "--resume", self.wf, "--target", TARGET))
 
-    def test_a_check_of_the_unedited_model_is_the_bases_after_a_resume(self):
-        """A paid run: with its candidate open, the base was put back and measured. The check was recorded as the
-        candidate's and would have replaced the check of its edit."""
-        self.to_the_answer_check()
-        self.answers_as("3a", "3b", misses=self.BASE_MISSES)
-        with mock.patch.object(record, "edit_served_gate", lambda *_: None):
-            self.R("measure"), self.R("measure"), self.R("check")
-        self.another_machine(answers=True)
-        self.assertIn("check 3 was recorded as c2's", self.err)
-        st = self.state()
-        self.assertEqual((st["checks"]["3"]["cand"], st["candidates"]["2"]["check"]), (None, 2))
-        self.assertEqual(self.R("decide")[0], 0)
-        self.assertEqual(self.state()["candidates"]["2"]["last"], "kept", self.err)
+        def short(words):
+            whole(words)
+            for f in self.fetched.glob("opt_verdict__*.csv"):
+                f.write_text("".join(f.read_text().splitlines(keepends=True)[:-1]))
+            return 0
+        self.fake.pull = short
+        self.assertRegex(self.refused("begin", "--resume", self.wf, "--target", TARGET), r"and \d+ of \d+ are here")
+        self.assertFalse((self.out / "state.json").exists())
 
     def test_a_candidate_is_not_measured_while_the_unedited_model_is_served(self):
         self.to_the_answer_check()
@@ -12650,7 +12578,7 @@ class ResumeOnAnotherMachineTest(ModelRepoBase, SearchFirstBase):
 
     def test_a_search_candidate_is_decided_after_a_resume(self):
         """The base's searches come from the Workload its search check stored, not from the runs' folders."""
-        self.another_machine(answers=True)
+        self.another_machine()
         self.R("measure", "--search")
         c = self.state()["candidates"]["1"]
         self.assertEqual((c["last"], c["selection"]), ("kept", "search"), self.err)
@@ -12663,7 +12591,7 @@ class ResumeOnAnotherMachineTest(ModelRepoBase, SearchFirstBase):
         self.answers_as(*(f"k2r1b{i}" for i in (1, 2, 3)), misses=self.BASE_MISSES)
         self.R("measure", "--why", "q3 is of no field"), self.R("measure"), self.R("check")
         self.assertEqual(self.state()["confirm"]["check"], 2, self.err)
-        self.another_machine(answers=True)
+        self.another_machine()
         self.assertEqual(self.R("decide")[0], 0)
         self.assertEqual(self.state()["confirm"]["decided"], "kept", self.err)
 
@@ -12675,7 +12603,7 @@ class ResumeOnAnotherMachineTest(ModelRepoBase, SearchFirstBase):
             "set_sha": meta["datasetSha"], "judge_version": record.judge_version_of(meta), "sampled": 5, "unstable": 0}])
         a = types.SimpleNamespace(out=self.out, set_dir=self.set, workdir=self.work)
         self.assertEqual(len(record.judge_checks(a, st)), 1)
-        self.another_machine(answers=False)
+        self.another_machine()
         a.out = self.out
         self.assertEqual(len(record.judge_checks(a, record.State.load(self.out))), 1)
 
@@ -15401,7 +15329,7 @@ class NoWorkflowHintTest(unittest.TestCase):
             st.wf
         self.assertEqual(str(cm.exception),
                          "Refused: no workflow run is open here.\n"
-                         "Fix: R begin --task <task> --target <target>, or R begin --resume <W> --rows <dir>")
+                         "Fix: R begin --task <task> --target <target>, or R begin --resume <W>")
 
 
 class SetAuditBeginTest(Base):
@@ -15447,12 +15375,12 @@ class SetAuditBeginTest(Base):
                       "R begin does, and refuses a recorded quality run on a gap", msg)
         self.assertEqual(self.audit_rows(), [])
 
-    def test_a_refused_or_print_only_begin_leaves_no_lock(self):
+    def test_a_refused_begin_leaves_no_lock(self):
         self.cases([{"qid": "d1", "split": "dev", "family": "a", "patterns": ["count"]},
                     {"qid": "h1", "split": "holdout", "family": "b", "patterns": ["rank"]}])
         self.refused("begin", "--task", "measure-quality", "--target", TARGET)
         self.assertFalse((self.out / record.LOCK_NAME).exists())
-        self.assertEqual(self.R("begin", "--resume", "261210000000_aaaaaa", "--print-queries")[0], 0)
+        self.assertIn("does not say where to fetch them", self.refused("begin", "--resume", "261210000000_aaaaaa"))
         self.assertFalse((self.out / record.LOCK_NAME).exists())
 
     def test_a_reason_runs_anyway_and_is_stored(self):

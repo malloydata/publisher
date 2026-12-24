@@ -290,39 +290,29 @@ refused: put it in `--why "<text>"`, which the app shows beside the reason
 
 ## Going on from another machine
 
-`R begin --resume <W> --rows <folder>` rebuilds the run's state from its own
-stored rows: steps, checks, measurements, candidates and their events, and the
-goldens it repaired or held. The folder is R's out folder, a local store's
-rows folder, or one `<table>.jsonl` per table saved from the history model:
-`R begin --resume <W> --print-queries` prints the query for each. Each query
-reads one stored table as stored (the model's `stored_<table>` source), never a
-source that filters or groups it, and sets its own row limit; a file as long as
-that limit was cut, and the resume refuses it. A resume that finds no row of
-the run refuses.
+`R begin --resume <W>` goes on with a run whose machine was replaced. It
+fetches the run's stored rows through the history package, from the server
+that eval.toml's `[truth]` names, and rebuilds the run's state from them:
+steps, checks, measurements, candidates and their events, and the goldens it
+repaired or held. A hosted server needs `EVAL_PUBLISHER_TOKEN`, as the pull of
+the set does. The rows land in `<out>-rows`, beside the out folder. Where the
+rows are on this machine already, `--rows <folder>` reads them there: R's own
+out folder, or a local store's rows folder.
 
-No printed query returns a golden's content, so run them as printed. Of the
-`golden` table a resume reads five columns, through the model's
-`golden_statuses` source: `workflow_run_id`, `target`, `qid`, `revision` and
-`status`. That is enough to say what the run repaired and what it holds for a
-person. It reads no verdict: a verdict holds the judge's reason, which quotes
-the golden. A verb that needs a run's verdicts on another machine gets them
-from `pull_set.py --answers <W>`, a script, into files the golden audit
-counts. The model's `stored_golden` and `stored_verdict` sources are places
-the audit counts too: a query that names one is a read.
+The resume refuses when the server cannot be read, when it holds no row of the
+run, or when a stored result came without all of its questions.
 
-Run that script right after the resume: `R show`, `R check` and `R decide`
-read verdicts. The resume prints the whole command when its rows hold none,
-and a command that needs one refuses with it. It writes beside the rows the
-resume read, so nothing is resumed again.
+Of a golden it fetches only the question, the revision and the status, never
+its content. A verdict holds the judge's reason, which quotes the golden, so
+the fetched `opt_verdict__*` file is one the golden audit counts a read of:
+never open it. The model's `stored_golden` and `stored_verdict` sources are
+places the audit counts too.
 
-With those rows, a check is compared and a candidate is decided (`R decide`,
-the confirm check too) from the runs' stored Scorecards, so the run folders
-may be gone. The runs keep what makes a comparison fair: the runs of one side
-must have measured one content of the model, both sides the same questions
-with the same settings, and a question whose golden is not the one a stored
-run was judged by is set aside. A judged copy (`R repair`) is never stored: with
-its folder gone, `R decide` refuses, and never falls back to the run as first
-judged. `R measure --search`
+`R check` and `R decide` then read the stored results of the runs, whose
+folders are gone. Pull the set first: when a question, its dev/test split or a
+golden changed since a stored run was judged, `R decide` refuses, and the base
+and the edit are measured again in a new run. A judged copy (`R repair`) is
+never stored: with its folder gone, `R decide` refuses. `R measure --search`
 sends the searches the base's stored check sent. What needs a run's own files
 says so, with what to do instead: answering a voided answer again
 (`R check --recover`), judging a stored answer under a new rubric, clearing a
@@ -330,8 +320,7 @@ doubt, and diagnosing a run. A check that cannot be finished is dropped with
 `R check --abandon`.
 
 `R measure` refuses a candidate while the model server serves the content its
-base's runs measured: that check would be recorded as the edit's. A resume
-that finds such a check reads it as a check of the base.
+base's runs measured: that check would be recorded as the edit's.
 
 What a decision reads of a candidate comes back from its rows: the runs it
 is compared with (its `workflow_event` rows of kind `candidate_run`), the round its next decision is,

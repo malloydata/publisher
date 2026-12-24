@@ -243,8 +243,7 @@ class NoVerdicts(SystemExit):
     def __init__(self, what: str, n: int, here: int, where: list[pathlib.Path]):
         self.why = f"{what} is of {n} question(s), and {here} of {n} are here ({' or '.join(map(str, where))})."
         super().__init__(f"Refused: {self.why}\n"
-                         f"Fix: fetch the workflow run's verdicts into the last of these folders "
-                         f"(pull_set.py --answers <workflow run> --rows-out <folder>)")
+                         f"Fix: name the folder that holds every row of its workflow run")
 
 
 class Store:
@@ -826,8 +825,8 @@ class Store:
                   **({"item_sha": v["item_sha"], "golden_sha": v["golden_sha"]} if v.get("item_sha") else {})}
                  for v in self.rows("verdict", scorecard_id=sid)]
         if len(items) != int(r.get("items") or 0):
-            # A resume's rows hold no verdict (record.RESUME_TABLES), and a fetch may have stopped part way. Read as
-            # a Scorecard of the items here, it would say that nothing else failed.
+            # A fetch may have stopped part way. Read as a Scorecard of the items here, it would say that nothing
+            # else failed.
             raise NoVerdicts(f"scorecard {sid}", int(r.get("items") or 0), len(items), [self.out, *self.also])
         # Read by its id, it keeps it (values.read_as): a converted record's fields are today's, and its
         # verdicts, findings and comparisons name the id it was stored under.
