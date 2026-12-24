@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Tests for check_set.py: every gap in a set, named before anything starts."""
+import contextlib
+import io
 import json
 import pathlib
 import sys
@@ -59,11 +61,34 @@ class Report(unittest.TestCase):
             for cases in (None, []):
                 problems, notes = check_set.report(a_set(MODEL, cases), workload_only=True)
                 self.assertEqual(problems, [])
-                self.assertIn("no cases: fine, this run times a query workload", notes)
+                self.assertIn("no cases: fine, this run times a query workload", "\n".join(notes))
             problems, _ = check_set.report(a_set(MODEL, None))
             self.assertIn("no cases.jsonl", "\n".join(problems))
             problems, _ = check_set.report(a_set(MODEL, [{"question": "no qid"}]), workload_only=True)
             self.assertTrue(problems)
+
+    def test_a_latency_set_is_ready_with_no_questions(self):
+        """A latency set never has a question, and the check called it not ready."""
+        def checked(d):
+            out = io.StringIO()
+            with mock.patch.object(check_set.serve, "listening", return_value=False), contextlib.redirect_stdout(out):
+                return check_set.main(["--set", str(d)]), out.getvalue()
+
+        def holds(d, name):
+            (d / name).parent.mkdir(exist_ok=True)
+            (d / name).write_text('{"qid": "w0", "query": "run: s -> v"}\n')
+            return d
+        note = a_set(MODEL)
+        (note / "set.json").write_text('{"name": "s", "workloadNote": "from the logs"}')
+        for d in (holds(a_set(MODEL), "workload.jsonl"), holds(a_set(MODEL, []), "workloads/team.jsonl"), note,
+                  a_set(MODEL + '[performance]\nobjective = "latency"\n')):
+            code, out = checked(d)
+            self.assertEqual(code, 0, out)
+            self.assertIn("no cases: fine", out)
+            self.assertIn("ready: nothing blocks a run", out)
+        # Nothing says this one times queries, and a set with a question is checked as one that asks it.
+        self.assertIn("no cases.jsonl", checked(a_set(MODEL))[1])
+        self.assertEqual(checked(holds(a_set(MODEL, [{"question": "no qid"}]), "workload.jsonl"))[0], 1)
 
     def test_a_latency_run_needs_no_quality_set(self):
         # A latency workflow pulls no set: its folder holds only eval.toml.

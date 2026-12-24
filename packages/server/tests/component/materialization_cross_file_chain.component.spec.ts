@@ -319,6 +319,47 @@ describe("a #(materialize) chain across files", () => {
       }
    }
 
+   it("builds a child, a view and a query from the raw rows when their parent's file sets a time zone", async () => {
+      await setUp({
+         "a.malloy": TWO_FILES["a.malloy"].replace(
+            "raw extend {\n",
+            "raw extend {\n  timezone: 'Europe/Paris'\n",
+         ),
+         "b.malloy": `import "a.malloy"
+
+#(materialize) name="child_t"
+source: child is parent extend { dimension: label is concat(cat, '-', sub) }
+
+source: viewed is parent extend {
+  #(materialize) name="view_t"
+  view: by_cat is { group_by: cat; aggregate: total }
+}
+
+#(materialize) name="query_t"
+query: named is parent -> { group_by: cat; aggregate: total }
+`,
+      });
+      const m = await build();
+      expect([m.status, m.error]).toEqual(["MANIFEST_FILE_READY", null]);
+      for (const name of ["child", "viewed__by_cat__view", "named__query"]) {
+         const entry = entryOf(m, name);
+         expect(entry.upstreamReuse).toBeUndefined();
+         const create = createdBy(entry.physicalTableName);
+         expect(create).toContain(RAW_MARK);
+         expect(create).not.toContain(entryOf(m, "parent").physicalTableName);
+         expect(
+            await rowsOf(`SELECT * FROM ${entry.physicalTableName}`),
+         ).toEqual(await rowsOf(await plannedSQL(entry)));
+      }
+      const answered = await answer("b.malloy", "run: named");
+      expect(answered.servedBy).toBe("query");
+      expect(answered.rows).toEqual([
+         { cat: "a", total: 3.5 },
+         { cat: "b", total: 4.25 },
+         { cat: "c", total: -3 },
+      ]);
+   });
+
    it("builds a child over its parent's table in another file: the warehouse build's rows, and live's answers", async () => {
       await setUp(TWO_FILES);
       const chain = [["child", "parent", "b.malloy"]] as const;

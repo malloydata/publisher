@@ -75,7 +75,7 @@ KIND_CHECKS = ("source_missing", "signoff_changed", "define_outside_model", "cur
 # candidate states one of these names (`edit_kind`), kept with it in the record.
 KINDS_OF_EDIT = {
     "K1": {"name": "describe", "words": "Describe", "does": "Says what exists, in more or better words",
-           "source": "No", "checks": "The search check"},
+           "source": "No", "checks": "The search check; one it cannot settle waits for the answer run"},
     "K2": {"name": "structure", "words": "Structure",
            "does": "Builds from defined pieces: a measure over existing fields, a rule moved into a source",
            "source": "No, unless the rule itself is new",
@@ -807,6 +807,81 @@ _SPANS_LINES = ("/*", "*/", "#|", "|#", '"""')
 def _code(text: str) -> str:
     """Malloy text with each string and quoted name as `x`, and no comment or annotation."""
     return _NOT_CODE.sub(lambda m: "x" if m.group(0)[0] in "'\"`@" else " ", text)
+
+
+# How a line that is only a description or a comment starts, how a block does (`#|(doc) ... |#`), and a string of
+# more than one line.
+_DOC_LINE = re.compile(r'##?(?:\(doc\)|")|//|--')
+_BLOCK_LINE = re.compile(r"(##?)\|")
+_TRIPLES = ("'''", '"""')
+_TRIPLE = re.compile(r"'{3}|\"{3}")
+_UNCLEAR = re.compile(r"\\['\"]{3}|'{4}|\"{4}|%\{")   # escaped, with a plain quote beside it, or Malloy inside SQL
+# A character some readers end a line at and others do not.
+_ODD_BREAK = re.compile("[\x0b\x0c\x1c-\x1e\x85\u2028\u2029]|\r(?!\n)")
+
+
+def _undescribed(text: str) -> list[str] | None:
+    """The lines of a model file without those that are nothing but a description (`#(doc)`, `#"`, for a field, a
+    source or the file, on a line or as a block) or a comment. Any other annotation stays: it can hide a field, index
+    its values or say who may query it. None when a line leaves unsure where a description or a string starts or ends:
+    this reads whole lines and is no parser, so what it cannot tell is never called a description."""
+    if _ODD_BREAK.search(text):
+        return None
+    out, closes, keep, indent = [], "", True, ""   # inside a block, a comment or a string: what ends it, whether it stays
+    for raw in text.splitlines(keepends=True):
+        line, at = raw.strip(), raw[:len(raw) - len(raw.lstrip())]
+        if closes:
+            if closes in _TRIPLES:
+                n = len(_TRIPLE.findall(line))
+                if n > 1 or n and closes not in line or _UNCLEAR.search(line):
+                    return None
+                ends = n == 1
+            else:
+                ends = line.startswith(closes) if closes != "*/" else closes in line
+                if ends and closes != "*/" and at != indent:
+                    return None   # Malloy ends a block only at the indent it began at
+                if ends and not (line == closes or closes == "*/" and line.index(closes) == len(line) - 2):
+                    return None
+            if keep:
+                out.append(raw)   # as it is written: a space in a string is part of it
+            closes = "" if ends else closes
+        elif not line or _DOC_LINE.match(line):
+            continue
+        elif block := _BLOCK_LINE.match(line):
+            if "|#" in line:
+                return None
+            indent, closes, keep = at, f"|{block.group(1)}", not line[block.end():].startswith(("(doc)", '"'))
+            if keep:
+                out.append(line)
+        elif line.startswith("/*"):
+            if "*/" not in line[2:]:
+                closes, keep = "*/", False
+            elif line.index("*/", 2) != len(line) - 2:
+                return None
+        else:
+            # A line of code stays as it is written, with any comment after it. One that may open something the lines
+            # after it are in, other than a string it plainly opens, is not read further.
+            marks = _TRIPLE.findall(line)
+            before = line[:_TRIPLE.search(line).start()] if marks else ""
+            if (re.search(r"/\*|#\||\|#|\\`", line) or line.count("`") % 2 or len(marks) > 2 or len(set(marks)) > 1 or _UNCLEAR.search(line)
+                    or re.search(r"['\"`#\\]|//|--", before)):
+                return None
+            out.append(raw.lstrip() if len(marks) == 1 else line)
+            if len(marks) == 1:
+                closes, keep = marks[0], True
+    return None if closes else out
+
+
+def only_describes(changed: Iterable[tuple[str, str | None, str | None]]) -> bool:
+    """Whether an edit changed nothing but descriptions, read from the text and never from the kind it was given.
+    `changed` holds each file that differs: (path, its text before, its text after), None where there is none. A
+    `.md` file (a guide) is a description. A `.malloy` file is one change of descriptions when all else in it is as it was;
+    any other file is more than a description, and so is one whose text leaves that unsure, or an edit no file of
+    which could be read."""
+    changed = list(changed)
+    return bool(changed) and all(
+        p.endswith(".md") or p.endswith(".malloy") and before is not None and after is not None
+        and _undescribed(before) is not None and _undescribed(before) == _undescribed(after) for p, before, after in changed)
 
 
 def _outside_brackets(code: str) -> str | None:

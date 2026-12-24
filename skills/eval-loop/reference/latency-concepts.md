@@ -250,7 +250,7 @@ decides:
 | The host says every query it was aimed at was answered live | undecided (`none_from_storage`) |
 | No comparison with the baseline could be read | undecided (`compare_unreadable`) |
 | A query the change could touch, not set aside, got slower by more than the band, the floor and, when it ran live, its noise | dropped (`slower`) |
-| An answer could not be checked: missing, cut off by the row limit, hashed at another precision, or answered by a stored table and never compared (an undeclared rewrite) | undecided (`answers_unchecked`) |
+| An answer could not be checked: missing, not measured, cut off by the row limit, hashed at another precision, or answered by a stored table and never compared (an undeclared rewrite) | undecided (`answers_unchecked`) |
 | A query it was aimed at was set aside (its data moved) | undecided (`data_moved`) |
 | Nothing was left to compare | undecided (`nothing_compared`) |
 | A query it was aimed at was not measured in both replays: a replay narrowed with `--only` or `--slice` left it out, the base did not run it, or its answer was not compared | undecided (`aim_not_measured`) |

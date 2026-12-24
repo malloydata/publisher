@@ -55,6 +55,9 @@ The main entry points, by group:
    - [`quoting.ts`](./quoting.ts): `quoteIdentifier`, `sqlString`, `TablePath`
      and per-dialect literal helpers. Used by `materialization/`,
      `extracts/`, `connections/`, `duckdb/` and others.
+   - [`native_type_names.ts`](./native_type_names.ts): holds the native type
+     name of a cast to one SQL type. A file that makes a Malloy `Runtime`
+     imports it for its effect.
    - [`bounded_sql.ts`](./bounded_sql.ts): `runSQLBounded` and `boundedRows`
      for reads Publisher runs for itself. A read past its row limit is
      refused, never returned in part. An ESLint rule refuses a `runSQL` whose

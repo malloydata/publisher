@@ -111,7 +111,7 @@ export const MODULE_STATE_ALLOWLIST = {
    "service/duckdb/duckdb_instance_sharing.ts -> setupCrashes": "SD-P8",
    "service/duckdb/duckdb_lockdown.ts -> allowedByConnection": "SD-P8",
    "service/duckdb/duckdb_lockdown.ts -> instanceIds": "SD-P8",
-   "service/duckdb/duckdb_lockdown.ts -> instanceLanes": "SD-P8",
+   "service/duckdb/duckdb_lockdown.ts -> instanceLocks": "SD-P8",
    "service/duckdb/duckdb_lockdown.ts -> instancePinOwners": "SD-P8",
    "service/duckdb/duckdb_lockdown.ts -> lockedInstances": "SD-P8",
    "service/duckdb/duckdb_memory_release.ts -> restoredLimits": "SD-P8",

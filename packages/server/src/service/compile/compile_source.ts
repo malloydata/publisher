@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import "../core/native_type_names";
 import { compileFacts } from "../model/compile_facts";
 import { compiledSQL } from "../query/query_execution";
 import type { CheckedRunnable } from "../governance/governed_runnable";

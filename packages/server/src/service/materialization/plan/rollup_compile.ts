@@ -173,7 +173,7 @@ function overStoredBaseNotes(
          modelFile,
          materialized,
       );
-      if (!bases || "unusable" in bases) continue;
+      if (!Array.isArray(bases)) continue;
       stored.set(plan.baseDeclaredName, bases);
       rollups.add(mkSourceID(plan.rollupSourceName, companionHref));
    }

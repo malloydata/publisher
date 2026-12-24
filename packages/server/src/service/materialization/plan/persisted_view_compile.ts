@@ -139,6 +139,12 @@ interface GeneratedPersistedViews {
     * with why: refused at plan (build_plan.ts).
     */
    overStoredUnusable: ReadonlyMap<string, string>;
+   /**
+    * The views and queries over a stored upstream that build from the
+    * original data, since a time zone is set in what they read
+    * (`TablePlan.readsOriginals`), by build sourceID.
+    */
+   overStoredOriginals: ReadonlySet<string>;
 }
 
 interface StageLike {
@@ -701,6 +707,7 @@ export async function tryCompilePersistedViewCompanion(args: {
             overStoredCandidates: overStored.candidates,
             overStoredUpstreams: overStored.upstreams,
             overStoredUnusable: overStored.unusable,
+            overStoredOriginals: overStored.originals,
          },
          refused,
          refusedQueries,
@@ -744,6 +751,8 @@ function overStoredUpstreamNotes(
    upstreams: Map<string, string[]>;
    /** By build sourceID: why its `#(materialize)` upstream's table is unusable. */
    unusable: Map<string, string>;
+   /** The build sourceIDs that read the original data, for a time zone. */
+   originals: Set<string>;
 } {
    const map = SourceMap.of(modelDef);
    const contents =
@@ -752,6 +761,7 @@ function overStoredUpstreamNotes(
    const candidates = new Set<string>();
    const stored = new Map<string, StoredMaterializeBase[]>();
    const unusable = new Map<string, string>();
+   const originals = new Set<string>();
    const plans: {
       buildSourceID: string;
       root: unknown;
@@ -770,6 +780,10 @@ function overStoredUpstreamNotes(
          { pairs: true },
       );
       if (bases === undefined) continue;
+      if ("readsOriginals" in bases) {
+         originals.add(plan.buildSourceID);
+         continue;
+      }
       if ("unusable" in bases) {
          unusable.set(plan.buildSourceID, bases.unusable);
          continue;
@@ -781,7 +795,7 @@ function overStoredUpstreamNotes(
       stored.set(plan.buildSourceID, bases);
       candidates.add(plan.buildSourceID);
    }
-   return { candidates, stored, upstreams, unusable };
+   return { candidates, stored, upstreams, unusable, originals };
 }
 
 /**

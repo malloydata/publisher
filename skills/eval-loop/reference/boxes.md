@@ -159,11 +159,11 @@ The number is said in one sentence, per stored try (`score_rules.search_sentence
 reads the same measure off its own agent's calls (`score_search.reading`), and reads a right try by its
 own final query's fields too (`score_answer.own_route`).
 
-The keep rule is `decide.SEARCH_RULE`, written as data, version 4: every item is judged on both sides or
-neither (else undecided); at least one item's search outcome got better, aimed at or not (the
-decision says so when no aimed one did); and none got worse. An item changed when its status did,
-or its score on the same status. An item with no route on one side and `never` on the other is neither better
-nor worse: what there is to find changed with the model. Compare refuses two Scorecards whose searches were
+The keep rule is `decide.SEARCH_RULE`, written as data, version 5: every item is judged on both sides or
+neither (else undecided), at least one got a better search outcome, and none a worse one. If not, an edit
+to descriptions alone is dropped if a found item is now `never`, else held (`answers_decide`).
+An item changed when its status did, or its score on the same status. An item with no route on one side and
+`never` on the other did not change. Compare refuses two Scorecards whose searches were
 ranked differently (lexical against embeddings).
 
 The same Measure and Score also run on an answer candidate's edit before its

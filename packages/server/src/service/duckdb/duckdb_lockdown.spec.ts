@@ -32,8 +32,8 @@ import {
    runAsInternalStatement,
    runInternalSQL,
    sandboxedDuckDBOptions,
-   tokenizeDuckDBSQL,
 } from "./duckdb_lockdown";
+import { tokenizeDuckDBSQL } from "./duckdb_tokens";
 import { unrecordedAudit } from "../governance/access_record";
 import { QueryPrivileges } from "../query/model_query_request";
 import { Package } from "../package/package";
