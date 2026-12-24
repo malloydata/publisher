@@ -556,7 +556,7 @@ pipelines](external-pipelines.md#7-open-decisions) Decisions 2 and 4 are in Appe
 ## Appendix B. Retiring the skill's loader
 
 The skill's scripts go once Publisher pulls by itself. Its child, lock file and protocol tests move to
-`packages/server/dlt/`, with the built-in sources, which are not in the skill today, and its `check` becomes the
+`packages/server/dlt/`, with the built-in sources, and its `check` becomes the
 server's `dlt preview`, beside a new `dlt sources` (§6). Its `run` and `reset` are deleted, since a schema they
 filled is refused as a landing (§3). The admin load route stays, for a pipeline you run yourself. For local setup,
 install the child's Python packages from that lock file and point `dlt.command` at the child.
@@ -747,7 +747,7 @@ startup; one child runs at a time per Publisher process.
 | `started` | `version` | the version check: another version than the host's is `ingest-child-protocol-mismatch` |
 | `planned` | `stream`, `mode`, `cursor`, `key`, `ranges[{range, from, to}]` | the stream's plan, a pure function of the request |
 | `range_complete` | `stream`, `range`, `from`, `to`, `objects[{path, rows, bytes}]`, and in a preview `omitted[]` | the range is staged as Parquet; `omitted` names the fields left out because they hold a secret |
-| `stream_failed` | `stream`, `range`, `code` | the stream ends: `credential-rejected`, `source-error`, `stream-unknown`, `stream-too-large`, `staging-full`, `type-mismatch` and, proposed, `source-address-refused`, `source-inaccessible` (a 403 or a 404 from the source, a rate-limited 403 aside, one with `Retry-After` or a `*-ratelimit-remaining` of 0, which is `source-error`), `secret-in-rows` and `credential-host-refused` (§7), each mapped to its `ingest-*` code, an unknown one to `ingest-source-error`, so an older host reads a new code as that. The child's codes are a new family under [annotation rules §2](annotation-rules.md#2-casing), so kebab-case |
+| `stream_failed` | `stream`, `range`, `code` | the stream ends: `credential-rejected`, `source-error`, `stream-unknown`, `stream-too-large`, `staging-full`, `type-mismatch`, `source-address-refused`, `source-inaccessible` (a 403 or a 404 from the source, a rate-limited 403 aside, one with `Retry-After` or a `*-ratelimit-remaining` of 0, which is `source-error`), `secret-in-rows` and `credential-host-refused` (§7), each mapped to its `ingest-*` code, an unknown one to `ingest-source-error`, so an older host reads a new code as that. The child's codes are a new family under [annotation rules §2](annotation-rules.md#2-casing), so kebab-case |
 | `finished` | `outcome`, and `code` when the run can't go on | a cancel ends `{"type":"finished","outcome":"cancelled"}`; a child that exits without it is `ingest-child-lost` |
 
 **Rules.**
@@ -1007,7 +1007,8 @@ object is its last value, as JSON parsers read it.
 decoded, else `stream-too-large`; parsed, that much can take about 1.3 GiB of memory as ordinary rows and 4 GiB as tiny
 objects. A single file larger than that belongs to `url`, as a top-level array or newline-delimited JSON: it reads no
 wrapper object. A repeated next link, cursor or page, and more than 1,000 pages in a row with no rows, fail
-`source-error`. `maximum_page` and `maximum_offset` cut a pull short, and it passes without saying so.
+`source-error`. `maximum_page` and `maximum_offset` cut a pull short, and it passes without saying so. With a `cursor`
+either is `pipeline-invalid`: the next pull would start after the rows it left out.
 
 **However a pull stops, it is held to the newest `total_path` and `has_more_path` the API sent:** at a short or empty
 page, a `204`, a `has_more_path` that reads false, or no next cursor or link. It fails `source-error` when
@@ -1028,7 +1029,7 @@ show it, and the paging table test (`dlt_paging_test.py`) holds that list to wha
 **`offset` and `page_number` can miss a row that moves.** They count from the front, so when a row already read is
 deleted, or sorts later than it did, each row after it moves up one, and one of them moves to a page already read. A
 `total_path` that falls during a pull fails it, `source-error`, and the next run is the retry; under `page_number` it
-counts pages, so it falls only when a whole page goes. A rise does not fail it, since it repeats rows and loses none.
+counts pages, so it falls only when a whole page goes. A rise does not fail it, since it repeats rows and loses none; `primary_key` keeps one of each.
 With no `total_path`, or where one row leaves as another arrives, nothing shows it. So use the API's own cursor if it
 has one. Else sort by what never changes, such as the created time or the id, and never by the time of the last update.
 

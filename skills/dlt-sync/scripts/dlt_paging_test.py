@@ -43,6 +43,7 @@ class Case(NamedTuple):
     stop: bool  # stop_after_empty_page
     base: int | None = None  # the author's base_page, where it is not the API's first page
     hole: tuple[int, str] | None = None  # a page, counted from the start, that comes back empty with more after it, and as what
+    unsent: bool = False  # the next link leaves out the author's `state=all`, without which the API hides each odd row
 
     @property
     def unit(self) -> int:
@@ -82,7 +83,7 @@ class Case(NamedTuple):
         """The status and body of one page."""
         named = query.get("offset", query.get("page"))
         at = int(query.get("at", 0)) if named is None else max(int(named) - self.first, 0) * self.unit
-        ids = [i for i in self.span(at) if i < self.rows]
+        ids = [i for i in self.span(at) if i < self.rows and not (self.unsent and i % 2 and query.get("state") != "all")]
         ends, replaced, form = self.span(at).stop >= self.rows, self.last.endswith("!"), self.last.rstrip("!")
         if not ids or (ends and replaced):
             ids = []
@@ -112,7 +113,7 @@ class Case(NamedTuple):
             "header_cursor": {"cursor_param": "at"},
         }[self.kind]
         named = {name: value for name, value, sent in (("total_path", "total", self.total), ("has_more_path", "more", self.more)) if sent}
-        return {"base_url": "https://api.example.com", "path": "x", "data_selector": "items", "missing_is_empty": True, "paginator": {"type": self.kind, **paginator, **named}}
+        return {"base_url": "https://api.example.com", "path": "x", "data_selector": "items", "missing_is_empty": True, "params": {"state": "all"} if self.unsent else {}, "paginator": {"type": self.kind, **paginator, **named}}
 
 
 # A right total and has_more, spelled in another way the source may send, and what is neither. Each is named by one value it may be; "none" is a null total, and a has_more left out.
@@ -141,6 +142,8 @@ def cases() -> Iterator[Case]:
         yield Case("cursor", rows, size, None, 0, 0, None, more, last, stop)
     for kind, (rows, size), last in itertools.product(("json_link", "header_link", "header_cursor"), sizes, ["nothing", *lasts]):
         yield Case(kind, rows, size, None, 0, 0, None, None, last, False)
+    for kind, (rows, size) in itertools.product(("json_link", "header_link"), sizes):
+        yield Case(kind, rows, size, None, 0, 0, None, None, "nothing", False, unsent=True)
     for (rows, size), (start, base, first), (total, more), last, stop in itertools.product(sizes, [(0, 0, 1), (1, 0, 1), (2, 0, 1), (1, 1, 0), (2, 1, 0)], honest, lasts, (True, False)):
         if stop or total or more:
             yield Case("page_number", rows, size, None, start, first, total, more, last, stop, base=base)
@@ -211,6 +214,7 @@ EXCEPTIONS: dict[str, Callable[[Case, Pull, int], bool]] = {
     "`offset` above 1": lambda case, pull, row: case.kind == "offset" and case.start > case.first == 1 and type(pull.total) is int and row == case.rows - 1,
     "`limit`": lambda case, pull, row: cut(case, row),
     "`stop_after_empty_page: false`": lambda case, pull, row: not case.stop and row in case.gap,
+    "`params` under `json_link` or `header_link`": lambda case, pull, row: case.unsent and row >= case.size and row % 2 == 1,
     "`missing_is_empty`": lambda case, pull, row: case.last in ("204!", "error!") and only_page(case, pull),
 }
 
@@ -219,7 +223,7 @@ def healthy(case: Case) -> bool:
     """Whether the API is right in all it sends and the settings suit it, so every row must land."""
     # An API whose empty first page leaves out a value the settings name, where the stop does not end the pull before that is read.
     unsaid = case.rows <= case.skipped and (case.total or case.more) and case.last in ("204", "error") and not (case.stop or (case.kind, case.last) == ("cursor", "204"))
-    honest = case.total in (None, "right", *SPELLED_TOTALS) and case.more in (None, "right", *SPELLED_MORES) and case.cap is None and case.base is None and case.hole is None and not case.last.endswith("!")
+    honest = case.total in (None, "right", *SPELLED_TOTALS) and case.more in (None, "right", *SPELLED_MORES) and case.cap is None and case.base is None and case.hole is None and not case.unsent and not case.last.endswith("!")
     return honest and not unsaid and (case.start == case.first or case.kind == "page_number" or (case.first == 0 and case.start > 1))
 
 

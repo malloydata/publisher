@@ -1390,7 +1390,7 @@ class UrlSourceTests(Support):
         _sheet_workbook(path, _cells(1, [1]) + _cells(2_000_000_000, [2]))
         with self.assertRaisesRegex(Refusal, "over 1000 rows") as raised:
             _read(path, "xlsx", header=False)
-        self.assertEqual(raised.exception.code, "source-error")
+        self.assertEqual(raised.exception.code, "stream-too-large")
 
     def test_rows_padded_to_a_far_right_styled_blank_are_refused_once_their_cells_pass_the_budget(self):
         tmp_path = self.tmp_path()

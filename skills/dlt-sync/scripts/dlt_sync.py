@@ -672,7 +672,7 @@ def secret_fields(spec: Any) -> set[str]:
 def check_manifest(manifest: Mapping[str, Any], settings: Mapping[str, Any], secrets: Mapping[str, Any]) -> dict[str, Any]:
     """The settings the run gives, a null or blank one unset, once they and the secrets fit the source's manifest.
 
-    The server checks the settings against the manifest first; this is the second check. A message names the side and key, never a value."""
+    A message names the side and key, never a value."""
     sent = {side: {key: value for key, value in values.items() if value is not None and value != ""} for side, values in (("secrets", secrets), ("settings", settings))}
     declared = {side: manifest.get(side, {}) for side in sent}
     for key in sorted(declared["settings"].keys() & declared["secrets"].keys() & sent["settings"].keys() & sent["secrets"].keys()):

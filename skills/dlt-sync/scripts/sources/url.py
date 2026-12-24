@@ -767,7 +767,7 @@ def _bounded_rows(rows: Iterator[tuple[Any, ...]]) -> Iterator[tuple[Any, ...]]:
     cells = 0
     for count, row in enumerate(rows, 1):
         if count > XLSX_MAX_ROWS:
-            raise Refusal(f"the sheet has over {XLSX_MAX_ROWS} rows, more than Excel allows", "publish the file as CSV or Parquet")
+            raise _too_large(f"the sheet has over {XLSX_MAX_ROWS} rows, more than Excel allows", "publish the file as CSV or Parquet")
         cells += len(row)
         if cells > XLSX_MAX_CELLS:
             raise _too_large(f"the sheet has over {XLSX_MAX_CELLS} cells")

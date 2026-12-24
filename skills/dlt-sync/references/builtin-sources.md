@@ -19,7 +19,7 @@ Only the declared columns are staged, each converted to its type (`contract.md`,
 
 The format is `format`, else the path's extension (`.csv`, `.parquet`, `.xlsx`, `.json`, `.ndjson`, `.jsonl`), else the content type. CSV and JSON are UTF-8. JSON is one array of objects, or one object per line; a wrapper object is not read. A duration is seconds as a `number`, and is refused when a double cannot hold it exactly. A name that repeats another as dlt normalises names (`a__b` and `a_b`, `Amount` and `amount`, `id` twice) takes a suffix; a pull whose type declares the column both would be fails `type-mismatch`, so rename one in the file. A key repeated inside one JSON object is its last value.
 
-**A `string` column is the source's text.** A CSV field lands exactly as the file writes it: `1.10`, `00501`, `NA` and `true` stay as they are, and a blank field is `''`. A JSON or Excel value that is not text is converted by itself, whatever the other rows hold: a nested value to JSON text, a boolean to `true` or `false`, a time to ISO 8601. A JSON number is its value, so `1.10` is `1.1`.
+**A `string` column is the source's text.** A CSV field lands exactly as the file writes it: `1.10`, `00501`, `NA` and `true` stay as they are, and a blank field is `''`. An empty line is no row, so in a file of one column a blank value is left out unless it is written `""`. A JSON or Excel value that is not text is converted by itself, whatever the other rows hold: a nested value to JSON text, a boolean to `true` or `false`, a time to ISO 8601. A JSON number is its value, so `1.10` is `1.1`.
 
 **Any other CSV column is typed over the whole file.** A blank field and the usual spellings of null (`NA`, `null`) are NULL. Integers past 2^53 or with a leading zero are text, so declare such a column `string`. A preview shows a column of any format as the type its values suit, and one it calls `string` as a pull would land it.
 
@@ -39,7 +39,7 @@ The file is downloaded whole, then read in pieces. Only a `200` is the file, aft
 
 ## `rest_api`
 
-A pull lands every row the API gives for the range, or fails, except that `maximum_page` and `maximum_offset` cut it short, and except in the cases in the table below. A page holds at most 128 MiB decoded. A page or cursor the API repeats, and more than 1,000 empty pages in a row, fail it.
+A pull lands every row the API gives for the range, or fails, except that `maximum_page` and `maximum_offset` cut it short, and except in the cases in the table below. Neither maximum goes with a `cursor`: the next pull would start after the rows it left out. A page holds at most 128 MiB decoded. A page or cursor the API repeats, and more than 1,000 empty pages in a row, fail it.
 
 **However a pull stops, it is held to the newest `total_path` and `has_more_path` the API sent.** That covers a short or empty page, a `204`, a `has_more_path` that reads false, and no next cursor or link. The pull fails `source-error` when `has_more_path` last read true, when the total is above the row or page it reached, and when the total is below the rows read. A page that leaves a value out does not clear it, and an empty page is not one reached, whatever `stop_after_empty_page` says.
 
@@ -58,9 +58,10 @@ Rows can still be missed where the API leaves out or gets wrong what would show 
 | `offset` above 1 | the API counts from 1: the total is read as counting from 0, so the last row can be left out |
 | `limit` | the API cuts a later page short, after a full one: the short page is taken as the end, or as rows the API hides. Keep `limit` low enough that it cuts none |
 | `stop_after_empty_page: false` | an empty page comes before the last one: it is read past, and the rows the API left out of it are lost. `cursor` does this by default, and `header_cursor`, `header_link` and `json_link` always do, though you never set it. Under `missing_is_empty`, a `null` list, or an error body that still comes with every value the settings name and the next cursor or link, is such a page |
+| `params` under `json_link` or `header_link` | the API's next link leaves one out, such as `state=all`. The link is followed as given, so each later page has the API's default for it |
 | `missing_is_empty` | the first page is an error body with no list, or a `204`: that reads as an empty range, and can empty a `replace` table. The row allowance (`contract.md`, Commit) refuses that only for a table of over 100 rows |
 
-**`offset` and `page_number` can miss a row that moves to a page already read while they page.** A `total_path` that falls during a pull fails it, and the next run is the retry; nothing else shows it. Under `page_number` the total counts pages, so it falls only when a whole page goes. Use the API's own cursor if it has one. Else sort by what never changes, such as the created time or the id, and never by the time of the last update.
+**`offset` and `page_number` can miss a row that moves to a page already read while they page.** A `total_path` that falls during a pull fails it, and the next run is the retry; nothing else shows it. Under `page_number` the total counts pages, so it falls only when a whole page goes. A row added while they page can move another onto the next page, and that one lands twice: set `primary_key`, and one is kept. Use the API's own cursor if it has one. Else sort by what never changes, such as the created time or the id, and never by the time of the last update.
 
 **A cursor from the last row.** For an API that takes the last row's id as its cursor and sends no next one, set `paginator.cursor_path="data[-1].id"` and `paginator.has_more_path`, since the last page has a last row too.
 
