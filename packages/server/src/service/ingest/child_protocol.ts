@@ -178,13 +178,14 @@ export const EVENT_TYPES = [
 /** What the host says for each code, never the child's own text, which can quote a row or a secret. */
 export const CHILD_MESSAGES: Record<MappedChildCode, string> = {
    "ingest-credential-host-refused":
-      "The source asked for a request the credential's hosts do not allow.",
-   "ingest-credential-rejected": "The source rejected the credential.",
-   "ingest-secret-in-rows": "A row the source sent holds the secret.",
+      "A request to a host the sync may not reach was refused.",
+   "ingest-credential-rejected": "The source rejected the sync's credentials.",
+   "ingest-secret-in-rows":
+      "The source sent a row that holds the sync's secret.",
    "ingest-source-address-refused": "The source's address is not public.",
    "ingest-source-error": "The source could not be read.",
    "ingest-source-inaccessible":
-      "The source refused access to the data, or it does not exist.",
+      "The source refused the request, or what it names is not there.",
    "ingest-staging-full": "The run's staging directory is full.",
    "ingest-stream-too-large": "The stream is too large for one run.",
    "ingest-stream-unknown": "The source has no such stream.",

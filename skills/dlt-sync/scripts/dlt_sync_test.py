@@ -2330,7 +2330,7 @@ class WireTests(unittest.TestCase):
     @unittest.skipUnless(HOST.is_file(), "the host's source is not beside the skill")
     def test_the_fixed_messages_are_the_hosts(self):
         text = self.HOST.read_text()
-        host_messages = dict(re.findall(r'"(ingest-[a-z-]+)": "((?:[^"\\]|\\.)*)"', text.split("CHILD_MESSAGES")[1].split("};")[0]))
+        host_messages = dict(re.findall(r'"(ingest-[a-z-]+)":\s+"((?:[^"\\]|\\.)*)"', text.split("CHILD_MESSAGES")[1].split("};")[0]))
         mapping = {key.lower().replace("_", "-"): value for key, value in re.findall(r'\["([A-Za-z_-]+)", "(ingest-[a-z-]+)"\]', text.split("CODE_MAP")[1].split("]);")[0])}  # the host's codes, in either spelling
         self.assertEqual(set(mapping), set(dlt_sync.FIXED_MESSAGES))
         for child, mapped in mapping.items():
