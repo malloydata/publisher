@@ -66,8 +66,8 @@ Rows can still be missed where the API leaves out or gets wrong what would show 
 **`keyset` pages by the `cursor` column.** Use it for an API that sorts its list by that column, oldest first, and takes an inclusive start: `updated_since` with a sort by `updated_at`. Each page starts at the last row of the one before, rounded down to a unit of `cursor_format`, in the same `cursor_param` or `{incremental.start_value}` that holds the range's start. It needs `cursor`, `primary_key` and `paginator.limit`, whose parameter is `limit` unless `paginator.limit_param` or `paginator.limit_body_path` says otherwise.
 
 - A short page does not end the pull. A page that brings nothing new does, once one more request, from the next unit, proves that no row follows; that request is left out where it can show nothing.
-- Pages overlap by at least one row, so rows are staged twice and the merge by `primary_key` keeps one. A preview shows both.
 - A row with no cursor value has no place in the list, and fails the pull `type-mismatch`.
+- A cursor that the API shows only to the minute does not suit `keyset`: use another paginator.
 
 These fail the pull `source-error`:
 
@@ -78,7 +78,7 @@ These fail the pull `source-error`:
 | a page holds no row of the page before | run again, since the row may have changed between the two requests. If it repeats, the API's start is exclusive, or its `date` starts later than UTC's, so use another paginator |
 | a unit holds at least a full page of rows | raise `paginator.limit` to the API's maximum, or use a finer `cursor_format`. `date` makes a whole day one unit, so a day must hold fewer rows than `limit` |
 
-**Set `paginator.limit` to the API's documented maximum.** Two losses under `keyset` show nothing. Where the first page falls in one unit, the API caps it below `limit`, and nothing in the range follows that unit, the rows past the cap are missed; if the API ignores the start as well, so are the rows of later units. An API that filters after it pages can hide a full page the same way.
+**Set `paginator.limit` to the API's documented maximum.** Two losses under `keyset` show nothing. Where the first page falls in one unit, the API caps it below `limit`, and nothing in the range follows that unit, the rows past the cap are missed. Under `date` and `unix_ms`, if the API ignores the start as well, so are the rows of later units. An API that filters after it pages can hide a full page the same way.
 
 **A cursor from the last row.** For an API that takes the last row's id as its cursor and sends no next one, set `paginator.cursor_path="data[-1].id"` and `paginator.has_more_path`, since the last page has a last row too.
 

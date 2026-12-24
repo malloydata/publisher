@@ -40,7 +40,8 @@ Under `offset`, set `limit` to the API's documented maximum and give `total_path
 nothing shows the rows it lacks.
 `keyset` pages a list sorted by the `cursor`, from the last row read. Set its `limit` to the API's maximum too: where
 the first page falls in one unit of `cursor_format`, the API caps it below `limit`, and nothing in the range follows that
-unit, nothing shows the rows past the cap.
+unit, nothing shows the rows past the cap. Under `date` and `unix_ms` that holds for later units too if the API ignores
+the start.
 """
 
 from __future__ import annotations
@@ -155,6 +156,8 @@ class KeysetPaginator(BasePaginator):
         self._cursor = cursor = request.settings["cursor"]
         kind, cursor_format = request.columns[cursor], _cursor_format(request)
         self._unit, self._end = UNITS[cursor_format] // MICROSECOND, _micros(request.window[1])
+        # An API may start a day in another time zone, or filter on milliseconds and show whole seconds.
+        self._slack = self._unit if cursor_format in ("date", "unix_ms") else 0
         read = dict.fromkeys([cursor, *request.settings["primary_key"]], "")
 
         def row_of(row: Any) -> tuple[int, str]:
@@ -192,8 +195,7 @@ class KeysetPaginator(BasePaginator):
         rows = [self._row_of(row) for row in data or ()]
         if any(later < earlier for (earlier, _), (later, _) in itertools.pairwise(rows)):
             raise Refusal(f"the list is not sorted by {self._cursor}, oldest first, as the keyset paginator needs", "ask the API to sort by it, ascending, or use another paginator")
-        # One unit of slack, since an API may start a day in another time zone.
-        if rows and self._sent is not None and rows[0][0] < self._sent - self._unit:
+        if rows and self._sent is not None and rows[0][0] < self._sent - self._slack:
             raise Refusal(f"the API ignores the start of the range: a page asked for from {self._text(self._sent)} holds older rows", "check where the start goes and cursor_format against what the API takes, or use another paginator")
         new = set(rows) - (self._last or set())
         if self._probing:
@@ -208,6 +210,8 @@ class KeysetPaginator(BasePaginator):
                 "a page holds no row of the page before, though it starts at that page's last row: the row changed between the two requests, or the API leaves out the rows at the start",
                 "run again; if it repeats, the API's start is exclusive, so use another paginator",
             )
+        if data and self._last:
+            data[:] = [row for row, key in zip(data, rows) if key in new]  # dlt hands this list on, and the page before held the rest
         self._capped = self._capped or bool(self._last is not None and self._size < self.limit and new)
         self._last, self._size, self._largest = set(rows), len(rows), max(self._largest, len(rows))
         if not rows or rows[-1][0] >= self._end:

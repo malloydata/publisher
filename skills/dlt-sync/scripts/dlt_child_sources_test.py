@@ -512,6 +512,7 @@ class KeysetContractTests(ChildCase):
                 mock = self.sorted_api(seconds, "unix", **api)
                 ids, codes, stderr = self.keyset(mock)
                 self.assertEqual((ids, codes), ([i for i, s in enumerate(seconds) if s < 10 * day], []), stderr)
+                self.assertEqual(self.staged, len(ids) + ("edit" in api), "a row on two pages is staged once, and an edited one at each of its times")
                 self.assertEqual(len(mock.lines), requests, mock.lines)
 
     def test_each_keyset_page_starts_at_the_last_row_and_a_stop_is_proved_from_the_next_second(self):
@@ -558,12 +559,31 @@ class KeysetContractTests(ChildCase):
                 self.assertIn(said, stderr)
                 self.assertEqual(list(self.out.iterdir()), [])
 
-    def test_a_first_page_of_one_second_under_a_cap_below_the_limit_is_the_keysets_known_loss(self):
-        for label, seconds, api in (("nothing follows that second", [5] * 80, {}), ("the start is ignored too", [*[5] * 80, *range(6, 100)], {"ignored": True})):
+    def test_a_first_page_of_one_unit_under_a_cap_below_the_limit_is_the_keysets_known_loss(self):
+        ignored = {"ignored": True}
+        for label, fmt, seconds, api in (
+            ("nothing follows that second", "unix", [5] * 80, {}),
+            ("a date start is ignored too", "date", [*[5] * 80, *range(86400, 9 * 86400, 7200)], ignored),
+            ("a millisecond start is ignored too", "unix_ms", [*[5] * 80, *range(6, 100)], ignored),
+        ):
             with self.subTest(label):
-                ids, codes, stderr = self.keyset(self.sorted_api(seconds, "unix", cap=50, **api))
+                ids, codes, stderr = self.keyset(self.sorted_api(seconds, fmt, cap=50, **api), fmt)
                 self.assertEqual((ids, codes), ([*range(50)], []), stderr)
-                self.assertEqual(self.staged, 100, "two pages, and none of the rows that answer the request that proves the stop")
+                self.assertEqual(self.staged, 50)
+
+    def test_a_keyset_whose_start_in_seconds_is_ignored_fails_on_a_first_page_of_one_second(self):
+        for fmt in ("rfc3339", "unix"):
+            with self.subTest(fmt):
+                ids, codes, stderr = self.keyset(self.sorted_api([*[5] * 80, *range(6, 100)], fmt, cap=50, ignored=True), fmt)
+                self.assertEqual((ids, codes), ([], ["source-error"]), stderr)
+                self.assertIn("ignores the start", stderr)
+
+    def test_a_keyset_reads_an_api_that_filters_on_milliseconds_and_shows_whole_seconds(self):
+        times = [T0 + second for second in (1.2, 2.3, 9.2, 9.4)]
+        mock = self.api(lambda query, *_: (200, {}, {"items": [{"id": i, "at": int(at)} for i, at in enumerate(times) if at * 1000 >= int(query.get("since") or 0)]}))
+        ids, codes, stderr = self.keyset(mock, "unix_ms")
+        self.assertEqual((ids, codes, self.staged), ([0, 1, 2, 3], [], 4), stderr)
+        self.assertEqual(self.sinces(mock), [None, f"{T0 + 9}000", f"{T0 + 9}001"])
 
     def test_rows_at_or_past_as_of_neither_land_nor_fail_a_keyset(self):
         end = 10 * 86400

@@ -164,16 +164,15 @@ class PreviewContractTests(ChildCase):
         def respond(query, *_):
             return 200, {}, {"items": [row for row in items if row["at"] >= int(query["since"])][: int(query["limit"])]}
 
-        settings = {"cursor": "at", "primary_key": ["id"], "cursor_param": "since", "paginator": {"type": "keyset", "limit": 600}}
-        mock = self.api(respond)
-        _, rows, _ = self.previewed(*self.rest_run(mock, settings, [("id", "number")], run={"preview": True}, cursorType="number"))
-        self.assertEqual((len(rows), len(mock.lines)), (1000, 2))
-        del items[500:]
-        for row in items:
-            row["at"] = high - 5000
-        mock = self.api(respond)
-        _, rows, _ = self.previewed(*self.rest_run(mock, settings, [("id", "number")], run={"preview": True}, cursorType="number"))
-        self.assertEqual((len(rows), len(mock.lines)), (1000, 2))
+        settings = {"cursor": "at", "primary_key": ["id"], "cursor_param": "since", "paginator": {"type": "keyset"}}
+        one_second = [{**row, "at": high - 5000} for row in items[:1000]]
+        for label, shown, limit, requests in (("pages that overlap", items, 500, 3), ("a full preview in one second", one_second, 2000, 1), ("a small list", items[:3], 500, 3)):
+            with self.subTest(label):
+                items, settings["paginator"]["limit"] = shown, limit
+                mock = self.api(respond)
+                _, rows, _ = self.previewed(*self.rest_run(mock, settings, [("id", "number")], run={"preview": True}, cursorType="number"))
+                self.assertEqual([row["id"] for row in rows], [*range(min(1000, len(items)))])
+                self.assertEqual(len(mock.lines), requests)
 
     def test_a_preview_of_no_rows_stages_nothing(self):
         events, stderr = self.rest_run(self.items_mock([]), {}, [("id", "number")], run={"preview": True})
