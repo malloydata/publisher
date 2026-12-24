@@ -196,11 +196,10 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       lists each with its search outcome, the cause Diagnose named for each
       field its first search lacked, with the row of the server's trace
       that shows it, and its state: aimed at by a change not decided yet;
-      left, when no cause of it is one a search change can act on (the
-      server's, or a fix the stored searches cannot show) or the phase was
-      ended with a written reason; or open. Once the change that aimed at
-      it is decided, kept or dropped, a question still not found is open
-      again: a kept change that helped another question did not settle it. The causes are one list
+      left, when no search change can act on a cause of it, an edit held
+      for the answer phase aims at it, or the phase was ended with a
+      written reason; or open. Once the change that aimed at it is
+      kept or dropped, a question still not found is open again. The causes are one list
       (`SEARCH_CAUSES` in `scripts/boxes/diagnose_rules.py`; eval-diagnose,
       "The cause of a search miss"), and each has one generic fix and kind
       of edit (eval-improve, "The fix for each cause of a search miss").
@@ -210,11 +209,14 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       large package. Each change is checked by `R measure
       --search`: kept when a question's search outcome got better and no
       question's got worse, whether or not the questions it aimed at
-      changed: if it helps, it is kept. A try's search outcome is how it
-      got its fields, from best to worst: the first search, a later search,
-      a listing, never. When none of its aimed questions got better, the
-      decision says so and it stays kept. A published
-      source built on another published source is just another way to
+      changed. A try's search outcome is how it
+      got its fields, best to worst: the first search, a later search,
+      a listing, never. An edit to descriptions alone (`R` reads the text)
+      is dropped only when a question found before is now never found. With
+      no gain, or one found later, it is held: `R undo`, then repeat it
+      in the answer phase (`R show` names it, `R end` one never
+      measured); its answer run asks each question it was found later for.
+      A published source built on another is another way to
       answer when the same query gives the golden's value there: a field
       found on it is found. When it gives another value, the field is a
       hazard and has its own cause. When it finds no rows there, that source
@@ -332,9 +334,9 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       checks (`scripts/boxes/propose_rules.py`); a refusal names its fix
       (`--target-ok`, `--why`).
    3. **Edit,** in an editable copy, starting from the base (the published
-      model plus every edit kept in this run; undo an edit that was not
-      kept). Follow the `eval-improve` skill: the smallest edit that fixes
-      the targeted failures, every claim about the data checked by a query
+      model plus every edit kept in this run; `R undo` puts it back). Follow
+      the `eval-improve` skill: the smallest edit that fixes the targeted
+      failures, every claim about the data checked by a query
       on the model server, no answer written into the model. Reload the copy
       and check the served model changed. You make the edit; `R measure` and
       `R decide` then check it by its kind and change nothing (a `curate`
@@ -345,7 +347,7 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       retrieval index to be ready and refuses when it stops making progress
       (`../reference/pinning-a-run.md`).
    4. (person-run) **Measure:** in the search phase, `R measure --search`
-      (no answer run is paid for it). Dropped: undo the edit and go back to 2.1; no answer run starts.
+      (no answer run is paid for it). Not kept: `R undo`, then back to 2.1; no answer run starts.
       Kept: commit it, then back to 2.1, until the phase ends; then the
       answer phase. In the answer
       phase: `R measure --select focus`, `R measure`, `R check`; use
@@ -363,9 +365,10 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       (one per question and model version): commit them with the edit they
       were written for (`git add` the set; a held-out question's routes go to
       the sealed folder, whose text git is told never to print, so `git
-      diff` says only that the file differs). To undo a dropped edit,
-      `git restore` the model files you edited, by name; to keep one, save
-      nothing, since `R` stored its diff when it was dropped. Never ask git
+      diff` says only that the file differs). To undo an edit that was
+      not kept, `R undo`: files the run's edits changed go back to the last
+      kept text. One it is unsure of stops it, nothing undone:
+      `--others leave` or `replace`. Not `git restore`. Never ask git
       for the sealed folder's text (`--text`, or the file by name): the golden
       audit counts it as a read.
       Then, free and before any answer is paid for, `R measure` sends that

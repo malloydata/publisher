@@ -381,6 +381,8 @@ REASONS: dict[str, tuple[str, str]] = {
     "aimed_items_improve": ("dropped", "search did not get better for the questions it was aimed at"),
     "no_question_got_worse": ("dropped", "a question got its fields from search later than before or not at all"),
     "search_undecided": ("undecided", "the search check could not decide it"),
+    "answers_decide": ("undecided", "it changes only descriptions and the replay of old searches cannot say whether "
+                                    "it helps an answer: it waits for the answer phase"),
     # latency, dropped
     "rows_changed": ("dropped", "a call returned other rows with its tables"),
     "query_failed": ("dropped", "a call that answered before failed with its tables"),
@@ -423,7 +425,7 @@ KEPT_REASON = {"answer": "keep_rule_held", "search": "search_rule_held", "confir
 # candidate was reached at an answer check. The app says the two apart: a
 # candidate settled at search cost no answer run.
 SETTLED_AT_SEARCH = ("search_rule_held", "search_gain_held", "every_item_judged", "a_question_got_better", "aimed_items_improve",
-                     "no_question_got_worse", "search_undecided")
+                     "no_question_got_worse", "search_undecided", "answers_decide")
 SETTLED_WORDS = {"search": "at the search check, with no answer run paid for", "answer": "at its answer check"}
 
 # The triggers that ask for a written reason before a quality candidate is

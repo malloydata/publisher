@@ -249,8 +249,9 @@ What a good model does is in the malloy-modeling skill's
 A caveat ("pair with X") is retrieved, read and declined; a measure or a
 `where:` that is already the safe scope is not. Doc
 length trades against the entity's own rank. Keep a description edit to a few
-words: a longer one can push other questions' fields down, and the search check
-drops it. A field computed from another is searched with the first sentence of
+words: a longer one can push other questions' fields down. The search check
+drops it when a question's fields are no longer found at all, and holds it for
+an answer run when one is only found later or none is found sooner. A field computed from another is searched with the first sentence of
 that field's description, so words added there lift every field computed from
 it too. Search drops common words such as "total", "count" and "number", so
 they tell no two fields apart. A declared join is invisible to retrieval: put

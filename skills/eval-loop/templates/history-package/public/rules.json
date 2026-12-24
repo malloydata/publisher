@@ -353,6 +353,10 @@
    "result": "undecided",
    "words": "the server did not say what answered the calls it was aimed at"
   },
+  "answers_decide": {
+   "result": "undecided",
+   "words": "it changes only descriptions and the replay of old searches cannot say whether it helps an answer: it waits for the answer phase"
+  },
   "answers_unchecked": {
    "result": "undecided",
    "words": "an answer could not be checked: a call was missing or cut off or hashed at another precision or answered by a stored table and never compared"
@@ -620,7 +624,7 @@
   "no_gain_in_a_row": 2,
   "not_found_first_states": {
    "aimed": "a change not decided yet aims at it",
-   "left": "left: no cause of it is one a search change can act on, or the search phase was ended with a written reason",
+   "left": "left: no cause of it is one a search change can act on, an edit that aims at it waits for its answer check, or the search phase was ended with a written reason",
    "open": "open: no change still to be decided aims at it, and nothing says why it is left"
   },
   "outcome_order": [
@@ -710,7 +714,8 @@
    "a_question_got_better",
    "aimed_items_improve",
    "no_question_got_worse",
-   "search_undecided"
+   "search_undecided",
+   "answers_decide"
   ],
   "statuses": {
    "first_search": {

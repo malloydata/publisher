@@ -62,5 +62,5 @@ regressions, holdout delta, reason) before any commit, so a dropped direction
 leaves a record. Name the lost questions, and any explanation, in the
 checkpoint commit message.
 
-On a drop: revert the files (`git restore`) and reload. On keep:
+On a drop: `R undo` (or revert the files yourself where `R` keeps no text of them) and reload. On keep:
 `issue_status: fixed` for what the edit closed, then checkpoint.

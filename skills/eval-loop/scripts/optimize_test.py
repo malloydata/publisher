@@ -127,9 +127,9 @@ class OptimizeBase(record_test.Base):
             json.dumps({"qid": q, "question": f"question {q}?", "split": "dev", "golden": GOLD}) + "\n" for q in QIDS))
         self.agent_calls: list[dict] = []
         self.read_held_out = False
-        self._agent, self._serve = record.run_agent, record.serve_model
+        self._agent, self._serve = record.run_agent, (record.serve_as, record.serve_command)
         record.run_agent = self.agent
-        record.serve_model = self.serve
+        record.serve_as, record.serve_command = self.serve, lambda a: "serve"
         # The model reader is an agent call too: no test here may start a real one.
         self.reader_calls: list[dict] = []
         self._spawn = read_model.SPAWN
@@ -150,15 +150,13 @@ class OptimizeBase(record_test.Base):
 
     def tearDown(self):
         read_model.SPAWN = self._spawn
-        record.run_agent, record.serve_model = self._agent, self._serve
+        record.run_agent, (record.serve_as, record.serve_command) = self._agent, self._serve
         os.environ.pop("R_AGENT", None)
         os.environ.pop("R_HOLDER", None)
         super().tearDown()
 
-    def serve(self, a, st, c, side):
+    def serve(self, a, st, side, who, tree):
         self.fake.serving = side
-        c.update(serving=side, served_by_r=True)
-        st.save()
         return True
 
     def seal_a_holdout(self):
@@ -332,7 +330,7 @@ class SearchOptimizeBase(OptimizeBase):
                       (pin, "server_of", pin.server_of), (pin, "subject", pin.subject), (pin, "fields", pin.fields),
                       (run_baseline, "mcp_call", run_baseline.mcp_call), (record, "serve_command", record.serve_command)]
         # R serves each model through a serve command, as an unattended run with no [model] repo does.
-        record.serve_model = self._serve
+        record.serve_as = self._serve[0]
         record.serve_command = lambda a: "serve {side} {candidate}"
         record.served_guards = lambda a, st, role: None
         record.wait_for_index = lambda a, st: None
@@ -793,7 +791,7 @@ class OptimizeTest(OptimizeBase):
         # cannot serve each model for the reruns the keep rule asks for. With
         # nobody to run them, the candidate is undecided, with a reason that
         # names what to set; it used to be rejected as "other".
-        record.serve_model = lambda a, st, c, side: False
+        record.serve_as, record.serve_command = lambda *_: False, lambda a: None
         self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
         st = self.state()
         c = st["candidates"]["1"]
@@ -1468,7 +1466,7 @@ class GitOptimizeBase(OptimizeBase):
         g("add", "-A")
         g("commit", "-qm", "base")
         (self.set / "eval.toml").write_text(f'[model]\nrepo = "{self.repo}"\n')
-        record.serve_model = self._serve
+        record.serve_as, record.serve_command = self._serve
         # No model server here: nothing to reload, check or wait for.
         self._server = (record.reload_target, record.watch_guard, record.served_guards, record.wait_for_index,
                         record.served_load)
@@ -1554,6 +1552,70 @@ class GitOptimizeTest(GitOptimizeBase):
         self.assertIn("could not be put back to its base", self.err)
         self.assertFalse((self.out / record.LOCK_NAME).exists())
         self.assertEqual(json.loads((self.out / "optimize.json").read_text())["reason"], "blocked")
+
+
+class HeldDescriptionOptimizeTest(SearchOptimizeBase):
+    """Unattended: an edit held at its search check is handed to the conductor in the answer phase, as one it
+    marked itself is, and it is not one of the three candidates."""
+
+    def run_held(self, *edits):
+        """A run whose search phase keeps one edit and holds the next, for q2, then the answer phase's `edits`."""
+        self.edits = [("region", ["q1"], {}), ("baseline2", ["q2"], {}), *edits]
+        import run_baseline
+        ranked = run_baseline.mcp_call
+        run_baseline.mcp_call = lambda url, tool, args, timeout=None, headers=None: record_test.search_response(
+            [self.TOTAL, self.REGION], args) if self.fake.serving == "baseline2" else ranked(url, tool, args)
+        record_test.write_routes(self.set, {q: self.NEED.get(q, [self.TOTAL]) for q in QIDS},
+                                 ["baseline", "region", "baseline2", "candidate"])
+        with mock.patch.object(record, "describes_only", lambda a, c: True):
+            self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        return [r for r in self.agent_calls if r.get("task") == "candidate" and r["phase"] == "answer"]
+
+    def test_a_held_description_is_offered_again_in_the_answer_phase(self):
+        first, *_ = self.run_held(("candidate", ["q2"], {}))
+        c1, c2, c3 = (self.state()["candidates"][n] for n in ("1", "2", "3"))
+        self.assertEqual((c1["search"]["result"], c2["last"], c2["search"]["result"]), ("kept", "undecided", "undecided"))
+        (held,) = first["held"]
+        self.assertEqual((held["candidate"], held["targets"], held["title"], held["what"], held["kind"]),
+                         (c2["id"], ["q2"], "baseline2", "w", "describe"))
+        self.assertIn("held for the answer phase", self.err)
+        self.assertNotIn("search", c3)
+
+    def test_a_conductor_that_stops_with_a_held_edit_untried_is_asked_once_more(self):
+        asked = self.run_held()
+        c2 = self.state()["candidates"]["2"]["id"]
+        self.assertEqual([r.get("untried") for r in asked], [None, [c2]])
+        self.assertIn(f"asked once more: no answer run measured {c2}", self.err)
+        self.assertIn(f"# held at the search check, and no answer run measured it: {c2} (baseline2, aimed at q2)", self.err)
+
+    def test_findings_no_edit_can_close_do_not_end_a_run_with_a_held_edit_untried(self):
+        real = record.show_report
+
+        def shown(a, st):
+            rep = real(a, st)
+            return {**rep, "clusters": [{**c, "owner": "answering_skill"} for c in rep.get("clusters") or []],
+                    "unstable": []} if record.loop_phase(a, st)["phase"] != "search" else rep
+        with mock.patch.object(record, "show_report", shown):
+            asked = self.run_held()
+        self.assertEqual([len(r["held"]) for r in asked], [1, 1])
+
+    def test_a_held_edit_an_answer_check_measured_is_not_offered_again(self):
+        real = record.held_edits
+        with mock.patch.object(record, "held_edits", lambda a, st: [{**h, "waits": False} for h in real(a, st)]):
+            asked = self.run_held()
+        self.assertEqual([r["held"] for r in asked], [[]])
+
+    def test_every_answer_right_ends_the_run_with_the_held_edit_said(self):
+        real = record.standing_report
+
+        def right(a, st, labels, n):
+            sd = real(a, st, labels, n)
+            if (st.cands().get("2") or {}).get("last") != "undecided":
+                return sd   # until the edit is held
+            return {**sd, "all_right": True, "questions": {q: {**x, "right": x["tries"]} for q, x in sd["questions"].items()}}
+        with mock.patch.object(record, "standing_report", right):
+            self.assertEqual(self.run_held(), [])
+        self.assertIn("aimed at q2, right on every try without it", self.err)
 
 
 class UnkeptEditTest(GitOptimizeBase):
