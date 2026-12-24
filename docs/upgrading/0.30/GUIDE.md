@@ -55,7 +55,8 @@ Operators:
 
 New warnings are not breaking changes, but a CI step that runs `--check` with `--check-fail-on-warnings`
 now fails on the ones this release adds: `description-deprecated`, `markdown-misplaced`,
-`annotation-rule-in-text`, `upstream-types-unread`, and `annotation-near-miss` for more words and places.
+`annotation-rule-in-text`, `upstream-types-unread`, `duckdb-regex-partial-match`, and
+`annotation-near-miss` for more words and places.
 
 ## 1. Package authors (models)
 

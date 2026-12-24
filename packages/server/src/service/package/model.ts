@@ -243,6 +243,10 @@ import {
 import { extractBinderOf } from "../extracts/extract_binding";
 import { scrubPhysicalNames } from "../extracts/extract_name";
 import {
+   duckDBRegexUses,
+   type DuckDBRegexUses,
+} from "../model/duckdb_regex_operator";
+import {
    physicalTableReads,
    type PhysicalTableRead,
 } from "../model/physical_table_reads";
@@ -1551,6 +1555,18 @@ export class Model {
    public authorSqlInventory(): AuthorSqlInventory {
       this.authorSql ??= authorSqlInventory(this.modelDef ?? {});
       return this.authorSql;
+   }
+
+   /** {@link duckDBRegexUses}'s memo; a model's IR and text never change. */
+   private regexUses: DuckDBRegexUses | undefined;
+
+   /** Where this model's hand-written DuckDB SQL uses `~` or `!~` (duckdb_regex_operator.ts); none when it did not compile. */
+   public duckDBRegexUses(): DuckDBRegexUses {
+      this.regexUses ??= duckDBRegexUses(
+         this.authorSqlInventory(),
+         this.compiledSourceText,
+      );
+      return this.regexUses;
    }
 
    /** {@link physicalTableReads}'s memo, or `SerializedModel.physicalTableReads`: the worker's read of this IR, which never changes. */

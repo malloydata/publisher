@@ -134,6 +134,11 @@ describe("Package serving identity", () => {
                   servedCopyProblems: () => [],
                   gateLoadWarnings: () => [],
                   physicalTableReads: () => [],
+                  duckDBRegexUses: () => ({
+                     placed: [],
+                     literals: [],
+                     compiled: [],
+                  }),
                   storedColumnTypeMismatches: () => [],
                   getModelDef: () => undefined,
                } as unknown as Model,

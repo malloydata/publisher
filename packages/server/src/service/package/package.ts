@@ -344,6 +344,7 @@ import {
    deprecatedFormatWarnings,
    recordDeprecatedFormatUsage,
 } from "../deprecated/lints";
+import { duckDBRegexWarnings } from "../model/duckdb_regex_operator";
 import {
    isPublisherTableName,
    PHYSICAL_TABLE_READ_BY_NAME,
@@ -581,6 +582,7 @@ interface ClassificationMemo {
    summary?: { value: ApiClassificationSummary | undefined };
    warnings?: ApiPackageWarning[];
    joinBypass?: string[];
+   duckDBRegex?: ApiPackageWarning[];
 }
 type ApiWorkflow = components["schemas"]["Workflow"];
 type ApiWorkflowSummary = components["schemas"]["WorkflowSummary"];
@@ -2292,9 +2294,9 @@ export class Package implements LoadGatedPackage {
    }
 
    /**
-    * The render-tag and report findings a reload of this outcome would put on
-    * `warnings`, for the package-scope compile. Runs the reload's own steps on
-    * a throwaway Package, so a what-if never touches the served one.
+    * The render-tag, report and DuckDB SQL findings a reload of this outcome
+    * would put on `warnings`, for the package-scope compile. Runs the reload's
+    * own steps on a throwaway Package, so a what-if never touches the served one.
     *
     * Not covered: notebook findings (the compile reports those), and warnings
     * that need the build plan or a bound manifest, which only a real load has.
@@ -2350,6 +2352,7 @@ export class Package implements LoadGatedPackage {
          return {
             renderTagWarnings: pkg.surfacedRenderTagWarnings(renderTagWarnings),
             reportWarnings: [
+               ...pkg.duckDBRegexWarnings(),
                {
                   code: "report-lint-incomplete",
                   message:
@@ -2373,7 +2376,11 @@ export class Package implements LoadGatedPackage {
       }
       return {
          renderTagWarnings: pkg.surfacedRenderTagWarnings(renderTagWarnings),
-         reportWarnings: [...pkg.reportWarnings, ...pkg.entitiesWarnings],
+         reportWarnings: [
+            ...pkg.reportWarnings,
+            ...pkg.entitiesWarnings,
+            ...pkg.duckDBRegexWarnings(),
+         ],
       };
    }
 
@@ -4516,6 +4523,7 @@ export class Package implements LoadGatedPackage {
          ...this.gateLoadWarnings(),
          ...this.inputContractWarnings(),
          ...this.physicalTableReadWarnings(),
+         ...this.duckDBRegexWarnings(),
          // The 404s a broken surface causes name models that are not broken.
          ...this.brokenSurfaceWarnings(),
          ...(this.surfaceWidenedWarning !== undefined
@@ -5342,6 +5350,18 @@ export class Package implements LoadGatedPackage {
          }
       }
       return warnings;
+   }
+
+   /** One for each use of DuckDB's `~` or `!~` in the package's SQL (duckdb_regex_operator.ts). */
+   private duckDBRegexWarnings(): ApiPackageWarning[] {
+      const memo = this.currentClassificationMemo();
+      memo.duckDBRegex ??= duckDBRegexWarnings(
+         Array.from(this.models, ([modelPath, model]) => [
+            modelPath,
+            model.duckDBRegexUses(),
+         ]),
+      );
+      return memo.duckDBRegex;
    }
 
    /**

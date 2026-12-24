@@ -18,8 +18,8 @@ patches defined here. It is not the catalog store's DuckDB driver, which is
 
 ## Interface
 
-**Public files:** `duckdb_instance_sharing.ts`, `duckdb_lockdown.ts` and
-`duckdb_session_setup.ts`.
+**Public files:** `duckdb_instance_sharing.ts`, `duckdb_lockdown.ts`,
+`duckdb_regex_match.ts` and `duckdb_session_setup.ts`.
 
 Other files are imported from outside only on allowlisted edges.
 
@@ -30,6 +30,9 @@ Other files are imported from outside only on allowlisted edges.
   `connections/` and `connections/types/`, `admin/`, `extracts/`,
   `logs/`, `materialization/run/`, `materialization/serve/collation/` and
   `boot/`.
+- [`duckdb_regex_match.ts`](./duckdb_regex_match.ts): `duckDBRegexMatches`,
+  where SQL uses `~` or `!~` as the match operator. Used by `model/` for the
+  `duckdb-regex-partial-match` warning.
 - [`duckdb_session_setup.ts`](./duckdb_session_setup.ts):
   `applySessionResourceLimits`, `applyExtensionSessionSettings`,
   `installAndLoadExtension`, `escapeSQL`, `runSQLRows`. Used by
