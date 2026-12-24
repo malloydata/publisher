@@ -2007,8 +2007,10 @@ class OptionMatchTest(ModelRepoBase):
         self.assertIn(again, " ".join(json.loads(self.R("show", "--json")[1])["waiting_for"]))
         self.fake.replay_extra = {0: {**table, "median_ms": 4.0}}
         self.R("measure", *ran)
-        d = max(self.rows("opt_decision__"), key=lambda r: r["at"])
-        self.assertEqual((d["result"], d["reason"]), ("undecided", "needs_approval"))
+        # Both confirms can land in one second, so the decision is found by its reason, not its time.
+        self.assertEqual(sorted((r["result"], r["reason"]) for r in self.rows("opt_decision__")),
+                         [("undecided", "needs_approval"), ("undecided", "no_measured_gain")])
+        (d,) = [r for r in self.rows("opt_decision__") if r["reason"] == "needs_approval"]
         self.assertIn("is not kept: its gain needs callers to change (1 rewritten query;", self.err)
         # box.py makes it again from the record, under a new rule, and does not keep it either.
         import box
