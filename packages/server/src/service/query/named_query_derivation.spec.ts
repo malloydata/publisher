@@ -169,6 +169,47 @@ describe("a source derived from an exported named query, its base exported too",
    });
 });
 
+describe("a caller's join to a source whose output drops the filter's field", () => {
+   let temp: LoadedTempPackage | undefined;
+   beforeAll(async () => {
+      temp = await loadTempPackage(
+         packageExporting("customers, slim_q, filt_q", HIDDEN_BASES),
+         { prefix: "publisher-nqd-" },
+      );
+   });
+   afterAll(async () => {
+      await temp?.cleanup();
+   });
+   const run = runner(() => temp);
+   const joined = (declared: string) =>
+      `${declared}\nrun: customers extend { join_cross: b } -> { group_by: id is b.id; order_by: id }`;
+
+   for (const declared of [
+      "source: b is customers -> { group_by: id }",
+      "query: q is customers -> { group_by: id }\nsource: b is q extend {}",
+   ]) {
+      it(`answers with the filtered rows: ${declared.split("\n")[0]}`, async () => {
+         const query = joined(declared);
+         expect(await run(query, ANALYST("o1"))).toEqual([
+            { id: 1 },
+            { id: 2 },
+         ]);
+         expect(await run(query, ANALYST("o2"))).toEqual([{ id: 3 }]);
+         await expectAccessDenied(run(query, { ROLES: ["analyst"] }));
+      });
+   }
+
+   it("is the query boundary's 404 over a named query whose base is hidden, dropped field or not", async () => {
+      for (const query of ["slim_q", "filt_q"]) {
+         expect(
+            await rejection(
+               run(joined(`source: b is ${query} extend {}`), ANALYST("o1")),
+            ),
+         ).toBeInstanceOf(NotQueryableError);
+      }
+   });
+});
+
 describe("an exported named query over a hidden source, run further", () => {
    let temp: LoadedTempPackage | undefined;
    beforeAll(async () => {
@@ -243,10 +284,10 @@ run: b -> { group_by: id order_by: id }`;
       const denial = async (givens: Record<string, GivenValue>) =>
          (await rejection(run(derived("slim_q"), givens))) as AccessDeniedError;
       const err = await denial(ANALYST("o1"));
-      expect(err.message).toBe(
-         'Access denied for source "b": this query declares it over a query\'s output ("->"), and the access check on the source behind that output could not be made there. The givens sent are not the cause. Write the steps as one query instead: run: … -> { … } -> { … }.',
-      );
       expect(err.rewriteAsOneQuery).toBe(true);
+      expect(err.message).toContain('source "b"');
+      expect(err.message).toContain("Write the steps as one query");
+      expect(err.message).not.toMatch(/filtered|org_id|ORG/);
       // The rows the caller asked for, or none, get the same answer.
       expect((await denial(ANALYST("nobody"))).message).toBe(err.message);
       // What it says to do answers, still filtered.

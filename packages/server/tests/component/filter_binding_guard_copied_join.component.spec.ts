@@ -208,16 +208,18 @@ describe("an extend of a source whose join's where: is declared in a file the mo
       const root = await fs.mkdtemp(
          path.join(os.tmpdir(), "publisher-copied-join-env-"),
       );
+      let env: Environment | undefined;
       try {
          const envPath = path.join(root, "env");
          await fs.mkdir(envPath);
-         const env = await Environment.create("testEnv", envPath, []);
+         const created = await Environment.create("testEnv", envPath, []);
+         env = created;
          const { "publisher.json": _manifest, ...models } = FILES;
-         await env.installPackage("pkg", async (staging) =>
+         await created.installPackage("pkg", async (staging) =>
             writePackageFiles(staging, models, { manifest: { name: "pkg" } }),
          );
          const compile = (source: string) =>
-            env.compileSource("pkg", "index.malloy", source, true, {
+            created.compileSource("pkg", "index.malloy", source, true, {
                STORE_ID: 1,
             });
          for (const [name, query] of same) {
@@ -232,6 +234,7 @@ describe("an extend of a source whose join's where: is declared in a file the mo
             ),
          ).rejects.toMatchObject({ inheritedFilter: "redefined_field" });
       } finally {
+         await env?.closeAllConnections().catch(() => undefined);
          await fs.rm(root, { recursive: true, force: true });
       }
    });
