@@ -139,7 +139,7 @@ const EXECUTE_QUERY_DESCRIPTION = `Run a Malloy query against a model and return
 ## Response
 JSON: Credible's shape plus _columns, servedFrom and path:
 - rows: flat objects keyed by column name; numbers past 2^53 are strings.
-- _columns (absent from an oversized answer): each column's type and, where set, subtype, timeframe, label, measure, format, timezone (absent: unknown), nest fields.
+- _columns: each column's type and, where set, subtype, timeframe, label, measure, format, timezone (absent: unknown), nest fields.
 - _meta: schema, annotations, connection_name, query_timezone.
 - _query_row_limit: cap in the SQL; _limit_source: "query" (its own limit:/top:) or "server_default".
 - _limit_hit: row count equals a server_default cap.
@@ -273,7 +273,7 @@ export function registerExecuteQueryTool(
                      });
                   },
                },
-               ({
+               async ({
                   pkg: answering,
                   result: {
                      result,
@@ -319,7 +319,7 @@ export function registerExecuteQueryTool(
                                 : {}),
                           };
 
-                  const envelope = buildQueryEnvelope(
+                  const envelope = await buildQueryEnvelope(
                      compactResult,
                      rowLimit,
                      result,

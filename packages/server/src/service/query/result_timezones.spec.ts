@@ -43,7 +43,7 @@ async function timestamps(
       source: "model_query",
       timezones: { stored },
    });
-   const envelope = buildQueryEnvelope(
+   const envelope = await buildQueryEnvelope(
       result.data.value,
       100,
       wrapped,
