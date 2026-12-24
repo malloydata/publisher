@@ -38,6 +38,7 @@ const FILES = {
    "sales.csv": "store_id,item_id,units\n1,10,5\n1,11,7\n2,10,9\n",
    "stores.csv": "store_id,store_name\n1,North\n2,South\n",
    "regions.csv": "region_store,region\n1,East\n2,West\n",
+   "tiers.csv": "t0,tier,store_name\n1,1,North\n2,2,South\n",
    "ids.malloy": `${FLAG}
 given: STORE_ID :: number
 source: region_ref is duckdb.table('regions.csv') extend {
@@ -48,12 +49,13 @@ source: store_ref is duckdb.table('stores.csv') extend {
    dimension: open_id is store_id
    join_one: region_ref on store_id = region_ref.region_store
 }
+source: look_ref is duckdb.table('tiers.csv') extend { where: tier = $STORE_ID }
 `,
    // `sales_open` has no gate of its own, so only the join's where: keeps the
    // other store's name out. `rebound` reads another field under the name
    // the where: was written against.
    "metrics.malloy": `${FLAG}
-import { STORE_ID, store_ref } from "ids.malloy"
+import { STORE_ID, store_ref, look_ref } from "ids.malloy"
 source: sales_open is duckdb.table('sales.csv') extend {
    join_one: store_ref on store_id = store_ref.store_id
    measure: units_sum is units.sum()
@@ -69,6 +71,15 @@ source: rebound is store_ref extend { rename: real_id is store_id } extend {
 source: sales_rebound is duckdb.table('sales.csv') extend {
    join_one: rebound on store_id = rebound.real_id
 }
+source: look_good is duckdb.table('sales.csv') extend {
+   join_one: look is look_ref on store_id = look.t0
+}
+source: mv is look_ref extend { rename: tier_id is tier } extend {
+   dimension: tier is $STORE_ID
+}
+source: look_bad is duckdb.table('sales.csv') extend {
+   join_one: look is mv on store_id = look.t0
+}
 query: names_q is sales_open extend { dimension: d is item_id + 2 } -> {
    group_by: store_id, name is store_ref.store_name
    order_by: store_id
@@ -76,9 +87,9 @@ query: names_q is sales_open extend { dimension: d is item_id + 2 } -> {
 `,
    "index.malloy": `${FLAG}
 import { STORE_ID } from "ids.malloy"
-import { sales_open, sales_gated, sales_rebound, names_q } from "metrics.malloy"
+import { sales_open, sales_gated, sales_rebound, look_good, look_bad, names_q } from "metrics.malloy"
 source: sales_ext is sales_open extend { dimension: d is item_id + 2 }
-export { sales_open, sales_gated, sales_rebound, sales_ext, names_q }
+export { sales_open, sales_gated, sales_rebound, look_good, look_bad, sales_ext, names_q }
 `,
 };
 
@@ -309,6 +320,29 @@ describe("an extend of a source whose join's where: is declared in a file the mo
          `run: sales_rebound extend { dimension: d is 1 } -> ${read}`,
          `source: s is sales_rebound extend { dimension: d is 1 }\nrun: s -> ${read}`,
          `run: sales_open extend { join_many: o is sales_rebound on item_id = o.item_id } -> { group_by: o.rebound.store_name }`,
+      ]) {
+         expect(await refusal(query, { STORE_ID: 1 })).toBe("redefined_field");
+      }
+   });
+
+   it("does not prove a rebound join by another source's join of the same name", async () => {
+      // `look_good` and `look_bad` each join a `look`. Only `look_bad`'s has
+      // `tier` redefined to the caller's own given, so its where: is always
+      // true. Matching on the join's name alone would find `look_good`'s.
+      const read = "{ group_by: k is store_id, n is look.store_name }";
+      expect(
+         await run(
+            `run: look_good extend { dimension: d is 1 } -> { group_by: k is store_id, n is look.store_name; order_by: k }`,
+            { STORE_ID: 1 },
+         ),
+      ).toEqual([
+         { k: 1, n: "North" },
+         { k: 2, n: null },
+      ]);
+      for (const query of [
+         `run: look_bad -> ${read}`,
+         `run: look_bad extend { dimension: d is 1 } -> ${read}`,
+         `source: s is look_bad extend { dimension: d is 1 }\nrun: s -> ${read}`,
       ]) {
          expect(await refusal(query, { STORE_ID: 1 })).toBe("redefined_field");
       }
