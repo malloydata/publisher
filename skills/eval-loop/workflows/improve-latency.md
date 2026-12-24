@@ -298,16 +298,18 @@ person approves it.
    can be worked out from what the row holds. Rewrite only those. Keep a total
    as a sum, never an average, and never add up a distinct count across keys.
 2. **Score it, then open the candidate**, before you edit. `simulate` cannot
-   propose this table, so write it in a JSON file: `[{"kind": "materialized",
+   propose this table, so write it in a JSON file: `[{"kind": "<kind>",
    "source": "<new source>", "rows": <keys>, "answers": [<qids you will
-   rewrite>]}]`. Then `R exec -- EVAL simulate --set <set> --from <base replay>
+   rewrite>]}]`. The kind is the annotation step 3 writes: `materialized` for
+   `#(materialize)` where `serving` is `warehouse`, `extract` for `#(extract)`
+   where it is `lake`, and either pair under `either`. Then `R exec -- EVAL simulate --set <set> --from <base replay>
    --tables <file>`, `R options --simulation <its folder>`, and `R candidate
    --option <its option>`. A time it cannot forecast reads "not known": that is
    no reason to stop.
 3. **Write the source in the copy**: `source: <new source> is <base> -> {
    group_by: <the key, and fields with one value per key> aggregate: ... }
-   extend { ... }`, with `#(materialize)` and `freshness.window` on it, or
-   `#(extract)` where `serving` is `lake`. Leave every existing source as it is,
+   extend { ... }`, with the annotation of step 2's kind and
+   `freshness.window` on it. Leave every existing source as it is,
    so a query you do not rewrite is unchanged. When the base has an access
    gate, run `simulate --gates` again. Compile it (`compile_model`, scope
    `package`).
