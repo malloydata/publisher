@@ -10,7 +10,7 @@
  */
 
 import { runFence } from "../domain/fence";
-import { FenceStaleError } from "../../../errors";
+import { catalogFormatRefusal, FenceStaleError } from "../../../errors";
 import { fenceStaleOf, inPlaceFence } from "./fence_in_place";
 import type { ColumnContract } from "../domain/column_contract";
 import { captureDatabaseContract } from "./column_contract_capture";
@@ -20,6 +20,7 @@ import {
    persistSourceDeclaredColumns,
    wideIntegerColumns,
 } from "../stored_column_types";
+import { selectAsStored } from "../ducklake_column_types";
 import { isDuckLakeTable } from "./database_column_read";
 import { BuildCancelledError } from "../domain/build_cancelled";
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
@@ -135,7 +136,14 @@ export class DatabaseTier {
    /** A delta for an incremental table the run can advance, else a rebuild in full. */
    async build(request: DatabaseBuildRequest): Promise<ManifestEntry> {
       await refuseGenerationNotNewer(request);
-      return (await buildDatabaseDelta(request)) ?? this.buildInFull(request);
+      try {
+         const typed = await withDuckLakeTypes(request);
+         return (
+            (await buildDatabaseDelta(typed)) ?? (await this.buildInFull(typed))
+         );
+      } catch (err) {
+         throw catalogFormatRefusal(err) ?? err;
+      }
    }
 
    /**
@@ -627,18 +635,35 @@ async function createStaging(
 }
 
 /**
- * The columns of a DuckDB build into a DuckLake catalog that the build SELECT
- * computes as a 128-bit integer ({@link wideIntegerColumns}); none for any
- * other target. Read by describing the SELECT, which prepares it and runs
- * nothing. A describe that fails casts nothing: the CTAS reports the error.
+ * `request` with its build SQL answering each column as the type a DuckLake
+ * table stores it as (ducklake_column_types.ts), for a full build and
+ * a delta alike; `request` itself for any other target.
  */
-async function ducklakeExactIntegers(
-   { connection, buildSQL, runOptions }: DatabaseBuildRequest,
-   stagingTableName: string,
-): Promise<string[]> {
-   // Only DuckDB's dialect names an attached catalog, so any other target
-   // answers false here without a read.
-   if (!(await isDuckLakeTable(connection, stagingTableName))) return [];
+async function withDuckLakeTypes(
+   request: DatabaseBuildRequest,
+): Promise<DatabaseBuildRequest> {
+   const { connection, buildSQL, instruction } = request;
+   if (!(await isDuckLakeTable(connection, instruction.physicalTableName))) {
+      return request;
+   }
+   const described = await describedBuild(request);
+   return described
+      ? { ...request, buildSQL: selectAsStored(buildSQL, described) }
+      : request;
+}
+
+/**
+ * The columns of the build SELECT, which is prepared and not run; undefined
+ * when it does not describe, which the statement that runs it reports.
+ */
+async function describedBuild({
+   connection,
+   buildSQL,
+   runOptions,
+   instruction,
+}: DatabaseBuildRequest): Promise<
+   { name: string; type: string }[] | undefined
+> {
    try {
       // One row per column: bounded as a schema read is, never the
       // driver's default of 10 rows.
@@ -646,19 +671,38 @@ async function ducklakeExactIntegers(
          ...runOptions,
          rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
       });
-      return wideIntegerColumns(
-         (described.rows as Record<string, unknown>[]).map((r) => ({
-            name: String(r.column_name ?? ""),
-            type: String(r.column_type ?? ""),
-         })),
-      );
+      return (described.rows as Record<string, unknown>[]).map((r) => ({
+         name: String(r.column_name ?? ""),
+         type: String(r.column_type ?? ""),
+      }));
    } catch (err) {
       logger.warn(
-         "Could not describe a DuckLake build's computed columns; storing its integers as computed",
-         { stagingTableName, code: errorCodeOf(err) },
+         "Could not describe a DuckLake build's columns; storing them with the types the build computes",
+         {
+            physicalTableName: instruction.physicalTableName,
+            code: errorCodeOf(err),
+         },
       );
+      return undefined;
+   }
+}
+
+/**
+ * The columns of a DuckDB build into a DuckLake catalog that the build SELECT
+ * computes as a 128-bit integer ({@link wideIntegerColumns}); none for any
+ * other target. Read by describing the SELECT, which prepares it and runs
+ * nothing. A describe that fails casts nothing: the CTAS reports the error.
+ */
+async function ducklakeExactIntegers(
+   request: DatabaseBuildRequest,
+   stagingTableName: string,
+): Promise<string[]> {
+   // Only DuckDB's dialect names an attached catalog, so any other target
+   // answers false here without a read.
+   if (!(await isDuckLakeTable(request.connection, stagingTableName))) {
       return [];
    }
+   return wideIntegerColumns((await describedBuild(request)) ?? []);
 }
 
 /**

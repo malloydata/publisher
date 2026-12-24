@@ -39,6 +39,7 @@ import {
    CutSwapUnsettledError,
    FenceStaleError,
    SchemaIncompatibleError,
+   UnsupportedCatalogFormatError,
    UpstreamConnectionUnprovenError,
    sessionBrokerRefusal,
    type SessionPoolExhaustion,
@@ -221,7 +222,8 @@ export function classifyBuildError(err: unknown): BuildRetryable {
       err instanceof ConnectionAuthError ||
       err instanceof UnconfiguredConnectionError ||
       err instanceof DestinationNotFoundError ||
-      err instanceof ContainerNotFoundError
+      err instanceof ContainerNotFoundError ||
+      err instanceof UnsupportedCatalogFormatError
    ) {
       return false;
    }
