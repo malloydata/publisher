@@ -58,6 +58,29 @@ async function predict(query: string) {
 }
 
 describe("an extract's predicted columns", () => {
+   it("maps an untyped NULL and a TIMESTAMPTZ_NS, nested included, to what the copy stores", async () => {
+      expect(
+         await predict(
+            `duckdb.sql("""SELECT NULL AS n, [] AS l, {'x': NULL, 'y': 1} AS r, '2024-01-01'::TIMESTAMPTZ_NS AS t""") -> { select: n, l, r, t }`,
+         ),
+      ).toEqual({
+         columns: [
+            { name: "n", duckdbType: "INTEGER" },
+            { name: "l", duckdbType: "INTEGER[]" },
+            { name: "r", duckdbType: 'STRUCT("x" INTEGER, "y" INTEGER)' },
+            { name: "t", duckdbType: "TIMESTAMP WITH TIME ZONE" },
+         ],
+      });
+   });
+
+   it("still refuses a native type no DuckLake column holds", async () => {
+      expect(
+         await predict(
+            `duckdb.sql("""SELECT INTERVAL 1 DAY AS i, MAP {'a': 1} AS m""") -> { select: i, m }`,
+         ),
+      ).toHaveProperty("refused.code", "extract-type-unmapped");
+   });
+
    it("maps a TIMESTAMP_NS to TIMESTAMP, and an array, a record and an array of records to the DuckDB type holding each", async () => {
       const prediction = await predict(
          `${ROWS} -> { select: id, fine, nums, rec, items }`,

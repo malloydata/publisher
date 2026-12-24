@@ -1450,6 +1450,27 @@ export class EnvironmentStore
                           )
                         : undefined;
                   if (local) {
+                     // Its folder, empty, is what tells the next boot that
+                     // its first publish failed, and that it was not deleted
+                     // (publishUnplacedConfigured).
+                     await fs.promises
+                        .mkdir(
+                           safeJoinUnderRoot(
+                              environment.getEnvironmentPath(),
+                              configured.name,
+                           ),
+                           { recursive: true },
+                        )
+                        .catch((mkdirError) =>
+                           logger.warn(
+                              "Could not keep a configured package's folder; if it is still not published at the next start, only --init publishes it",
+                              {
+                                 environmentName,
+                                 packageName: configured.name,
+                                 error: mkdirError,
+                              },
+                           ),
+                        );
                      environment.setConfiguredPublishRetry(
                         configured.name,
                         publish,
@@ -1797,7 +1818,8 @@ export class EnvironmentStore
          // In the map first, as a first boot's publish is (addEnvironment).
          await this.publishUnplacedConfigured(
             environmentInstance,
-            environmentConfig?.packages.filter((pkg) => stored.has(pkg.name)),
+            environmentConfig?.packages,
+            stored,
          );
 
          await environmentInstance.loadRegisteredPackages();
@@ -4895,16 +4917,22 @@ export class EnvironmentStore
 
    /**
     * On a boot that does not watch the environment, publish each configured
-    * local package that only a watched boot ever served: it has a row, but
-    * no version and nothing under the environment's folder, since a watched
-    * package is read from its source directory. It is published as the
-    * version its publisher.json declares, as a first boot publishes it, so a
-    * boot without --watch-env serves it rather than failing to find its
-    * directory.
+    * local package that an earlier boot left with no version and no files
+    * under the environment's folder, as the version its publisher.json
+    * declares, as a first boot publishes it:
+    *
+    *  - One only a watched boot ever served has a row (in `stored`) and no
+    *    folder, since a watched package is read from its source directory.
+    *  - One whose first publish failed has an empty folder and, unless a
+    *    watched boot also served it, no row (#3092).
+    *
+    * One with neither a row nor a folder was deleted, or added to the config
+    * since the first boot, and stays absent.
     */
    private async publishUnplacedConfigured(
       environment: Environment,
       packages: ProcessedEnvironment["packages"] | undefined,
+      stored: ReadonlySet<string>,
    ): Promise<void> {
       const versions = environment.getVersionService();
       if (
@@ -4920,16 +4948,17 @@ export class EnvironmentStore
             continue;
          }
          // A placed package (versions, a copy, an older release's link)
-         // has its folder: only one without is read from the database.
-         const placed = await Promise.resolve()
+         // has files in its folder: only one without is read from the
+         // database.
+         const folder = await Promise.resolve()
             .then(() =>
-               fs.promises.lstat(
+               packageFolderState(
                   safeJoinUnderRoot(environment.getEnvironmentPath(), pkg.name),
                ),
             )
-            .then(() => true)
-            .catch(() => false);
-         if (placed) continue;
+            .catch(() => "missing" as const);
+         if (folder === "placed") continue;
+         if (folder === "missing" && !stored.has(pkg.name)) continue;
          try {
             if (await versions.hasVersionRecords(pkg.name)) continue;
          } catch (error) {
@@ -4953,7 +4982,7 @@ export class EnvironmentStore
       }
       if (unplaced.length === 0) return;
       logger.info(
-         "Publishing configured packages a watched boot served from their source, now that the environment is not watched",
+         "Publishing configured packages that have no published version and no files in the server root",
          {
             environmentName: environment.getEnvironmentName(),
             packages: unplaced.map((pkg) => pkg.name),
@@ -5324,6 +5353,24 @@ function versionContractStoreOf(
       repository.putVersionInputChecks
       ? (repository as VersionContractStore)
       : undefined;
+}
+
+/**
+ * What is at a package's folder. `placed` is anything but nothing or an empty
+ * directory: version folders, a copy, or an older release's link, which is
+ * never followed. A directory that cannot be listed counts as placed, since
+ * what it holds is unknown.
+ */
+async function packageFolderState(
+   target: string,
+): Promise<"missing" | "empty" | "placed"> {
+   const stat = await fs.promises.lstat(target).catch(() => undefined);
+   if (!stat) return "missing";
+   if (!stat.isDirectory()) return "placed";
+   return fs.promises.readdir(target).then(
+      (entries) => (entries.length === 0 ? "empty" : "placed"),
+      () => "placed",
+   );
 }
 
 /** Whether anything, a dangling link included, is at `target`. */

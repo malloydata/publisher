@@ -9,6 +9,7 @@
  * warehouse holds no load worker.
  */
 
+import "../../core/native_type_names";
 import {
    getDialect,
    MalloyConfig,

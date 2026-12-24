@@ -98,9 +98,10 @@ describe("a gated source joined inside a diamond import", () => {
       "facts.malloy": FACTS,
       "security.malloy": SECURITY,
    };
-   // The `cached` arm builds a `CacheManager`, which no production path
-   // does today: a forward guard for a runtime that caches compiled imports,
-   // not coverage of a shipped path.
+   // The `cached` arm builds a `CacheManager`, as the extract binder's
+   // as-written compile of a scan's declaring files does
+   // (extracts/extract_binding.ts, `outputsAsWritten`): a gated import served
+   // from the cache must read the same as one translated again.
    for (const cached of [false, true]) {
       it(`is Malloy's copied gate, not a misplaced annotation (cache ${cached ? "on" : "off"})`, async () => {
          expect(await compile(files, "security.malloy", cached)).toEqual([]);

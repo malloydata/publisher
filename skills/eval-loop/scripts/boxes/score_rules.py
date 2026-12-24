@@ -29,6 +29,7 @@ from __future__ import annotations
 import datetime
 import json
 import math
+import re
 from typing import Any, Iterable
 
 from boxes import collect_rules  # Collect's: the groups whose goldens are held out
@@ -169,6 +170,9 @@ WRONG_TAGS = {
     "another_population": "Another population",
     "statement_left_out": "A required statement left out",
     "outside_tolerance": "Just outside the tolerance",
+    # A script's, never the judge's: the answerer stopped before it wrote the answer, twice
+    # (measure_rules.unfinished). Not right, and not a failure of the model.
+    measure_rules.UNFINISHED: "No answer was written",
 }
 # What the judge says of an unclear question's handling (O3), when the set's
 # policy applies to it (golden_rules.policy_applies).
@@ -185,8 +189,8 @@ ROUTE_CHECKS = {
 }
 # The note when a route check cannot be made because no routes exist for this
 # model version: the golden agent writes them; the script never guesses.
-NO_ROUTES = ("no routes for this model version: ask the golden agent "
-             "(golden_routes.py request --set <set>, then golden_routes.py check)")
+NO_ROUTES = ("no routes for this model version: R measure has the golden agent write them before a baseline "
+             "check; by hand, golden_routes.py ask --set <set> --qid <qid> (one paid call)")
 
 
 def lacks(routes: dict[str, Any] | None) -> list[str]:
@@ -394,10 +398,11 @@ def score_line(p: dict[str, Any], rate: str | None = None, tries: int = 1) -> st
 
 
 # ------------------------------------------------------------ judging
-# How many judge votes an answer gets when one is not enough to trust.
+# The most judge votes an answer gets when one is not enough to trust. The
+# last is not asked for once the others settle it (score_answer.votes_settled).
 # Chosen by judgement, not measured: the smallest odd number with a majority.
 JUDGE_VOTES = 3
-# A first vote at or under this confidence earns the two more votes. Chosen by
+# A first vote at or under this confidence is not enough alone. Chosen by
 # judgement, not measured.
 LOW_CONFIDENCE = 7
 # A vote at or under this confidence is "judges not sure" (needs_human), and
@@ -736,8 +741,6 @@ SEARCH_SENTENCE_UNDECIDED = " {undecided} could not be judged."
 SEARCH_SENTENCE_BY_JOIN = (" For {by_join} of the {first_search}, a field was on the card of a source the route "
                            "joins, and the route's own source listed the join.")
 # Said beside the sentence of a check an older loop's converter made from one stored before this measure.
-SEARCH_CONVERTED = ("converted from an older record: one merged request a question, so it cannot show a second "
-                    "search or a listing")
 SEARCH_SENTENCE_RANKED = " Searches were ranked by: {ranked}{picked}."
 # Who picked the fields of the answers, after the ranking (measure_rules.PICKED): the server's chat model,
 # or nobody (the server then serves each target's top 3 measures and top 5 dimensions). The two give
@@ -1000,6 +1003,295 @@ def search_outcome(calls: Iterable[dict[str, Any]], routes: dict[str, Any] | Non
     return {**base, **got}
 
 
+# THE FIRST CALL. `first_search` means the first RANKED call held a whole route, so a try that listed a source
+# first and searched second is credited with it. This second reading asks more: was the try's first actual
+# get_context call a ranked search, and did that one response hold a whole route? It is reported beside the
+# search outcome. Compare, Decide and the loop's rules never read it.
+FIRST_CALL_READINGS = ("passed", "failed", "unknown")
+
+
+def first_call_complete(calls: Iterable[dict[str, Any]], routes: dict[str, Any] | None,
+                        joins: dict[str, dict[str, str]] | None = None, trace_complete: bool = False) -> str | None:
+    """One of FIRST_CALL_READINGS for one try, or None for a question with no usable route or no field to
+    search for, which is left out of the count.
+
+    `calls`, `routes` and `joins` are `search_outcome`'s, with the calls that errored kept in (`error`): the
+    first call is the first one made. `trace_complete` says the try's record is known to hold every call it
+    made, so a try with no call made none.
+
+      passed   the first call was a ranked search, and its own response held every need of one route.
+      failed   it was a ranked search that did not; or it was a listing or an enumeration, whatever came
+               back and whatever a later call found; or the try is known to have made no call. An opening
+               listing of the packages is a listing like any other: the harness names the environment and
+               the package in the answerer's prompt, so no call is needed to find them.
+      unknown  what the first call returned is not known (its response was not recorded, or it errored); or
+               its fields came back only where the route's query could not be checked; or no call is
+               recorded and the record may not be whole."""
+    usable = usable_routes(routes)
+    if not usable or no_route(routes):
+        return None
+    first = next(iter(calls), None)
+    if first is None:
+        return "failed" if trace_complete else "unknown"
+    if first.get("mode") != RANKED_CALL:
+        return "failed"
+    if first.get("unmeasured") or first.get("error"):
+        return "unknown"
+    if _complete([(0, first)], usable, joins):
+        return "passed"
+    return "unknown" if _complete([(0, first)], usable_routes(routes, unchecked=True), joins) else "failed"
+
+
+# THE STORED VALUES. A search outcome is about fields. A right answer may also filter on a stored value
+# (`team_code = 'GB'`), and search can return the field with another value, or with none. This third reading
+# says how many of those values came back on the field that holds them. What the values are is read off the
+# route's own query, which was run on the served model, never off the question's words. It is reported beside
+# the search outcome and changes none of it. Compare, Decide and the loop's rules never read it.
+#
+# Where one value stands in a try:
+#   returned     a call returned it on the field that holds it.
+#   missed       the field came back for a search that carried a value to look for, and this value did not.
+#   not_asked    the field came back, and no search of the try carried a value to look for on it.
+#   no_field     the field itself never came back: the search outcome's business.
+VALUE_STATES = ("returned", "missed", "not_asked", "no_field")
+# Why a try's count of values cannot be given ("" when it can).
+VALUES_UNKNOWN = ("filter_not_read", "not_recorded", "not_judged")
+
+_QUERY_TOKEN = re.compile(
+    r"""(?P<skip>\s+|--[^\n]*|//[^\n]*|\#[^\n]*|/\*.*?\*/)"""
+    r"""|(?P<block>\"\"\".*?\"\"\"|\'\'\'.*?\'\'\'|[A-Za-z](?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"))"""
+    r"""|(?P<text>'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*")"""
+    r"""|(?P<date>@[\w:.-]*\w)"""
+    r"""|(?P<path>(?:`[^`]+`|[A-Za-z_]\w*)(?:\.(?:`[^`]+`|[A-Za-z_]\w*))*)"""
+    r"""|(?P<mark>->|::|!=|!~|>=|<=|\d[\w.]*|.)""", re.S)
+
+
+def _names_a_value(text: str) -> bool:
+    """Is a string of a filter a value people name: it holds a letter. Digits and marks alone are a number, a
+    date or a period code ('2023-24')."""
+    return any(ch.isalpha() for ch in text)
+
+
+_ESCAPE = re.compile(r"\\(?:u([0-9A-Fa-f]{4})|(.))", re.S)
+_ESCAPED = {"b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+
+
+def text_literal(token: str) -> str | None:
+    """The text a quoted Malloy string stands for, as the server reads it: `\\uXXXX`, the five letters JSON
+    escapes, and any other escaped character as itself. None for an escape that is not whole (`\\u00`), which
+    the server drops in silence: what was meant is not known. A test asks a real server the same."""
+    inner = token[1:-1]
+    if re.search(r"\\u(?![0-9A-Fa-f]{4})", re.sub(r"\\[^u]", "", inner, flags=re.S)):
+        return None
+    out = _ESCAPE.sub(lambda m: chr(int(m[1], 16)) if m[1] else _ESCAPED.get(m[2], m[2]), inner)
+    try:     # two escapes can be the halves of one character
+        return out.encode("utf-16", "surrogatepass").decode("utf-16")
+    except UnicodeDecodeError:
+        return None
+
+
+def _filter_terms(tokens: list[tuple[str, str]], at: int) -> tuple[list[list[tuple[str, str]]], int]:
+    """The terms of the `where:` whose first token is `at`, split at each comma, `and` and `or`, and where it
+    ends. A bracket that only groups is dropped; a function call is one `call` token holding its own text."""
+    terms: list[list[tuple[str, str]]] = [[]]
+    depth = 0
+    while at < len(tokens):
+        kind, text = tokens[at]
+        if text in ("{", "}", ";") or (not depth and kind == "path" and tokens[at + 1:at + 2] == [("mark", ":")]):
+            break
+        before = tokens[at - 1]
+        if text == "(" and before[0] == "path" and before[1].lower() not in ("and", "or", "not"):
+            nested, inside = 1, []
+            while nested and at + 1 < len(tokens):
+                at += 1
+                nested += {"(": 1, ")": -1}.get(tokens[at][1], 0) if tokens[at][0] == "mark" else 0
+                inside.append(tokens[at])
+            # What the call was made of stays readable: a text in it is a text of the term.
+            terms[-1].append(("call", " ".join(x for k, x in inside if k in ("text", "block"))))
+        elif text == "(" and kind == "mark":
+            depth += 1
+        elif text == ")" and kind == "mark":
+            depth -= 1
+        elif text == "," or kind == "path" and text.lower() in ("and", "or"):
+            terms.append([])
+        elif not (kind == "path" and text.lower() == "not" and not terms[-1]):
+            terms[-1].append((kind, text))
+        at += 1
+    return terms, at
+
+
+def filter_values(route: dict[str, Any]) -> list[dict[str, str]] | None:
+    """The stored values a route's query filters on: [{"field": the entity id of the field, as the route's
+    needs name it, "value"}], each once. Empty when its query filters on none. None when the query holds a
+    text filter this cannot read for certain: nothing is then said of the route's values.
+
+    It reads one form: a field, `=`, `!=` or `?`, and one or more quoted texts with `|` between them, in a
+    `where:` of the query's first stage. The server's own report checks it: the field must be one the
+    route's needs name, which is what the query read when it ran. Not read: a pattern (`~`, a regular
+    expression, a filter string), a text inside a function call, a filter of a later stage (its names are
+    the earlier stage's), a text compared in `having:`, and any text in a query that builds fields of its own
+    (`extend`, `dimension:`, `measure:`) or does not start with `run:`. A text with no letter in it is a
+    number, a date or a period code, never a named value. A filter written in the model (in a view, a measure or the source) is
+    not the query's: an answerer does not write it, so it has no value to find."""
+    tokens = [(m.lastgroup or "", m.group()) for m in _QUERY_TOKEN.finditer(str(route.get("query") or ""))
+              if m.lastgroup != "skip"]
+    texts = lambda ts: [x for k, x in ts if k in ("text", "block", "call") and _names_a_value(x)]  # noqa: E731
+    if not texts(tokens):
+        return []
+    heads = {x.lower() for (_, x), after in zip(tokens, tokens[1:]) if after == ("mark", ":")}
+    if tokens[0][1].lower() != "run" or heads & {"dimension", "measure"} or ("path", "extend") in tokens:
+        return None
+    names = {split_id(n)[2]: n for n in route.get("needs") or []}
+    out: list[dict[str, str]] = []
+    depth = arrows = at = 0
+    while at < len(tokens):
+        kind, text = tokens[at]
+        depth += {"{": 1, "}": -1}.get(text, 0) if kind == "mark" else 0
+        arrows += text == "->" and not depth
+        at += 1
+        if text.lower() not in ("where", "having") or tokens[at:at + 1] != [("mark", ":")]:
+            continue
+        terms, at = _filter_terms(tokens, at + 1)
+        for term in terms:
+            if not texts(term):
+                continue
+            form = " ".join(x if k == "mark" else k for k, x in term)
+            need = names.get(term[0][1].replace("`", ""))
+            if text.lower() == "having" or arrows > 1 or need is None \
+                    or not re.fullmatch(r"path (=|!=|\?) text( \| text)*", form):
+                return None
+            for k, x in term[1:]:
+                if k != "text":
+                    continue
+                read = text_literal(x)
+                if read is None:
+                    return None
+                value = {"field": need, "value": read}
+                if _names_a_value(read) and value not in out:
+                    out.append(value)
+    return out
+
+
+def _value_state(field: str, value: str, route: dict[str, Any], calls: list[dict[str, Any]],
+                 joins: dict[str, dict[str, str]] | None) -> dict[str, Any]:
+    """Where one value of a route stands in a try's calls (VALUE_STATES; "" when a call that could have
+    returned it did not record its values), with `call`, the position of the call that shows it, `got`, what
+    came back on the field instead ([[stored value, the example it matched]]), `looked_for`, the values the
+    searches that returned the field carried, and `not_checked`, whether the server said it did not check
+    the field's values (a note: no state is read from it)."""
+    cut = lambda x: x[:measure_rules.MAX_VALUE_CHARS]  # noqa: E731
+    state, call, unknown, not_checked = "no_field", None, False, False
+    got: list[Any] = []
+    looked: list[str] = []
+    # Pooled over the whole try, as `search_outcome` pools them: a join that a later call lists still says
+    # where a value from an earlier call belongs.
+    seen = _seen(calls)
+    for k, c in enumerate(calls):
+        if c.get("unmeasured"):
+            unknown = True
+        ids = [x for x in c.get("ids") or [] if found_on(field, route["source"], (source_cards([x]), seen[1]), joins)]
+        if not ids:
+            continue
+        if c.get("values") is None or c.get("values_cut"):
+            unknown = True
+        here = [pair for x in ids for pair in (c.get("values") or {}).get(x) or []]
+        if any(v == cut(value) for v, _ in here):
+            if value != cut(value) or len(value) == measure_rules.MAX_VALUE_CHARS \
+                    and any(x in (c.get("values_clipped") or ()) for x in ids):
+                # The record keeps a value's first MAX_VALUE_CHARS characters, so two long values can look alike,
+                # and a kept one that was clipped may only start as this value does.
+                unknown = True
+                continue
+            return {"state": "returned", "call": k, "got": [], "looked_for": [], "not_checked": False}
+        got += [p for p in here if p not in got]
+        carried = [w for x in ids for w in (c.get("asked_values") or {}).get(x) or []]
+        looked += [w for w in dict.fromkeys(carried) if w not in looked]
+        not_checked = not_checked or any(x in (c.get("values_not_checked") or ()) for x in ids)
+        if (here or carried) and state != "missed":
+            state, call = "missed", k
+        elif state == "no_field":
+            state, call = "not_asked", k
+    return {"state": "" if unknown else state, "call": call, "got": got, "looked_for": looked,
+            "not_checked": not_checked}
+
+
+def value_reading(calls: Iterable[dict[str, Any]], routes: dict[str, Any] | None,
+                  joins: dict[str, dict[str, str]] | None = None) -> dict[str, Any] | None:
+    """How many of the stored values a right answer filters on one try's searches returned, on the field
+    that holds each. None for a question outside the count: it has no usable route, or its route filters on no
+    stored value.
+
+    `calls`, `routes` and `joins` are `search_outcome`'s; a call also says the values it returned per field
+    (`values`, None when its record was made before they were kept; `values_cut`, `values_clipped`, `values_not_checked`) and,
+    per field, the values the searches it came back for were looking for (`asked_values`).
+
+    A question with several routes is read by one: of the routes the calls came closest to (the fewest
+    fields lacking), the one with the fewest values lacking, so a try is not marked down for the code when
+    it got the name another right query filters on. A route whose filter cannot be read stands
+    between: it counts before a route known to lack a value, because it may lack none.
+
+    Returns {"route": its index, "values": [{"field", "value"} and `_value_state`], "unknown": one of
+    VALUES_UNKNOWN or ""}."""
+    calls, usable = list(calls), usable_routes(routes)
+    if not usable or no_route(routes):
+        return None
+    seen, best = _seen(calls), None
+    for i, r in usable:
+        wanted = filter_values(r)
+        found = [{**w, **_value_state(w["field"], w["value"], r, calls, joins)} for w in wanted or []]
+        short = sum(1 for v in found if v["state"] != "returned")
+        order = (len(_lacking(r, seen, joins)), 1 if wanted is None else 2 if short else 0, short, i)
+        if best is None or order < best[0]:
+            best = (order, wanted, {"route": i, "values": found, "unknown": "filter_not_read" if wanted is None else
+                                    "not_recorded" if any(not v["state"] for v in found) else ""})
+    return None if best[1] == [] else best[2]
+
+
+VALUE_SENTENCE = ("Right answers to {of} question{s} filter on {needed} stored value{s_n}: search returned "
+                  "{returned} on the field that holds it ({missed} looked for and not returned, {not_asked} never looked for, "
+                  "{no_field} on a field that did not come back)")
+
+
+def value_sentence(readings: Iterable[dict[str, Any]]) -> str:
+    """The stored-value count over one reading per question (each with `stored_values`, a `value_reading`),
+    with the questions it cannot be given for beside it. "" when none is in the count, which is also how
+    a record stored before this reading reads."""
+    got = [r["stored_values"] for r in readings if r.get("stored_values")]
+    if not got:
+        return ""
+    known = [r for r in got if not r["unknown"]]
+    said = [v["state"] for r in known for v in r["values"]]
+    unknown = {k: sum(1 for r in got if r["unknown"] == k) for k in VALUES_UNKNOWN}
+    return (VALUE_SENTENCE.format(of=len(known), s="" if len(known) == 1 else "s", needed=len(said),
+                                  s_n="" if len(said) == 1 else "s", **{k: said.count(k) for k in VALUE_STATES})
+            + (f"; {len(got) - len(known)} more not known ("
+               + ", ".join(f"{k} {n}" for k, n in unknown.items() if n) + ")" if len(known) < len(got) else "") + ".")
+
+
+def question_first_call(readings: Iterable[str | None]) -> str | None:
+    """A question's first-call reading over its tries: `failed` when any try failed, else `unknown` when any
+    is, else `passed`. None when no try is in the count."""
+    got = set(readings)
+    return next((k for k in ("failed", "unknown", "passed") if k in got), None)
+
+
+FIRST_CALL_SENTENCE = ("The first get_context call was a search that put everything a right answer reads on one "
+                       "source for {passed} of {of} question{s} (no call, or a listing made first, is a miss); "
+                       "{unknown} unknown, {left_out} not counted (no field to search for, no route, or nothing sent).")
+
+
+def first_call_sentence(readings: Iterable[dict[str, Any]]) -> str:
+    """The first-call count over one reading per question (each with `first_call_complete`): how many passed,
+    of those that passed or failed, with the unknown and the left out beside it. "" when no question is in
+    the count, which is also how a record stored before this reading reads."""
+    said = [r.get("first_call_complete") or None for r in readings]
+    n = {k: said.count(k) for k in FIRST_CALL_READINGS}
+    if not any(n.values()):
+        return ""
+    of = n["passed"] + n["failed"]
+    return FIRST_CALL_SENTENCE.format(**n, of=of, s="" if of == 1 else "s", left_out=said.count(None))
+
+
 # The version of the rule below (a question's search outcome over its tries), to be stored beside each fact
 # it makes.
 SEARCH_OUTCOME_VERSION = 1
@@ -1044,8 +1336,6 @@ def search_counts(readings: Iterable[dict[str, Any]]) -> dict[str, Any]:
     return {**n, "of": sum(n[k] for k in SEARCH_OUTCOMES),
             # Of the `never`: the tries a description that came back named the missing field to.
             "named": sum(1 for r in rows if r.get("search_outcome") == "never" and (r.get("named") or r.get("named_in_docs"))),
-            # A stored try an older loop's converter made from a check stored before this measure (SEARCH_CONVERTED).
-            "converted": any(r.get("converted") in (True, "true") for r in rows),
             "rank1": sum(1 for r in rows if r.get("search_outcome") == "first_search" and r.get("rank") == 1),
             # Of the `first_search`: those with a field on the own card of a source the route joins (`by_join`).
             "by_join": sum(1 for r in rows if r.get("search_outcome") == "first_search" and r.get("by_join")),
@@ -1066,7 +1356,7 @@ def search_sentence(counts: dict[str, Any]) -> str:
     who = SEARCH_PICKED_WORDS.get(c.get("picked_by") or "", "")
     out += SEARCH_SENTENCE_RANKED.format(ranked=SEARCH_RANKED_WORDS.get(c.get("ranked_by") or "", c.get("ranked_by")),
                                          picked=f", {who}" if who else "")
-    return out + (f" {SEARCH_CONVERTED[0].upper()}{SEARCH_CONVERTED[1:]}." if c.get("converted") else "")
+    return out
 
 
 def need_delivery(calls: Iterable[dict[str, Any]], needs: Iterable[str],

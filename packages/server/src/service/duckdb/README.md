@@ -18,8 +18,8 @@ patches defined here. It is not the catalog store's DuckDB driver, which is
 
 ## Interface
 
-**Public files:** `duckdb_instance_sharing.ts`, `duckdb_lockdown.ts` and
-`duckdb_session_setup.ts`.
+**Public files:** `duckdb_instance_sharing.ts`, `duckdb_lockdown.ts`,
+`duckdb_regex_match.ts` and `duckdb_session_setup.ts`.
 
 Other files are imported from outside only on allowlisted edges.
 
@@ -30,6 +30,9 @@ Other files are imported from outside only on allowlisted edges.
   `connections/` and `connections/types/`, `admin/`, `extracts/`,
   `logs/`, `materialization/run/`, `materialization/serve/collation/` and
   `boot/`.
+- [`duckdb_regex_match.ts`](./duckdb_regex_match.ts): `duckDBRegexMatches`,
+  where SQL uses `~` or `!~` as the match operator. Used by `model/` for the
+  `duckdb-regex-partial-match` warning.
 - [`duckdb_session_setup.ts`](./duckdb_session_setup.ts):
   `applySessionResourceLimits`, `applyExtensionSessionSettings`,
   `installAndLoadExtension`, `escapeSQL`, `runSQLRows`. Used by
@@ -105,9 +108,12 @@ lockdown, spill marking. The gate goes before the hard close so a queued
 statement counts as in flight; spill marking goes last so it sees the error
 the caller gets.
 
-**Concurrency.** Two lock kinds from [`locks/`](../locks/README.md):
+**Concurrency.** Three lock kinds from [`locks/`](../locks/README.md):
 `duckdbInstance` (rank 93, per instance, in `duckdb_lockdown.ts`), which
-serializes an instance's lockdown and attach steps, and `statementGate` (rank
+serializes an instance's lockdown and attach steps; `duckdbSetup` (rank 94, per
+instance, in `duckdb_instance_sharing.ts`), which runs the setups of the
+connections on an instance Malloy locks one at a time, so the second finds it
+locked and joins it; and `statementGate` (rank
 96, per connection, in `duckdb_statement_gate.ts`), which holds each
 statement, and each stream to its end, behind the one before it. The other
 module state is weak maps keyed by instance or connection, and process-wide

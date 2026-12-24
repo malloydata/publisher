@@ -311,6 +311,31 @@ A package cannot declare its own warehouse connection. Connections to BigQuery, 
 Postgres, and the rest are defined per environment, in the server's config; the name `duckdb` is
 reserved for the per-package sandbox. See [connections.md](connections.md).
 
+### Regular expressions in DuckDB SQL
+
+DuckDB 2, which Publisher runs since 0.30.0, changed the regular expression operators `~` and `!~`
+with no error. In DuckDB 1.5 the pattern had to match the whole text; in DuckDB 2 it matches any part
+of it. `'abc' ~ 'b'` was false and is true, so a filter can return more rows, and one written with
+`!~` fewer.
+
+The load, a publish, a `package`-scope compile and `--check` report `duckdb-regex-partial-match` (a
+`warn` in the package's `warnings`) for each use it finds in the package's own SQL that DuckDB runs, with the
+file, line and column: `.sql()` on a DuckDB-backed connection, and the `sql_*` functions
+(`sql_boolean("…")`) on its sources. A use in a `.malloynb` cell has no line. Nothing is refused, and
+no answer changes. Write what you mean, and the warning goes away:
+
+| Meaning                                     | Write                                  |
+| ------------------------------------------- | -------------------------------------- |
+| The whole text matches (`~` in 1.5)         | `regexp_full_match(text, pattern)`     |
+| Any part of the text matches (`~` in 2)     | `regexp_matches(text, pattern)`        |
+| The whole text does not match (`!~` in 1.5) | `NOT regexp_full_match(text, pattern)` |
+
+At most 20 uses are listed for a package; one more warning counts the rest and names their files. SQL
+that another database runs is not read, and neither is a connection's `setupSQL`, which belongs to
+the server's config: check that yourself. `SIMILAR TO` still matches the whole text, the `LIKE`
+operators (`~~`, `!~~`) and the bitwise `~5` are as they were, and `~*` and `!~*` are new in DuckDB 2.
+Malloy's own `~` is not affected.
+
 ### Symbolic links in a package
 
 A published version holds only regular files and directories. When a version is published (or
@@ -408,7 +433,20 @@ with the line and the spelling it meant:
 
 - `annotation-near-miss` (a `warn` in the package's `warnings`): an annotation that reads as an
   attempt at a route Publisher reads (`#(doc)`, `#(markdown)`, `#(classification)`, `#(carries)`,
-  `#(secure)`, `#(dbmeta)`) but does not reach it.
+  `#(secure)`, `#(dbmeta)`) but does not reach it. 0.31.0 refuses a new publish with it, and a version
+  already published keeps loading.
+- `annotation-access-near-miss`, after `annotation-near-miss` in the warning's `codes`: the near miss
+  is of a route that governs access or classification (`#(authorize)`, `#(access_filter)`,
+  `#(secure)`, `#(classification)`, `#(carries)`), or the note is a word that sounds like one:
+  `private`, `restricted`, `row_filter`, `pii`, `mask` or another of the words listed in
+  [annotation-rules.md](annotation-rules.md). The warning names the annotation to use. Find these first: 0.31.0 fails the
+  load on them, versions already published included. An annotation another tool reads keeps its word
+  with the tool's name in it, as `#(acme/private)`, which never warns. These warn on what a
+  model declares, on a query's output, and on a `run:` statement, a notebook cell's included. One of
+  those five routes spelled right has these codes too when it is written inside a query, where
+  annotations of its kind do not go (`#(secure)` in a view's stage): the warning names the place to put it.
+- `annotation-rule-in-text` (a `warn`): one of those five routes, with a payload that would work, inside
+  the text of another annotation (`#(doc) Orders. #(authorize) false`). Put it on a line of its own. Text that only names a rule keeps it in backticks and does not warn.
 - `materialization-near-miss` (a load failure): a near miss of a materialization route or directive,
   `#@ persist`, `#(materialize)`, `#(rollup)`, `#(extract)` and `#(column)`, so `#(materialise)`, `#(Materialize)`, `#(rollups)` and `#(colum)` are caught, and so is one of these routes with its payload glued on (`#(extract)into="…"`), which Malloy routes nowhere: put a space after the route. A
   declaration that silently builds nothing is a mistake in the model, so it fails the publish and
@@ -459,9 +497,10 @@ are the exceptions, because a declaration loaded inert builds nothing, and a gat
 leaves the source open. The spellings Publisher already refused (`#(AUTHORIZE)`, `# (authorize)`,
 `#(access-filter)` and the like, see [authorize.md](authorize.md)) still fail the load, and so now
 does a misspelled gate: `#(authorise)`, `#(autorize)`, `#(acess_filter)`, any route word within two
-edits of `authorize` or `access_filter`, on a source, a field or a named query. A word that contains
-a gate's name, such as `#(authorized)` or `#(reauthorize)`, reads as another application's route and
-only warns. Each model reports only the annotations in its own file, so a file several models import
+edits of `authorize` or `access_filter`, on a source, a field or a named query. On a field a view
+or a named query outputs, where no gate goes, it warns. A longer
+word is not refused: `#(authorized)` is one of the words that sound like an access rule, so it warns,
+and 0.31.0 fails the load on it, and `#(reauthorize)` reads as another application's route. Each model reports only the annotations in its own file, so a file several models import
 is reported once. `compile_model` at `file` scope returns the near misses as `warn` diagnostics at
 their line, and a misspelled gate or materialization route as an `error` (code
 `annotation-gate-near-miss` or `materialization-near-miss`), so an editor sees the refusal before a

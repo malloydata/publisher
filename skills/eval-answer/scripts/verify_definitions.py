@@ -90,7 +90,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from mcp_payload import entity_id                                  # noqa: E402
 from publisher_rest import try_query                               # noqa: E402
-from verify_goldens import has_second_derivation, golden_rules, parse_definitions  # noqa: E402
+from verify_goldens import golden_rules, parse_definitions  # noqa: E402
 
 CANNOT_RUN = 3
 
@@ -594,7 +594,7 @@ def tested_ids(case: dict[str, Any]) -> list[str]:
 
 
 def case_basis(case: dict[str, Any], ledger: dict[str, dict[str, Any]],
-               stale: set[str], set_dir: pathlib.Path | None = None) -> str:
+               stale: set[str]) -> str:
     """What this case's verdict rests on: independent, definitions, unchecked
     or disagrees.
 
@@ -603,20 +603,14 @@ def case_basis(case: dict[str, Any], ledger: dict[str, dict[str, Any]],
     Anything else is `unchecked` -- a statement about the EVIDENCE, not about
     the answer, and never to be read as a failing case.
 
-    Independence is read from `gold/<qid>.json` via
-    `verify_goldens.has_second_derivation`, the stored rows of two differently
-    shaped derivations; a `golden.verification` note alone names a second
-    route nobody ran, and is not read as one. NOT from `verifiedBy`: that is
-    free text, and a first pass matched it by prefix and classified 34 goldens
-    of the ecommerce set as unchecked when every one of them says "authored and
-    re-derived against ecommerce-truth". A well-founded set reading as
-    unvalidated is the same over-claim as an unfounded one reading as validated,
-    pointed the other way.
+    A golden is derived independently when a raw data query gave its value
+    (golden_rules.rests_on: `raw` or `both`). One confirmed on the model only
+    is not: a wrong definition is in the golden too.
     """
     g = case.get("golden") or {}
     if g.get("kind") in VALUE_FREE_KINDS:
         return "independent"
-    if set_dir is not None and has_second_derivation(case, set_dir):
+    if golden_rules.rests_on(g) in ("raw", "both"):
         return "independent"
     groups = tested_groups(case)
     if not groups:
@@ -637,13 +631,12 @@ def case_basis(case: dict[str, Any], ledger: dict[str, dict[str, Any]],
 
 def evidence_basis(cases: list[dict[str, Any]],
                    ledger: dict[str, dict[str, Any]],
-                   stale: set[str],
-                   set_dir: pathlib.Path | None = None) -> dict[str, Any]:
+                   stale: set[str]) -> dict[str, Any]:
     """Counts per basis, plus the ids worth naming. Pure, so tests can pin it."""
     counts: dict[str, int] = {}
     disagreeing: set[str] = set()
     for c in cases:
-        b = case_basis(c, ledger, stale, set_dir)
+        b = case_basis(c, ledger, stale)
         counts[b] = counts.get(b, 0) + 1
         # Collected for EVERY case, not only those whose basis is "disagrees".
         # A golden derived from raw tables is trustworthy however wrong the

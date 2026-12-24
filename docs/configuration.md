@@ -75,10 +75,10 @@ publish the package again.
 `--watch-env` takes effect on any boot, with no `--init`: a package an earlier boot published into
 `publisher_data/` is served from its source while the flag is on, and its versions stay, so a boot
 without the flag serves them again. A configured package with no version and no copy there (one only
-a watched boot served) is published as its `publisher.json` version on the next boot without the
-flag, so it needs a `version`, and later edits reach an unwatched boot only with a new one. A
-package folder an older release linked to its source (a symlink, or a junction on Windows) is still
-read; nothing creates one any more.
+a watched boot served, or one whose first publish failed) is published as its `publisher.json`
+version on the next boot without the flag, so it needs a `version`, and later edits reach an
+unwatched boot only with a new one. A package folder an older release linked to its source (a
+symlink, or a junction on Windows) is still read; nothing creates one any more.
 
 A `location` can also be a `https://github.com/...`, `gs://`, or `s3://` URL, which Publisher
 downloads. A GitHub location of the form `https://github.com/<owner>/<repo>/tree/<ref>/<path>` is
@@ -495,7 +495,7 @@ It is built in the background, one package at a time across the whole server, be
 provider and its rate limit are shared. A reload does not repeat work: every model call and every
 embedding is stored by content, so a package that changed nothing costs none. `#(agent-hidden)` and
 `##(agent-hidden)` have no effect: a marked source is indexed and served like any other, and the
-mark warns `deprecated-agent-hidden`, with `agent-hidden-deprecated` after it in `codes` (0.31.0 fails the load on it). To keep a source from agents, leave it out of `index.malloy`'s
+mark warns `deprecated-agent-hidden`, with `agent-hidden-deprecated` after it in `codes` (0.31.0 refuses a new publish with it). To keep a source from agents, leave it out of `index.malloy`'s
 `export { … }` ([discovery-and-access.md](discovery-and-access.md)), which also makes it
 unqueryable by name.
 
@@ -522,7 +522,8 @@ What to know before turning it on:
   for a question. Each batch of up to 256 rows is saved as it returns, so a failure part-way keeps what
   was saved. A 429, a 5xx or a timeout is retried up to five times with exponential backoff and jitter,
   honouring `Retry-After`; a rejected key or another 4xx fails at once. A failed build is tried again by
-  the next question after a 60 second cool-down.
+  the next question after a 60 second cool-down, or at once when a
+  [credential file](#credentials-from-a-file) changed since that build started.
 - What a search returns while the index is building: a normal result (not an error) with empty
   `sources`, `retrieval: "indexing"`, `retrieval_progress` (`embedded` of `total` vector rows) and a
   warning that says to ask again in a few seconds. A listing
@@ -628,8 +629,9 @@ one warning at startup.
 the same way for every provider: a 429, 408, 5xx or timeout is retried up to five times with
 jittered exponential backoff and `Retry-After` honoured; a 401, 403 or other 4xx fails at once.
 After three failed calls in a row a provider is refused for a minute so a dead endpoint costs a few
-timeouts, not one per entity. A reply body that drops or times out after good headers counts as a
-network failure and is retried; only a body that arrives whole and is not JSON fails at once. OpenAI's
+timeouts, not one per entity; a new key in the LLM credential file is tried at once. A reply body that
+drops or times out after good headers counts as a network failure and is retried; only a body
+that arrives whole and is not JSON fails at once. OpenAI's
 `gpt-5` and `o`-series models are sent no `temperature`, because the API rejects it; every other
 model is sent `0`. Vertex AI errors show the caller the status and a fixed sentence, since its
 messages name the project, and a credentials failure shows the fix without the key file path; the
@@ -688,7 +690,9 @@ no key; the log says so once per change, naming the file and never quoting it (a
 by its position). The key is masked in errors, as a key from a variable is.
 
 A key the provider refuses (401 or 403) is a provider error, not a missing key: the build fails, or
-the search answers `error`, as with a bad key in a variable. To take a key away, write
+the search answers `error`, as with a bad key in a variable. Once the file's key, base URL or headers
+change, the next search builds again without waiting out the cool-down; the same content written again
+does not count as a change. To take a key away, write
 `"apiKey": null` with a `reason` to the file before the key stops working, not after. A `null`
 with no `reason` counts as no key at all, so every search answers `error`.
 
@@ -708,7 +712,7 @@ for the key, so its vectors answer as soon as the key is back. A rebuild that ru
 file holds no key reuses the questions and doc parts already stored, and asks the LLM for nothing. Either way the package keeps answering from the
 index it has while the new one builds. If that build fails, the old index keeps answering and the
 build is tried again after a cool-down: a minute, doubling with each failure in a row, up to an
-hour.
+hour, or at the next search once either file's content changed.
 
 What `get_context` answers with an embedding credential file configured:
 
@@ -1358,6 +1362,14 @@ Each query, MCP tool call, materialization build and run is also an OpenTelemetr
 a collector receives them; with `PUBLISHER_LOGS_ENABLED` on, the same records are written to the
 [logs store](local-state.md#the-logs-store). With neither, no span or record leaves the process.
 
+### OpenTelemetry's runtime metrics
+
+OpenTelemetry's Node.js runtime instrumentation adds its own series to `/metrics`: `nodejs_eventloop_*`
+and, under Node (`npx`) only, `v8js_*`. Under Bun (`npm start`, the Docker image) Publisher leaves out the
+four `v8js_memory_heap_*` series, because Bun counts every live object to answer them, and the server
+would answer nothing meanwhile: about 0.9 s at each scrape with a 1.3 GiB heap. Use `publisher_heap_used_bytes` for the heap, and
+`publisher_event_loop_lag_max_ms` to see the server stop, under Bun and Node alike.
+
 ### HTTP requests
 
 Every request is measured twice, by two different series that are easy to confuse:
@@ -1420,7 +1432,7 @@ source, model, table, destination, connection or query.
 | `publisher_materialization_scheduler_fires_skipped_total` | Counter | Standalone-scheduler fires skipped because the schedule came due again while its previous fire's create was still running (a version compiles when its cron comes due, so a fire can outlast `materialization.schedulerIntervalMs`); a run that holds the slot is counted `held` on `publisher_materialization_scheduled_fires_total` instead. A schedule never fires twice at once, and the others fire as usual. A run of skips for one schedule means its fire is stuck: no timeout clears it, because the fire may still be running. The first skip logs `skipped a due schedule` at `warn` with the package, version and `runningForMs`, and a `has finished` warning follows when the fire returns; a fire that never does needs a restart to fire that schedule again. |
 | `publisher_materialization_schedules{state}` | Gauge | Standalone-scheduler schedules in each state, every state reported, `0` when none is in it: the states a package's `materializationSchedule.state` reports, `armed`, `due`, `held` (behind the run in its slot, or the cap on runs in flight), `stuck` and `disarmed`, and `failing` beside them. `stuck`: one run has held the schedule's slot through two of its cron's occurrences and has not settled (logged once as `materialization.schedule.stuck`); the run is not stopped. `failing`: its last 3 fires or more failed in a row (logged once as `materialization.schedule.failing`); it keeps firing on its cron. |
 | `publisher_materialization_upstream_read_unchecked_total{build}` | Counter | Stored upstream tables a build read unchecked, one per upstream per build: a host's reference carried no `nativeSchema`, so the table could not be checked against the column types its build recorded. `build` is `chained` (a build over the upstream) or `rollup` (a database rollup over its stored base). Was `publisher_materialization_upstream_recompute_total{reason,build,outcome}` before 0.19, whose `reason` and `outcome` labels each had one value. |
-| `publisher_annotation_findings_total{code,severity}` | Counter | Coded findings on authored annotations, once per accepted load: `code` the finding's code (a closed list; a code the list does not name is counted `other`), `severity` `error` (which fails the load) or `warn`. |
+| `publisher_annotation_findings_total{code,severity}` | Counter | Coded findings on authored annotations, once per accepted load: `code` the finding's code (a closed list; a code the list does not name is counted `other`; a finding with more than one code is counted once under each), `severity` `error` (which fails the load) or `warn`. |
 | `publisher_served_copy_bind_total{scope,outcome,reason}` | Counter | Each manifest bind (`bound`, `failed`, `timeout`, or `unchanged` for a rebind of the manifest already bound, which reads and commits nothing) and each source entry it `bound` or `declined`, with the reason (`build_plan_unavailable`, `refused`, `missing_table`, `unquotable_name` for a manifest entry whose table name its dialect cannot read or quote, `connection_mismatch` for one built on another connection than its sources read, and `address_moved` for one whose `builtAddress` is not the address it is filed under), once per stored table per bind. The served copy's outcomes moved to `publisher_served_copy_outcome_total` in 0.19. |
 | `publisher_served_copy_outcome_total{outcome,reason}` | Counter | Sources a model's served copy does not serve whole: `partial` (served, with an inlined join read as written) or `declined`, with the served copy's reason, as its package warning. Once per source per model per compile of its copy, so a source two models read is counted by each. A copy compiles at each bind that moves its tables, at a freshness edge, and again after anything drops it (a storage-destination change, a DuckLake destination reopened, the destinations attached again on a version load or reload), so a rate of it is not a rate of binds: one destination change counts every declined source of every package and loaded version once more. |
 | `publisher_query_route_total{leg,outcome,reason}` | Counter | Each serving leg the router considered for a query (`leg` `query` is a persisted named query): `used`, `skipped` with the path report's reason, `fallback` (`READ_FAILED`), or `denied` (from 0.19: governance refused the answer the leg chose, so the query was refused; reason `NONE`), plus `live` when live answered, or `extract` in its place when the query's run read an extract. `leg` is `view`, `query`, `rollup`, `served` (the served copy; `materialized` from 0.15 until 0.19), `live` or `extract`. Not counted under simulated materialization. |

@@ -8360,6 +8360,18 @@ components:
         archived:
           type: boolean
           description: For a version, whether it is archived. Absent otherwise.
+        contentHash:
+          type: string
+          readOnly: true
+          description: >-
+            For a version. SHA-256 (hex) over the version's files, as
+            `PackageVersion.contentHash`. For a loaded version, of the copy in
+            memory; for one that is not loaded, of the version as published. It
+            tells two contents of one version number apart, as after a version
+            was deleted and published again. Absent for a version still being
+            published and for a package without versions. Not
+            `sourceContentSha`, a different value that covers only the files a
+            load serves: never compare the two.
         notLoadedReason:
           $ref: "#/components/schemas/VersionNotLoadedReason"
         notLoadedMessage:
@@ -8619,20 +8631,32 @@ components:
             in memory. A published version that is not loaded (an archived one, or
             one not loaded since the server started) is still held, so it is still
             listed, with `loaded: false` and only its `resource`, name, version,
-            `latestVersion`, `archived`, `status`, `notLoadedReason` and
-            `notLoadedMessage`. It loads when a request that needs its compiled
-            copy (a query, say) next names it, as `notLoadedReason` says;
+            `latestVersion`, `archived`, `contentHash`, `status`,
+            `notLoadedReason` and `notLoadedMessage`. It loads when a request
+            that needs its compiled copy (a query, say) next names it, as `notLoadedReason` says;
             reading the version's own resource does not load it. A version
             listed with `loaded: false` and `archived: false` is held, not
             lost, and needs no placement again. A new version still being
             published (one this server does not hold yet) is listed only under
             `includeLoading`, with `loaded: false`, no `archived`, no
-            `notLoadedReason`, and `status.loading`.
+            `contentHash`, no `notLoadedReason`, and `status.loading`.
         archived:
           type: boolean
           description: >-
             Set only on a version's entry, except one still being published:
             whether the version is archived.
+        contentHash:
+          type: string
+          readOnly: true
+          description: >-
+            Set only on a version's entry. SHA-256 (hex) over the version's files, as
+            `PackageVersion.contentHash`. For a loaded version, of the copy in
+            memory; for one that is not loaded, of the version as published. It
+            tells two contents of one version number apart, as after a version
+            was deleted and published again. Absent for a version still being
+            published and for a package without versions. Not
+            `sourceContentSha`, a different value that covers only the files a
+            load serves: never compare the two.
         notLoadedReason:
           $ref: "#/components/schemas/VersionNotLoadedReason"
         notLoadedMessage:
@@ -8647,7 +8671,7 @@ components:
             Present only when building this entry threw: the error. The entry
             then carries its name, `resource` and `status`, and, for a
             version, what its row gives (`versionId`, `latestVersion`,
-            `archived`, `loaded`, `notLoadedReason`), but none of its
+            `archived`, `contentHash`, `loaded`, `notLoadedReason`), but none of its
             binding fields, so a host reads the package or version as
             present, with its binding unknown, rather than as gone. The
             server log has the detail.
@@ -8981,6 +9005,17 @@ components:
             The package's `latest` version. Absent for a package that has no
             published versions, and null while none of its versions is `latest`.
             Equal to `versionId` unless the request named another one.
+        contentHash:
+          type: string
+          readOnly: true
+          description: >-
+            For a version. SHA-256 (hex) over the version's files, as
+            `PackageVersion.contentHash`, so a publish answers it and needs no
+            second read. It is of the copy this response describes. Absent for a
+            package without versions, and from a dry run, which publishes
+            nothing. Not `PackageServingState.sourceContentSha`, a different
+            value that covers only the files a load serves: never compare the
+            two.
         description:
           type: string
           description: Package description
@@ -9660,14 +9695,21 @@ components:
             `source:` statement, a block `#|(filter) … |#`) fails the load
             instead.
             `deprecated-agent-hidden`: a `#(agent-hidden)` mark, which has
-            no effect and is ignored (one per mark; `warn` through 0.30.x,
-            failing the load in 0.31.0). Its 0.29.0 code is
+            no effect and is ignored (one per mark; `warn`; 0.31.0 refuses
+            a new publish with it, and a version already published keeps
+            loading). Its 0.29.0 code is
             `agent-hidden-deprecated`, which follows it in `codes`; through
             0.30.x `code` stays `deprecated-agent-hidden`.
             `index.malloy` curation keeps a source from agents, and also
             makes it unqueryable by name.
             `deprecated-filters`: a model file's `##(filters)`, which
             nothing reads (one per note; `warn`).
+            `duckdb-regex-partial-match`: a `~` or `!~` in hand-written SQL
+            that DuckDB runs (`.sql()` and the `sql_*` functions), which
+            matches any part of the text in DuckDB 2 and matched the whole
+            text in DuckDB 1.5 (one per use, `model` its file and the
+            message its line and column; at most 20 for a package, then one
+            that counts the rest; `warn`).
             `given-control-unknown-key`, `drill-unknown-key` and
             `dashboard-unknown-key`: a key on a tag Publisher owns on the
             `#` route that it does not read: on a given, any key that is
@@ -9912,7 +9954,24 @@ components:
             model still loads).
             `annotation-near-miss` and `annotation-malformed-route`: an
             annotation whose route or directive looks like a misspelled
-            one Publisher reads (`warn`); `annotation-gate-near-miss`: a
+            one Publisher reads (`warn`). `annotation-access-near-miss`
+            follows `annotation-near-miss` in `codes` when that route
+            governs access or classification (`#(authorize)`,
+            `#(access_filter)`, `#(secure)`, `#(classification)`,
+            `#(carries)`), or the annotation is a word that sounds like
+            one and is not a Publisher annotation (`#(private)`,
+            `#(mask)`, `#(row_filter)`), or that route is spelled right and
+            written inside a query, where annotations of its kind do not go
+            (`#(secure)` in a view's stage; the message names the place to
+            put it): 0.31.0 fails the load on it, versions already
+            published included. Any other
+            `annotation-near-miss` is refused on a new publish by 0.31.0,
+            and a version already published keeps loading.
+            `annotation-rule-in-text`: one of those five routes, with a
+            payload that would work, inside the text of another
+            annotation (`#(doc) Orders. #(authorize) false`); the
+            message says to put it on a line of its own (`warn`).
+            `annotation-gate-near-miss`: a
             misspelled gate annotation (`#(authorise)`), which
             `compile_model` refuses.
             `incremental-no-merge-key`: an incremental source
@@ -10048,6 +10107,15 @@ components:
             curation findings (`report-on-surface`,
             `index-is-not-a-report`). The message wording may change; the
             code does not.
+        codes:
+          type: array
+          items:
+            type: string
+          description: >-
+            Every code of a finding that has more than one, `code` first
+            (`["annotation-near-miss", "annotation-access-near-miss"]`);
+            absent on a finding whose `code` is its only one. A client that
+            looks for a code named here reads this list, then `code`.
         reason:
           type: string
           description: >-
@@ -12024,7 +12092,7 @@ components:
             (each `#(doc)` note's text, joined by a newline). With no `#(doc)`,
             the deprecated `# description="…"` or `#(description="…")`,
             which warn as `description-deprecated` from 0.30.0 until 0.31.0
-            fails the load on them.
+            refuses a new publish with them.
         control:
           type: string
           enum:
@@ -12528,7 +12596,7 @@ components:
             prose, so it is served even when `queryInfo` is withheld. Absent
             when the cell has none. Since 0.30.0 `#(markdown)` on a source, a
             query or a given warns (`markdown-misplaced`, write `#(doc)`), and
-            0.31.0 fails the package's load on it.
+            0.31.0 refuses a new publish with it.
         proseLines:
           type: array
           description:

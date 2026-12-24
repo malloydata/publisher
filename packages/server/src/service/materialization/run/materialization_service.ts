@@ -76,6 +76,7 @@ import {
    WRITES_TABLES_KEY,
 } from "../domain/serving_line";
 import type {
+   ConnectionsAt,
    MaterializationEnvironment,
    MaterializationHost,
    MaterializationPackage,
@@ -566,6 +567,8 @@ interface RunTarget {
    environmentId: string;
    environment: Awaited<ReturnType<MaterializationHost["getEnvironment"]>>;
    versionId: string | undefined;
+   /** The connections before the run compiled or read anything. */
+   connectionsAtStart: ConnectionsAt | undefined;
    pkg: Awaited<ReturnType<RunTarget["environment"]["getPackage"]>>;
    owned: string | undefined;
    reader: ServingReader;
@@ -2070,6 +2073,7 @@ export class MaterializationService {
          false,
       );
       const versionId = opts.version ?? undefined;
+      const connectionsAtStart = environment.connectionsNow?.();
       const pkg = await environment.getPackage(
          parsePackageName(packageName),
          false,
@@ -2124,6 +2128,7 @@ export class MaterializationService {
          environmentId,
          environment,
          versionId,
+         connectionsAtStart,
          pkg,
          owned,
          reader,
@@ -2869,7 +2874,18 @@ export class MaterializationService {
    ): Promise<CommittedRun> {
       const { id, packageName, opts, signal, orchestrated, mode, startedAt } =
          run;
-      const { environment, versionId, pkg } = target;
+      const { environment, versionId, pkg, connectionsAtStart } = target;
+      // What the run built may hold rows of either database, at addresses
+      // that name the first, so none of it is recorded. Nothing is read from
+      // a connection past here: an edit later than this changes no row.
+      if (
+         connectionsAtStart !== undefined &&
+         environment.connectionsMovedSince?.(connectionsAtStart, pkg)
+      ) {
+         throw new Error(
+            "A connection this run builds from was edited to point elsewhere while it ran, so its tables were not recorded. Run it again, from the build plan as it is now.",
+         );
+      }
       const { carried, renamed } = derived;
       let derivedRefused = derived.refused;
       const {

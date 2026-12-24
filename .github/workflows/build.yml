@@ -172,9 +172,10 @@ jobs:
       # - `skills_python`, "Run skills Python tests" in `Lint and check formatting`: every skill,
       #   and each file outside skills/ the Python tests read (the examples, the manifests, the
       #   dlt child protocol, the server files they cross-check), and the script's own definition.
-      # - `history`, "History model through Publisher" in `npx test`: every skill, the server it
-      #   serves the history package with (all of packages/server but its specs and tests/),
-      #   the lockfile and manifests that pick its Malloy, and the DuckDB CLI pin.
+      # - `history`, "History model through Publisher" and "Eval loop end to end" in `npx test`: every
+      #   skill, the storefront examples the loop runs on, the server both run on (all of
+      #   packages/server but its specs and tests/), the lockfile and manifests that pick its
+      #   Malloy, and the DuckDB CLI pin.
       # Both also run when this workflow or the setup action changes. A push, or a diff this
       # cannot read, runs both.
       - id: slow_steps
@@ -187,7 +188,7 @@ jobs:
               if ! grep -Eq '^(skills/|examples/|manifests/|docs/dlt-child-protocol\.yaml|package\.json|packages/server/src/(constants\.ts|settings/registry/|service/package_sources/|service/ingest/|retrieval/|logs-package/)|\.github/workflows/build\.yml|\.github/actions/setup-workspace/)' <<<"$files"; then
                 skills_python=false
               fi
-              if ! grep -Ev '^packages/server/(tests/|.*\.spec\.ts$)' <<<"$files" | grep -E '^(skills/|packages/server/|bun\.lock|package\.json|packages/[^/]+/package\.json|scripts/duckdb-version\.js|\.github/workflows/build\.yml|\.github/actions/setup-workspace/)' >/dev/null; then
+              if ! grep -Ev '^packages/server/(tests/|.*\.spec\.ts$)' <<<"$files" | grep -E '^(skills/|examples/storefront|packages/server/|bun\.lock|package\.json|packages/[^/]+/package\.json|scripts/duckdb-version\.js|\.github/workflows/build\.yml|\.github/actions/setup-workspace/)' >/dev/null; then
                 history=false
               fi
             fi
@@ -343,16 +344,28 @@ jobs:
       # stdlib-only, so it rides here rather than earning a job. It has grown to
       # about 12 minutes, so it runs only when the test gate's `skills_python`
       # says the change reaches it (on every push).
-      # The runner's own python3 is enough; there is nothing to install.
+      # They run on Python 3.11.2 exactly, not on the runner's own python3: it is
+      # what Debian 12 ships, so it is what a hosted machine that runs the
+      # loop has. A call that needs 3.11.4 once passed every test here and
+      # stopped a real run there. python_version_test.py reads the source for
+      # names newer than 3.11.0; this runs the code. There is nothing else to install.
       # The same command runs locally (`bun run test:skills-python`), and it
       # discovers `*_test.py` rather than listing them, so a new one is picked
       # up without editing this file.
+      - name: Setup Python 3.11.2 for the skills
+        if: needs.test_gate.outputs.skills_python != 'false'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11.2"
       - name: Run skills Python tests
         if: needs.test_gate.outputs.skills_python != 'false'
-        run: bun run test:skills-python
+        run: |
+          python3 -c 'import sys; v = sys.version.split()[0]; sys.exit(None if v == "3.11.2" else f"python3 is {v}, not 3.11.2")'
+          bun run test:skills-python
   # The dlt child (skills/dlt-sync/scripts/dlt_sync.py sync) against its contract
-  # (docs/dlt-child-protocol.yaml), `run` against a fake Publisher, and `check` end to end.
-  # All need dlt and pyarrow at their pins, which `uv run` installs; the same
+  # (docs/dlt-child-protocol.yaml), `run` against a fake Publisher, the built-in sources
+  # (skills/dlt-sync/scripts/sources) against mocks of their upstreams, and `check` end to end.
+  # All need dlt, pyarrow and the built-ins' own pins, which `uv run` installs; the same
   # tests skip in `test:skills-python`, which has none.
   skills_dlt:
     name: dlt child contract
@@ -362,6 +375,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          # The default check below reads the merge base.
+          fetch-depth: 0
       - name: Setup uv
         uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
         with:
@@ -370,15 +387,64 @@ jobs:
       - name: Check the script's lock holds its header's pins
         working-directory: skills/dlt-sync/scripts
         run: uv lock --check --script dlt_sync.py
-      - name: Run the dlt child contract, run, check, behaviour, unit and lock tests
+      - name: Run the dlt child contract, run, built-in source, check, behaviour, unit and lock tests
         working-directory: skills/dlt-sync/scripts
         # A skipped test must not pass here: this job is the only place the child runs against its contract.
         env:
           DLT_CONTRACT_REQUIRED: "1"
-        # The lock is what the -dlt image installs. pydantic and pandas are what a source may yield items of; the tests need them, the child never does.
-        run: >-
-          uv run --with-requirements ../requirements.lock.txt --with pydantic==2.14.4 --with pandas==3.1.2
-          python -m unittest dlt_child_contract_test dlt_run_test dlt_check_test dlt_behavior_test dlt_sync_test dlt_lock_test
+        # Four modules at a time, the slowest first, each into a log printed once all have finished, so the outputs do not interleave.
+        run: |
+          # The lock is what the -dlt image installs. pydantic and pandas are what a source may yield items of; the tests need them, the child never does.
+          python_at_pins() {
+            uv run --with-requirements ../requirements.lock.txt --with pydantic==2.14.4 --with pandas==3.1.2 python "$@"
+          }
+          results="$(mktemp -d)"
+          run_module() {
+            local began=$SECONDS status=0
+            python_at_pins -m unittest "$1" > "$results/$1.log" 2>&1 || status=$?
+            echo "exit $status after $((SECONDS - began)) s" > "$results/$1.result"
+            echo "$1: $(cat "$results/$1.result")"
+          }
+
+          python_at_pins -c 'import dlt'  # builds the environment, so the modules do not race to
+          modules=(dlt_child_sources_test dlt_builtin_sources_test dlt_child_preview_test dlt_child_contract_test dlt_child_secrets_test dlt_run_test dlt_check_test dlt_credentials_test dlt_paging_test dlt_sync_test dlt_behavior_test dlt_lock_test)
+          started=0
+          for module in "${modules[@]}"; do
+            if [ "$started" -ge 4 ]; then wait -n || true; fi  # each start past the fourth waits for one module to end
+            run_module "$module" &
+            started=$((started + 1))
+          done
+          wait
+
+          failed=()
+          for module in "${modules[@]}"; do
+            result="$(cat "$results/$module.result" 2>/dev/null || echo "no result")"
+            if [[ "$result" == "exit 0 "* ]]; then
+              echo "::group::$module: $result"
+              cat "$results/$module.log"
+              echo "::endgroup::"
+            else
+              failed+=("$module")
+              echo "===== FAILED $module: $result ====="
+              cat "$results/$module.log" || true
+              echo "::error::$module failed: $result"
+            fi
+          done
+          echo "${#failed[@]} of ${#modules[@]} modules failed: ${failed[*]:-none}"
+          [ "${#failed[@]}" -eq 0 ]
+        shell: bash
+      # A source's settings lean on the defaults they leave out, so none may change under them, and a setting or source may not go.
+      - name: No setting's default changed, and no setting or source is gone
+        if: github.event_name == 'pull_request'
+        working-directory: skills/dlt-sync/scripts
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          manifest=skills/dlt-sync/scripts/sources/manifest.json
+          base="$(git merge-base HEAD "origin/$BASE_REF")"
+          if git cat-file -e "$base:$manifest" 2>/dev/null; then
+            git show "$base:$manifest" | python3 -c 'import json, sys, dlt_sync_support; changed = dlt_sync_support.changed_defaults(json.load(sys.stdin), json.load(open("sources/manifest.json"))); sys.exit(f"settings or their defaults changed: {changed}" if changed else 0)'
+          fi
   # Smoke-tests the built server under two invocation scenarios.
   #
   # Note on scope: the published `bin` entry uses `#!/usr/bin/env node`, so the
@@ -550,17 +616,16 @@ jobs:
             exit 1
           fi
       # The history tests below write the Parquet store the server reads with
-      # the DuckDB CLI (or uv). Credible's runners have it; GitHub's hosted
-      # ubuntu-latest, which a fork's pull request runs on, has neither, so
-      # every fork PR failed here. Install the CLI of the engine's version
+      # the DuckDB CLI (or uv), and the end-to-end test runs the CLI itself, so
+      # uv alone is not enough. Install the CLI of the engine's version
       # (scripts/duckdb-version.js), checked against the release's digest.
       - name: Install the DuckDB CLI if missing (npx only)
         if: matrix.runtime == 'npx'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if command -v duckdb >/dev/null || command -v uv >/dev/null; then
-            echo "duckdb or uv is already on PATH"
+          if command -v duckdb >/dev/null; then
+            echo "duckdb is already on PATH: $(duckdb --version)"
             exit 0
           fi
           version=$(node scripts/duckdb-version.js)
@@ -569,17 +634,28 @@ jobs:
             aarch64|arm64) arch=arm64 ;;
             *) echo "no DuckDB CLI build for $(uname -m)"; exit 1 ;;
           esac
-          asset="duckdb_cli-linux-${arch}.gz"
+          # DuckDB 2.0's asset name; 1.x published duckdb_cli-linux-<arch>.gz, a bare gzip.
+          asset="duckdb-cli-linux-${arch}.tar.gz"
           digest=$(gh api "repos/duckdb/duckdb/releases/tags/v${version}" \
-            --jq ".assets[] | select(.name == \"${asset}\") | .digest")
-          curl -fsSL -o "$RUNNER_TEMP/duckdb.gz" \
+            --jq ".assets[] | select(.name == \"${asset}\") | .digest // empty")
+          if [ -z "$digest" ]; then
+            echo "::error::DuckDB v${version} has no asset ${asset} with a digest"
+            exit 1
+          fi
+          curl -fsSL -o "$RUNNER_TEMP/duckdb.tar.gz" \
             "https://github.com/duckdb/duckdb/releases/download/v${version}/${asset}"
-          echo "${digest#sha256:}  $RUNNER_TEMP/duckdb.gz" | sha256sum -c -
+          echo "${digest#sha256:}  $RUNNER_TEMP/duckdb.tar.gz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/duckdb-cli"
-          gunzip -c "$RUNNER_TEMP/duckdb.gz" > "$RUNNER_TEMP/duckdb-cli/duckdb"
-          chmod +x "$RUNNER_TEMP/duckdb-cli/duckdb"
-          echo "$RUNNER_TEMP/duckdb-cli" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/duckdb-cli/duckdb" --version
+          tar -xzf "$RUNNER_TEMP/duckdb.tar.gz" -C "$RUNNER_TEMP/duckdb-cli"
+          # The binary may stand at the archive's root or in a directory of it.
+          cli=$(find "$RUNNER_TEMP/duckdb-cli" -type f -name duckdb | head -n 1)
+          if [ -z "$cli" ]; then
+            echo "::error::${asset} holds no duckdb binary"
+            exit 1
+          fi
+          chmod +x "$cli"
+          "$cli" --version
+          dirname "$cli" >> "$GITHUB_PATH"
       # The eval loop's history model, checked through Malloy: the tests build
       # the history package over a record the real writers made, serve it
       # with this job's built server and compare rows. The skills Python job
@@ -588,13 +664,31 @@ jobs:
       # through Publisher too (history_server.model_rows), beside the writers.
       # About 15 minutes, so it runs only when the test gate's `history` says the
       # change reaches it (on every push).
+      # On Python 3.11.2, as in the skills Python job, and
+      # without putting it on PATH for the steps after these two.
+      - name: Setup Python 3.11.2 for the eval loop
+        id: loop_python
+        if: matrix.runtime == 'npx' && needs.test_gate.outputs.history != 'false'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11.2"
+          update-environment: false
       - name: History model through Publisher (npx only)
         if: matrix.runtime == 'npx' && needs.test_gate.outputs.history != 'false'
         working-directory: skills/eval-loop/scripts
         env:
           HISTORY_SERVER_REQUIRED: "1"
-        run: python3 -m unittest history_malloy_test history_model_test record_test
-      # After the DuckDB CLI step: that step skips when uv is on PATH, and this one puts it there.
+          LOOP_PYTHON: ${{ steps.loop_python.outputs.python-path }}
+        run: '"$LOOP_PYTHON" -m unittest history_malloy_test history_model_test record_test'
+      # The eval loop's commands end to end against this job's built server: only the model
+      # calls and the loader of a stored record are stood in for.
+      - name: Eval loop end to end (npx only)
+        if: matrix.runtime == 'npx' && needs.test_gate.outputs.history != 'false'
+        working-directory: skills/eval-loop/scripts
+        env:
+          HISTORY_SERVER_REQUIRED: "1"
+          LOOP_PYTHON: ${{ steps.loop_python.outputs.python-path }}
+        run: '"$LOOP_PYTHON" -m unittest loop_end_to_end_test'
       - name: Setup uv
         if: matrix.runtime == 'npx' && needs.test_gate.outputs.dlt_live != 'false'
         uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0

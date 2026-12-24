@@ -11,10 +11,10 @@ server builds its tables (`malloy-pub materialize`) and a confirm replay
 (`R measure --confirm`) measures them (`improve-latency.md`, step 3.7). Over a
 proxy to a host the tables are the host's: the candidate stays `predicted`
 until a person publishes and a confirm replay runs on the host.
-`eval.py publish`, `experiment start` and `experiment sync` refuse when the
+`eval.py publish` refuses when the
 model server reaches its data through a proxy to a host (`type: "publisher"`)
 or its connection list cannot be read; `--allow-proxy-connections` overrides
-both. A quality loop is not affected.
+it. A quality loop is not affected.
 
 ## The commands, start to finish
 
@@ -51,9 +51,9 @@ Two more steps are for other needs, and a run does not wait for them:
     R push
 
 A set that arrives with goldens needs each `rows` or `scalar` value in
-`golden.value` and both its queries written against the truth package before
-`verify_goldens.py --promote` can verify it (`skill:eval-import`,
-`reference/case-format.md`, "A set that arrives with keys").
+`golden.value` and the query that gives it before
+`verify_goldens.py --set <set> --promote` can verify it (`skill:eval-import`,
+`reference/case-format.md`, "A set that arrives with goldens").
 
     # 4. only to see the history app before the first run (no --target: one
     #    model reads every target). R publish-recording builds it after a run
@@ -85,7 +85,8 @@ what a step that was cut left behind.
 
 ## What you need
 
-- Node.js 24 or newer for Publisher, and Python 3.11 or newer.
+- Node.js 24 or newer for Publisher, and Python 3.11 or newer (any 3.11: the
+  scripts use nothing added after 3.11.0).
 - Claude Code, with `claude` on your PATH: the scripts start the agents with
   it. `R measure` caps each quality run's cost (`--max-cost-usd`).
 - Publisher: a built clone (`bun install`, `bun run build`), or none, and
@@ -183,9 +184,20 @@ watches the history package so the app reads new rows after `R push`.
 **One rebuild an edit, and a whole index.** A server that watches recompiles a
 saved file by itself and builds its search index again. Do not reload it as
 well: the second build starts over the first, and a check can then meet an
-index with fields missing. `R` sends a reload only to a server that does not
-watch. When `R` itself writes a model's files, it waits until a watching
-server has taken them up. Before every measurement it waits for the build to finish, reads the
+index with fields missing. `R measure` may follow an edit at once: before it
+pays for an answer it waits until the server serves the files on disk and
+holds that load: up to a minute, and up to ten more while the server is
+loading, which a large package needs. For files it has not seen served, it
+asks the server for one reload, because only the reply says which files were
+read, and then waits for the index. A reload that has not answered yet is not
+sent again. It refuses, with nothing paid, when the files do not compile, the
+server goes on loading, or the server, watching or not, serves other files
+than the ones in `[model] repo`. A model file the server does not show (an
+`index.malloy` hides it) cannot be compared: `R` says "cannot tell", names it
+and goes on. Save nothing while a
+measurement runs: when the model changes, no further answer or verdict is paid
+for, the run is set aside, and you measure again. Before every measurement `R`
+also waits for the index build to finish, reads the
 build's report (`GET .../packages/<package>/embedding-index`), and refuses an
 index that is not whole: a step that failed or was capped, a field with no
 question written, rows with no vector, or no vectors in a run that ranks by
@@ -202,9 +214,9 @@ line.
 | load the rows | `R push` |
 | an editable copy of the target | the watched package in your repository, on a branch |
 | serve the base while a candidate is open (`R measure --rerun` on the base) | check out the base's commit (the branch point, or a kept candidate's commit), rerun, then check the candidate's commit out again |
-| open a pull request | yours to open from that branch; run `R pr --url <url>` once it exists |
+| open a pull request | yours to open from that branch, or from the one `R definitions` names; run `R pr --url <url>` once it exists |
 | an editable copy of the history package | `[truth] package_dir` itself; no pull request |
-| the logs query | none locally. For latency, write `workload.jsonl`. For history, `E local-history --set <set> --publisher http://localhost:<port> --out <dir>`, or `--log <server root>/publisher.log` for a server with no logs store (a serve.py model server has none) |
+| the logs query | none locally. For latency, write `workload.jsonl` |
 | a token | none |
 | check a data claim with a query | ask the model server, not the truth server (which answers from the frozen truth model). Use `execute_query` if the `malloy` MCP tools reach the model server, else `curl -s -X POST http://localhost:<port>/api/v0/environments/<env>/packages/<target>/models/<model path>/query -H 'content-type: application/json' -d '{"query":"run: <source> -> { ... }","compactJson":true}' \| jq -r .result` |
 

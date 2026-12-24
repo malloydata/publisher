@@ -73,7 +73,12 @@ import {
    isIntrospectionName,
    isRefusedOnlyAsCall,
 } from "./duckdb_introspection";
-import type { AuthorSqlInventory } from "../model/author_sql_inventory";
+import {
+   selectOfExpression,
+   textOfExpression,
+   type AuthorSqlExpression,
+   type AuthorSqlInventory,
+} from "../model/author_sql_inventory";
 import { runSQLBounded } from "../core/bounded_sql";
 import { Lock } from "../locks";
 import type { BoundCatalogScope } from "../connections/connection_type";
@@ -92,7 +97,12 @@ import {
    serializeSQL,
 } from "./single_select";
 import { sqlString } from "../core/quoting";
-import { canonicalJson, sha256Stream, short } from "../address/digest";
+import {
+   canonicalJson,
+   sha256Hex,
+   sha256Stream,
+   short,
+} from "../address/digest";
 
 /**
  * DuckDB options every Publisher instance opens with (applied in
@@ -658,6 +668,10 @@ function isTrue(value: unknown): boolean {
    return value === true || value === "true";
 }
 
+function isFalse(value: unknown): boolean {
+   return value === false || value === "false";
+}
+
 /**
  * Native instances whose configuration is locked; a lock is never lifted.
  * Keyed on the instance, not the connection: a later connection joining a
@@ -741,6 +755,43 @@ export function markInstanceLocked(connection: unknown): void {
 /** Whether the native `instance` is known to be locked (a lock Publisher applied or recorded). */
 export function isNativeInstanceLocked(instance: object): boolean {
    return lockedInstances.has(instance);
+}
+
+/** Record that the native `instance` is locked. By the instance a connection's own handle is on, not its share key. */
+export function lockNativeInstance(instance: object): void {
+   lockedInstances.add(instance);
+}
+
+/**
+ * Refuse `connection` unless its own handle reads external file access as
+ * disabled, confirmed after its setup so a connection whose setup did not
+ * take is never served. Read as an internal statement, so a locked instance
+ * admits it. The message carries no path.
+ */
+export async function assertExternalAccessOff(
+   connection: unknown,
+): Promise<void> {
+   // Read straight on the handle (runDuckDBQuery), not through runSQL: it is
+   // called from inside the connection's own setup, and runSQL would
+   // await that very setup. Marked internal so the locked instance admits the
+   // current_setting read.
+   const sql = "SELECT current_setting('enable_external_access') AS v";
+   const result = await runAsInternalStatement(sql, () =>
+      (
+         connection as { runDuckDBQuery(sql: string): Promise<unknown> }
+      ).runDuckDBQuery(sql),
+   );
+   const value = (result as { rows?: { v?: unknown }[] }).rows?.[0]?.v;
+   // Fail closed: refuse unless the handle's own read says external file
+   // access is off. A missing, null or unreadable answer is refused too.
+   if (!isFalse(value)) {
+      logger.error(
+         "A confined DuckDB connection did not read external file access as disabled after setup; refusing the connection",
+      );
+      throw new Error(
+         "DuckDB connection setup left external file access enabled",
+      );
+   }
 }
 
 /** Whether `connection`'s instance is known to be locked. */
@@ -909,7 +960,7 @@ async function runExclusiveOnKey<T>(
    // where waiting for itself would deadlock.
    const held = exclusiveLanesHeld.getStore() ?? [];
    if (held.some((lane) => lane.active && lane.key === key)) return step();
-   return instanceLaneOf(key).run(async () => {
+   return instanceLocksOf(key).lane.run(async () => {
       // Active only while the step runs: work it started without awaiting,
       // which inherits this context, must queue once the lane is released.
       const lane = { key, active: true };
@@ -926,19 +977,29 @@ const exclusiveLanesHeld = new AsyncLocalStorage<
    readonly { key: object; active: boolean }[]
 >();
 
-/** Each instance's exclusive lane (`duckdbInstance`, rank 93), keyed by its id. */
-const instanceLanes = new WeakMap<object, Lock>();
+/**
+ * Each instance's locks, keyed by its id: its exclusive lane
+ * (`duckdbInstance`, rank 93), and the one its connections' setups take in
+ * turn when Malloy locks it (`duckdbSetup`, rank 94).
+ */
+const instanceLocks = new WeakMap<object, { lane: Lock; setup: Lock }>();
 
-function instanceLaneOf(key: object): Lock {
-   let lane = instanceLanes.get(key);
-   if (!lane) {
-      lane = new Lock(
-         "duckdbInstance",
-         String(duckDBInstanceId(undefined, key)),
-      );
-      instanceLanes.set(key, lane);
+function instanceLocksOf(key: object): { lane: Lock; setup: Lock } {
+   let locks = instanceLocks.get(key);
+   if (!locks) {
+      const id = String(duckDBInstanceId(undefined, key));
+      locks = {
+         lane: new Lock("duckdbInstance", id),
+         setup: new Lock("duckdbSetup", id),
+      };
+      instanceLocks.set(key, locks);
    }
-   return lane;
+   return locks;
+}
+
+/** `instance`'s setup lock: held while one connection sets it up and locks it (duckdb_instance_sharing.ts). */
+export function duckDBSetupLockOf(instance: object): Lock {
+   return instanceLocksOf(instance).setup;
 }
 
 /** One {@link lockDownDuckDBSession}, with no other on its instance. */
@@ -1189,12 +1250,16 @@ export class DuckDBStatementRefusedError extends Error {
    }
 }
 
-/** One lexical token of DuckDB SQL. Comments are kept, as text the gate re-reads. */
-type Token =
-   | { kind: "word"; value: string }
+/**
+ * One lexical token of DuckDB SQL, with where it starts in the text. Comments
+ * are kept, as text the gate re-reads. A `quoted` word was written `"…"`.
+ */
+type Token = { start: number } & (
+   | { kind: "word"; value: string; quoted?: true }
    | { kind: "string"; value: string }
    | { kind: "comment"; value: string }
-   | { kind: "punct"; value: string };
+   | { kind: "punct"; value: string }
+);
 
 /**
  * Whitespace as DuckDB reads it, as the inside of a regular-expression
@@ -1329,12 +1394,13 @@ export function tokenizeDuckDBSQL(sql: string): Token[] {
    let i = 0;
    const n = sql.length;
    while (i < n) {
+      const start = i;
       const c = sql[i];
       const comment = commentAt(sql, i);
       if (DUCKDB_SPACE.test(c)) {
          i++;
       } else if (comment) {
-         tokens.push({ kind: "comment", value: comment.value });
+         tokens.push({ kind: "comment", value: comment.value, start });
          i = comment.end;
       } else if (
          c === "'" ||
@@ -1358,7 +1424,7 @@ export function tokenizeDuckDBSQL(sql: string): Token[] {
                value += sql[i++];
             }
          }
-         tokens.push({ kind: "string", value });
+         tokens.push({ kind: "string", value, start });
       } else if (c === "$" && dollarTagAt(sql, i) !== undefined) {
          const tag = dollarTagAt(sql, i)!;
          const end = sql.indexOf(tag, i + tag.length);
@@ -1366,6 +1432,7 @@ export function tokenizeDuckDBSQL(sql: string): Token[] {
          tokens.push({
             kind: "string",
             value: sql.slice(i + tag.length, stop),
+            start,
          });
          i = end < 0 ? n : end + tag.length;
       } else if (c === '"') {
@@ -1382,14 +1449,23 @@ export function tokenizeDuckDBSQL(sql: string): Token[] {
                value += sql[i++];
             }
          }
-         tokens.push({ kind: "word", value: value.toLowerCase() });
+         tokens.push({
+            kind: "word",
+            value: value.toLowerCase(),
+            start,
+            quoted: true,
+         });
       } else if (isIdentStart(c)) {
          let j = i + 1;
          while (j < n && isIdentChar(sql[j])) j++;
-         tokens.push({ kind: "word", value: sql.slice(i, j).toLowerCase() });
+         tokens.push({
+            kind: "word",
+            value: sql.slice(i, j).toLowerCase(),
+            start,
+         });
          i = j;
       } else {
-         tokens.push({ kind: "punct", value: c });
+         tokens.push({ kind: "punct", value: c, start });
          i++;
       }
    }
@@ -1449,31 +1525,71 @@ function secretStatementAt(words: string[], w: number): string | undefined {
  * pass a prefix check for `…/dir/` and read `…/other/`.
  */
 export function remotePathHasDotSegment(value: string): boolean {
-   // Each URL is read to the end of the text, not to the next space or
-   // quote: a string token's value is the whole literal (its doubled quotes
-   // unescaped), and a store reads a space or a quote as part of a name.
-   for (const match of value.matchAll(/([a-z][a-z0-9+.-]*):\/\//gi)) {
-      let rest = value
-         .slice(match.index + match[0].length)
-         .replace(/^[^/?#\\]*/, "");
-      // Only HTTP gives `?` and `#` their meaning; elsewhere they are a name.
-      if (/^https?$/i.test(match[1])) rest = rest.replace(/[?#].*$/s, "");
-      // Each valid `%XX` escape decoded on its own, so an invalid one
-      // elsewhere (`%zz`, a trailing `%`) cannot keep the rest encoded.
-      const decoded = rest.replace(/%[0-9a-fA-F]{2}/g, (escape) =>
-         String.fromCharCode(parseInt(escape.slice(1), 16)),
-      );
-      if (
-         [rest, decoded].some((text) =>
-            text
-               .split(/[/\\]/)
-               .some((segment) => segment === "." || segment === ".."),
-         )
-      ) {
+   // One pass, linear in the text. Each URL is read to the end of the text,
+   // not to the next space or quote: a string token's value is the whole
+   // literal (its doubled quotes unescaped), and a store reads a space or a
+   // quote as part of a name. A path that has begun therefore stays open, with
+   // any later URL inside it. Only HTTP gives `?` and `#` their meaning, and
+   // they end its path; elsewhere they are part of a name.
+   let schemeStart = -1; // the first letter of the scheme characters before `i`
+   let hostStart = -1; // of the last URL seen, which `urlIsHttp` describes
+   let urlIsHttp = false;
+   let hostIsHttp = false;
+   let inHost = false;
+   let inHttpPath = false;
+   let inOtherPath = false;
+   for (let i = 0; i < value.length; i++) {
+      if (i === hostStart) {
+         inHost = true;
+         hostIsHttp = urlIsHttp;
+      }
+      const c = value[i];
+      if (/[a-z]/i.test(c)) {
+         if (schemeStart < 0) schemeStart = i;
+         continue;
+      }
+      if (/[0-9+.-]/.test(c)) continue;
+      if (c === ":" && schemeStart >= 0 && value.startsWith("//", i + 1)) {
+         hostStart = i + 3;
+         urlIsHttp =
+            i - schemeStart <= 5 &&
+            /^https?$/i.test(value.slice(schemeStart, i));
+      }
+      schemeStart = -1;
+      if (/[/\\?#]/.test(c)) {
+         if (c === "?" || c === "#") inHttpPath = false;
+         else if (inHost && hostIsHttp) inHttpPath = true;
+         if (inHost && !hostIsHttp) inOtherPath = true;
+         inHost = false;
+      }
+      if (!inHttpPath && !inOtherPath) continue;
+      const separator = pathSeparatorLength(value, i);
+      if (separator === 0) continue;
+      const after = afterDotSegment(value, i + separator);
+      if (after === undefined) continue;
+      if (after === value.length || pathSeparatorLength(value, after) > 0) {
          return true;
       }
+      if (inHttpPath && /[?#]/.test(value[after])) return true;
    }
    return false;
+}
+
+/** The length of the `/` or `\\` at `i`, percent-encoded or not; 0 when there is none. */
+function pathSeparatorLength(value: string, i: number): number {
+   if (value[i] === "/" || value[i] === "\\") return 1;
+   return /^%(2f|5c)$/i.test(value.slice(i, i + 3)) ? 3 : 0;
+}
+
+/** Where the one or two dots at `i`, percent-encoded or not, end; undefined when there are none, or more. */
+function afterDotSegment(value: string, i: number): number | undefined {
+   let dots = 0;
+   for (;;) {
+      if (value[i] === ".") i += 1;
+      else if (/^%2e$/i.test(value.slice(i, i + 3))) i += 3;
+      else return dots === 1 || dots === 2 ? i : undefined;
+      if (++dots > 2) return undefined;
+   }
 }
 
 export function refusedOnLockedInstance(
@@ -1508,8 +1624,14 @@ export function refusedOnLockedInstance(
    );
    if (codeSchema) return `'${codeSchema}'`;
    const codeWords: string[] = [];
+   let previous: Token | undefined; // the last token before `token` that is no comment
+   let current: Token | undefined;
    for (let t = 0; t < tokens.length; t++) {
       const token = tokens[t];
+      if (token.kind !== "comment") {
+         previous = current;
+         current = token;
+      }
       if (
          (token.kind === "string" || token.kind === "word") &&
          remotePathHasDotSegment(token.value)
@@ -1532,11 +1654,9 @@ export function refusedOnLockedInstance(
       if (token.kind !== "word") continue;
       codeWords.push(token.value);
       if (!callsParsed && isRefusedOnlyAsCall(token.value)) {
-         const next = tokens.slice(t + 1).find((x) => x.kind !== "comment");
-         const previous = tokens
-            .slice(0, t)
-            .reverse()
-            .find((x) => x.kind !== "comment");
+         let n = t + 1;
+         while (tokens[n]?.kind === "comment") n++;
+         const next = tokens[n];
          if (
             (next?.kind === "punct" && next.value === "(") ||
             (previous?.kind === "word" &&
@@ -1732,6 +1852,39 @@ async function assertMalloyParts(
    }
 }
 
+const MAX_ADMITTED_STATEMENTS = 5_000;
+
+/**
+ * The texts {@link assertStatementAllowed} has admitted, as SHA-256 digests,
+ * least recently used first: a dashboard sends the same SQL again and again,
+ * and parsing it can cost more than a small query. DuckDB's parse of a text
+ * depends on the text alone, so a text admitted on one is admitted always. No
+ * SQL is kept, and nothing is remembered of a refusal or without a parse.
+ */
+class AdmittedStatements {
+   private readonly digests = new Set<string>();
+
+   /** Of the UTF-16 the text is held as: in UTF-8, two lone surrogates read as one text. */
+   static digest(sql: string): string {
+      return sha256Hex(Buffer.from(sql, "utf16le"));
+   }
+
+   has(digest: string): boolean {
+      if (!this.digests.has(digest)) return false;
+      this.add(digest);
+      return true;
+   }
+
+   add(digest: string): void {
+      this.digests.delete(digest);
+      this.digests.add(digest);
+      if (this.digests.size > MAX_ADMITTED_STATEMENTS) {
+         this.digests.delete(this.digests.values().next().value!);
+      }
+   }
+}
+const admitted = new AdmittedStatements();
+
 /**
  * Refuse `sql` on `connection` unless it may run: on a locked instance, the
  * statements {@link refusedOnLockedInstance} or DuckDB's own parser
@@ -1747,6 +1900,8 @@ export async function assertStatementAllowed(
    sql: string,
 ): Promise<void> {
    if (!isConfigurationFrozen(connection)) return;
+   const digest = AdmittedStatements.digest(sql);
+   if (admitted.has(digest)) return;
    const internal = isInternalStatement(sql);
    const parsed = await serializeSQL(sql);
    const reason =
@@ -1758,13 +1913,23 @@ export async function assertStatementAllowed(
    // build's CTAS of the author's query included, cannot end the statement
    // it is in and start another.
    if (!internal && !operatorSetup.getStore()) {
-      const count = await countStatements(sql);
+      // The parse above already read one SELECT. Only a NUL can make the count
+      // differ from it, since the count reads the text up to the NUL.
+      const count =
+         parsed.statements?.length === 1 && !sql.includes("\0")
+            ? 1
+            : await countStatements(sql);
       if (count !== 1) {
          throw new DuckDBStatementRefusedError(
             count === undefined
                ? "SQL DuckDB's parser rejects"
                : `${count} statements in one call`,
          );
+      }
+      // Only what DuckDB judged: "not implemented" is its answer for a kind of
+      // statement it does not serialize, and any other error is no answer.
+      if (!parsed.error || parsed.errorType === "not implemented") {
+         admitted.add(digest);
       }
    }
 }
@@ -1813,10 +1978,14 @@ export async function authorSqlRefusals(
       publisherSchemas?: (
          connectionName: string,
       ) => Promise<ReadonlySet<string>>;
+      /** Told of each expression {@link toleratedExpression} lets load. */
+      warn?: (warning: AuthorSqlWarning) => void;
    } = {},
 ): Promise<string[]> {
    const { sqlSources, tablePaths, expressions, byConnection } = inventory;
-   const refusals: string[] = [];
+   const refusals = (inventory.invalidCasts ?? []).map(
+      (message) => `${modelPath}: ${message}.`,
+   );
    const bound = new Map<string, BoundCatalogScope | undefined>();
    if (options.extractScope) {
       for (const { connection } of byConnection) {
@@ -1870,47 +2039,68 @@ export async function authorSqlRefusals(
          }
       }
    }
-   const refuse = (what: string, sql: string) => {
+   const refuse = (what: string, sql: string, fix = "") => {
       const shown = sql.length > 120 ? `${sql.slice(0, 117)}...` : sql;
       refusals.push(
          `${modelPath}: ${what} on a DuckDB connection must read as one SELECT ` +
             `(raw SQL on a locked-down DuckDB connection runs only as a single ` +
-            `SELECT), and this one does not: ${shown}`,
+            `SELECT), and this one does not: ${shown}${fix && `.${fix}`}`,
       );
    };
-   const introspection = (what: string, name: string) => {
+   const introspection = (what: string, name: string, fix = "") => {
       refusals.push(
          `${modelPath}: ${what} on a DuckDB connection names '${name}', which ` +
             `author SQL may not use: Publisher's DuckDB connections do not ` +
             `expose catalog and settings introspection, logging, profiling, ` +
             `SQL run from text, or an attached database beyond its tables, ` +
-            `to SQL.`,
+            `to SQL.${fix}`,
       );
    };
-   const separator = (what: string) => {
+   const separator = (what: string, fix = "") => {
       refusals.push(
          `${modelPath}: ${what} on a DuckDB connection contains the DuckDB ` +
             `connector's statement separator comment, which the connector ` +
             `splits into separate statements wherever it appears (in a ` +
-            `comment or a string literal too), so author SQL may not spell it.`,
+            `comment or a string literal too), so author SQL may not spell it.${fix}`,
       );
    };
-   for (const { fragments, argCount } of expressions) {
-      const shown = fragments.join(" ? ");
+   const held = async (connection: string) =>
+      (await options.managedSchemas?.(connection)) !== undefined ||
+      (await options.extractScope?.(connection)) !== undefined;
+   for (const expression of expressions) {
+      const { fragments, argCount, given } = expression;
+      const what =
+         given === undefined
+            ? "a raw SQL expression"
+            : `the default of given '${given}'`;
+      const fix =
+         given === undefined
+            ? ""
+            : ` A given's default is read as DuckDB SQL in every file that ` +
+              `reads a DuckDB source. If it is written for another database, ` +
+              `move the given to a file that reads no DuckDB source, itself ` +
+              `or through an import.`;
+      const shown = textOfExpression(fragments, argCount, " ? ");
+      const tolerated = await toleratedExpression(expression, held);
+      if (tolerated) {
+         options.warn?.(tolerated);
+         continue;
+      }
       if (containsStatementSeparator(fragments.join(""))) {
-         separator("a raw SQL expression");
+         separator(what, fix);
          continue;
       }
       const name = introspectionIn(
          fragments.join(" "),
-         (await serializeSQL(`SELECT ${fragments.join(" NULL ")}`)).statements,
+         (await serializeSQL(selectOfExpression(fragments, argCount)))
+            .statements,
       );
       if (name) {
-         introspection("a raw SQL expression", name);
+         introspection(what, name, fix);
       } else if (
          !(await expressionReadsArgumentsAsValues(fragments, argCount))
       ) {
-         refuse("a raw SQL expression", `SELECT ${shown}`);
+         refuse(what, `SELECT ${shown}`, fix);
       }
    }
    for (const sql of sqlSources) {
@@ -1937,6 +2127,53 @@ export async function authorSqlRefusals(
    return refusals;
 }
 
+/** A raw SQL expression that loads with a warning ({@link toleratedExpression}). */
+export interface AuthorSqlWarning {
+   code: "raw-sql-minus-before-argument";
+   message: string;
+   at?: NonNullable<AuthorSqlExpression["inQuery"]>["at"];
+}
+
+/**
+ * The warning for a raw SQL expression in a model-level query that has a `-`
+ * directly before an argument, or undefined when it is judged as one in a
+ * source is. The minus must be all that is wrong with it, and no connection it
+ * runs on `held` to a managed scope. It reads as one expression because Malloy
+ * writes a negative argument in brackets, so no value makes the minus a
+ * comment (pinned in author_sql_places.spec.ts).
+ */
+async function toleratedExpression(
+   { fragments, argCount, inQuery }: AuthorSqlExpression,
+   held: (connection: string) => Promise<boolean>,
+): Promise<AuthorSqlWarning | undefined> {
+   const minus = fragments.some((f, i) => i < argCount && f.endsWith("-"));
+   if (!inQuery || !minus) return undefined;
+   if (
+      containsStatementSeparator(fragments.join("")) ||
+      introspectionIn(
+         fragments.join(" "),
+         (await serializeSQL(selectOfExpression(fragments, argCount)))
+            .statements,
+      ) ||
+      !(await expressionReadsArgumentsAsValues(fragments, argCount, "read"))
+   ) {
+      return undefined;
+   }
+   for (const connection of inQuery.connections) {
+      if (await held(connection)) return undefined;
+   }
+   const text = textOfExpression(fragments, argCount, " ? ").trim();
+   const shown = text.length > 120 ? `${text.slice(0, 117)}...` : text;
+   return {
+      code: "raw-sql-minus-before-argument",
+      at: inQuery.at,
+      message:
+         `a raw SQL expression in a query has a minus directly before an ` +
+         `argument: ${shown}. In a dimension it would not load. Fix: put a ` +
+         `space after the minus, or the argument in brackets.`,
+   };
+}
+
 /** Whether DuckDB's parser reads `sql` as exactly one SELECT. */
 async function isOneSelect(sql: string): Promise<boolean> {
    const parsed = await serializeSQL(sql);
@@ -1956,6 +2193,7 @@ async function isOneSelect(sql: string): Promise<boolean> {
 async function expressionReadsArgumentsAsValues(
    fragments: string[],
    argCount: number,
+   minusBeforeArgument: "refused" | "read" = "refused",
 ): Promise<boolean> {
    const nonce = randomBytes(8).toString("hex");
    if (fragments.some((fragment) => fragment.includes(nonce))) return false;
@@ -1963,12 +2201,21 @@ async function expressionReadsArgumentsAsValues(
    let text = "";
    for (let index = 0; index < Math.max(fragments.length, argCount); index++) {
       const fragment = index < fragments.length ? fragments[index] : "";
-      if (index < argCount && /-$/.test(fragment)) return false;
+      if (
+         index < argCount &&
+         minusBeforeArgument === "refused" &&
+         /-$/.test(fragment)
+      ) {
+         return false;
+      }
       text += fragment;
       if (index < argCount) text += placeholder(index);
    }
    const parsed = await serializeSQL(`SELECT ${text}`);
    if (parsed.error || parsed.statements?.length !== 1) return false;
+   // Malloy writes more SQL after the text on its last line, another raw SQL
+   // expression's too, so the text may not end inside a comment.
+   if (!(await isOneSelect(`SELECT (${text})`))) return false;
    const counts = new Map<string, number>();
    const walk = (node: unknown): void => {
       if (node === null || typeof node !== "object") return;

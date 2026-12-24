@@ -13,7 +13,7 @@ it is in no rate and makes no regression.
 """
 from __future__ import annotations
 
-from typing import Iterable
+from typing import Any, Iterable
 
 from boxes import score_rules
 from boxes.score_rules import RIGHT_OUTCOMES, outcome  # noqa: F401  (Score owns pass, fail or neither)
@@ -112,6 +112,16 @@ def went_neither(base: Tally, cand: Tally) -> bool:
     tries, and is not a regression: not a loss, but the edit made a sure
     answer unsure, which asks for a written reason."""
     return stable_pass(base) and not regression(base, cand) and neither(cand) >= REGRESSION_FAILS
+
+
+# Why a question of a check is in none of its counts: both runs answered it, and by the check its golden could no
+# longer be scored (it was sent to review, say). The Comparison sets it aside with these words.
+GOLDEN_GONE = "its golden can no longer be scored"
+
+
+def left_out(items: Iterable[dict[str, Any]]) -> set[str]:
+    """The questions a stored Comparison's items set aside for GOLDEN_GONE."""
+    return {i["qid"] for i in items if i.get("why") == GOLDEN_GONE}
 
 
 def set_aside(sources: dict[str, str | None], moved_sources: Iterable[str]) -> list[str]:

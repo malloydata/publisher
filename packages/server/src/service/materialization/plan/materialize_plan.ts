@@ -97,6 +97,7 @@ import {
 } from "../domain/table_plans";
 import {
    optsOutOwn,
+   readsInATimeZone,
    UPSTREAM_TABLE_UNUSABLE_REASON,
 } from "./downstream_upstreams";
 import {
@@ -1848,9 +1849,16 @@ export function planModelMaterialize(
             : [[r.sourceID, { name: r.sourceName, why }] as const];
       }),
    );
-   const chained = chainExtensionTables(plans, map, unbuilt);
+   const zoned = new Set(
+      plans.flatMap((p) =>
+         readsInATimeZone(map.node(p.sourceID)?.def, { contents }, map)
+            ? [p.sourceID]
+            : [],
+      ),
+   );
+   const chained = chainExtensionTables(plans, map, zoned, unbuilt);
    refused.push(...chained.refused);
-   recordJoinedStored(chained.plans, map);
+   recordJoinedStored(chained.plans, map, zoned);
    const cycles = storedJoinCycleRefusals(chained.plans);
    refused.push(...cycles);
    const onCycle = new Set(cycles.map((r) => r.sourceID));
@@ -2811,6 +2819,8 @@ const INCREMENTAL_KEYS = ["refresh", "watermark", "merge_key", "lookback"];
 function chainExtensionTables(
    plans: MaterializePlan[],
    map: SourceMap,
+   /** The sources that read the original data, never a parent's table. */
+   zoned: ReadonlySet<string>,
    /**
     * The `#(materialize)` sources refused for an unbound parameter or an
     * unkeyable build, by sourceID, with why: no table is built for one, so
@@ -2849,6 +2859,10 @@ function chainExtensionTables(
             !("refuse" in verdict) &&
             !verdict.link.leftOutParentTerms?.length
          ) {
+            if (zoned.has(plan.sourceID)) {
+               plan.readsOriginals = true;
+               continue;
+            }
             plan.buildsOver = {
                sourceID: over.sourceID,
                sourceName: over.sourceName,
@@ -2901,6 +2915,10 @@ function chainExtensionTables(
          refused.push(
             extensionRefusal(plan, parent.sourceName, verdict.refuse),
          );
+         continue;
+      }
+      if (zoned.has(plan.sourceID)) {
+         plan.readsOriginals = true;
          continue;
       }
       plan.buildsOver = {
@@ -2960,12 +2978,21 @@ const MAX_JOIN_DEPTH = 16;
  * own build, so no edge of it (build_plan.ts). Each is declared before the
  * source, as Malloy requires, so carrying one closes no cycle.
  */
-function recordJoinedStored(plans: MaterializePlan[], map: SourceMap): void {
+function recordJoinedStored(
+   plans: MaterializePlan[],
+   map: SourceMap,
+   zoned: ReadonlySet<string>,
+): void {
    const byID = new Map(plans.map((p) => [p.sourceID, p]));
    for (const plan of plans) {
       delete plan.joinedStored;
       const sides = joinedSidesOf(plan, map, byID);
-      if (sides.length > 0) plan.joinedStored = sides;
+      if (sides.length === 0) continue;
+      if (zoned.has(plan.sourceID)) {
+         if (sides.some((j) => !j.carried)) plan.readsOriginals = true;
+         continue;
+      }
+      plan.joinedStored = sides;
    }
 }
 
@@ -2983,6 +3010,11 @@ export function withCrossFileJoinedStored(
    plans: readonly MaterializePlan[],
    map: SourceMap,
    foreign: ReadonlyMap<string, { plan: MaterializePlan; modelFile: string }>,
+   /** Whether a plan with those sides reads the original data ({@link readsInATimeZone}). */
+   zoned: (
+      plan: MaterializePlan,
+      sides: readonly JoinedStoredSide[],
+   ) => boolean = () => false,
 ): MaterializePlan[] {
    const byID = new Map<string, MaterializePlan>([
       ...[...foreign].map(([id, f]) => [id, f.plan] as const),
@@ -2992,8 +3024,42 @@ export function withCrossFileJoinedStored(
    return plans.map((plan) => {
       const sides = joinedSidesOf(plan, map, byID, fileOf);
       if (!sides.some((j) => j.crossFile)) return plan;
+      if (zoned(plan, sides)) {
+         return sides.some((j) => !j.carried) ? overOriginals(plan) : plan;
+      }
       return { ...plan, joinedStored: sides };
    });
+}
+
+/** `plan`, building from the original data: no link to a stored table. */
+function overOriginals(plan: MaterializePlan): MaterializePlan {
+   const { buildsOver: _over, joinedStored: _joined, ...rest } = plan;
+   return { ...rest, readsOriginals: true };
+}
+
+/**
+ * `plans` with each that builds over one of them that reads the original
+ * data reading it too, through a chain of any length: its parent's address
+ * moved, and so must its own. Only a plan marked for what another file holds
+ * leaves one unmarked, since in one file a source reaches every zone the
+ * source beneath it does.
+ */
+export function withOriginalsPassedOn(
+   plans: readonly MaterializePlan[],
+): MaterializePlan[] {
+   const marked = new Set(
+      plans.flatMap((p) => (p.readsOriginals ? [p.sourceID] : [])),
+   );
+   const over = (p: MaterializePlan) =>
+      (p.buildsOver !== undefined && marked.has(p.buildsOver.sourceID)) ||
+      !!p.joinedStored?.some((j) => !j.carried && marked.has(j.sourceID));
+   for (let size = -1; size !== marked.size; ) {
+      size = marked.size;
+      for (const p of plans) if (over(p)) marked.add(p.sourceID);
+   }
+   return plans.map((p) =>
+      marked.has(p.sourceID) && !p.readsOriginals ? overOriginals(p) : p,
+   );
 }
 
 /**
@@ -3696,7 +3762,7 @@ export function crossFileEntries(
       declaresMaterialize(map, contents, sourceID);
    const out: ReturnType<typeof crossFileEntries> = [];
    for (const plan of plans) {
-      if (plan.buildsOver) continue;
+      if (plan.buildsOver || plan.readsOriginals) continue;
       const own = declarationOfID(plan.sourceID);
       if (!own) continue;
       // A `#@ persist` source is its own build (see chainExtensionTables): it

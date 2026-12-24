@@ -8,6 +8,7 @@ import * as os from "os";
 import * as path from "path";
 import { EnvironmentStore } from "./environment_store";
 import { parseEnvironmentName } from "../core/identity";
+import { VersionService } from "../versions/version_service";
 import { VersionStore } from "../versions/version_store";
 import { EnvironmentRepository } from "../../storage/duckdb/EnvironmentRepository";
 import { PackageRepository } from "../../storage/duckdb/PackageRepository";
@@ -127,10 +128,16 @@ async function publish(
    );
 }
 
-/** Stop cleanly and boot again: the boot is not refused. */
-async function expectNextBootServes(): Promise<void> {
+/**
+ * Stop cleanly and boot again: the boot is not refused. `logReplayed`: it
+ * opens as after a crash ({@link nextOpenReplaysTheLog}).
+ */
+async function expectNextBootServes(
+   options: { logReplayed?: boolean } = {},
+): Promise<void> {
    restoreSpies();
    await closeStore();
+   if (options.logReplayed) nextOpenReplaysTheLog();
    const s = await boot();
    expect(s.storeRowsMissing).toBeUndefined();
    const status = await s.getStatus();
@@ -340,6 +347,19 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
             if (String(target).startsWith(sales)) return;
             return rm(target, options);
          }) as typeof fs.promises.rm),
+      );
+      // Nor move it aside, which removePackage tries first.
+      const rename = fs.promises.rename;
+      spy(
+         spyOn(fs.promises, "rename").mockImplementation((async (
+            from: fs.PathLike,
+            to: fs.PathLike,
+         ) => {
+            if (String(from) === sales) {
+               throw Object.assign(new Error("busy"), { code: "EBUSY" });
+            }
+            return rename(from, to);
+         }) as typeof fs.promises.rename),
       );
       const first = await boot();
       expect(first.storeRowsMissing).toBeUndefined();
@@ -1492,5 +1512,115 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
       await closeStore();
       await boot();
       expect(await listed()).toEqual(["sales"]);
+   }, 60_000);
+
+   // The locks are released: what follows takes the package's lock again.
+   async function deleteStoppedPastItsLocks(
+      environment: Environment,
+      name: string,
+   ): Promise<void> {
+      const stopped = spyOn(
+         VersionService.prototype as unknown as {
+            finishPackageRemoval(): Promise<boolean>;
+         },
+         "finishPackageRemoval",
+      ).mockRejectedValue(new Error("the process died here"));
+      try {
+         await expect(
+            environment.getVersionService()!.deleteVersion(name, "1.0.0"),
+         ).rejects.toThrow("the process died here");
+      } finally {
+         stopped.mockRestore();
+      }
+   }
+
+   for (const [names, logReplayed] of [
+      [["sales"], false],
+      [["sales"], true],
+      [["sales", "orders"], false],
+      [["sales", "orders"], true],
+   ] as const) {
+      it(`${names.length === 1 ? "a last version's delete" : "two last versions' deletes"} stopped once the locks are released, ${logReplayed ? "the log replayed" : "stopped cleanly"}`, async () => {
+         const { environment } = await firstBoot();
+         for (const name of names) await publish(environment, name, "1.0.0");
+         for (const name of names) {
+            await deleteStoppedPastItsLocks(environment, name);
+         }
+
+         await expectNextBootServes({ logReplayed });
+         for (const name of names) {
+            expect(fs.existsSync(path.join(environmentDir(), name))).toBe(
+               false,
+            );
+         }
+      }, 60_000);
+   }
+
+   it("a last version's delete cut between its rows and its folder, the log replayed", async () => {
+      const { environment } = await firstBoot();
+      await publish(environment, "sales", "1.0.0");
+      spy(
+         spyOn(VersionStore.prototype, "removePackage").mockRejectedValue(
+            new Error("the process died here"),
+         ),
+      );
+      await expect(
+         environment.getVersionService()!.deleteVersion("sales", "1.0.0"),
+      ).rejects.toThrow("the process died here");
+
+      await expectNextBootServes({ logReplayed: true });
+      expect(fs.existsSync(path.join(environmentDir(), "sales"))).toBe(false);
+   }, 60_000);
+
+   it("a stopped last version's delete, then a publish of another version", async () => {
+      const { environment } = await firstBoot();
+      await publish(environment, "sales", "1.0.0");
+      await deleteStoppedPastItsLocks(environment, "sales");
+      await publish(environment, "sales", "2.0.0");
+
+      await expectNextBootServes();
+      expect(fs.readdirSync(path.join(environmentDir(), "sales"))).toEqual([
+         "2.0.0",
+      ]);
+   }, 60_000);
+
+   it("a last version deleted while a publish that is then refused ran, cut before the package's folder is removed", async () => {
+      const { environment } = await firstBoot();
+      await publish(environment, "sales", "1.0.0");
+      let reached!: () => void;
+      let release!: () => void;
+      const publishing = new Promise<void>((resolve) => (reached = resolve));
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      spy(
+         spyOn(VersionStore.prototype, "markCommitting").mockImplementation(
+            async () => {
+               reached();
+               await gate;
+               throw new Error("refused");
+            },
+         ),
+      );
+      const refused = publish(environment, "sales", "2.0.0").catch(
+         (error: Error) => error.message,
+      );
+      await publishing;
+      // The package stays for that publish, which removes it when it ends.
+      const { packageRemoved } = await environment
+         .getVersionService()!
+         .deleteVersion("sales", "1.0.0");
+      expect(packageRemoved).toBe(false);
+      const removePackage = spy(
+         spyOn(VersionStore.prototype, "removePackage").mockRejectedValue(
+            new Error("the process died here"),
+         ),
+      );
+      release();
+      expect(await refused).toBe("refused");
+      expect(removePackage).toHaveBeenCalled();
+      // Its row is gone, so an empty folder left here would be published
+      // again if the config named the package (#3092).
+      expect(fs.existsSync(path.join(environmentDir(), "sales"))).toBe(false);
+
+      await expectNextBootServes();
    }, 60_000);
 });

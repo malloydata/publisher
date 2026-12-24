@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// The Linux check before the 0.30.0 plan's M4: does a budget on loaded
+// The Linux check before the 0.31.0 plan's M4: does a budget on loaded
 // versions (packageLoad.loadedVersionsMaxBytes, D27) keep the process where the
 // estimate says? fleet.ts's M0 probe measured what a version costs while a
 // server fills up, on macOS. This measures, on the system it runs on:

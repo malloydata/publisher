@@ -140,6 +140,21 @@ class PerDay(unittest.TestCase):
         self.assertEqual((code, got), (2, []))
         self.assertIn("Fix: pass --days", err)
 
+    def test_given_fills_the_lines_that_have_none_and_says_how_many(self):
+        rows = [{**self.ROW, "at": "2026-11-01T10:00:00Z"},
+                {**self.ROW, "query": "run: a -> c", "givens": {"REGION": "US"}},
+                {**self.ROW, "query": "run: a -> d"}]
+        code, got, err = self.run_main(rows, "--given", "REGION=EU", "--given", "YEAR=2026")
+        self.assertEqual(code, 0)
+        self.assertEqual({w["query"]: w["givens"] for w in got},
+                         {"run: a -> b": {"REGION": "EU", "YEAR": 2026}, "run: a -> c": {"REGION": "US"},
+                          "run: a -> d": {"REGION": "EU", "YEAR": 2026}})
+        self.assertNotIn("given_here", got[0])
+        self.assertIn("--given REGION, YEAR was given to 2 of 3 lines", err)
+        code, got, err = self.run_main(rows, "--given", "EU")
+        self.assertEqual((code, got), (2, []))
+        self.assertIn("expected NAME=VALUE", err)
+
     def test_a_refused_row_is_left_out_and_said(self):
         rows = [{**self.ROW, "at": "2026-11-01T10:00:00Z"},
                 {**self.ROW, "query": "run: s -> x", "outcome": "denied_filter", "status": 403},
@@ -171,6 +186,82 @@ class PerDay(unittest.TestCase):
         code, got, err = self.run_main(rows)
         self.assertEqual((code, got), (2, []))
         self.assertIn("Fix: add --environment e1", err)
+
+
+class ScheduledTests(unittest.TestCase):
+    """Every run counts. A likely test is marked only on evidence, and ranked down only when asked."""
+
+    run_main = PerDay.run_main
+
+    @staticmethod
+    def rows(query, minutes, callers=("ann", "bo", "cy"), **more):
+        """One run of `query` in a session of its own at each of `minutes`, the callers taking turns."""
+        return [{"query": query, "modelPath": "m", "package": "p", "session": f"{query}{i}", "question": f"About {query}?",
+                 "caller": callers[i % len(callers)], "at": 1_796_083_200 + 60 * m, **more}
+                for i, m in enumerate(minutes)]
+
+    UNEVEN = (0, 7, 9, 31, 90, 92, 140, 300)
+    PEOPLE = rows("run: o -> top", (3, 50, 61))
+
+    def lines(self, rows, *flags):
+        rc, out, err = self.run_main(rows, "--days", "1", *flags)
+        self.assertEqual(rc, 0)
+        return out, {w["query"]: w for w in out}, err
+
+    def test_a_popular_question_keeps_its_full_count_and_its_rank(self):
+        """200 sessions of a heavy query were weighed as one run of it."""
+        popular = self.rows("run: t -> heavy", [i * i % 1439 for i in range(200)])
+        out, by, err = self.lines(self.PEOPLE + popular)
+        self.assertEqual([w["query"] for w in out], ["run: t -> heavy", "run: o -> top"])
+        w = out[0]
+        self.assertEqual((w["group"], w["count"], w["runs"], w["sessions"]), ("asked", 200.0, 200, 200))
+        self.assertNotIn("count_once", w)
+        self.assertNotIn("scheduled test", err)
+        # `once` weighs only a likely test, so popular stays popular there too.
+        self.assertEqual(self.lines(self.PEOPLE + popular, "--likely-tests", "once")[0], out)
+
+    def test_each_kind_of_evidence_marks_a_likely_test_and_shows_both_counts(self):
+        q = "run: t -> up"
+        for rows, flags, why in (
+                (self.rows(q, self.UNEVEN, ("probe",)), (), "one caller asks it every time"),
+                # Two people ask it too, so only the timer's own runs come at even times.
+                (self.rows(q, [60 * i + i % 2 for i in range(8)], ("probe",)) + self.rows(q, (5, 70), ("ann", "bo"),
+                 surface="ai"), (), "it comes at near-even times"),
+                (self.rows(q, [60 * i for i in range(8)], ("",)), (), "it comes at near-even times"),
+                (self.rows(q, self.UNEVEN[:2], ("probe",)), ("--test-caller", "probe"), "its caller is named a test"),
+                (self.rows(q, self.UNEVEN[:2], ("probe",), surface="report"), ("--test-caller", "probe"),
+                 "its caller is named a test")):
+            with self.subTest(why=why, rows=len(rows)):
+                out, _, err = self.lines(self.PEOPLE + rows, *flags)
+                [w] = [w for w in out if w["group"] == "likely_test"]
+                n = len([r for r in rows if r["caller"] in ("probe", "")])
+                self.assertEqual((w["why_test"], w["count"], w["runs"], w["count_once"]), (why, float(n), n, 1.0))
+                self.assertIn(why, err)
+                self.assertIn(f"{n} of the {len(self.PEOPLE + rows)} runs, 1 counted as one session each", err)
+                self.assertNotIn("probe", json.dumps(out))
+                self.assertNotIn("About", json.dumps(out))
+
+    def test_asked_for_a_likely_test_is_ranked_as_one_session(self):
+        rows = self.PEOPLE + self.rows("run: t -> up", self.UNEVEN, ("probe",))
+        out, _, _ = self.lines(rows)
+        self.assertEqual([w["query"] for w in out], ["run: t -> up", "run: o -> top"])
+        out, by, _ = self.lines(rows, "--likely-tests", "once")
+        self.assertEqual([w["query"] for w in out], ["run: o -> top", "run: t -> up"])
+        self.assertEqual((by["run: t -> up"]["count"], by["run: t -> up"]["runs"]), (1.0, 8))
+
+    def test_no_evidence_marks_nothing(self):
+        q = "run: t -> up"
+        for name, rows in (("a log that names one caller", self.rows(q, self.UNEVEN, ("app",))),
+                           ("too few sessions", self.PEOPLE + self.rows(q, (0, 60, 120, 180), ("probe",))),
+                           ("tiles refresh on a timer", self.PEOPLE + [
+                               *self.rows(q, range(0, 480, 60), ("app",), surface="dashboard"),
+                               *self.rows(q + "2", range(0, 480, 60), ("app",), surface="report")]),
+                           ("no sessions", [{k: v for k, v in r.items() if k != "session"}
+                                            for r in self.rows(q, range(0, 480, 60))])):
+            with self.subTest(name):
+                out, by, _ = self.lines(rows)
+                self.assertFalse([w for w in out if w.get("group") == "likely_test"])
+                self.assertEqual(by[q]["count"], float(len([r for r in rows if r["query"] == q])))
 
 
 class Rows(unittest.TestCase):

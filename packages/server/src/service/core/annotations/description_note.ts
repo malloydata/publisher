@@ -6,7 +6,7 @@
  * description of what it sits on, a given's helper text included, so the two
  * spellings a given's helper text used to take warn as
  * `description-deprecated`, each with the exact `#(doc)` line to write. They
- * are in use, so until 0.31.0 fails the load on them a given with no `#(doc)`
+ * are in use, so until 0.31.0 refuses a new publish with them a given with no `#(doc)`
  * still takes its helper text from them ({@link givenHelperText}):
  *
  *  - `#(description="…")`, an app route that never existed (Malloy reports a
@@ -21,6 +21,7 @@
 
 import type { DocumentLocation } from "@malloydata/malloy";
 import {
+   newPublishRefused,
    payloadsOnRoute,
    publisherRouteOf,
    type AnnotationFinding,
@@ -34,7 +35,8 @@ const DESCRIPTION_DEPRECATED_CODE = "description-deprecated";
 
 /** What every deprecated description spelling's warning says. */
 const DEPRECATED =
-   "is deprecated: a given's helper text is its `#(doc)`, the one description, and 0.31.0 fails the load on it";
+   "is deprecated: a given's helper text is its `#(doc)`, the one description; " +
+   newPublishRefused("0.31.0");
 
 /** The key a given's `#` control tag reads only until 0.31.0. */
 export const RETIRED_GIVEN_TAG_KEY = "description";

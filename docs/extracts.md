@@ -156,6 +156,9 @@ the managed connection has a readable schema named `<connection>`; a path that n
 is ambiguous in that way (`<connection>.<t>` where `<connection>` is also a readable schema) is
 refused.
 
+A reader compiles to a stable handle, and materialization decides which generation it is bound to
+([bindings](design/bindings.md)).
+
 A managed connection reads its catalog's `main`, the schemas its `readableSchemas` lists, and the
 `destinationSchema` of each storage destination over the same catalog, where Publisher writes
 extracts; all read-only. That is what its raw SQL routes read (below). Model text (a `.table()`
@@ -527,6 +530,8 @@ Origin rules the type mapping and the collation reads carry:
   build that meets a value outside BIGINT's signed 64-bit range, a digit past the microsecond, or an
   infinite date or timestamp fails with `extract-precision-lost`. Any other describer that types a
   column `HUGEINT` or `UHUGEINT` is refused (`extract-type-unmapped`, with a cast to `bigint`). A
+  `TIMESTAMPTZ_NS`, which DuckDB 2.0 reads from a Parquet file's nanosecond UTC timestamps, maps to
+  `TIMESTAMP WITH TIME ZONE` and is cut to the microsecond, as DuckDB 1.5 cut it on reading. A
   fixed-size array (DuckLake stores none), `BIT` and `BIGNUM` (a build cannot stage them) and
   `TIME WITH TIME ZONE` (DuckLake stores it normalized to UTC) are `extract-type-unmapped`, each
   with a cast to `VARCHAR`, as are `MAP`, `UNION`, `ENUM`, `BLOB` and `INTERVAL`.

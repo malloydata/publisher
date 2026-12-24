@@ -17,5 +17,205 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-09",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:32:03Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "8db784165c14b9cd",
+  "query": "run: observations -> { where: season = 2023 and species.common_name = 'Varied Thrush' and (country = 'US' or country = 'CA')\n aggregate: state_count }\n-> { select: `value` is `state_count` }",
+  "costUsd": 0.2325568,
+  "verdict": "confirmed",
+  "why": "Valid Varied Thrush rows in season 2023 fall in exactly 10 state or province codes: CA-AB, CA-BC, CA-MB, CA-ON, US-AK, US-CA, US-ID, US-MT, US-OR and US-WA. The name maps to one species code, no Varied Thrush row has a null location, and the dates fall within the season.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: lower(species.common_name) ~ '%varied thrush%', season = 2023; group_by: state_province, species.common_name, species_code, species.species_level_code; aggregate: n is count(), sites_n is site_count, d1 is observation_date.min(), d2 is observation_date.max(), birds_counted; order_by: state_province; limit: 150 }",
+    "shows": "A case-insensitive name match for season 2023, without the country filter, lists 10 distinct codes, all real US states or Canadian provinces with no XX or PM codes, and at least one valid bird in each.",
+    "rows": [
+     {
+      "state_province": "CA-AB",
+      "common_name": "Varied Thrush",
+      "species_code": "varthr",
+      "species_level_code": "varthr",
+      "n": 8,
+      "sites_n": 5,
+      "d1": "2024-03-21T00:00:00.000Z",
+      "d2": "2024-03-30T00:00:00.000Z",
+      "birds_counted": 11
+     },
+     {
+      "state_province": "CA-BC",
+      "common_name": "Varied Thrush",
+      "species_code": "varthr",
+      "species_level_code": "varthr",
+      "n": 1003,
+      "sites_n": 151,
+      "d1": "2023-11-01T00:00:00.000Z",
+      "d2": "2024-04-29T00:00:00.000Z",
+      "birds_counted": 1840
+     },
+     {
+      "state_province": "CA-MB",
+      "common_name": "Varied Thrush",
+      "species_code": "varthr",
+      "species_level_code": "varthr",
+      "n": 1,
+      "sites_n": 1,
+      "d1": "2024-02-12T00:00:00.000Z",
+      "d2": "2024-02-12T00:00:00.000Z",
+      "birds_counted": 1
+     },
+     {
+      "state_province": "CA-ON",
+      "common_name": "Varied Thrush",
+      "species_code": "varthr",
+      "species_level_code": "varthr",
+      "n": 1,
+      "sites_n": 1,
+      "d1": "2023-11-01T00:00:00.000Z",
+      "d2": "2023-11-01T00:00:00.000Z",
+      "birds_counted": 1
+     },
+     {
+      "state_province": "US-AK",
+      "common_name": "Varied Thrush",
+      "species_code": "varthr",
+      "species_level_code": "varthr",
+      "n": 32,
+      "sites_n": 9,
+      "d1": "2023-11-11T00:00:00.000Z",
+      "d2": "2024-04-29T00:00:00.000Z",
+      "birds_counted": 84
+     },
+     {
+      "state_province": "US-CA",
+      "common_name": "Varied Thrush",
+      "species_code": "varthr",
+      "species_level_code": "varthr",
+      "n": 58,
+      "sites_n": 25,
+      "d1": "2023-11-04T00:00:00.000Z",
+      "d2": "2024-04-28T00:00:00.000Z",
+      "birds_counted": 80
+     },
+     {
+      "state_province": "US-ID",
+      "common_name": "Varied Thrush",
+      "species_code": "varthr",
+      "species_level_code": "varthr",
+      "n": 3,
+      "sites_n": 2,
+      "d1": "2024-01-06T00:00:00.000Z",
+      "d2": "2024-02-17T00:00:00.000Z",
+      "birds_counted": 3
+     },
+     {
+      "state_province": "US-MT",
+      "common_name": "Varied Thrush",
+      "species_code": "varthr",
+      "species_level_code": "varthr",
+      "n": 4,
+      "sites_n": 2,
+      "d1": "2023-12-30T00:00:00.000Z",
+      "d2": "2024-01-14T00:00:00.000Z",
+      "birds_counted": 4
+     },
+     {
+      "state_province": "US-OR",
+      "common_name": "Varied Thrush",
+      "species_code": "varthr",
+      "species_level_code": "varthr",
+      "n": 1128,
+      "sites_n": 242,
+      "d1": "2023-11-01T00:00:00.000Z",
+      "d2": "2024-04-29T00:00:00.000Z",
+      "birds_counted": 2037
+     },
+     {
+      "state_province": "US-WA",
+      "common_name": "Varied Thrush",
+      "species_code": "varthr",
+      "species_level_code": "varthr",
+      "n": 1609,
+      "sites_n": 295,
+      "d1": "2023-11-01T00:00:00.000Z",
+      "d2": "2024-04-29T00:00:00.000Z",
+      "birds_counted": 2923
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: species -> { where: lower(common_name) ~ '%varied%' or lower(latin_name) ~ '%ixoreus%' or species_code ~ '%varthr%' or species_level_code ~ '%varthr%'; group_by: species_code, common_name, latin_name, species_level_code; aggregate: n is count() }",
+    "shows": "Varied Thrush has a single species code (varthr), listed once, with no subspecies or variant entries that the name filter would miss.",
+    "rows": [
+     {
+      "species_code": "varthr",
+      "common_name": "Varied Thrush",
+      "latin_name": "Ixoreus naevius",
+      "species_level_code": "varthr",
+      "n": 1
+     },
+     {
+      "species_code": "varbun",
+      "common_name": "Varied Bunting",
+      "latin_name": "Passerina versicolor",
+      "species_level_code": "varbun",
+      "n": 1
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: species_code ~ '%varthr%'; group_by: season, species_code; aggregate: n is count(), checklist_count, state_count, d1 is observation_date.min(), d2 is observation_date.max(), null_states is count() { where: state_province is null }; order_by: season }",
+    "shows": "Counting by species code instead of by name gives 10 states for season 2023, with 3,847 rows on 3,847 checklists (no duplicates), no null states, and dates from 2023-11-01 to 2024-04-29.",
+    "rows": [
+     {
+      "season": 2020,
+      "species_code": "varthr",
+      "n": 3326,
+      "checklist_count": 3326,
+      "state_count": 11,
+      "d1": "2020-11-14T00:00:00.000Z",
+      "d2": "2021-04-29T00:00:00.000Z",
+      "null_states": 0
+     },
+     {
+      "season": 2021,
+      "species_code": "varthr",
+      "n": 2965,
+      "checklist_count": 2965,
+      "state_count": 11,
+      "d1": "2021-11-13T00:00:00.000Z",
+      "d2": "2022-04-29T00:00:00.000Z",
+      "null_states": 0
+     },
+     {
+      "season": 2022,
+      "species_code": "varthr",
+      "n": 4492,
+      "checklist_count": 4492,
+      "state_count": 10,
+      "d1": "2022-11-01T00:00:00.000Z",
+      "d2": "2023-04-29T00:00:00.000Z",
+      "null_states": 0
+     },
+     {
+      "season": 2023,
+      "species_code": "varthr",
+      "n": 3847,
+      "checklist_count": 3847,
+      "state_count": 10,
+      "d1": "2023-11-01T00:00:00.000Z",
+      "d2": "2024-04-29T00:00:00.000Z",
+      "null_states": 0
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

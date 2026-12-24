@@ -61,9 +61,11 @@ diff needs ([Review depth](../../../docs/release-process.md#review-depth)).
    signals, file paths, links or locks ([For PR authors](../../../docs/release-process.md#for-pr-authors)).
    For an annotation- or API-surface change into a release branch, say whether the PR matches a plan
    the maintainer approved, naming the plan's row. Read the plan as merged on `main`, never as this PR
-   edits it; a patch's plan does not count. Anything outside it (a new name, code, field or
-   behavior) is a blocking finding until the maintainer answers
-   ([Annotation and API changes](../../../docs/release-process.md#annotation-and-api-changes)).
+   edits it; a patch's plan does not count. A breaking change outside it, or
+   any other change [the maintainer is asked about](../../../docs/release-process.md#what-the-agent-decides-and-what-it-asks)
+   that nobody asked about, is a blocking finding until the maintainer answers. The merge script cannot
+   see a design choice that shapes how the system works, so name any that was not agreed. When the body has a
+   `Design approved:` line, read that comment and say whether the PR is what it approves.
    For any change to stored state (`publisher.db` tables, columns, enum or status strings;
    materialization and extract state; manifests; files under `publisher_data`; stored codes), ask
    whether the previous release can read what this one writes; if not, the change must be staged
@@ -80,8 +82,8 @@ diff needs ([Review depth](../../../docs/release-process.md#review-depth)).
    specs, or you name each code change and why it only narrows behavior (it fails closed). A change
    to a gate's decision (what passes, holds or merges) always counts. Every round still gets its
    delta review, and every delta summary classifies it in one line: `Round counts: yes|no (<why>)`;
-   a `no` lists the code changes it relies on. A security-path PR and a PR that loosens a gate still
-   go to the maintainer at the end, however their rounds count.
+   a `no` lists the code changes it relies on. A PR that loosens a gate still
+   goes to the maintainer at the end, however its rounds count.
 
 ## Report
 
@@ -97,12 +99,13 @@ self-reported): in a scratch worktree of the head you reviewed (`git worktree ad
 touched files, and the specs for what changed (not the full suites, which run on the branch). Run
 them as `node scripts/release/review-tier.mjs <base>..<head> --run` in that worktree: it derives the
 list from the diff (drift, typecheck and lint; the specs the diff touches; each changed module's
-own spec; the specs importing a changed module, one hop out) and prints the result block,
+own spec; the specs importing a changed module, one hop out, or for a golden spec through its test helpers) and prints the result block,
 `<!-- review: pass @<full head sha> tier: <tier> checks: drift=pass,typecheck=pass,lint=pass,spec:<path>=pass -->`.
 The block names the head by its full 40-character sha, as printed: a shorter prefix reads as a fail. The block is your run, never the author's claim: do not accept one the author pasted. Put the block in your report, as printed, with `fail` in place of `pass` while a major finding
 remains. Only the maintainer's main session posts it on the PR, as the end of your verdict's
 comment, as it alone posts approvals; you never post it, and neither does the agent that started
-you. It is the one marker `merge-when-green.mjs` needs to merge it, with no human approval. On a
+you. It is the one marker `merge-when-green.mjs` needs to merge it, unless
+[the maintainer is asked](../../../docs/release-process.md#what-the-agent-decides-and-what-it-asks). On a
 release-branch PR, posting the marker and marking the PR ready (`gh pr ready <pr>`) are one step,
 so a marked PR is never left as a draft.
 Adding a reviewer App as a poster later is one reviewed decision that changes these docs and the
@@ -111,9 +114,19 @@ again at the pinned sha, so a block with a check missing, added or not passed ho
 touches a security path needs the `security-review` skill's marker as well, from a different agent
 ([Security paths](../../../docs/release-process.md#security-paths)).
 
+For a PR that edits a file under `docs/plans/`, read each edit against
+[Plan edits](../../../docs/release-process.md#what-the-agent-decides-and-what-it-asks). When every one only
+records, end the marker with ` plan: records-only` (after the checks, before `-->`) and say why in your
+report. Otherwise leave the field out and name the row that changes, so the maintainer is asked.
+
+For a breaking PR whose body has `Design approved:` lines, end the marker with
+` design: <comment id>,<comment id>` (after `plan:`, one id per linked comment) only when the PR is what
+those comments approve. Otherwise leave the field out and say what differs, so the maintainer is asked.
+
 Never edit a comment that carries a marker to update it: post a new comment with the new block. The
-newest marker naming the head decides, and with the agent Apps on (`PUBLISHER_AGENT_IDENTITY=apps`)
-an edited comment counts for nothing, so an edited block is ignored, not updated.
+newest marker naming the head decides. An edited comment counts for nothing on a PR of ours into `main`,
+for `plan:` and `design:` anywhere, and everywhere with the agent Apps on
+(`PUBLISHER_AGENT_IDENTITY=apps`), so an edited block is ignored, not updated.
 
 ## When a review misses
 
@@ -150,8 +163,8 @@ a staged rollout, is what earns a role more trust (decided 2026-12-20).
 ## Decide, ask, never
 
 - **Decide:** whether a finding is real, its label, and whether a delta is trivial.
-- **Ask** (in the report, for the coordinator's digest): a finding that turns on public behavior,
-  public API shape, a removal, a security property or a consumer contract. Rules:
+- **Ask** (in the report, for the coordinator's digest): a finding that turns on something
+  the maintainer is asked about. Rules:
   [What the agent decides, and what it asks](../../../docs/release-process.md#what-the-agent-decides-and-what-it-asks).
 - **Never:** fix the code yourself, approve or merge, review a PR you wrote or helped write, or
   carry a conclusion from the author into your review.

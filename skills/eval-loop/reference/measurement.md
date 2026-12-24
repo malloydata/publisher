@@ -20,9 +20,10 @@ twice, compared with `scripts/flip_table.py`. Record it with the set in
   from another configuration has no claim on this one.
 - One A/A is one sample. It can show a band is too low, never that it is high
   enough: treat it as a floor.
-- For acceptance, the band is what untargeted flips must sit under. For
-  diagnosis, a question that fails in one A/A run and not the other is
-  unstable: a failure with a finding of its own (below), never luck.
+- The band never decides whether an edit is kept: that is `keep-rule.md`, and
+  its code reads no band. It tells you how far to trust a difference between
+  two runs. For diagnosis, a question that fails in one A/A run and not the
+  other is unstable: a failure with a finding of its own (below), never luck.
 - A band driven by the judge rereading an ambiguous rubric is the rubric's to
   fix. Sharpen those rubrics.
 
@@ -55,7 +56,7 @@ flaky half (eval-diagnose, "A question unstable across tries"). Sort each one:
 | Case | How you know | What to do |
 |---|---|---|
 | The golden is wrong | flip triage says `golden_wrong`, or the judge doubts the golden | start the repair agent (`repair-agent.md`) |
-| The judge grades it inconsistently | the judge check split on it: one answer got different verdicts across its 3 judgements | fix the rubric with evidence (below) |
+| The judge grades it inconsistently | the judge check split on it: one answer got different verdicts when it was judged again | fix the rubric with evidence (below) |
 | The model is ambiguous | the two answers took different readings: two measures both fit, an undocumented convention, an open period or population | diagnose it and make it a target |
 
 The third case is the common one. Do not drop the question, reword it or lower
@@ -72,8 +73,10 @@ You, the conductor. `R` does the first pass:
    `run_failed`, `answerer_slip`) and the reading it turned on (period,
    population, measure, grain and others). `run_failed` is read from the run's
    own record, never from the triage agent.
-2. `R judge-check` judges every answer 3 times, then prints one line per
-   unstable question, naming its case and the next step.
+2. `R judge-check` judges a sample of the answers again
+   (`checking-the-judge.md` has how many), then prints one line per unstable
+   working question, naming its case and the next step, and one line that
+   counts the held-out ones.
 
 The order `R` applies, first match wins:
 
@@ -92,21 +95,25 @@ for any unstable question.
 
 ### Fixing a rubric the judge split on
 
-The judge read one answer three times and could not agree with itself, so the
-rubric is the problem. Read the answer, the rubric and the golden; name the
-clause the judge read two ways; rewrite it so one reading is plainly right,
-keeping the golden's value; name the wrong answers the new rubric must still
-fail (`R repair --still-wrong`, `repair-agent.md`). Never reword the question.
+The judge read one answer more than once and could not agree with itself, so
+the rubric is the problem. Read the answer, the rubric and the golden; name
+the clause the judge read two ways; rewrite it so one reading is plainly
+right, keeping the golden's value; name the wrong answers the new rubric must
+still fail (`R repair --still-wrong`, `repair-agent.md`). Never reword the
+question.
 
 ### Held-out questions
 
 A holdout or test question that changes result is never diagnosed: the loop
 must not read its answer, golden or failure. Its coverage is checked from tags
-only. After every check, `R check` prints for each held-out question that
-failed on either run the working questions that share its patterns, and each
-pair of its patterns no working question has, with the fix "add a working
-question on A + B" (`sizing-a-set.md`, "Growing a set from the model's
-surface"). The set audit refuses a set with such a pair before the next run.
+only, before a run and whatever passed: the set audit lists each held-out
+pattern and pair of patterns no working question has, with the fix "add a
+working question on A + B" (`sizing-a-set.md`, "Growing a set from the model's
+surface"), and refuses the set until it is fixed. After every check, `R check`
+prints how many held-out questions failed on either run and nothing else: a
+failed question's patterns can say which it is. Flip triage, `flip_table.py`,
+`R judge-check`, `R decide` and diagnose count them too, and name none. Which
+held-out question failed, passed or changed is for a person to look up.
 
 ## Voided answers
 
@@ -136,12 +143,19 @@ answers are answered again, never written off:
 4. A run with more than `VOID_SHARE_LIMIT` of its answers voided is refused,
    and not recovered. That is a broken harness, not a measurement.
 
+An **unfinished** answer is not voided. The agent wrote nothing but promises to
+answer, with nothing outside it to blame. An answer with any other sentence in
+it, before the promise too, goes to the judge. It gets the same one
+second attempt, on every run, and unfinished again it counts as not right, under
+its own tag and apart from the model's failures.
+
 **The run's status** (`measure_rules.run_status`, written to `run.json`):
 
 - `aborted`: the runner stopped before trying every answer: four answers in a
   row failed, ran out of turns or found the server dead
   (`ABORT_AFTER_IN_A_ROW`, reason `four_strikes`), the cost cap was reached
-  (`max_cost`), or a sign-in was refused.
+  (`max_cost`), the served model changed (`model_moved`), or a sign-in was
+  refused.
 - `incomplete`: every answer was tried and the result still cannot be used:
   the package version moved during the run, more than `VOID_SHARE_LIMIT` (half)
   of the answers are void (an answer the judge could not judge counts as void
@@ -244,15 +258,17 @@ to be quoted.
 
 A fix that repairs three cases on a 49-case set moves the total by less than
 the A/A band, so a set-total comparison reads it as no effect. For a narrow
-fix use `scripts/flip_table.py --targets --noise-band`:
+fix look at the cases it aimed at with `scripts/flip_table.py --targets
+--noise-band`. This is a look, not the decision: the script only prints
+advice. `keep-rule.md` decides, through `R decide` or `eval.py accept`.
 
 1. **Name the cases before the run,** from the stable failures of the A/A,
    never from one run.
 2. The targeted cases were failing, now pass, and none of them broke.
-3. The untargeted flips sit at or below the A/A band. Above it, investigate
-   before accepting.
+3. The untargeted flips sit at or below the A/A band. Above it, find out why
+   before you trust the comparison.
 4. **Run the post-edit arm twice and pass both** (`--b --b2`). An untargeted
-   case that breaks in both post arms is a real regression however small the
+   case that breaks in both post arms is worth reading however small the
    count. A correct new entity can pull a neighbouring question onto the wrong
    measure.
 

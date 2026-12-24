@@ -55,7 +55,8 @@ The tree is Server root → Environment → Package → Version → Copy
 `LEGAL_FROM`. The resident copy of a version is held by `VersionCache` (`versions/version_cache.ts`),
 not by the slot.
 
-The rest of the model, each with its own README: binding (`environment/binding/`), inputs and their
+The rest of the model, each with its own README: binding (`environment/binding/`, by the rule in
+[`docs/design/bindings.md`](../../../../docs/design/bindings.md)), inputs and their
 contracts (`inputs/`, [`docs/inputs.md`](../../../../docs/inputs.md)), stored tables and extracts
 (`materialization/`, `extracts/`, [`docs/materialization.md`](../../../../docs/materialization.md),
 [`docs/extracts.md`](../../../../docs/extracts.md)), access control (`governance/`), database sessions
@@ -121,6 +122,7 @@ what it guards, taken with `run(fn)` or `acquire()`, nesting by hand in rank ord
 | `tableName`        |   60 | `materialization/run/table_ownership.ts`, keyed              |
 | `themeStore`       |   85 | `server_root/theme_store.ts`                                 |
 | `duckdbInstance`   |   93 | `duckdb/duckdb_lockdown.ts`, keyed by instance               |
+| `duckdbSetup`      |   94 | `duckdb/duckdb_instance_sharing.ts`, keyed by instance       |
 | `storeConn`        |   95 | the store's DuckDB and Postgres drivers (`../storage/`)      |
 | `statementGate`    |   96 | `duckdb/duckdb_statement_gate.ts`                            |
 

@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// The memory cost of a loaded version: the 0.30.0 plan's M0 measurement
+// The memory cost of a loaded version: the 0.31.0 plan's M0 measurement
 // (issue #2454, "Measure first"), under Bun. One package is published as V
 // versions, the server is restarted warm, and versions are loaded one by one;
 // at each step (1, 10, 50, 100 …) the runner records RSS, heap and external

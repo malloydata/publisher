@@ -13,11 +13,12 @@
 // last run, so a merge need not have a run of its own. The watcher walks the
 // branch's first-parent history from the tip (each PR's squash and each
 // sync merge is one commit there) and reads each commit's checks; a
-// cancelled or skipped check is no verdict. A failed check of a workflow
-// whose newest run on the branch failed is held against each newer merge that
-// did not run it (a path-filtered suite: connection integration, main thread,
-// store migrations, skills), until it reports again. The newest commit whose
-// checks finished decides the state:
+// cancelled or skipped check is no verdict, and a platform roll-up that failed
+// only for want of Mac machines is no failure (macsNeverStarted). A failed
+// check of a workflow whose newest run on the branch failed is held against
+// each newer merge that did not run it (a path-filtered suite: connection
+// integration, main thread, store migrations, skills), until it reports again.
+// The newest commit whose checks finished decides the state:
 //
 //   green    every check on it passed;
 //   red      one failed (a failed check being re-run still counts as failed).
@@ -80,13 +81,14 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import { releaseMinor } from "./markers.mjs";
+import { PLATFORM_CHECK, releaseMinor } from "./markers.mjs";
 import {
   ghRun,
   isGitTransient,
   isTransient,
   TransientError,
 } from "./required-checks.mjs";
+import { isMacJob, neverStarted, runJobs } from "./unavailable-macs.mjs";
 import { fromCheckRun, fromStatus, newestByName } from "./watch-ci.mjs";
 
 /** Minutes from the culprit being named in which a fix-forward PR may land, before the revert. */
@@ -153,13 +155,18 @@ export const PATH_FILTERED_WORKFLOWS = [
  * that passed with that job skipped (cross-platform-nightly on a merge that is
  * not sensitive) says nothing about the suite: no verdict.
  */
-const SUITE_JOB = { "cross-platform-nightly.yml": "Cross Platform Tests" };
+export const SUITE_JOB = {
+  "cross-platform-nightly.yml": "Cross Platform Tests",
+};
 
 /** Minutes merges stay held (`held`) before the watcher opens an issue. */
 export const HELD_POST_MINUTES = 60;
 
 /** How far back the walk reaches for a held red before it holds without one. */
 export const HELD_REACH = 100;
+
+/** How many of a suite's runs are read for its jobs' last results before merges are held. */
+export const SUITE_RUNS_READ = 100;
 
 export const EXIT = { green: 0, red: 1, pending: 2, error: 3 };
 
@@ -227,9 +234,74 @@ export function withFirstFailure(runs) {
   }));
 }
 
+/**
+ * Whether a workflow run belongs to a pull request, not to the branch. The open
+ * landing PR's head is the branch's tip, so the PR's runs report on the same
+ * commit, and some fail there by design (build.yml, "The upgrade guide
+ * entries"). CodeQL's default setup runs on a PR with the event `dynamic`, on
+ * the PR's ref.
+ */
+export const isPullRequestRun = (r) =>
+  String(r.event ?? "").startsWith("pull_request") ||
+  String(r.branch ?? "").startsWith("refs/pull/");
+
+/**
+ * Whether a run's platform roll-up failed only for want of Mac machines, from
+ * the jobs of all its attempts: beside the roll-up, every job whose newest
+ * attempt did not pass is a Mac job that never got a machine in any attempt it
+ * did not pass. So a Mac test that ran and failed counts even when its re-run
+ * got no machine, and so does any other job.
+ */
+export function macsNeverStarted(jobs) {
+  const byName = new Map();
+  for (const j of jobs)
+    if (j.name !== PLATFORM_CHECK)
+      byName.set(j.name, [...(byName.get(j.name) ?? []), j]);
+  const passed = (j) => ["success", "skipped"].includes(j.conclusion);
+  const missed = [...byName.values()].filter(
+    (of) =>
+      !passed(of.reduce((a, b) => (b.run_attempt > a.run_attempt ? b : a))),
+  );
+  return (
+    missed.length > 0 &&
+    missed.every((of) =>
+      of.every((j) => passed(j) || (isMacJob(j) && neverStarted(j))),
+    )
+  );
+}
+
+/**
+ * Each job's result in a run, by name, from the jobs of all its attempts: the
+ * newest attempt in which it ran to a pass or a failure (a time-out is one), or
+ * null when it did in none (no machine, cancelled). A job every attempt skipped is left out.
+ */
+export function jobResults(jobs) {
+  const out = new Map();
+  for (const j of jobs) {
+    if (j.conclusion === "skipped") continue;
+    const had = out.get(j.name) ?? null;
+    const ran = PASSED_RUN.has(j.conclusion) || isRed(j.conclusion);
+    out.set(j.name, ran && (!had || j.run_attempt > had.run_attempt) ? j : had);
+  }
+  return out;
+}
+
 /** Reads a branch's first-parent commits, a commit's checks and its files. */
 export function branchApi(gh = defaultGh) {
+  const jobsOf = (run) => runJobs(run, gh);
+  // macsNeverStarted for a run. Jobs that cannot be read leave its failure
+  // standing.
+  const onlyMacsMissing = (run) => {
+    if (!run) return false;
+    try {
+      return macsNeverStarted(jobsOf(run));
+    } catch (error) {
+      rethrowOutage(error);
+      return false;
+    }
+  };
   return {
+    jobs: jobsOf,
     // The commits list is date-ordered over every parent, so a sync merge
     // of many main commits can push the first-parent line past a page: read
     // pages until the line reaches `depth`, or the history ends.
@@ -260,19 +332,50 @@ export function branchApi(gh = defaultGh) {
         `${branch}: the first-parent line did not fit in ${maxPages} pages of commits`,
       );
     },
+    // Every check on the commit, of every attempt (by default GitHub leaves out
+    // the ones a re-run replaced, so a red run being re-run would show no
+    // failure), but those of a pull request's runs, left out
+    // before the newest of each name is taken, so a PR's pass never hides a
+    // push run's failure. A check with no workflow run (an App's) counts. A
+    // platform roll-up that failed only for want of Mac machines reads as
+    // passed, so it also ends an older roll-up failure's carry; a job that ran
+    // and failed is carried by its own name (failedRuns).
     checks(sha) {
+      const runs = lines(
+        gh([
+          "api",
+          "--paginate",
+          `repos/{owner}/{repo}/commits/${sha}/check-runs?filter=all&per_page=100`,
+          "--jq",
+          ".check_runs[] | tojson",
+        ]),
+      ).filter((c) => !NO_VERDICT.has(c.conclusion));
+      const prSuites = new Set(
+        runs.length
+          ? lines(
+              gh([
+                "api",
+                "--paginate",
+                `repos/{owner}/{repo}/actions/runs?head_sha=${sha}&per_page=100`,
+                "--jq",
+                ".workflow_runs[] | {suite: .check_suite_id, event, branch: .head_branch} | tojson",
+              ]),
+            )
+              .filter(isPullRequestRun)
+              .map((r) => r.suite)
+          : [],
+      );
       return [
         ...withFirstFailure(
-          lines(
-            gh([
-              "api",
-              "--paginate",
-              `repos/{owner}/{repo}/commits/${sha}/check-runs?per_page=100`,
-              "--jq",
-              ".check_runs[] | tojson",
-            ]),
-          )
-            .filter((c) => !NO_VERDICT.has(c.conclusion))
+          runs
+            .filter((c) => !prSuites.has(c.check_suite?.id))
+            .map((c) =>
+              c.name === PLATFORM_CHECK &&
+              isRed(c.conclusion) &&
+              onlyMacsMissing(runOf(c.html_url))
+                ? { ...c, conclusion: "neutral" }
+                : c,
+            )
             .map(fromCheckRun),
         ),
         ...lines(
@@ -294,6 +397,8 @@ export function branchApi(gh = defaultGh) {
     //   `{ workflow, sha, run }`             its newest finished push or
     //       dispatch run there failed (a cancelled or skipped run is no
     //       verdict), or a re-run of a failed run is in progress;
+    //   `{ workflow, sha, run, failed }`     a suite (SUITE_JOB) run in which the
+    //       jobs `failed` (as checks) last ran, and failed;
     //   `{ workflow, sha, run, rerunning }`  a re-run of a run that passed or
     //       was cancelled is in progress: no verdict until it finishes;
     //   `{ workflow, unreachable }`          no verdict within `maxPages` pages
@@ -315,28 +420,86 @@ export function branchApi(gh = defaultGh) {
             ".conclusion",
           ]),
         ).trim();
-      // Whether a run's suite job (and the jobs it calls) all skipped.
-      const suiteSkipped = (r, job) =>
+      // A suite is judged job by job, by the last run in which each job ran to
+      // a result, however many newer runs got no machine for it. The newest
+      // run with results names the suite's jobs and, when it failed for more
+      // than want of Macs, is red itself; older runs are read only for the
+      // jobs still without a result. A job that never ran holds nothing.
+      const suiteFailures = (workflow, job) => {
+        const out = [];
+        const add = (r, more) =>
+          out.push({ workflow, sha: r.sha, run: String(r.run), ...more });
+        const hold = () => [...out, { workflow, unreachable: true }];
+        let open = null;
+        let read = 0;
+        for (let page = 1; page <= maxPages; page++) {
+          const rows = runsPage(workflow, page);
+          for (const r of rows) {
+            if (!["push", "workflow_dispatch"].includes(r.event)) continue;
+            const going = r.status !== "completed";
+            if (going && !(r.attempt > 1)) continue;
+            if (++read > SUITE_RUNS_READ) return hold();
+            let jobs;
+            try {
+              jobs = jobsOf(r.run);
+            } catch (error) {
+              rethrowOutage(error);
+              // Its failure stands; one it may hide in an older run is unknown.
+              if (open || going || !isRed(r.conclusion)) return hold();
+              add(r);
+              return out;
+            }
+            const results = jobResults(
+              jobs.filter(
+                (j) => j.name === job || j.name.startsWith(job + " / "),
+              ),
+            );
+            results.delete(PLATFORM_CHECK);
+            const red =
+              !open && !going && isRed(r.conclusion) && !macsNeverStarted(jobs);
+            // The suite skipped, or no job of it got as far as a result.
+            if (!going && ![...results.values()].some(Boolean)) {
+              if (!red) continue;
+              add(r);
+              return out;
+            }
+            open ??= new Set(results.keys());
+            const failed = [];
+            for (const [name, j] of results) {
+              if (!j || !open.delete(name)) continue;
+              if (isRed(j.conclusion))
+                failed.push({
+                  ...fromCheckRun({ ...j, status: "completed" }),
+                  firstFailed: j.completed_at ?? "",
+                });
+            }
+            if (failed.length) add(r, { failed });
+            else if (going) add(r, { rerunning: true });
+            else if (red) add(r);
+            if (going || !open.size) return out;
+          }
+          if (rows.length < 100) return out;
+        }
+        return hold();
+      };
+      const runsPage = (workflow, page) =>
         lines(
           gh([
             "api",
-            `repos/{owner}/{repo}/actions/runs/${r.run}/jobs?per_page=100`,
+            `repos/{owner}/{repo}/actions/workflows/${workflow}/runs?branch=${encodeURIComponent(branch)}&per_page=100&page=${page}`,
             "--jq",
-            `.jobs[] | select(.name == ${JSON.stringify(job)} or (.name | startswith(${JSON.stringify(`${job} / `)}))) | .conclusion | tojson`,
+            ".workflow_runs[] | {sha: .head_sha, run: .id, attempt: .run_attempt, event, status, conclusion} | tojson",
           ]),
-        ).every((c) => c === "skipped");
+        );
       for (const workflow of workflows) {
+        if (SUITE_JOB[workflow]) {
+          out.push(...suiteFailures(workflow, SUITE_JOB[workflow]));
+          continue;
+        }
         let verdict = null;
         let full = true;
         for (let page = 1; page <= maxPages && !verdict && full; page++) {
-          const rows = lines(
-            gh([
-              "api",
-              `repos/{owner}/{repo}/actions/workflows/${workflow}/runs?branch=${encodeURIComponent(branch)}&per_page=100&page=${page}`,
-              "--jq",
-              ".workflow_runs[] | {sha: .head_sha, run: .id, attempt: .run_attempt, event, status, conclusion} | tojson",
-            ]),
-          );
+          const rows = runsPage(workflow, page);
           full = rows.length === 100;
           for (const r of rows) {
             if (!["push", "workflow_dispatch"].includes(r.event)) continue;
@@ -355,8 +518,6 @@ export function branchApi(gh = defaultGh) {
               continue;
             }
             if (NO_VERDICT.has(r.conclusion)) continue;
-            const job = SUITE_JOB[workflow];
-            if (job && !isRed(r.conclusion) && suiteSkipped(r, job)) continue;
             verdict = r;
             break;
           }
@@ -371,21 +532,21 @@ export function branchApi(gh = defaultGh) {
     },
     // Workflow runs not finished for a commit, including one queued behind a
     // coalesced run, which has no check run yet. The landing dry run is left
-    // out: it is advisory, and no revert waits on it.
+    // out: it is advisory, and no revert waits on it. So is a PR's run.
     activeRuns(sha) {
       let n = 0;
       for (const status of ACTIVE_RUN_STATES) {
-        n += String(
+        n += lines(
           gh([
             "api",
             "--paginate",
             `repos/{owner}/{repo}/actions/runs?head_sha=${sha}&status=${status}&per_page=100`,
             "--jq",
-            ".workflow_runs[].name",
+            ".workflow_runs[] | {name, event, branch: .head_branch} | tojson",
           ]),
-        )
-          .split(/\r?\n/)
-          .filter((name) => name && name !== LANDING_DRY_RUN).length;
+        ).filter(
+          (r) => r.name !== LANDING_DRY_RUN && !isPullRequestRun(r),
+        ).length;
       }
       return n;
     },
@@ -573,6 +734,29 @@ export function stickyFailures(history, sticky) {
   return out;
 }
 
+/**
+ * A commit's checks with the failed jobs of its suite runs (failedRuns), which
+ * its check runs may not show: a re-run that got no machine replaces them. A
+ * check of the same name gives way, still going or from an older run on the
+ * commit; only a finished one of the same run stands.
+ */
+function withFailedJobs(checks, { sha }, sticky) {
+  const failed = sticky
+    .filter((r) => r.sha === sha)
+    .flatMap((r) => r.failed ?? [])
+    .filter(
+      (f) =>
+        !checks.some(
+          (c) =>
+            c.name === f.name &&
+            c.state !== "pending" &&
+            runOf(c.url) === runOf(f.url),
+        ),
+    );
+  const names = new Set(failed.map((f) => f.name));
+  return [...checks.filter((c) => !names.has(c.name)), ...failed];
+}
+
 /** Reads and assesses `branch` now. */
 export function branchState({
   branch,
@@ -587,7 +771,10 @@ export function branchState({
   // A held red reaches past `depth`, as far as HELD_REACH.
   const reach = unseen.size ? Math.max(depth, HELD_REACH) : depth;
   for (const c of api.firstParents(branch, reach)) {
-    history.push({ ...c, checks: api.checks(c.sha) });
+    history.push({
+      ...c,
+      checks: withFailedJobs(api.checks(c.sha), c, sticky),
+    });
     unseen.delete(c.sha);
     // Past the bound nothing older can be the culprit, once every red a
     // newer merge may hide is in reach.

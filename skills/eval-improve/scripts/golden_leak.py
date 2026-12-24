@@ -33,9 +33,9 @@ is not checked. "Outerwear" in a doc is a fact about the data, and telling a
 category name from an answer needs a reader.
 
 A report is a reason to look, not proof. The number may be a real constant
-of the business. That is the conductor's call: `improve.py` stops the
-acceptance check until the edit drops the figure, or `--leak-ok <qid> --why
-"..."` records why it is not the answer.
+of the business. That is the conductor's call: `R candidate` and `R decide`
+refuse the edit until it drops the figure, or `--why "..."` records why it is
+not the answer.
 
 `redact` is the same question asked of prose an agent wrote for a reader who
 must not see goldens (the conductor of an improve loop reading a diagnosis): every
@@ -291,6 +291,20 @@ def redact(text: str, cases: list[tuple[Any, str]], mark: str = MARK,
         # Not inside a longer word or number: 2023 in PFW_2023 or 12023 stays.
         text = re.sub(rf"(?<![\w.,]){re.escape(f)}(?![\w]|[.,]\d)", mark, text, flags=re.I)
     return _restore(text, held)
+
+
+def stated(text: str, cases: list[tuple[Any, str]], known: str = "") -> bool:
+    """Whether `text` states a golden value of `cases` by `redact`'s rules, in a
+    figure or a word that `known` does not hold as it is written. `known` is what
+    the writer and the reader have already: a number or a word from there says
+    nothing of an answer."""
+    gap = "\ue001"
+    parts = redact(text, cases, gap).split(gap)
+    if len(parts) < 2:
+        return False
+    found = re.fullmatch("(.+?)".join(map(re.escape, parts)), text, re.S)
+    return not found or not all(re.search(rf"(?<![\w.,]){re.escape(x)}(?![\w%]|[.,]\d)", known, re.I)
+                                for x in found.groups())
 
 
 def redact_obj(obj: Any, cases: list[tuple[Any, str]], mark: str = MARK,

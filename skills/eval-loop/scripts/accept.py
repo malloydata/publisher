@@ -240,7 +240,7 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
     is the one Decide makes of the same Comparison (keep_answer.read). The
     result holds that Comparison whole.
 
-    `record` is a record folder (R's out folder, or the routine's): each
+    `record` is a record folder (R's out folder): each
     Scorecard read here that it does not hold is stored there, with its
     Scorer, so the Comparison's parents are in the record and the decision
     made on it can be made again (box.py redo). `record_names` are the
@@ -397,7 +397,7 @@ def main(argv: list[str] | None = None) -> int:
     except CannotCheck as e:
         print(f"could not check: {e}", file=sys.stderr)
         # The reason goes to --result too, so a caller that ran this check
-        # (improve mode) can record it with the attempt.
+        # can record it with the attempt.
         if a.result:
             a.result.parent.mkdir(parents=True, exist_ok=True)
             a.result.write_text(json.dumps({"result": "undecided", "reason": "cannot_check",
@@ -407,6 +407,13 @@ def main(argv: list[str] | None = None) -> int:
     first = json.loads(a.first_pin.read_text()) if a.first_pin and a.first_pin.is_file() else None
     r = check(cfg, bases, candidates, targets, replay, aa, final=a.final, first_pin=first, record=a.record,
               record_names=(a.record_target or "", a.record_run or ""))
+    # What this prints is read by whoever conducts the run: a held-out question is counted, never named.
+    # The result's lists keep the ids, for the record and for --rerun.
+    hidden = keep_answer.held_out_of(r["comparison"])
+
+    def names(words: Any) -> str:
+        by = {w.split(" (", 1)[0]: w for w in words}
+        return decide_rules.names_of(list(by), hidden, by.get)
     print(f"acceptance: {', '.join(r['candidates'])} against {', '.join(r['baselines'])}")
     for name, rule in r["rules"].items():
         tag = "ok  " if rule["ok"] else "MORE" if rule["ok"] is None else "FAIL"
@@ -417,10 +424,10 @@ def main(argv: list[str] | None = None) -> int:
     if r["unstableAtBase"]:
         print(f"  set aside, {decide_rules.UNSTABLE_WORDS}: {', '.join(r['unstableAtBase'])}")
     for k, qs in r["explain"].items():
-        print(f"  EXPLAIN {k}: {', '.join(qs)}")
+        print(f"  EXPLAIN {k}: {names(qs)}")
     if r["unstable"]:
         print(f"  unstable in the baseline (passed in one run, failed in another): "
-              f"{', '.join(r['unstable'])}")
+              f"{names(r['unstable'])}")
     if len(r["baselines"]) == 1:
         print("  noise: one baseline run only. A target that fails by itself now and then "
               "needs a second run to show anything. Fix: run the baseline once more with "
@@ -428,28 +435,28 @@ def main(argv: list[str] | None = None) -> int:
     if r["testCasesLeftOut"]:
         print(f"  {r['testCasesLeftOut']} case(s) on the test split left out of every rule")
     if r["notDevTargets"]:
-        print(f"  not counted as targets (holdout or test): {', '.join(r['notDevTargets'])}")
+        print(f"  not counted as targets (holdout or test): {names(r['notDevTargets'])}")
     if r["setAside"]:
         print(f"  set aside (the question or its golden changed since the baseline, or a try of it had its fields "
-              f"served unpicked): {', '.join(r['setAside'])}")
+              f"served unpicked): {names(r['setAside'])}")
         if r["setAsideTargets"]:
-            print(f"    not counted as targets (set aside): {', '.join(r['setAsideTargets'])}")
+            print(f"    not counted as targets (set aside): {names(r['setAsideTargets'])}")
     if r["doubtedGoldens"]:
-        print(f"  UNDECIDED: the judge doubts the golden on {', '.join(r['doubtedGoldens'])}, and the decision "
+        print(f"  UNDECIDED: the judge doubts the golden on {names(r['doubtedGoldens'])}, and the decision "
               f"hinges on it: {r['haltWhy']}. Settle each through the golden side door first "
               f"(golden-side-door.md).")
     before = [q for q in r["heldForRepair"] if q not in r["doubtedWithEdit"]]
     if before:
         print(f"  held for repair (the judge doubted the golden before this edit too, so it blocks only "
-              f"itself): {', '.join(before)}")
+              f"itself): {names(before)}")
     if r["doubtedWithEdit"]:
         print(f"  held for repair (doubted only with the edit; counted as the edit's loss where it was "
-              f"lost, and the decision does not hinge on it): {', '.join(r['doubtedWithEdit'])}. "
+              f"lost, and the decision does not hinge on it): {names(r['doubtedWithEdit'])}. "
               f"Repair its golden; a person reviews it")
         if r["heldTargets"]:
-            print(f"    not counted as targets (held): {', '.join(r['heldTargets'])}")
-    for q, m in r["doubtedButMatched"].items():
-        print(f"  {q}: doubted, but matched in {', '.join(m)}. Not undecided: the golden was "
+            print(f"    not counted as targets (held): {names(r['heldTargets'])}")
+    for q, m in sorted(r["doubtedButMatched"].items()):
+        print(f"  {names([q])}: doubted, but matched in {', '.join(m)}. Not undecided: the golden was "
               f"reachable, so the case counts by its results. No repair is started for it: follow this line, "
               f"not the run's own line about a doubted golden. If its tries disagree, R show lists it as "
               f"unstable, with a finding that says whether the model or the rubric is fixed")
@@ -471,15 +478,16 @@ def main(argv: list[str] | None = None) -> int:
         where = attempts.append(cfg.set_dir, attempts.row(
             what=a.what or "", outcome=r["result"],
             baseline=r["baseline"], aa=r["aa"], candidates=r["candidates"],
-            targets=r["targets"] + r["setAsideTargets"] + r["heldTargets"] + r["notDevTargets"],
+            # The next edit is proposed from this file, so no held-out question is named in it either.
+            targets=[q for q in r["targets"] + r["setAsideTargets"] + r["heldTargets"] if q not in hidden],
             issue_ids=a.issue,
             # Why it was not kept: the rules that failed when it was dropped, the ones that could not be
             # read when it is undecided. A rule that could not be read is never listed as failed.
             failed={k: v["detail"] for k, v in r["rules"].items()
                     if v["ok"] is (None if r["result"] == "undecided" else False)}
-            | ({"doubted goldens": ", ".join(r["doubtedGoldens"])} if r["doubtedGoldens"] else {}),
+            | ({"doubted goldens": names(r["doubtedGoldens"])} if r["doubtedGoldens"] else {}),
             effect={"targets": len(r["targets"]), "targetsFixed": len(r["targetsFixed"]),
-                    "regressions": r["regressions"], "unstable": len(r["unstable"])},
+                    "regressions": [names([x]) for x in r["regressions"]], "unstable": len(r["unstable"])},
             diff=diff, lesson=a.lesson))
         print(f"  recorded in {where}")
     if a.rules_only:
@@ -497,12 +505,17 @@ def main(argv: list[str] | None = None) -> int:
         tb, tc = r["rerunTries"]["baseline"], r["rerunTries"]["candidate"]
 
         def times(t: dict[str, int]) -> str:
-            return ", ".join(f"{q} {k} more time{'s' if k != 1 else ''}" for q, k in t.items())
+            return keep_answer.times_words(t, hidden)
         print("\nmore runs needed: rerun"
               + (f" {times(tb)} on the baseline model" if tb else "")
               + (" and" if tb and tc else "")
               + (f" {times(tc)} on the candidate" if tc else "")
               + ", then check again naming every run.")
+        for side, t, model in (("baseline", tb, "the baseline model"), ("candidate", tc, "the candidate")):
+            if t:
+                n = max(t.values())
+                print(f"  with {model} served, {f'{n} times' if n != 1 else 'once'}, each under its own label: eval.py "
+                      f"run --rerun {out / f'{stamp}.json'} --rerun-side {side} --label <label>")
     elif r["result"] == "undecided":
         unread = [f"{k} ({v['detail']})" for k, v in r["rules"].items() if v["ok"] is None]
         print("\nundecided, not dropped: "

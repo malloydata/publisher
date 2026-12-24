@@ -15,7 +15,7 @@ import { readProseNote } from "../../utils/annotationRoute";
  * 3. else a deprecated `#(description="…")` or `#(description) …` note
  *    ({@link deprecatedDescriptionNote}).
  *
- * The deprecated spellings are read until 0.31.0 refuses them. Any other note on the
+ * The deprecated spellings are read until 0.31.0 refuses a new publish with them. Any other note on the
  * given (`#(secure)`, a host's own route) is not a description and never
  * shows. Undefined when the given has none of the three.
  */

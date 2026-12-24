@@ -24,6 +24,16 @@ One line per future PR row: the feature and the outcome it gives.
 
 -
 
+## Not ready yet
+
+Items that could not go into the release before because their design was not settled or something blocks them
+([the rule](../release-process.md#the-brief-and-the-simplification-review)). One enters this minor's plan only
+once it is ready.
+
+| Item | Waits for |
+| ---- | --------- |
+|      |           |
+
 ## Out
 
 What this minor explicitly does not do, by name, and where each item goes instead (a patch, a later

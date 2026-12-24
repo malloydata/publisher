@@ -1,7 +1,7 @@
 """The record under the boxes: each value written as rows, and read back by id. Stdlib only.
 
-The rows are record.py's: its SCHEMA, its writer (`record.write`, one CSV
-batch per value, named by the value's id) and its reader (`record.read_rows`).
+The rows are R's: the tables of record_schema.py, its writer (`record_io.write`, one CSV
+batch per value, named by the value's id) and its reader (`record_io.read_rows`).
 Where an existing table already holds a value it is used: a Measurement is a
 `measurement` row and its `tool_call`, `search_target` and `search_hit`
 rows; a Scorecard's verdicts are `verdict` rows, one table for every
@@ -15,16 +15,19 @@ Reading back returns a value equal to the one written (the tests check it).
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import io
 import json
 import pathlib
 from typing import Any
 
-from boxes import (instruments, keep_answer, measure_replay, measure_rules, measure_search, pin_rules, propose_rules,
-                   score_rules, search_loop, values)
+from boxes import (compare_rules, instruments, keep_answer, measure_replay, measure_rules, measure_search, pin_rules,
+                   propose_rules, score_rules, search_loop, values)
 from boxes.compare import POOLED_FIELDS
 
-import record  # noqa: E402
+import record_io  # noqa: E402
+import record_schema  # noqa: E402
+import record_text  # noqa: E402
 import search_rows  # noqa: E402
 
 # A verdict's flags: each a field that is True on it (the answer run's doubted golden).
@@ -57,7 +60,7 @@ def j(x: Any) -> str:
 def typed(table: str, row: dict[str, str]) -> dict[str, Any]:
     """A row as read back (all text) in its SCHEMA types. An empty integer,
     double or boolean is None; an empty text stays ""."""
-    types = {c: t for c, t, _ in record.kind_of(table)[1]}
+    types = {c: t for c, t, _ in record_schema.kind_of(table)[1]}
     out: dict[str, Any] = {}
     for k, v in row.items():
         t = types.get(k)
@@ -74,7 +77,7 @@ def typed(table: str, row: dict[str, str]) -> dict[str, Any]:
     return out
 
 
-# A flip's item as finding_item columns (record.SCHEMA["finding_item"]).
+# A flip's item as finding_item columns (record_schema.SCHEMA["finding_item"]).
 FLIP_ITEM = ("check_n", "run_a", "run_b", "split", "verdict_a", "verdict_b", "dimension")
 
 
@@ -86,14 +89,14 @@ def answer_item(event: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def try_runs(k: values.Check, bookkeeping: dict[str, Any], target: str) -> list[dict[str, Any]]:
-    """A Check's runs, one row each: its tries' runs in order (record.SCHEMA["check_try_run"])."""
+    """A Check's runs, one row each: its tries' runs in order (record_schema.SCHEMA["check_try_run"])."""
     return [{"workflow_run_id": bookkeeping.get("workflow_run_id"), "target": target,
              "check_n": bookkeeping.get("check_n"), "side": side, "position": n, "run_id": run}
             for side in ("a", "b") for n, run in enumerate((k.runs or {}).get(side) or [])]
 
 
 def try_splits(k: values.Check, bookkeeping: dict[str, Any], target: str) -> list[dict[str, Any]]:
-    """A Check's pass rate per try and split, one row each (record.SCHEMA["check_try_split"])."""
+    """A Check's pass rate per try and split, one row each (record_schema.SCHEMA["check_try_split"])."""
     return [{"workflow_run_id": bookkeeping.get("workflow_run_id"), "target": target,
              "check_n": bookkeeping.get("check_n"), "side": side, "split": split,
              **{c: (x or {}).get(c) for c in ("passed", "scored", "low", "high")}}
@@ -124,7 +127,8 @@ def route_rows(items: list[dict[str, Any]], own: dict[str, Any]) -> list[dict[st
     rows = []
     for it in items:
         base = {**own, "qid": it["qid"], "golden_sha": it.get("golden_sha") or "",
-                "question_state": it.get("state") or "", "missing_json": j(it.get("missing") or [])}
+                "question_state": it.get("state") or "", "missing_json": j(it.get("missing") or []),
+                "checked_at": it.get("checked_at") or ""}
         routes = it.get("routes") or []
         if not routes:
             rows.append({**base, "seq": 0, "query": "", "reading": None, "source": "", "view": "",
@@ -144,6 +148,29 @@ def route_rows(items: list[dict[str, Any]], own: dict[str, Any]) -> list[dict[st
     return rows
 
 
+def route_items(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`route_rows` read back: one Routes value's `route` rows as its items, by question. A CSV holds its
+    numbers as text."""
+    items: dict[str, dict[str, Any]] = {}
+    for x in sorted(rows, key=lambda x: (x["qid"], int(x.get("seq") or 0))):
+        it = items.setdefault(x["qid"], {"qid": x["qid"], "golden_sha": x["golden_sha"],
+                                         "state": x["question_state"], "routes": [],
+                                         "missing": json.loads(x["missing_json"] or "[]"),
+                                         **({"checked_at": x["checked_at"]} if x.get("checked_at") else {})})
+        if x.get("query"):
+            it["routes"].append({"query": x["query"], "reading": int(x["reading"]) if x["reading"] not in (None, "")
+                                 else None, "source": x["source"],
+                                 "view": x["view"], "joins": [y for y in (x["joins"] or "").split(",") if y],
+                                 "fields": json.loads(x["fields_json"] or "[]"),
+                                 "needs": json.loads(x["needs_json"] or "[]"), "state": x["state"],
+                                 "note": x["why_state"],
+                                 **{k: x[c] for k, c in (("origin", "origin"), ("from", "origin_from"),
+                                                         ("model_path", "sent_to"), ("built", "built"),
+                                                         ("attested_by", "attested_by"))
+                                    if x.get(c)}})
+    return list(items.values())
+
+
 def call_rows(run_id: str, target: str, events: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
     """A Measurement's get_context calls as `tool_call`, `search_target` and `search_hit` rows under
     `run_id`: the rows an answer run writes for what each search returned, with the two columns that read
@@ -151,12 +178,12 @@ def call_rows(run_id: str, target: str, events: list[dict[str, Any]]) -> dict[st
     tables = search_rows.rows(events, {})
     for r in tables["search_target"]:
         r["required_returned"] = None
-        r["search_text"] = record.clip("search_target", "search_text", r["search_text"])
+        r["search_text"] = record_text.clip("search_target", "search_text", r["search_text"])
     for r in tables["search_hit"]:
         r["is_required"] = None
     for r in tables["tool_call"]:
-        r["arguments"] = record.clip("tool_call", "arguments", r["arguments"])
-        r["error"] = record.clip("tool_call", "error", r["error"])
+        r["arguments"] = record_text.clip("tool_call", "arguments", r["arguments"])
+        r["error"] = record_text.clip("tool_call", "error", r["error"])
     return {t: [{"run_id": run_id, "target": target, **r} for r in tables[t]]
             for t in ("tool_call", "search_target", "search_hit")}
 
@@ -180,7 +207,7 @@ def candidate_rows(run_id: str, target: str, events: list[dict[str, Any]]) -> li
                 source, _, field = rest.partition(":")
                 out.append({"run_id": run_id, "target": target, "qid": e.get("qid"), "attempt": e.get("sample") or 0,
                             "seq": seq[key], "target_index": t.get("index"), "target_type": t.get("type"),
-                            "target_text": record.clip("search_candidate", "target_text", t.get("text")),
+                            "target_text": record_text.clip("search_candidate", "target_text", t.get("text")),
                             "picking": trace.get("picking"), "fused_rank": c.get("rank"), "entity_id": c.get("id"),
                             "kind": kind, "source": source, "field": field, "cosine": c.get("cosine"),
                             "facet": c.get("facet"), "cosine_rank": c.get("cosine_rank"), "bm25": c.get("bm25"),
@@ -189,6 +216,24 @@ def candidate_rows(run_id: str, target: str, events: list[dict[str, Any]]) -> li
                             "picked_by_model": c.get("picked_by_model"),
                             "cut_by": c.get("cut_by") or ""})
     return out
+
+
+def decision_items(questions: list[dict], items: list[dict], names: dict) -> list[dict]:
+    """A decision's reading of each question as its decision_item rows, with
+    how the question changed (compare_rules.question_change) over the tries
+    its Comparison item pooled on each side. `names` holds the rows' own
+    columns (the candidate, the round, the Comparison)."""
+
+    def tally(i: dict, side: str) -> tuple | None:
+        try:
+            t, p, f = (int(float(i[f"{side}_{k}"])) for k in ("tries", "passes", "fails"))
+        except (KeyError, TypeError, ValueError):
+            return None
+        return (p, f, t)
+    by_qid = {i.get("qid"): i for i in items or []}
+    return [{**names, **q, "change": compare_rules.question_change(
+                q.get("role"), tally(by_qid.get(q["qid"]) or {}, "base"), tally(by_qid.get(q["qid"]) or {}, "candidate"))}
+            for q in questions]
 
 
 class Store:
@@ -204,16 +249,16 @@ class Store:
     def put(self, table: str, batch: str, rows: list[dict[str, Any]]) -> None:
         if self.workflow_run_id:
             rows = [{**r, "workflow_run_id": r.get("workflow_run_id") or self.workflow_run_id} for r in rows]
-        # record.write prints a load line per batch for R's hosted loads; the
+        # record_io.write prints a load line per batch for R's hosted loads; the
         # boxes print their own line, so it is kept off the terminal.
         if not self.quiet:
-            record.write(self.out, table, batch, rows, strict=False)
+            record_io.write(self.out, table, batch, rows, strict=False)
             return
         with contextlib.redirect_stdout(io.StringIO()):
-            record.write(self.out, table, batch, rows, strict=False)
+            record_io.write(self.out, table, batch, rows, strict=False)
 
     def rows(self, table: str, **where: str) -> list[dict[str, Any]]:
-        got = [typed(table, r) for r in record.read_rows(self.out, table, **where)] \
+        got = [typed(table, r) for r in record_io.read_rows(self.out, table, **where)] \
             if self.out.is_dir() else []
         return sorted(got, key=lambda r: r.get("seq") or 0) if got and "seq" in got[0] else got
 
@@ -232,7 +277,7 @@ class Store:
         shas = {x["qid"]: x for x in w.shas}
         self.put("workload", batch, [{"workload_id": w.id, "target": self.target, "set_sha": w.version,
                                       "set_name": w.set_name, "set_dir": w.set_dir, "items": len(w.items),
-                                      "at": record.now(), "items_version": w.items_version,
+                                      "at": record_io.now(), "items_version": w.items_version,
                                       "goldens_version": w.goldens_version}])
         self.put("workload_item", batch, [{"workload_id": w.id, "target": self.target, "qid": it["qid"], "seq": n,
                                            "item_json": j(it), "goldens_version": w.goldens_version,
@@ -248,7 +293,7 @@ class Store:
                                     "environment": s.environment, "package": s.package,
                                     "model_path": s.model_path, "mcp_url": s.mcp_url, "publisher": s.publisher,
                                     "search_mode": s.search_mode, "gate": s.gate, "version_id": s.version_id,
-                                    "at": record.now(), "model_repo": s.model_repo, "model_commit": s.model_commit,
+                                    "at": record_io.now(), "model_repo": s.model_repo, "model_commit": s.model_commit,
                                     "model_diff": s.model_diff, "model_diff_sha": s.model_diff_sha,
                                     "model_untracked_json": j(s.model_untracked) if s.model_untracked else ""}])
         return s.id
@@ -300,37 +345,21 @@ class Store:
         between the two leaves items no reader finds, never a value with none."""
         self.put("route", r.id, route_rows(r.items, {"routes_id": r.id, "target": self.target}))
         self.put("routes", r.id, [{"routes_id": r.id, "target": self.target, "workload_id": r.workload_id,
-                                   "subject_id": r.subject_id, "content_hash": r.content_hash, "at": record.now()}])
+                                   "subject_id": r.subject_id, "content_hash": r.content_hash, "at": record_io.now()}])
         return r.id
 
     def routes_of(self, workload_id: str | None, subject_id: str) -> values.Routes | None:
         """The newest Routes stored for this subject (and this workload, when
-        named), or None. Routes are kept by question, so a workload of the
-        same questions with other searches reads the subject's."""
+        named), or None. With no workload named it may be another set's: a
+        reader keeps the questions it shares (pin.of_these_questions)."""
         got = pin_rules.newest_routes(self.rows("routes", subject_id=subject_id), subject_id, workload_id)
         return self.routes(got["routes_id"]) if got else None
 
     def routes(self, rid: str) -> values.Routes:
         head = self.one("routes", "routes", routes_id=rid)
         got = self.rows("route", routes_id=rid)
-        items: dict[str, dict[str, Any]] = {}
-        for x in sorted(got, key=lambda x: (x["qid"], x.get("seq") or 0)):
-            it = items.setdefault(x["qid"], {"qid": x["qid"], "golden_sha": x["golden_sha"],
-                                             "state": x["question_state"], "routes": [],
-                                             "missing": json.loads(x["missing_json"] or "[]")})
-            if x.get("query"):
-                it["routes"].append({"query": x["query"], "reading": x["reading"], "source": x["source"],
-                                     "view": x["view"], "joins": [y for y in (x["joins"] or "").split(",") if y],
-                                     "fields": json.loads(x["fields_json"] or "[]"),
-                                     "needs": json.loads(x["needs_json"] or "[]"), "state": x["state"],
-                                     "note": x["why_state"],
-                                     **{k: x[c] for k, c in (("origin", "origin"), ("from", "origin_from"),
-                                                             ("model_path", "sent_to"), ("built", "built"),
-                                                             ("attested_by", "attested_by"))
-                                        if x.get(c)}})
-        order = [it["qid"] for it in items.values()]
         return values.read_as(values.Routes(workload_id=head["workload_id"], subject_id=head["subject_id"],
-                                            content_hash=head["content_hash"], items=[items[q] for q in order]), rid)
+                                            content_hash=head["content_hash"], items=route_items(got)), rid)
 
     # The tables that hold what a run measured under the run's label: the rows the run made again writes over,
     # so the first run's are copied under its new name. The label's other rows stay. A candidate_run, check_try_run
@@ -380,7 +409,7 @@ class Store:
 
         def again(table: str, r: dict[str, Any], **change: Any) -> dict[str, Any]:
             # A row as it was read (with the key column a reader adds) is written as the table's own columns.
-            return {**{c: r.get(c) for c in record.columns(table)[1:]}, "run_id": aside, **change}
+            return {**{c: r.get(c) for c in record_schema.columns(table)[1:]}, "run_id": aside, **change}
         # The items first and the Measurement's row last: a copy cut off before its row is copied again whole
         # by the next try (it finds no row under another name), where a row written first would stop it.
         for table in self.REPLACED_RUN_TABLES[1:]:
@@ -404,7 +433,7 @@ class Store:
                "kind": instruments.get(m.instrument).loop, "content_hash": s.content_hash,
                "set_sha": w.version, "retrieval_mode": m.search_mode, "started_at": m.started_at,
                "ended_at": m.ended_at, "status": "complete" if m.finished else "incomplete",
-               "package": s.package, "environment": s.environment, "host": record.host_of(s.publisher),
+               "package": s.package, "environment": s.environment, "host": record_io.host_of(s.publisher),
                "full": m.finished, "instrument": m.instrument, "subject_id": m.subject_id,
                "workload_id": m.workload_id, "settings_json": j(m.settings) if m.settings else "",
                "finishes": m.finishes,
@@ -431,10 +460,10 @@ class Store:
         # Each query an answer ran (ME1), one row each.
         self.put("query_run", rid, [{
             "run_id": rid, "target": self.target, "qid": it["qid"], "seq": q.get("seq") or n,
-            "query": record.clip("query_run", "query", q.get("query")), "model_path": q.get("model_path"),
+            "query": record_text.clip("query_run", "query", q.get("query")), "model_path": q.get("model_path"),
             "source": q.get("source"), "view": q.get("view"), "joins": ",".join(q.get("joins") or []),
             "fields_json": j(q.get("fields") or []), "failed": bool(q.get("failed")),
-            "error": record.clip("query_run", "error", q.get("error")), "final": bool(q.get("final")),
+            "error": record_text.clip("query_run", "error", q.get("error")), "final": bool(q.get("final")),
             "known": bool(q.get("known"))}
             for it in m.items for n, q in enumerate((it.get("event") or {}).get("query_records") or [], 1)])
         if not searches:
@@ -495,7 +524,7 @@ class Store:
             "scorer_id": s.id, "target": self.target, "instrument": s.instrument,
             "judge_model": s.settings.get("judgeModel"), "method": s.settings.get("method"),
             "credits": ",".join(s.settings.get("credits") or []), "settings_json": j(s.settings),
-            "at": record.now()}])
+            "at": record_io.now()}])
         return s.id
 
     def scorer(self, sid: str) -> values.Scorer:
@@ -516,7 +545,7 @@ class Store:
                                             for q in c.aims])
         self.put("model_edit", c.id, [{
             "edit_id": c.id, "candidate_id": c.id, "target": self.target, "kind": "candidate",
-            "at": record.now(), "diff": diff, "diff_bytes": len(diff.encode()), "truncated": False,
+            "at": record_io.now(), "diff": diff, "diff_bytes": len(diff.encode()), "truncated": False,
             "added": sum(1 for l in diff.splitlines() if l.startswith("+") and not l.startswith("+++")),
             "removed": sum(1 for l in diff.splitlines() if l.startswith("-") and not l.startswith("---"))}])
         return c.id
@@ -524,7 +553,7 @@ class Store:
     def write_comparison(self, c: values.Comparison, bookkeeping: dict[str, Any] | None = None) -> str:
         """A Comparison as its row and its items' rows. `bookkeeping`: the
         workflow's names for it (a latency confirm's candidate_id, run
-        labels and base_kind, record.SCHEMA["comparison"])."""
+        labels and base_kind, record_schema.SCHEMA["comparison"])."""
         count = {w: sum(1 for i in c.items if i["moved"] == w)
                  for w in ("gained", "lost", "same", "undecided", "set_aside")}
         self.put("comparison", c.id, [{
@@ -533,7 +562,7 @@ class Store:
             "candidate_subject_id": c.candidate_subject_id, "instrument": c.instrument,
             "workload_version": c.workload_version, "search_mode": c.search_mode, **count,
             "base_totals_json": j(c.base_totals), "candidate_totals_json": j(c.candidate_totals),
-            "at": record.now(),
+            "at": record_io.now(),
             "base_scorecard_ids_json": j(c.base_scorecard_ids) if c.base_scorecard_ids else "",
             "candidate_scorecard_ids_json": j(c.candidate_scorecard_ids) if c.candidate_scorecard_ids else "",
             # The Candidate it is of: the one its candidate Scorecard names, or the workflow's (bookkeeping).
@@ -549,8 +578,8 @@ class Store:
                        workflow: dict[str, Any] | None = None) -> str:
         """THE ONE WRITER OF A DECISION. Every caller stores its Decision here:
         `box.py decide` and `redo`, `R decide` (the keep rule, the confirm
-        check, the edits its answer check covered), `R measure --search`,
-        `R measure --confirm`, and the scheduled routine. So every decision
+        check, the edits its answer check covered), `R measure --search`
+        and `R measure --confirm`. So every decision
         row has the same shape, whoever made it:
 
           the Decision's id, its Comparison's and its Candidate's (the
@@ -591,8 +620,8 @@ class Store:
         work = workflow or {}
         if questions is not None:
             more = work.get("questions") or {}
-            questions = [{"qid": q["qid"], "role": q.get("role") if q.get("role") in record.DECISION_ROLES else "other",
-                          "moved": q.get("moved") if q.get("moved") in record.DECISION_MOVES else "",
+            questions = [{"qid": q["qid"], "role": q.get("role") if q.get("role") in record_schema.DECISION_ROLES else "other",
+                          "moved": q.get("moved") if q.get("moved") in record_schema.DECISION_MOVES else "",
                           "flip": q.get("flip") or "", "flip_title": (more.get(q["qid"]) or {}).get("flip_title"),
                           "finding": (more.get(q["qid"]) or {}).get("finding")} for q in questions]
         plan = work.get("rerun_plan")
@@ -603,9 +632,9 @@ class Store:
             "failed_rules": ",".join(x["name"] for x in d.conditions if x["held"] is False),
             "gained": gained, "lost": len(d.lost), "net": gained - len(d.lost),
             "regressions": ",".join(d.lost), **extra,
-            "explain_triggers": ",".join(k for k in record.EXPLAIN_TRIGGERS if k in (triggers or [])),
-            "explanation": record.clip("decision", "explanation", written_reason(d)),
-            "detail": record.clip("decision", "detail", d.reason), "decision_id": d.id,
+            "explain_triggers": ",".join(k for k in record_schema.EXPLAIN_TRIGGERS if k in (triggers or [])),
+            "explanation": record_text.clip("decision", "explanation", written_reason(d)),
+            "detail": record_text.clip("decision", "detail", d.reason), "decision_id": d.id,
             "comparison_id": d.comparison_id, "instrument": instrument,
             "rule_json": j(d.rule), "conditions_json": j(d.conditions), "aims_json": j(d.aims),
             "lost_json": j(d.lost),
@@ -613,13 +642,13 @@ class Store:
             "rerun_plan_json": json.dumps({k: v for k, v in plan.items() if k != "done"}) if plan else None,
             **(loop or {})}])
         if questions:
-            self.put("decision_item", batch or d.id, record.decision_items(
+            self.put("decision_item", batch or d.id, decision_items(
                 questions, c.items if c is not None else [],
                 {"candidate_id": d.candidate_id, "target": self.target, "round": round,
                  "comparison_id": d.comparison_id}))
         return d.id
 
-    # A check's numbers, each a column of its row (record.SCHEMA["check"]).
+    # A check's numbers, each a column of its row (record_schema.SCHEMA["check"]).
     CHECK_NUMBERS = ("cases", "unscored", "no_golden", "doubted", "compared", "flips", "run_failed_flips",
                      "passed_a", "passed_b", "flip_low", "flip_high")
 
@@ -649,7 +678,7 @@ class Store:
             "agreement_id": g.id, "target": self.target, "a_scorecard_id": g.a_scorecard_id,
             "b_scorecard_id": g.b_scorecard_id, "a_instrument": g.a_instrument, "b_instrument": g.b_instrument,
             "a_reading": g.a_reading, "b_reading": g.b_reading, **g.counts, "agree_share": g.agree_share,
-            "at": record.now()}])
+            "at": record_io.now()}])
         self.put("agreement_item", g.id, [{"agreement_id": g.id, "target": self.target, "seq": n, **i}
                                           for n, i in enumerate(g.items, 1)])
         return g.id
@@ -815,6 +844,19 @@ class Store:
             candidate_id=r.get("candidate_id") or "",
             **{f: json.loads(r[f + "_json"]) for f in ("base_scorecard_ids", "candidate_scorecard_ids")
                if r.get(f + "_json")}), cid)
+
+    def comparison_to_decide(self, cid: str) -> values.Comparison:
+        """The Comparison a Decision is made from again. Its id is the hash of what it holds, so one that no
+        longer gives its id is not the Comparison that was made, and is refused. The Candidate a workflow stored
+        beside it (write_comparison's `bookkeeping`) is not in the hash, so it is also tried without."""
+        c = self.comparison(cid)
+        if cid not in (dataclasses.replace(c).id, dataclasses.replace(c, candidate_id="").id):
+            raise SystemExit(f"Refused: comparison {cid} in {self.out} does not hold what it held when it was made "
+                             f"(its contents give another id), so nothing is decided from it.\n"
+                             f"Fix: compare its scorecards again (box.py compare --base "
+                             f"{' '.join(c.base_scorecard_ids or [c.base_scorecard_id])} --candidate "
+                             f"{' '.join(c.candidate_scorecard_ids or [c.candidate_scorecard_id])}), then decide that comparison.")
+        return c
 
     def decision(self, did: str) -> values.Decision:
         r = self.one("decision", "decision", decision_id=did)

@@ -330,6 +330,22 @@ describe("materialization_metrics", () => {
       ]);
    });
 
+   it("counts an annotation finding with two codes once under each", async () => {
+      recordAnnotationFindings([
+         {
+            code: "annotation-near-miss",
+            codes: ["annotation-near-miss", "annotation-access-near-miss"],
+            severity: "warn",
+         },
+      ]);
+      expect(
+         await harness.collectAttributes("publisher_annotation_findings_total"),
+      ).toEqual([
+         { code: "annotation-near-miss", severity: "warn" },
+         { code: "annotation-access-near-miss", severity: "warn" },
+      ]);
+   });
+
    it("counts drop-table outcomes by tier and occasion, and connection-digest skips", async () => {
       recordDropTables("success", "extract", "caller");
       recordDropTables("failed", "database", "reclaim");

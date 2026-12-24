@@ -12,6 +12,7 @@ loop keeps two changes at search, and their answer check loses a question.
 from __future__ import annotations
 
 import contextlib
+import csv
 import dataclasses
 import io
 import json
@@ -32,6 +33,8 @@ import history_model_test  # noqa: E402
 import history_server  # noqa: E402
 import read_pages  # noqa: E402
 import record  # noqa: E402
+import record_io  # noqa: E402
+import record_schema  # noqa: E402
 import record_test  # noqa: E402
 
 TARGET = record_test.TARGET
@@ -193,7 +196,7 @@ def pulled_set(d: pathlib.Path) -> None:
     measured = next(g for g in rows["golden"] if g["qid"] == "t-scalar")
     at = "2026-12-10T01:00:00+00:00"
     # The hashes the member pins are the stored rows' own.
-    sha = {t: next(r["content_sha"] for r in record.read_rows(d, t) if r["qid"] == "t-scalar") for t in ("case", "golden")}
+    sha = {t: next(r["content_sha"] for r in record_io.read_rows(d, t) if r["qid"] == "t-scalar") for t in ("case", "golden")}
     history_model_test.write(d, "set_version", [{"target": "t", "set_sha": "s1", "workflow_run_id": "w1", "at": at,
                                                 "questions": 1, "dev": 1}])
     history_model_test.write(d, "set_member", [{"target": "t", "set_sha": "s1", "qid": "t-scalar", "workflow_run_id": "w1",
@@ -217,10 +220,10 @@ def with_golden_content(src: pathlib.Path, dest: pathlib.Path) -> None:
     import csv
     shutil.copytree(src, dest)
     with contextlib.redirect_stdout(io.StringIO()):
-        for f in dest.glob(f"{record.PREFIX}golden__*.csv"):
+        for f in dest.glob(f"{record_schema.PREFIX}golden__*.csv"):
             rows = list(csv.DictReader(f.open()))
-            record.write_csv(f, list(rows[0]), [{**r, **{c: v for c, v in PLANTED.items() if c in r}} for r in rows])
-        for f in dest.glob(f"{record.PREFIX}verdict__*.csv"):
+            record_io.write_csv(f, list(rows[0]), [{**r, **{c: v for c, v in PLANTED.items() if c in r}} for r in rows])
+        for f in dest.glob(f"{record_schema.PREFIX}verdict__*.csv"):
             rows = list(csv.DictReader(f.open()))
             out = []
             for r in rows:
@@ -231,7 +234,7 @@ def with_golden_content(src: pathlib.Path, dest: pathlib.Path) -> None:
                     d["reason"] = PLANTED["judge_reason"]
                 out.append({**r, "judge_reason": PLANTED["judge_reason"], "judge_votes": PLANTED["judge_votes"],
                             "detail_json": json.dumps(d, sort_keys=True)})
-            record.write_csv(f, list(rows[0]), out)
+            record_io.write_csv(f, list(rows[0]), out)
 
 
 TMP: pathlib.Path
@@ -297,7 +300,7 @@ def setUpModule():
         fixtures[name] = package(fixture(name, *writers), TMP / name)
     fixtures["types"] = package(fixture("types", typed_rows), TMP / "types")
     # Records whose facts were filled as they were written, never again: stored as they are (no refill).
-    for name, writer in (("cut_off", cut_off), ("run_only", run_only), ("decided_elsewhere", decided_elsewhere)):
+    for name, writer in (("silent", silent_run), ("cut_off", cut_off), ("run_only", run_only), ("decided_elsewhere", decided_elsewhere)):
         fixtures[name] = history_server.store(fixture(name, writer), TMP / name / "rows", refill=False)
     fixtures["pulled"] = package(fixture("pulled", pulled_set), TMP / "pulled")
     SERVER = history_server.Served(TMP / "server", fixtures)
@@ -311,7 +314,7 @@ def tearDownModule():
 
 def typed_rows(d: pathlib.Path) -> None:
     """One step row with an integer, a boolean and a timestamp with an offset, as R writes them (text, in CSV)."""
-    record.write(d, "step", "typed", [{"workflow_run_id": "w_typed", "target": "t", "seq": 3, "event": "started",
+    record_io.write(d, "step", "typed", [{"workflow_run_id": "w_typed", "target": "t", "seq": 3, "event": "started",
                                        "task": "measure-quality", "kind": "measure_quality", "command": True,
                                        "at": "2026-12-12T10:00:00+02:00"}])
 
@@ -327,7 +330,7 @@ def a_flip(d: pathlib.Path) -> None:
 def try_in_parts(d: pathlib.Path) -> None:
     """One try measured in two parts, r_a1 and r_a2."""
     base = {"target": "t", "workflow_run_id": "w1"}
-    record.write(d, "measurement", "m", [{**base, "run_id": rid, "kind": "quality", "role": "", "check_n": 1, "side": "a",
+    record_io.write(d, "measurement", "m", [{**base, "run_id": rid, "kind": "quality", "role": "", "check_n": 1, "side": "a",
                                           "started_at": "2026-12-01T00:00:00"} for rid in ("r_a2", "r_a1")])
     history_model_test.write_answers(d, [{**base, "run_id": rid, "qid": q, "attempt": 0, "outcome": "fail"}
                                          for rid, q in (("r_a1", "q1"), ("r_a1", "q2"), ("r_a2", "q3"))])
@@ -415,21 +418,21 @@ def repaired_golden(src: pathlib.Path, dest: pathlib.Path, revision: int = 2) ->
     import csv
     import datetime
     shutil.copytree(src, dest)
-    last = max((r for f in dest.glob(f"{record.PREFIX}decision__*.csv") for r in csv.DictReader(f.open())),
+    last = max((r for f in dest.glob(f"{record_schema.PREFIX}decision__*.csv") for r in csv.DictReader(f.open())),
                key=lambda r: int(r["round"]))
     at = datetime.datetime.fromisoformat(last["at"].replace("Z", "+00:00")) - datetime.timedelta(seconds=1)
     started = (at - datetime.timedelta(seconds=59)).isoformat()
-    for f in dest.glob(f"{record.PREFIX}measurement__*.csv"):
+    for f in dest.glob(f"{record_schema.PREFIX}measurement__*.csv"):
         rows = list(csv.DictReader(f.open()))
-        record.write_csv(f, list(rows[0]), [{**r, "started_at": r["started_at"] or started} for r in rows])
+        record_io.write_csv(f, list(rows[0]), [{**r, "started_at": r["started_at"] or started} for r in rows])
     with contextlib.redirect_stdout(io.StringIO()):
         if revision == 1:
             # Every try read revision 1, as a real answer run records it (the fake answerer records none).
-            for f in dest.glob(f"{record.PREFIX}verdict__*.csv"):
+            for f in dest.glob(f"{record_schema.PREFIX}verdict__*.csv"):
                 rows = list(csv.DictReader(f.open()))
                 if rows and "golden_revision" in rows[0]:
-                    record.write_csv(f, list(rows[0]), [{**r, "golden_revision": "1"} for r in rows])
-        record.write(dest, "golden", "repaired", [{"target": last["target"], "qid": "q1", "revision": revision,
+                    record_io.write_csv(f, list(rows[0]), [{**r, "golden_revision": "1"} for r in rows])
+        record_io.write(dest, "golden", "repaired", [{"target": last["target"], "qid": "q1", "revision": revision,
                                                    "status": "repaired", "at": at.isoformat(), "kind": "value",
                                                    "value_json": "{}"}], strict=False)
 
@@ -516,11 +519,11 @@ def quality_unsure(d: pathlib.Path) -> None:
     import csv
     history_model_test.three_checks(d)
     mid = history_model_test.ANSWER_RUNS[(d, f"q-{LWF}-1a")]["measurement_id"]
-    for f in d.glob(f"{record.PREFIX}verdict__*.csv"):
+    for f in d.glob(f"{record_schema.PREFIX}verdict__*.csv"):
         rows = list(csv.DictReader(f.open()))
         if (rows[0]["measurement_id"], rows[0]["qid"]) == (mid, "q4"):
             detail = {**json.loads(rows[0]["detail_json"]), "outcome": "unsure"}
-            record.write_csv(f, list(rows[0]), [{**rows[0], "detail_json": json.dumps(detail), "outcome": "unsure"}])
+            record_io.write_csv(f, list(rows[0]), [{**rows[0], "detail_json": json.dumps(detail), "outcome": "unsure"}])
 
 
 def model_hashes(d: pathlib.Path) -> None:
@@ -650,7 +653,7 @@ def _timed(run: str, q: str, ms, lo=None, hi=None, sha: str | None = None, **mor
 def pairs_failed(d: pathlib.Path) -> None:
     """A confirm beside its base: q1 timed on both sides with other rows; q2 failed with the change."""
     with contextlib.redirect_stdout(io.StringIO()):
-        record.write(d, "candidate_run", "c1", [
+        record_io.write(d, "candidate_run", "c1", [
             {"target": "t", "workflow_run_id": "w1", "candidate_id": "c1", "run_id": "l-1-2", "role": "confirm"},
             {"target": "t", "workflow_run_id": "w1", "candidate_id": "c1", "run_id": "l-1-2b",
              "role": "beside_confirm", "paired_with": "l-1-2"}])
@@ -668,7 +671,7 @@ def pairs_unstable(d: pathlib.Path) -> None:
     """A confirm beside its base: q1's rows differ from call to call with the change, so the confirm left it out
     of its comparison; q2 held its rows and its time."""
     with contextlib.redirect_stdout(io.StringIO()):
-        record.write(d, "candidate_run", "c1", [
+        record_io.write(d, "candidate_run", "c1", [
             {"target": "t", "workflow_run_id": "w1", "candidate_id": "c1", "run_id": "l-1-2", "role": "confirm"},
             {"target": "t", "workflow_run_id": "w1", "candidate_id": "c1", "run_id": "l-1-2b",
              "role": "beside_confirm", "paired_with": "l-1-2"}])
@@ -680,7 +683,7 @@ def pairs_unstable(d: pathlib.Path) -> None:
 
 def _noise_rows(d: pathlib.Path) -> None:
     with contextlib.redirect_stdout(io.StringIO()):
-        record.write(d, "candidate_run", "c1", [
+        record_io.write(d, "candidate_run", "c1", [
             {"target": "t", "workflow_run_id": "w1", "candidate_id": "c1", "run_id": "l-1-2", "role": "confirm"},
             {"target": "t", "workflow_run_id": "w1", "candidate_id": "c1", "run_id": "l-1-2b",
              "role": "beside_confirm", "paired_with": "l-1-2"}])
@@ -716,12 +719,12 @@ def confirms_beside(d: pathlib.Path) -> None:
             ("l-3b", "baseline", "complete", "08:35", 700, "none"), ("l-3", "confirm", "complete", "08:36", 100, "storage"),
             ("l-4", "confirm", "complete", "08:50", 650, "none")]
     with contextlib.redirect_stdout(io.StringIO()):
-        record.write(d, "candidate", cid, [{"candidate_id": cid, "workflow_run_id": wf, "target": "t",
+        record_io.write(d, "candidate", cid, [{"candidate_id": cid, "workflow_run_id": wf, "target": "t",
                                             "kind": "latency", "title": "x"}])
-        record.write(d, "candidate_event", f"{cid}_op", [{"candidate_id": cid, "workflow_run_id": wf, "target": "t",
+        record_io.write(d, "candidate_event", f"{cid}_op", [{"candidate_id": cid, "workflow_run_id": wf, "target": "t",
                                                           "at": "2026-12-04T07:23:00+00:00", "event": "open"}])
         for rid, role, status, at, ms, served in runs:
-            record.write(d, "measurement", rid, [{"run_id": rid, "workflow_run_id": wf, "target": "t", "seq": 1,
+            record_io.write(d, "measurement", rid, [{"run_id": rid, "workflow_run_id": wf, "target": "t", "seq": 1,
                                                   "kind": "latency", "role": role,
                                                   "candidate_id": cid if role == "confirm" else "", "status": status,
                                                   "started_at": f"2026-12-04T{at}:00+00:00"}])
@@ -729,10 +732,10 @@ def confirms_beside(d: pathlib.Path) -> None:
                 "run_id": rid, "workflow_run_id": wf, "target": "t", "query_id": f"w{i}", "median_ms": ms,
                 "served_from": served, "error": "" if ms else "HTTP 500"} for i in range(3)])
             if rid == "l-old" or role == "confirm":
-                record.write(d, "candidate_run", f"{rid}_x", [{"candidate_id": cid, "run_id": rid, "workflow_run_id": wf,
+                record_io.write(d, "candidate_run", f"{rid}_x", [{"candidate_id": cid, "run_id": rid, "workflow_run_id": wf,
                                                                "target": "t", "role": role}])
             elif rid.endswith("b"):
-                record.write(d, "candidate_run", f"{rid}_x", [{"candidate_id": cid, "run_id": rid, "workflow_run_id": wf,
+                record_io.write(d, "candidate_run", f"{rid}_x", [{"candidate_id": cid, "run_id": rid, "workflow_run_id": wf,
                                                                "target": "t", "role": "beside_confirm",
                                                                "paired_with": rid[:-1]}])
     history_model_test.write_confirms(d)
@@ -848,14 +851,14 @@ def answer_page(d: pathlib.Path) -> None:
             "workflow_run_id": "w1", "check_n": 1, "side": side, "role": "", "base_version": "0.1.0"})
         st.write_scorecard(sc)
     with contextlib.redirect_stdout(io.StringIO()):
-        record.write(d, "answer_override", "ov", [{
+        record_io.write(d, "answer_override", "ov", [{
             "target": "t", "workflow_run_id": "w1", "run_id": "r_b", "qid": "q3", "attempt": 0, "at": at,
             "outcome": "pass", "reviewer": "a person", "reason": "right, by another route",
             "try_outcome": "right_other_route", "wrong_tag": ""}])
-        record.write(d, "set_meta", "sm", [{"target": "t", "revision": 1, "workflow_run_id": "w1", "at": at, "set_json": json.dumps(
+        record_io.write(d, "set_meta", "sm", [{"target": "t", "revision": 1, "workflow_run_id": "w1", "at": at, "set_json": json.dumps(
             {"conventions": [{"id": "summer", "term": "summer", "means": "Summer is 25 May to 15 September.",
                               "source": {"document": "questions.md", "when": "2026-09-21"}}]})}])
-        record.write(d, "golden", "g", [
+        record_io.write(d, "golden", "g", [
             {"target": "t", "qid": "q3", "revision": r, "workflow_run_id": "w1", "at": f"2026-12-1{r}T00:00:00+00:00",
              "kind": "value", "status": "verified", "authority": a, "golden_json": json.dumps({"definitions": [
                  {"term": "summer", "source": "attested", "convention": "summer"},
@@ -874,7 +877,7 @@ def page_more(d: pathlib.Path) -> None:
     from boxes.store import Store
     answer_page(d)
     w, s, st = history_model_test.write, fixtures.SUBJECT, Store(d, "t")
-    ms = {r["run_id"]: r["measurement_id"] for f in d.glob(f"{record.PREFIX}measurement__*.csv")
+    ms = {r["run_id"]: r["measurement_id"] for f in d.glob(f"{record_schema.PREFIX}measurement__*.csv")
           for r in csv.DictReader(f.open())}
     w(d, "candidate", [{"candidate_id": "w1_c1", "workflow_run_id": "w1", "kind": "quality", "n": 1,
                         "edit_kind": "define", "attested_source": "", "gates": "source_missing",
@@ -972,6 +975,11 @@ def page_later(d: pathlib.Path) -> None:
         {"candidate_id": "w1_c3", "workflow_run_id": "w1", "kind": "quality", "n": 3, "edit_kind": "describe",
          "title": "Say what a label is"}])
     w(d, "candidate_target", [{"candidate_id": c, "workflow_run_id": "w1", "qid": "q2"} for c in ("w1_c2", "w1_c3")])
+    # Why q3 failed, as Diagnose left it on the first measurement.
+    w(d, "issue", [{"finding_id": "r_a:summer", "workflow_run_id": "w1", "run_id": "r_a", "code": "MISSING",
+                    "owner": "model", "failure_group": "X7", "subject": "term: summer (sales season)",
+                    "kind": "quality", "status": "open"}])
+    w(d, "finding_item", [{"finding_id": "r_a:summer", "workflow_run_id": "w1", "qid": "q3", "seq": 1}])
     w(d, "candidate_event", [
         {"candidate_id": "w1_c2", "workflow_run_id": "w1", "at": "2026-12-11T06:00:00+00:00", "event": "open"},
         {"candidate_id": "w1_c2", "workflow_run_id": "w1", "at": "2026-12-11T08:00:00+00:00", "event": "kept",
@@ -980,7 +988,7 @@ def page_later(d: pathlib.Path) -> None:
     work = values.Workload(set_name="q", version="v1", items=[{"qid": q, "question": f"question {q}"}
                                                               for q in ("q2", "q3")])
     verdict = {"status": "pass", "score": 1.0, "verdict": "match", "outcome": "pass", "counts": True, "split": "dev",
-               "judge_doubt": None, "doubted": False, "try_outcome": "right", "wrong_tag": None}
+               "judge_doubt": None, "doubted": False, "try_outcome": "right", "wrong_tag": None, "golden_sha": "g"}
     m = values.Measurement(instrument="answer", workload_id=work.id, subject_id=s.id, search_mode=s.search_mode,
                            started_at="2026-12-11T07:00:00+00:00", ended_at="2026-12-11T07:10:00+00:00", finished=True,
                            items=[{"qid": q, "request": {"question": f"question {q}", "settings": {}},
@@ -1039,7 +1047,7 @@ def held_out_page(d: pathlib.Path) -> None:
     w, s = history_model_test.write, fixtures.SUBJECT
     w(d, "case", [{"qid": "q2", "revision": 1, "split": "holdout", "state": "selected", "question": HELD_TEXT},
                   {"qid": "q4", "revision": 1, "split": "dev", "state": "selected", "question": "question q4"}])
-    ms = {r["run_id"]: r["measurement_id"] for f in d.glob(f"{record.PREFIX}measurement__*.csv")
+    ms = {r["run_id"]: r["measurement_id"] for f in d.glob(f"{record_schema.PREFIX}measurement__*.csv")
           for r in csv.DictReader(f.open())}
     stale = "route 1 (run: lakes -> { aggregate: loon_count }) no longer gives the golden's value"
     verdict = lambda q, split: {"qid": q, "status": "pass", "try_outcome": "right", "split": split,  # noqa: E731
@@ -1162,7 +1170,98 @@ def guides(d: pathlib.Path) -> None:
     history_model_test.write_confirms(d)
 
 
-FIXTURES = {"answer_page": (answer_page,), "page_more": (page_more,), "page_later": (page_later,),
+GREW_WF = "t_2612130000"
+
+
+def set_grew(d: pathlib.Path) -> None:
+    """A check of 12 questions with 10 right; then a run whose baseline check asks 16 of the same model and gets 13
+    and 14 right, and whose kept change's check asks the same 16 and gets 15 and 16."""
+    w = history_model_test.write
+    cid = f"{GREW_WF}_c1"
+    w(d, "candidate", [{"candidate_id": cid, "workflow_run_id": GREW_WF, "kind": "quality", "n": 1, "title": "edit 1"}])
+    w(d, "candidate_event", [{"candidate_id": cid, "workflow_run_id": GREW_WF, "at": "2026-12-13T03:30:00+00:00",
+                              "event": "kept"}])
+    checks = ((LWF, 1, "baseline", "", 12, (10, 10), "10T01"), (GREW_WF, 1, "baseline", "", 16, (13, 14), "13T01"),
+              (GREW_WF, 2, "candidate", cid, 16, (15, 16), "13T03"))
+    tries = [(f"q-{wf}-{n}{side}", wf, n, side, role, c, asked, right, f"2026-12-{at}:{m}:00+00:00")
+             for wf, n, role, c, asked, rights, at in checks for side, right, m in zip("ab", rights, ("00", "10"))]
+    w(d, "measurement", [{"run_id": r, "workflow_run_id": wf, "kind": "quality", "role": role, "candidate_id": c,
+                          "check_n": n, "side": side, "selection": "all", "status": "complete", "started_at": at}
+                         for r, wf, n, side, role, c, _, _, at in tries])
+    w(d, "answer", [{"run_id": r, "workflow_run_id": wf, "qid": f"q{i:02}", "attempt": 0, "split": "dev",
+                     "outcome": "pass" if i <= right else "fail"}
+                    for r, wf, _, _, _, _, asked, right, _ in tries for i in range(1, asked + 1)])
+
+
+def scored_changed(d: pathlib.Path) -> None:
+    """Nine checks of one set, 16 questions, whose questions and goldens never change (a golden's status is no part of
+    its version). q11 to q13 have goldens nobody verified at check 1, are verified by check 2, q13's is in doubt at
+    check 4 and settled by check 5, and at check 6 the run leaves all three out, as a run does by default. Every try
+    of q16 fails at check 1, and of q10 at check 3: no verdict, for another reason. At check 8 the judge finds q13's
+    golden wrong on both tries, and at check 9 on one, where the other try failed."""
+    w = history_model_test.write
+    verified = {11, 12, 13}
+    # check -> (goldens that cannot be scored, questions whose tries fail, questions the run leaves out)
+    checks = {1: (verified, {16}, set()), 2: (set(), set(), set()), 3: (set(), {10}, set()), 4: ({13}, set(), set()),
+              5: (set(), set(), set()), 6: (set(), set(), verified), 7: (set(), set(), set()), 8: (set(), set(), set()),
+              9: (set(), set(), set())}
+    judged_wrong = {"q-8a": "not_counted", "q-8b": "not_counted", "q-9a": "not_counted", "q-9b": "none"}   # q13's
+    tries = [(f"q-{n}{side}", n, side, f"2026-12-1{n}T01:{m}:00+00:00") for n in checks for side, m in (("a", "00"), ("b", "10"))]
+    w(d, "measurement", [{"run_id": r, "workflow_run_id": LWF, "kind": "quality", "role": "baseline", "candidate_id": "",
+                          "check_n": n, "side": side, "selection": "all", "status": "complete", "started_at": at}
+                         for r, n, side, at in tries])
+    w(d, "answer", [{"run_id": r, "workflow_run_id": LWF, "qid": f"q{i:02}", "attempt": 0, "split": "dev",
+                     "no_golden": i in checks[n][0],
+                     "outcome": judged_wrong[r] if i == 13 and r in judged_wrong else
+                     "none" if i in checks[n][0] | checks[n][1] else "pass" if i <= 13 else "fail"}
+                    for r, n, _, _ in tries for i in range(1, 17) if i not in checks[n][2]])
+    # A Scorecard carries its whole set's versions, the questions the run left out included.
+    for f in d.glob(f"{record_schema.PREFIX}scorecard__*.csv"):
+        rows = [{**x, "items_version": "iv", "goldens_version": "gv"} for x in csv.DictReader(f.open())]
+        record_io.write_csv(f, record_schema.columns("scorecard"), rows)
+
+
+BLOCKED_WF, ENDED_WF, SILENT_WF = "t_2612140000", "t_2612150000", "t_2612160000"
+CRASH = "R candidate failed: TypeError: TarFile.extractall() got an unexpected keyword argument 'filter' (record.py, line 7)"
+
+
+def blocked_run(d: pathlib.Path) -> None:
+    """An improve-latency run that replayed the workload, stored a simulation's three options, and was then blocked:
+    R candidate ended with a Python error, so no change was opened and nobody ended the run. Days old by now."""
+    w = history_model_test.write
+    wf = BLOCKED_WF
+    step = {"workflow_run_id": wf, "task": "improve-latency", "kind": "improve_latency"}
+    w(d, "workflow", [{"workflow_run_id": wf, "origin": "local", "started_at": "2026-12-14T00:00:00+00:00"}])
+    w(d, "step", [{**step, "seq": 1, "event": "started", "at": "2026-12-14T00:00:00+00:00", "command": False},
+                  {**step, "seq": 2, "event": "started", "at": "2026-12-14T01:00:00+00:00", "command": True, "label": "R candidate"},
+                  {**step, "seq": 2, "event": "ended", "at": "2026-12-14T01:00:00+00:00", "command": True, "label": "R candidate",
+                   "status": "stopped", "reason": "crashed", "why": CRASH}])
+    w(d, "measurement", [{"run_id": f"l-{wf}-1", "workflow_run_id": wf, "kind": "latency", "role": "baseline",
+                          "candidate_id": "", "selection": "all", "status": "complete", "started_at": "2026-12-14T00:10:00+00:00"}])
+    w(d, "timing", [{"run_id": f"l-{wf}-1", "workflow_run_id": wf, "query_id": "slow", "query_text": "run: flights -> by_carrier",
+                     "median_ms": 709.0, "served_from": "live", "rows_sha": "r", "times_run": 40}])
+    w(d, "option", [{"workflow_run_id": wf, "run_id": f"l-{wf}-1", "simulation_id": "sim1", "option": o, "kind": kind,
+                     "source": src, "covered": n, "faster_queries": n, "p50_before_ms": 709.0, "p50_after_ms": after,
+                     "p95_before_ms": 709.0, "p95_after_ms": after, "simulated_at": "2026-12-14T00:30:00+00:00"}
+                    for o, kind, src, n, after in (("baseline", "", "", 0, 709.0), ("fastest", "materialized", "flights", 1, 26.0),
+                                                   ("small", "rollup", "flights", 1, 90.0))])
+
+
+def silent_run(d: pathlib.Path, wf: str = SILENT_WF, ended: tuple = ()) -> None:
+    """A run that started a step and was heard of no more. Served as stored, its facts were never filled."""
+    w = history_model_test.write
+    step = {"workflow_run_id": wf, "task": "improve-latency", "kind": "improve_latency", "seq": 1, "command": False}
+    w(d, "workflow", [{"workflow_run_id": wf, "origin": "local", "started_at": "2026-12-15T00:00:00+00:00"}])
+    w(d, "step", [{**step, "event": "started", "at": "2026-12-15T00:00:00+00:00"}, *({**step, **e} for e in ended)])
+
+
+def blocked_then_ended(d: pathlib.Path) -> None:
+    """A run its conductor ended with the reason `blocked`, and why."""
+    silent_run(d, ENDED_WF, ({"event": "ended", "at": "2026-12-15T00:20:00+00:00", "status": "stopped", "reason": "blocked",
+                              "why": "the host refused every replay"},))
+
+
+FIXTURES = {"blocked": (blocked_run,), "blocked_ended": (blocked_then_ended,), "set_grew": (set_grew,), "scored_changed": (scored_changed,), "answer_page": (answer_page,), "page_more": (page_more,), "page_later": (page_later,),
             "held_out": (held_out_page,), "held_out_alone": (held_out_alone_rests_on_the_judges,),
             "decisions": (decisions,), "edits": (edits,), "later_runs": (later_runs,), "three_checks": (history_model_test.three_checks, a_flip), "voided": (voided_try,), "void_run": (void_run,),
             "parts": (try_in_parts,), "groups": (search_groups,), "words": (verdict_words,),
@@ -1183,6 +1282,38 @@ class Served(unittest.TestCase):
     def run_view(self, pkg: str, source: str, view: str, where: str = "", target: str = TARGET) -> list[dict]:
         more = f", {where}" if where else ""
         return SERVER.rows(pkg, f"run: {source} -> {view} + {{ where: target = '{target}'{more} }}")
+
+
+class BlockedRun(Served):
+    def needs(self, pkg):
+        return {r["what"]: (r["n"], r["why"], r["ord"]) for r in self.run_view(pkg, "attention", "needs_person", target="t")}
+
+    def kind(self, pkg, wf):
+        (run,) = self.run_view(pkg, "workflows", "run_row", f"workflow_run_id = '{wf}'", "t")
+        (k,) = run["kinds"]
+        return run, (k["status"], k["reason"], k["reason_why"])
+
+    def test_an_error_nothing_got_past_reads_blocked_and_needs_a_person_with_the_error(self):
+        run, kind = self.kind("blocked", BLOCKED_WF)
+        self.assertEqual(kind, ("blocked", "crashed", CRASH))
+        self.assertEqual((run["steps_running"], run["steps_stopped"]), (0, 1))
+        needs = self.needs("blocked")
+        self.assertEqual(needs["blocked"], (1, CRASH, 0))
+        self.assertEqual(needs["stopped"][0], 0)
+
+    def test_a_silent_run_is_lost_even_with_no_facts_stored(self):
+        self.assertEqual(self.kind("silent", SILENT_WF)[1][0], "lost")
+        self.assertEqual(self.needs("silent")["stopped"][0], 1)
+
+    def test_a_run_ended_blocked_says_why(self):
+        self.assertEqual(self.kind("blocked_ended", ENDED_WF)[1], ("stopped", "blocked", "the host refused every replay"))
+        needs = self.needs("blocked_ended")
+        self.assertEqual((needs["blocked"], needs["stopped"][0]), ((1, "the host refused every replay", 0), 0))
+
+    def test_the_options_of_a_run_that_opened_no_change_are_listed(self):
+        got = self.run_view("blocked", "options", "by_option", target="t")
+        self.assertEqual(sorted((o["option"], o["chosen"]) for o in got),
+                         [("baseline", False), ("fastest", False), ("small", False)])
 
 
 class SearchFamily(Served):
@@ -1291,10 +1422,11 @@ class SearchFamily(Served):
             self.assertEqual(r["questions"] + r["no_route"] + r["not_judged"], checks[r["check_run"]]["working_items"], r)
             self.assertEqual((r["by_first_search"], r["ranked"]), (checks[r["check_run"]]["working_found"], "lexical"), r)
             self.assertLessEqual(r["on_first_source"], r["by_first_search"], r)
-            # Of the never: those that read the field's name in a description. And a check R made is no
-            # converted one.
+            # Of the never: those that read the field's name in a description.
             self.assertLessEqual(r["named_in_description"], r["never_returned"], r)
-            self.assertEqual(r["converted_tries"], 0, r)
+            # Every stored try's one call was a search, so the stricter first-call count is the same here.
+            self.assertEqual((r["first_call_passed"], r["first_call_judged"], r["first_call_unknown"]),
+                             (r["by_first_search"], r["questions"], 0), r)
         # The answer run's own reading is a row of the same source, one per try and question.
         own = SERVER.rows("done", "run: search_tries -> { where: instrument = 'answer'; group_by: check_run; "
                                   "aggregate: tries is count(), questions is count(qid) }")
@@ -1906,6 +2038,21 @@ class EveryPage(Served):
         # A question: its status at each search check.
         self.assertIn("At each search check", pages["question/q0"]["text"])
 
+    def test_a_blocked_run_and_the_options_it_stored_are_on_the_pages(self):
+        module, exe = page_browser()
+        SERVER.use("blocked")
+        pages = self.read_pages(module, exe, "t", ["overview", "latency", "latency-options", "runs", f"run/{BLOCKED_WF}"], "blocked", every=False)
+        self.assertEqual({n: p["errors"] for n, p in pages.items() if p["errors"]}, {})
+        overview = pages["overview"]
+        self.assertIn(f"Needs a person: Runs blocked by an error (1): {CRASH}.", overview["text"])
+        self.assertIn("attention -> needs_person", overview["queries"][-1])   # the slowest, for one line: sent last
+        for name in ("overview", "latency", "runs", f"run/{BLOCKED_WF}"):
+            self.assertIn(CRASH, pages[name]["text"], name)
+            self.assertNotIn("Still running", pages[name]["text"], name)
+        self.assertNotIn("Nothing needs a person", pages["latency"]["text"])
+        self.assertIn("2 sets of tables", pages["latency"]["text"])
+        self.assertIn("2 sets of tables simulated.", pages["latency-options"]["text"])
+
     def test_the_search_page_counts_a_held_out_question_s_route_that_rests_on_the_judges(self):
         """The Search page lists the working questions' routes that rest on the judges and counts the held-out
         ones. Here only the held-out question has one. The count was asked for only after a working route came
@@ -1959,6 +2106,11 @@ class EveryPage(Served):
         # overfit note with the reason, and a search check that decided nothing.
         self.assertIn("candidate/w1_c3", pages)
         kept = pages["candidate/w1_c2"]["text"]
+        # It leads with what it did; the search check, which decides nothing, is after.
+        self.assertLess(kept.index("What it did"), kept.index("Its search check"))
+        # A failed answer says why it failed.
+        self.assertIn("A business definition is missing from the model: summer (sales season).",
+                      pages["measurement/r_a"]["text"])
         self.assertIn("Kind of edit: define. Its sources: the set's convention summer: questions.md, 2026-09-21; "
                       "the finance handbook, s3.", kept)
         self.assertIn("The route written for it", kept)
@@ -2402,6 +2554,36 @@ class BeforeAndAfter(Served):
                             + r["no_verdict_answers"] == r["answers"] for r in tries))
         self.assertNotIn("rerun", {r["run_id"] for r in tries})
 
+    def test_a_measurement_is_compared_only_with_one_of_the_same_questions_and_goldens(self):
+        """The Overview read "10 of 12 to 13 of 16" as progress: the model was the same and the set had grown."""
+        got = SERVER.rows("set_grew", "run: quality_history -> { where: target = 't'; select: check_key, right_every, "
+                                      "answers, compared_with, edit_between, set_change, answers_before; order_by: check_key }")
+        self.assertEqual([tuple(r.values()) for r in got], [
+            (f"{LWF}|1", 10, 12, None, None, None, None),
+            (f"{GREW_WF}|1", 13, 16, None, None, "grew", 12),
+            (f"{GREW_WF}|2", 15, 16, f"{GREW_WF}|1", True, None, 16)])
+
+    def test_a_change_in_which_questions_could_be_scored_is_never_a_before_and_after(self):
+        """Three goldens were verified, and the app read "10 of 16 at the check before and 13 of 16 at the latest"."""
+        got = SERVER.rows("scored_changed", "run: quality_history -> { where: target = 't'; select: check_n, right_every, "
+                                            "answers, no_reading, compared_with, set_change, scored_more; order_by: check_n }")
+        self.assertEqual([tuple(r.values()) for r in got], [
+            (1, 10, 16, 4, None, None, None),
+            (2, 13, 16, 0, None, "scored", 3),
+            # every try of one question failed: nothing changed in what is scored
+            (3, 12, 16, 1, f"{LWF}|2", None, 0),
+            (4, 12, 16, 1, None, "scored", -1),
+            # back to what checks 2 and 3 could score: compared with the newest of them
+            (5, 13, 16, 0, f"{LWF}|3", "scored", 1),
+            # the run left three out: the set did not shrink. Check 1 could score the same ones, but counts of 16
+            # and of 13 are never set side by side as the same questions
+            (6, 10, 13, 0, None, "scored", -3),
+            (7, 13, 16, 0, f"{LWF}|5", "scored", 3),
+            # the judge found one golden wrong: a try that does not count is no more scorable than a missing golden.
+            # Check 4 could score the same 15
+            (8, 12, 16, 1, f"{LWF}|4", "scored", -1),
+            (9, 12, 16, 1, f"{LWF}|8", None, 0)])
+
     def test_an_unsure_answer_is_its_own_count_and_decided_is_right_and_wrong(self):
         """The app's score line names unsure answers apart (score_rules.score_line), and its rate is right
         over decided. The fixture's old near match is wrong now (fixture_values.py): no near match is counted."""
@@ -2488,6 +2670,20 @@ class AdHocJoins(Served):
         self.assertTrue(all(r["status"] for r in rows), rows)
 
 
+class TextLiterals(Served):
+    def test_a_quoted_text_is_read_as_the_server_reads_it(self):
+        """The scorer reads the stored values a route filters on off its query (score_rules.text_literal). It
+        dropped the backslash of every escape, so `\\u0047B` read as `u0047B` where the server reads `GB`."""
+        from boxes import score_rules
+        for text in (r"'\u0047B'", r"'O\'Hare'", r'"a\"b"', r"'a\\b'", r"'a\nb\tc\r\f\bz'", r"'\Gx\x41'",
+                     r"'\ud83d\ude00'", r"'\\u0047'"):
+            with self.subTest(text):
+                (row,) = SERVER.rows("done", f"run: answers -> {{ group_by: x is {text}; limit: 1 }}")
+                self.assertEqual(score_rules.text_literal(text), row["x"])
+        # Not whole: the server drops it in silence, so the scorer does not say what was meant.
+        self.assertIsNone(score_rules.text_literal(r"'\u00B'"))
+
+
 class StoredRecord(Served):
     """The local record as the model reads it: typed Parquet in the package's rows/, merged by key."""
 
@@ -2509,27 +2705,27 @@ class StoredRecord(Served):
         same key replaces the stored one, and a new key is added."""
         src = TMP / "types-more"
         with contextlib.redirect_stdout(io.StringIO()):
-            record.write(src, "step", "again", [
+            record_io.write(src, "step", "again", [
                 {"workflow_run_id": "w_typed", "target": "t", "seq": 3, "event": "started", "task": "measure-quality",
                  "kind": "measure_quality", "command": False, "at": "2026-12-12T10:00:00+00:00"},
                 {"workflow_run_id": "w_typed", "target": "t", "seq": 3, "event": "ended", "task": "measure-quality",
                  "kind": "measure_quality", "command": False, "at": "2026-12-12T11:00:00+00:00", "status": "done"}])
         try:
-            record.local_load(SERVER.rows_dir("types"), [src / f"{record.table_name('step', 'again')}.csv"])
+            record.local_load(SERVER.rows_dir("types"), [src / f"{record_io.table_name('step', 'again')}.csv"])
             got = [(r["event"], r["command"]) for r in self.steps()]
             self.assertEqual(got, [("ended", False), ("started", False)])
         finally:
             # Put the first row back for the other test, whatever the order the tests run in.
             shutil.rmtree(SERVER.rows_dir("types"))
-            record.local_load(SERVER.rows_dir("types"), [TMP / "rows-types" / f"{record.table_name('step', 'typed')}.csv"])
+            record.local_load(SERVER.rows_dir("types"), [TMP / "rows-types" / f"{record_io.table_name('step', 'typed')}.csv"])
 
 
 def hosted_tables_sql() -> str:
     """Empty typed tables named as record.hosted.malloy names them, in a DuckDB connection standing in for the
     hosted database: enough for the hosted form to compile here, not to read rows."""
     out = ["create schema if not exists opt;"]
-    for t, (_, _, ref) in record.record_tables("hosted").items():
-        cols = ", ".join(['"key" varchar'] + [f'"{c}" {ty}' for c, ty, _ in record.SCHEMA[t][1]])
+    for t, (_, _, ref) in record_schema.record_tables("hosted").items():
+        cols = ", ".join(['"key" varchar'] + [f'"{c}" {ty}' for c, ty, _ in record_schema.SCHEMA[t][1]])
         schema, name = ref.split(".")
         out.append(f'create table if not exists {schema}."{name}" ({cols});')
     return "\n".join(out)
@@ -2541,18 +2737,18 @@ class Compiles(unittest.TestCase):
     def test_the_hosted_form_compiles_over_tables_of_its_types(self):
         """What cannot be checked here: that a hosted keyed load keeps these types, and that the hosted database
         is reachable as `eval_data`. A DuckDB connection of that name, holding empty tables typed from
-        record.SCHEMA, stands in for it."""
+        record_schema.SCHEMA, stands in for it."""
         tmp = TMP / "check-hosted"
         pkg = tmp / "optimization"
         shutil.copytree(SERVER.package, pkg, ignore=shutil.ignore_patterns("rows"))
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             history_model.main(["--record", "hosted", "--out", str(pkg / "history.malloy")])
-        self.assertEqual((pkg / "record.malloy").read_text(), record.RECORD_FILES["hosted"].read_text())
+        self.assertEqual((pkg / "record.malloy").read_text(), record_schema.RECORD_FILES["hosted"].read_text())
         (tmp / "root").mkdir(parents=True)
         config = tmp / "publisher.config.json"
         config.write_text(json.dumps({"frozenConfig": False, "environments": [{
             "name": "default", "packages": [{"name": "optimization", "location": str(pkg)}],
-            "connections": [{"name": record.hosted_database(), "type": "duckdb",
+            "connections": [{"name": record_schema.hosted_database(), "type": "duckdb",
                              "duckdbConnection": {"setupSQL": hosted_tables_sql()}}]}]}))
         code, out = history_server.check(config, tmp / "root", {"PUBLISHER_ALLOW_DUCKDB_SETUP_SQL": "true"})
         self.assertEqual(code, 0, out[-3000:])
@@ -2582,8 +2778,9 @@ class ReadersOfStoredRows(Served):
     named derived sources. `steps` gave one row a step with no `event` column, so the resume crashed.
     `measurements` left out the search measurements, so the resume lost the run's search phase."""
 
-    # What differs between two resumes of one run whatever they read: the folder, the mark made now, a tag.
-    VOLATILE = ("rows_dir", "audit_marks", "tag")
+    # What differs between two resumes of one run whatever they read: the folder, the mark made now, a tag,
+    # and the set's own folder, which is the one the caller passed (a new temporary one here).
+    VOLATILE = ("rows_dir", "audit_marks", "tag", "set_dir")
 
     def fetched(self, name: str, wf: str) -> pathlib.Path:
         """The rows of the queries the resume prints, run through the Publisher and saved as the docs say."""
@@ -2608,13 +2805,13 @@ class ReadersOfStoredRows(Served):
         r = _R()
         r.setUp()
         read: set[str] = set()
-        real = record.read_rows
+        real = record_io.read_rows
 
         def spy(d, table, **where):
             read.add(table)
             return real(d, table, **where)
         try:
-            with mock.patch.object(record, "read_rows", spy):
+            with mock.patch.object(record_io, "read_rows", spy):
                 r.R("begin", "--resume", wf, "--rows", str(rows), "--target", record_test.TARGET)
             st = r.state()
         finally:
@@ -2645,7 +2842,7 @@ class ReadersOfStoredRows(Served):
         # The fetched rows land in a folder the conductor's session reads, and a conductor never reads a
         # held-out golden. Before 2026-12-15 the golden query returned every golden's value, queries and rows.
         stored = SERVER.rows_dir("content")
-        held = {t: "\n".join(json.dumps(r) for r in record.read_rows(stored, t)) for t in ("golden", "verdict")}
+        held = {t: "\n".join(json.dumps(r) for r in record_io.read_rows(stored, t)) for t in ("golden", "verdict")}
         # The record holds each planted text: the test is not passing on a record with nothing to leak.
         for c, v in PLANTED.items():
             self.assertIn(json.dumps(v)[1:-1], held["verdict" if c.startswith("judge") else "golden"], c)
@@ -2676,12 +2873,12 @@ class ReadersOfStoredRows(Served):
         # A golden's row is still fetched, without its content: the resume reads which question and status.
         goldens = [json.loads(l) for l in (folder / "golden.jsonl").read_text().splitlines()]
         self.assertTrue(goldens)
-        self.assertEqual({tuple(sorted(g)) for g in goldens}, {tuple(sorted(record.RESUME_COLUMNS["golden"]))})
+        self.assertEqual({tuple(sorted(g)) for g in goldens}, {tuple(sorted(record_schema.RESUME_COLUMNS["golden"]))})
         self.assertFalse((folder / "verdict.jsonl").exists())
 
     def test_the_fixtures_hold_what_a_derived_source_left_out(self):
         # So the test above runs each case, and does not pass because a record has none of it.
-        stored = lambda name, t, wf: record.read_rows(SERVER.rows_dir(name), t, workflow_run_id=wf)  # noqa: E731
+        stored = lambda name, t, wf: record_io.read_rows(SERVER.rows_dir(name), t, workflow_run_id=wf)  # noqa: E731
         SERVER.use("done")
         self.assertTrue([m for m in stored("done", "measurement", WF) if m.get("instrument") == "search"])
         self.assertEqual({s["event"] for s in stored("done", "step", WF)}, {"started", "ended"})
@@ -2690,7 +2887,7 @@ class ReadersOfStoredRows(Served):
         rules = {d["rule"] for d in stored("lost", "decision", LOST_WF)}
         self.assertTrue(rules & {"confirm_check", "stated"}, rules)
         SERVER.use("repaired")
-        self.assertGreater(max(int(g["revision"]) for g in record.read_rows(SERVER.rows_dir("repaired"), "golden")), 1)
+        self.assertGreater(max(int(g["revision"]) for g in record_io.read_rows(SERVER.rows_dir("repaired"), "golden")), 1)
         # A search probe ran: its cost is a spend row of its own kind, and a search check sent its tries.
         SERVER.use("probed")
         self.assertEqual([round(float(s["usd"]), 2) for s in stored("probed", "spend", PROBED_WF)

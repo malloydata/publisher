@@ -186,6 +186,7 @@ describe("every input of the text address moves it", () => {
       upstream: [["pg", "table", "orders", [["id", "INTEGER"]]]],
       packageFiles: [{ path: "data/o.csv", size: 1, sha256: "aa" }],
       versionId: "1.0.0",
+      readsOriginals: true,
    };
 
    const INPUTS: Record<
@@ -204,6 +205,7 @@ describe("every input of the text address moves it", () => {
          packageFiles: [{ path: "data/o.csv", size: 1, sha256: "bb" }],
       },
       versionId: { versionId: "2.0.0" },
+      readsOriginals: { readsOriginals: undefined },
    };
 
    const TEXT: Record<keyof StoredText, Partial<StoredText>> = {

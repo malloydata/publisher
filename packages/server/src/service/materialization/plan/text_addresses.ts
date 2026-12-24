@@ -33,12 +33,13 @@ import type {
    PackageFileData,
    StoredAddressPort,
    StoredTextData,
+   StoredTexts,
 } from "../domain/plan_input";
 import type {
    PersistedQueryName,
    PersistedViewName,
 } from "../domain/package_plan";
-import type { TablePlan } from "../domain/table_plans";
+import { readsOriginals, type TablePlan } from "../domain/table_plans";
 import { isFailedRead } from "../domain/types";
 import {
    sqlOutputColumns,
@@ -296,7 +297,7 @@ import type { Untextable } from "./addressing";
 function inheritedViewText(
    modelPath: string,
    declared: Declared,
-   texts: ReadonlyMap<string, StoredTextData>,
+   texts: StoredTexts,
 ): (StoredTextData & { inheritedView: string }) | undefined {
    if (!declared.view) return undefined;
    const { source, view } = declared.view;
@@ -449,6 +450,7 @@ export function textAddressesOf(
          },
          tableFold: plan.tableFolds?.[sourceID],
          upstream,
+         ...(readsOriginals(table) ? { readsOriginals: true as const } : {}),
          ...("versionId" in files
             ? { versionId: files.versionId }
             : files.length > 0

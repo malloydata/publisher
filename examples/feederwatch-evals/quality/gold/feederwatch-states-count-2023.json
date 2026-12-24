@@ -29,5 +29,594 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-10",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:20:57Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "acee06d441b11be8",
+  "query": "run: observations -> { where: season = 2023 and (country = 'US' or country = 'CA'); aggregate: state_count }\n-> { select: `value` is `state_count` }",
+  "costUsd": 0.2545208,
+  "verdict": "confirmed",
+  "why": "Season 2023 has 65 distinct codes on valid rows. Removing XX- and PM- leaves 63: 51 US codes (50 states plus DC) and 12 Canadian codes (10 provinces plus NT and YT), which matches the stated definition of US-* and CA-* codes.",
+  "modelFinding": {
+   "field": "observations.state_count",
+   "what": "It is documented as the number of distinct states and provinces, but it counts every SUBNATIONAL1_CODE, including XX- (location unknown) and PM- (Saint Pierre and Miquelon). Unfiltered, it gives 65 for season 2023 instead of 63."
+  },
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: season = 2023; group_by: country, state_province; aggregate: n is count(), checklist_count, d0 is min(observation_date), d1 is max(observation_date); order_by: country, state_province; limit: 200 }",
+    "shows": "Listing every code in season 2023 gives 65 rows: 51 well-formed US-* codes, 12 well-formed CA-* codes, PM- and XX-, with no blank or variant US/CA codes, so 63 qualify.",
+    "rows": [
+     {
+      "country": "CA",
+      "state_province": "CA-AB",
+      "n": 16263,
+      "checklist_count": 2373,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-BC",
+      "n": 45747,
+      "checklist_count": 4847,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-MB",
+      "n": 12258,
+      "checklist_count": 1770,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-NB",
+      "n": 6799,
+      "checklist_count": 787,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-NL",
+      "n": 2017,
+      "checklist_count": 322,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-NS",
+      "n": 12374,
+      "checklist_count": 1347,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-NT",
+      "n": 171,
+      "checklist_count": 41,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-ON",
+      "n": 184147,
+      "checklist_count": 21373,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-PE",
+      "n": 1894,
+      "checklist_count": 289,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-QC",
+      "n": 36676,
+      "checklist_count": 4598,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-SK",
+      "n": 5501,
+      "checklist_count": 971,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-YT",
+      "n": 1212,
+      "checklist_count": 247,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-27T00:00:00.000Z"
+     },
+     {
+      "country": "PM",
+      "state_province": "PM-",
+      "n": 157,
+      "checklist_count": 20,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-28T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-AK",
+      "n": 5546,
+      "checklist_count": 950,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-AL",
+      "n": 14644,
+      "checklist_count": 1161,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-AR",
+      "n": 9927,
+      "checklist_count": 762,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-AZ",
+      "n": 24449,
+      "checklist_count": 2132,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-CA",
+      "n": 99320,
+      "checklist_count": 9319,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-CO",
+      "n": 59665,
+      "checklist_count": 6660,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-CT",
+      "n": 57861,
+      "checklist_count": 4365,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-DC",
+      "n": 2332,
+      "checklist_count": 214,
+      "d0": "2023-11-02T00:00:00.000Z",
+      "d1": "2024-04-28T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-DE",
+      "n": 10946,
+      "checklist_count": 923,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-FL",
+      "n": 44347,
+      "checklist_count": 4350,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-GA",
+      "n": 45803,
+      "checklist_count": 3128,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-HI",
+      "n": 275,
+      "checklist_count": 29,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-25T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-IA",
+      "n": 15312,
+      "checklist_count": 1517,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-ID",
+      "n": 10204,
+      "checklist_count": 1224,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-IL",
+      "n": 59498,
+      "checklist_count": 5694,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-IN",
+      "n": 45721,
+      "checklist_count": 3635,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-KS",
+      "n": 14611,
+      "checklist_count": 1323,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-KY",
+      "n": 17008,
+      "checklist_count": 1419,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-LA",
+      "n": 4533,
+      "checklist_count": 453,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-MA",
+      "n": 101044,
+      "checklist_count": 8340,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-MD",
+      "n": 70773,
+      "checklist_count": 5463,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-ME",
+      "n": 44991,
+      "checklist_count": 4292,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-MI",
+      "n": 87474,
+      "checklist_count": 7407,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-MN",
+      "n": 65304,
+      "checklist_count": 7092,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-MO",
+      "n": 39874,
+      "checklist_count": 3192,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-MS",
+      "n": 3738,
+      "checklist_count": 299,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-MT",
+      "n": 10501,
+      "checklist_count": 1217,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-NC",
+      "n": 86836,
+      "checklist_count": 6041,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-ND",
+      "n": 1662,
+      "checklist_count": 233,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-NE",
+      "n": 8882,
+      "checklist_count": 842,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-NH",
+      "n": 26436,
+      "checklist_count": 2649,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-NJ",
+      "n": 67944,
+      "checklist_count": 5546,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-NM",
+      "n": 19211,
+      "checklist_count": 1710,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-NV",
+      "n": 4292,
+      "checklist_count": 489,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-NY",
+      "n": 205459,
+      "checklist_count": 17923,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-OH",
+      "n": 107956,
+      "checklist_count": 8443,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-OK",
+      "n": 5293,
+      "checklist_count": 472,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-OR",
+      "n": 66803,
+      "checklist_count": 5729,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-PA",
+      "n": 157780,
+      "checklist_count": 12948,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-RI",
+      "n": 9035,
+      "checklist_count": 730,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-SC",
+      "n": 30276,
+      "checklist_count": 2191,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-SD",
+      "n": 4289,
+      "checklist_count": 487,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-TN",
+      "n": 37019,
+      "checklist_count": 2922,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-TX",
+      "n": 84030,
+      "checklist_count": 8585,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-UT",
+      "n": 7333,
+      "checklist_count": 836,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-VA",
+      "n": 161189,
+      "checklist_count": 12089,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-VT",
+      "n": 21695,
+      "checklist_count": 2106,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-WA",
+      "n": 79674,
+      "checklist_count": 7378,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-WI",
+      "n": 65757,
+      "checklist_count": 6302,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-WV",
+      "n": 12944,
+      "checklist_count": 1047,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "country": "US",
+      "state_province": "US-WY",
+      "n": 2842,
+      "checklist_count": 396,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-28T00:00:00.000Z"
+     },
+     {
+      "country": "XX",
+      "state_province": "XX-",
+      "n": 812,
+      "checklist_count": 111,
+      "d0": "2023-11-02T00:00:00.000Z",
+      "d1": "2024-04-27T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { group_by: season, season_label; aggregate: n is count(), codes is count(state_province), nulls is count() { where: state_province is null }, d0 is min(observation_date), d1 is max(observation_date); order_by: season; limit: 200 }",
+    "shows": "Season 2023 is labelled 2023-24, runs 2023-11-01 to 2024-04-29, and has 65 distinct codes with no null state codes.",
+    "rows": [
+     {
+      "season": 2020,
+      "season_label": "2020-21",
+      "n": 2940981,
+      "codes": 65,
+      "nulls": 0,
+      "d0": "2020-11-07T00:00:00.000Z",
+      "d1": "2021-04-30T00:00:00.000Z"
+     },
+     {
+      "season": 2021,
+      "season_label": "2021-22",
+      "n": 2635275,
+      "codes": 66,
+      "nulls": 0,
+      "d0": "2021-11-12T00:00:00.000Z",
+      "d1": "2022-10-31T00:00:00.000Z"
+     },
+     {
+      "season": 2022,
+      "season_label": "2022-23",
+      "n": 2842952,
+      "codes": 67,
+      "nulls": 0,
+      "d0": "2022-11-01T00:00:00.000Z",
+      "d1": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "season": 2023,
+      "season_label": "2023-24",
+      "n": 2566366,
+      "codes": 65,
+      "nulls": 0,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }
