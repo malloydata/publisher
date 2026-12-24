@@ -25,12 +25,16 @@ import {
    startMetricsHarness,
    type MetricsHarness,
 } from "../../../test_helpers/metrics_harness";
-import { TablePath } from "../../quoting";
+import { TablePath } from "../../core/quoting";
 import type { DialectName } from "../domain/dialect";
 import type { ManifestEntry } from "../domain/types";
-import { backupSuffix, stagingSuffix } from "./build_table_names";
+import {
+   backupSuffix,
+   runBackupNameOf,
+   stagingSuffix,
+} from "./build_table_names";
 import { Reclaimer } from "./reclaimer";
-import { KeyedLock } from "./keyed_lock";
+import { KeyedLock } from "../../locks";
 import { ownedTableComment, withOwnedNameLock } from "./table_ownership";
 
 const ENV = "e1";
@@ -86,6 +90,7 @@ function run(
          entries: Object.fromEntries(entries.map((e) => [e.sourceEntityId, e])),
       },
       metadata: { mode: "orchestrated" },
+      mode: "orchestrated",
       error: null,
       createdAt: new Date(
          Date.parse("2026-11-01T00:00:00Z") +
@@ -173,9 +178,6 @@ function harness(
             listVersionsByEnvironment: async () => [
                { packageName: "pv", versionId: "1.0.0" },
             ],
-            deleteIncrementalLedgerEntry: async () => {
-               locks.push("forget");
-            },
          }) as never,
       host: {} as never,
       lifecycle: {} as never,
@@ -275,12 +277,7 @@ describe("ownership", () => {
       expect(h.statements).toEqual([
          `DROP TABLE IF EXISTS "analytics"."orders_t"`,
       ]);
-      expect(h.locks).toEqual([
-         `run:${PKG}:-`,
-         `table:${PKG}`,
-         "drop",
-         "forget",
-      ]);
+      expect(h.locks).toEqual([`run:${PKG}:-`, `table:${PKG}`, "drop"]);
       expect(
          await metrics.collectCounter(
             "publisher_materialization_drop_tables_total",
@@ -326,6 +323,8 @@ describe("ownership", () => {
          `DROP TABLE IF EXISTS "analytics"."orders_t"`,
          `DROP TABLE IF EXISTS ${TablePath.renderManifest(`${TABLE}${stagingSuffix(id)}`, "postgres")}`,
          `DROP TABLE IF EXISTS ${TablePath.renderManifest(`${TABLE}${backupSuffix(id)}`, "postgres")}`,
+         // The named run's own backup name, its swap's.
+         `DROP TABLE IF EXISTS ${TablePath.renderManifest(runBackupNameOf(TABLE, "r1"), "postgres")}`,
       ]);
    });
 
@@ -343,6 +342,7 @@ describe("ownership", () => {
          `DROP TABLE IF EXISTS "Sales"."orders"`,
          `DROP TABLE IF EXISTS "Sales"."orders${stagingSuffix(id)}"`,
          `DROP TABLE IF EXISTS "Sales"."orders${backupSuffix(id)}"`,
+         `DROP TABLE IF EXISTS ${runBackupNameOf(name, "r1")}`,
       ]);
    });
 
@@ -440,15 +440,36 @@ describe("the mark names its table, where the warehouse resolves it", () => {
       expect(await h.drop()).toBe("dropped");
    });
 
-   it("a mark an earlier release wrote (no table=) is not proof", async () => {
+   it("a mark an earlier release wrote (no table=) is not proof, and the refusal says the route cannot match it to where the table is", async () => {
       const h = harness(table(ownedTableComment(`${ENV}/${PKG}`)));
-      await expectReason(h.drop(), "TABLE_OWNERSHIP_UNVERIFIED");
+      await expectReason(
+         h.drop(),
+         "TABLE_OWNERSHIP_UNVERIFIED",
+         "no Publisher ownership mark this route can match to where the table is",
+      );
       expect(h.statements).toEqual([]);
    });
 
-   it("a probe that reports no location proves nothing (fails closed)", async () => {
+   it("says the same when a run is named that does not record the table", async () => {
+      const h = harness(table(ownedTableComment(`${ENV}/${PKG}`)), {
+         runs: [
+            run("r1", "FAILED", [entry(TABLE, { connectionName: "other" })]),
+         ],
+      });
+      await expectReason(
+         h.drop({ materializationId: "r1" }),
+         "TABLE_OWNERSHIP_UNVERIFIED",
+         "no Publisher ownership mark this route can match to where the table is, and run r1 does not record it on this connection",
+      );
+   });
+
+   it("a probe that reports no location proves nothing (fails closed), and the refusal does not claim the table has no mark", async () => {
       const h = harness(table(OWN, null));
-      await expectReason(h.drop(), "TABLE_OWNERSHIP_UNVERIFIED");
+      await expectReason(
+         h.drop(),
+         "TABLE_OWNERSHIP_UNVERIFIED",
+         "this route can match to where the table is",
+      );
    });
 
    it("compares the catalog's own spelling exactly: another case is another place", async () => {
@@ -541,7 +562,6 @@ describe("what the warehouse refuses", () => {
          `DROP TABLE IF EXISTS "analytics"."orders_t"`,
          `DROP TABLE IF EXISTS ${TablePath.renderManifest(`${TABLE}${backupSuffix(recorded.sourceEntityId)}`, "postgres")}`,
       ]);
-      expect(h.locks).toContain("forget");
       expect(await failures()).toBe(1);
       expect(
          await metrics.collectCounter(
@@ -594,7 +614,7 @@ describe("a build at the same table name (0.26.0)", () => {
       // Another package's build at the same table segment, in another schema.
       const release = await holdOwnedName("other_schema.ORDERS_T");
       try {
-         const packageLock = new KeyedLock();
+         const packageLock = new KeyedLock("package");
          const h = harness(table(OWN), { packageLock });
          const drop = h.drop();
          expect(await settled(drop)).toBe(true);

@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from "bun:test";
 import type { Materialization } from "../../../storage/DatabaseInterface";
+import { runColumnsOf } from "../../../test_helpers/materialization_test_fixtures";
 import type { ManifestEntry } from "../domain/types";
 import { Reclaimer, RENAMED_TABLES_KEY } from "./reclaimer";
 import type { RenamedTable } from "./run_instructions";
@@ -44,11 +45,13 @@ function run(
    } = {},
 ): Materialization {
    clock += 1000;
+   const metadata = options.metadata ?? { mode: "auto" };
    return {
+      ...runColumnsOf(metadata),
       id,
       status: options.status ?? "MANIFEST_FILE_READY",
       version: options.version ?? null,
-      metadata: options.metadata ?? { mode: "auto" },
+      metadata,
       manifest: { entries } as never,
       createdAt: new Date(clock),
       completedAt: new Date(clock),
@@ -63,7 +66,6 @@ async function reclaim(
    options: { bound?: boolean; skip?: string[]; boundTo?: string[] } = {},
 ): Promise<{
    dropped: string[];
-   forgotten: string[];
    records: Map<string, Record<string, unknown> | null>;
    rebinds: number;
    occasions: string[];
@@ -71,7 +73,6 @@ async function reclaim(
    const occasions: string[] = [];
    let rebinds = 0;
    const dropped: string[] = [];
-   const forgotten: string[] = [];
    const records = new Map(runs.map((m) => [m.id, m.metadata ?? null]));
    const repository = {
       getEnvironmentByName: async () => ({ id: "env-1" }),
@@ -83,12 +84,6 @@ async function reclaim(
       ) => {
          records.set(id, update.metadata ?? null);
          return {} as Materialization;
-      },
-      deleteIncrementalLedgerEntry: async (
-         _env: string,
-         table: { physicalTableName: string },
-      ) => {
-         forgotten.push(table.physicalTableName);
       },
    };
    const reclaimer = new Reclaimer({
@@ -143,19 +138,18 @@ async function reclaim(
       rebinds += 1;
       return options.bound ?? true;
    });
-   return { dropped, forgotten, records, rebinds, occasions };
+   return { dropped, records, rebinds, occasions };
 }
 
 const withRenamed = { mode: "auto", [RENAMED_TABLES_KEY]: [renamed] };
 
 describe("reclaiming a table a readable name replaced", () => {
-   it("drops it when every guard holds, forgets its boundary and its record", async () => {
+   it("drops it when every guard holds, and forgets its record", async () => {
       const old = run("old", { a1: entry(OLD) });
       const now = run("now", { a1: entry(NEW) }, { metadata: withRenamed });
       const r = await reclaim([old, now], "now");
       expect(r.dropped).toEqual([OLD]);
       expect(r.occasions).toEqual(["reclaim"]);
-      expect(r.forgotten).toEqual([OLD]);
       expect(r.records.get("now")?.[RENAMED_TABLES_KEY]).toBeUndefined();
    });
 
@@ -166,7 +160,6 @@ describe("reclaiming a table a readable name replaced", () => {
       const now = run("now", { a1: entry(NEW) }, { metadata: withRenamed });
       const r = await reclaim([old, now], "now", [], { boundTo: [OLD] });
       expect(r.dropped).toEqual([]);
-      expect(r.forgotten).toEqual([]);
       // Left in place, so still recorded for a later run to try.
       expect(r.records.get("now")?.[RENAMED_TABLES_KEY]).toEqual([renamed]);
    });
@@ -248,7 +241,6 @@ describe("reclaiming a table a readable name replaced", () => {
       });
       const r = await reclaim([old, crashed, next], "next", [LEGACY_B]);
       expect(r.dropped.sort()).toEqual([OLD, LEGACY_B].sort());
-      expect(r.forgotten).toEqual([OLD]);
       // The failed drop stays recorded, for the next run to try.
       expect(
          (r.records.get("crashed")?.[RENAMED_TABLES_KEY] as RenamedTable[]).map(
@@ -300,12 +292,11 @@ describe("reclaiming a table a readable name replaced", () => {
       expect(r.rebinds).toBe(0);
    });
 
-   it("reads a table the drop left in place as kept: its boundary stays", async () => {
+   it("reads a table the drop left in place as kept: its record stays", async () => {
       const old = run("old", { a1: entry(OLD) });
       const now = run("now", { a1: entry(NEW) }, { metadata: withRenamed });
       const r = await reclaim([old, now], "now", [], { skip: [OLD] });
       expect(r.dropped).toEqual([]);
-      expect(r.forgotten).toEqual([]);
       expect(r.records.get("now")?.[RENAMED_TABLES_KEY]).toEqual([renamed]);
    });
 });

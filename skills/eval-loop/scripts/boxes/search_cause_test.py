@@ -65,8 +65,8 @@ class TheRealCases(unittest.TestCase):
     def test_a_field_the_model_picked_and_the_response_left_out_is_the_server_s(self):
         got = cause("density-birds-2020", "season")
         self.assertEqual(got["cause"], "server_cut")
-        self.assertEqual(got["said"], 'ranked 3 for dimension "season" (cosine rank 4, keyword rank 2): picked, then '
-                                      "left out: a source after the first keeps two fields a target")
+        self.assertEqual(got["said"], 'ranked 3 for dimension "season" (cosine rank 4, keyword rank 2): picked, and the '
+                                      "response did not hold it")
         self.assertEqual(d.search_owner("server_cut"), "retrieval")
         self.assertIn("not the model's to fix", d.search_fixable("server_cut"))
 
@@ -216,16 +216,16 @@ class Boundaries(unittest.TestCase):
 
     def test_server_cut_is_a_pick_the_response_dropped_whatever_another_target_says(self):
         """Wrong rule: read the field's best row. Here its best row says "not picked" for one target, and
-        another target picked it and the response's limit of fields a target cut it."""
+        another target picked it and the response left it out."""
         t = [target(0, "dimension", "season"), target(1, "dimension", "year of the count")]
         rows = [row(0, 1, self.SEASON, "not_picked", picked_by_model=False),
-                row(1, 9, self.SEASON, "target_limit", picked_by_model=True)]
+                row(1, 9, self.SEASON, "left_out", picked_by_model=True)]
         got = self.cause(self.SEASON, t, rows)
         self.assertEqual(got["cause"], "server_cut")
         self.assertIn('ranked 9 for dimension "year of the count"', got["said"])
-        self.assertIn("a target returns eight fields at most", got["said"])
+        self.assertIn("picked, and the response did not hold it", got["said"])
         # With no model a top hit has no pick to read: the cut's own name says the response dropped it.
-        got = self.cause(self.SEASON, t[:1], [row(0, 2, self.SEASON, "later_source")], picking="unjudged")
+        got = self.cause(self.SEASON, t[:1], [row(0, 2, self.SEASON, "left_out")], picking="unjudged")
         self.assertEqual(got["cause"], "server_cut")
         # Not picked, and cut by nothing of the response's: not the server's.
         got = self.cause(self.SEASON, t[:1], [row(0, 2, self.SEASON, "not_picked", picked_by_model=False)])
@@ -240,7 +240,7 @@ class Boundaries(unittest.TestCase):
         self.assertEqual(got["cause"], "outside_data")
         # The search looked, and the response dropped what it found: the server's, whatever the route says.
         asked = [*sites, target(1, "dimension", "season")]
-        rows = [row(0, 1, f"measure:{self.S}:site_count"), row(1, 1, self.SEASON, "later_source", picked_by_model=True)]
+        rows = [row(0, 1, f"measure:{self.S}:site_count"), row(1, 1, self.SEASON, "left_out", picked_by_model=True)]
         self.assertEqual(self.cause(self.SEASON, asked, rows, route=short)["cause"], "server_cut")
         # It looked, and the field ranked below the cut: that is the cause, and a description moves it.
         rows[1] = row(1, 4, self.SEASON, "not_picked", picked_by_model=False)
@@ -281,7 +281,7 @@ class Boundaries(unittest.TestCase):
         self.assertEqual(got["cause"], "ranked_below_cut")
         # The model picked the joined field and the response dropped it: the search did its part, and the
         # server owns the miss. Found a fault: the rule read the route first and never looked at the pick.
-        picked = [row(0, 2, site, "target_limit", picked_by_model=True)]
+        picked = [row(0, 2, site, "left_out", picked_by_model=True)]
         got = self.cause(site, t, picked, route={"source": self.S, "query": q.format("sites.site_id is null")})
         self.assertEqual(got["cause"], "server_cut")
 
@@ -430,7 +430,7 @@ class Boundaries(unittest.TestCase):
         """Wrong rule: the same name came back on another source, so it is a copy that misleads. Only the
         reading says so: the route's own query ran on that source and gave another value."""
         t = [target(0, "measure", "total birds counted")]
-        rows = [row(0, 1, "measure:tiles:birds_counted"), row(0, 2, self.BIRDS, "target_limit", picked_by_model=True)]
+        rows = [row(0, 1, "measure:tiles:birds_counted"), row(0, 2, self.BIRDS, "left_out", picked_by_model=True)]
         got = self.cause(self.BIRDS, t, rows, hazard="measure:tiles:birds_counted")
         self.assertEqual((got["cause"], got["siblings"]), (d.SEARCH_HAZARD_CAUSE, ["measure:tiles:birds_counted"]))
         # The same trace with no such reading: the field was picked and dropped.
@@ -460,7 +460,7 @@ class TheList(unittest.TestCase):
 
     def test_a_search_edit_acts_on_a_cause_the_model_owns_and_the_check_can_see(self):
         ok = [n for n in d.SEARCH_CAUSES if not d.search_fixable(n)]
-        self.assertEqual(sorted(ok), sorted(set(d.SEARCH_CAUSES) - {"server_cut", "outside_data"}))
+        self.assertEqual(sorted(ok), sorted(set(d.SEARCH_CAUSES) - {"server_cut", "outside_data", "value_not_returned"}))
         self.assertIn("no cause of the list", d.search_fixable("ranked low"))
         # A field no search asked for, with nothing served that it goes with, is the agent's or the set's.
         self.assertIn("not the model's to fix", d.search_fixable("never_asked", "agent-skill"))

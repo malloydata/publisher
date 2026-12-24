@@ -14,6 +14,9 @@
  * The checks throw before any table is touched.
  */
 
+import type { RunTargets } from "./target_checkpoints";
+import type { WriteTarget } from "../domain/serving_line";
+import type { ResumedTargets } from "./run_resume";
 import type { Manifest, PersistSource } from "@malloydata/malloy";
 import {
    MaterializationEligibilityError,
@@ -22,6 +25,8 @@ import {
    DefinitionChangedError,
    SchemaIncompatibleError,
    UpstreamConnectionUnprovenError,
+   CutSwapUnsettledError,
+   FenceStaleError,
 } from "../../../errors";
 import { logger } from "../../../logger";
 import type {
@@ -41,7 +46,7 @@ import type {
    SourceFailure,
 } from "../domain/types";
 import { errMessage } from "../../../utils";
-import { withheldFatalMessage } from "../../duckdb_fatal";
+import { withheldFatalMessage } from "../../../duckdb_fatal";
 import { redactSecrets } from "../../../redaction";
 import { addressSQL, plannedAddressOf, type RunPlan } from "./run_plan";
 import { sourcesInBuildOrder } from "../domain/compiled_build_plan";
@@ -127,6 +132,34 @@ export interface InstructedBuildOptions {
     */
    rebuiltToVerify?: ReadonlySet<string>;
    /**
+    * The run's record of each table it builds (target_checkpoints.ts).
+    * Absent: nothing is recorded.
+    */
+   targets?: RunTargets;
+   /**
+    * A resume's run only: the tables the run it resumes swapped into place,
+    * kept rather than built (run_resume.ts).
+    */
+   resumed?: ResumedTargets;
+   /**
+    * A resume's run only: record, on the run, that it writes a table it did
+    * not keep at the generation it moved to, one past the one the run it
+    * resumes swapped in (run_resume.ts, generationPastResumed). Its write
+    * record named the generation it was given, and a later run mints past
+    * every generation a write record names. Awaited before the build.
+    */
+   recordResumeMove?: (record: WriteTarget) => Promise<void>;
+   /**
+    * Whether a committed manifest names a build (Reclaimer.committedBuildOf):
+    * what a re-send settling a swap another runner cut short asks.
+    */
+   committedBuild?: (build: {
+      physicalTableName: string;
+      address: string;
+      generation: number;
+      run?: string;
+   }) => Promise<boolean | "unknown">;
+   /**
     * Auto-run only: the inline uniqueness checks' passes, read from the run
     * before and recorded for the run after (inline_uniqueness.ts). Undefined
     * runs every check as compiled.
@@ -191,6 +224,10 @@ export interface InstructedRun
       | "freshness"
       | "onBuildStarted"
       | "rebuiltToVerify"
+      | "targets"
+      | "committedBuild"
+      | "resumed"
+      | "recordResumeMove"
    > {
    planFacts: ChainedPlanFacts;
    index: InstructionIndex;
@@ -241,6 +278,11 @@ export interface InstructedRun
    heldBackBySibling?: boolean;
    /** Content addresses a source of this run built (not carried, not failed). */
    builtAddresses: Set<string>;
+   /**
+    * Addresses answered "already built" from an entry read back from the
+    * table's stamp, which carries no key checks of its build.
+    */
+   readBackAddresses?: Set<string>;
    builtSources: string[];
    // Keyed by physical table, not content address: the address says what a
    // table CONTAINS, the coordinate says which table it IS, and only the latter
@@ -673,7 +715,9 @@ export function recordInstructedBuildFailure(
       buildErr instanceof ContractCaptureFailedError ||
       buildErr instanceof SchemaIncompatibleError ||
       buildErr instanceof UpstreamConnectionUnprovenError ||
-      buildErr instanceof MergeKeyNullError
+      buildErr instanceof MergeKeyNullError ||
+      buildErr instanceof CutSwapUnsettledError ||
+      buildErr instanceof FenceStaleError
          ? { code: buildErr.code }
          : {}),
       // The session broker refused one of its statements: when to try again,

@@ -29,11 +29,6 @@ function policyAt(
    });
 }
 
-/** Let the sweep tick's promise chain finish. */
-async function flush(): Promise<void> {
-   for (let i = 0; i < 50; i++) await new Promise((r) => setTimeout(r, 0));
-}
-
 let dir: string;
 let dbPath: string;
 const managers: StorageManager[] = [];
@@ -52,7 +47,7 @@ afterEach(async () => {
 async function open(
    policy: RunLeasePolicy,
 ): Promise<{ manager: StorageManager; tick: () => Promise<void> }> {
-   let fn: (() => void) | undefined;
+   let fn: (() => Promise<void>) | undefined;
    const manager = new StorageManager(
       { type: "duckdb", duckdb: { path: dbPath } },
       {
@@ -70,9 +65,9 @@ async function open(
    await manager.initialize();
    return {
       manager,
+      // Resolves once the tick has settled: nothing waits on a guess.
       tick: async () => {
-         fn?.();
-         await flush();
+         await fn?.();
       },
    };
 }
@@ -280,6 +275,28 @@ describe("a run's lease", () => {
          .getRepository()
          .createMaterialization(envId, "pkg");
       expect(next.leaseOwner).toBe("host-a:100:boot-1");
+   });
+
+   it("stops once another process has taken the store, and tells every listener, a late one too", async () => {
+      const { manager, tick } = await open(
+         policyAt({ ms: Date.parse("2030-01-01T00:00:00Z") }),
+      );
+      const heard: string[] = [];
+      manager.onStoreTakenOver(() => heard.push("first"));
+      manager.onStoreTakenOver(() => heard.push("second"));
+      const sweep = spyOn(MaterializationRepository.prototype, "failExpired");
+      try {
+         await tick();
+         expect(sweep).toHaveBeenCalledTimes(1);
+         // As the Postgres driver reports it.
+         (manager as unknown as { storeTakenOver(): void }).storeTakenOver();
+         await tick();
+         expect(sweep).toHaveBeenCalledTimes(1);
+         manager.onStoreTakenOver(() => heard.push("late"));
+         expect(heard).toEqual(["first", "second", "late"]);
+      } finally {
+         sweep.mockRestore();
+      }
    });
 
    it("lets the periodic sweep free the slots when the open-time sweep failed", async () => {

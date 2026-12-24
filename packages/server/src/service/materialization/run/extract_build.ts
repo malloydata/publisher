@@ -30,8 +30,16 @@
  * Effects: destination and warehouse SQL through build-scoped sessions.
  */
 
+import {
+   extractTargetOf,
+   type RunTargets,
+   type TargetCheckpoint,
+} from "./target_checkpoints";
 import type { Connection } from "@malloydata/malloy";
-import { mergeQueryMetadata, type QueryMetadata } from "../../query_metadata";
+import {
+   mergeQueryMetadata,
+   type QueryMetadata,
+} from "../../connections/query_metadata";
 import { layerDeclaredQueryMetadata } from "./run_plan";
 import {
    connectionMetadataLayers,
@@ -39,9 +47,10 @@ import {
 } from "./build_query_tag";
 import { randomUUID } from "node:crypto";
 import { logger } from "../../../logger";
-import { connectionTypeOf } from "../../connection_type";
+import { errorCodeOf } from "../../../error_code";
+import { connectionTypeOf } from "../../connections/connection_type";
 import { renameIdentifiers } from "../../extracts/extract_rename";
-import { boundCatalogReads } from "../../managed_catalog_scope";
+import { boundCatalogReads } from "../../connections/managed_catalog_scope";
 import {
    chainedDataAsOf,
    extractManifestEntry,
@@ -87,7 +96,11 @@ import {
    type CommittedDelta,
    type GenerationWritten,
 } from "./extract_delta";
-import { reportSourceBuilt, reportSourceFailed } from "./run_telemetry";
+import {
+   recordIncrementalStep,
+   reportSourceBuilt,
+   reportSourceFailed,
+} from "./run_telemetry";
 import { isPassthroughSourceType } from "../domain/source_connection_type";
 import {
    originReadFor,
@@ -103,7 +116,8 @@ import {
 } from "./extract_staged_build";
 import type { OriginDescribe } from "../host";
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
-import type { OriginRowStream } from "../../extracts/staged_origin_read";
+import type { OriginRowStream } from "./staged_origin_read";
+import { enterSessionScope } from "../../sessions/scope";
 import {
    buildGeneration,
    createTableAndDescribe,
@@ -114,6 +128,8 @@ import {
 
 /** What an extract run needs of its environment. */
 export interface ExtractBuildContext {
+   /** The package the build is for, `<environment>/<package>`: the owner its tables are marked with. */
+   owner: string;
    environment: Pick<
       BuildEnvironment,
       "getApiConnection" | "getStorageDestination" | "getEnvironmentPath"
@@ -164,6 +180,12 @@ export interface ExtractBuildContext {
     */
    buildMetadata?: BuildQueryMetadata;
    /**
+    * The run's record of each generation it writes (target_checkpoints.ts):
+    * `building` before its write, `swapped` with its entry once written.
+    * Absent: nothing is recorded.
+    */
+   targets?: RunTargets;
+   /**
     * A standalone run: an incremental build that cannot extend its base
     * ({@link ExtractReseedError}) is built in full, in the same run, rather
     * than failed (a host reseeds its own).
@@ -179,7 +201,10 @@ export interface StoredRead {
    upstreams: {
       sourceEntityId: string;
       physicalTableName: string;
-      builtAt: string;
+      /** The build of it read: its entry's generation, counted at its address. */
+      generation?: number;
+      /** When that build finished; the build's name for an entry written before generations. */
+      builtAt?: string;
       dataAsOf: string;
    }[];
 }
@@ -238,6 +263,13 @@ export function extractBuilder(
             },
          );
          if (order.mode === "incremental") order = asFullGeneration(order);
+         order = { ...order, fullReason: "upstream_generation_skipped" };
+      }
+      // Counted as a stored table's steps are: a full generation of an
+      // incremental extract when it is decided, a delta once it commits.
+      if (planned.incremental && order.mode === "full") {
+         // A host's full order says no why: it asked for one.
+         recordIncrementalStep("seed", order.fullReason ?? "forced", "extract");
       }
       const target = planned.target.toLowerCase();
       const source = {
@@ -249,6 +281,7 @@ export function extractBuilder(
       } as const;
       const started = Date.now();
       let building = false;
+      let checkpoint: TargetCheckpoint | undefined;
       try {
          const blocked = planned.upstreams.find((u) => failed.has(u));
          if (blocked) {
@@ -258,6 +291,8 @@ export function extractBuilder(
          }
          let outcome: ExtractBuildOutcome;
          building = true;
+         checkpoint = context.targets?.of(extractTargetOf(order));
+         await checkpoint?.phase("building");
          // Its address hashes the package files it reads as the load read
          // them: a build that read them since an edit would write rows its
          // address does not name. Checked once the build has read them, in
@@ -300,10 +335,19 @@ export function extractBuilder(
                },
             );
             order = asFullGeneration(order);
+            recordIncrementalStep("seed", reseedStepReason(error), "extract");
+            // A full generation writes a table of its own, recorded before
+            // its write as the first was.
+            checkpoint = context.targets?.of(extractTargetOf(order));
+            await checkpoint?.phase("building");
             outcome = await build(order);
+         }
+         if (planned.incremental && order.mode === "incremental") {
+            recordIncrementalStep("delta", undefined, "extract");
          }
          const entry = extractManifestEntry(outcome);
          entries[planned.sourceEntityId] = entry;
+         await recordWritten(checkpoint, entry, planned.sourceEntityId);
          reportSourceBuilt(
             source,
             {
@@ -325,6 +369,7 @@ export function extractBuilder(
          });
       } catch (error) {
          failed.add(target);
+         await checkpoint?.failed();
          const failure = extractFailureOf(order, error);
          failures[planned.sourceEntityId] = failure;
          reportSourceFailed(
@@ -349,6 +394,46 @@ export function extractBuilder(
    };
 }
 
+/**
+ * A reseed's reason as the step counter names it, one vocabulary with a
+ * stored table's: a merge key that is null or not unique is
+ * `merge_key_not_unique` either way.
+ */
+function reseedStepReason(
+   error: ExtractReseedError,
+):
+   | "head_mismatch"
+   | "base_snapshot_missing"
+   | "merge_key_not_unique"
+   | "shape_mismatch" {
+   return error.reason === "merge_key_invalid"
+      ? "merge_key_not_unique"
+      : error.reason;
+}
+
+/**
+ * Record an extract generation as written, with its entry
+ * (target_checkpoints.ts). Never throws: the generation is written whatever
+ * comes of the record.
+ */
+async function recordWritten(
+   checkpoint: TargetCheckpoint | undefined,
+   entry: ManifestEntry,
+   sourceEntityId: string,
+): Promise<void> {
+   try {
+      await checkpoint?.phase("swapped", { entry });
+   } catch (err) {
+      logger.warn(
+         "Could not record a written extract generation on its run's targets",
+         {
+            sourceEntityId,
+            code: errorCodeOf(err),
+         },
+      );
+   }
+}
+
 /** `order` as a full generation of the same number: what a standalone run reseeds with. */
 function asFullGeneration(order: ExtractBuildOrder): ExtractBuildOrder {
    const table = generationTable(order.planned.address, order.generation);
@@ -357,7 +442,7 @@ function asFullGeneration(order: ExtractBuildOrder): ExtractBuildOrder {
          ...order.instruction,
          physicalTableName: table,
          generation: order.generation,
-         extract: { generation: order.generation },
+         extract: {},
       },
       planned: order.planned,
       generation: order.generation,
@@ -447,7 +532,10 @@ async function buildOne(
                    kind: "stored" as const,
                    sourceEntityId: u.sourceEntityId,
                    physicalTableName: u.physicalTableName,
-                   builtAt: u.builtAt,
+                   ...(u.generation !== undefined
+                      ? { generation: u.generation }
+                      : {}),
+                   ...(u.builtAt !== undefined ? { builtAt: u.builtAt } : {}),
                 })),
              }
            : {}),
@@ -602,7 +690,7 @@ async function buildFromOrigin(
          site,
          { connection },
          staged,
-         nonce,
+         { nonce, owner: context.owner },
          context.describeOrigin,
          {
             ...(context.signal ? { signal: context.signal } : {}),
@@ -663,7 +751,7 @@ async function buildFromOrigin(
                      deltaSQL,
                      queryMetadata,
                   ).then((r) => r.selectSQL),
-               nonce,
+               { nonce, owner: context.owner },
             );
          },
       }).catch((error: unknown) => {
@@ -671,9 +759,17 @@ async function buildFromOrigin(
          if (applied === undefined) throw error;
          afterCommitFailed(order, error);
       });
+      // Committed (or settled): the reads that confirm it finish, a stop no
+      // longer ending their wait for a session (the scope's `waitSignal`).
+      enterSessionScope({ waitSignal: undefined });
       return confirmDelta(site, order, applied!);
    }
-   const commit = fullGenerationCommit(order, site, nonce, read);
+   const commit = fullGenerationCommit(
+      order,
+      site,
+      { nonce, owner: context.owner },
+      read,
+   );
    const built = await buildGeneration({
       ...common,
       declaredColumns: planned.columns,
@@ -685,6 +781,9 @@ async function buildFromOrigin(
       await commit.settle(error);
       return undefined;
    });
+   // Committed (or settled): the reads that confirm it finish, a stop no
+   // longer ending their wait for a session (the scope's `waitSignal`).
+   enterSessionScope({ waitSignal: undefined });
    const confirmed = await confirmedApart(site, order, async () => ({}));
    return {
       ...confirmed,
@@ -730,7 +829,12 @@ async function buildChained(
          "its query reads a table of the managed database besides the package's own extracts, which a chained build does not read",
       );
    }
-   const commit = fullGenerationCommit(order, site, nonce, plainRead());
+   const commit = fullGenerationCommit(
+      order,
+      site,
+      { nonce, owner: context.owner },
+      plainRead(),
+   );
    const written = await withDestinationSession(
       site,
       { purpose: "extract_build", build: true, signal: context.signal },
@@ -765,7 +869,7 @@ async function buildChained(
                sql,
                plainRead(),
                async (d) => d,
-               nonce,
+               { nonce, owner: context.owner },
             );
          }
          const schema = await createTableAndDescribe(
@@ -786,6 +890,9 @@ async function buildChained(
       // records no schema, as a staged build's does.
       return [];
    });
+   // Committed (or settled): the reads that confirm it finish, a stop no
+   // longer ending their wait for a session (the scope's `waitSignal`).
+   enterSessionScope({ waitSignal: undefined });
    if (!Array.isArray(written)) return confirmDelta(site, order, written);
    return { ...(await confirmedWithRowCount(site, order)), schema: written };
 }

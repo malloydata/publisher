@@ -15,7 +15,7 @@ import type { PackagePlan } from "../service/materialization/domain/package_plan
 import { CompiledBuildPlan } from "../service/materialization/plan/build_plan";
 import { plannedSources } from "../service/materialization/plan/addressing";
 import { setTestAddressForTarget } from "../service/materialization/plan/addressing";
-import type { WorkerBuildPlan } from "../package_load/protocol";
+import type { WorkerBuildPlan } from "../service/package/load/protocol";
 import type {
    PersistSourceGateOutcome,
    TablePlan,
@@ -28,11 +28,31 @@ import type {
  * change.
  */
 
+/**
+ * A run's control columns as the repository writes them on create: from its
+ * metadata. A record built here reads them from the columns, as the store's
+ * does (#2852), so a fixture that sets only `metadata.mode` still means it.
+ */
+export function runColumnsOf(
+   metadata: Record<string, unknown> | null | undefined,
+): Pick<Materialization, "trigger" | "mode" | "scope"> {
+   const field = (key: string): string | null => {
+      const value = metadata?.[key];
+      return typeof value === "string" ? value : null;
+   };
+   return {
+      trigger: field("trigger"),
+      mode: field("mode"),
+      scope: field("scope"),
+   };
+}
+
 /** A persisted materialization record with sensible PENDING defaults. */
 export function makeMaterialization(
    overrides: Partial<Materialization> = {},
 ): Materialization {
    return {
+      ...runColumnsOf(overrides.metadata),
       id: "mat-1",
       environmentId: "env-1",
       packageName: "pkg",
@@ -83,6 +103,7 @@ export function makeInstruction(
       materializedTableId: "mt-1",
       physicalTableName: '"orders_v1"',
       realization: "COPY",
+      generation: 1,
       ...overrides,
    };
 }

@@ -2,10 +2,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { setRules, rule, testWords, flipWords, leftOutLines } from './words.js'
+import { checkTries, checkLeftOut, setRules, rule, testWords, flipWords, leftOutLines } from './words.js'
 // The rules the app shows, as the history model writes them (rules.json, from eval-loop/scripts/boxes/decide_rules.py).
 const RULES_FILE = JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8'))
 setRules(RULES_FILE)
+const FW = RULES_FILE.framework
 import { keptMarks, keptMarkLabel, searchOnLine, searchHeadline, searchSentence, traceTables, traceChecks, traceCheckName, keptOffAim, servedWords, traceRows, traceWhy, traceTargetTitle, cutWords, NO_TRACE, replacedWords, answersRightWords, searchSplit, searchStatusOf, editCommitWords, restsOn as restsOnOf, SEARCH_CHECK_COUNTS, SEARCH_NOT_A_LIMIT, ANSWER_SEARCH_COUNTS } from './words.js'
 import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, droppedWhy, keptWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, gateWords, listedOf, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, keptWhat, keptQualityWords, keptLatencyWords, measuredOnQuality, measuredOnLatency, whyNotTitle, missWords, qualityPointWhat, qualityPointCounts, pointTimes, RETIRED_WORDS, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords, hoursWords, bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, diffFiles, editCount, editCut, shortCommit, webUrl, undoneTitle, plantedTitle, aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, exampleTarget, beforeAfter, docChange, linesOnlyIn, freshnessWords,
   SERVED_FROM, servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, unchangedWords, UNCHANGED_LIVE, reasonCode, slowReasons, slowReasonLine, SLOW_REASON, firstSentence,
@@ -54,6 +55,14 @@ test('numbers', () => {
   assert.equal(between(70, 70, 82), '70 of 82')
   assert.equal(plural(1, 'run'), '1 run')
   assert.equal(plural(2, 'query', 'queries'), '2 queries')
+})
+test('a check counts its tries over the questions it could score, and says how many it left out', () => {
+  const k = { cases: 15, no_golden: 4, passed_a: 9, passed_b: 8 }
+  assert.deepEqual(checkTries(k), ['9 of 11', '8 of 11'])
+  assert.equal(checkLeftOut(k), '4 of its 15 questions are left out: they have no verified golden')
+  assert.equal(checkLeftOut({ ...k, no_golden: 1 }), '1 of its 15 questions is left out: it has no verified golden')
+  assert.equal(checkLeftOut({ ...k, no_golden: null }), null)
+  assert.deepEqual(checkTries({ cases: 10, no_golden: null, passed_a: 9, passed_b: null }), ['9 of 10', '?'])
 })
 test('a candidate effect says whether it was measured or predicted', () => {
   assert.equal(effectText({}), null)
@@ -133,7 +142,7 @@ test('a question that is not scored says why, and what to do', () => {
   const disagreed = notScored({ effective_status: 'needs_review' }, { needs_review_because: 'disagreed' })
   assert.equal(disagreed.why, 'two ways of working out the answer give different values; both are kept until someone says which is right, and why')
   assert.match(disagreed.todo, /R review --accept/)
-  assert.equal(notScored({ effective_status: 'needs_review' }, { needs_review_because: 'unchecked' }).why, 'no truth model checked it')
+  assert.equal(notScored({ effective_status: 'needs_review' }, { needs_review_because: 'unchecked' }).why, 'no query gave its value where it could be checked, or the agent that checked it called it wrong or could not tell (`confirmation` in its gold/ record says why)')
   const held = notScored({ effective_status: 'needs_review' }, { needs_review_because: 'held', golden_json: JSON.stringify({ repair: { reason: 'two fair readings' } }) })
   assert.equal(held.why, 'the repair agent could not settle it during a run')
   assert.match(held.todo, /R repair --decide/)
@@ -220,9 +229,18 @@ test('what a run found is one plain sentence', async () => {
   // A run that ended without doing anything says so, and is one the Runs list folds away.
   const lost = { kinds: kinds(['improve_quality', 'lost']), candidates: [] }
   assert.equal(runOutcome(lost), 'Stopped early: it was cut off before it recorded anything.')
+  // An error of the loop's own that nothing got past: blocked, with the error, and not one of the runs that stopped early.
+  const blocked = { kinds: [{ kind: 'improve_latency', status: 'blocked', reason: 'crashed', reason_why: 'R candidate failed: TypeError: no filter.' }], candidates: [] }
+  assert.equal(runOutcome(blocked), 'Blocked: R candidate failed: TypeError: no filter.')
+  assert.equal(stoppedEarly(blocked), false)
   assert.equal(runOutcome({ kinds: kinds(['improve_quality', 'lost']), checks_total: 1, baseline_low: 19, baseline_high: 19, baseline_right_every: 19, baseline_out_of: 20, baseline_valid: 1, candidates: [] }),
     'Nothing kept: before its change: 19 of 20 right; no change was tried. Then it was cut off: improve quality never recorded an end.')
   assert.equal(stoppedEarly(lost), true)
+  // A run its last fill counted as running is still running only until its stored deadline: past it, the step reads
+  // lost (steps.malloy) and the run says so, with no other write.
+  const cut = { kinds: kinds(['improve_quality', 'lost']), steps_running: 1, running_until: '2026-01-01T02:00:00Z', candidates: [] }
+  assert.equal(runOutcome(cut), 'Stopped early: it was cut off before it recorded anything.')
+  assert.equal(runOutcome({ ...cut, kinds: kinds(['improve_quality', 'running']), running_until: '2999-01-01T00:00:00Z' }), 'Still running: nothing is recorded yet.')
   assert.equal(runOutcome({ kinds: kinds(['measure_quality', 'stopped', 'the logs could not be read']), candidates: [] }), 'Stopped early: the logs could not be read.')
   // A quick measurement (one try, so its check is unverified) is no number over time. Live FeederWatch run: the page
   // said "Measure quality. ." with nothing between.
@@ -426,9 +444,9 @@ test('the Overview says what each loop is measured on, where it is now, and what
 test('a missed question says what went wrong, who owns the fix, and whether the loop can act on it', () => {
   assert.equal(whyNotTitle(40), 'Why not all right')
   const slip = missWords({ split: 'holdout', judge_reason: 'The answer filtered on the wrong season. It dropped 32,000 checklists.', doubted: false })
-  assert.deepEqual(slip, { split: 'holdout', what: 'The answer filtered on the wrong season.', owner: 'The agent’s judgement', act: 'No: holdout questions are never targeted, by design.', groups: [] })
-  // The failure groups Diagnose named for it, in the framework's words, each once; "none" is no group.
-  assert.deepEqual(missWords({ split: 'dev', judge_reason: 'x.' }, [{ owner: 'model', failure_group: 'X7' }, { owner: 'model', failure_group: 'X7' }, { owner: 'agent-skill', failure_group: 'none' }]).groups, [FW.failure_groups.X7])
+  assert.deepEqual(slip, { split: 'holdout', what: 'The answer filtered on the wrong season.', owner: 'The agent’s judgement', act: 'No: holdout questions are never targeted, by design.', cause: '' })
+  // Why, as Diagnose found it: the failure group in the framework's words, each once; "none" is no group.
+  assert.equal(missWords({ split: 'dev', judge_reason: 'x.' }, [{ owner: 'model', failure_group: 'X7' }, { owner: 'model', failure_group: 'X7' }, { owner: 'agent-skill', failure_group: 'none' }]).cause, `${FW.failure_groups.X7}.`)
   // The sentence that says what differs, not the one that says what matched; "golden" is said as "key".
   assert.equal(missWords({ split: 'dev', judge_reason: 'The five species match the golden. The counts do not: 154,160 against the golden’s 150,231.' }).what,
     'The counts do not: 154,160 against the right answer’s 150,231.')
@@ -481,14 +499,14 @@ test('no string the app shows says confirm', async () => {
 })
 // A candidate's status is said the way its mark on a chart says it: "tried, not kept", "not measured: the run was
 // voided", "kept". Never a stored state's name ("Rejected", "Void", "Refused"): not in the app's own strings, and not
-// in the labels the model reads from record.py's STATUS_LABEL or writes into a run's timeline.
+// in the labels the model reads from record_schema.STATUS_LABEL or writes into a run's timeline.
 test('a candidate status never reads Rejected, Void or Refused', async () => {
   const { readFileSync } = await import('node:fs')
   const banned = /\b(rejected|void|refused)\b/i
   const read = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8')
-  // record.py's STATUS_LABEL: the label of every step and candidate status.
-  const block = read('../../../scripts/record.py').match(/^STATUS_LABEL = \{([\s\S]*?)\}$/m)?.[1]
-  assert.ok(block, 'record.py has a STATUS_LABEL')
+  // record_schema.STATUS_LABEL: the label of every step and candidate status.
+  const block = read('../../../scripts/record_schema.py').match(/^STATUS_LABEL = \{([\s\S]*?)\}$/m)?.[1]
+  assert.ok(block, 'record_schema.py has a STATUS_LABEL')
   const labels = [...block.matchAll(/"([a-z_]+)": "([^"]*)"/g)].map((m) => [m[1], m[2]])
   assert.ok(labels.length > 10)
   for (const [code, label] of labels) assert.doesNotMatch(label, banned, `STATUS_LABEL["${code}"] = "${label}"`)
@@ -496,10 +514,10 @@ test('a candidate status never reads Rejected, Void or Refused', async () => {
   assert.match(block, /\*\*decide_rules\.OUTCOME_WORDS/)
   const outcomes = read('../../../scripts/boxes/decide_rules.py').match(/^OUTCOME_WORDS = (\{.*\})$/m)?.[1]
   assert.equal(outcomes, '{"kept": "kept", "dropped": "tried, not kept", "undecided": "undecided"}')
-  // The run timeline (runs.malloy): "Quality change 1 tried, not kept".
-  const timeline = read('../runs.malloy').match(/label is concat\(cn\.name \?\? 'A change', ' ',[\s\S]*?else event\)/)?.[0]
-  assert.ok(timeline, 'runs.malloy writes a candidate line into the run timeline')
-  for (const m of timeline.matchAll(/pick '([^']*)'/g)) assert.doesNotMatch(m[1], banned, `timeline: ${m[1]}`)
+  // The run timeline (words.js candidateEventLabel): "Quality change 1 tried, not kept".
+  const timeline = read('words.js').match(/^function candidateEventLabel\(e\) \{[\s\S]*?^\}$/m)?.[0]
+  assert.ok(timeline, 'words.js writes a candidate line into the run timeline')
+  for (const m of timeline.replace(/\/\/.*$/gm, '').matchAll(/'([^']*)'|`([^`]*)`/g)) assert.doesNotMatch(m[1] ?? m[2], banned, `timeline: ${m[1] ?? m[2]}`)
   // The app's own words: a word shown, capitalised, as a status or the start of a sentence.
   for (const file of ['app.js', 'words.js', 'guide.js']) {
     const shown = [...read(file).replace(/\/\/.*$/gm, '').matchAll(/'([^'\n]*)'|`([^`]*)`/g)].map((m) => m[1] ?? m[2])
@@ -658,10 +676,12 @@ test('a kept or confirmed change leads the headline only when it came after the 
   assert.equal(keptAfter([q], 'quality', '2026-12-09T20:00:00Z'), null)
   assert.equal(keptQualityLine(q), 'Kept Candidate 2: 33 of 40 answers right before it, 37 of 40 with it (right on every try).')
   assert.equal(keptQualityLine({ ...q, cand_right_every: null }), null)
-  const l = { kind: 'latency', candidate_id: 'w_l1', title: 'Candidate 1', status: 'kept', last_event_at: '2026-12-09T19:10:09Z', baseline_p50_ms: 98, baseline_p95_ms: 1849, confirm_p50_ms: 11, confirm_p95_ms: 400 }
+  const l = { kind: 'latency', candidate_id: 'w_l1', title: 'Candidate 1', status: 'kept', last_event_at: '2026-12-09T19:10:09Z', baseline_p50_ms: 98, baseline_p95_ms: 1849, confirm_p50_ms: 11, confirm_p95_ms: 400, baseline_basis: 'beside' }
   assert.equal(keptAfter([l], 'latency', '2026-12-09T19:05:00Z'), l)
   assert.equal(keptLatencyLine(l), 'Kept: Candidate 1, built and checked: typical query 98 ms → 11 ms, slowest 5% 1.85 s → 400 ms, each against a replay without it on the same server.')
   assert.equal(keptLatencyLine({ ...l, confirm_p50_ms: null }), null)
+  // A fallback baseline (the candidate's earlier one) is never said to be on the same server.
+  assert.equal(keptLatencyLine({ ...l, baseline_basis: null }), 'Kept: Candidate 1, built and checked: typical query 98 ms → 11 ms, slowest 5% 1.85 s → 400 ms, each against an earlier replay without it, from another server session.')
 })
 
 test('a diff is files of lines: added, removed, unchanged and part headers, as text', () => {
@@ -879,8 +899,8 @@ test('every page leads with its result, and the rest is summary cards or folds u
   const body = (page) => { const b = app.slice(app.indexOf(`function ${page}(`)); return b.slice(0, b.indexOf('\n}\n')) }
   const b = body('candidatePage')
   const first = b.indexOf('blocks(')
-  // Its search check first (hidden for a change that had none), then its lead: the answer check.
-  assert.ok(b.slice(first, first + 70).includes('blocks(candidateSearchBlock(id), candidateLeadBlock(id))'), 'candidatePage leads with its search check, then candidateLeadBlock')
+  // What it did and the result first, then its search check (hidden for a change that had none).
+  assert.ok(b.slice(first, first + 70).includes('blocks(candidateLeadBlock(id), candidateSearchBlock(id))'), 'candidatePage leads with candidateLeadBlock, then its search check')
   assert.ok(b.indexOf('detail(') > first, 'candidatePage folds the rest under More detail')
   // The Overview: answers right, then query time, each first to latest with its chart: the same block the Quality and
   // Latency pages lead with, so the two never disagree. No before-and-after bars, no More detail.
@@ -1062,6 +1082,9 @@ test('the Latency cards say two or three numbers and one sentence', async () => 
   const o = optionsCard({ option: 'fastest', p50_before_ms: 709, p50_after_ms: 103.6 }, 21, '709 ms → 26 ms')
   assert.deepEqual(o.numbers, [['Chosen', 'fastest'], ['Forecast, typical query', '709 ms → 104 ms'], ['Measured', '709 ms → 26 ms']])
   assert.match(o.say, /21 sets of tables/)
+  // Scored, and no change has written one yet: the run was blocked or stopped before it.
+  assert.deepEqual(optionsCard(null, 17).numbers, [['Simulated', '17 sets of tables'], ['Chosen', 'none yet']])
+  assert.deepEqual(optionsCard(null, 0).numbers, [])
   // Named by the change that chose it, and said in the number it was chosen on (N-25).
   const o95 = optionsCard({ option: 'fastest', p95_before_ms: 2017, p95_after_ms: 464 }, 15, '2.02 s → 823 ms', 'p95', 'Latency change 3')
   assert.deepEqual(o95.numbers, [['Chosen', 'Latency change 3’s tables'], ['Forecast, slowest 5%', '2.02 s → 464 ms'], ['Measured', '2.02 s → 823 ms']])
@@ -1283,7 +1306,7 @@ test('a measurement is titled from its label, and its answers add up', async () 
   assert.equal(addsUpLine(v), '81 right + 1 left for a person + 6 wrong = 88')
   // A part with none is left out; right is always said.
   assert.equal(addsUpLine(verdictParts([{ outcome: 'wrong' }, { outcome: 'no verdict' }])), '0 right + 1 wrong + 1 with no verdict = 2')
-  // An old near match converts to wrong (convert_record.py); one the record still calls a near match has no part of its own.
+  // An old near match converts to wrong (an older loop's converter); one the record still calls a near match has no part of its own.
   const h = verdictParts([{ outcome: 'right' }, { outcome: 'left for a person', verdict: 'needs_human' }, { outcome: 'wrong', verdict: 'no_match' }])
   assert.equal(addsUpLine(h), '1 right + 1 left for a person + 1 wrong = 3')
   // Votes that agreed but were not sure are not a disagreement.
@@ -1296,6 +1319,26 @@ test('a measurement is titled from its label, and its answers add up', async () 
   assert.equal(notRightReason({ retrieval_group: 'missed_wrong' }), 'A field was never returned')
   assert.equal(notRightReason({ retrieval_group: 'found_wrong' }), 'Its calls returned the fields')
   assert.equal(notRightReason({}), '')
+})
+test('a failed question says why, from the diagnosis: never only that search had no field to search for', async () => {
+  const { causeWords, causesBefore, notRightReason, missWords } = await import('./words.js')
+  const X7 = FW.failure_groups.X7
+  // A real run's rows: the diagnosed cause, and the judge's flag of the same term.
+  const summer = { qid: 'q1', run_id: 'r1', code: 'MISSING', failure_group: 'X7', owner: 'model', subject: 'term: summer (sales season)' }
+  const flag = { qid: 'q1', run_id: 'r1', code: 'UNDEFINED-TERM', failure_group: 'X8', owner: 'model', subject: 'summer, on order_items' }
+  assert.equal(causeWords([summer, flag]), `${X7}: summer (sales season).`)
+  assert.equal(causeWords([flag]), 'A word the model does not define: summer, on order_items.')
+  assert.equal(causeWords([]), '')
+  assert.equal(causeWords([{ code: 'NEVER-ASKED', failure_group: 'none' }]), 'The agent never searched for it.')
+  const nothing = { retrieval_group: 'not_checkable', retrieval_state: 'nothing_to_find' }
+  assert.equal(notRightReason(nothing, causeWords([summer])), `${X7}: summer (sales season).`)
+  assert.equal(notRightReason({ retrieval_group: 'found_wrong' }, `${X7}.`), `${X7}. Its calls returned the fields.`)
+  // A held-out question's cause names no term of it.
+  assert.equal(missWords({ split: 'holdout', judge_reason: 'x.' }, [summer]).cause, `${X7}.`)
+  // A change's page: the newest diagnosis before the change was tried, never one of the model with the change in it.
+  const at = { r1: '2026-12-23T17:13:00', r2: '2026-12-23T17:20:00', r3: '2026-12-23T17:40:00' }
+  const rows = [summer, { ...summer, run_id: 'r2', subject: 'summer dates' }, { ...summer, run_id: 'r3', subject: 'later' }]
+  assert.deepEqual([...causesBefore(rows, '2026-12-23T17:30:00', (r) => at[r])], [['q1', `${X7}: summer dates.`]])
 })
 
 test('an answer’s needs say what search returned, and the right answer reads plainly', async () => {
@@ -1382,15 +1425,15 @@ test('the headline is first → latest, each the questions right on every try, w
   assert.equal(triesWords('81, 74'), 'two tries: 81 and 74')
   assert.equal(triesWords('81'), null)
   const q = (over) => ({ answers: 88, right_every: 74, right_some: 7, right_tries: '81, 74', working_answers: 63, working_right_every: 53, holdout_answers: 25, holdout_right_every: 21, state_label: 'Before any change', ...over })
-  const pts = [q({ is_first: true }), q({ right_every: 82, right_some: 3, right_tries: '84, 83' }), q({ is_latest: true, right_every: 86, right_some: 1, right_tries: '87, 86', working_right_every: 61, holdout_right_every: 25, state_label: 'With Quality change 2' })]
+  const pts = [q({ check_key: 'a' }), q({ right_every: 82, right_some: 3, right_tries: '84, 83' }), q({ is_latest: true, compared_with: 'a', edit_between: true, right_every: 86, right_some: 1, right_tries: '87, 86', working_right_every: 61, holdout_right_every: 25, state_label: 'With Quality change 2' })]
   const w = qualityHeadWords(pts)
   assert.deepEqual([w.first, w.latest], ['74 of 88', '86 of 88'])
-  assert.equal(`${w.parts[0]}${w.first}${w.parts[1]}${w.latest}${w.parts[2]}`, 'Answers right went from 74 of 88 at the first measurement to 86 of 88 at the latest.')
-  assert.equal(qualityTriesLine(pts), 'A question counts as right only when every try got it right. Each try on its own: 81 and 74 right at first, 87 and 86 at the latest.')
+  assert.equal(`${w.parts[0]}${w.first}${w.parts[1]}${w.latest}${w.parts[2]}`, 'Answers right went from 74 of 88 to 86 of 88, on the same questions and goldens.')
+  assert.equal(qualityTriesLine(pts), 'A question counts as right only when every try got it right. Each try on its own: 81 and 74 right before, 87 and 86 at the latest.')
   // Right on some tries and not all: failures, said once in plain words.
-  assert.equal(rightSomeLine(pts), 'Right on some tries and not all: 7 questions at first, 1 at the latest. Each is a failure to fix, never half a point.')
+  assert.equal(rightSomeLine(pts), 'Right on some tries and not all: 7 questions before, 1 at the latest. Each is a failure to fix, never half a point.')
   assert.equal(rightSomeLine([q({ is_first: true, is_latest: true, right_some: 2 })]), 'Right on some tries and not all: 2 questions. Each is a failure to fix, never half a point.')
-  assert.equal(rightSomeLine([q({ is_first: true, right_some: 0 }), q({ is_latest: true, right_some: 0 })]), null)
+  assert.equal(rightSomeLine([q({ check_key: 'a', right_some: 0 }), q({ is_latest: true, compared_with: 'a', right_some: 0 })]), null)
   // Working and holdout add up to the headline: 53 + 21 = 74, 61 + 25 = 86.
   assert.equal(splitLine(pts, 'working'), 'Working questions: 53 → 61 of 63')
   assert.equal(splitLine(pts, 'holdout'), 'Holdout questions: 21 → 25 of 25')
@@ -1418,10 +1461,15 @@ test('the headline is first → latest, each the questions right on every try, w
   assert.deepEqual(chartTimes(['2026-12-09T05:46:56Z', '2026-12-10T05:46:56Z']), ['Dec 9, 05:46', 'Dec 10, 05:46'])
   assert.deepEqual([timeTick(26), timeTick(316.2), timeTick(1000), timeTick(3162), timeTick(11477)], ['26 ms', '320 ms', '1 s', '3.2 s', '11 s'])
   // One improve run, its own start → end, said with the run; equal-looking times are about the same.
-  const rq = [{ workflow_run_id: 'a', answers: 88, right_every: 74, right_tries: '81, 74' }, { workflow_run_id: 'a', answers: 88, right_every: 82, right_tries: '84, 83' }]
+  const rq = [{ workflow_run_id: 'a', check_key: '1', answers: 88, right_every: 74, right_tries: '81, 74' }, { workflow_run_id: 'a', compared_with: '1', answers: 88, right_every: 82, right_tries: '84, 83' }]
   assert.equal(runChange(rq, 'a', 'quality'), 'answers right 74 → 82 of 88')
   assert.equal(runTries(rq, 'a'), 'A question counts as right only when every try got it right. Each try on its own: 81 and 74, then 84 and 83.')
   assert.equal(runChange(rq, 'b', 'quality'), null)
+  // Another run's check between this run's two is what the later one is compared with: this run's own before stands.
+  const mixed = [{ workflow_run_id: 'A', check_key: 'A1', answers: 12, right_every: 3, right_tries: '3, 4' }, { workflow_run_id: 'B', check_key: 'B1', compared_with: 'A1', answers: 12, right_every: 5, right_tries: '5, 5' }, { workflow_run_id: 'A', check_key: 'A2', compared_with: 'B1', answers: 12, right_every: 9, right_tries: '9, 9' }]
+  assert.equal(runChange(mixed, 'A', 'quality'), 'answers right 3 → 9 of 12')
+  assert.equal(runChange(mixed, 'B', 'quality'), 'answers right 5 of 12')
+  assert.match(runTries(mixed, 'A'), /3 and 4, then 9 and 9\.$/)
   const rl = [{ workflow_run_id: 'b', p50_ms: 25, p95_ms: 2017 }, { workflow_run_id: 'b', p50_ms: 26, p95_ms: 823 }]
   assert.equal(runChange(rl, 'b', 'latency'), 'typical query about the same (25 ms → 26 ms), slowest 5% 2.02 s → 823 ms')
 })
@@ -1429,7 +1477,7 @@ test('the headline is first → latest, each the questions right on every try, w
 // ---- The guides (guide.js): which question and which query they follow ----
 const { pickQuestion, missedField, usedAddition, pickSlowQuery, allSameRows, annotationFor, qualitySteps, latencySteps } = await import('./guide.js')
 const FIRST = { open_run_id: 'q-1a', right_every: 74, answers: 88, right_tries: '81, 74' }
-const LATEST = { open_run_id: 'q-9a', right_every: 86, answers: 88, right_tries: '87, 86' }
+const LATEST = { open_run_id: 'q-9a', right_every: 86, answers: 88, right_tries: '87, 86', state_n: 4, edit_between: true }
 const QMARKERS = [{ kind: 'quality', candidate_id: 'c1', change_n: 1, candidate_name: 'Quality change 1: species totals' }, { kind: 'quality', candidate_id: 'c3', change_n: 3, candidate_name: 'Quality change 2: sites with cats' }, { kind: 'latency', candidate_id: 'c2', change_n: 2, candidate_name: 'Latency change 1: tables' }]
 const ans = (qid, outcome, extra = {}) => ({ key: `run|${qid}|0`, qid, outcome, verdict: outcome === 'right' ? 'match' : 'no_match', question: `Q ${qid}?`, ...extra })
 const aim = (qid, candidate_id, bf, cf) => ({ qid, candidate_id, is_target: true, base_failed: bf, base_attempts: 5, candidate_failed: cf, candidate_attempts: 5 })
@@ -1514,6 +1562,18 @@ test('with nothing to find, the bubble says the model did not define the term, a
   // A search miss still names the field search did not return.
   assert.match(qualitySteps({ ...pick, nothing: false, missed: { need: 'n', name: 'site_count', kind: 'measure', source: 'observations' } })[3].say, /needed `site_count`.*Search did not return it/)
 })
+test('the guide credits only a change kept between its two measurements', () => {
+  const base = { markers: QMARKERS, firstAnswers: [ans('a', 'wrong'), ans('b', 'wrong')], latestAnswers: [ans('a', 'right'), ans('b', 'right')], evidence: [aim('a', 'c1', 5, 0), aim('b', 'c3', 5, 0)] }
+  const pick = (from, to, edit_between = true) => pickQuestion({ ...base, first: { ...FIRST, state_n: from }, latest: { ...LATEST, state_n: to, edit_between } })
+  // Both models have change 1, so it did not move the answer: only change 3 was kept between the two.
+  assert.equal(pick(1, 3).candidateId, 'c3')
+  assert.equal(pick(null, 1).candidateId, 'c1')
+  // The same model measured twice: an answer moved, and no change did it.
+  assert.equal(pick(3, 3, false), null)
+  // Only the latency change was kept between them, or the record does not say yet which model was measured.
+  assert.equal(pick(1, 2), null)
+  assert.equal(pick(null, null, null), null)
+})
 test('no question qualifies: the quality guide is hidden', () => {
   const base = { first: FIRST, latest: LATEST, markers: QMARKERS }
   // Wrong at the latest too.
@@ -1561,7 +1621,7 @@ test('the quality guide\'s steps say what really happened', () => {
     missed: { need: 'measure:observations:site_count', name: 'site_count', kind: 'measure', source: 'observations' }, addition: { name: 'sites_with_cats', file: 'm/f.malloy', doc: true, kind: 'measure', from: 3, to: 4 } }
   const steps = qualitySteps(pick)
   assert.equal(steps.length, 8)
-  assert.equal(steps[0].say, 'This is the first measurement: 74 of 88 questions right on both of its two tries. Click the point to open it.')
+  assert.equal(steps[0].say, 'This is the measurement before the change: 74 of 88 questions right on both of its two tries. Click the point to open it.')
   assert.deepEqual(steps[1].find, { guide: 'not-right', qid: 'cats' })
   assert.match(steps[3].say, /`site_count`, a measure on observations\. Search did not return it/)
   // The field search missed is not the one the change added: the step says so, and that the answer used the new one.
@@ -1842,7 +1902,7 @@ test('the app says a measurement the way R does, and names what is neither right
   assert.equal(qualityScoreLine([pt]), 'At the latest measurement, over its two tries, 1 unsure were left out of the rate.')
   assert.equal(qualityScoreLine([{ answers: 12, right_every: 8 }]), null)
   assert.equal(runChange([{ ...pt, workflow_run_id: 'w' }], 'w', 'quality'), 'answers right 8 of 12; over its two tries, 1 unsure were left out of the rate')
-  assert.equal(runChange([{ answers: 12, right_every: 6, workflow_run_id: 'w' }, { ...pt, workflow_run_id: 'w' }], 'w', 'quality'),
+  assert.equal(runChange([{ check_key: '1', answers: 12, right_every: 6, workflow_run_id: 'w' }, { ...pt, compared_with: '1', workflow_run_id: 'w' }], 'w', 'quality'),
     'answers right 6 → 8 of 12; at the latest, over its two tries, 1 unsure were left out of the rate')
   // With no unsure answer over the tries there is nothing to say beside the number: no line on the Overview, and
   // an improve run's line ends at its numbers.
@@ -1850,10 +1910,53 @@ test('the app says a measurement the way R does, and names what is neither right
   assert.equal(scoreLine({ unsure: 0 }, 0, 2), null)
   assert.equal(qualityScoreLine([clean]), null)
   assert.equal(runChange([{ ...clean, workflow_run_id: 'w' }], 'w', 'quality'), 'answers right 8 of 12')
-  assert.equal(runChange([{ answers: 12, right_every: 6, workflow_run_id: 'w' }, { ...clean, workflow_run_id: 'w' }], 'w', 'quality'), 'answers right 6 → 8 of 12')
+  assert.equal(runChange([{ check_key: '1', answers: 12, right_every: 6, workflow_run_id: 'w' }, { ...clean, compared_with: '1', workflow_run_id: 'w' }], 'w', 'quality'), 'answers right 6 → 8 of 12')
   // A measurement of one try keeps the whole line, in whole answers already.
   const one = { answers: 12, tries: 1, right_every: 8, right_total: 8, decided_total: 10, unsure_total: 0, is_latest: true }
   assert.equal(qualityScoreLine([one]), 'At the latest measurement: the rate is 8 of 10 (80%).')
+})
+
+test('a set that grew is never said as progress, and a kept edit is said from the two checks that show it', async () => {
+  const { qualityHeadWords, setChangeLine, keptEditLine, splitLine, runChange } = await import('./words.js')
+  const said = (points) => { const w = qualityHeadWords(points); return w.only ? `${w.parts[0]}${w.latest}${w.parts[1]}` : `${w.parts[0]}${w.first}${w.parts[1]}${w.latest}${w.parts[2]}` }
+  // The rows quality_history gives (history_malloy_test.py set_grew): the model did not change, the set grew.
+  const old = { check_key: 'r1|1', workflow_run_id: 'r1', started_at: '2026-12-10T01:00:00Z', answers: 12, right_every: 10, working_answers: 12, working_right_every: 10, state_label: 'Before any change' }
+  const grown = { ...old, check_key: 'r2|1', workflow_run_id: 'r2', started_at: '2026-12-13T01:00:00Z', answers: 16, right_every: 13, working_answers: 16, working_right_every: 13, set_change: 'grew', answers_before: 12, is_latest: true }
+  assert.equal(said([old, grown]), 'Answers right: 13 of 16 at the latest measurement.')
+  assert.equal(setChangeLine([old, grown]), 'The set grew from 12 to 16 questions at the check of Dec 13, 01:00, so the checks before it are not compared with it.')
+  assert.equal(splitLine([old, grown], 'working'), 'Working questions: 13 of 16')
+  assert.equal(keptEditLine([old, grown]), null)
+  // Then an edit is kept, checked on the same 16.
+  const edited = { ...grown, check_key: 'r2|2', started_at: '2026-12-13T03:00:00Z', right_every: 15, set_change: null, answers_before: 16, compared_with: 'r2|1', edit_between: true, state_label: 'With Quality change 1: edit 1' }
+  const all = [old, { ...grown, is_latest: false }, edited]
+  assert.equal(said(all), 'Answers right went from 13 of 16 to 15 of 16, on the same questions and goldens.')
+  assert.equal(keptEditLine(all), 'With Quality change 1: 15 of 16 right, against 13 of 16 before it, on the same questions and goldens (the checks of Dec 13, 01:00 and Dec 13, 03:00).')
+  // The same model checked again is no progress either.
+  assert.equal(said([{ ...grown, is_latest: false }, { ...edited, edit_between: false }]), 'Answers right: 13 of 16 at the check before and 15 of 16 at the latest, on the same questions and goldens, with no change kept between them.')
+  // An improve run whose set grew says only the checks that may be compared.
+  assert.equal(runChange(all.map((p) => ({ ...p, workflow_run_id: 'r' })), 'r', 'quality'), 'answers right 13 → 15 of 16; the set grew from 12 to 16 questions during the run, and the checks before that are not compared')
+})
+
+test('a change in which questions could be scored is never said as progress', async () => {
+  const { qualityHeadWords, setChangeLine, qualityPointTip, runChange } = await import('./words.js')
+  // The rows quality_history gives (history_malloy_test.py scored_changed): three goldens were verified between the checks.
+  const a = { check_key: '1', workflow_run_id: 'w', started_at: '2026-12-11T01:00:00Z', answers: 16, right_every: 10, state_label: 'Before any change' }
+  const b = { ...a, check_key: '2', started_at: '2026-12-12T01:00:00Z', right_every: 13, set_change: 'scored', scored_more: 3, answers_before: 16, compared_with: null, is_latest: true }
+  assert.equal(qualityHeadWords([a, b]).only, true)
+  assert.equal(setChangeLine([a, b]), '3 more questions could be scored at the check of Dec 12, 01:00, so the checks before it are not compared with it.')
+  assert.equal(runChange([a, b], 'w', 'quality'), 'answers right 13 of 16; 3 more questions could be scored during the run, and the checks before that are not compared')
+  assert.equal(qualityPointTip(b).at(-1), '3 more questions could be scored: not compared with the point before.')
+  assert.match(setChangeLine([a, { ...b, scored_more: -1 }]), /^1 fewer question could be scored at /)
+  assert.match(setChangeLine([a, { ...b, scored_more: 0 }]), /^Different questions could be scored at /)
+})
+
+test('a set that changed and changed back is said as the headline compares it', async () => {
+  const { qualityHeadWords, setChangeLine, runChange } = await import('./words.js')
+  const p = (k, d, o) => ({ check_key: k, workflow_run_id: 'w', started_at: `2026-12-1${d}T01:00:00Z`, answers: 12, right_every: 10, ...o })
+  const pts = [p('a', 0), p('b', 1, { answers: 16, right_every: 13, set_change: 'grew', answers_before: 12 }), p('c', 2, { right_every: 11, set_change: 'shrank', answers_before: 16, compared_with: 'a', edit_between: false, is_latest: true })]
+  assert.deepEqual([qualityHeadWords(pts).first, qualityHeadWords(pts).latest], ['10 of 12', '11 of 12'])
+  assert.equal(setChangeLine(pts), 'The set shrank from 16 to 12 questions at the check of Dec 12, 01:00, back to the same questions and goldens as the check of Dec 10, 01:00. Those two are compared, and the checks between them are not.')
+  assert.equal(runChange(pts, 'w', 'quality'), 'answers right 10 → 11 of 12; the set shrank from 16 to 12 questions during the run, back to the same questions and goldens as the check of Dec 10, 01:00')
 })
 
 test('the cause of a search miss is said in the rules’ words, never as its code', async () => {
@@ -1999,7 +2102,6 @@ test('a query a confirm left out of the comparison is listed with why, from its 
 })
 
 // ---- One answer's page: the try's outcome, the three lists, the series (reference/framework.md; rules.json `framework`) ----
-const FW = JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8')).framework
 
 test('a try says its outcome in the words of rules.json, and a wrong one how it was wrong', async () => {
   const { tryOutcomeWords, verdictText, routeCheckWords, authorityWords, editKindLine } = await import('./words.js')
@@ -2171,9 +2273,9 @@ test('answers to a question the model has nothing to find for are their own grou
 test('under a right answer: who settles it, each definition a person gave with its source, and what the raw data did', async () => {
   const { settledLines } = await import('./words.js')
   const conventions = [{ id: 'summer', term: 'summer', means: '"Summer" means 25 May to 15 September', source: { by: 'the business', document: 'as-received/questions.md', when: '2026-09-21' } }]
-  // The data settles it, or the golden states nobody: the two derivations are the whole story.
+  // The data settles it, or the golden states nobody: how it was checked is the whole story.
   assert.deepEqual(settledLines({ authority: 'data', agree: true }), ['Worked out two ways from the raw data, without the model. Both agree.'])
-  assert.deepEqual(settledLines({ authority: '', agree: null }), ['Worked out from the raw data, without the model.'])
+  assert.deepEqual(settledLines({ authority: '', agree: null }), ['Worked out with one query.'])
   // A business definition names its authority and its attested source, and never reads as raw data alone.
   const said = settledLines({ authority: 'business_definition', agree: true, golden_json: JSON.stringify({ definitions: [{ term: 'summer', source: 'attested', convention: 'summer' }, { term: 'sales', source: 'model', field: 'measure:order_items:total_sales' }] }) }, conventions)
   assert.equal(said[0], `Who settles it: ${FW.authorities.business_definition.replace(/^./, (c) => c.toLowerCase())}.`)
@@ -2185,13 +2287,23 @@ test('under a right answer: who settles it, each definition a person gave with i
   assert.deepEqual(nobody, [`Who settles it: ${FW.authorities.nobody.toLowerCase()}.`, `best: ${FW.rests_on.nobody}.`, 'A right answer says which reading it took.'])
 })
 
+test('a right answer another agent confirmed says what gave its value', async () => {
+  const { settledLines, restsOnWords } = await import('./words.js')
+  for (const said of Object.values(FW.confirmed)) {
+    const line = `${said[0].toUpperCase()}${said.slice(1)}.`
+    assert.deepEqual(settledLines({ authority: 'data', agree: null, verified_by: said }), [line])
+    assert.equal(settledLines({ authority: 'model_definition', agree: null, verified_by: said }).at(-1), line)
+  }
+  assert.deepEqual([FW.confirmed.model, FW.confirmed.raw, FW.confirmed.both, 'attested: a person', null].map(restsOnWords), ['The model', 'The raw data', 'The model and the raw data', '', ''])
+})
+
 test('a right answer says two ways agree only when the second query is stored', async () => {
   const { settledLines, agreeShown, SECOND_WAY_NOT_STORED } = await import('./words.js')
   // Paid run 7: the record said the two ways agreed, and the stored golden held no second query.
   const lost = { authority: 'business_definition', agree: true, canonical_query: 'run: a', verify_query: null, golden_json: '{}' }
   assert.equal(agreeShown(lost), null)
-  assert.deepEqual(settledLines(lost).slice(1), ['Under that definition, the value was worked out from the raw data, without the model.'])
-  assert.deepEqual(settledLines({ authority: 'data', agree: true, verify_query: '' }), ['Worked out from the raw data, without the model.'])
+  assert.deepEqual(settledLines(lost).slice(1), ['Under that definition, the value was worked out with one query.'])
+  assert.deepEqual(settledLines({ authority: 'data', agree: true, verify_query: '' }), ['Worked out with one query.'])
   assert.doesNotMatch(settledLines(lost).join(' ') + SECOND_WAY_NOT_STORED, /Both agree|two ways/)
   // With the second query stored, the two ways are said as before; a disagreement too.
   assert.equal(agreeShown({ agree: true, verify_query: 'run: b' }), true)
@@ -2537,14 +2649,6 @@ test('the search headline compares the first and latest check made the same way,
   assert.match(searchSentence({ ...sentences[0], picked: 'none' }), /Searches were ranked by: lexical, top hits only \(no model picked the fields\)\.$/)
   assert.match(searchSentence({ ...sentences[0], ranked: 'semantic', picked: 'model' }), /Searches were ranked by: embeddings, fields picked by the server’?'?s model\.$/)
   assert.match(searchSentence({ ...sentences[0], picked: 'model,none' }), /the server’?'?s model picked the fields of some answers and not of others\.$/)
-  // A check converted from an older record says so wherever its sentence shows, and is never on the comparing line.
-  const old = sentences.map((x) => ({ ...x, converted_tries: 53 }))
-  assert.match(searchSentence(old[0]), /Searches were ranked by: lexical\. Converted from an older record: one merged request a question, so it cannot show a second search or a listing\.$/)
-  const oldHead = searchHeadline(rows, (id) => `change ${id}`, old)
-  assert.ok(oldHead.lines.includes('Both checks were converted from an older record, so their numbers are not compared.'))
-  assert.ok(!oldHead.lines.some((t) => /made the same way/.test(t)))
-  const half = searchHeadline(rows, (id) => `change ${id}`, sentences.map((x) => (x.check_run === 'b2' ? { ...x, converted_tries: 53 } : x)))
-  assert.ok(half.lines.includes('One of the two checks was converted from an older record, so their numbers are not compared.'))
   // Two checks ranked differently are never compared: the page says so, and shows both.
   const mixed = searchHeadline(rows.map((r) => (r.run_id === 'c2' ? { ...r, ranked_by: 'semantic' } : r)), (id) => `change ${id}`, sentences.map((x) => (x.check_run === 'c2' ? { ...x, ranked: 'semantic' } : x)))
   assert.match(mixed.title, /Searches were ranked by: embeddings\.$/)
@@ -2627,7 +2731,7 @@ test('what the server ranked for a question: the needed field, where it ranked o
   assert.deepEqual(t.tries.map((x) => [x.attempt, x.calls.map((c) => [c.seq, c.targets.map((g) => g.rows.map((r) => r.fused_rank))])]), [[1, [[1, [[1, 2, 3], [1]]]]]])
   const target = t.tries[0].calls[0].targets[0]
   assert.equal(traceTargetTitle(target), 'measure: number of sites')
-  assert.equal(traceWhy(target), 'observations.site_count ranked 3 of the measures for “number of sites” (1 by closeness of meaning, 5 by keywords) and was not served: with no model picking, the response serves only the top 2 measures and top 5 dimensions of a target, counted over every kept source, and this field ranked below them.')
+  assert.equal(traceWhy(target), 'observations.site_count ranked 3 of the measures for “number of sites” (1 by closeness of meaning, 5 by keywords) and was not served: with no model picking, the response serves only the top 3 measures and top 5 dimensions of a target, counted over every kept source, and this field ranked below them.')
   assert.equal(cutWords('not_picked'), 'the server’s model was shown it on its source and did not pick it'.replace('’', "'"))
   assert.equal(traceWhy(t.tries[0].calls[0].targets[1]), 'None of the fields this question needs is among the 1 fields search ranked for this target.')
   // A sentence of its description the index does not hold is said, with the word that filed it as a rule.
@@ -2635,11 +2739,9 @@ test('what the server ranked for a question: the needed field, where it ranked o
   assert.match(traceWhy(ruled), /The index does not hold this sentence of its description, because the word “only” files it as a rule: “Number of distinct sites, valid rows only\.”$/)
   // Served: said as that.
   assert.match(traceWhy({ ...target, rows: target.rows.map((r) => ({ ...r, served: true })) }), /and was served\.$/)
-  // Picked, and the response left it out: the server's last step keeps two fields a target on a source after the
-  // first. Served is what the response held, so the page says both.
-  const cutRow = { ...target.rows.find((r) => r.needed), picking: 'judged', picked_by_model: true, served: false, cut_by: 'later_source' }
-  assert.match(traceWhy({ ...target, rows: [cutRow] }), /and was not served: it was picked for this target, and the response left it out: a source after the first one returned keeps its best 2 fields a target\.$/)
-  assert.equal(cutWords('target_limit'), 'it was picked for this target, and the response left it out: a target returns 8 fields at most, over every source')
+  // Picked, and the response left it out. Served is what the response held, so the page says both.
+  const cutRow = { ...target.rows.find((r) => r.needed), picking: 'judged', picked_by_model: true, served: false, cut_by: 'left_out' }
+  assert.match(traceWhy({ ...target, rows: [cutRow] }), /and was not served: it was picked for this target, and the response did not hold it\.$/)
   assert.equal(servedWords(cutRow), 'No: the response left it out')
   assert.equal(servedWords({ served: false, cut_by: 'not_picked' }), 'No')
   assert.equal(servedWords({ served: true }), 'Yes')
@@ -2686,4 +2788,44 @@ test('a question page offers each search check that holds a trace, named by how 
   assert.equal(traceCheckName({ search_mode: 'lexical+model-in-part' }), 'Lexical, the server’s model picked the fields of some answers and not of others'.replace('’', "'"))
   assert.equal(traceCheckName({ search_mode: null, picking: 'judged' }), 'Fields picked by the server’s model'.replace('’', "'"))
   assert.deepEqual(traceChecks([]), [])
+})
+
+test("a change's status, reason, kind and stop are said from its stored codes, in rules.json's words", async () => {
+  const { candidateWords } = await import('./words.js')
+  const dropped = candidateWords({ status: 'dropped', reason: 'score_rises', kind: 'quality', undecided: false })
+  assert.equal(dropped.status_words, RULES_FILE.status_words.dropped)
+  assert.equal(dropped.reason_words, RULES_FILE.reasons.score_rises.words)
+  assert.equal(dropped.status_label, `${RULES_FILE.status_words.dropped}: ${RULES_FILE.reasons.score_rises.words}`)
+  assert.equal(dropped.kind_label, 'Improve quality')
+  assert.equal(dropped.stop_reason_label, null)
+  assert.equal(candidateWords({ status: 'kept', kind: 'latency', confirm_run_id: 'r1', undecided: false }).status_label, RULES_FILE.kept_replayed)
+  assert.equal(candidateWords({ status: 'kept', kind: 'latency', undecided: false }).status_label, RULES_FILE.status_words.kept)
+  const stopped = candidateWords({ status: 'open', kind: 'quality', undecided: true, stop_reason: 'check_invalid' })
+  assert.equal(stopped.status_label, 'stopped before it was decided')
+  assert.equal(stopped.stop_reason_label, RULES_FILE.stop_reasons.check_invalid)
+  assert.equal(candidateWords({ status: 'open', kind: 'quality', undecided: true, stop_reason: 'exit 2' }).stop_reason_label, 'its command failed (exit 2)')
+  assert.equal(candidateWords({ status: 'open', kind: 'quality', undecided: true, stop_reason: 'new_code' }).stop_reason_label, 'new code')
+})
+
+test("a step, a run's kinds, its title, a measurement's selection and a timeline row are said from their codes", async () => {
+  const { kindStatusWords, runTitle, selectionWords, timelineWords } = await import('./words.js')
+  assert.deepEqual(kindStatusWords({ kind: 'improve_quality', status: 'lost', reason: 'budget_reached' }),
+    { kind_label: 'Improve quality', status_label: RULES_FILE.status_words.lost, reason_label: RULES_FILE.stop_reasons.budget_reached })
+  assert.equal(kindStatusWords({ kind: 'report', status: 'stopped', reason: 'exit 3' }).reason_label, 'its command failed (exit 3)')
+  assert.equal(runTitle('improve-quality,measure-latency'), 'Improve quality, then measure latency')
+  assert.equal(runTitle(null), 'Run')
+  assert.deepEqual(selectionWords({ selection: 'all', selection_reason: 'few_targets' }),
+    { selection_label: RULES_FILE.selections.all, selection_reason_label: RULES_FILE.fallbacks.few_targets })
+  // A workflow step with no label says its task; a voided step says why it was voided.
+  assert.deepEqual(timelineWords({ what: 'stage', label: null, task: 'review-set', status: 'stopped', reason_code: 'needs_person' }),
+    { label: 'Review the set', status_label: 'stopped', reason: RULES_FILE.stop_reasons.needs_person })
+  assert.equal(timelineWords({ what: 'step', label: 'x', status: 'voided', void_why: null }).reason, 'no reason was given')
+  assert.equal(timelineWords({ what: 'check', status: 'INVALID', detail: '3 and 4 of 9 right', failed_test: 'unscored,quick' }).detail,
+    `3 and 4 of 9 right; not a valid number: ${RULES_FILE.check_tests.unscored}; ${RULES_FILE.check_tests.quick}`)
+  const over = timelineWords({ what: 'candidate', status: 'kept', name: 'Quality change 1', overturned: true, next_hhmm: '16:23', next_reason: 'lost_at_confirm' })
+  assert.equal(over.label, `Quality change 1 kept at first; set aside at 16:23 when a later check said ${RULES_FILE.reasons.lost_at_confirm.words}`)
+  assert.equal(over.status_label, 'kept at first, then set aside')
+  const set = timelineWords({ what: 'candidate', status: 'dropped', name: null, prev_outcome: 'kept', reason_code: 'score_rises' })
+  assert.equal(set.label, `A change set aside, not kept: ${RULES_FILE.reasons.score_rises.words}`)
+  assert.equal(timelineWords({ what: 'candidate', status: 'kept', name: 'Latency change 1', candidate_kind: 'latency' }).label, 'Latency change 1 kept, built and checked by a replay')
 })

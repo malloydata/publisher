@@ -38,7 +38,6 @@ import {
 } from "react";
 import { Given } from "../../client";
 import { isListType, paramToGiven, pickedDayToUtc } from "./paramCodec";
-import { readProseNote } from "../../utils/annotationRoute";
 import { GivenValue } from "../../hooks/givenValue";
 import { useSettledDraft } from "../../hooks/useSettledDraft";
 import {
@@ -65,7 +64,7 @@ import {
    TIME_PRESETS,
 } from "./filterValue";
 import { usePublisherTheme } from "../../theme/ThemeContext";
-import { renderGivenDefault } from "./utils";
+import { givenHelperText, renderGivenDefault } from "./utils";
 
 dayjs.extend(utc);
 
@@ -124,39 +123,6 @@ export interface GivenInputProps {
 }
 
 /**
- * A given's helper text: its `# description=` tag, which the server reads into
- * `given.description`; else the older `#(description="…")` note, surfaced
- * verbatim; else the payload of each `#(doc)` note and the inner text of each
- * other `#(…)` note, so model authors still see something recognizable.
- * Undefined when nothing is renderable.
- */
-function annotationHelperText(given: Given): string | undefined {
-   if (given.description) return given.description;
-   const rendered: string[] = [];
-   for (const raw of given.annotations ?? []) {
-      const trimmed = raw.trim();
-      const descriptionMatch = trimmed.match(/^#\(description="([^"]*)"\)/);
-      if (descriptionMatch) {
-         rendered.push(descriptionMatch[1]);
-         continue;
-      }
-      const note = readProseNote(trimmed);
-      if (note?.route === "doc" || note?.route === '"') {
-         if (note.payload.trim()) rendered.push(note.payload.trim());
-         continue;
-      }
-      if (!trimmed.startsWith("#(")) continue;
-      // Strip leading `#(` and trailing `)`, then push the inner content
-      const inner = trimmed
-         .replace(/^#\(/, "")
-         .replace(/\)\s*$/, "")
-         .trim();
-      if (inner) rendered.push(inner);
-   }
-   return rendered.length > 0 ? rendered.join("\n") : undefined;
-}
-
-/**
  * Renders an input widget appropriate for the declared given type.
  * Unknown / unrecognized types fall back to a plain text input.
  *
@@ -190,7 +156,7 @@ export function GivenInput({
    const label = given.label ?? given.name ?? "";
    const { theme: publisherTheme } = usePublisherTheme();
    const type = given.type ?? "string";
-   const helperText = annotationHelperText(given);
+   const helperText = givenHelperText(given);
    const defaultDisplay = renderGivenDefault(type, given.default);
    // Always-visible default caption. Test `=== undefined`, not truthiness: an
    // explicit empty-string default (`is ''`) renders as "" and must still show
@@ -298,12 +264,14 @@ export function GivenInput({
    // that was cut off. Called for every given, as hooks must be; inert unless
    // the picker below renders with a search to run.
    const [typed, setTyped] = useState("");
+   // A closed list needs no search, so closing it cancels the one running.
+   const [listOpen, setListOpen] = useState(false);
    // The thumb(s) while the reader holds them; the value commits on release.
    const [drag, setDrag] = useState<number | number[] | null>(null);
    const gesture = useRef<number | number[] | null>(null);
    const search = useOptionSearch(
       pickerControl ? optionSearch : undefined,
-      typed,
+      listOpen ? typed : "",
    );
 
    if (
@@ -365,7 +333,11 @@ export function GivenInput({
                // MUI closes on select by default, which makes "and also Aurora"
                // cost a second click to reopen.
                disableCloseOnSelect={multiple}
-               onOpen={onOpen}
+               onOpen={() => {
+                  setListOpen(true);
+                  onOpen?.();
+               }}
+               onClose={() => setListOpen(false)}
                // Free text keeps the control from being a cage: the suggest query
                // returns the common values, not necessarily every legal one.
                freeSolo

@@ -3,6 +3,7 @@
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { beforeAll, describe, expect, it } from "bun:test";
+import { withRunFence } from "../domain/fence";
 import { isTableNotFound, swapIntoPlace } from "./database_build_strategy";
 
 /**
@@ -259,6 +260,18 @@ describe("swapIntoPlace, in one transaction (transactional DDL)", () => {
          "ROLLBACK",
          'DROP TABLE IF EXISTS "orders_s"',
       ]);
+   });
+
+   it("under a fence, drops staging and sends no swap when the fence table cannot be made", async () => {
+      // Both tries of the fence table's create fail: no transaction was
+      // opened, so no ROLLBACK, but the staging table is still given back.
+      const r = recordingConnection((sql) => sql.includes("publisher_fences"));
+      await expect(
+         withRunFence(7, () => swap(r.connection, "duckdb")),
+      ).rejects.toThrow("boom");
+      expect(r.calls.filter((sql) => sql.includes("RENAME"))).toEqual([]);
+      expect(r.calls).not.toContain("ROLLBACK");
+      expect(r.calls.at(-1)).toBe('DROP TABLE IF EXISTS "orders_s"');
    });
 
    it("still drops staging and raises the swap's own error when the ROLLBACK fails", async () => {

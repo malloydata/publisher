@@ -17,7 +17,7 @@
  * `buildGatedModel` to skip `Model.create`'s load-time preflight — same
  * convention, and same two helpers (copied rather than imported, this
  * file's own convention already documented in
- * `tests/component/authorize/load_validation.spec.ts`), as that file.
+ * `tests/component/authorize/load_validation.component.spec.ts`), as that file.
  *
  * `org_id`/`owner` are deliberately DIFFERENT per row (see `SEED_SQL`) so a
  * misbound query returns a DIFFERENT row set than the correctly-bound query,
@@ -25,7 +25,7 @@
  * than mere denial, and also lets a genuinely-served (non-misbound) query be
  * told apart from an accidentally-passing one.
  */
-import { unrecordedAudit } from "../../src/service/access_record";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
@@ -40,10 +40,13 @@ import {
 import { describe, expect, it, spyOn } from "bun:test";
 import { AccessDeniedError } from "../../src/errors";
 import { logger } from "../../src/logger";
-import { malloyGivenToApi, type MalloyGiven } from "../../src/service/given";
-import { Model, ModelPolicy } from "../../src/service/model";
+import {
+   malloyGivenToApi,
+   type MalloyGiven,
+} from "../../src/service/governance/given";
+import { Model, ModelPolicy } from "../../src/service/package/model";
 import { governorOf } from "../../src/test_helpers/governor";
-import type { Package } from "../../src/service/package";
+import type { Package } from "../../src/service/package/package";
 import {
    createTempModel,
    loadTempPackage,
@@ -51,7 +54,7 @@ import {
    type LoadedTempPackage,
    type TempModel,
 } from "../../src/test_helpers/temp_package";
-import { QueryPrivileges } from "../../src/service/model_query_request";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
 
 const ROOT = "file:///filter-binding-guard-tests/";
 
@@ -98,7 +101,7 @@ async function createModel(
  * DuckDB, so a table this process seeded via `runSQL` is invisible there —
  * every fixture below reads its rows from an inline `duckdb.sql("select …
  * union all select …")` literal instead of `duckdb.table(...)`, the same
- * workaround `tests/component/authorize/row_level_enforcement.spec.ts`'s own worker-pool test
+ * workaround `tests/component/authorize/row_level_enforcement.component.spec.ts`'s own worker-pool test
  * uses.
  */
 async function createPackageWithFiles(
@@ -235,7 +238,7 @@ async function expectServesWithCount(
 /**
  * Build a `Model` from real compiled Malloy IR while skipping `Model.create`'s
  * pre-flight `validateAuthorizeProbes` call — see
- * `tests/component/authorize/load_validation.spec.ts`'s identical helper (that file
+ * `tests/component/authorize/load_validation.component.spec.ts`'s identical helper (that file
  * owns the canonical version; duplicated per its own documented convention).
  * Used ONLY for gates deliberately unexpressible at the one entry point
  * under test, so the test reaches request time instead of aborting at load.

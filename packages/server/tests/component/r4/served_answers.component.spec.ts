@@ -13,9 +13,10 @@
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { replaceOnPrototype } from "../../../src/test_helpers/duckdb_prototype_spy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { unrecordedAudit } from "../../../src/service/access_record";
-import { QueryPrivileges } from "../../../src/service/model_query_request";
+import { unrecordedAudit } from "../../../src/service/governance/access_record";
+import { QueryPrivileges } from "../../../src/service/query/model_query_request";
 import { DATA_FILES, RAW_MODEL } from "./conformance/data";
 import {
    freshLoadPool,
@@ -33,15 +34,20 @@ const proto = DuckDBConnection.prototype as unknown as Record<
    string,
    (this: unknown, sql: string, ...rest: unknown[]) => unknown
 >;
-const originals = new Map<string, (typeof proto)[string]>();
+const restorers: (() => void)[] = [];
 for (const method of ["runSQL", "runSQLStream", "runRawSQL"]) {
    const original = proto[method];
    if (typeof original !== "function") continue;
-   originals.set(method, original);
-   proto[method] = function (sql: string, ...rest: unknown[]) {
-      statements.push(sql);
-      return original.call(this, sql, ...rest);
-   };
+   restorers.push(
+      replaceOnPrototype(
+         proto,
+         method,
+         function (this: unknown, sql: string, ...rest: unknown[]) {
+            statements.push(sql);
+            return original.call(this, sql, ...rest);
+         },
+      ),
+   );
 }
 
 function takeSQL(): string {
@@ -136,7 +142,7 @@ beforeAll(async () => {
 afterAll(async () => {
    restore();
    await freshLoadPool();
-   for (const [method, original] of originals) proto[method] = original;
+   for (const undo of restorers.reverse()) undo();
 });
 
 /**
@@ -357,7 +363,7 @@ const SAME_NAMED_QUERIES = {
 describe("same-named sources in two models (#6644)", () => {
    it("v1 with no name=: each takes a readable name of its own, builds, and serves its own rows", async () => {
       const { fixture, live } = await loadBuilt(
-         sameNamed("#@ persist"),
+         sameNamed("#(materialize)"),
          SAME_NAMED_QUERIES,
       );
       try {
@@ -520,7 +526,7 @@ source: summary is orders_raw -> {
    });
 });
 
-describe("#(materialize) on a source that inherits #@ persist", () => {
+describe("#(materialize) on a source that inherits #(materialize)", () => {
    it("is planned over the base's stored table, and answers as live", async () => {
       const query = "run: b -> { group_by: region; aggregate: grand }";
       const { fixture, live } = await loadBuilt(
@@ -528,7 +534,7 @@ describe("#(materialize) on a source that inherits #@ persist", () => {
             "m.malloy": `${HEADER}
 import "raw.malloy"
 
-#@ persist name="a_tbl"
+#(materialize) name="a_tbl"
 source: a is orders_raw -> {
   group_by: region, status
   aggregate: total is amount.sum()
@@ -585,7 +591,7 @@ source: b is a extend {
             "m.malloy": `${HEADER}
 import "raw.malloy"
 
-#@ persist name="a_tbl"
+#(materialize) name="a_tbl"
 source: a is orders_raw -> {
   group_by: region, status
   aggregate: total is amount.sum()
@@ -613,11 +619,11 @@ source: b is a extend {
    });
 });
 
-describe("#(materialize) on a source that inherits #@ persist from another file", () => {
+describe("#(materialize) on a source that inherits #(materialize) from another file", () => {
    const BASE = `${HEADER}
 import "raw.malloy"
 
-#@ persist name="a_tbl"
+#(materialize) name="a_tbl"
 source: a is orders_raw -> {
   group_by: region, status
   aggregate: total is amount.sum()

@@ -84,9 +84,12 @@
  * `persisted_view_compile.ts`.
  */
 
-import { mkSourceID, parseSourceID } from "../../source_identity";
+import { mkSourceID, parseSourceID } from "../../core/source_identity";
 import { refusalKey, type QueryRefusal, type ViewRefusal } from "./refusal";
-import { type AnnotationNote, type AnnotationsDef } from "../../annotations";
+import {
+   type AnnotationNote,
+   type AnnotationsDef,
+} from "../../core/annotations/annotations";
 import {
    byCodepoint,
    PERSIST_VIEW_INVALID_CODE,
@@ -96,15 +99,15 @@ import {
    readRouteTag,
    routeOfNote,
    type RefusalKey,
-} from "../../annotation_reader";
+} from "../../core/annotations/annotation_reader";
 import type { RefusedReason } from "../domain/types";
 import {
    declaredFieldNotes,
    type NotedSourceDef,
    type SourceScope,
-} from "../../governance/ir/declared_notes";
-import { Annotations } from "@malloydata/malloy";
-import { placementOf, readNotesIfAny } from "./declaration";
+} from "../../model/ir/declared_notes";
+import { Annotations, type DocumentLocation } from "@malloydata/malloy";
+import { persistNoteAt, placementOf, readNotesIfAny } from "./declaration";
 import { persistDeclarationProblems } from "./persist_annotation_validation";
 import { SourceMap, type SourceNode } from "../text/source_map";
 import { persistedViewCompanionHref } from "../text/read_text";
@@ -343,6 +346,58 @@ export function planModelPersistedViews(
       }
    }
    return { plans: kept, refused };
+}
+
+/**
+ * The views whose own statement writes a positive `#@ persist` (never
+ * `#@ -persist`, nor `#(materialize)`), of the sources `declaredHere`
+ * accepts: each fails the load (`persistRetired`).
+ */
+export function persistDirectiveViews(
+   modelDef: unknown,
+   declaredHere: (declaringURL: string) => boolean,
+): { sourceName: string; viewName: string; at?: DocumentLocation }[] {
+   const out: {
+      sourceName: string;
+      viewName: string;
+      at?: DocumentLocation;
+   }[] = [];
+   const nodes = [...SourceMap.of(modelDef).nodes()].sort((a, b) =>
+      byCodepoint(a.sourceID, b.sourceID),
+   );
+   const scope = nodes.map((n) => n.def);
+   for (const node of nodes) {
+      const declared = parseSourceID(node.sourceID);
+      if (!declared || !declaredHere(declared.url)) continue;
+      for (const f of (node.def.fields ?? []) as FieldLike[]) {
+         if (f.type !== "turtle") continue;
+         const viewName = fieldName(f);
+         if (viewName === undefined) continue;
+         const own = viewNotesOf(node.def, f, scope);
+         if (materializeRouteNotes(own).length > 0) continue;
+         const notes = own.filter((n) => routeOfNote(n.text) === "@");
+         if (!readNotesIfAny(notes, "@")?.has("persist")) continue;
+         // A line with a key problem fails the load (persist-retired-key,
+         // persist-unknown-key), with its own rewrite: not reported twice.
+         const annotations = new Annotations({ notes } as ConstructorParameters<
+            typeof Annotations
+         >[0]);
+         if (
+            persistKeysRetiredFindings(annotations, "view").length > 0 ||
+            readRouteTag(annotations, "@", RECOGNIZED_PERSIST_KEYS).findings
+               .length > 0
+         ) {
+            continue;
+         }
+         const at = persistNoteAt(notes);
+         out.push({
+            sourceName: declared.name,
+            viewName,
+            ...(at ? { at } : {}),
+         });
+      }
+   }
+   return out;
 }
 
 /**

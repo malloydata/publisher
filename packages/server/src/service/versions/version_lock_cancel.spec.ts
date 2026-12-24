@@ -9,8 +9,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { PackageLoadTimeoutError } from "../../errors";
 import { installSettings } from "../../test_helpers/settings_env";
-import { withPackageLoadDeadline } from "../package_load_deadline";
+import { withPackageLoadDeadline } from "../sessions/package_load_deadline";
 import { VersionService } from "./version_service";
+import { standaloneVersionSlots } from "../../test_helpers/version_slots";
 
 describe("a publish waiting for a version's lock", () => {
    let restore: () => void;
@@ -25,6 +26,9 @@ describe("a publish waiting for a version's lock", () => {
       const versions = new VersionService<unknown>(
          {} as ConstructorParameters<typeof VersionService>[0],
          "env",
+         undefined,
+         // The slots a version's locks live on (SD-Q14).
+         standaloneVersionSlots() as never,
       );
       let release!: () => void;
       const held = versions.withVersionLock(

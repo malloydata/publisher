@@ -21,14 +21,15 @@
  *
  * The one entry is {@link describeExtractColumns}. The extract binder hands
  * it a compiled query's SQL through an inspection's metadata read
- * (`../compile_facts.ts`, `readMetadata`), which keeps the SQL inside it.
+ * (`../model/compile_facts.ts`, `readMetadata`), which keeps the SQL inside it.
  */
 
+import { inMetadataLane } from "../sessions/scope";
 import type { Connection } from "@malloydata/malloy";
-import type { ExtractDescribeColumn } from "../governance/ir/extract_query_shape";
-import { connectionTypeOf } from "../connection_type";
+import type { ExtractDescribeColumn } from "../model/ir/extract_query_shape";
+import { connectionTypeOf } from "../connections/connection_type";
 import { sessionBrokerRefusal } from "../../errors";
-import { packageLoadDeadlineEpochMs } from "../package_load_deadline";
+import { packageLoadDeadlineEpochMs } from "../sessions/package_load_deadline";
 import { markTurnedAway } from "./describe_turned_away";
 import {
    BIGQUERY_CAST_TYPES,
@@ -78,20 +79,7 @@ import {
    SNOWFLAKE_TEMPLATES,
 } from "./snowflake_describe";
 
-export type {
-   ExtractDescribedColumn,
-   ExtractDescription,
-   ExtractStringPath,
-   TextComparison,
-} from "./extract_types";
-export type {
-   ExtractEdit,
-   ExtractFinding,
-   ExtractFindingCode,
-   ExtractFix,
-   ExtractNotice,
-   ExtractTarget,
-} from "./extract_findings";
+export type { ExtractDescription } from "./extract_types";
 
 /** How one dialect's origin describes an extract query's columns. */
 export interface OriginDescriber {
@@ -126,7 +114,7 @@ export interface OriginDescriber {
 }
 
 /** Each dialect that describes, by Malloy's dialect name. */
-export const ORIGIN_DESCRIBERS: Readonly<Record<string, OriginDescriber>> = {
+const ORIGIN_DESCRIBERS: Readonly<Record<string, OriginDescriber>> = {
    postgres: {
       describe: describePostgresColumns,
       castTypes: POSTGRES_CAST_TYPES,
@@ -188,7 +176,7 @@ export interface ExtractQuery {
 }
 
 /** Where the extract is declared, and the text it acknowledges. */
-export interface DescribeExtractOptions {
+interface DescribeExtractOptions {
    /** The model file declaring the extract, for findings. */
    readonly file?: string;
    /** The extract's target, as the plan names it, for findings and fixes. */
@@ -288,11 +276,15 @@ export async function describeExtractColumns(
    );
    for (let attempt = deadline; ; ) {
       try {
-         described = await describer.describe(
-            connection,
-            query.sql,
-            new Map(query.columns.map((c) => [c.name, c])),
-            attempt,
+         // A catalog read of the origin: on its catalog connection, never
+         // a query or build session (docs/database-sessions.md §4).
+         described = await inMetadataLane("describe", () =>
+            describer.describe(
+               connection,
+               query.sql,
+               new Map(query.columns.map((c) => [c.name, c])),
+               attempt,
+            ),
          );
          break;
       } catch (err) {
@@ -316,7 +308,7 @@ export async function describeExtractColumns(
 const BROKER_RETRY_DELAY_MS = 1_000;
 
 /** A description that refuses the whole extract query with one finding, which no edit fixes. */
-export function refusal(
+function refusal(
    code: ExtractFindingCode,
    at: { readonly file?: string; readonly target?: ExtractTarget },
    message: string,

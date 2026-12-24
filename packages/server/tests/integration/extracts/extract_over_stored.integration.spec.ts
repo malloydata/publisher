@@ -4,8 +4,8 @@
 /**
  * An extract over a stored source, on a real server (docs/extracts.md, "An
  * extract over a stored source"): an extract whose query reads a
- * `#(materialize)` source, a `#(rollup)` base, a `#@ persist` view it calls
- * or a `#@ persist` query is built over that stored table, never from the
+ * `#(materialize)` source, a `#(rollup)` base, a `#(materialize)` view it calls
+ * or a `#(materialize)` query is built over that stored table, never from the
  * origin's raw rows. Each stored table is changed after the first run (ids
  * shifted by 100) while the origin gains a row (id 9): the extract's next
  * generation holds the stored table's rows, never the new origin row.
@@ -69,6 +69,25 @@ const ENV = "e";
 
 const H = "##! experimental.persistence\n";
 
+/**
+ * An extract over a stored day that two queries in one `zone` pass on, one of
+ * them through a join.
+ */
+function zonedPassed(zone: string, then = ""): string {
+   const tz = `timezone: '${zone}'`;
+   return `${H}source: v is pg.table('public.orders') -> { ${tz}; group_by: id, order_day is updated_at.day${then} }
+source: q is v -> { ${tz}; group_by: id, order_day } extend { primary_key: id }
+source: b is pg.table('public.orders') extend { ${tz} join_one: q on id = q.id }
+#(materialize)
+source: t is b -> { ${tz}; group_by: id, order_day is q.order_day }
+
+#(extract) into="credible.e_zp" freshness.window="1h"
+query: e_zp_extract is t -> { ${tz}; group_by: id, order_day }
+
+source: e_zp is credible.table('e_zp') extend { measure: n is count() }
+`;
+}
+
 /** Each package, and the reader of its extract when it builds one. */
 const PKGS: Record<
    string,
@@ -102,7 +121,7 @@ source: e_roll is credible.table('e_roll') extend { measure: n is count() }
       reader: "e_view",
       text: `${H}source: v is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by_id is { group_by: id; aggregate: total }
 }
 
@@ -114,7 +133,7 @@ source: e_view is credible.table('e_view') extend { measure: n is count() }
    },
    over_pq: {
       reader: "e_pq",
-      text: `${H}#@ persist
+      text: `${H}#(materialize)
 query: pq is pg.table('public.orders') -> { group_by: id; aggregate: total is amount.sum() }
 
 #(extract) into="credible.e_pq" freshness.window="1h"
@@ -150,7 +169,7 @@ source: e_iroll is credible.table('e_iroll') extend { measure: n is count() }
 `,
          "f.malloy": `${H}import "g.malloy"
 
-#@ persist
+#(materialize)
 query: pq is s -> { group_by: id; aggregate: total }
 `,
       },
@@ -167,7 +186,7 @@ source: e_ipq is credible.table('e_ipq') extend { measure: n is count() }
       reader: "e_vd",
       text: `${H}source: v is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by__id is { group_by: id; aggregate: total }
 }
 
@@ -179,7 +198,7 @@ source: e_vd is credible.table('e_vd') extend { measure: n is count() }
    },
    over_pq_dunder: {
       reader: "e_pqd",
-      text: `${H}#@ persist
+      text: `${H}#(materialize)
 query: p__q is pg.table('public.orders') -> { group_by: id; aggregate: total is amount.sum() }
 
 #(extract) into="credible.e_pqd" freshness.window="1h"
@@ -199,49 +218,6 @@ query: e_md_extract is m__x -> { group_by: id; aggregate: total }
 source: e_md is credible.table('e_md') extend { measure: n is count() }
 `,
    },
-   // A retired storage= over each stored shape: the generated extract reads
-   // the stored table too.
-   storage_over_mat: {
-      reader: "s_mat",
-      text: `${H}#(materialize)
-source: sm is pg.table('public.orders') extend { measure: total is amount.sum() }
-
-#(materialize) storage="credible"
-source: s_mat is sm -> { group_by: id; aggregate: total }
-`,
-   },
-   storage_over_rollup: {
-      reader: "s_roll",
-      text: `${H}source: sr is pg.table('public.orders') extend {
-  #(rollup) grain=[id]
-  measure: total is amount.sum()
-}
-
-#(materialize) storage="credible"
-source: s_roll is sr -> { group_by: id; aggregate: total }
-`,
-   },
-   storage_over_view: {
-      reader: "s_view",
-      text: `${H}source: sv is pg.table('public.orders') extend {
-  measure: total is amount.sum()
-  #@ persist
-  view: by_id is { group_by: id; aggregate: total }
-}
-
-#(materialize) storage="credible"
-source: s_view is sv -> by_id
-`,
-   },
-   storage_over_pq: {
-      reader: "s_pq",
-      text: `${H}#@ persist
-query: spq is pg.table('public.orders') -> { group_by: id; aggregate: total is amount.sum() }
-
-#(materialize) storage="credible"
-source: s_pq is spq -> { select: * }
-`,
-   },
    // Its stored upstream is refused: its name= names no schema.
    refused: {
       text: `${H}#(materialize) name="no_such_schema.gone"
@@ -258,13 +234,13 @@ source: e_gone is credible.table('e_gone') extend { measure: n is count() }
    collision: {
       text: `${H}source: a__b is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: c is { group_by: id; aggregate: total }
 }
 
 source: a is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: b__c is { group_by: id; aggregate: total }
 }
 
@@ -281,13 +257,13 @@ source: e_coll is credible.table('e_coll') extend { measure: n is count() }
       files: {
          "f1.malloy": `${H}source: a__b is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: c is { where: id = 1; group_by: id; aggregate: total }
 }
 `,
          "f2.malloy": `${H}source: a is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: b__c is { where: id = 2; group_by: id; aggregate: total }
 }
 `,
@@ -309,7 +285,7 @@ source: e_cf2 is credible.table('e_cf2') extend { measure: n is count() }
    via_extend: {
       text: `${H}source: v is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by_id is { group_by: id; aggregate: total }
 }
 
@@ -326,7 +302,7 @@ source: e_ve is credible.table('e_ve') extend { measure: n is count() }
    u_inline_ext: {
       text: `${H}source: v is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by__id is { group_by: id; aggregate: total }
   view: w is by__id -> { group_by: id }
 }
@@ -341,7 +317,7 @@ source: e_u_inline_ext is credible.table('e_u_inline_ext') extend { measure: n i
    u_src_ext: {
       text: `${H}source: v is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by__id is { group_by: id; aggregate: total }
   view: w is by__id -> { group_by: id }
 }
@@ -356,7 +332,7 @@ source: e_u_src_ext is credible.table('e_u_src_ext') extend { measure: n is coun
    u_nest: {
       text: `${H}source: v is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by__id is { group_by: id; aggregate: total }
   view: w is by__id -> { group_by: id }
 }
@@ -371,7 +347,7 @@ source: e_u_nest is credible.table('e_u_nest') extend { measure: n is count() }
    u_join_inline: {
       text: `${H}source: v is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by__id is { group_by: id; aggregate: total }
   view: w is by__id -> { group_by: id }
 }
@@ -386,7 +362,7 @@ source: e_u_join_inline is credible.table('e_u_join_inline') extend { measure: n
    u_join_src: {
       text: `${H}source: v is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by__id is { group_by: id; aggregate: total }
   view: w is by__id -> { group_by: id }
 }
@@ -401,7 +377,7 @@ source: e_u_join_src is credible.table('e_u_join_src') extend { measure: n is co
    u_view_in_view: {
       text: `${H}source: v is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by__id is { group_by: id; aggregate: total }
   view: w is by__id -> { group_by: id }
 }
@@ -416,7 +392,7 @@ source: e_u_view_in_view is credible.table('e_u_view_in_view') extend { measure:
    u_src_query: {
       text: `${H}source: v is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by__id is { group_by: id; aggregate: total }
   view: w is by__id -> { group_by: id }
 }
@@ -430,7 +406,7 @@ source: e_u_src_query is credible.table('e_u_src_query') extend { measure: n is 
    },
    u_star_nest: {
       text: `${H}source: st is pg.table('public.orders') extend {
-  #@ persist
+  #(materialize)
   view: all_rows is { select: * }
 }
 
@@ -443,7 +419,7 @@ source: e_u_star_nest is credible.table('e_u_star_nest') extend { measure: n is 
    },
    u_star_join: {
       text: `${H}source: st is pg.table('public.orders') extend {
-  #@ persist
+  #(materialize)
   view: all_rows is { select: * }
 }
 source: s3 is pg.table('public.orders') extend { join_one: j is st -> all_rows on id = j.id }
@@ -459,7 +435,7 @@ source: e_u_star_join is credible.table('e_u_star_join') extend { measure: n is 
    u_inherits: {
       text: `${H}source: v is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by__id is { group_by: id; aggregate: total }
 }
 source: other_base is pg.table('public.orders') extend {
@@ -475,13 +451,82 @@ source: e_u_inherits is credible.table('e_u_inherits') extend { measure: n is co
    },
    // A refined call of a stored query: its table answers only the query.
    u_pq_refine: {
-      text: `${H}#@ persist
+      text: `${H}#(materialize)
 query: pq is pg.table('public.orders') -> { group_by: id; aggregate: total is amount.sum() }
 
 #(extract) into="credible.e_u_pq_refine" freshness.window="1h"
 query: e_u_pq_refine_extract is pq + { limit: 10 }
 
 source: e_u_pq_refine is credible.table('e_u_pq_refine') extend { measure: n is count() }
+`,
+   },
+   // A stored day read on the source that stores it, in the zone it was cut
+   // in (answered from the table), and by a source in a UTC query of its own
+   // (which cuts it again, so no stored table answers).
+   zoned_match: {
+      reader: "e_zm",
+      text: `${H}#(materialize)
+source: d is pg.table('public.orders') -> { timezone: 'Europe/Paris'; group_by: id, order_day is updated_at.day }
+
+#(extract) into="credible.e_zm" freshness.window="1h"
+query: e_zm_extract is d -> { timezone: 'Europe/Paris'; group_by: id, order_day }
+
+source: e_zm is credible.table('e_zm') extend { measure: n is count() }
+`,
+   },
+   zoned_passed_utc: { text: zonedPassed("UTC") },
+   zoned_passed_paris: { text: zonedPassed("Europe/Paris") },
+   zoned_beside_nest: {
+      text: zonedPassed("Europe/Paris", "; nest: n is { group_by: amount }"),
+   },
+   zoned_two_stages: {
+      text: zonedPassed("Europe/Paris", " } -> { group_by: id, order_day"),
+   },
+   unzoned_choice: {
+      text: `${H}source: d is pg.table('public.orders') -> { group_by: id, day_x is updated_at.day, day_y is updated_at.month } extend { primary_key: id }
+#(materialize) inline=["d"]
+source: chosen is pg.table('public.orders') extend {
+  primary_key: id
+  join_one: d on id = d.id
+  dimension: order_day is pick d.day_x when id > 1 else d.day_y
+}
+
+#(extract) into="credible.e_uc" freshness.window="1h"
+query: e_uc_extract is chosen -> { group_by: id, order_day }
+
+source: e_uc is credible.table('e_uc') extend { measure: n is count() }
+`,
+   },
+   ...Object.fromEntries(
+      (["UTC", "Europe/Paris"] as const).map((zone, i) => [
+         `one_zone_${i}`,
+         {
+            text: `${H}source: d is pg.table('public.orders') -> { timezone: '${zone}'; group_by: id, day_x is updated_at.day } extend { primary_key: id }
+#(materialize)
+source: chosen is d extend { timezone: '${zone}' dimension: order_day is pick day_x when lower('A') = 'a' else null }
+#(materialize)
+source: greater is d extend { dimension: order_day is greatest(day_x, day_x) }
+
+#(extract) into="credible.e_oz${i}" freshness.window="1h"
+query: e_oz${i}_extract is chosen -> { timezone: '${zone}'; group_by: id, order_day }
+#(extract) into="credible.e_og${i}" freshness.window="1h"
+query: e_og${i}_extract is greater -> { timezone: '${zone}'; group_by: id, order_day }
+
+source: e_oz${i} is credible.table('e_oz${i}') extend { measure: n is count() }
+source: e_og${i} is credible.table('e_og${i}') extend { measure: n is count() }
+`,
+         },
+      ]),
+   ),
+   zoned_reader: {
+      text: `${H}#(materialize)
+source: d is pg.table('public.orders') -> { timezone: 'Europe/Paris'; group_by: id, order_day is updated_at.day }
+source: by_day is d -> { group_by: id, order_day }
+
+#(extract) into="credible.e_zr" freshness.window="1h"
+query: e_zr_extract is by_day -> { group_by: id, order_day }
+
+source: e_zr is credible.table('e_zr') extend { measure: n is count() }
 `,
    },
    // No stored table answers: it groups finer than the rollup's grain.
@@ -501,6 +546,7 @@ type Entry = {
    sourceEntityId?: string;
    physicalTableName?: string;
    builtAt?: string;
+   generation?: number;
    dataAsOf?: string;
    extract?: { upstreams?: Record<string, unknown>[] };
 };
@@ -749,10 +795,13 @@ describe.skipIf(!url)("an extract over a stored source", () => {
             const table = stored.find(
                (e) => e.sourceEntityId === u.sourceEntityId,
             )!;
+            // A build writes its generation: never absent on either side.
+            expect(table.generation).toBeGreaterThanOrEqual(1);
             expect(u).toEqual({
                kind: "stored",
                sourceEntityId: table.sourceEntityId,
                physicalTableName: table.physicalTableName,
+               generation: table.generation,
                builtAt: table.builtAt,
             });
             // As old as the run that built the table: never newer.
@@ -821,64 +870,6 @@ describe.skipIf(!url)("an extract over a stored source", () => {
                ? (answer.rows as { id: number }[]).map((r) => Number(r.id))
                : [];
          expect([pkg, ids]).toEqual([pkg, [101, 102]]);
-      }
-   });
-
-   it("builds a retired storage= over each stored shape from the stored table", async () => {
-      const STORAGE = [
-         "storage_over_mat",
-         "storage_over_rollup",
-         "storage_over_view",
-         "storage_over_pq",
-      ];
-      const outcomes: Record<string, unknown> = {};
-      for (const pkg of STORAGE) {
-         const first = await run(pkg);
-         if (first.status !== "MANIFEST_FILE_READY") {
-            outcomes[pkg] = [first.status, first.manifest?.failures ?? {}];
-            continue;
-         }
-         const entries = Object.values(first.manifest!.entries!);
-         const extract = entries.find((e) => e.extract);
-         // Each stored table changed: ids shifted by 100.
-         for (const e of entries) {
-            if (e.extract) continue;
-            await origin.runSQL(
-               `UPDATE ${e.physicalTableName} SET id = id + 100`,
-            );
-         }
-         const second = await run(pkg);
-         let ids: number[] = [];
-         await pollUntil(async () => {
-            const answer = await query(
-               pkg,
-               `run: ${PKGS[pkg].reader} -> { group_by: id; order_by: id }`,
-            );
-            ids =
-               answer.status === 200
-                  ? (answer.rows as { id: number }[]).map((r) => Number(r.id))
-                  : [];
-            return ids.length > 0 && ids[0] > 100;
-         }, 60_000).catch(() => undefined);
-         outcomes[pkg] = {
-            status: second.status,
-            failures: second.manifest?.failures ?? {},
-            stored: (extract?.extract?.upstreams ?? []).map((u) => u.kind),
-            ids,
-         };
-      }
-      // The origin holds ids 1, 2 and 9; each stored table, shifted, holds
-      // 101, 102 and 109: the copy holds the stored rows, never the origin's.
-      for (const pkg of STORAGE) {
-         expect([pkg, outcomes[pkg]]).toEqual([
-            pkg,
-            {
-               status: "MANIFEST_FILE_READY",
-               failures: {},
-               stored: expect.arrayContaining(["stored"]),
-               ids: [101, 102, 109],
-            },
-         ]);
       }
    });
 
@@ -1022,6 +1013,71 @@ describe.skipIf(!url)("an extract over a stored source", () => {
       expect(entries.some((e) => e.extract)).toBe(false);
    });
 
+   it("copies a stored day only in the zone it was cut in", async () => {
+      // Order 1 is at midnight on 2026-01-01 UTC, in the Paris day that
+      // starts an hour before.
+      const matched = await run("zoned_match");
+      expect(matched.manifest?.failures ?? {}).toEqual({});
+      const held = await query(
+         "zoned_match",
+         "run: e_zm -> { where: id = 1; group_by: order_day }",
+      );
+      expect(held.rows).toEqual([
+         { order_day: "2025-12-31T23:00:00.000Z" },
+      ] as never[]);
+
+      for (const [pkg, day] of [
+         ["zoned_passed_utc", "2026-01-01T00:00:00.000Z"],
+         ["zoned_passed_paris", "2025-12-31T23:00:00.000Z"],
+         ["zoned_beside_nest", "2025-12-31T23:00:00.000Z"],
+         ["zoned_two_stages", "2025-12-31T23:00:00.000Z"],
+      ]) {
+         const passed = await run(pkg);
+         expect([pkg, passed.manifest?.failures ?? {}]).toEqual([pkg, {}]);
+         const copy = await query(
+            pkg,
+            "run: e_zp -> { where: id = 1; group_by: order_day }",
+         );
+         expect([pkg, copy.rows]).toEqual([pkg, [{ order_day: day }] as never]);
+      }
+
+      const chosen = await run("unzoned_choice");
+      expect(chosen.manifest?.failures ?? {}).toEqual({});
+      const days = (source: string) =>
+         query(
+            "unzoned_choice",
+            `run: ${source} -> { group_by: id, order_day; order_by: id }`,
+         );
+      expect((await days("e_uc")).rows).toEqual((await days("chosen")).rows);
+
+      for (const [i, zone] of ["UTC", "Europe/Paris"].entries()) {
+         const pkg = `one_zone_${i}`;
+         const ran = await run(pkg);
+         expect(ran.manifest?.failures ?? {}).toEqual({});
+         const read = (source: string, tz = "") =>
+            query(
+               pkg,
+               `run: ${source} -> { ${tz} group_by: id, order_day; order_by: id }`,
+            );
+         const live = (await read("chosen", `timezone: '${zone}'`)).rows;
+         expect(live?.length).toBeGreaterThan(0);
+         expect((await read(`e_oz${i}`)).rows).toEqual(live);
+         expect((await read(`e_og${i}`)).rows).toEqual(live);
+      }
+
+      const built = await run("zoned_reader");
+      const copied = await query(
+         "zoned_reader",
+         "run: e_zr -> { where: id = 1; group_by: order_day }",
+      );
+      expect([copied.status, copied.rows]).toEqual([409, undefined]);
+      expect(
+         Object.values(built.manifest?.failures ?? {}).some((f) =>
+            String(f.reason).includes("no stored table answers its query"),
+         ),
+      ).toBe(true);
+   });
+
    it("fails a host's build of an extract whose stored upstream it names no table for", async () => {
       const p = await plan("over_mat");
       const extract = Object.values(p.sources).find((s) => s.extract)!;
@@ -1034,7 +1090,8 @@ describe.skipIf(!url)("an extract over a stored source", () => {
                   materializedTableId: "g9",
                   physicalTableName: `${address}__g9`,
                   destination: "credible",
-                  extract: { generation: 9 },
+                  generation: 9,
+                  extract: {},
                },
             ],
          },
@@ -1063,6 +1120,7 @@ describe.skipIf(!url)("an extract over a stored source", () => {
                {
                   sourceEntityId: stored.sourceEntityId,
                   materializedTableId: "mt-earlier",
+                  generation: 1,
                   physicalTableName: "m_built_earlier",
                },
             ],
@@ -1083,7 +1141,8 @@ describe.skipIf(!url)("an extract over a stored source", () => {
                   materializedTableId: "g11",
                   physicalTableName: `${address}__g11`,
                   destination: "credible",
-                  extract: { generation: 11 },
+                  generation: 11,
+                  extract: {},
                },
             ],
             referenceManifest: [

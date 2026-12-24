@@ -15,9 +15,18 @@
  * store.
  */
 
+import { definingPrototype } from "../../src/test_helpers/duckdb_prototype_spy";
 import { DuckDBConnection as MalloyDuckDBConnection } from "@malloydata/db-duckdb";
 import { PostgresConnection } from "@malloydata/db-postgres";
-import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
+import {
+   afterAll,
+   beforeAll,
+   describe,
+   expect,
+   it,
+   setSystemTime,
+   spyOn,
+} from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -25,14 +34,14 @@ import {
    IndexSourceUnbuiltError,
    SimulationActiveError,
 } from "../../src/errors";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
-import { QueryPrivileges } from "../../src/service/model_query_request";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName } from "../../src/service/core/identity";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
 import type { SimulationCache } from "../../src/service/materialization";
 import { readOneTable } from "../../src/service/materialization/run/database_column_read";
 import { ReadBudget } from "../../src/service/materialization/simulation_facts";
-import type { Package } from "../../src/service/package";
+import type { Package } from "../../src/service/package/package";
 import { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
 import { createDuckDBRepository } from "../../src/storage/duckdb/DuckDBRepository";
 import { initializeSchema } from "../../src/storage/duckdb/schema";
@@ -158,9 +167,9 @@ async function tablesIn(look: Look): Promise<string[]> {
 }
 
 /**
- * The package: a `#(materialize)` source, a `#@ persist` rollup, a gated
+ * The package: a `#(materialize)` source, a `#(materialize)` rollup, a gated
  * entry point, chained builds over each (a `#(materialize)` extension and a
- * `#@ persist` over a persist), a `#(rollup)` whose grain a join_one keys on
+ * `#(materialize)` over a persist), a `#(rollup)` whose grain a join_one keys on
  * (so its build checks the key), and a persist over the types Malloy's own
  * spelling loses.
  */
@@ -522,7 +531,7 @@ for (const warehouse of POSTGRES_URL ? [DUCKDB, POSTGRES] : [DUCKDB]) {
          // Postgres one, or (DuckDB) the sandbox the reloaded package opens,
          // reached through its class.
          const target = (warehouse === DUCKDB
-            ? MalloyDuckDBConnection.prototype
+            ? definingPrototype(MalloyDuckDBConnection.prototype, "runSQL")
             : await p
                  .getMalloyConfig()
                  .connections.lookupConnection("warehouse")) as unknown as {
@@ -575,7 +584,7 @@ for (const warehouse of POSTGRES_URL ? [DUCKDB, POSTGRES] : [DUCKDB]) {
          ).simulationCaches;
          caches.get("pkg")!.clear();
          const target = (warehouse === DUCKDB
-            ? MalloyDuckDBConnection.prototype
+            ? definingPrototype(MalloyDuckDBConnection.prototype, "runSQL")
             : await p
                  .getMalloyConfig()
                  .connections.lookupConnection("warehouse")) as unknown as {
@@ -674,7 +683,10 @@ for (const warehouse of POSTGRES_URL ? [DUCKDB, POSTGRES] : [DUCKDB]) {
             ).simulationCaches
                .get("pkg")!
                .clear();
-            const target = MalloyDuckDBConnection.prototype as unknown as {
+            const target = definingPrototype(
+               MalloyDuckDBConnection.prototype,
+               "runSQL",
+            ) as unknown as {
                runSQL: (sql: string, options?: unknown) => Promise<unknown>;
             };
             const runSQL = target.runSQL;
@@ -730,10 +742,10 @@ for (const warehouse of POSTGRES_URL ? [DUCKDB, POSTGRES] : [DUCKDB]) {
          await expect(
             service.createMaterialization("e", "pkg", {}),
          ).rejects.toBeInstanceOf(SimulationActiveError);
-         for (const table of ["materializations", "incremental_ledger"]) {
-            const rows = await store.all(`SELECT count(*) AS n FROM ${table}`);
-            expect(Number((rows[0] as { n: unknown }).n)).toBe(0);
-         }
+         const rows = await store.all(
+            `SELECT count(*) AS n FROM materializations`,
+         );
+         expect(Number((rows[0] as { n: unknown }).n)).toBe(0);
       });
 
       it("re-simulates on a save that compiles", async () => {
@@ -805,6 +817,168 @@ function mz(pkg: Package) {
    return [...(pkg.materialization().simulatedBuild()?.tables.values() ?? [])];
 }
 
+describe("a simulated table with a freshness window", () => {
+   let rootDir: string;
+   let env: Environment;
+   let restore: () => void;
+
+   beforeAll(async () => {
+      rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "simulation-window-"));
+      const envPath = path.join(rootDir, "env");
+      fs.mkdirSync(envPath);
+      const sourceDir = path.join(rootDir, "src", "pkg");
+      writePackageFiles(sourceDir, {
+         "publisher.json": JSON.stringify({
+            name: "pkg",
+            materialization: { freshness: { window: "12h" } },
+         }),
+         "model.malloy": `##! experimental.persistence
+source: orders is ${DUCKDB.source("orders")} extend { primary_key: id }
+
+#(materialize) name="windowed" freshness.window="24h"
+source: windowed is orders -> { group_by: region; aggregate: total is amount.sum() }
+
+#(materialize) name="bounded" freshness.max="36h" freshness.fallback="refuse"
+source: bounded is orders -> { group_by: region; aggregate: n is count() }
+
+#(materialize) name="chained" freshness.window="24h"
+source: chained is windowed -> { select: region, total; where: total > 5 }
+
+#(materialize) name="package_default"
+source: package_default is orders -> { group_by: region; aggregate: top is amount.max() }
+
+#(materialize) name="base" freshness.window="24h"
+source: base is orders extend {
+  #(rollup) grain=["region"]
+  measure: total is amount.sum()
+}
+`,
+      });
+      fs.symlinkSync(sourceDir, path.join(envPath, "pkg"), "dir");
+      ({ restore } = installSettings({
+         env: { PUBLISHER_MATERIALIZE_SIMULATE: "true" },
+      }));
+      env = await Environment.create("e", envPath, [], []);
+   });
+
+   afterAll(async () => {
+      setSystemTime();
+      await env.closeAllConnections().catch(() => undefined);
+      restore();
+      fs.rmSync(rootDir, { recursive: true, force: true });
+   });
+
+   const QUERIES: Record<string, { query: string; kind: string }> = {
+      windowed: {
+         query: "run: windowed -> { select: region, total; order_by: region }",
+         kind: "materialized",
+      },
+      bounded: {
+         query: "run: bounded -> { select: region, n; order_by: region }",
+         kind: "materialized",
+      },
+      chained: {
+         query: "run: chained -> { select: region, total }",
+         kind: "materialized",
+      },
+      package_default: {
+         query: "run: package_default -> { select: region, top; order_by: region }",
+         kind: "materialized",
+      },
+      rollup: {
+         query: "run: base -> { group_by: region; aggregate: total }",
+         kind: "rollup",
+      },
+   };
+
+   for (const [when, days] of [
+      ["at once", 0],
+      ["in a session that outlives every window and max", 30],
+   ] as const) {
+      it(`answers each query ${when}`, async () => {
+         const p = await env.getPackage(parsePackageName("pkg"), false);
+         const build = p.materialization().simulatedBuild()!;
+         setSystemTime(new Date(Date.parse(build.builtAt) + days * 86_400_000));
+         try {
+            const answered: Record<string, unknown> = {};
+            const expected: Record<string, unknown> = {};
+            for (const [name, { query, kind }] of Object.entries(QUERIES)) {
+               const { servedFrom, path: report } = await p
+                  .getModel("model.malloy")!
+                  .runQuery(
+                     unrecordedAudit(),
+                     { query } as never,
+                     QueryPrivileges.of({}),
+                  );
+               answered[name] = {
+                  servedFrom,
+                  kind: report?.servedBy.kind,
+                  mode: report?.servedBy.mode,
+                  dataAsOf: report?.servedBy.dataAsOf,
+                  used: report?.considered?.map((c) => c.outcome),
+               };
+               expected[name] = {
+                  servedFrom: "database",
+                  kind,
+                  mode: "simulated",
+                  dataAsOf: build.builtAt,
+                  used: ["used"],
+               };
+            }
+            expect(answered).toEqual(expected);
+         } finally {
+            setSystemTime();
+         }
+      });
+
+      it(`reports each table fresh, and never due, ${when}`, async () => {
+         const p = await env.getPackage(parsePackageName("pkg"), false);
+         const build = p.materialization().simulatedBuild()!;
+         setSystemTime(new Date(Date.parse(build.builtAt) + days * 86_400_000));
+         try {
+            const { items } = p.materialization().materializationSummary()!;
+            expect(items.length).toBe(build.tables.size);
+            for (const item of items) {
+               expect(item.serves).toBe("serves");
+               expect(item.freshnessState).toBe("fresh");
+               expect(item.nextDueAt).toBeUndefined();
+               expect(
+                  item.facts?.find((f) => f.fact === "freshness")?.value,
+               ).toStartWith(
+                  "fresh locally, since a simulated table is built now;",
+               );
+            }
+            // The declared windows are still reported, and where from.
+            expect(
+               Object.fromEntries(
+                  items
+                     .filter((i) => i.name in QUERIES)
+                     .map((i) => [
+                        i.name,
+                        [i.freshnessWindow, i.freshnessOrigin],
+                     ]),
+               ),
+            ).toEqual({
+               windowed: ["24h", "table"],
+               bounded: ["12h", "package"],
+               chained: ["24h", "table"],
+               package_default: ["12h", "package"],
+            });
+         } finally {
+            setSystemTime();
+         }
+      });
+   }
+
+   it("carries the entry fields a run's commit would age it by", async () => {
+      const p = await env.getPackage(parsePackageName("pkg"), false);
+      const build = p.materialization().simulatedBuild()!;
+      for (const entry of Object.values(build.entries)) {
+         expect(entry.dataAsOf).toBe(build.builtAt);
+      }
+   });
+});
+
 describe("with simulation off", () => {
    it("binds nothing and answers live, as before", async () => {
       const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "simulation-off-"));
@@ -858,7 +1032,7 @@ describe("a watched package with a manifestLocation", () => {
             {
                manifest: {
                   name: "pkg",
-                  manifestLocation: "https://example.invalid/manifest.json",
+                  manifestLocation: "gs://example-bucket/manifest.json",
                } as never,
             },
          );

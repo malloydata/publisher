@@ -60,10 +60,10 @@ const plan = (sources: Source[], refusedSources: Refused[] = []) => ({
 });
 
 describe("an extract's stored upstreams", () => {
-   it("reads a #(materialize) or #@ persist source it names, in its declaring file", () => {
+   it("reads a #(materialize) or #(materialize) source it names, in its declaring file", () => {
       const p = plan([
          source({ name: "m" }),
-         source({ name: "old", origin: "persist" }),
+         source({ name: "old", origin: "materialize" }),
          source({ name: "other", modelPath: "n.malloy" }),
       ]);
       expect(
@@ -73,7 +73,7 @@ describe("an extract's stored upstreams", () => {
          ).upstreams.map((u) => [u.label, u.origin]),
       ).toEqual([
          ["m", "materialize"],
-         ["old", "persist"],
+         ["old", "materialize"],
       ]);
    });
 
@@ -154,6 +154,25 @@ describe("an extract's stored upstreams", () => {
       expect(found.refused?.code).toBe(EXTRACT_UPSTREAM_REFUSED);
       expect(found.refused?.message).toContain("reads m, a stored source");
       expect(found.refused?.message).toContain("(reads_given)");
+   });
+
+   it("reads a stored source declared under a dot-directory as an unstored one", () => {
+      const found = storedUpstreamsOf(
+         extract([{ name: "b", modelPath: ".shared/b.malloy" }]),
+         plan(
+            [],
+            [
+               refused({
+                  name: "b",
+                  sourceID: "b@.shared/b.malloy",
+                  modelPath: ".shared/b.malloy",
+                  reason: "dot_directory",
+               }),
+            ],
+         ),
+      );
+      expect(found.refused).toBeUndefined();
+      expect(found.upstreams).toEqual([]);
    });
 
    it("refuses an extract over a rollup base only when no rollup of that base is planned", () => {

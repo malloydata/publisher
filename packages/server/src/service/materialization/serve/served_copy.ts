@@ -33,11 +33,12 @@ import {
    identifier,
    nowComparison,
    stringLiteral,
-} from "../../malloy_text";
-import { governanceRouteOf } from "../../annotation_reader";
+} from "../../core/malloy_text";
+import { governanceRouteOf } from "../../core/annotations/annotation_reader";
 import { noteSource } from "../text/field_notes";
 import type { MaterializeReadTimeTerm } from "../domain/read_time_terms";
 import { storedMalloyType } from "../stored_column_types";
+import type { CutZone } from "./cut_zones";
 
 export { storedMalloyType };
 import {
@@ -55,7 +56,7 @@ import {
    lexAll,
    statementHead,
    statementStarts,
-} from "../../malloy_lexer_core";
+} from "../../core/malloy_lexer_core";
 import { isName, offsetOf } from "../text/malloy_lexer";
 import {
    dropJoinDefinition,
@@ -232,7 +233,7 @@ export interface Reroot {
  * The stored flag and child columns are renamed internally, so no query reads
  * them. What the record cannot carry (the joined source's measures and views,
  * its fields' annotations) is not in the served source; a query that needs it
- * is answered live (governance/ir/pair_flat_query.ts says which).
+ * is answered live (model/ir/pair_flat_query.ts says which).
  */
 export interface PairReroot {
    /** The join_many's name on the re-rooted source. */
@@ -263,6 +264,10 @@ export interface PairReroot {
     * at build (so a query that sets a timezone over them is answered live).
     */
    childStoredDimensions: readonly string[];
+   /** The child fields left out of the records: only a query reading one answers live. */
+   leftOut?: string[];
+   /** The child fields cut in the joined source's own query. */
+   joinedTruncations?: JoinedTruncations[];
    /**
     * For a path of more than one hop (`items.options`): each join past the
     * first, in order, with its joined source's stored fields, each a record
@@ -299,7 +304,7 @@ export interface PairReroot {
     * The leaf's key check, recorded in the table's contract by the build
     * that wrote it, passed: the key is unique and never null on a row of the leaf
     * source. Without it the copy declines every count, sum or average at the
-    * leaf (governance/ir/pair_flat_query.ts, `FlatPair.leafKeyChecked`).
+    * leaf (model/ir/pair_flat_query.ts, `FlatPair.leafKeyChecked`).
     */
    leafKeyChecked?: true;
    /**
@@ -358,6 +363,17 @@ export interface PairBlockReroot {
 export type JoinedColumn = ServedColumn & { column: string };
 
 /**
+ * Stored timestamp truncations a joined source's own query cut, by name, and
+ * the one zone it cut them in; `cutIn` undefined when no one zone is known.
+ * Each is restated over its stored value, so a query reads one only where it
+ * is truncated again in that zone.
+ */
+export interface JoinedTruncations {
+   names: readonly string[];
+   cutIn: CutZone;
+}
+
+/**
  * An inlined join_one in the served copy. Its definition is taken out of the
  * re-rooted source's own text and a dimension of the join's name takes its
  * place: a record of the joined source's stored fields, each reading its
@@ -380,7 +396,7 @@ export interface InlinedJoin {
     * copy gives the record's fields the same notes before any query
     * compiles, so a result column that is one of them comes back with
     * them. A column that still comes back without them (a view compiled
-    * before) is answered live (governance/ir/joined_field_output.ts).
+    * before) is answered live (model/ir/joined_field_output.ts).
     */
    annotatedFields?: readonly string[];
    /**
@@ -989,13 +1005,12 @@ export function rerootDeclaration(
    if (renames === undefined) return undefined;
    const columns = r.columns ?? [];
    const redefined = timeframedColumns(columns, reserved);
-   // A cast column the inverse renames give an old name back cannot be read
-   // under its stored name after them: it is cast in a block of its own just
-   // ahead of them, and the renames then rename the cast field.
+   // A redefined column (a native cast, a faithful cast, a timeframe) the
+   // inverse renames give an old name back cannot be read under its stored
+   // name after them: it is redefined in a block of its own just ahead of
+   // them, and the renames then rename the redefined field.
    const renamedBack = inverselyRenamedColumns(kept, renamedStore);
-   const early = redefined.filter(
-      (c) => c.nativeCast !== undefined && renamedBack.has(c.name),
-   );
+   const early = redefined.filter((c) => renamedBack.has(c.name));
    const timeframed = redefined.filter((c) => !early.includes(c));
    const joinRenames = inlinedJoinRenames(inlined, [
       ...(r.reservedNames ?? []),
@@ -1081,7 +1096,7 @@ export function rerootDeclaration(
    // which would fail the whole served copy and send every source in the
    // model live: refuse this source's re-root alone instead. A pair table's renames go ahead of the include (above).
    if (ahead && renames !== "") return undefined;
-   // A hidden cast column renamed back would need its private name read
+   // A hidden redefined column renamed back would need its private name read
    // past the block that defines it: left to its fallback.
    if (early.some((c) => c.access !== undefined)) return undefined;
    const castAhead =

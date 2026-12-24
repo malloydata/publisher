@@ -12,7 +12,7 @@ import os from "os";
 import path from "path";
 import { internalErrorToHttpError } from "../../errors";
 import { writePackageFiles } from "../../test_helpers/temp_package";
-import { Environment } from "../environment";
+import { Environment } from "../environment/environment";
 import {
    ExtractBinder,
    ExtractRerootTextChangedError,
@@ -71,6 +71,8 @@ describe("an append-scope compile the re-root refuses", () => {
                code: 424,
                message:
                   "m.malloy is not the text its extracts were bound from, so its extract targets cannot be answered from their copies here, and are never answered live: reload the package",
+               retry: "none",
+               scope: "all",
             },
          });
       } finally {

@@ -17,9 +17,9 @@ import sinon from "sinon";
 
 import type { components } from "../api";
 import { InstalledFromLocationError, PackageVersionError } from "../errors";
-import { Environment } from "../service/environment";
-import type { PackageAdmin } from "../service/environment_ports";
-import { parsePackageName } from "../service/identity";
+import { Environment } from "../service/environment/environment";
+import type { PackageAdmin } from "../service/server_root/environment_ports";
+import { parsePackageName } from "../service/core/identity";
 import { fakeOf } from "../test_helpers/store_fakes";
 import { testRetrieval } from "../test_helpers/test_retrieval";
 import { PackageController } from "./package.controller";
@@ -129,6 +129,39 @@ describe("PATCH of a package installed from a location", () => {
          description: "Sales",
       });
       expect((await metadata()).location).toBe(V1);
+   });
+
+   it("accepts the location recorded sent back with userinfo or a fragment, and refuses one with a query, which a signature cannot be told from", async () => {
+      const stored = "https://storage.example.com/pkg___1.0.0.zip";
+      await env.installPackage("pkg", (staging) => writeTree(V1, staging), {
+         update: { name: "pkg", location: stored },
+      });
+
+      await controller.updatePackage("testEnv", "pkg", {
+         name: "pkg",
+         location: `${stored}#f`,
+      });
+      expect((await metadata()).location).toBe(stored);
+
+      const queried = await controller
+         .updatePackage("testEnv", "pkg", {
+            name: "pkg",
+            location: `${stored}?versionId=2`,
+         })
+         .catch((e: Error) => e);
+      expect((queried as PackageVersionError).reason).toBe(
+         "PACKAGE_NOT_VERSIONED",
+      );
+
+      const error = await controller
+         .updatePackage("testEnv", "pkg", {
+            name: "pkg",
+            location: "https://storage.example.com/other.zip?sig=abc",
+         })
+         .catch((e: Error) => e);
+      expect((error as PackageVersionError).reason).toBe(
+         "PACKAGE_NOT_VERSIONED",
+      );
    });
 
    it("after a restart, judges a PATCH by the location the package records", async () => {

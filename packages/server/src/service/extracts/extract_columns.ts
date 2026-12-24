@@ -20,7 +20,7 @@
 
 import type { FieldDef } from "@malloydata/malloy";
 import type { ExtractDeclaration } from "./extract_scan";
-import { quoteIdentifier } from "../quoting";
+import { quoteIdentifier } from "../core/quoting";
 
 /** One column of an extract's table, as DuckDB declares it. */
 export interface ExtractColumn {
@@ -63,7 +63,7 @@ export interface ExtractNotice {
 }
 
 /** A prediction, or a refusal with the stand-in columns readers compile against. */
-export type ExtractColumnPrediction = (
+type ExtractColumnPrediction = (
    | { columns: ExtractColumn[] }
    | {
         refused: {

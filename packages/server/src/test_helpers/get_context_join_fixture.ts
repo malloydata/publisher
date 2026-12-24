@@ -35,12 +35,12 @@ import {
    type SQLSourceRequest,
 } from "@malloydata/malloy";
 import { dbmetaAnnotations } from "@malloydata/malloy/connection";
-import { AUTHORIZE_ROUTE } from "../service/authorize_routes";
-import { gateExprsForRoute } from "../service/gate_registry_walk";
+import { AUTHORIZE_ROUTE } from "../service/governance/authorize_routes";
+import { gateExprsForRoute } from "../service/governance/gate_registry_walk";
 import {
    extractQueriesFromModelDef,
    type ExtractedQuery,
-} from "../service/source_extraction";
+} from "../service/model/source_extraction";
 
 export const JOIN_FIXTURE_MODEL_PATH = "m.malloy";
 
@@ -85,7 +85,7 @@ source: inv is duckdb.sql("select 1 as id, 1 as cust_id, 'i' as rf") extend {
 }
 `;
 
-export interface DbmetaStub {
+interface DbmetaStub {
    table?: string;
    columns?: Record<string, string>;
 }

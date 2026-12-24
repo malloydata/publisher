@@ -13,7 +13,7 @@
 import { describe, expect, it } from "bun:test";
 import { ConnectionPoolExhaustedError } from "../../../errors";
 import { SessionBroker } from "../../sessions/broker";
-import { withPackageLoadDeadline } from "../../package_load_deadline";
+import { withPackageLoadDeadline } from "../../sessions/package_load_deadline";
 import { upstreamTableKey } from "../domain/upstream_schemas";
 import {
    readTableCollations,
@@ -33,7 +33,8 @@ async function fullMetadataLane(
    dialectName = "postgres",
 ) {
    const broker = new SessionBroker(() => ({
-      perDatabase: 3,
+      queryPoolSize: 1,
+      buildPoolSize: 1,
       total: 64,
       waitMs,
       queueMax: 100,
@@ -41,11 +42,10 @@ async function fullMetadataLane(
       maxLifetimeMs: 0,
       loginsPerSecond: 100,
       loginBurst: 100,
-      statementsPerDatabase: undefined,
       breaker: true,
    }));
    const member = broker.register<object>({
-      databaseKey: "db",
+      role: "catalog",
       groupKey: "g",
       connectionName: "pg",
       reuse: true,
@@ -77,16 +77,15 @@ const TABLE = "public.deals";
 const COLUMN = { name: "id", type: "bigint", attnum: 1 };
 
 describe("a catalog read a full metadata lane turns away", () => {
-   it("is the lane's refusal, the 0.25.4 regression's cause", async () => {
+   it("is the catalog connection's refusal, the 0.25.4 regression's cause", async () => {
       const { member, held } = await fullMetadataLane(() => []);
       const refusal = await member.acquire("metadata", "bind").then(
          () => undefined,
          (e: unknown) => e,
       );
       expect(refusal).toBeInstanceOf(ConnectionPoolExhaustedError);
-      expect((refusal as ConnectionPoolExhaustedError).pool?.cause).toBe(
-         "lane",
-      );
+      // The catalog connection's query pool is full.
+      expect((refusal as ConnectionPoolExhaustedError).pool?.cause).toBe("cap");
       held.release();
       await member.close();
    });
@@ -98,8 +97,10 @@ describe("a catalog read a full metadata lane turns away", () => {
          connection: async () => lane.connection as never,
          timeoutMs: 300,
       });
+      // Its wait for a session runs to its own bound (docs/database-sessions.md
+      // §4), so it ends as a timed-out read the broker turned away.
       expect(observed.get("t")).toMatchObject({
-         unread: "catalog_query_failed",
+         unread: "timed_out",
          transient: true,
          brokerRefused: true,
       });
@@ -107,7 +108,7 @@ describe("a catalog read a full metadata lane turns away", () => {
       await lane.member.close();
    });
 
-   it("is sent again within its bound, and reads the table once the lane frees", async () => {
+   it("waits for a session within its bound, and reads the table once the catalog connection frees", async () => {
       const lane = await fullMetadataLane(() => [{ key: "t", ...COLUMN }]);
       setTimeout(() => lane.held.release(), 300);
       const observed = await readTableColumns({
@@ -118,7 +119,8 @@ describe("a catalog read a full metadata lane turns away", () => {
       expect(observed.get("t")).toMatchObject({
          columns: [{ name: "id", nativeType: "bigint" }],
       });
-      expect(lane.reads()).toBeGreaterThan(1);
+      // Its wait runs to its bound, so one read gets the freed session.
+      expect(lane.reads()).toBeGreaterThanOrEqual(1);
       await lane.member.close();
    });
 
@@ -157,12 +159,13 @@ describe("a collation read the broker turns away, then fails on its own", () => 
                   if (calls === 1) {
                      throw ConnectionPoolExhaustedError.forSessions({
                         connection: "pg",
-                        lane: "metadata",
+                        class: "query",
+                        catalogConnection: true,
                         cap: 3,
                         inUse: 1,
                         waiting: 1,
                         waitedMs: 50,
-                        cause: "lane",
+                        cause: "cap",
                      });
                   }
                   throw new Error("permission denied for table deals");
@@ -188,12 +191,13 @@ describe("a collation read the broker turns away, then fails on its own", () => 
                   if (calls === 1) {
                      throw ConnectionPoolExhaustedError.forSessions({
                         connection: "pg",
-                        lane: "metadata",
+                        class: "query",
+                        catalogConnection: true,
                         cap: 3,
                         inUse: 1,
                         waiting: 1,
                         waitedMs: 50,
-                        cause: "lane",
+                        cause: "cap",
                      });
                   }
                   return { rows: [], totalRows: 0 };
@@ -229,12 +233,13 @@ describe("a catalog read whose other batches the broker turns away", () => {
                      Date.now = () => realNow() + 10_000;
                      throw ConnectionPoolExhaustedError.forSessions({
                         connection: "w",
-                        lane: "metadata",
+                        class: "query",
+                        catalogConnection: true,
                         cap: 3,
                         inUse: 1,
                         waiting: 1,
                         waitedMs: 50,
-                        cause: "lane",
+                        cause: "cap",
                      });
                   },
                }) as never,
@@ -288,7 +293,7 @@ describe("an upstream read at load a full metadata lane turns away", () => {
          timeoutMs: 200,
       });
       expect(readings[key]).toMatchObject({
-         unread: "catalog_query_failed",
+         unread: "timed_out",
          brokerRefused: true,
       });
       lane.held.release();

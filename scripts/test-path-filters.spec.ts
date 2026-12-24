@@ -363,22 +363,44 @@ describe("the roster this file checks", () => {
     expect(
       SCRIPT_INVOCATIONS.map((i) => `${i.pkg} ${i.script}`).sort(),
     ).toEqual([
+      ". test:drift",
       ". test:hammer",
       ". test:scripts",
       "packages/app test",
       "packages/cli test",
       "packages/cli test:integration",
       "packages/create-malloy-package test",
+      "packages/create-malloy-package test:drift",
       "packages/create-malloy-package test:e2e",
       "packages/sdk test",
+      "packages/sdk test:drift",
       "packages/sdk test:isolated",
       "packages/sdk test:isolated:tile",
       "packages/sdk test:tz",
       "packages/server test:component",
+      "packages/server test:drift",
       "packages/server test:integration",
       "packages/server test:unit",
       "packages/skills test",
+      "packages/skills test:drift",
     ]);
+  });
+
+  it("runs every server ratchet in test:drift", () => {
+    // A ratchet reads the whole tree, so no diff names the one it trips, and a
+    // PR's review runs it only through test:drift (review-tier.mjs, ALWAYS).
+    const server = path.join(REPO_ROOT, "packages/server");
+    const ratchets = readdirSync(path.join(server, "src"), {
+      recursive: true,
+      encoding: "utf8",
+    })
+      .filter((f) => f.endsWith("_ratchet.spec.ts"))
+      .map((f) => `./src/${f.replaceAll("\\", "/")}`);
+    const drift = SCRIPT_INVOCATIONS.filter(
+      (i) => i.pkg === "packages/server" && i.script === "test:drift",
+    ).flatMap((i) => i.filters);
+    expect(ratchets).toContain("./src/export_ratchet.spec.ts");
+    expect(ratchets.filter((f) => !drift.includes(f))).toEqual([]);
   });
 
   it("reads every workflow that runs bun test directly", () => {
@@ -387,6 +409,9 @@ describe("the roster this file checks", () => {
       ".github/workflows/build.yml",
       ".github/workflows/connection-integration-tests.yml",
       ".github/workflows/main-thread-regression.yml",
+      ".github/workflows/nightly.yml",
+      ".github/workflows/release.yml",
+      ".github/workflows/warehouse-conformance.yml",
     ]);
   });
 });

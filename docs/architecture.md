@@ -82,7 +82,9 @@ is how a local authoring loop talks to a hosted environment.
 ## Materialization inside the server
 
 Materialization (`packages/server/src/service/materialization/`) builds stored tables from a
-package's declarations and answers a query from them only when the answer equals live. It is five
+package's declarations and answers a query from them only when the answer equals live. It owns the
+bindings of those tables: when one can no longer serve a source, materialization unbinds it, and no
+query, load or cache decides that for itself ([bindings](design/bindings.md)). It is five
 layers with one direction of import, checked by the server's lint:
 
 ```mermaid
@@ -120,9 +122,9 @@ has three lifecycle values: what should exist (planned), what a run built (a man
 type), and what a query may read (a binding). A run commits one manifest; serving reads it through
 four legs (a persisted view called exactly, a persisted named query called exactly, a rollup, and the
 served copy, the author's source re-rooted on its stored table) and answers live whenever none of
-them can prove the same answer.
+them can prove the same answer, or refuses where no table serves and `freshness.fallback` is `refuse`.
 
-**The query path.** `ModelServing` (`service/model_serving.ts`) answers one query in six stages:
+**The query path.** `ModelServing` (`service/query/model_serving.ts`) answers one query in six stages:
 **pin** the model's snapshot once, so every leg, the run and the path report read the tables bound
 at one instant; **prepare** the caller's own compile (the boundary, the caller-text guards, filter
 injection); **route** over the legs `makeLegs` made for that pin, each `{ kind, applies, attempt }`;
@@ -138,8 +140,7 @@ and **report**: the caps, the metrics, the access record and the path report, al
 
 **The build path.** A package's load plans it: the load worker compiles each model and plans it in
 `plan/`, which reads each declaration once (`declaration.ts`), plans and compiles each generated
-companion (`#(materialize)` sources, persisted views, rollups, and one per file for its `#@ persist`
-sources), and classifies each planned table's gate where its model compiled. The result is one **table plan** per
+companion (`#(materialize)` sources, persisted views, and rollups), and classifies each planned table's gate where its model compiled. The result is one **table plan** per
 table (`TablePlan`, in `domain/table_plans.ts`), its **kind** (`persist`, `materialize`, `pair`,
 `rollup` or `view`, a persisted named query's table being a `view`'s) fixed by the planner that made
 it, so nothing downstream derives it; a
@@ -183,6 +184,14 @@ shrink.
 The module's [README](../packages/server/src/service/materialization/README.md) has the glossary, and
 each layer's README lists its modules and what reads them.
 
+## Hashing
+
+Every hash, digest and identity the server derives is built from five primitives: one hash function and one
+canonical encoding (`service/address/digest.ts`), the per-version file manifest, the connection's stored identity
+(`storedIdentity/1`), the source text closure and the frozen type spelling (`addressSpelling/1`).
+[design/hashing.md](design/hashing.md) lists them, which hash composes from which, and the hashes that keep a
+preimage of their own and why. `hash_ratchet.spec.ts` holds new code to them.
+
 ## Domain model and locks
 
 The server's state is a tree, and its locks follow the tree. [design/server-domain.md](design/server-domain.md) is
@@ -215,12 +224,13 @@ table and owned-name locks. Two rules hold today and are kept by the design:
 - **Long work stays outside the package and version locks.** A download and a build's warehouse work run with no
   lock: the result is checked against the current state under the lock and installed only if it is still current.
   The exceptions are known. A version reclaim decides under the table lock and then drops under the version lock,
-  with the table lock released (the package lock as well on its retry, `retryVetoedReclaims`); the rename, superseded-generation and swept-run reclaims and a caller's drop still drop under every lock they hold: the table lock, or, for the rename and superseded-generation reclaims of an unversioned package, the package lock alone (`service/materialization/run/README.md`). A run's commit loads its manifest under the version lock (the package
+  with the table lock released (the package lock as well on its retry, `retryVetoedReclaims`); the rename, superseded-generation and swept-run reclaims and a caller's drop still drop under every lock they hold: the table lock, or, for the rename and superseded-generation reclaims of an unversioned package, the package lock alone (`service/materialization/run/README.md`). A package delete's reclaim (since 0.27.0) decides under the table lock and drops holding the package lock and every version's, which it took to remove the package: the package is dying, so the DROPs block nothing live. A run's commit loads its manifest under the version lock (the package
   lock for an unversioned package) on purpose, so a query sent after `MANIFEST_FILE_READY` reads the new tables. Two paths hold a version's locks across slow work and move out in
   0.27.0: `PUT …/versions/{v}/manifest` on a cold version, which holds the version lock across the load, and a lazy
   load's restore, which holds the files lock.
-- **Runs settle before locks.** A package delete aborts the package's runs and waits for them with no lock held, then takes its locks. A version reclaim aborts nothing: with no lock held it waits for the version's registered builds to settle (`versionBuildsSettled`), then takes its locks. A version delete first cancels the version's own active auto-runs (`cleanUpDeletedVersion` → `stopVersionRuns`) and then reclaims; an orchestrated run is left to the caller that instructed it. An environment delete does not settle its packages' runs yet; that is SD-F7,
-  planned for 0.27.0.
+- **Runs settle before locks.** A package delete aborts the package's runs and waits for them with no lock held, then takes its locks. A version reclaim aborts nothing: with no lock held it waits for the version's registered builds to settle (`versionBuildsSettled`), then takes its locks. A version delete first cancels the version's own active auto-runs (`cleanUpDeletedVersion` → `stopVersionRuns`) and then reclaims; an orchestrated run is left to the caller that instructed it. Since 0.27.0 an environment delete
+  (SD-F7) marks the environment deleting, so its lookups answer 404, and then deletes each package as a package delete
+  does, runs settled first; a package that cannot be reclaimed returns the environment to live and fails the delete.
 
 These locks are maps keyed by name, and the order is enforced by review, comments and one check, `assertNoOwnedNameHeld`: the table lock and the
 owned-name lock refuse to be taken under an owned-name lock, throwing under test and logging an error in
@@ -233,5 +243,5 @@ that takes every version's lock first, and a version reclaim that no longer hold
 **Planned for 0.27.0.** One object per identity for its whole life (`PackageNode` for a package, `VersionSlot` for a version; a package's tables stay in `TableClaims` until v1's storage replaces it), each lock a field on its object, ranked by depth; one acquisition module
 (`service/locks/`) with a lint and a test-only lock-order assertion, the owned-name order log kept as the one production check; dead marks
 and one create/delete protocol; environment and package deletes that reclaim their tables and fail closed (a direct versioned package DELETE becomes synchronous with the warehouse); and the per-version
-state now spread over `Environment` moved onto the VersionSlot. None of it is on `main` yet;
-[the design's §5](design/server-domain.md#5-phase-plan) has the phases and their order.
+state now spread over `Environment` moved onto the VersionSlot. Much of it has been on `main` since 0.27.0;
+[the design](design/server-domain.md) opens with what is, and [its §5](design/server-domain.md#5-phase-plan) has the phases and their order.

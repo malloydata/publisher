@@ -13,7 +13,7 @@ it is in no rate and makes no regression.
 """
 from __future__ import annotations
 
-from typing import Iterable
+from typing import Any, Iterable
 
 from boxes import score_rules
 from boxes.score_rules import RIGHT_OUTCOMES, outcome  # noqa: F401  (Score owns pass, fail or neither)
@@ -112,6 +112,16 @@ def went_neither(base: Tally, cand: Tally) -> bool:
     tries, and is not a regression: not a loss, but the edit made a sure
     answer unsure, which asks for a written reason."""
     return stable_pass(base) and not regression(base, cand) and neither(cand) >= REGRESSION_FAILS
+
+
+# Why a question of a check is in none of its counts: both runs answered it, and by the check its golden could no
+# longer be scored (it was sent to review, say). The Comparison sets it aside with these words.
+GOLDEN_GONE = "its golden can no longer be scored"
+
+
+def left_out(items: Iterable[dict[str, Any]]) -> set[str]:
+    """The questions a stored Comparison's items set aside for GOLDEN_GONE."""
+    return {i["qid"] for i in items if i.get("why") == GOLDEN_GONE}
 
 
 def set_aside(sources: dict[str, str | None], moved_sources: Iterable[str]) -> list[str]:
@@ -248,6 +258,45 @@ def setting_differences(instrument: str, base: dict | None, cand: dict | None) -
         if way == "refuse" and recorded(base, name) and recorded(cand, name) and base[name] != cand[name]:
             out.append((name, base[name], cand[name], why))
     return out
+
+
+# ---------------------------------------------------------------- which engine answered, when a side does not say
+# A search mode that says nothing: the answers named no retriever (a hosted answer today), or the run predates
+# the record of it.
+UNREPORTED_MODES = (None, "", "unreported")
+
+
+def unreported_provenance(mode: object, pins: dict | None = None) -> list[str]:
+    """What one side does not say about the retriever that answered it: `mode` when its search mode is
+    unreported, and each of `pins` (the models get_context named, by name) that is None."""
+    return (["mode"] if mode in UNREPORTED_MODES else []) + [k for k, v in (pins or {}).items() if v is None]
+
+
+def provenance_refusal(base: dict, cand: dict) -> str | None:
+    """Why a pair is not compared, or None. Each side is {"label", "engine": which server or target answered
+    (None when not recorded), "unreported": unreported_provenance(...)}. Refused when the two engines are both
+    recorded and differ and either side does not say which retriever answered it: a difference between them
+    is then the engine's or the retriever's, and nothing shows which. On one engine an unreported side still
+    compares; the caller says so (provenance_warning)."""
+    eb, ec = base.get("engine"), cand.get("engine")
+    if eb is None or ec is None or eb == ec or not (base.get("unreported") or cand.get("unreported")):
+        return None
+    said = "; ".join(f"{s['label']} reported no {', '.join(s['unreported'])}" for s in (base, cand)
+                     if s.get("unreported"))
+    return (f"Refused: the two sides ran on different engines ({base['label']} {eb!r}, {cand['label']} {ec!r}) "
+            f"and {said}, so a difference between them cannot be told from a change of retriever. Fix: measure "
+            f"both on a server whose answers name their retriever (`retrieval`, `retrieval_model`, `judge_model`), "
+            f"or compare runs from one engine.")
+
+
+def provenance_warning(base: dict, cand: dict) -> str | None:
+    """The note for a pair on one engine where a side does not say which retriever answered it, else None."""
+    if provenance_refusal(base, cand) or not (base.get("unreported") or cand.get("unreported")):
+        return None
+    said = "; ".join(f"{s['label']} reported no {', '.join(s['unreported'])}" for s in (base, cand)
+                     if s.get("unreported"))
+    return (f"{said}. Both ran on one engine, so they are compared, but a change of retriever inside it "
+            f"would not show.")
 
 
 # A replay's status when too many of its calls failed (measure_rules.run_status): it timed the harness.
@@ -484,6 +533,11 @@ def overfit_reason(note: str, kind: str | None, kept_at: str, touched: Iterable[
     return why
 
 
+# The version of the rule below (a question's reading across a check's tries, and so answers right), to be
+# stored beside each fact it makes.
+SERIES_READING_VERSION = 1
+
+
 def series_reading(outcomes: Iterable[str | None]) -> str | None:
     """SERIES_READINGS for one question's tries (`series_try`, in order);
     None with no try, or when no try was right or wrong (every one was left
@@ -562,3 +616,61 @@ def unstable_series(outcomes: Iterable[str | None]) -> bool:
 def right_every_try(reading: str | None) -> bool:
     """Is this reading right on every try (a reading that is no failure)?"""
     return reading is not None and not SERIES_READINGS[reading]["failure"]
+
+
+# ---- An answer run's numbers, as a check reads them ----
+RUN_SUMMARY_VERSION = 1
+
+
+def stored_summary(rows: list[dict]) -> dict:
+    """quality_summary's numbers from a run's stored answers (stored_answers)."""
+    return {"rows": rows, "verdicts": {r["qid"]: r["verdict"] for r in rows},
+            # Each answer as Compare's series reads it (series_try): its try outcome as Score
+            # stored it (score_rules.TRY_OUTCOMES), or "unsure" for a try the judges left for a person.
+            "outcomes": {r["qid"]: series_try(r.get("try_outcome"), r.get("outcome")) for r in rows},
+            "no_golden": sorted(r["qid"] for r in rows if r["no_golden"]),
+            "scored": sum(r["verdict"] is not None for r in rows),
+            "passed": sum(r["passed"] is True for r in rows),
+            "splits": score_rules.split_counts(rows), "doubted": sorted(r["qid"] for r in rows if r["doubted"])}
+
+
+# ---- A question's answers on one model version ----
+ANSWERS_ON_MODEL_VERSION = 1
+
+
+def model_key(content_hash: str | None, base_version: str | None) -> str:
+    """The model version a measurement read: its package's content hash, else
+    its version; '' when it recorded neither, which names no model version."""
+    return content_hash or base_version or ""
+
+
+def answers_on_model(outcomes: Iterable[str | None]) -> dict[str, Any]:
+    """One question's answers over the full answer measurements of one model
+    version (never a rerun of chosen questions, never a voided one), from
+    each answer's outcome now: `tries` had an outcome (pass, fail or unsure),
+    `right_tries` passed, and `answers_right` is every, some or none of its
+    tries; None with no try. `some` is a failure to fix, never half a point."""
+    tried = [o for o in outcomes if o in ("pass", "fail", UNSURE_TRY)]
+    right = sum(1 for o in tried if o == "pass")
+    return {"tries": len(tried), "right_tries": right,
+            "answers_right": None if not tried else "every" if right == len(tried) else "none" if not right else "some"}
+
+
+# ---- One question across the tries of a check ----
+CHECK_READING_VERSION = 1
+CHECK_READINGS = ("every", "some", "no_try", "none")
+
+
+def check_reading(outcomes: Iterable[str | None]) -> dict[str, Any]:
+    """One question over the tries of one check, from each try's outcome now
+    (pass, fail, unsure; None where a try has no answer): `tries` had an
+    outcome, `right_tries` passed, and `reading` (CHECK_READINGS) is `none`
+    when no try was right or wrong (every one was left for a person),
+    `every` when every try was right, `no_try` when none was, else `some`.
+    A check's answers right are its questions that read `every`."""
+    outcomes = list(outcomes)   # read twice below: a generator would be empty the second time
+    got = answers_on_model(outcomes)
+    decided = sum(1 for o in outcomes if o in ("pass", "fail"))
+    reading = "none" if not decided else "every" if got["right_tries"] == got["tries"] else \
+        "no_try" if not got["right_tries"] else "some"
+    return {"tries": got["tries"], "right_tries": got["right_tries"], "reading": reading}

@@ -9,6 +9,7 @@ import {
 import {
    CapturedVersionContract,
    NewVersion,
+   OWES_DROPS_KEY,
    PromoteRule,
    Version,
    VersionOrigin,
@@ -17,8 +18,15 @@ import {
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import { revisionOf } from "../revision";
 import { newId } from "./rows";
+import { retiredManifestPath } from "./PackageRepository";
+import { pruneOrphanTargets } from "./MaterializationTargetRepository";
 
 type Row = Record<string, unknown>;
+
+/** Whether a `versions.owner` code names a host (decodeOwner's reading). */
+function isHostOwnerCode(code: string | null): boolean {
+   return code !== null && code !== "" && code !== "standalone";
+}
 
 const KEY = "environment_id = ? AND package_name = ? AND version_id = ?";
 
@@ -27,13 +35,13 @@ const KEY = "environment_id = ? AND package_name = ? AND version_id = ?";
  * as SQL over a `materializations` row.
  */
 const VERSION_OWNED_RUN =
-   "version IS NOT NULL AND coalesce(scope, metadata->>'scope', '') = 'version'";
+   "version IS NOT NULL AND coalesce(scope, '') = 'version'";
 
 /**
  * A version-owned auto-run: the runs whose tables a version's reclaim drops
  * when it is archived or deleted.
  */
-export const OWED_RECLAIM_RUN = `${VERSION_OWNED_RUN} AND coalesce(mode, metadata->>'mode', '') = 'auto'`;
+const OWED_RECLAIM_RUN = `${VERSION_OWNED_RUN} AND coalesce(mode, '') = 'auto'`;
 
 /**
  * A version's run still going. No delete of a version or a package removes
@@ -42,14 +50,15 @@ export const OWED_RECLAIM_RUN = `${VERSION_OWNED_RUN} AND coalesce(mode, metadat
  * version (the caller owns it), and a version's own auto-run is stopped by
  * that delete and settles shortly after.
  */
-export const RUNNING_VERSION_RUN =
+const RUNNING_VERSION_RUN =
    "version IS NOT NULL AND status IN ('PENDING', 'MANIFEST_ROWS_READY')";
 
 /**
  * The run records a publish of a version id clears (see commitPublish), as a
- * WHERE clause over `environment_id`, `package_name` and `version`.
+ * WHERE clause over `environment_id`, `package_name` and `version`. A run
+ * that still owes a table's drop ({@link OWES_DROPS_KEY}) is kept.
  */
-const CLEARED_BY_PUBLISH = `environment_id = ? AND package_name = ? AND version = ? AND ${VERSION_OWNED_RUN} AND NOT (${RUNNING_VERSION_RUN})`;
+const CLEARED_BY_PUBLISH = `environment_id = ? AND package_name = ? AND version = ? AND ${VERSION_OWNED_RUN} AND NOT (${RUNNING_VERSION_RUN}) AND coalesce(metadata->>'${OWES_DROPS_KEY}', '') <> 'true'`;
 
 /**
  * The `versions` registry: one row per published version, plus the package's
@@ -131,9 +140,10 @@ export class VersionRepository {
          if (options.createPackage) {
             // A package's first version: its row is written with it, never
             // before it, so no crash leaves a package with no version.
+            const retired = await retiredManifestPath(tx);
             const inserted = await tx.all<{ id: string }>(
-               `INSERT INTO packages (id, environment_id, name, description, manifest_path, metadata, created_at, updated_at)
-                SELECT ?, ?, ?, NULL, '', NULL, ?, ?
+               `INSERT INTO packages (id, environment_id, name, description${retired.column}, created_at, updated_at)
+                SELECT ?, ?, ?, NULL${retired.value}, ?, ?
                 WHERE NOT EXISTS (SELECT 1 FROM packages WHERE environment_id = ? AND name = ?)
                 RETURNING id`,
                [
@@ -155,10 +165,10 @@ export class VersionRepository {
             row = await tx.get<Row>(
                // seq: the package's highest plus one (docs/publisher-v1.md,
                // Publish), in this transaction, under the package's lock.
-               `INSERT INTO versions (version_id, environment_id, package_name, dir_name, content_hash, source_location, manifest_path, host_owned, archive_status, archived_at, promoted_at, demoted_at, description, git_commit_sha, git_ref, created_at, updated_at, seq, origin, parent_version, pinned)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'unarchive', NULL, ?, NULL, ?, NULL, NULL, ?, ?,
+               `INSERT INTO versions (version_id, environment_id, package_name, dir_name, content_hash, source_location, manifest_path, host_owned, owner, archive_status, archived_at, promoted_at, demoted_at, description, git_ref, created_at, updated_at, seq, origin, parent_version, pinned, files)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unarchive', NULL, ?, NULL, ?, ?, ?, ?,
                         (SELECT coalesce(max(seq), 0) + 1 FROM versions WHERE environment_id = ? AND package_name = ?),
-                        'publish', NULL, false)
+                        'publish', NULL, false, ?)
                 RETURNING *`,
                [
                   versionId,
@@ -169,12 +179,17 @@ export class VersionRepository {
                   version.sourceLocation,
                   version.manifestPath,
                   version.hostOwned === true,
+                  // Written beside `host_owned`, which the release before
+                  // reads (SD-HO-K9 says when it stops).
+                  version.hostOwned === true ? "host:legacy" : "standalone",
                   promoted ? now : null,
                   version.description,
+                  version.gitRef ?? null,
                   now,
                   now,
                   environmentId,
                   packageName,
+                  version.fileManifest ?? null,
                ],
             );
          } catch (err) {
@@ -188,15 +203,17 @@ export class VersionRepository {
          }
          // A version id deleted and published again starts with none of the
          // old one's own settled runs: their records go (what they owed was
-         // reclaimed before this publish loaded, see reclaimOwedBy; a table
-         // left is written over by a build of the new content), so the new
-         // version never lists or binds them, and no reclaim of the deleted
+         // reclaimed before this publish loaded, see reclaimOwedBy), so the
+         // new version never binds them, and no reclaim of the deleted
          // version runs against the new one. A run still going keeps its
-         // record (RUNNING_VERSION_RUN).
+         // record (RUNNING_VERSION_RUN), and so does one naming only a table
+         // that reclaim could not drop (OWES_DROPS_KEY), marked superseded:
+         // the version's next reclaim tries it again.
          await tx.run(
             `DELETE FROM materializations WHERE ${CLEARED_BY_PUBLISH}`,
             [environmentId, packageName, versionId],
          );
+         await pruneOrphanTargets(tx, environmentId);
          // Where the version's host keeps its contract, with the row: a
          // capture left for other content is forgotten with it.
          if (options.contractLocation !== undefined) {
@@ -205,8 +222,6 @@ export class VersionRepository {
                 VALUES (?, ?, ?, ?, ?, CAST(? AS TIMESTAMP))
                 ON CONFLICT (environment_id, package_name, version_id) DO UPDATE SET
                    contract = CASE WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash THEN version_contracts.contract END,
-                   contracts_malloy = CASE WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash THEN version_contracts.contracts_malloy END,
-                   captured_at = CASE WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash THEN version_contracts.captured_at END,
                    content_hash = excluded.content_hash,
                    contract_location = excluded.contract_location,
                    updated_at = excluded.updated_at`,
@@ -227,14 +242,12 @@ export class VersionRepository {
          if (options.capturedContract !== undefined) {
             const captured = options.capturedContract;
             await tx.run(
-               `INSERT INTO version_contracts (environment_id, package_name, version_id, content_hash, contract, contracts_malloy, captured_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, CAST(? AS TIMESTAMP), CAST(? AS TIMESTAMP))
+               `INSERT INTO version_contracts (environment_id, package_name, version_id, content_hash, contract, updated_at)
+                VALUES (?, ?, ?, ?, ?, CAST(? AS TIMESTAMP))
                 ON CONFLICT (environment_id, package_name, version_id) DO UPDATE SET
                    contract_location = CASE WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash THEN version_contracts.contract_location END,
                    content_hash = excluded.content_hash,
                    contract = excluded.contract,
-                   contracts_malloy = excluded.contracts_malloy,
-                   captured_at = excluded.captured_at,
                    updated_at = excluded.updated_at`,
                [
                   environmentId,
@@ -242,8 +255,6 @@ export class VersionRepository {
                   versionId,
                   version.contentHash,
                   captured.contract,
-                  captured.contractsMalloy,
-                  captured.capturedAt,
                   now,
                ],
             );
@@ -490,13 +501,13 @@ export class VersionRepository {
          if (!pkg) return [];
          const byPackage = "WHERE environment_id = ? AND package_name = ?";
          const key = [pkg.environment_id, pkg.name];
-         await tx.run(`DELETE FROM incremental_ledger ${byPackage}`, key);
          // Its versions' input contracts (migration 0022) go in the same commit.
          await tx.run(`DELETE FROM version_contracts ${byPackage}`, key);
          await tx.run(
             `DELETE FROM materializations ${byPackage} AND NOT (${OWED_RECLAIM_RUN}) AND NOT (${RUNNING_VERSION_RUN})`,
             key,
          );
+         await pruneOrphanTargets(tx, pkg.environment_id);
          const deleted = await tx.all<{ version_id: string }>(
             `DELETE FROM versions ${byPackage} RETURNING version_id`,
             key,
@@ -515,11 +526,12 @@ export class VersionRepository {
       versionId: string,
       manifestPath: string | null,
    ): Promise<Version> {
-      // The mark is set only by a bind that bound (markHostOwned). A row the
-      // backfill never reached keeps what it read as: host-owned when it
-      // named a manifest (the old value, which SET reads).
+      // The owner is left as it is: only a bind that bound marks a host's
+      // (markHostOwned). `host_owned` is still written for the release
+      // before, which reads it (#2852): a row the backfill never reached
+      // takes the owner's reading.
       const row = await this.db.get<Row>(
-         `UPDATE versions SET revision = coalesce(revision, 1) + 1, manifest_path = ?, host_owned = coalesce(host_owned, manifest_path IS NOT NULL), updated_at = ? WHERE ${KEY} RETURNING *`,
+         `UPDATE versions SET revision = coalesce(revision, 1) + 1, manifest_path = ?, host_owned = coalesce(host_owned, owner LIKE 'host:%'), updated_at = ? WHERE ${KEY} RETURNING *`,
          [
             manifestPath,
             new Date().toISOString(),
@@ -530,6 +542,29 @@ export class VersionRepository {
       );
       if (!row) throw versionNotFound(packageName, versionId);
       return mapRow(row);
+   }
+
+   /**
+    * Record the file manifest of a version that has none: a version
+    * published before it was kept, its files written to disk again. Never
+    * replaces one.
+    */
+   async setFiles(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+      fileManifest: string,
+   ): Promise<void> {
+      await this.db.run(
+         `UPDATE versions SET revision = coalesce(revision, 1) + 1, files = ?, updated_at = ? WHERE ${KEY} AND files IS NULL`,
+         [
+            fileManifest,
+            new Date().toISOString(),
+            environmentId,
+            packageName,
+            versionId,
+         ],
+      );
    }
 
    async setRestoreStatus(
@@ -557,7 +592,8 @@ export class VersionRepository {
       versionId: string,
    ): Promise<void> {
       await this.db.run(
-         `UPDATE versions SET revision = coalesce(revision, 1) + 1, host_owned = TRUE, updated_at = ? WHERE ${KEY} AND host_owned IS NOT TRUE`,
+         // A v0 adopt: `host:legacy`, unless a host already owns it.
+         `UPDATE versions SET revision = coalesce(revision, 1) + 1, host_owned = TRUE, owner = CASE WHEN owner LIKE 'host:%' THEN owner ELSE 'host:legacy' END, updated_at = ? WHERE ${KEY} AND (host_owned IS NOT TRUE OR owner IS NULL OR owner NOT LIKE 'host:%')`,
          [new Date().toISOString(), environmentId, packageName, versionId],
       );
    }
@@ -649,11 +685,14 @@ function mapRow(row: Row): Version {
       contentHash: row.content_hash as string,
       sourceLocation: text(row.source_location),
       manifestPath: text(row.manifest_path),
-      // NULL on a row the backfill could not reach: host-owned when it names
-      // a manifest.
-      hostOwned:
-         row.host_owned === true ||
-         (row.host_owned == null && row.manifest_path != null),
+      // Read from the owner alone (#2852): `host_owned` is still written,
+      // for the release before, but no longer read. Migration owner_and_run_columns settled
+      // every row a release before 0.27.0 left without an owner, or with a
+      // mark its owner did not say. Any code but `standalone` (or none) is a
+      // host's, as decodeOwner in service/versions/version_owner reads it.
+      hostOwned: isHostOwnerCode(text(row.owner)),
+      owner: text(row.owner),
+      fileManifest: text(row.files),
       restoreStatus: text(row.restore_status) as VersionRestoreStatus | null,
       // The column holds `archive` or `unarchive`.
       archived: row.archive_status === "archive",
@@ -661,7 +700,6 @@ function mapRow(row: Row): Version {
       promotedAt: date(row.promoted_at),
       demotedAt: date(row.demoted_at),
       description: text(row.description),
-      gitCommitSha: text(row.git_commit_sha),
       gitRef: text(row.git_ref),
       createdAt: new Date(row.created_at as string),
       updatedAt: new Date(row.updated_at as string),
@@ -688,14 +726,11 @@ async function deletePackageRows(
       environmentId,
       packageName,
    ]);
-   await tx.run(`DELETE FROM incremental_ledger ${byPackage}`, [
-      environmentId,
-      packageName,
-   ]);
    await tx.run(
       `DELETE FROM materializations ${byPackage} AND NOT (${OWED_RECLAIM_RUN}) AND NOT (${RUNNING_VERSION_RUN})`,
       [environmentId, packageName],
    );
+   await pruneOrphanTargets(tx, environmentId);
    await tx.run("DELETE FROM packages WHERE environment_id = ? AND name = ?", [
       environmentId,
       packageName,

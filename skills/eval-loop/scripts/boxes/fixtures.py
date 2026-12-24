@@ -1,11 +1,26 @@
-"""Small hand-built values for the boxes' tests. Not used outside them."""
+"""What tests share: small hand-built values, and quiet_git. Not used outside tests."""
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 from typing import Any
 
 from boxes import values
+
+
+
+def quiet_git() -> None:
+    """Turn background maintenance off for every git this process starts. After a commit git goes on tidying the
+    repository on its own, and a test that then deletes its folder can find a lock file gone under it."""
+    if "maintenance.auto" in os.environ.values():
+        return
+    n = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+    for i, (key, value) in enumerate((("maintenance.auto", "false"), ("gc.auto", "0")), n):
+        os.environ.update({f"GIT_CONFIG_KEY_{i}": key, f"GIT_CONFIG_VALUE_{i}": value, "GIT_CONFIG_COUNT": str(i + 1)})
+
+
+quiet_git()
 
 SALES = "measure:order_items:total_sales"
 SPEND = "measure:customers:total_spend"
@@ -72,7 +87,8 @@ ROUTE_NEEDS = {"found": [CAT, SALES], "missed": [SPEND], "broken": [SALES]}
 
 def routes(w: values.Workload, needs: dict[str, list[str]] | None = None) -> values.Routes:
     """A Routes value: each qid's one route reads its needs on their source."""
-    items = [{"qid": q, "golden_sha": "", "state": "reproduces", "missing": [],
+    shas = {x["qid"]: x["golden_sha"] for x in w.shas}
+    items = [{"qid": q, "golden_sha": shas.get(q, ""), "state": "reproduces", "missing": [],
               "routes": [{"query": "run: x", "reading": 0, "source": n[0].split(":")[1], "view": "", "joins": [],
                           "fields": [x.split(":")[2] for x in n], "needs": n, "state": "reproduces", "note": ""}]}
              for q, n in sorted((needs or ROUTE_NEEDS).items())]

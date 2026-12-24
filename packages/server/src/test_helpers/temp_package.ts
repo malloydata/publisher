@@ -22,9 +22,9 @@ import path from "path";
 import {
    PackageLoadPool,
    __setPackageLoadPoolForTests,
-} from "../package_load/package_load_pool";
-import { Model } from "../service/model";
-import { Package } from "../service/package";
+} from "../service/package/load/package_load_pool";
+import { Model } from "../service/package/model";
+import { Package } from "../service/package/package";
 
 /**
  * An in-memory DuckDB named `duckdb`, with `seedSql` (`;`-separated
@@ -67,7 +67,7 @@ export function duckdbMalloyConfig(duckdb?: DuckDBConnection): {
    return { malloyConfig, duckdb: connection };
 }
 
-export interface TempPackageOptions {
+interface TempPackageOptions {
    /** The package name; also written to publisher.json unless `manifest` is given. */
    name?: string;
    /** publisher.json contents. Defaults to `{ name }`. */

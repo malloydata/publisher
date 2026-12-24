@@ -4,11 +4,10 @@ Every number the cost model and the history app use, with its unit, the step
 that writes it, and what a missing value means. `scripts/costmodel.py` and the
 history model (`scripts/history_model.py`) cite this page.
 
-`SCHEMA` in `scripts/record.py` declares these tables, their columns, types,
+`SCHEMA` in `scripts/record_schema.py` declares these tables, their columns, types,
 keys and allowed values; `R` writes the rows and the history model reads them.
 An unknown column is dropped, or refused when `R_REFUSE_UNKNOWN_COLUMNS=1` is
-set. The local optimization package (`scripts/optimization_package.py`) still
-declares its own production tables and run views.
+set.
 
 **Null is unknown, never zero.** Zero is a measurement: a query that read 0
 bytes was answered by a result cache. A sum over some unknown values is null,
@@ -140,19 +139,23 @@ Writers: `R measure` on a latency task, from the replay's `source_rows`;
 `R options`, from the simulation's `row-counts.json` and the set's
 `source_bytes`.
 
-## Per price: `price_card`
+## Per price: the price card on `workflow`
 
 The prices a workflow run priced its options with (`R options`): the
 simulation's own objective in `options.json`, else the set's `[performance]`.
-Its columns after `workflow_run_id`, `target` and `at` are
-`costmodel.PRICE_CARD`. Key: `workflow_run_id`; readers take the newest card
-per target. The history model's `prices` source gives every target a row: its
+They are columns of the run's `workflow` row: `price_card_at` (when) and
+`costmodel.PRICE_CARD`. Readers take the newest card per target. In the history model, `prices` gives every target a row: its
 newest card (`basis` `price_card`), or, with no card, BigQuery on demand's
-public list prices (`basis` `list_price`, `costmodel.LIST_PRICES`).
+public list prices (`basis` `list_price`, `costmodel.LIST_PRICES`). The
+newest card decides even when it leaves a price unset: `R options` always
+writes one, so a run whose set has no `[performance]` prices stores a card
+whose prices are empty, and that price is unknown, not a list price.
 
 The simulator fills prices the same way (`costmodel.with_list_prices`): a
 warehouse whose billing the set does not name bills by bytes, and an unset
-byte or storage price is the list price. A price the set gives wins. Time or
+byte or storage price is the list price, when a config names a BigQuery
+connection for the model and leaves none of its connections' types unknown.
+Otherwise the options report bytes and no dollars. A price the set gives wins. Time or
 fixed-fee billing, and the managed lake, get no list price: unset stays
 unknown. `price_basis` is `list_price` when any price came from the list, and
 `list_priced` names those prices.

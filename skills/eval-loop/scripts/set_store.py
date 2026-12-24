@@ -72,22 +72,20 @@ GOLDEN_COLUMNS = {"needsReviewBecause": "needs_review_because", "verifiedBy": "v
 # are columns.
 CASE_SKIP = {"golden", "goldenRevision", "caseRevision", "goldenSha", "caseSha"}
 # The derivation record's fields that have a column of their own, or are the
-# golden's own queries. The rest (truthRows, verifyRows) is `record_json`.
+# golden's own queries. The rest (truthRows, verifyRows, confirmation) is `record_json`.
 RECORD_SKIP = {"qid", "truthQuery", "verifyQuery", "agreement", "derivedAt", "truthPackage"}
 CASE_STATES = ("selected", "retired")
 # The golden statuses and the split rule are Golden's and Collect's
 # (eval-loop's boxes/golden_rules.py and boxes/collect_rules.py).
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from boxes import golden_rules  # noqa: E402
-from boxes.collect_rules import settled_split  # noqa: E402
+from boxes.collect_rules import latest, revision, settled_split  # noqa: E402
+from boxes.golden_rules import REVIEWABLE, REVIEWED_STATUS, effective_status  # noqa: E402
 
 GOLDEN_STATUSES = golden_rules.STATUSES
-# The stored statuses a person's review settles. `repaired` is scored before
-# the review (an agent re-derived it, `record.py repair`); `needs_review` is not.
-REVIEWABLE = ("needs_review", "repaired")
+# The stored statuses a person's review settles (REVIEWABLE) and what a review makes of one
+# (REVIEWED_STATUS) are golden_rules', with effective_status, the rule that reads them.
 REVIEW_DECISIONS = ("accept", "reject")
-# What a review makes of a golden that needs one: read, never stored.
-REVIEWED_STATUS = {"accept": "verified", "reject": "invalid"}
 # The cases a run does not measure, without their goldens: `<set>/NOT_SELECTED`.
 NOT_SELECTED = "not_selected.jsonl"
 
@@ -100,13 +98,6 @@ def loads(v: Any) -> Any:
     if v in (None, ""):
         return None
     return json.loads(v) if isinstance(v, str) else v
-
-
-def revision(r: dict) -> int:
-    try:
-        return int(r.get("revision") or 0)
-    except (TypeError, ValueError):
-        return 0
 
 
 def truthy(v: Any) -> bool | None:
@@ -172,6 +163,9 @@ def golden_row(c: dict, record: dict | None, target: str, wf: str, at: str,
     rec = record or {}
     agreement = rec.get("agreement") or {}
     rows = {k: v for k, v in rec.items() if k not in RECORD_SKIP}
+    # A record of another query, or of one nobody wrote down, says so: read back, it is no evidence of this golden.
+    rows.update({k: rec.get(k) for k, now in (("truthQuery", g.get("canonicalQuery")), ("verifyQuery", verify_query))
+                 if rows and (rec.get(k) or "") != (now or "")})
     st = status or g.get("status") or "provisional"
     if st not in GOLDEN_STATUSES:
         raise ValueError(f"Invalid golden status on '{c.get('qid')}': expected one of "
@@ -201,8 +195,7 @@ def rows_from_set(set_dir: pathlib.Path, target: str, wf: str, at: str,
         if keep is not None and c.get("qid") not in keep:
             continue
         out["case"].append(case_row(c, target, wf, at))
-        rec_path = ledger.gold_record(set_dir, c["qid"])
-        rec = json.loads(rec_path.read_text()) if rec_path.is_file() else None
+        rec = ledger.read_gold_record(set_dir, c["qid"])
         g = golden_row(c, rec, target, wf, at, (statuses or {}).get(c["qid"]), (because or {}).get(c["qid"]))
         if g:
             out["golden"].append(g)
@@ -252,8 +245,7 @@ def set_behind(set_dir: pathlib.Path, target: str, stored: dict[str, list[dict]]
         file_rows["case"].setdefault(c["qid"], case_row(c, target, "", ""))
     for c in cases:
         st = (c.get("golden") or {}).get("status") if isinstance(c.get("golden"), dict) else None
-        rec_path = ledger.gold_record(set_dir, c["qid"])
-        rec = json.loads(rec_path.read_text()) if rec_path.is_file() else None
+        rec = ledger.read_gold_record(set_dir, c["qid"])
         # A pulled set carries a reviewed golden's effective status (`invalid`),
         # which is never stored: that row is compared by its goldenSha stamp.
         # No status at all is golden_row's own default, as storage wrote it.
@@ -284,24 +276,6 @@ def set_behind(set_dir: pathlib.Path, target: str, stored: dict[str, list[dict]]
 
 # ---------------------------------------------------------------- rows -> set
 
-def latest(rows: Iterable[dict], keys: tuple[str, ...] = ("target", "qid")) -> dict[tuple, dict]:
-    """The highest revision per key. On a tie the row written later (`at`,
-    when both rows carry one) wins, else the row read later, so the order
-    rows were loaded in does not decide between two contents
-    (history_model.raw_sql reads the same way)."""
-    out: dict[tuple, dict] = {}
-    for r in rows:
-        k = tuple(str(r.get(c) or "") for c in keys)
-        prev = out.get(k)
-        if prev is None or revision(r) > revision(prev):
-            out[k] = r
-        elif revision(r) == revision(prev):
-            a, b = str(r.get("at") or ""), str(prev.get("at") or "")
-            if not (a and b) or a >= b:
-                out[k] = r
-    return out
-
-
 def first_split(rows: Iterable[dict]) -> dict[tuple, str]:
     """Each case's split: its lowest revision's, then each later revision's
     move collect_rules.may_move allows (only from holdout or test to
@@ -313,22 +287,6 @@ def first_split(rows: Iterable[dict]) -> dict[tuple, str]:
             by.setdefault(k, []).append(r)
     return {k: settled_split(r["split"] for r in sorted(rs, key=lambda r: (revision(r), str(r.get("at") or ""))))
             for k, rs in by.items()}
-
-
-def effective_status(g: dict, reviews: Iterable[dict]) -> str:
-    """The status a run scores a golden by (module docstring)."""
-    st = g.get("status") or "provisional"
-    if st not in REVIEWABLE:
-        return st
-    # A review settles the content it saw: one that names another content
-    # (golden_sha) is not about this row, even at the same revision.
-    mine = [r for r in reviews if r.get("qid") == g.get("qid") and revision(r) == revision(g)
-            and str(r.get("target") or "") == str(g.get("target") or "")
-            and (not r.get("golden_sha") or not g.get("content_sha") or r["golden_sha"] == g["content_sha"])]
-    if not mine:
-        return st
-    last = max(mine, key=lambda r: str(r.get("at") or ""))
-    return REVIEWED_STATUS.get(str(last.get("decision")), st)
 
 
 def to_case(c: dict, g: dict | None, reviews: list[dict], split: str | None) -> dict:
@@ -363,6 +321,18 @@ def to_case(c: dict, g: dict | None, reviews: list[dict], split: str | None) -> 
     return case
 
 
+def reads_back(table: str, row: dict, reviews: list[dict], split: str | None) -> list[dict]:
+    """A stored case or golden row as it is once a pull has written it to a set directory and it is read from
+    there: the row a set folder nobody edited gives. A golden has one for its stored status and one for what
+    each review made of it, since the folder may have been written before or after a review."""
+    target = str(row.get("target") or "")
+    if table == "case":
+        return [case_row(to_case(row, None, [], split), target, "", "")]
+    out = [golden_row(to_case({"qid": row["qid"]}, row, rs, None), record_of(row), target, "", "")
+           for rs in ([], *([r] for r in reviews if r.get("qid") == row["qid"]))]
+    return [r for r in out if r]
+
+
 def record_of(g: dict) -> dict | None:
     if g.get("record_json") in (None, ""):
         return None
@@ -372,6 +342,7 @@ def record_of(g: dict) -> dict | None:
     if g.get("verify_query"):
         rec["verifyQuery"] = g["verify_query"]
     rec.update(loads(g["record_json"]) or {})
+    rec = {k: v for k, v in rec.items() if v is not None}
     agree = truthy(g.get("agree"))
     if agree is not None or g.get("agreement_note"):
         rec["agreement"] = {"agree": agree, "note": g.get("agreement_note") or ""}

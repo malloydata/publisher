@@ -6,6 +6,8 @@ import {
    InvalidQueryRequestError,
    internalFailureText,
    type ErrorDetailFields,
+   type ErrorRetry,
+   type ErrorScope,
 } from "../errors";
 import { redactSecrets } from "../redaction";
 import {
@@ -19,6 +21,10 @@ export interface ErrorDetails {
    suggestions: string[];
    /** The `reason` the same error's REST body carries, for a client that branches on it. */
    reason?: string;
+   /** The `retry` the same error's REST body carries: whether to retry, and where. */
+   retry?: ErrorRetry;
+   /** The `scope` the same error's REST body carries: this copy's failure, or every copy's. */
+   scope?: ErrorScope;
    /**
     * The fields the same error's REST body carries beside `reason`, under
     * their v0 names (`refusalReason`, `unbuiltReason`, `extract`,

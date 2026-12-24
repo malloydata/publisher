@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { tokenCount, type RawChat, type RawChatRequest } from "./chat_model";
-import { malformedReply } from "../../service/http_retry";
+import { malformedReply } from "../../http_retry";
 import { postJson } from "./http";
 import type { ChatResult, FetchFn } from "./types";
 

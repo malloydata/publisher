@@ -22,7 +22,7 @@ def write_run(root: pathlib.Path, name: str, scores: dict[str, str],
     base = {"runId": name, "target": "publisher", "answererModel": "sonnet",
             "phase": "baseline", "started": "2026-09-03T00:00:00Z",
             "datasetVersion": 13, "judgeVersion": 4, "judgeModel": "sonnet",
-            "retrievalMode": "semantic"}
+            "retrievalMode": "semantic", "heldOut": []}
     base.update(cfg)
     (d / "run.json").write_text(json.dumps(base))
     lines = [json.dumps({"kind": "score", "qid": q, "sample": None,
@@ -40,6 +40,27 @@ def write_run(root: pathlib.Path, name: str, scores: dict[str, str],
 
 
 class Gate(unittest.TestCase):
+    def test_unreported_arms_on_two_targets_are_refused_and_on_one_target_compared_with_a_note(self):
+        # Two hosted-style runs: no mode, no models. Across two targets the flips could be the engine's.
+        a = {"retrievalMode": "unreported", "target": "platform"}
+        b = {"retrievalMode": "unreported", "target": "local"}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(ft.retrieval_gate(a, b, "a", "b", False), 2)
+            self.assertEqual(ft.retrieval_gate(a, b, "a", "b", True), 0)
+        self.assertIn("different engines", out.getvalue())
+        self.assertIn("a reported no mode, retrievalModel, retrievalJudgeModel", out.getvalue())
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(ft.retrieval_gate(a, {**a}, "a", "b", False), 0)
+        self.assertIn("Both ran on one engine", out.getvalue())
+        # Every model and mode reported: no note.
+        named = {"retrievalMode": "semantic", "retrievalModel": "e@512", "retrievalJudgeModel": "m", "target": "local"}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(ft.retrieval_gate(named, dict(named), "a", "b", False), 0)
+        self.assertNotIn("reported no", out.getvalue())
+
     def test_matching_semantic_passes(self):
         self.assertEqual(ft.retrieval_gate({"retrievalMode": "semantic"},
                                            {"retrievalMode": "semantic"},
@@ -251,6 +272,35 @@ class Slice(unittest.TestCase):
         self.assertIn("limited to joins: 2 case(s)", out)
         self.assertIn("2 cases, 2 scored in both", out)
         self.assertIn("flipped                  1", out)
+
+    def test_a_held_out_question_is_counted_and_never_named(self):
+        """The agent that conducts a run reads this output: it named every held-out question that flipped, with
+        both of its queries."""
+        base = {"q1": "match", "q2": "no_match", "h1": "match", "h2": "no_match"}
+        a = write_run(self.tmp, "a", {**base, "h3": "match"}, revisions={"h3": 1}, heldOut=["h1", "h2", "h3"])
+        then = {"q1": "no_match", "q2": "match", "h1": "no_match", "h2": "match", "h3": "match"}
+        b = write_run(self.tmp, "b", then, revisions={"h3": 2}, heldOut=["h1", "h2", "h3"])
+        b2 = write_run(self.tmp, "b2", then, revisions={"h3": 2}, heldOut=["h1", "h2", "h3"])
+        for d in (a, b, b2):  # each question's own query, so a held-out one's would show
+            f = d / "events.jsonl"
+            f.write_text("".join(json.dumps({**json.loads(x), "final_query": f"run: {json.loads(x)['qid']}_{d.name}"})
+                                 + "\n" for x in reversed(f.read_text().splitlines())))
+        argv = ["--a", str(a), "--b", str(b), "--b2", str(b2), "--targets", "q2,h2", "--noise-band", "0"]
+        out = self.run_main(*argv)[1]
+        self.assertNotRegex(out, r"h[123]\b|h[123]_")
+        self.assertIn("  1 held out\n", out)
+        self.assertIn("run: q1_a", out)
+        self.assertRegex(out, r"FIXED +q2")
+        self.assertIn("4 cases, 4 scored in both", out)
+        # Runs made before they recorded it, and no set: nothing is named. The set says it for them.
+        for d in (a, b, b2):
+            meta = json.loads((d / "run.json").read_text())
+            del meta["heldOut"]
+            (d / "run.json").write_text(json.dumps(meta))
+        self.assertNotRegex(self.run_main(*argv)[1], r"[qh][123]\b")
+        (self.set / "cases.jsonl").write_text("".join(json.dumps({"qid": q, "split": "holdout" if q[0] == "h" else "dev"})
+                                                      + "\n" for q in then))
+        self.assertEqual(self.run_main(*argv, "--set", str(self.set))[1], out)
 
     def test_a_run_missing_part_of_the_slice_is_refused(self):
         part = write_run(self.tmp, "part", {"q1": "match"})

@@ -20,7 +20,7 @@ import {
 } from "../../../errors";
 import type { Materialization } from "../../../storage/DatabaseInterface";
 import type { ManifestEntry } from "../domain/types";
-import { WRITES_TARGETS_KEY } from "../../versions/materialization_scope";
+import { WRITES_KEY } from "../domain/serving_line";
 import { stagingSuffix } from "./build_table_names";
 import { Reclaimer } from "./reclaimer";
 
@@ -60,6 +60,7 @@ function run(
          entries: Object.fromEntries(entries.map((e) => [e.sourceEntityId, e])),
       },
       metadata: { mode: "auto" },
+      mode: "auto",
       error: null,
       createdAt: new Date(
          Date.parse("2026-12-01T00:00:00Z") + Number(id) * 1000,
@@ -353,7 +354,7 @@ describe.skipIf(process.platform === "win32")(
          ...run("3", "FAILED", []),
          metadata: {
             mode: "auto",
-            [WRITES_TARGETS_KEY]: [
+            [WRITES_KEY]: [
                {
                   sourceEntityId: "orders__x0123456789abcdef",
                   physicalTableName: TABLE,

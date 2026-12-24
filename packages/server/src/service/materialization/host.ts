@@ -8,15 +8,20 @@
  * concrete classes, and a spec can hand it a fake of exactly this surface.
  */
 
+import type { BoundBuild } from "./domain/types";
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import type {
    Materialization,
    ResourceRepository,
    Version,
 } from "../../storage/DatabaseInterface";
-import type { EnvironmentName, PackageName, VersionRef } from "../identity";
-import type { ApiConnection } from "../model";
-import type { ServingReader } from "../versions/materialization_scope";
+import type {
+   EnvironmentName,
+   PackageName,
+   VersionRef,
+} from "../core/identity";
+import type { ApiConnection } from "../package/model";
+import type { ServingReader } from "./domain/serving_line";
 import type { BuildPlanPackage } from "./domain/plan_input";
 import type { ColumnContract } from "./domain/column_contract";
 import type { ExtractDescription } from "../extracts/extract_types";
@@ -25,7 +30,12 @@ import type {
    PlannedExtract,
 } from "./domain/extract_generation";
 
-import type { KeptTable, LateRows, MergeKeyNotUnique } from "./domain/types";
+import type {
+   FetchedManifest,
+   KeptTable,
+   LateRows,
+   MergeKeyNotUnique,
+} from "./domain/types";
 import type {
    IncrementalCheckFinding,
    LedgerParent,
@@ -73,13 +83,11 @@ export interface BoundTables {
     */
    boundParentReads(): ReadonlyMap<string, readonly LedgerParent[]>;
    /**
-    * Each bound entry's `builtAt` and `ledger`, by content address: the
-    * build an incremental source's step starts from.
+    * Each bound entry's `builtAt`, `ledger`, `generation` and
+    * `builtAddress`, by content address: the build an incremental source's
+    * step starts from.
     */
-   boundIncrementalEntries(): ReadonlyMap<
-      string,
-      Pick<ManifestEntry, "builtAt" | "ledger">
-   >;
+   boundIncrementalEntries(): ReadonlyMap<string, BoundBuild>;
    /** The column contract bound for the database table of `sourceID`. */
    boundTableContract(sourceID: string): ColumnContract | undefined;
 }
@@ -98,6 +106,8 @@ export interface MaterializationPackage extends BuildPlanPackage {
    getPackageName(): string;
    /** The published version this package is; undefined for an unversioned one. */
    getVersionId(): string | undefined;
+   /** The build manifest the package names that this server may read (Package.getReadableManifestLocation), if any. */
+   getReadableManifestLocation(): string | null;
    /**
     * The package's one build plan, extracts included; with `{ mechanism:
     * "stored" }`, its stored entries alone (null when it declares none).
@@ -267,12 +277,6 @@ export interface MaterializationPackage extends BuildPlanPackage {
     * Required, as {@link boundTableNames} is.
     */
    boundStorageTableNames(destination?: string): string[];
-   /**
-    * The host manifest the copy binds (`publisher.json`'s
-    * `manifestLocation`, or a version's), if any: a registered manifest a
-    * superseded-generation reclaim keeps every table of.
-    */
-   getManifestLocation?(): string | null | undefined;
 }
 
 /** The part of an environment's version registry a run consults. */
@@ -288,10 +292,22 @@ interface MaterializationVersions {
       versionId: string,
       fn: () => Promise<T>,
    ): Promise<T>;
+   /** {@link withVersionLock} for a write of the version, counted as one. */
+   withVersionLockForWrite?<T>(
+      packageName: string,
+      versionId: string,
+      fn: () => Promise<T>,
+   ): Promise<T>;
    activeVersions(): Promise<Version[]>;
    publishedManifestOf(
       version: Pick<Version, "packageName" | "dirName">,
    ): Promise<Record<string, unknown> | null>;
+}
+
+/** An environment's connections at one moment: their generation and names. */
+export interface ConnectionsAt {
+   readonly generation: number;
+   readonly names: ReadonlySet<string>;
 }
 
 /**
@@ -310,11 +326,25 @@ export interface MaterializationEnvironment {
    ): Promise<void>;
    getEnvironmentName(): string;
    getEnvironmentPath(): string;
+   /** The manifest a copy bound, as fetched (Environment.boundManifestSnapshot); absent where none is kept. */
+   boundManifestSnapshot?(
+      pkg: MaterializationPackage,
+   ): FetchedManifest | undefined;
    getApiConnection(connectionName: string): ApiConnection;
    getStorageDestination(destinationName: string): ApiConnection;
    /** Every configured storage destination (see `BuildEnvironment`). */
    listStorageDestinations?(): readonly ApiConnection[];
    getMalloyConnection(connectionName: string): Promise<MalloyConnection>;
+   /**
+    * The connections as they are now, and whether an edit since pointed one
+    * `pkg` builds from elsewhere (Environment.connectionsMovedSince). Absent
+    * in test doubles: none did.
+    */
+   connectionsNow?(): ConnectionsAt;
+   connectionsMovedSince?(
+      start: ConnectionsAt,
+      pkg: MaterializationPackage,
+   ): boolean;
 
    getPackage(
       packageName: PackageName,
@@ -350,6 +380,18 @@ export interface MaterializationEnvironment {
     * package's tables are the host's to build and bind.
     */
    isHostOwned(pkg: MaterializationPackage): boolean;
+   /**
+    * Whether a host owns a version, read from its row, or from what this
+    * server holds in memory when that says a host does and the row does not
+    * (a host mark whose row write failed). For a version that may not be
+    * loaded, such as the scheduler's.
+    */
+   isVersionHostOwned?(
+      version: Pick<
+         Version,
+         "packageName" | "versionId" | "hostOwned" | "owner"
+      >,
+   ): boolean;
    /** A host's instructed run of the version committed (see isHostOwned). */
    markVersionHostOwned(packageName: string, versionId: string): Promise<void>;
    peekVersion(
@@ -374,12 +416,6 @@ export interface MaterializationEnvironment {
       extracts: Record<string, ManifestEntry>;
       commit: (outcome: RunManifestLoad) => Promise<void>;
    }): Promise<RunManifestLoad>;
-   /** Bind a freshly built database manifest into a slot's models. */
-   reloadAllModelsForPackage(
-      packageName: string,
-      manifest: FreshnessManifest,
-      versionId?: string,
-   ): Promise<void>;
    /**
     * Read an unversioned package's tables from the store and bind them, the
     * read and the bind under the package's lock (see
@@ -441,19 +477,18 @@ export interface RegisteredManifest {
 
 /**
  * The part of the server's repository a run, a reclaim, the run lifecycle
- * and the table claims read and write: materialization records, the
- * incremental ledger, versions, and the environment lookup by name.
+ * and the table claims read and write: materialization records,
+ * versions, and the environment lookup by name.
  */
 export type RunStore = Pick<
    ResourceRepository,
    | "createMaterialization"
-   | "deleteIncrementalLedgerEntry"
    | "deleteMaterialization"
    | "getActiveMaterialization"
    | "getEnvironmentByName"
-   | "getIncrementalLedgerEntry"
    | "getLatestScheduledFireAt"
    | "getMaterializationById"
+   | "newestMaterializationHostFence"
    | "getVersion"
    | "listEnvironmentMaterializations"
    | "listMaterializations"
@@ -462,7 +497,12 @@ export type RunStore = Pick<
    | "renewMaterializationLease"
    | "updateMaterialization"
    | "updateMaterializationFrom"
-   | "upsertIncrementalLedgerEntry"
+   | "writeMaterializationTarget"
+   | "writeMaterializationTargets"
+   | "listMaterializationTargets"
+   | "findSwappedMaterializationTarget"
+   | "writeMaterializationTargetHandles"
+   | "listOwingMaterializationTargets"
 >;
 
 /**
@@ -479,6 +519,8 @@ export interface MaterializationHost {
        * a restart) to the run lifecycle. Absent: such runs are not counted.
        */
       onRunsSwept?(listener: (runs: readonly Materialization[]) => void): void;
+      /** Call `listener` once if another process takes this server's store. */
+      onStoreTakenOver?(listener: () => void): void;
    };
    getEnvironment(
       environmentName: EnvironmentName,

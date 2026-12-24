@@ -47,7 +47,7 @@ import {
    transactionalSwapSql,
    ownedTableProbeSql,
 } from "../../src/service/materialization/run/warehouse_sql";
-import { sqlOf } from "../../src/service/dialects/sql";
+import { sqlOf } from "../../src/service/materialization/run/sql";
 
 const url = process.env.PUBLISHER_TEST_POSTGRES_URL;
 setDefaultTimeout(120_000);

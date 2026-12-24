@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Tests for accept.py: each rule it checks, failing for the reason it names."""
+import argparse
 import contextlib
 import io
 import json
 import pathlib
+import re
 import shutil
 import sys
 import tempfile
@@ -240,10 +242,12 @@ class Rules(unittest.TestCase):
 
     def test_a_held_out_loss_is_reported_once_by_its_own_rule(self):
         # The owner's ruling Q3: one rule, "no held-out question broke", reports
-        # it, naming the question by its id; the regressions rule does not.
+        # it; the regressions rule does not. What it says is printed to the agent conducting the run, so it
+        # counts the question; the result's list keeps the id, for the record.
         r = self.check(*self.cands(2, held="no_match"), bases=self.more_bases())
         self.assertEqual(r["rules"]["no held-out question broke"],
-                         {"ok": False, "detail": "a held-out question broke: held (2 of 2 candidate attempts failed)"})
+                         {"ok": False, "detail": "a held-out question broke: 1 held out"})
+        self.assertEqual(r["heldOutBroke"], ["held"])
         self.assertNotIn("held", r["rules"]["regressions"]["detail"])
         self.assertEqual((r["result"], r["reason"]), ("dropped", "no_held_out_question_broke"))
 
@@ -459,10 +463,48 @@ class Rules(unittest.TestCase):
                                                    for w in ("--baseline", n)),
                          *(w for n in "abcde" for w in ("--run", n)), "--aa", "none", "--no-record", "--final"])
         said = out.getvalue()
-        self.assertIn("held: doubted, but matched in 4 of 5 candidate tries. Not undecided: the golden was reachable, so "
+        self.assertIn("1 held out: doubted, but matched in 4 of 5 candidate tries. Not undecided: the golden was reachable, so "
                       "the case counts by its results. No repair is started for it", said)
         self.assertIn("If its tries disagree, R show lists it as unstable", said)
         self.assertNotIn("held for repair", said)
+
+    def test_no_held_out_question_is_named_in_what_is_printed_or_in_the_attempts_the_next_edit_reads(self):
+        """The agent conducting a run reads both: it was told by name which held-out question broke, which was
+        short of tries and which to rerun. It now runs those by naming this check's result."""
+        import run_baseline
+        attempts_file = self.set / "attempts.jsonl"
+
+        def main(*runs, bases=("base",), final=False):
+            attempts_file.unlink(missing_ok=True)
+            out, res = io.StringIO(), self.root / "res.json"
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                accept.main(["--set", str(self.set), *(w for n in bases for w in ("--baseline", n)), "--targets",
+                             "fix,held", *(w for n in runs for w in ("--run", n)), "--aa", "none", "--result", str(res),
+                             "--what", "w", *(["--final"] if final else [])])
+            said = out.getvalue() + (attempts_file.read_text() if attempts_file.is_file() else "")
+            self.assertNotRegex(re.sub(r"held[- ](out|for|the)|\(held\)", "", said), r"\bheld\b")
+            return said, json.loads(res.read_text())
+        for n in "ab":
+            run(self.runs / n, {**self.GOOD, "held": "no_match"})
+        # Not known to be a stable pass yet: reruns of it on the baseline.
+        said, r = main("a", "b")
+        self.assertEqual(r["rerunTries"]["baseline"], {"fix": 4, "held": 2})
+        self.assertIn("rerun fix 4 more times and 1 held out 2 more times on the baseline model", said)
+        m = re.search(r"4 times, each under its own label: eval.py run --rerun (\S+) --rerun-side baseline", said)
+        ap = argparse.ArgumentParser()
+        a = argparse.Namespace(rerun=pathlib.Path(m[1]), rerun_side="baseline", only=None, slice=None, tag=None)
+        self.assertEqual(run_baseline.rerun_qids(ap, a), "fix,held")
+        with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+            run_baseline.rerun_qids(ap, argparse.Namespace(**{**vars(a), "rerun": self.set / "set.json"}))
+        self.assertIn("is not an acceptance check's result", err.getvalue())
+        # Short of tries at the end, then broken, then doubted.
+        self.assertIn("they failed with it: 1 held out", main("a", "b", final=True)[0])
+        self.more_bases(4)
+        bases = ("base", "base2", "base3", "base4", "base5")
+        self.assertIn("a held-out question broke: 1 held out", main("a", "b", bases=bases)[0])
+        for n in "cdefg":
+            run(self.runs / n, {**self.GOOD, "held": "no_match"}, doubtedGoldens=[{"qid": "held"}])
+        self.assertIn("the judge doubts the golden on 1 held out", main(*"cdefg", bases=bases)[0])
 
     def test_a_doubt_the_baseline_also_raised_holds_only_that_question(self):
         # The judge doubted `held`'s key on a base run too, so no edit caused
@@ -916,7 +958,36 @@ class Score(unittest.TestCase):
         r = self.score(gained=40, holdout_lost=1)
         self.assertEqual((r["result"], r["rules"]["score rises"]["ok"]), ("dropped", True))
         self.assertFalse(r["rules"]["no held-out question broke"]["ok"])
-        self.assertIn("h0 (5 of 5", r["rules"]["no held-out question broke"]["detail"])
+        self.assertEqual(r["regressions"], ["h0 (5 of 5 candidate attempts failed)"])
+
+
+class DoubtedOnlyWithTheEdit(unittest.TestCase):
+    """A golden the judge doubted only on a candidate run (keep_answer.keep, the
+    body of accept.check): the worst case for the edit, never rerun."""
+
+    def keep(self, base, cand, targets, doubted, **kw):
+        from boxes import keep_answer
+        return keep_answer.keep({q: "dev" for q in base}, base, cand, list(base), targets,
+                                candidates=3, doubted=doubted, **kw)
+
+    def test_a_doubted_target_short_of_tries_asks_no_rerun(self):
+        r = self.keep({"t": (0, 5, 5), "g": (0, 3, 3)}, {"t": (0, 2, 2), "g": (3, 0, 3)}, ["t", "g"], ["t"])
+        self.assertEqual(r["rerun"], {"baseline": [], "candidate": []})
+        self.assertIs(r["rules"]["targets tried"]["ok"], True)
+        self.assertEqual(r["doubtedWithEdit"], ["t"])
+
+    def test_a_stable_pass_lost_on_a_doubted_golden_asks_for_the_explanation(self):
+        base = {"a": (0, 3, 3), "b": (0, 3, 3), "c": (0, 3, 3), "d": (3, 0, 3)}
+        cand = {"a": (3, 0, 3), "b": (3, 0, 3), "c": (3, 0, 3), "d": (0, 3, 3)}
+        r = self.keep(base, cand, ["a", "b", "c"], ["d"], final=True)
+        self.assertEqual(r["explain"], {"easy_lost": ["d"]})
+        self.assertEqual(r["score"]["net"], 2)
+
+    def test_a_doubted_stable_pass_with_no_verdict_with_the_edit_is_undecided(self):
+        base = {"a": (0, 5, 5), "b": (0, 5, 5), "d": (3, 0, 3)}
+        cand = {"a": (5, 0, 5), "b": (5, 0, 5), "d": (0, 0, 0)}
+        r = self.keep(base, cand, ["a", "b"], ["d"], final=True, measured={"a": 5, "b": 5, "d": 3})
+        self.assertEqual((r["result"], r["reason"], r["doubtedGoldens"]), ("undecided", "doubted_golden", ["d"]))
 
 
 if __name__ == "__main__":

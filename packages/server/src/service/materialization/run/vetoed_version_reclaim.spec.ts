@@ -14,7 +14,7 @@ import type { Materialization } from "../../../storage/DatabaseInterface";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
 import type { ManifestEntry } from "../domain/types";
 import { Reclaimer } from "./reclaimer";
-import { newestServingEntries } from "../../versions/materialization_scope";
+import { newestServingEntries } from "../domain/serving_line";
 
 const BOUND = "orders__x0123456789abcdef";
 const FREE = "events__x0123456789abcdef";
@@ -33,7 +33,8 @@ function entry(address: string): ManifestEntry {
       physicalTableName: `${address}__g1`,
       connectionName: "pg",
       storageDestinationName: "lake",
-      extract: { target: `credible.${address}`, address, generation: 1 },
+      generation: 1,
+      extract: { target: `credible.${address}`, address },
    } as ManifestEntry;
 }
 
@@ -48,6 +49,8 @@ function run(id: string, entries: ManifestEntry[]): Materialization {
          entries: Object.fromEntries(entries.map((e) => [e.sourceEntityId, e])),
       },
       metadata: { mode: "auto", scope: "version" },
+      mode: "auto",
+      scope: "version",
       error: null,
       createdAt: new Date(),
       completedAt: new Date(),

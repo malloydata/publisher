@@ -33,11 +33,27 @@ const NOT_THE_REPOS_COPY: Record<string, string[]> = {
     "packages/create-malloy-package/src/index.spec.ts",
     "packages/create-malloy-package/src/scaffold.spec.ts",
   ],
+  // The merge helper's spec names these as CODEOWNERS and changed-file fixtures; it reads none.
+  ".changeset/README.md": ["scripts/release/merge-when-green.spec.ts"],
+  "docs/authorize.md": ["scripts/release/merge-when-green.spec.ts"],
+  "docs/givens.md": ["scripts/release/merge-when-green.spec.ts"],
+  "docs/security-posture.md": [
+    "scripts/release/merge-when-green.spec.ts",
+    // Names it as a listed path; reads only workflows.
+    "scripts/release/security-paths.spec.ts",
+  ],
 };
 
 /** Test files tracked in the repository, except this directory's, whose inputs name docs on purpose. */
 function specFiles(): string[] {
-  const patterns = ["*.spec.ts", "*.spec.tsx", "*.test.ts", "*.test.tsx", "*.spec.mjs", "*.test.mjs"];
+  const patterns = [
+    "*.spec.ts",
+    "*.spec.tsx",
+    "*.test.ts",
+    "*.test.tsx",
+    "*.spec.mjs",
+    "*.test.mjs",
+  ];
   return execFileSync("git", ["ls-files", "-z", "--", ...patterns], {
     cwd: REPO_ROOT,
     encoding: "utf8",
@@ -87,7 +103,8 @@ describe("CHECKED_DOCS", () => {
       if (!isDocPath(doc)) continue;
       const exempt = new Set(NOT_THE_REPOS_COPY[doc] ?? []);
       const readers = [...specs].filter((spec) => !exempt.has(spec));
-      if (readers.length > 0) missing.push(`${doc} (read by ${readers.join(", ")})`);
+      if (readers.length > 0)
+        missing.push(`${doc} (read by ${readers.join(", ")})`);
     }
     expect(missing).toEqual([]);
   });

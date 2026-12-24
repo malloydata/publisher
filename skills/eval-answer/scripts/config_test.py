@@ -34,6 +34,12 @@ class Precedence(unittest.TestCase):
             "set.json": json.dumps({"targetPackage": "from-set"})}))
         self.assertEqual(cfg.get("model", "package"), "from-file")
 
+    def test_the_documented_optimize_serve_is_a_key(self):
+        # keep-rule.md documents `[optimize] serve`; record.py reads it. Once
+        # every command failed on the section with ConfigError.
+        cfg = config.load(make_set({"eval.toml": '[optimize]\nserve = "./serve {side}"\n'}))
+        self.assertEqual(cfg.get("optimize", "serve"), "./serve {side}")
+
     def test_set_json_supplies_the_package_when_the_file_does_not(self):
         cfg = config.load(make_set({"set.json": json.dumps({"targetPackage": "p"})}))
         self.assertEqual(cfg.get("model", "package"), "p")
@@ -267,7 +273,8 @@ class MalloyFiles(unittest.TestCase):
         d = pathlib.Path(tempfile.mkdtemp())
         try:
             for f in ("m.malloy", "sub/n.malloy", ".host/publisher_data/e/p/1.0.0/m.malloy",
-                      "node_modules/x/y.malloy", "AGENTS.md", "CLAUDE.md", ".mcp.json"):
+                      "node_modules/x/y.malloy", "evals/s/t.malloy", "truth/publisher.json",
+                      "truth/raw.malloy", "goldens/cases.jsonl", "goldens/model/m.malloy", "AGENTS.md", "CLAUDE.md", ".mcp.json"):
                 (d / f).parent.mkdir(parents=True, exist_ok=True)
                 (d / f).write_text("x")
             self.assertEqual([str(f.relative_to(d)) for f in config.malloy_files(d)],

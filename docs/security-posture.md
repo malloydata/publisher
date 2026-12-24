@@ -108,7 +108,9 @@ stands in front of Publisher and does all of the following:
      `COMMENT ON` but not `DROP`. Grant comment and description edits accordingly. It never
      drops one that a committed run of the package, a loaded package's binding or an active run
      still uses, or that another package marked
-     ([the drop route](materialization.md#the-drop-route)). Two limits remain. The in-use check
+     ([the drop route](materialization.md#the-drop-route)). An extract's generation and head
+     tables carry the same mark, so the admin API's table writes refuse them too
+     (`409 TABLE_OWNED_ELSEWHERE`). Two limits remain. The in-use check
      sees only this server's records and loaded packages: not an unloaded package bound through a
      host manifest or `manifestLocation`, a reader outside Malloy, another environment or server
      on the same schema, or a re-pointed connection. And the answer tells a caller whether a
@@ -132,13 +134,153 @@ so no generated client offers it.
 reach, past the package's curation. Strip it at the gateway, or allow it only for trusted callers.
 
 Without that tier the controls are advisory. Anyone who can reach the port can set their own givens
-and pass any gate. The rest of this page is the detail behind that rule.
+and pass any gate. [Bearer-token authentication](#bearer-token-authentication) narrows "anyone who
+can reach the port" to callers holding a token, but a caller with the token is still trusted to set
+givens, so the gateway's job is the same. The rest of this page is the detail behind that rule.
 
 **A `role: build` process limits what is read back, not what runs.** It answers only the
 [host-driven routes](configuration.md#process-roles), refuses every other with `403 ROLE_NOT_SERVING`, and
 mounts no MCP and no Console, so it returns no query result. A caller that reaches it can still create
 environments and connections, publish a package and start builds, which execute the package's SQL. Only the host may reach it, and the routes it does answer are as
 unauthenticated as any other ([deployment.md](deployment.md#process-roles)).
+
+## Bearer-token authentication
+
+Publisher can ask every caller for a shared bearer token. It is opt-in, off by default, and it
+does not replace the gateway above: it authenticates **the caller in front of Publisher** (the
+gateway, a control plane, an agent's MCP client), not end users, and it sets no givens. What it adds
+is that a caller who reaches a port by another path, around the gateway, gets only the probes and
+the server's operational state from `GET /api/v0/status`.
+
+Set `auth.bearerTokens` (`PUBLISHER_AUTH_BEARER_TOKENS`, or a whole `${VAR}` reference in
+`publisher.config.json`; it is a secret, so it has no flag) to **one token**. That is the normal
+state. The setting also takes a second token, separated by a comma, for the time one
+[rotates](#rotating-the-token); it is not a way to give each caller its own. A token is at least 16
+characters of letters, digits and `-._~+/`, optionally ending in `=`; generate one with, for example,
+`openssl rand -base64 32 | tr -d '\n'`. Then every request must carry it in either header:
+
+```text
+Authorization: Bearer <token>
+X-Publisher-Auth: <token>
+```
+
+On a server that already has callers, set it on them first: see [Turning it on](#turning-it-on).
+
+A request passes when either header carries a valid token. `X-Publisher-Auth` is for a gateway that
+already puts the end user's own credential in `Authorization` (`Bearer <user JWT>`, `ApiKey …`): an
+`Authorization` value that is not a listener token refuses nothing while `X-Publisher-Auth` is
+valid, and Publisher reads it for nothing else. Neither value is ever logged; both are masked as
+secret headers. Otherwise the request is answered `401`, `reason: UNAUTHENTICATED`, with `WWW-Authenticate: Bearer`. The comparison
+is constant-time against every configured token, so the time taken says neither how much of a
+token matched nor which token did.
+
+| Listener | Needs the token | Exempt |
+| --- | --- | --- |
+| REST (`:4000`) | every API route (`/api/v0`, the legacy `/projects` routes), `/metrics`, the Console's pages and assets, data apps (`public/`) and `/sdk/publisher.js` | `GET /health`, `/health/liveness`, `/health/readiness`, CORS preflights; `GET /metrics` with `auth.metricsOpen`; `GET /api/v0/status` reduced to its state (below) |
+| MCP (`:4040`) | `/mcp` and every package-scoped MCP URL | the same probes, CORS preflights |
+| Admin (`PUBLISHER_ADMIN_PORT`) | every admin route and its `/metrics` | the same probes; `GET /metrics` with `auth.metricsOpen` |
+
+A build process (`role: build`) and an admin process (`role: admin`) apply it the same way.
+`GET /api/v0/status` stays open, reduced, because an orchestrator and a load balancer poll it. A
+request that sends neither header gets only the state, marked so it cannot be read as a server with
+no environments:
+
+```json
+{ "operationalState": "serving", "redacted": true }
+```
+
+A request that sends either header must match: a matching token gets the whole body (environments,
+package names, load errors; `includeLoading` and the other parameters as usual), and a token that does
+not match gets the `401` every other route gives, never the reduced body. So a control plane whose
+token is wrong or stale sees a refusal, not a worker that seems to hold nothing. Any `Authorization`
+header counts as sending one, a non-`Bearer` scheme included, so a poller behind a gateway that
+forwards the end user's `Authorization` must send `X-Publisher-Auth` too, or have the gateway strip
+`Authorization` from its status polls. Point a Prometheus scrape at `/metrics` with the token (its
+`authorization` block), or, for a scraper that cannot send a header, set `auth.metricsOpen`
+(`PUBLISHER_AUTH_METRICS_OPEN=true`) to leave `/metrics` open; its series carry counts and timings,
+with route and environment names as labels.
+
+**The Console and data apps.** A browser cannot add an `Authorization` header to a page load or to
+the requests the Console makes, so with a token set they work only through a proxy or gateway that
+adds the header on the way in, which is the deployment this section assumes. Their files are not
+exempt: a static page is harmless on its own, but the same rule for every path is simpler to reason
+about than a list of exceptions.
+
+**MCP clients.** Give the client the header up front: a client that meets the `401` first may try
+OAuth discovery, which Publisher does not offer. For Claude Code,
+`claude mcp add --transport http malloy <url> --header "Authorization: Bearer $PUBLISHER_TOKEN"`,
+or `--header "X-Publisher-Auth: $PUBLISHER_TOKEN"` when `Authorization` is taken.
+With a token set the server writes no `.mcp.json`: a file beside code would have to name the
+token, or a variable the client expands, and the server writes neither. It says so at startup,
+and notes a `.mcp.json` already in the directory, which sends no token unless one was added to it
+([how a client passes the header](configuration.md#the-mcpjson-the-server-writes)).
+
+**Publisher-to-Publisher.** A `publisher` connection to a server with a token set puts that token
+in the connection's `accessToken`, which it already sends as `Authorization: Bearer`.
+
+### Turning it on
+
+Callers and servers restart at different times, and in a rolling update old and new processes of both
+run side by side, so neither side can switch at one instant. Set the callers first:
+
+1. Set the token on every caller while the server has none. The server reads neither header yet, so
+   calls pass with or without it.
+2. Once every caller sends the token, set the same token on the server and restart it.
+
+Set on the server first, every caller that does not send the token yet is refused with `401`.
+
+A `GET /api/v0/status` poll that sends no credential is not refused. It gets `200` with only
+`operationalState` and `redacted: true`, so a poller you missed in step 1 sees no error. Have it check
+for `redacted` before it reads an absent environment as missing.
+
+### Rotating the token
+
+This is what the second token is for: while callers move, the server accepts both.
+
+1. Add the new token beside the old one on the server (`<old>,<new>`) and restart it.
+2. Once every server process has both, move each caller to the new token.
+3. After the last caller has moved, remove the old token from the server and restart it. Remove it sooner,
+   and a caller that still sends the old one is refused.
+
+### Details
+
+**Clients that do not send it yet.** The `malloy-pub` CLI and the SDK have no option for the token;
+with one set, run them through a proxy that adds the header, or leave the token unset where they
+are used.
+
+**What stays open.** The probes answer without a token, and never refuse one: a wrong token is
+answered as no token is. `GET /health/readiness?strict=true` names each environment and package that
+failed to load or serves a stale model (never the cause) only to a request with a valid token. Any
+other gets the same `503` with no names, marked as the reduced status body is:
+
+```json
+{
+  "status": "DOWN",
+  "redacted": true,
+  "details": "Something failed to load or serves a stale model. Send a valid token to read which."
+}
+```
+
+Startup says, at `info`, that token authentication is on, in every process that applies it.
+
+**Headers sent twice.** An `X-Publisher-Auth` sent twice never matches. Of two `Authorization`
+headers, Node keeps the first and Publisher checks that one; a gateway that reads the last of two
+would disagree, so have it strip any `Authorization` it does not set itself.
+
+**`callerHeader`.** Do not point it at `Authorization` or `X-Publisher-Auth`: whatever header
+it names is written into the access record as the caller, which would put the credential in it (the
+token, or the end user's own) there. With a token set, startup warns when it names either one, in any
+letter case.
+
+**A blank value.** `PUBLISHER_AUTH_BEARER_TOKENS` present but blank (`=${TOKEN}` with `TOKEN`
+unset, in a compose file or a manifest) reads as unset, as every blank variable does, so the check
+is off; startup warns that it is. So does a blank `auth.bearerTokens` in `publisher.config.json`
+(`null`, which the example file holds, says nothing). A `${VAR}` there that is unset fails startup.
+
+**Browsers.** With a token set, a `401` carries the dev Console's CORS headers, so a page sees the
+refusal rather than a CORS failure.
+
+Unset, nothing changes: no header is read, and every route answers as before.
 
 ## The trust boundary
 
@@ -152,22 +294,35 @@ Concretely:
   warehouse, its literals, physical table and schema names, and the warehouse's error; only
   credentials (and, on `/status`, storage URLs) are redacted. Restrict `/status` and refusals to
   operators at the gateway ([extracts](extracts.md#findings)).
-- **The API is unauthenticated.** REST on `:4000` and MCP on `:4040` have no authn or authz.
-  Anyone who can reach the port can list packages, compile Malloy, and run queries against every
-  connected database. This is deliberate and documented — network isolation or an authenticating
-  gateway is the intended control, not anything in the process.
+- **The API is unauthenticated by default.** Unless
+  [bearer-token authentication](#bearer-token-authentication) is on, REST on `:4000` and MCP on
+  `:4040` ask a caller for nothing: anyone who can reach the port can list packages, compile Malloy,
+  and run queries against every connected database. With it on, anyone who holds the token can. It
+  tells no end user from another, so network isolation or an authenticating gateway is still the
+  intended control for users.
 - **The admin listener refuses a page that reaches it by a name or an origin that is not its own.** It
   answers only a `Host` that is loopback or in `PUBLISHER_ADMIN_ALLOWED_HOSTS`, and refuses a request
   whose `Origin` is another origin or whose `Sec-Fetch-Site` is not `same-origin` or `none`, so a
   DNS-rebinding page and a cross-origin page cannot drive it from a browser on the same machine or
   network. A request with neither header (a script, `curl`, the control plane) passes: this is not
   authentication. What stays readable to a request with neither header is `/health*`, with strict
-  readiness's package names, and, on an admin-only process, `/metrics`, but only on an IP-literal
+  readiness's package names unless a bearer token is set, and, on an admin-only process, `/metrics`, but only on an IP-literal
   `Host` (a probe or scrape by pod IP); on a name, loopback and listed names included, and on any
   request with one of the headers, the listener's checks apply, because a rebinding page served
   over plain http sends neither header and its `Host` is a name. The main API and MCP have no Host check, so a
   rebinding page can still reach them. A proxy that rewrites `Host` owns the host check, and a
   browser behind one is refused ([ducklake.md](ducklake.md#managing-ducklake-catalogs-the-admin-api)).
+- **A publish can make the server fetch an https URL.** A package `location` that is an `https://` URL of
+  a `.zip`, or a `manifestLocation` that is an `https://` URL, makes the server download from any host the
+  caller names, so a caller who can publish can reach whatever the server's network can. (A GitHub
+  `https://` location is cloned by git instead, which none of what follows applies to.) Link-local addresses (169.254.0.0/16, fe80::/10) and the
+  cloud metadata names and addresses are refused where the host is resolved, on the first request and on
+  every redirect hop, and the connection goes to the address checked. Private and loopback ranges are
+  allowed, since operators host packages on internal servers, so the egress policy of the network the
+  server runs in is the control for the rest. The download connects to the host directly and does not
+  use `HTTPS_PROXY`, so it does not pass through a proxy that would apply a policy of its own; a server
+  whose only egress is a proxy cannot fetch an https location. A download is cut off after five minutes
+  without a byte and after an hour in all, so an origin that trickles bytes cannot hold a publish open.
 - **A query reaches the host, not just the warehouse.** DuckDB runs in-process with its own
   defaults, so a model can read and write local files and open network connections. That is what
   lets a package read the Parquet beside it, and on a single-tenant deployment it is ordinary. It
@@ -213,8 +368,8 @@ Concretely:
   at every scope, the build plan, and the generated build and served-copy models. A `file:` URL
   is read only when its realpath is the package root or inside it. For a versioned package the
   root is the version's own directory, so a version cannot read its siblings or the directory
-  that holds them. Both sides are resolved, so a package mounted as a symlink (watch mode) reads
-  its own files and a `../` between the package's own directories still works. A `../` that
+  that holds them. Both sides are resolved, so a package watch mode serves from its source directory, or
+  through an older release's watch-mode link, reads its own files and a `../` between the package's own directories still works. A `../` that
   climbs past the root, an absolute path, a symlink inside the package that leads out of it, and
   any scheme but `file:` are refused. The refusal is one fixed message, "imports must stay inside
   the package", with no path in it and the same whether or not the target exists, so an import
@@ -323,6 +478,11 @@ Concretely:
   path the environment configures, and `PATH_ACCESS_DENIED` for a path the query or model reads
   itself. The full text, bucket and path included, is in the server
   log.
+- **A package's warnings can quote its model source.** Some `warnings` on the package read carry a
+  compile error's text, which can quote the line of the model it is about. The warning that the build
+  plan could not be derived is one of them; when a model file was refused, it uses fixed words instead.
+  A gateway that lets a user query a package but not read its models should withhold the package's
+  `warnings` from that user.
 - **A storage destination keeps signed request headers in DuckDB's in-memory log by default.** To
   measure what each extract read fetched, every storage destination's DuckDB instance logs its HTTP
   requests, URL and headers included, so a signed request's `Authorization` signature and session
@@ -343,7 +503,7 @@ Concretely:
   functions other than `range`, `generate_series` and `unnest` are refused, as is a table name that is a
   path, glob or DuckDB catalog name however it is qualified; on a local data path its file allowlist
   is those schemas' files, as its secret is scoped elsewhere; and its schema listing
-  shows only `main` and the listed schemas (`packages/server/src/service/managed_catalog_scope.ts`). DuckDB and DuckLake
+  shows only `main` and the listed schemas (`packages/server/src/service/connections/managed_catalog_scope.ts`). DuckDB and DuckLake
   offer no attach option that hides a schema, the metadata, file statistics or inlined rows from a
   read-only attach, so this check is the control. A storage destination's own session still reads
   every schema.
@@ -365,6 +525,50 @@ sandboxing it if an equivalent capability is available unsandboxed next to it.**
 worth building when it closes a boundary, not when it decorates one of several open doors. This
 is why the custom JSX dashboard sandbox was cut after it was built and working — see
 [malloyyo-dashboards-design.md](malloyyo-dashboards-design.md#custom-jsx-components-cut).
+
+## A package location's fetch
+
+A package location, and a signed `manifestLocation`, is a URL the server fetches (an https `.zip`, a
+`gs://` or `s3://` prefix). Who names it, and what the fetch refuses. Everything below about addresses,
+connection pinning and `HTTPS_PROXY` is the guarded downloader's, which reads an https `.zip` and an https
+build manifest; a GitHub `https://` location is cloned by git (`GitPackageSource`), which has none of those
+guards and is as exposed as git is to the network it runs in.
+
+- **The URL comes from an admin route.** A publish, a configured package and a manifest bind are made by
+  the gateway's operator or by the host it authenticates, never by a tenant's model, so the caller is
+  already trusted to name where a package comes from. Package content does not name an `https://`
+  manifest: a version's manifest is the one a request binds it to, so its `publisher.json` is never read for one,
+  and a package with no versions, which does read the field, never binds an https one it names (it is logged and
+  the package serves live), so no package content causes a fetch of an https URL, a private address included. A
+  reload keeps the manifest the package bound, so the rule holds there too. (A `gs://`, `s3://`, Azure identity
+  or local `manifestLocation` in a package's own `publisher.json` is a known gap, below.)
+- **Metadata ranges are refused.** An https fetch refuses link-local addresses (`169.254.0.0/16`, which
+  holds the AWS, GCP, Azure and EKS Pod Identity endpoints, and `fe80::/10`), Alibaba's and Oracle's
+  metadata addresses, Azure's WireServer (`168.63.129.16`), the EC2 and GCP IPv6 metadata addresses,
+  and `metadata.google.internal`, on the first request and on every redirect hop, whether the address is written
+  or reached by name. An IPv6 form that carries one of those IPv4 addresses is refused by what it carries
+  (mapped, SIIT, compatible, the well-known NAT64 prefix and 6to4), so private IPv4 behind a NAT64 gateway
+  is still reachable, as it is directly. The local-use NAT64 prefix `64:ff9b:1::/48` is refused whole, private
+  IPv4 behind it included: RFC 6052 embeds the address four ways in it, so a decode of one layout would let
+  the metadata address through another.
+- **DNS rebinding is closed.** The guard checks the address the connection is made to, not a lookup made
+  beforehand, so a host that answers one address to a check and another to the connection reaches only
+  the checked one.
+- **Private ranges are allowed, by design.** Packages are hosted on internal servers, so a loopback,
+  RFC 1918 or other private address is fetched. This differs from `allow.proxyConnections`, whose
+  Publisher-to-Publisher connections are denied unless an operator turns them on: those connections are
+  authored by tenants in their own connection config, where a private address is an attack on the network
+  the server sits in, while this URL is supplied by the admin who runs the server. A deployment that
+  cannot trust the callers of the admin routes does not expose them.
+- **The answer names no upstream status.** A refused or unreachable package archive is answered with its
+  class (`PACKAGE_FETCH_FAILED`, 424 or 502, for an Azure Blob Storage archive as for the others), and a refused or unreachable build manifest with
+  `MANIFEST_UNAVAILABLE` (400 or 503 with `Retry-After: 5`), and neither names the status, errno or
+  response body the host gave, so the route is no probe of what an internal host answers; the server log
+  keeps the detail. A manifest that does not parse answers a fixed "not a JSON manifest" for every source
+  (https, object store or file), never the parser's text, which quotes the body.
+- **Certificates are always checked.** The guarded request sets `rejectUnauthorized: true` itself, so
+  `NODE_TLS_REJECT_UNAUTHORIZED=0`, set for anything else, does not turn certificate checks off for the one
+  path that puts a bearer credential in the URL.
 
 ## Row-level access: rows are protected, the schema is not
 
@@ -443,7 +647,7 @@ a source that should not answer schema questions to outsiders wants a lock as we
   gates it keeps on every read: the entry point's own proven row filter, or an `#(authorize)` lock
   on its own `extend`/`->` chain (declared on it, or inherited from a source it extends or derives
   from), and, for a `#(rollup)`, its base's own gates over grain dimensions and locks that read no
-  row field. No materialization mechanism (`#@ persist`, `#(materialize)`, a persisted view or named
+  row field. No materialization mechanism (`#(materialize)`, a persisted view or named
   query, a `#(rollup)`, on either tier) builds a table over any other `#(access_filter)` or
   `#(authorize)` gate it can reach, and a gate reached only through a join is always one of those
   others: the source is refused and answered live. This is deliberate, although a live query on the joining
@@ -474,6 +678,10 @@ that cannot be read answers live. The list is in
 The gate itself is still proven by `govern()` on every answer, and it holds only on reads through
 Publisher, never on a direct read of a destination.
 
+### Stored tables and warehouse-side access control
+
+Publisher's own gates are evaluated per request; the warehouse's are not, for a stored table. The principal a connection runs as is not part of a stored table's identity, so one stored table serves every principal on the connection, built with what its first builder could see. A connection whose principals see different rows (warehouse row-level security, masking policies, authorized views) must not use stored tables, or must be split into one connection per visibility class. See [materialization.md](materialization.md#one-stored-table-serves-every-principal-on-a-connection).
+
 ## Where author code executes today
 
 One surface runs author-written JavaScript, and it runs it with everything the viewer has.
@@ -501,12 +709,13 @@ is what makes them reviewable in a pull request and agent-authorable. Keeping th
 deliberate property, not an accident of scope. It is not absolute today: gap 3 below is where a
 declarative artifact still carries author-controlled HTML.
 
-**Ingest's dlt sources (proposed, not shipped; [ingest](ingest-design.md#7-execution-and-security)).** Once ingest lands,
-a dlt child runs Python, but never a package's: a sync names its source as `builtin:<name>`, inside the `-dlt`
-image, or as a file inside `sync.sourcesDir`. Every `sync.*` setting is a launch setting the operator sets by
-environment variable or flag, never by the config file, REST or a push. A path is refused when the sync is written, and with the setting unset
-only built-in sources run. So publishing a package never runs code on the server. Standalone, the child runs as
-Publisher's own user and is not a sandbox: install only sources you trust.
+**Ingest's dlt sources (proposed, not shipped; [ingest](ingest-design.md#7-execution-and-security)).** Once ingest
+lands, a dlt child runs Python, but only the sources Publisher ships in the `-dlt` image, which a model configures and
+never supplies. Every `dlt.*` setting is a launch setting the operator sets by environment variable or flag, never by
+the config file, REST or a push. So publishing a package never runs code on the server. A model may name an address and
+any credential of its environment, so a credential lists its `hosts`, and its secret is sent only to them and, for
+OAuth client credentials, to the token address the credential itself names. Standalone, the child runs as Publisher's
+own user and is not a sandbox.
 
 **Process backstop.** An unhandled promise rejection, whether from a connection driver (a fire-and-forget cancel, for one) or from Publisher's own code, is logged at error and counted on `publisher_unhandled_rejection_total`, and the server keeps running, including a rejection inside a package-load worker. An uncaught synchronous exception still ends the process, because it can leave state half-written.
 
@@ -573,7 +782,7 @@ specific environment, and none returns the whole set.
 Caller SQL reaches DuckDB (a raw `sqlQuery`, on the package sandbox too), and so does model text
 (`duckdb.sql(...)`, `duckdb.table(...)`). Every DuckDB instance Publisher creates now runs under one
 of two policies, chosen by what the instance legitimately needs
-(`packages/server/src/service/duckdb_lockdown.ts`):
+(`packages/server/src/service/duckdb/duckdb_lockdown.ts`):
 
 | Instance                                                                  | Policy                                                                                                                       |
 | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
@@ -635,6 +844,13 @@ What it does not cover, so a multi-tenant deployment still has to:
   prefixes that credential can read. Isolating orgs inside one bucket requires credentials the host
   scopes per org (a GCS Credential Access Boundary, AWS STS session policies, or a bucket per org),
   so the credential itself cannot read another org's prefix.
+- **A remote path's `.` and `..` segments.** DuckDB's allowlist and a secret's scope compare a
+  remote path's text, and the object store resolves `.` and `..` after, so `…/dir/../other/` passes
+  a check for `…/dir/`. On a locked instance Publisher refuses a statement whose literal remote path
+  has such a segment, percent-encoded or not, and refuses a configured location or secret scope
+  with one. That is defence in depth: a path built at run time (concatenation, `chr(46)`,
+  `replace()`) is not a literal and still reaches DuckDB. The boundary for a remote read is the
+  credential's own scope: the SAS's container or path, the IAM policy, the role assignment.
 - **Network reach through a database extension.** An instance whose own setup loads a database
   extension (the Postgres catalog of a DuckLake connection, an attached Postgres, BigQuery or
   Snowflake database) keeps that extension's own client, which DuckDB's external-access setting does
@@ -691,15 +907,15 @@ without serving it, leave the store off and send the events to a collector with
 the store off a tool call's record carries no arguments. `PUBLISHER_LOGS_TOOL_ARGUMENTS_ENABLED=false`
 drops tool arguments only.
 
-**9. The main listener has no Host or Origin check, and still serves deprecated copies of admin
-operations.** The admin listener refuses a rebinding or cross-origin page (see [the trust
-boundary](#the-trust-boundary)); the main API and MCP do not, and the main API still serves
-`POST /watch-mode/start` and `/stop` (`routes/api.ts`) and a storage destination's `fileCleanups`
-(`routes/storage_destinations.ts`), both deprecated in favor of the admin API's resources. A page
-that rebinds a name to the main port can therefore reach them. The main listener is deliberately
-not guarded today: it serves a cross-origin development Console (`routes/main_app.ts`). The target
-is the same guard on every listener, each with its own allowed list, and those deprecated copies
-removed in v1, so the operations an operator uses exist only where the guard already is.
+**9. The main listener has no Host or Origin check.** The admin listener refuses a rebinding or
+cross-origin page (see [the trust boundary](#the-trust-boundary)); the main API and MCP do not. The
+main API no longer serves copies of admin operations: 0.27.0 removed the storage destination's
+`fileCleanups` and `POST /watch-mode/start` and `/stop`, so the operations an operator uses exist
+only where the guard already is. The main listener is deliberately not guarded today: it serves a
+cross-origin development Console (`routes/main_app.ts`). The target is the same guard on every
+listener, each with its own allowed list.
+
+**10. A package's own `publisher.json` can name a non-https manifest, which the server reads with its own identity.** For a package with no versions, `manifestLocation` is read from the package content and bound at every load, so content can name a `gs://`, `s3://` or Azure blob location (read with the server's own cloud credentials) or a local path (a file read). This predates the https manifest, which such a package never binds (above); reading `manifestLocation` from package content is deprecated ([the register](deprecations.md#content-manifest-location)), and 1.0.0 stops reading it (as `location` already is not), leaving only a request to this server to name one. That removal waits on Publisher's install record, which keeps a location a request named apart from content: an unversioned `PATCH` writes `manifestLocation` into `publisher.json` (and stays until 1.0.0), so stopping the content read before the record lands would also stop binding what a request named. A slip edits `removeIn` in the register. The rule for an https manifest is made where an unversioned package binds, so it covers a tree an earlier release (0.26) installed and a local directory, a `file://` location or an absolute path alike.
 
 ## If isolation gets built
 

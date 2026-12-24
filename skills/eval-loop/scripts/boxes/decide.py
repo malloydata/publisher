@@ -67,8 +67,8 @@ A rule with `in_order: true` reads its conditions in order, and the first
 that does not hold decides: failed is dropped, unread is undecided.
 
 ONE PATH. Every caller makes its Decision here: `box.py decide`, `R decide`,
-`R measure --confirm`, `R measure --search`, `eval.py optimize` (through R)
-and the scheduled routine (improve_mode.py). No caller reads a rule's result
+`R measure --confirm`, `R measure --search` and `eval.py optimize` (through
+R). No caller reads a rule's result
 its own way. When there is no Comparison to read (the base is not here, or
 Compare refused the pair), `without_comparison` makes the Decision: it is
 undecided, never kept, and its reason says what is missing. A candidate a
@@ -87,6 +87,18 @@ from boxes import decide_rules, keep_answer
 from boxes.decide_rules import speed  # noqa: F401  (the one speed test; query_replay used to import it here)
 
 # The search check's keep rule. Its version is stored with each decision.
+#
+# 5 (2026-12-23): an edit that changes only descriptions (`search_rule`, True)
+# is not dropped here for giving no question a better search outcome, or for
+# a question found later but still found. A description also changes what an
+# agent does with a field it already sees, and sending old searches again
+# cannot show that: a run dropped two such edits here, and the same text less
+# one description, once answered, fixed every question it aimed at. Such an
+# edit is undecided with the code `answers_decide`: it waits for the answer
+# phase, whose answer run asks every question it made later. It is never kept
+# for it. It is still dropped when a question whose fields were found is now
+# `never`. A question already `never` whose tries got worse waits too: it had
+# no fields to lose on its worst try. Every other edit is decided as before.
 #
 # 4 (2026-12-15, the owner's ruling: "if it helps, keep it"): an edit is kept
 # at the search check when ANY question's search outcome got better and no
@@ -109,7 +121,7 @@ from boxes.decide_rules import speed  # noqa: F401  (the one speed test; query_r
 #
 # 2: a question search found before that is not found with the edit is lost,
 # whatever it became.
-SEARCH_RULE_VERSION = 4
+SEARCH_RULE_VERSION = 5
 SEARCH_RULE: dict[str, Any] = {
     "name": "search_check_keep",
     "instrument": "search",
@@ -123,6 +135,19 @@ SEARCH_RULE: dict[str, Any] = {
     ],
 }
 RULES = {"search": SEARCH_RULE}
+# The reason code of an edit only answers can decide (decide_rules.REASONS).
+ANSWERS_DECIDE = "answers_decide"
+
+
+def search_rule(only_descriptions: bool) -> dict[str, Any]:
+    """The search check's rule for an edit: for one that changes only descriptions (propose_rules.only_describes),
+    no gain and a question found later wait for answers."""
+    if not only_descriptions:
+        return SEARCH_RULE
+    return {**SEARCH_RULE, "conditions": [c if c["check"] == "all_judged" else {**c, "else": ANSWERS_DECIDE}
+                                          for c in SEARCH_RULE["conditions"]]}
+
+
 OPS = {"rose": (lambda a, b: b > a, "rose", "did not rise"),
        "held": (lambda a, b: b >= a, "held", "fell")}
 
@@ -149,11 +174,15 @@ def judged(c: values.Comparison) -> list[dict[str, Any]]:
 def scored_move(c: values.Comparison, i: dict[str, Any]) -> str:
     """gained, lost or same for one item judged on both sides, by its status
     first and its score second (compare.score_move), in the instrument's own
-    order of statuses. An item outside that order did not move."""
+    order of statuses. Refuses (ValueError) a status outside that order: nothing
+    says whether the item got better or worse, so it is never "no change"."""
     from boxes import compare, instruments
     order = instruments.get(c.instrument).statuses
-    if i.get("base_status") not in order or i.get("candidate_status") not in order:
-        return "same"
+    for side in ("base_status", "candidate_status"):
+        if i.get(side) not in order:
+            raise ValueError(f"Refused: {i['qid']} has {side} {i.get(side)!r}, which the {c.instrument} instrument "
+                             f"does not know (it knows {', '.join(order)}), so whether it got better or worse cannot "
+                             f"be said.\nFix: score both sides again, compare them, then decide.")
     return compare.score_move({"status": i["base_status"], "score": i.get("base_score")},
                               {"status": i["candidate_status"], "score": i.get("candidate_score")}, order,
                               instruments.get(c.instrument).found)
@@ -169,16 +198,6 @@ def rerouted(c: values.Comparison, i: dict[str, Any]) -> bool:
         and a not in spec.found and b not in spec.found
 
 
-def names_of(qids: list[str], hidden: frozenset[str] | set[str] = frozenset(), each=str) -> str:
-    """Items by name, for a reason a person or the agent running the loop reads: one in `hidden` (a held-out
-    question) is counted and never named. `each` says one shown item (its id, or its id and what it moved
-    between)."""
-    shown = [each(q) for q in qids if q not in hidden]
-    n = len(qids) - len(shown)
-    held = f"{n} held out" if n else ""
-    return ", ".join(shown) + (f" and {held}" if shown and held else held)
-
-
 def no_aims(cond: dict[str, Any], c: values.Comparison, aside: list[str]) -> tuple[bool | None, str]:
     o = cond["otherwise"]
     ok, detail = total_check(c, o["total"], o["op"])
@@ -188,7 +207,8 @@ def no_aims(cond: dict[str, Any], c: values.Comparison, aside: list[str]) -> tup
 
 
 def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str], keep: dict[str, Any] | None = None,
-             hidden: frozenset[str] | set[str] = frozenset()) -> tuple[bool | None, str]:
+             hidden: frozenset[str] | set[str] = frozenset()) -> tuple[bool | None, str] | tuple[bool | None, str, str]:
+    """(held, detail), and the reason code of a condition that has its own."""
     check = cond["check"]
     aside = [q for q in aims if any(i["qid"] == q and i["moved"] == "set_aside" for i in c.items)]
     aims = [q for q in aims if q not in aside]
@@ -243,18 +263,19 @@ def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str], keep: 
             # it: the decision says the check held nothing of it.
             said += f"; aimed at and not in the check, so nothing is known of it: {', '.join(absent)}"
         if not up:
-            return False, f"no question's search outcome got better{said}"
+            detail = f"no question's search outcome got better{said}"
+            return (None, detail, cond["else"]) if cond.get("else") else (False, detail)
         mine = [q for q in aims if q in up]
         if aims and not mine:
             # Kept all the same when nothing got worse: it helped. The decision says what it was kept on.
-            return True, (f"search outcome got better on questions it did not aim at: {names_of(up, hidden)}; its "
+            return True, (f"search outcome got better on questions it did not aim at: {decide_rules.names_of(up, hidden)}; its "
                           f"aimed questions stayed the same{said}")
-        return True, (f"{len(up)} question(s) got a better search outcome: {names_of(up, hidden)}"
+        return True, (f"{len(up)} question(s) got a better search outcome: {decide_rules.names_of(up, hidden)}"
                       + (f" ({len(mine)} of the {len(aims)} it aimed at)" if aims else "") + said)
     if check == "all_judged":
         one = [i["qid"] for i in c.items if i["moved"] == "undecided"]
         if one:
-            return None, f"{len(one)} item(s) judged on one side only: {', '.join(one)}; measure that side again"
+            return None, f"{len(one)} item(s) judged on one side only: {decide_rules.names_of(one, hidden)}; measure that side again"
         return True, "every item judged on both sides or neither"
     if check == "no_move":
         def now(i: dict[str, Any]) -> str | None:
@@ -264,7 +285,7 @@ def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str], keep: 
         said, why = cond.get("said") or {}, cond.get("why") or {}
         if hit:
             # Each item under the reason for the status it moved to, in the order `to` gives.
-            named = "; ".join(f"{why.get(s, s)}: {', '.join(i['qid'] for i in hit if now(i) == s)}"
+            named = "; ".join(f"{why.get(s, s)}: {decide_rules.names_of([i['qid'] for i in hit if now(i) == s], hidden)}"
                               for s in cond["to"] if any(now(i) == s for i in hit))
             return False, f"{len(hit)} {said.get('failed') or f'item(s) went from {frm} to {to}'}: {named}"
         return True, said.get("held") or f"no item went from {frm} to {to}"
@@ -274,8 +295,12 @@ def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str], keep: 
         said = cond.get("said") or {}
         if hit:
             by = {i["qid"]: i for i in hit}
-            which = names_of(list(by), hidden, lambda q: f"{q} ({by[q]['base_status']} -> {by[q]['candidate_status']})")
-            return False, f"{len(hit)} {said.get('failed') or 'item(s) got worse'}: {which}"
+            which = decide_rules.names_of(list(by), hidden, lambda q: f"{q} ({by[q]['base_status']} -> {by[q]['candidate_status']})")
+            detail = f"{len(hit)} {said.get('failed') or 'item(s) got worse'}: {which}"
+            from boxes import instruments
+            found = instruments.get(c.instrument).found
+            gone = [i for i in hit if i["base_status"] in found and i["candidate_status"] not in found]
+            return (None, detail, cond["else"]) if cond.get("else") and not gone else (False, detail)
         return True, said.get("held") or "no item got worse"
     if check == "total_above":
         x = c.candidate_totals.get(cond["total"])
@@ -289,7 +314,7 @@ def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str], keep: 
         words = " or ".join(cond["statuses"])
         if hit:
             return (None if cond.get("found") == "unread" else False), \
-                f"{len(hit)} item(s) {words} on the candidate: {', '.join(hit)}"
+                f"{len(hit)} item(s) {words} on the candidate: {decide_rules.names_of(hit, hidden)}"
         return True, f"no item {words} on the candidate"
     if check == "no_slower":
         # A score here is minus a time in ms (score_replay, score_simulation),
@@ -323,11 +348,11 @@ def decide(c: values.Comparison, rule: dict[str, Any], aims: list[str] | None = 
     Comparison when the caller already holds it (accept.py writes it into its
     result beside the Comparison): the answer conditions are then read from
     it, not worked out again (keep_answer.read). It changes nothing else.
-    `hidden` are the items a reason must not name (the held-out questions): a
-    reason counts them. The Decision's `lost` still holds every lost item.
+    `hidden` are the items a reason must not name, beside the Comparison's own
+    held-out questions (their split): a reason counts them. The Decision's `lost` still holds every lost item.
     Refuses (ValueError) a rule of another instrument, and a Comparison that
     is of another Candidate than `candidate_id` (decide_rules.candidate_refusal)."""
-    hidden = frozenset(hidden)
+    hidden = frozenset(hidden) | {i["qid"] for i in c.items if i.get("split") in decide_rules.HELD_OUT_SPLITS}
     if rule.get("instrument") != c.instrument:
         raise ValueError(f"Refused: rule {rule.get('name')!r} is for the {rule.get('instrument')} instrument, "
                          f"and the comparison is of {c.instrument}.")
@@ -356,7 +381,7 @@ def decide(c: values.Comparison, rule: dict[str, Any], aims: list[str] | None = 
         result = "dropped" if first["held"] is False else "undecided"
         reason = f"{result}: {first['detail']}"
         if result == "dropped" and lost:
-            reason += f"; items lost ({len(lost)}): {names_of(lost, hidden)}"
+            reason += f"; items lost ({len(lost)}): {decide_rules.names_of(lost, hidden)}"
     elif rule.get("in_order"):
         result = "kept"
         reason = "kept: " + "; ".join(x["detail"] for x in conds)
@@ -367,7 +392,7 @@ def decide(c: values.Comparison, rule: dict[str, Any], aims: list[str] | None = 
         result = "dropped"
         reason = "dropped: " + "; ".join(x["detail"] for x in conds if x["held"] is False)
         if lost:
-            reason += f"; items lost ({len(lost)}): {names_of(lost, hidden)}"
+            reason += f"; items lost ({len(lost)}): {decide_rules.names_of(lost, hidden)}"
     elif any(x["held"] is None for x in conds):
         result = "undecided"
         reason = "undecided: " + "; ".join(x["detail"] for x in conds if x["held"] is None)
@@ -448,9 +473,11 @@ def reason_code(d: values.Decision) -> str:
         return keep_answer.reason_code(d.conditions, final) or ""
     if d.rule.get("name") == SEARCH_RULE["name"] and d.result == "undecided":
         # A code names one result (decide_rules.REASONS). The rule's first condition is the only one whose
-        # code means undecided; any other condition left unread is the search check's general one.
+        # name means undecided; another left unread has a code of its own (ANSWERS_DECIDE) or the general one.
         first = SEARCH_RULE["conditions"][0]["name"]
-        return first if any(x["name"] == first and x["held"] is None for x in d.conditions) else "search_undecided"
+        unread = [x for x in d.conditions if x["held"] is None]
+        return first if any(x["name"] == first for x in unread) else \
+            next((x["code"] for x in unread if x.get("code")), "search_undecided")
     want = {"dropped": False, "undecided": None, "kept": True}.get(d.result, "")
     coded = next((x for x in d.conditions if "code" in x and x.get("held") is want), None) if want != "" else None
     if coded is not None:
@@ -463,7 +490,7 @@ def reason_code(d: values.Decision) -> str:
 def replay_rule(band: float = decide_rules.LATENCY_BAND,
                 min_delta_ms: float = decide_rules.MIN_DELTA_MS) -> dict[str, Any]:
     """The replay's keep rule: decide_rules.latency_keep, the one latency rule
-    (record.confirm_outcome and improve mode read it too), with the run's own
+    (record.confirm_outcome reads it too), with the run's own
     band and floor ([performance] latency_band and min_delta_ms)."""
     return {"name": "replay_keep", "instrument": "replay", "version": decide_rules.LATENCY_RULE_VERSION,
             "conditions": [{"name": "latency_keep", "check": "latency_keep", "band": band,

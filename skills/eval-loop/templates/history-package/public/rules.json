@@ -9,6 +9,13 @@
   "unscored": "too many answers had no verdict",
   "voided": "an answer had no verdict because its run failed, ran out of turns or was contaminated"
  },
+ "fallbacks": {
+  "base_kept_on_all": "the candidate it builds on was measured on every question",
+  "few_targets": "the candidate names fewer than 3 targets",
+  "no_holdout": "No holdout: this set has one group, so every question is answered",
+  "no_holdout_stable_pass": "no holdout question passed both runs of the baseline check",
+  "small_set": "the set has fewer than 30 questions"
+ },
  "flip_classes": {
   "answerer_slip": "the answerer ignored what the model says",
   "golden_wrong": "the golden is wrong",
@@ -57,6 +64,11 @@
    "nobody": "Nobody"
   },
   "awaiting_signoff": "awaiting sign-off: its golden's fixed part changed since the run began",
+  "confirmed": {
+   "both": "a query on the model and one on the raw data gave the value, and another agent checked it",
+   "model": "a query on the model gave the value and another agent checked it; no raw data query gave it",
+   "raw": "a query on the raw data gave the value and another agent checked it; no query on the model gave it"
+  },
   "default_unclear_policy": "answer_and_state",
   "failure_groups": {
    "X1": "Search did not return a field that exists",
@@ -187,7 +199,8 @@
    "another_definition": "Another definition",
    "another_population": "Another population",
    "outside_tolerance": "Just outside the tolerance",
-   "statement_left_out": "A required statement left out"
+   "statement_left_out": "A required statement left out",
+   "unfinished": "No answer was written"
   }
  },
  "gates": {
@@ -212,6 +225,7 @@
   "source_missing": "a define edit that names no attested source, flagged for a person",
   "unkept_model": "a base replay of a model other than the one this run keeps"
  },
+ "kept_replayed": "kept, built and checked",
  "kept_words": {
   "latency": "a stored table answered the queries it was aimed at, every answer held, a query it was aimed at got faster, and no query the change could touch got slower: each beyond the band, the floor and its own measured noise"
  },
@@ -219,7 +233,7 @@
   "needs_review_because": {
    "disagreed": "two ways of working out the answer give different values; both are kept until someone says which is right, and why",
    "held": "the repair agent could not settle it during a run",
-   "unchecked": "no truth model checked it"
+   "unchecked": "no query gave its value where it could be checked, or the agent that checked it called it wrong or could not tell (`confirmation` in its gold/ record says why)"
   },
   "scored": [
    "verified",
@@ -338,6 +352,10 @@
   "answerer_unknown": {
    "result": "undecided",
    "words": "the server did not say what answered the calls it was aimed at"
+  },
+  "answers_decide": {
+   "result": "undecided",
+   "words": "it changes only descriptions and the replay of old searches cannot say whether it helps an answer: it waits for the answer phase"
   },
   "answers_unchecked": {
    "result": "undecided",
@@ -585,16 +603,19 @@
     "fix": "say on each of the two which rows it counts; or publish one (index.malloy); a joined field served only under its own source takes a dimension on the source people query",
     "owner": "model",
     "words": "the same field on another source was served in its place"
+   },
+   "value_not_returned": {
+    "fix": "index the readable name people say, when the model has one, beside the code. Then check that the name selects the same rows as the code, that a search by the code still works, and that a name two things share does not silently pick one",
+    "owner": "model",
+    "words": "the field came back, and the stored value a right answer filters on did not"
    }
   },
   "cut": {
-   "later_source": "it was picked for this target, and the response left it out: a source after the first one returned keeps its best 2 fields a target",
    "left_out": "it was picked for this target, and the response did not hold it",
    "not_offered": "its source was kept and did not offer it for this target (it is reached there through a join, and served on its own source instead)",
    "not_picked": "the server's model was shown it on its source and did not pick it",
    "source_not_kept": "grouping did not keep its source: at most 7 sources are kept for a request",
-   "target_limit": "it was picked for this target, and the response left it out: a target returns 8 fields at most, over every source",
-   "top_hits": "with no model picking, the response serves only the top 2 measures and top 5 dimensions of a target, counted over every kept source, and this field ranked below them"
+   "top_hits": "with no model picking, the response serves only the top 3 measures and top 5 dimensions of a target, counted over every kept source, and this field ranked below them"
   },
   "found": [
    "first_search"
@@ -603,7 +624,7 @@
   "no_gain_in_a_row": 2,
   "not_found_first_states": {
    "aimed": "a change not decided yet aims at it",
-   "left": "left: no cause of it is one a search change can act on, or the search phase was ended with a written reason",
+   "left": "left: no cause of it is one a search change can act on, an edit that aims at it waits for its answer check, or the search phase was ended with a written reason",
    "open": "open: no change still to be decided aims at it, and nothing says why it is left"
   },
   "outcome_order": [
@@ -676,7 +697,6 @@
    "semantic": "embeddings"
   },
   "sentence": {
-   "converted": "converted from an older record: one merged request a question, so it cannot show a second search or a listing",
    "main": "The first search put everything a right answer reads on one source for {first_search} of {of} question{s} ({rank1} on the first source returned). {later_search} more needed a second search, {listing} a listing, {never_said}. {no_route} question{s_no} {have} no field to search for.",
    "never": "{never} never got it",
    "never_named": "{never} never got it from a search or a listing ({named} of them read the field's name in a description or a package guide that came back)",
@@ -694,7 +714,8 @@
    "a_question_got_better",
    "aimed_items_improve",
    "no_question_got_worse",
-   "search_undecided"
+   "search_undecided",
+   "answers_decide"
   ],
   "statuses": {
    "first_search": {
@@ -732,6 +753,52 @@
     "words": "the search failed, its response was not recorded, nobody has written how to answer the question on this model, or a field came back only on a source where the way to answer it could not be run"
    }
   }
+ },
+ "selections": {
+  "all": "every question in the set",
+  "focus": "the targets of a candidate, and a guard of questions that passed the baseline",
+  "rerun": "the questions the keep rule asked to rerun"
+ },
+ "status_words": {
+  "blocked": "blocked",
+  "done": "done",
+  "dropped": "tried, not kept",
+  "kept": "kept",
+  "lost": "no end recorded",
+  "merged": "merged",
+  "open": "open",
+  "pr_opened": "PR open",
+  "predicted": "proposed, with its prediction",
+  "published": "published",
+  "reopened": "reopened",
+  "retried": "failed once, then passed when it was run again",
+  "running": "running",
+  "skipped": "skipped",
+  "stopped": "stopped",
+  "undecided": "undecided"
+ },
+ "stop_reasons": {
+  "blocked": "it was blocked and needs a person",
+  "budget_reached": "the budget was reached",
+  "check_invalid": "the check came out invalid",
+  "crashed": "a command of the loop failed with an error of its own",
+  "golden_audit_skipped": "no transcript to audit, so nobody checked the held-out goldens",
+  "golden_read": "the golden audit found a call that names a place a held-out golden is kept",
+  "logs_unreadable": "the logs could not be read",
+  "needs_person": "incomplete: a question needs a person",
+  "no_questions": "there were no questions to work on",
+  "nothing_to_do": "there was nothing to do",
+  "refused": "a command refused to run",
+  "turn_limit": "the turn limit was reached"
+ },
+ "tasks": {
+  "build-history-app": "Rebuild the history app",
+  "improve-latency": "Improve latency",
+  "improve-quality": "Improve quality",
+  "measure-latency": "Measure latency",
+  "measure-quality": "Measure quality",
+  "review-set": "Review the set",
+  "sample-logs": "Sample questions from the logs"
  },
  "triggers": {
   "critical_lost": "it lost a question tagged critical",

@@ -20,6 +20,7 @@ import { resetMaterializationTelemetryForTesting } from "../../../materializatio
 import { tagCommitSql } from "../domain/extract_snapshots";
 import type { ManifestEntry } from "../domain/types";
 import { Reclaimer } from "./reclaimer";
+import { ownedTableMarkStatement } from "./table_ownership";
 
 const OLD = "orders__x0123456789abcdef";
 const KEPT = "events__x0123456789abcdef";
@@ -39,15 +40,25 @@ afterEach(async () => {
    await harness.shutdown();
 });
 
-/** Commit `sql` as generation `generation` of `address`; its snapshot. */
+/** Commit `sql` as generation `generation` of `address`, marked as `owner`'s when given; its snapshot. */
 async function commitGeneration(
    address: string,
    generation: number,
    sql: string,
+   owner?: string,
 ): Promise<number> {
    const [row] = await lake.query(
       "BEGIN TRANSACTION",
       sql,
+      ...(owner
+         ? [
+              ownedTableMarkStatement(
+                 { destinationName: "lake", schema: "main" },
+                 `${address}__g1`,
+                 owner,
+              ),
+           ]
+         : []),
       tagCommitSql("lake", address, generation),
       "COMMIT",
       "SELECT max(snapshot_id)::BIGINT AS s FROM ducklake_snapshots('lake')",
@@ -65,7 +76,8 @@ function entry(
       physicalTableName: `${address}__g1`,
       connectionName: "pg",
       storageDestinationName: "lake",
-      extract: { target: `credible.${address}`, address, generation, snapshot },
+      generation,
+      extract: { target: `credible.${address}`, address, snapshot },
    } as ManifestEntry;
 }
 
@@ -86,6 +98,8 @@ function run(
          ),
       },
       metadata: { mode: "auto", scope: "version" },
+      mode: "auto",
+      scope: "version",
       error: null,
       createdAt: new Date(),
       completedAt: new Date(),
@@ -134,11 +148,11 @@ const snapshots = async () =>
 
 const tables = async () =>
    (
-      (
+      ((
          await lake.query(
             "SELECT list(table_name ORDER BY table_name) AS l FROM duckdb_tables() WHERE database_name = 'lake'",
          )
-      )[0].l as unknown[]
+      )[0].l as unknown[] | null) ?? []
    ).map(String);
 
 describe("a version's reclaim of its extract generations", () => {
@@ -204,4 +218,21 @@ describe("a version's reclaim of its extract generations", () => {
       expect(await tables()).toEqual([`${OLD}__g1`]);
       expect(await snapshots()).toContain(g1);
    });
+
+   for (const [who, owner, dropped] of [
+      ["this package", "e1/pkg", true],
+      ["another package", "e1/other", false],
+   ] as const) {
+      it(`${dropped ? "drops" : "keeps"} a generation marked as ${who}'s`, async () => {
+         const g1 = await commitGeneration(
+            OLD,
+            1,
+            `CREATE TABLE lake.main.${OLD}__g1 AS SELECT 1::BIGINT AS id`,
+            owner,
+         );
+         await reclaim([run("r1", "1.0.0", [entry(OLD, 1, g1)])], "1.0.0");
+         expect(await tables()).toEqual(dropped ? [] : [`${OLD}__g1`]);
+         expect((await snapshots()).includes(g1)).toBe(!dropped);
+      });
+   }
 });

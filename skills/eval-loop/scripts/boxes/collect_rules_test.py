@@ -1,13 +1,10 @@
 """Collect's rules: the groups, one question id, one near-duplicate rule, what
-counts as a question. And no second copy of any of them where one was."""
-import pathlib
+counts as a question."""
 import re
 import unittest
 
 import boxes  # noqa: F401
 from boxes import collect_rules as c
-
-SCRIPTS = pathlib.Path(__file__).resolve().parent.parent
 
 
 class Groups(unittest.TestCase):
@@ -76,21 +73,16 @@ class MayBeMeasured(unittest.TestCase):
                          "and refuses a recorded quality run on a gap")
 
 
-class NoSecondCopy(unittest.TestCase):
-    """Each rule had a copy here before it had one home."""
-
-    def test_the_old_copies_are_gone(self):
-        gone = {
-            "set_audit.py": ["TWO_GROUPS_BELOW", "NEAR_SAME_TEXT", "def tier(", "THREE_GROUP_SHARES = {"],
-            "sample_logs.py": ["def same_question(", "def words(", "INSTRUCTION = ", "STOP = "],
-            "derive_keys.py": ["def split_of(", "def qid_of("],
-            "build_set.py": ["def qid_for(", "def normal("],
-            "../../eval-import/scripts/import_cases.py": ["SPLITS = (\"dev\""],
-        }
-        for f, names in gone.items():
-            text = (SCRIPTS / f).read_text()
-            for n in names:
-                self.assertNotIn(n, text, f"{f} keeps its own {n}")
+class SetOverTime(unittest.TestCase):
+    def test_a_revision_stored_with_two_contents_is_counted_once(self):
+        cases = [{"qid": "q1", "revision": 1, "at": "2026-01-01T10:00:00", "workflow_run_id": "w1", "source": "s",
+                  "state": "", "content_sha": "a"},
+                 {"qid": "q1", "revision": 1, "at": "2026-01-01T11:00:00", "workflow_run_id": "w1", "source": "s",
+                  "state": "", "content_sha": "b"}]
+        goldens = [{"qid": "q1", "revision": 2, "at": "2026-01-02T10:00:00", "workflow_run_id": "w2", "content_sha": x}
+                   for x in ("a", "b")]
+        got = c.set_events(cases, goldens, [])
+        self.assertEqual([(r["what"], r["n"]) for r in got], [("added", 1), ("golden_revised", 1)])
 
 
 if __name__ == "__main__":

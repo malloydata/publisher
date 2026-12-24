@@ -6,13 +6,15 @@
   "host": null,
   "rateLimit": 0,
   "refuseOnDrift": true,
+  "inputs": {
+    "recheckSweepSeconds": 0
+  },
   "strictPublish": true,
   "contractLargeColumns": 5000,
   "contractLocationRoots": [],
   "frameAncestors": "'self'",
   "callerHeader": "x-publisher-caller",
   "versionPromotion": "on-publish",
-  "packageInlineFields": "off",
   "modelPage": "explorer",
   "rest": {
     "includeHiddenFilesAndSources": false
@@ -71,7 +73,8 @@
     "schemaCacheBytes": 16777216
   },
   "sessions": {
-    "perDatabase": 5,
+    "queryPoolSize": 4,
+    "buildPoolSize": 2,
     "total": 64,
     "waitMs": 10000,
     "queueMax": 100,
@@ -79,7 +82,6 @@
     "maxLifetimeMs": 1800000,
     "loginsPerSecond": 5,
     "loginBurst": 5,
-    "statementsPerDatabase": null,
     "breaker": true,
     "queryStatementTimeoutMs": null,
     "buildStatementTimeoutMs": 3600000,
@@ -110,7 +112,10 @@
   },
   "materialization": {
     "schedulerEnabled": false,
-    "schedulerIntervalMs": 60000
+    "schedulerIntervalMs": 60000,
+    "runTimeoutSeconds": 0,
+    "schedulerMaxRuns": 4,
+    "resumeOnBoot": true
   },
   "allow": {
     "proxyConnections": false,
@@ -118,6 +123,10 @@
     "unverifiedSshHostKey": false,
     "s3CredentialChain": "any",
     "azureCredentialChain": "any"
+  },
+  "auth": {
+    "bearerTokens": null,
+    "metricsOpen": false
   },
   "authorize": {
     "bypassSecret": null,
@@ -127,8 +136,13 @@
     "level": "debug",
     "responseBodiesEnabled": true
   },
+  "tracing": {
+    "sqlStatementsEnabled": false
+  },
   "shutdown": {
     "drainDurationSeconds": 0,
+    "runDrainSeconds": 0,
+    "runCancelSeconds": 10,
     "gracefulCloseTimeoutSeconds": 0
   },
   "retrieval": {

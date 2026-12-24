@@ -7,7 +7,7 @@
 // the name itself differing. Each case below sends both and compares what the
 // REST route, the MCP tools and /compile would send, byte for byte.
 
-import { unrecordedAudit } from "../../src/service/access_record";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
 import { type GivenValue } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import fs from "fs/promises";
@@ -15,10 +15,10 @@ import os from "os";
 import path from "path";
 import { internalErrorToHttpError } from "../../src/errors";
 import { classifyToolError } from "../../src/mcp/handler_utils";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
-import { QueryPrivileges } from "../../src/service/model_query_request";
-import { setSurfaceViewsOffForSpec } from "../../src/service/surface_view";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName } from "../../src/service/core/identity";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import { setSurfaceViewsOffForSpec } from "../../src/service/governance/surface_view";
 
 const MODEL = `##! experimental.givens
 given: GROUPS :: string[]

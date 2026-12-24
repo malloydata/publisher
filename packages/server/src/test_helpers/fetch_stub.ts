@@ -3,9 +3,9 @@
 
 /** Test helper: a scripted `fetch` that records every request it receives. */
 
-import type { RetryPolicy } from "../service/http_retry";
+import type { RetryPolicy } from "../http_retry";
 
-export interface RecordedRequest {
+interface RecordedRequest {
    url: string;
    method: string | undefined;
    headers: Record<string, string>;
@@ -13,7 +13,7 @@ export interface RecordedRequest {
    body: any;
 }
 
-export type Scripted = () => Response | Promise<Response>;
+type Scripted = () => Response | Promise<Response>;
 
 export function jsonResponse(
    body: unknown,

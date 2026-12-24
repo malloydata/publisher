@@ -47,7 +47,7 @@ import {
    fakeSnowflake,
    snowflakeServerError,
 } from "../test_helpers/fake_snowflake";
-import type { ConnectionAdmin } from "../service/environment_ports";
+import type { ConnectionAdmin } from "../service/server_root/environment_ports";
 
 /**
  * The variables the current test has set; the settings are re-installed from
@@ -2637,6 +2637,8 @@ describe("ConnectionController on a Snowflake object the role cannot see", () =>
             message:
                "Schema 'SALES_DB.FINANCE' does not exist, or the connection's role is not authorized to use it.",
             reason: "TABLE_NOT_FOUND",
+            retry: "none",
+            scope: "all",
          });
       },
    );
@@ -2682,6 +2684,89 @@ describe("ConnectionController on a Snowflake object the role cannot see", () =>
          ).toBeGreaterThanOrEqual(500);
       },
    );
+});
+
+describe("ConnectionController on SQL Snowflake could not compile (#2663)", () => {
+   // A real Malloy Snowflake driver whose statement fails as Snowflake
+   // answers a syntax error and an invalid identifier: SQLSTATE 42000, told
+   // apart from its other compilation errors by Snowflake's own code.
+   afterEach(() => sinon.restore());
+
+   function controllerFailingWith(error: () => Error): ConnectionController {
+      const apiConnection = {
+         name: "warehouse",
+         type: "snowflake",
+         snowflakeConnection: { database: "SALES_DB" },
+      };
+      const fakeStore = fakeOf<ConnectionAdmin>({
+         getEnvironment: sinon.stub().resolves({
+            assertCanAdmitQuery: sinon.stub(),
+            getApiConnection: () => apiConnection,
+         }),
+      });
+      const controller = new ConnectionController(fakeStore);
+      const internals = controller as unknown as {
+         getMalloyConnection: (...args: unknown[]) => Promise<Connection>;
+         getApiConnectionForLookup: (...args: unknown[]) => unknown;
+      };
+      sinon
+         .stub(internals, "getMalloyConnection")
+         .resolves(failingSnowflake(error) as unknown as Connection);
+      sinon.stub(internals, "getApiConnectionForLookup").returns(apiConnection);
+      return controller;
+   }
+
+   const query = (c: ConnectionController) =>
+      c.getConnectionQueryData(
+         "env",
+         "warehouse",
+         "SELECT * FORM ORDERS",
+         "",
+         undefined,
+         undefined,
+         undefined,
+         {},
+      );
+
+   it.each([
+      [
+         "001003",
+         "SQL compilation error:\nsyntax error line 1 at position 9 unexpected 'FORM'.",
+      ],
+      [
+         "000904",
+         "SQL compilation error: error line 1 at position 7\ninvalid identifier 'SCHEMAID'",
+      ],
+   ])("answers %s as a 400 with Snowflake's message", async (code, message) => {
+      const error = await query(
+         controllerFailingWith(() =>
+            snowflakeServerError(code, "42000", message),
+         ),
+      ).then(
+         () => undefined,
+         (e: unknown) => e,
+      );
+      expect(internalErrorToHttpError(error as Error)).toEqual({
+         status: 400,
+         json: { code: 400, message, retry: "none", scope: "all" },
+      });
+   });
+
+   it("keeps another 42000 the connection's 502", async () => {
+      const error = await query(
+         controllerFailingWith(() =>
+            snowflakeServerError(
+               "090105",
+               "42000",
+               "Cannot perform SELECT. This session does not have a current database.",
+            ),
+         ),
+      ).then(
+         () => undefined,
+         (e: unknown) => e,
+      );
+      expect(internalErrorToHttpError(error as Error).status).toBe(502);
+   });
 });
 
 /**
@@ -2797,7 +2882,12 @@ describe("ConnectionController connection lookup failures", () => {
       expect(error).toBeInstanceOf(ConnectionNotFoundError);
       expect(internalErrorToHttpError(error, { log: false })).toEqual({
          status: 404,
-         json: { code: 404, message: "Connection warehuose not found" },
+         json: {
+            code: 404,
+            message: "Connection warehuose not found",
+            retry: "other_replica",
+            scope: "copy",
+         },
       });
    });
 });

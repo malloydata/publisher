@@ -1,11 +1,13 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import type { PackageLookup } from "../service/environment_ports";
+import type { PackageLookup } from "../service/server_root/environment_ports";
 import {
    countDuckDBRefusal,
    EnvironmentNotFoundError,
    errorDetailFields,
+   errorRetry,
+   errorScope,
    errorMapping,
    errorReason,
    logInternalFailure,
@@ -19,9 +21,9 @@ import {
    getMalloyErrorDetails,
    type ErrorDetails,
 } from "./error_messages";
-import type { Model } from "../service/model";
-import type { Environment } from "../service/environment";
-import type { Package } from "../service/package";
+import type { Model } from "../service/package/model";
+import type { Environment } from "../service/environment/environment";
+import type { Package } from "../service/package/package";
 import {
    resolveCommandModel,
    resolveQueryTarget,
@@ -58,6 +60,8 @@ export function classifyToolError(
    return {
       ...details,
       ...(reason ? { reason } : {}),
+      retry: errorRetry(error),
+      scope: errorScope(error),
       ...(fields ? { details: fields } : {}),
    };
 }
@@ -103,7 +107,7 @@ function toolErrorDetails(
 }
 
 /** The three names a query's model is resolved from. */
-export interface QueryModelIds {
+interface QueryModelIds {
    environmentName: string;
    packageName: string;
    modelPath: string;

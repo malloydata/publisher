@@ -40,25 +40,25 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    hardCloseOutcome,
    hardCloseWhenIdle,
-} from "../../service/duckdb_hard_close";
+} from "../../service/duckdb/duckdb_hard_close";
 import type { ColumnContract } from "../../service/materialization/domain/column_contract";
 import { type GivenValue } from "@malloydata/malloy";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { unrecordedAudit } from "../../service/access_record";
+import { unrecordedAudit } from "../../service/governance/access_record";
 import {
    __setPackageLoadPoolFactoryForTests,
    __setPackageLoadPoolForTests,
    getPackageLoadWorkerCount,
    PackageLoadPool,
-} from "../../package_load/package_load_pool";
+} from "../../service/package/load/package_load_pool";
 import { Settings } from "../../settings/settings";
-import { Environment } from "../../service/environment";
-import { parsePackageName } from "../../service/identity";
-import { QueryPrivileges } from "../../service/model_query_request";
-import type { Model } from "../../service/model";
-import type { Package } from "../../service/package";
+import { Environment } from "../../service/environment/environment";
+import { parsePackageName } from "../../service/core/identity";
+import { QueryPrivileges } from "../../service/query/model_query_request";
+import type { Model } from "../../service/package/model";
+import type { Package } from "../../service/package/package";
 import { installSettings } from "../settings_env";
 import { readableTableName } from "../../service/materialization/domain/table_name";
 import { writePackageFiles } from "../temp_package";
@@ -92,7 +92,7 @@ import {
 const STRICT_ORIGIN_NAME = "strict";
 if (STRICT_ORIGIN) process.env.PUBLISHER_ALLOW_DUCKDB_SETUP_SQL ??= "true";
 /** A result row, as `compactResult` carries it. */
-export type Row = Record<string, unknown>;
+type Row = Record<string, unknown>;
 
 /** `value` with every `reference_id = "…"` (minted per compile) blanked. */
 function withoutReferenceIds(value: unknown): unknown {
@@ -107,7 +107,7 @@ function withoutReferenceIds(value: unknown): unknown {
  * runner builds is written to it: every one is built in its source's own
  * connection.
  */
-export const LAKE = "lake";
+const LAKE = "lake";
 
 /**
  * Where the fixture's tables are written:
@@ -338,7 +338,7 @@ export interface LoadedFixture {
 }
 
 /** How {@link loadFixture}'s `bind` builds the plan. */
-export interface BindOptions {
+interface BindOptions {
    /**
     * Build the `#(rollup)` rollups too (default
     * false: most callers serve no rollup, so they build none).
@@ -791,7 +791,7 @@ export async function updateStoredRows(
 }
 
 /** One query a package case runs: in a model of the package, with its givens. */
-export interface CaseQuery {
+interface CaseQuery {
    model: string;
    malloy: string;
    givens?: Record<string, GivenValue>;
@@ -805,7 +805,7 @@ export class PackageCaseLoadError extends Error {
 }
 
 /** How {@link runPackageCase} runs one case. */
-export interface PackageCase<Q extends CaseQuery, S> {
+interface PackageCase<Q extends CaseQuery, S> {
    /** The package: its files by relative path, or a directory to copy. */
    package: Parameters<typeof loadFixture>[0];
    queries: readonly Q[];
@@ -839,7 +839,7 @@ export interface PackageCase<Q extends CaseQuery, S> {
 }
 
 /** What a package case produced: live outcomes and each pass's served results, by query position. */
-export interface PackageCaseRun<S> {
+interface PackageCaseRun<S> {
    live: Outcome[];
    fixture: LoadedFixture;
    served: { pass: Switch | undefined; results: S[] }[];

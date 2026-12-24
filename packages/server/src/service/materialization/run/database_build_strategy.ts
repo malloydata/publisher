@@ -9,19 +9,32 @@
  * text, which differs by dialect, is warehouse_sql.ts's.
  */
 
+import { runFence } from "../domain/fence";
+import { FenceStaleError } from "../../../errors";
+import { fenceStaleOf, inPlaceFence } from "./fence_in_place";
 import type { ColumnContract } from "../domain/column_contract";
 import { captureDatabaseContract } from "./column_contract_capture";
-import { persistSourceDeclaredColumns } from "../stored_column_types";
+import {
+   castToDeclaredTypes,
+   isExactIntegerOverflow,
+   persistSourceDeclaredColumns,
+   wideIntegerColumns,
+} from "../stored_column_types";
+import { isDuckLakeTable } from "./database_column_read";
 import { BuildCancelledError } from "../domain/build_cancelled";
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";
 import { errMessage } from "../../../utils";
 import { isTableNotFound } from "../../../relation_errors";
-import { TablePath } from "../../quoting";
+import { TablePath } from "../../core/quoting";
 import { builtTableSchema } from "./database_schema_capture";
-import { capturedNativeSchema } from "./database_native_types";
+import {
+   capturedNativeSchema,
+   NATIVE_SCHEMA_ROW_LIMIT,
+} from "./database_native_types";
 import { ManifestEntry } from "../domain/types";
+import { isGeneration } from "../domain/generation";
 import { capabilitiesOf } from "../domain/dialect";
 import { markRule } from "../domain/watermark";
 import type {
@@ -34,23 +47,39 @@ import type {
 import { runKeyCheck } from "./inline_uniqueness";
 import { buildDatabaseDelta } from "./incremental_delta_strategy";
 import {
-   advanceLedgerAfterSeed,
+   boundaryAfterSeed,
    ledgerExtensionKeys,
    ledgerFields,
    mergeKeyNotUniqueFields,
    refreshFields,
-   resetLedger,
 } from "./incremental_build";
-import { backupNameOf, stagingNameOf } from "./build_table_names";
+import {
+   backupNameOf,
+   swapBackupNameOf,
+   stagingNameOf,
+   stagingNamesOf,
+} from "./build_table_names";
 import { transactionalSwapSql } from "./warehouse_sql";
-import { runAsInternalStatement } from "../../duckdb_lockdown";
-import { withCancelSignal } from "../../sessions/scope";
+import { runAsInternalStatement } from "../../duckdb/duckdb_lockdown";
+import { enterSessionScope, withCancelSignal } from "../../sessions/scope";
 import { ContainerNotFoundError } from "../../../errors";
 import {
    containerOfTableName,
    missingContainerReason,
 } from "../domain/target_containers";
 import { readTargetContainerOrUnread } from "./target_container_read";
+import type { TargetCheckpoint } from "./target_checkpoints";
+import {
+   ownedTableMarkSql,
+   readBuildStamp,
+   stampStagingTable,
+} from "./table_ownership";
+import {
+   stampAddress,
+   stampSecondsNow,
+   type BuildStamp,
+} from "./table_mark_sql";
+import { databaseTableSite } from "./table_site";
 
 /**
  * Throw {@link ContainerNotFoundError} when the table's `name=` places it in
@@ -104,6 +133,7 @@ export class DatabaseTier {
 
    /** A delta for an incremental table the run can advance, else a rebuild in full. */
    async build(request: DatabaseBuildRequest): Promise<ManifestEntry> {
+      await refuseGenerationNotNewer(request);
       return (await buildDatabaseDelta(request)) ?? this.buildInFull(request);
    }
 
@@ -131,9 +161,13 @@ export class DatabaseTier {
          dropErr = err;
       }
       if (table.leftoversOf !== undefined) {
-         await dropTable(
-            stagingNameOf(table.physicalTableName, table.leftoversOf),
-         );
+         for (const staging of stagingNamesOf(
+            table.physicalTableName,
+            table.leftoversOf,
+            table.leftoverGeneration,
+         )) {
+            await dropTable(staging);
+         }
          await dropTable(
             backupNameOf(table.physicalTableName, table.leftoversOf),
          );
@@ -171,7 +205,11 @@ export class DatabaseTier {
       const physicalTableName = instruction.physicalTableName;
       const dialect = persistSource.dialectName;
 
-      const stagingTableName = stagingNameOf(physicalTableName, sourceEntityId);
+      const stagingTableName = stagingNameOf(
+         physicalTableName,
+         sourceEntityId,
+         generationOf(instruction),
+      );
       // Names arrive logical (unquoted); quote for valid DDL (e.g. a hyphenated
       // BigQuery project id). The manifest echoes the logical name.
       const quotedStaging = TablePath.renderManifest(stagingTableName, dialect);
@@ -180,10 +218,9 @@ export class DatabaseTier {
          dialect,
       );
 
-      // Before any statement, and before the boundary is dropped: a
-      // container the warehouse does not hold fails every attempt the same
-      // way, and a precheck that fails writes nothing, so the next refresh
-      // keeps its delta.
+      // Before any statement: a container the warehouse does not hold fails
+      // every attempt the same way, and a precheck that fails writes
+      // nothing, so the next refresh keeps its delta.
       await assertContainerExists({
          connection,
          physicalTableName,
@@ -192,17 +229,17 @@ export class DatabaseTier {
          runOptions,
       });
 
-      // Before the boundary is dropped: a run stopped here keeps its delta.
       if (signal?.aborted) throw new BuildCancelledError();
 
-      // Drop the boundary BEFORE the rebuild: a crash mid-rebuild must not leave
-      // a boundary for data that no longer exists for the next delta to trust.
-      if (incrementalRefresh) {
-         await resetLedger(
-            incrementalRefresh.context,
-            incrementalRefresh.lineage,
-         );
-      }
+      // An incremental source's old boundary stays on the manifest entry
+      // in force through the rebuild; only the manifest this run commits
+      // replaces it. A rebuild never writes the served name until the swap
+      // below, so a crash before it leaves the old table, which the old
+      // boundary describes. Every full rebuild must stay staging + swap.
+      // Past the swap the table holds the new rows, which the old boundary
+      // does not describe (a merge seed may hold a key twice), so the run
+      // records the rebuild first (noteReseed): no delta starts from a
+      // boundary built before it.
 
       // A build that stops before the swap drops its staging table and
       // leaves the previous table serving.
@@ -215,6 +252,10 @@ export class DatabaseTier {
             connectionName: persistSource.connectionName,
          });
       const startTime = performance.now();
+      // Recorded before anything is written under the staging name, so a
+      // boot after a crash knows the name may hold a table, and that a
+      // statement of this build may still be running.
+      await request.checkpoint?.phase("building", { stagingTableName });
       await connection.runSQL(
          `DROP TABLE IF EXISTS ${quotedStaging}`,
          runOptions,
@@ -228,24 +269,11 @@ export class DatabaseTier {
          await dropStaging();
          throw err;
       }
-      // The column contract, read over the staging table before the swap:
-      // a capture that fails drops it and leaves the previous table serving.
-      let contract: ColumnContract;
-      try {
-         contract = await captureDatabaseContract({
-            connection: {
-               dialectName: dialect,
-               runSQL: (sql, options) =>
-                  connection.runSQL(sql, { ...runOptions, ...options }),
-            },
-            tableName: stagingTableName,
-            physicalTableName,
-            declared: persistSourceDeclaredColumns(persistSource),
-         });
-      } catch (err) {
-         await dropStaging();
-         throw err;
-      }
+      const contract = await stagingContract(
+         request,
+         stagingTableName,
+         dropStaging,
+      );
       // Last check before the served table changes: an abort that arrived
       // after the CTAS's own check (while the contract was read) stops the
       // run here, with the previous table still serving. One that arrives
@@ -254,13 +282,37 @@ export class DatabaseTier {
          await dropStaging();
          throw new BuildCancelledError();
       }
+      await noteReseedOrDrop(request, dropStaging);
+      // The build that wrote it, stamped on the staging table so the swap's
+      // rename carries it onto the served name.
+      await stampStaging(request, stagingTableName);
+      // The staging table is complete and its contract read; then the swap
+      // may begin. Each recorded before the swap's first statement: one
+      // that cannot be written drops the staging table and leaves the
+      // previous table serving.
+      await checkpointOrDrop(request.checkpoint, dropStaging);
+      // The stamp and the checkpoint are awaited writes: an abort that
+      // arrived during them stops the run before the swap as well.
+      if (signal?.aborted) {
+         await dropStaging();
+         throw new BuildCancelledError();
+      }
+      // From here the build finishes: a stop no longer ends a statement's
+      // wait for a session (the scope's `waitSignal`), so the swap's
+      // statements, and the reads after it, are never cut between.
+      enterSessionScope({ waitSignal: undefined });
       await swapIntoPlace({
          connection,
          runOptions,
          dialect,
          physicalTableName,
          stagingTableName,
-         backupTableName: backupNameOf(physicalTableName, sourceEntityId),
+         // This run's own: no other runner's swap or repair touches it.
+         backupTableName: swapBackupNameOf(
+            physicalTableName,
+            sourceEntityId,
+            request.stampAs?.run,
+         ),
          connectionName: persistSource.connectionName,
       });
 
@@ -270,40 +322,12 @@ export class DatabaseTier {
       manifest.update(sourceEntityId, { tableName: quotedPhysical });
 
       const durationMs = Math.round(performance.now() - startTime);
-      // Each column's type as the warehouse names it, so the served copy
-      // reads a big-integer column through a cast to exactly that type and
-      // never narrows one. Captured on every build: a
-      // `#(materialize)` table records no other schema.
-      const nativeSchema = await capturedNativeSchema({
-         run: (sql, options) =>
-            connection.runSQL(sql, { ...runOptions, ...options }),
-         physicalTableName,
-         dialect,
-         sourceName: persistSource.name,
-      });
-
-      // The columns its build wrote, which every built entry carries (a
-      // host's binder requires them): read back, else spelled from the
-      // native types, else derived from the build source. An entry is
-      // never written without them: the build fails instead.
-      const schema = await builtTableSchema({
-         connection,
-         physicalTableName,
-         dialect,
-         sourceName: persistSource.name,
-         ...(nativeSchema?.length ? { nativeSchema } : {}),
-         declared: persistSource,
-      });
-      if (!schema?.length) {
-         throw new Error(
-            `the columns of the table built for ${persistSource.name} could not be read or derived, so no manifest entry is written for it`,
-         );
-      }
+      const { nativeSchema, schema } = await builtColumns(request);
 
       // The table now holds a full snapshot; its boundary turns the NEXT
       // refresh into a delta.
       const seededThrough = incrementalRefresh
-         ? await advanceLedgerAfterSeed({
+         ? await boundaryAfterSeed({
               context: incrementalRefresh.context,
               lineage: incrementalRefresh.lineage,
               quotedTablePath: quotedPhysical,
@@ -331,6 +355,7 @@ export class DatabaseTier {
                instruction.reseed,
                incrementalRefresh?.context.materializationId,
                incrementalRefresh ? "full" : undefined,
+               instruction.generation,
             ),
          ),
          // Reported for any incremental source that rebuilt, so a full rebuild
@@ -352,24 +377,276 @@ export class DatabaseTier {
    }
 }
 
-/** The staging CTAS, under the run's signal; its cost in bytes where the backend reports one. */
+/**
+ * The columns a full build wrote, which every built entry carries: each
+ * column's type as the warehouse names it, so the served copy reads a
+ * big-integer column through a cast to exactly that type and never narrows
+ * one (captured on every build: a `#(materialize)` table records no other
+ * schema), and its columns, read back, else spelled from the native types,
+ * else derived from the build source (a host's binder requires them). An
+ * entry is never written without them: the build fails instead.
+ */
+async function builtColumns({
+   connection,
+   runOptions,
+   persistSource,
+   instruction,
+}: DatabaseBuildRequest): Promise<{
+   nativeSchema: Awaited<ReturnType<typeof capturedNativeSchema>>;
+   schema: NonNullable<Awaited<ReturnType<typeof builtTableSchema>>>;
+}> {
+   const physicalTableName = instruction.physicalTableName;
+   const dialect = persistSource.dialectName;
+   const nativeSchema = await capturedNativeSchema({
+      run: (sql, options) =>
+         connection.runSQL(sql, { ...runOptions, ...options }),
+      physicalTableName,
+      dialect,
+      sourceName: persistSource.name,
+   });
+   const schema = await builtTableSchema({
+      connection,
+      physicalTableName,
+      dialect,
+      sourceName: persistSource.name,
+      ...(nativeSchema?.length ? { nativeSchema } : {}),
+      declared: persistSource,
+   });
+   if (!schema?.length) {
+      throw new Error(
+         `the columns of the table built for ${persistSource.name} could not be read or derived, so no manifest entry is written for it`,
+      );
+   }
+   return { nativeSchema, schema };
+}
+
+/**
+ * Stamp `stagingTableName` with the build that wrote it, the mark's
+ * `build=` field ({@link stampStagingTable}): best-effort.
+ */
+async function stampStaging(
+   request: DatabaseBuildRequest,
+   stagingTableName: string,
+): Promise<void> {
+   const build = stagingStamp(request);
+   // Written with the CTAS itself where the dialect commits them together.
+   if (!build || stampsWithCreate(request)) return;
+   await stampStagingTable(
+      databaseTableSite(request.connection, request.runOptions),
+      stagingTableName,
+      request.stampAs!.owner,
+      build,
+   );
+}
+
+/**
+ * Under a host fence, refuse an instruction whose generation is older than
+ * the build the table's stamp names at the same address
+ * (docs/design/stored-generations.md, "A non-newer generation may be
+ * refused"): a newer owner's build is there. The same generation is a
+ * re-send, which already_built.ts answers. A stamp that cannot be read
+ * refuses nothing; an unfenced run reads none.
+ */
+async function refuseGenerationNotNewer(
+   request: DatabaseBuildRequest,
+): Promise<void> {
+   const fence = runFence();
+   const generation = generationOf(request.instruction);
+   if (fence === undefined || generation === undefined || !request.stampAs) {
+      return;
+   }
+   const { physicalTableName } = request.instruction;
+   const stamp = await readBuildStamp(
+      databaseTableSite(request.connection, request.runOptions),
+      physicalTableName,
+   );
+   if (
+      typeof stamp === "object" &&
+      stamp.address === stampAddress(request.stampAs.address) &&
+      stamp.generation > generation
+   ) {
+      throw new FenceStaleError(
+         `${physicalTableName} was not written: generation ${generation} is older than generation ${stamp.generation}, which its table already holds`,
+         fence,
+      );
+   }
+}
+
+/** The build a staging table is stamped with, or undefined when it names no generation. */
+function stagingStamp(request: DatabaseBuildRequest): BuildStamp | undefined {
+   const generation = generationOf(request.instruction);
+   if (!request.stampAs || generation === undefined) return undefined;
+   return {
+      address: request.stampAs.address,
+      generation,
+      // A full build of an incremental table is a reseed.
+      reseed:
+         request.incrementalRefresh !== undefined ||
+         request.instruction.reseed === true,
+      // The run that wrote this staging table: what tells it from another
+      // runner's build of the same generation (target_repair.ts).
+      ...(request.stampAs.run !== undefined
+         ? { run: request.stampAs.run }
+         : {}),
+      ...(request.stampAs.host ? { host: true } : {}),
+      at: stampSecondsNow(),
+   };
+}
+
+/** Whether the staging CTAS carries its stamp, committed with it. */
+function stampsWithCreate(request: DatabaseBuildRequest): boolean {
+   return (
+      capabilitiesOf(request.persistSource.dialectName).stampsWithCreate &&
+      stagingStamp(request) !== undefined
+   );
+}
+
+/**
+ * The statement that stamps `stagingTableName` with its build, appended to
+ * its CTAS where the dialect commits the two together; empty otherwise.
+ */
+function stampWithCreate(
+   request: DatabaseBuildRequest,
+   stagingTableName: string,
+): string {
+   const build = stagingStamp(request);
+   if (!build || !stampsWithCreate(request)) return "";
+   return `;\n${ownedTableMarkSql(
+      stagingTableName.split("."),
+      request.stampAs!.owner,
+      request.persistSource.dialectName,
+      undefined,
+      build,
+   )}`;
+}
+
+/** The generation an instruction builds, when it names one. */
+function generationOf(instruction: {
+   generation?: unknown;
+}): number | undefined {
+   return isGeneration(instruction.generation)
+      ? instruction.generation
+      : undefined;
+}
+
+/**
+ * The column contract, read over the staging table before the swap: a
+ * capture that fails drops it and leaves the previous table serving.
+ */
+async function stagingContract(
+   { connection, runOptions, persistSource, instruction }: DatabaseBuildRequest,
+   stagingTableName: string,
+   dropStaging: () => Promise<void>,
+): Promise<ColumnContract> {
+   try {
+      return await captureDatabaseContract({
+         connection: {
+            dialectName: persistSource.dialectName,
+            runSQL: (sql, options) =>
+               connection.runSQL(sql, { ...runOptions, ...options }),
+         },
+         tableName: stagingTableName,
+         physicalTableName: instruction.physicalTableName,
+         declared: persistSourceDeclaredColumns(persistSource),
+      });
+   } catch (err) {
+      await dropStaging();
+      throw err;
+   }
+}
+
+/**
+ * The staging CTAS, under the run's signal; its cost in bytes where the
+ * backend reports one. Into a DuckLake catalog, each column the build SELECT
+ * computes as a 128-bit integer (DuckDB's sum of BIGINTs) is stored as
+ * DECIMAL(38,0), as an extract build stores it: DuckLake would write the
+ * 128-bit type to Parquet as a DOUBLE, losing every digit past 2^53, and the
+ * served copy would leave the column out. A value past 38 digits fails that
+ * cast, and the CTAS runs again uncast, as before.
+ */
 async function createStaging(
-   { connection, buildSQL, runOptions, signal }: DatabaseBuildRequest,
+   request: DatabaseBuildRequest,
    quotedStaging: string,
 ): Promise<number | undefined> {
+   const { connection, buildSQL, runOptions, signal, instruction } = request;
+   const stagingTableName = stagingNameOf(
+      instruction.physicalTableName,
+      instruction.sourceEntityId,
+      generationOf(instruction),
+   );
    // A run cancelled before its read starts reads nothing; a driver
    // that honours the signal cancels the read in flight.
    if (signal?.aborted) throw new BuildCancelledError();
-   const ctas = await withCancelSignal(signal, () =>
-      connection.runSQL(
-         `CREATE TABLE ${quotedStaging} AS (${buildSQL})`,
-         signal ? { ...runOptions, abortSignal: signal } : runOptions,
-      ),
-   );
+   // On a dialect that commits them together, the stamp rides the CTAS.
+   const stamp = stampWithCreate(request, stagingTableName);
+   const ctas = (selectSQL: string) =>
+      withCancelSignal(signal, () =>
+         connection.runSQL(
+            `CREATE TABLE ${quotedStaging} AS (${selectSQL})${stamp}`,
+            signal ? { ...runOptions, abortSignal: signal } : runOptions,
+         ),
+      );
+   const exactIntegers = await ducklakeExactIntegers(request, stagingTableName);
+   let created: Awaited<ReturnType<typeof ctas>>;
+   if (exactIntegers.length === 0) {
+      created = await ctas(buildSQL);
+   } else {
+      try {
+         created = await ctas(
+            castToDeclaredTypes(buildSQL, [], { exactIntegers }),
+         );
+      } catch (err) {
+         if (!isExactIntegerOverflow(err) || signal?.aborted) throw err;
+         logger.warn(
+            "A computed 128-bit integer has more digits than DECIMAL(38,0) keeps; the table is built with the types the build computed",
+            { stagingTableName, code: errorCodeOf(err) },
+         );
+         await connection.runSQL(
+            `DROP TABLE IF EXISTS ${quotedStaging}`,
+            runOptions,
+         );
+         created = await ctas(buildSQL);
+      }
+   }
    // Cancelled while it read (a driver that ignores the signal): the
    // staging table is dropped and never swapped into place.
    if (signal?.aborted) throw new BuildCancelledError();
-   return ctas?.runStats?.queryCostBytes;
+   return created?.runStats?.queryCostBytes;
+}
+
+/**
+ * The columns of a DuckDB build into a DuckLake catalog that the build SELECT
+ * computes as a 128-bit integer ({@link wideIntegerColumns}); none for any
+ * other target. Read by describing the SELECT, which prepares it and runs
+ * nothing. A describe that fails casts nothing: the CTAS reports the error.
+ */
+async function ducklakeExactIntegers(
+   { connection, buildSQL, runOptions }: DatabaseBuildRequest,
+   stagingTableName: string,
+): Promise<string[]> {
+   // Only DuckDB's dialect names an attached catalog, so any other target
+   // answers false here without a read.
+   if (!(await isDuckLakeTable(connection, stagingTableName))) return [];
+   try {
+      // One row per column: bounded as a schema read is, never the
+      // driver's default of 10 rows.
+      const described = await connection.runSQL(`DESCRIBE (${buildSQL})`, {
+         ...runOptions,
+         rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
+      });
+      return wideIntegerColumns(
+         (described.rows as Record<string, unknown>[]).map((r) => ({
+            name: String(r.column_name ?? ""),
+            type: String(r.column_type ?? ""),
+         })),
+      );
+   } catch (err) {
+      logger.warn(
+         "Could not describe a DuckLake build's computed columns; storing its integers as computed",
+         { stagingTableName, code: errorCodeOf(err) },
+      );
+      return [];
+   }
 }
 
 /**
@@ -426,8 +703,75 @@ interface SwapArgs {
  * holding the previous table or the new one, never neither for good, and gives
  * back the staging table once the served one is intact.
  */
+/**
+ * Record a full rebuild of an incremental table on its run's record before
+ * its swap (`noteReseed`), at the address its boundary is kept under and the
+ * generation it writes: a record that fails drops the staging table and
+ * fails the build, with the previous table still serving.
+ */
+async function noteReseedOrDrop(
+   request: Pick<
+      DatabaseBuildRequest,
+      "incrementalRefresh" | "instruction" | "persistSource"
+   >,
+   dropStaging: () => Promise<void>,
+): Promise<void> {
+   const { incrementalRefresh, instruction, persistSource } = request;
+   const noteReseed = incrementalRefresh?.context.noteReseed;
+   if (!incrementalRefresh || !noteReseed) return;
+   try {
+      await noteReseed({
+         sourceEntityId: incrementalRefresh.lineage.sourceEntityId,
+         physicalTableName: instruction.physicalTableName,
+         connectionName: persistSource.connectionName,
+         ...(isGeneration(instruction.generation)
+            ? { generation: instruction.generation }
+            : {}),
+      });
+   } catch (err) {
+      await dropStaging();
+      throw err;
+   }
+}
+
+/**
+ * Record a built staging table, then the swap about to begin
+ * (target_checkpoints.ts): a record that fails drops the staging table and
+ * fails the build, with the previous table still serving.
+ */
+async function checkpointOrDrop(
+   checkpoint: TargetCheckpoint | undefined,
+   dropStaging: () => Promise<void>,
+): Promise<void> {
+   if (!checkpoint) return;
+   try {
+      await checkpoint.phase("built");
+      await checkpoint.phase("swapping");
+   } catch (err) {
+      await dropStaging();
+      throw err;
+   }
+}
+
+/**
+ * Set (`true`) on a connection whose swap renames aside whatever its dialect
+ * says: a test warehouse standing in for one whose DDL is not transactional.
+ */
+export const SWAP_RENAMES_ASIDE = Symbol.for("publisher.swapRenamesAside");
+
+/**
+ * Whether a swap onto `connection`'s tables renames the served table aside
+ * (and can leave a backup), rather than running as one transaction.
+ */
+export function swapRenamesAside(connection: object, dialect: string): boolean {
+   return (
+      (connection as Record<symbol, unknown>)[SWAP_RENAMES_ASIDE] === true ||
+      !capabilitiesOf(dialect).transactionalSwap
+   );
+}
+
 export async function swapIntoPlace(args: SwapArgs): Promise<void> {
-   if (capabilitiesOf(args.dialect).transactionalSwap) {
+   if (!swapRenamesAside(args.connection, args.dialect)) {
       await swapInTransaction(args);
       return;
    }
@@ -464,21 +808,28 @@ async function swapInTransaction({
    const run = async (sql: string) => {
       await connection.runSQL(sql, runOptions);
    };
-   const swap = transactionalSwapSql(dialect, {
-      quotedPhysical: TablePath.renderManifest(physicalTableName, dialect),
-      quotedStaging: TablePath.renderManifest(stagingTableName, dialect),
-      renameTarget: TablePath.renderRenameTarget(physicalTableName, dialect),
-   });
+   // Unset until the swap's statements are made: a failure making the
+   // fence table opens no transaction, and still gives the staging back.
+   let rollback: string | undefined;
    try {
+      // A fenced run's epoch, checked and raised in the swap's transaction.
+      const prelude = await inPlaceFence({ dialect, physicalTableName, run });
+      const swap = transactionalSwapSql(dialect, {
+         quotedPhysical: TablePath.renderManifest(physicalTableName, dialect),
+         quotedStaging: TablePath.renderManifest(stagingTableName, dialect),
+         renameTarget: TablePath.renderRenameTarget(physicalTableName, dialect),
+         ...(prelude ? { prelude } : {}),
+      });
+      rollback = swap.rollback;
       // Publisher's own transaction, several statements in one call: admitted
       // past a locked instance's one-statement rule for this exact text only
       // (duckdb_lockdown.ts). It embeds no author SQL.
       await runAsInternalStatement(swap.sql, () => run(swap.sql));
       return;
    } catch (failure) {
-      if (swap.rollback !== undefined) {
+      if (rollback !== undefined) {
          try {
-            await run(swap.rollback);
+            await run(rollback);
          } catch (rollbackErr) {
             // Usually no transaction was left open, which is harmless.
             logger.warn("Failed to roll back a materialized table swap", {
@@ -499,7 +850,7 @@ async function swapInTransaction({
          stagingTableName,
          connectionName,
       });
-      throw failure;
+      throw fenceStaleOf(failure, physicalTableName) ?? failure;
    }
 }
 
@@ -534,7 +885,8 @@ export { isTableNotFound };
  *   staging is dropped; when that restore fails too, both are kept (an error
  *   names them) and nothing is dropped.
  * - dropping the backup fails: the new table is already served; the backup is
- *   left (a warning names it) and the next build drops it.
+ *   left (a warning names it). Named for its run, no later build drops it:
+ *   an operator does.
  *
  * A backup with no table under the physical name is what a crash between the
  * two renames leaves: it is the last served copy, so it is restored if this
@@ -637,7 +989,7 @@ async function swapByRenamingAside({
       await run(`DROP TABLE IF EXISTS ${quotedBackup}`);
    } catch (dropErr) {
       logger.warn(
-         "Failed to drop the previous copy of a rebuilt materialized table; the next build drops it",
+         "Failed to drop the previous copy of a rebuilt materialized table; it is left under its backup name for an operator to drop",
          {
             physicalTableName,
             backupTableName,

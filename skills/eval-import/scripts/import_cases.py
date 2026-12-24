@@ -3,6 +3,7 @@
 
   python3 import_cases.py --set evals/<set>            # check
   python3 import_cases.py --set evals/<set> --stamp    # check, and seal questions
+  python3 import_cases.py --set evals/<set> --amend q7  # take the author's new wording
 
 WHY
 
@@ -26,12 +27,23 @@ does not hold, or says something false): `R repair --question` rewords it,
 keeps its `qid`, re-stamps the seal and records the old one. A question is
 never reworded to settle an ambiguity.
 
+AN AMENDMENT
+
+When the question's author sends new wording, that is a revision of the same
+question, not a new one. Change the case's `question` to their text, keep
+their amended request under `as-received/` as a new file, and run `--amend
+<qid>`. It refuses wording that is not a whole line of an as-received file
+other than the one holding the old wording, bumps `caseRevision`, records
+`amendment: {fromQuestionSha, fromRevision, source}`, re-seals, and puts a
+verified golden of any kind, and one that holds a value, back to
+`provisional`.
+
 WHAT IT REFUSES
 
 A golden holding a VALUE that claims `verified` without saying what verified
-it. `verified` means two differently shaped derivations agreed through the
-truth package, and an import has performed neither, so an imported value is
-`provisional` however confident its author was. A `criteria` golden holds no
+it. `verified` means an agent that did not write the golden checked its value
+(eval-loop's confirm_golden.py), and an import has asked none, so an imported
+value is `provisional` however confident its author was. A `criteria` golden holds no
 value and is exempt: the author's clauses are the golden, and there is nothing to
 re-derive.
 
@@ -49,7 +61,7 @@ import hashlib
 import json
 import pathlib
 import sys
-from typing import Any
+from typing import Any, Iterable
 
 # The golden statuses and the groups are Golden's and Collect's rules (eval-loop's
 # boxes/golden_rules.py and boxes/collect_rules.py). This file once kept its own
@@ -282,9 +294,13 @@ def check_case(case: dict[str, Any], where: str,
             "Either the question was edited after import, which is never "
             "allowed, or the stamp is wrong. Fix: restore the question; a "
             "question that is wrong is reworded only by R repair --question, "
-            "which keeps its qid and re-stamps the seal")
+            "and an author's own amended wording is taken by --amend <qid>; "
+            "both keep the qid and re-stamp the seal")
 
     findings += search_target_findings(case, where, qid)
+    if "givens" in case and not (isinstance(case["givens"], dict) and case["givens"]):
+        findings.append(f"{where} {qid}: Invalid `givens`: expected an object of given names and values, got "
+                        f"{case['givens']!r}. Fix: {{\"REGION\": \"West\"}}, or leave the field out")
 
     golden = case.get("golden")
     if golden is None:
@@ -321,10 +337,9 @@ def check_case(case: dict[str, Any], where: str,
         # own golden. So the validator accepted exactly what the skill forbids,
         # and that was the only route out of the provisional deadlock.
         #
-        # `authored_query` and an absent value are both import-time claims. A
-        # re-derivation through the truth package is not, which is why
-        # verify_goldens' own markers pass: a mature set whose goldens were
-        # promoted must keep validating.
+        # `authored_query` and an absent value are both import-time claims.
+        # What verify_goldens.py --promote and R repair write is not: a set
+        # whose goldens were promoted must keep validating.
         if by in (None, "", "authored_query", "authored_number"):
             claim = (f"`verifiedBy: {by}`" if by else "no `verifiedBy`")
             findings.append(
@@ -332,8 +347,8 @@ def check_case(case: dict[str, Any], where: str,
                 f"with {claim}. Nothing an import can do makes a value "
                 "verified -- their own query agreeing proves the number came "
                 "from that query, not that the query is right. Fix: "
-                "`provisional`, then re-derive through the truth package and "
-                "promote (verify_goldens.py --promote)")
+                "`provisional`, then have an agent that did not write it "
+                "confirm it (verify_goldens.py --promote)")
 
     # The go-forward shape: who has the authority, the definitions and where
     # each comes from, the rubric in parts (golden_rules.shape_findings).
@@ -406,6 +421,110 @@ def stamp_cases(path: pathlib.Path, cases: list[dict[str, Any]]) -> int:
     if stamped:
         path.write_text("".join(l + "\n" for l in out))
     return stamped
+
+
+AS_RECEIVED = "as-received"
+
+
+def amendment_source(set_dir: pathlib.Path, question: str, old_stamp: str,
+                     others: Iterable[str] = ()) -> str | None:
+    """The file under `<set>/as-received/` that holds `question` as a whole line (spaces at either end aside),
+    as a path relative to the set, or None. The author's own file is the only proof that the new wording is
+    theirs. A file that also holds the old wording as a line (it matches the old seal) is the one the case was
+    imported from, and never proves an amendment: an amended request is a file of its own. So is a file that holds
+    another case's current question (`others`): it is that case's source, and a case could otherwise take
+    another's question as its own amendment. Another case's question is looked for anywhere in the file, not only
+    as a line, since its source may be a table or JSON. A question that is only part of a line (a cut-down question, or a
+    short one inside a longer text) proves nothing."""
+    root = set_dir / AS_RECEIVED
+    if not root.is_dir():
+        return None
+    want = question.strip()
+    theirs = {o.strip() for o in others if isinstance(o, str) and o.strip()}
+    for f in sorted(p for p in root.rglob("*") if p.is_file()):
+        try:
+            text = f.read_text(errors="replace")
+        except OSError:
+            continue
+        lines = [l.strip() for l in text.splitlines()]
+        if want in lines and not any(l and stamp_matches(old_stamp, l) for l in lines) \
+                and not any(o in text for o in theirs):
+            return f.relative_to(set_dir).as_posix()
+    return None
+
+
+def amend_case(set_dir: pathlib.Path, path: pathlib.Path, qid: str) -> str:
+    """Take an author's amended question for `qid`: the question in the cases
+    file has been changed to the new wording, and that wording is in a file
+    as a whole line of a file under as-received/ other than the one the case
+    came from (amendment_source). Same qid, `caseRevision` + 1, `amendment`
+    records the old seal and the file, the seal follows the new wording, and a
+    verified golden of any kind, or one that holds a value, goes back to
+    provisional (it answered the old wording).
+    Returns what it did; raises ValueError with the fix when it cannot.
+
+    This is not `R repair --question`: a repair rewords a question that is
+    wrong, inside a workflow run. An amendment is the author's own new text,
+    and the as-received file is what lets it through."""
+    lines = path.read_text().splitlines()
+    sealed = ledger.sealed_keys(set_dir) if path.name == "cases.jsonl" else {}
+    at = None
+    for i, line in enumerate(lines):
+        try:
+            obj = json.loads(line) if line.strip() else None
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict) and obj.get("qid") == qid:
+            if at is not None:
+                raise ValueError(f"--amend {qid}: the qid is on two lines. Fix the duplicate first")
+            at = i
+    if at is None:
+        raise ValueError(f"--amend {qid}: no case has that qid in {path.name}")
+    case = ledger.unseal(json.loads(lines[at]), sealed)
+    question = case.get("question")
+    stamp = case.get("questionSha")
+    if not isinstance(question, str) or not question.strip():
+        raise ValueError(f"--amend {qid}: the case has no question")
+    if not stamp:
+        raise ValueError(f"--amend {qid}: the question was never sealed, so there is nothing to "
+                         "amend. Fix: run --stamp")
+    problem = stamp_problem(stamp)
+    if problem:
+        raise ValueError(f"--amend {qid}: {problem}")
+    if stamp_matches(stamp, question):
+        raise ValueError(f"--amend {qid}: the question still matches its seal. Fix: write the "
+                         "author's new wording into the case's `question` first, byte for byte")
+    others = []
+    for i, line in enumerate(lines):
+        try:
+            obj = json.loads(line) if line.strip() and i != at else None
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict) and isinstance(obj.get("question"), str):
+            others.append(obj["question"])
+    source = amendment_source(set_dir, question, stamp, others)
+    if source is None:
+        raise ValueError(f"--amend {qid}: the new wording is not a whole line of any file under {AS_RECEIVED}/ "
+                         f"other than the one the case was imported from or another case's source. Fix: copy the author's amended request "
+                         f"into {AS_RECEIVED}/ as a new file, as it arrived, with the new wording on a line of its "
+                         "own; an edit nobody sent is never an amendment")
+    was = int(case.get("caseRevision") or 1)
+    case["caseRevision"] = was + 1
+    case["amendment"] = {"fromQuestionSha": stamp, "fromRevision": was, "source": source}
+    case["questionSha"] = sha256_text(question)[:max(STAMP_MIN, len(stamp))]
+    golden = case.get("golden")
+    demoted = False
+    # Every verified golden answered the old wording: a criteria or unanswerable one's rubric too.
+    if isinstance(golden, dict) and (golden.get("status") == "verified"
+                                     or holds_value(golden) and golden.get("status") != "provisional"):
+        case["golden"] = {**golden, "status": "provisional"}
+        demoted = True
+    lines[at] = json.dumps(case)
+    path.write_text("".join(l + "\n" for l in lines))
+    if path.name == "cases.jsonl":
+        ledger.seal_set(set_dir)
+    return (f"amended {qid}: revision {was + 1}, from {source}"
+            + ("; its golden answered the old wording, so it is provisional again" if demoted else ""))
 
 
 def summarize(cases: list[dict[str, Any]], lines: int) -> list[str]:
@@ -497,6 +616,11 @@ def main() -> int:
                          "Without it only where each is (file and line) is printed: "
                          "an item can quote a golden's value or a rubric's figure, and "
                          "an agent that edits the model reads this output")
+    ap.add_argument("--amend", metavar="QID", action="append", default=[],
+                    help="take the author's amended wording for this qid: change the "
+                         "case's question first, and keep their amended request under "
+                         "as-received/. Same qid, caseRevision + 1, a new seal, the old "
+                         "one recorded. Repeatable")
     a = ap.parse_args()
 
     def shown(item: str) -> str:
@@ -507,6 +631,13 @@ def main() -> int:
     if not cases_path.exists():
         print(f"{cases_path}: no such file", file=sys.stderr)
         return 2
+
+    for qid in a.amend:
+        try:
+            print(amend_case(a.set_dir, cases_path, qid))
+        except ValueError as e:
+            print(str(e), file=sys.stderr)
+            return 1
 
     cases, findings = read_cases(cases_path)
     lines = len([ln for ln in cases_path.read_text().splitlines() if ln.strip()])

@@ -3,8 +3,8 @@
 
 import { lazyCounter } from "../telemetry";
 import type * as Malloy from "@malloydata/malloy-interfaces";
-import { bigIntReplacer } from "../json_utils";
-import type { QueryRowLimitSource } from "../service/model_limits";
+import { bigIntReplacer } from "../service/query/json_utils";
+import type { QueryRowLimitSource } from "../service/query/model_limits";
 import type { McpQueryPath, QueryProvenance } from "./query_provenance";
 
 const rowLimitHits = lazyCounter(

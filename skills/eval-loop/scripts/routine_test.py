@@ -88,7 +88,7 @@ class Kinds(unittest.TestCase):
     def test_quality_runs_its_steps_in_order_and_reports_the_pass_rate(self):
         code, ran, r, _ = self.go("quality", on={"run": lambda: self.answer_run(self.run_dir)})
         self.assertEqual((code, ran), (0, ["check", "verify", "run", "diagnose",
-                                           "package", "history"]))
+                                           "package"]))
         self.assertEqual((r["kind"], r["exit"], r["number"]["passed"], r["number"]["decided"],
                           r["number"]["passRate"]), ("quality", 0, 1, 2, 0.5))
         self.assertEqual([s["step"] for s in r["steps"]], ran)
@@ -119,12 +119,11 @@ class Kinds(unittest.TestCase):
         _, _, r, _ = self.go("quality", on={"run": lambda: self.answer_run(self.run_dir)})
         self.assertTrue(r["reason"].startswith("Pass rate: 1 of 2 decided cases passed"), r["reason"])
 
-    def test_no_pages_skips_the_run_page_and_the_history(self):
+    def test_no_pages_skips_the_run_page(self):
         code, ran, _, _ = self.go("quality", None, {"run": lambda: self.answer_run(self.run_dir)}, "--no-pages")
         self.assertEqual(code, routine.DONE)
         self.assertIn("diagnose", ran)
         self.assertNotIn("package", ran)
-        self.assertNotIn("history", ran)
 
     def test_quality_never_times_queries(self):
         _, ran, _, _ = self.go("quality", on={"run": lambda: self.answer_run(self.run_dir)})
@@ -153,7 +152,7 @@ class Kinds(unittest.TestCase):
     def test_a_case_voided_twice_is_left_out_and_the_routine_exits_4(self):
         code, ran, r, calls = self.go("quality", on={"run": lambda: self.answer_run(
             self.run_dir, "complete", truncated=["b"], recovered=["b"])})
-        self.assertEqual((code, ran[-1]), (4, "history"))
+        self.assertEqual((code, ran[-1]), (4, "package"))
         self.assertIn("voided twice and left out: b", r["reason"])
         self.assertIn("--recover", next(c for c in calls if c[0] == "run"))
 
@@ -172,7 +171,7 @@ class Kinds(unittest.TestCase):
             "quality", None,
             {"run": lambda: self.answer_run(self.run_dir, answererCostUsd=4.5, judgeCostUsd=0.6)},
             "--max-cost-usd", "5")
-        self.assertEqual((code, ran), (4, ["check", "verify", "run", "history"]))
+        self.assertEqual((code, ran), (4, ["check", "verify", "run"]))
         self.assertIn("was not diagnosed", r["reason"])
         self.assertEqual(r["number"]["passed"], 1)
 
@@ -199,7 +198,7 @@ class Kinds(unittest.TestCase):
     def test_speed_times_the_last_record_runs_queries_the_first_time(self):
         self.answer_run(self.work / "runs" / "base")
         code, ran, r, calls = self.go("speed", on={"query-replay": lambda: self.replay_run(self.run_dir)})
-        self.assertEqual((code, ran), (0, ["check", "query-replay", "diagnose", "package", "history"]))
+        self.assertEqual((code, ran), (0, ["check", "query-replay", "diagnose", "package"]))
         replay = next(c for c in calls if c[0] == "query-replay")
         self.assertEqual(replay[replay.index("--from") + 1], str(self.work / "runs" / "base"))
         self.assertNotIn("--baseline", replay)
@@ -230,7 +229,7 @@ class Kinds(unittest.TestCase):
         blocked = {"baseline": "old-perf", "rows_changed": ["a"], "broke": [], "blocked": True}
         code, ran, r, _ = self.go("speed", {"query-replay": 1},
                                   {"query-replay": lambda: self.replay_run(self.run_dir, compare=blocked)})
-        self.assertEqual((code, ran[-1]), (4, "history"))
+        self.assertEqual((code, ran[-1]), (4, "package"))
         self.assertIn("1 stored answer(s) changed rows", r["reason"])
         # Not shared, and not tomorrow's baseline: the change would read as settled.
         self.assertIn("not shared: 1 stored answer(s) changed rows", r["shared"])
@@ -295,27 +294,6 @@ class Kinds(unittest.TestCase):
             code, ran, _, _ = self.go("quality", {"serve model": 2}, None, "--serve")
         self.assertEqual((code, ran), (1, ["serve model", "stop model"]))
 
-    def test_improve_mode_with_a_dirty_repository_stops_before_anything_runs(self):
-        # Found live: a run and its diagnosis were paid for, and only then did
-        # improve mode find it had nowhere to leave an edit.
-        (self.set / "eval.toml").write_text(
-            (self.set / "eval.toml").read_text().replace('package = "p"', 'package = "p"\nrepo = "."'))
-        with mock.patch("improve_mode.repo_not_ready", return_value="the repository at /r "
-                        "has uncommitted changes (3 path(s))"):
-            code, ran, result, _ = self.go("quality", None, None, "--mode", "improve")
-        self.assertEqual((code, ran), (routine.CANNOT_START, []))
-        self.assertIn("improve mode cannot start: the repository at /r", result["reason"])
-
-    def test_improve_mode_with_no_repo_named_cannot_start(self):
-        code, ran, result, _ = self.go("quality", None, None, "--mode", "improve")
-        self.assertEqual((code, ran), (routine.CANNOT_START, []))
-        self.assertIn("no [model] repo in", result["reason"])
-
-    def test_run_mode_does_not_ask_about_the_repository(self):
-        with mock.patch("improve_mode.repo_not_ready", side_effect=AssertionError("asked")):
-            code, _, _, _ = self.go("quality", None, {"run": lambda: self.answer_run(self.run_dir)})
-        self.assertEqual(code, routine.DONE)
-
     def test_with_no_truth_package_the_keys_go_unchecked_and_the_routine_says_so(self):
         (self.set / "eval.toml").write_text(
             (self.set / "eval.toml").read_text().replace("[truth]\n", ""))
@@ -334,22 +312,15 @@ class Kinds(unittest.TestCase):
         code, ran, _, _ = self.go("quality", {"verify": 3})
         self.assertEqual((code, ran[-1]), (routine.STEP_FAILED, "verify"))
 
-    def test_the_improve_sentence_names_the_edits_cost_and_the_cap(self):
-        said = routine.improve_said({"branch": "eval/n", "kept": 1, "measured": 1,
-                                     "edits": [{"outcome": "kept"}], "costUsd": 3.25,
-                                     "capped": "stopped before edit 2 of 2: $9.00 spent"})
-        self.assertEqual(said, "1 of 1 edit(s) kept, on the branch eval/n. Nothing is pushed "
-                               "or published: open a pull request from it. The edits cost $3.25. "
-                               "Stopped before edit 2 of 2: $9.00 spent")
-        self.assertEqual(routine.improve_said({"edits": [], "capped": "stopped before edit 1 of 1"}),
-                         "No edit was tried: stopped before edit 1 of 1")
-
     def test_the_kind_is_required(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             routine.main(["--set", str(self.set)])
 
 
 class Secondary(unittest.TestCase):
+    def test_a_case_with_no_figure_is_left_out_of_the_median(self):
+        self.assertEqual(routine.median([3.0, None, 1.0, 2.0, 10.0]), 2.5)
+
     def test_coverage_refusals_and_effort_to_a_right_answer(self):
         import routine
         root = pathlib.Path(tempfile.mkdtemp())
@@ -383,27 +354,6 @@ class Secondary(unittest.TestCase):
         (root / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
         self.assertEqual(routine.secondary(root, root)["unkeyed"],
                          {"cases": 3, "answered": 1, "toolCalls": 3.0, "failedQueries": 1.0})
-
-
-class ImproveBlocked(unittest.TestCase):
-    def test_an_edit_stopped_before_measuring_needs_a_person(self):
-        self.assertTrue(routine.improve_blocked({"edits": [{"why": "key check failed"}], "measured": 0}))
-        self.assertFalse(routine.improve_blocked({"edits": [{"outcome": "dropped"}], "measured": 1}))
-        # Every edit inconclusive: the check could not decide, so a person looks.
-        self.assertTrue(routine.improve_blocked(
-            {"edits": [{"outcome": "undecided", "why": "the acceptance check could not check"}],
-             "measured": 1, "kept": 0}))
-        self.assertFalse(routine.improve_blocked(
-            {"edits": [{"outcome": "undecided"}, {"outcome": "dropped"}], "measured": 2}))
-        self.assertFalse(routine.improve_blocked({"edits": []}))
-        self.assertFalse(routine.improve_blocked(None))
-        # The agent looked and declined: a correct no-op, not a page.
-        self.assertFalse(routine.improve_blocked(
-            {"edits": [{"outcome": "skipped", "why": "the agent made no edit: 7 ms", "noEdit": True}],
-             "measured": 0}))
-        self.assertTrue(routine.improve_blocked(
-            {"edits": [{"noEdit": True}, {"why": "the edit states a case's answer"}], "measured": 0}))
-        self.assertEqual(routine.median([3.0, None, 1.0, 2.0, 10.0]), 2.5)
 
 
 if __name__ == "__main__":

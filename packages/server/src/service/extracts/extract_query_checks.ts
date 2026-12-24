@@ -35,8 +35,8 @@ import {
    ExtractTimezoneRefusedError,
    type ExtractDeclaredBy,
 } from "../../errors";
-import { sameZone } from "../governance/ir/compiled_model";
-import { lexAll } from "../malloy_lexer_core";
+import { sameZone } from "../model/ir/compiled_model";
+import { lexAll } from "../core/malloy_lexer_core";
 import { extractTargetTableOf, REROOT_MARKER_PREFIX } from "./extract_scan";
 import {
    fieldOf,
@@ -209,7 +209,7 @@ export function markedStagesOf(
  * whatever its filters (only a re-root writes a marker), and a target
  * whose shape could not be read admits no refinement `where:`.
  */
-export function refinementWhereProblem(
+function refinementWhereProblem(
    root: Node,
    modelDef: Pick<ModelDef, "contents">,
    targets: readonly ExtractQueryTarget[],

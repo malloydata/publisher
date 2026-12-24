@@ -19,7 +19,7 @@ import {
    type TypeRow,
    typeTable,
 } from "../../test_helpers/conformance/dialect_describe";
-import { MYSQL_SESSION_SETUP_SQL } from "../dialects/mysql";
+import { MYSQL_SESSION_SETUP_SQL } from "../connections/types/mysql";
 import { DescribeDeadline } from "./describe_timeout";
 import { judgeExtractColumns, type TextComparison } from "./extract_types";
 import {
@@ -314,7 +314,7 @@ describe("the describe's session", () => {
       const refused = session(async () => {
          throw parse;
       });
-      expect(
+      await expect(
          describeOnSession(
             refused.s,
             "SELECT 1; DROP TABLE t",
@@ -324,7 +324,7 @@ describe("the describe's session", () => {
       ).rejects.toThrow("the extract query is not one SELECT");
       expect(refused.statements.at(-1)).toBe("ROLLBACK");
       const empty = session(async () => []);
-      expect(
+      await expect(
          describeOnSession(
             empty.s,
             "DO 1",

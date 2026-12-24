@@ -3,7 +3,7 @@
 
 /**
  * A MySQL origin's exact read (extract_origin_read.ts), run through DuckDB's
- * `mysql` extension (dialects/mysql.ts, on a session pinned to UTC), from
+ * `mysql` extension (connections/types/mysql.ts, on a session pinned to UTC), from
  * the query's columns as MySQL describes them at build (mysql_describe.ts):
  *
  *  - **Text is converted to utf8mb4.** The extension reads text under a
@@ -23,7 +23,7 @@
  *    holding MySQL's zero date (`0000-00-00`), which the extension stores as
  *    NULL; and one, 0 on every row, when the read's own session reads `\`
  *    in a string literal as itself (`NO_BACKSLASH_ESCAPES`), as Malloy's SQL
- *    does not (its sessions clear it: dialects/mysql.ts). A flagged row
+ *    does not (its sessions clear it: connections/types/mysql.ts). A flagged row
  *    fails the build before it commits, not retryable.
  *
  * Every name in the SQL is a described column name, quoted; no caller text
@@ -31,8 +31,8 @@
  */
 
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
-import { MYSQL } from "../../dialects/mysql";
-import { quoteIdentifier } from "../../quoting";
+import { MYSQL } from "../../connections/types/mysql";
+import { quoteIdentifier } from "../../core/quoting";
 import type { PlannedExtract } from "../domain/extract_generation";
 import { duckdbDecimal } from "../domain/native_type";
 import { subselectFor } from "../subselect";
@@ -51,7 +51,7 @@ interface MysqlRead {
  * (`@malloydata/db-mysql`). The extension's session keeps MySQL's default
  * of 1024 bytes, past which `string_agg` is cut short with only a warning.
  */
-export const MYSQL_GROUP_CONCAT_MAX_LEN = 10_000_000;
+const MYSQL_GROUP_CONCAT_MAX_LEN = 10_000_000;
 
 /** The check that the read's session parses string literals as Malloy writes them. */
 const ESCAPES_CHECK = "__publisher_escapes";
@@ -60,7 +60,7 @@ const ESCAPES_CHECK = "__publisher_escapes";
  * How the read writes described column `c`, written `column` (quoted), so
  * the extension stores the type the describe chose (see the module comment).
  */
-export function mysqlReadExpression(
+function mysqlReadExpression(
    c: ExtractDescribedColumn,
    column: string,
 ): string {

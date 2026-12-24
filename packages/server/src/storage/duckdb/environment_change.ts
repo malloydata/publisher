@@ -5,11 +5,14 @@ import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import type { EnvironmentChange, NamedSettings } from "../DatabaseInterface";
 import { deleteSecret, writeSettings } from "../secrets";
 import { newId } from "./rows";
+import { replaceSyncs } from "./SyncRepository";
+import { canonicalJson } from "../../service/address/digest";
 
 /**
  * Write what an environment request changed, and nothing else, in one
- * transaction: its description when the readme changed, and each list it
- * carried (connections, storage destinations) as the list's desired state.
+ * transaction: its description when the readme changed, each list it carried
+ * (connections, storage destinations) as the list's desired state, and its
+ * syncs as `updateSyncs` writes them.
  * A row whose settings are unchanged is left as it is; one no longer listed
  * is deleted; a new name is inserted. A name is never deleted and inserted
  * again, which DuckDB would refuse as a duplicate key in one transaction.
@@ -22,7 +25,8 @@ export async function applyEnvironmentChange(
    if (
       change.description === undefined &&
       change.connections === undefined &&
-      change.storageDestinations === undefined
+      change.storageDestinations === undefined &&
+      change.syncs === undefined
    ) {
       return;
    }
@@ -56,6 +60,9 @@ export async function applyEnvironmentChange(
             now,
             change.prune?.storageDestinations ?? true,
          );
+      }
+      if (change.syncs !== undefined) {
+         await replaceSyncs(tx, environmentId, change.syncs);
       }
    });
 }
@@ -96,7 +103,8 @@ async function replaceList(
          await writeSettings(tx, table, id, item.config, now);
       } else if (
          row.type !== item.type ||
-         canonical(stored(row.config)) !== canonical(item.config)
+         // Keys sorted: a resend that orders them another way moves no revision.
+         canonicalJson(stored(row.config)) !== canonicalJson(item.config)
       ) {
          await tx.run(
             `UPDATE ${table} SET type = ?, config = ?, revision = coalesce(revision, 1) + 1, updated_at = ? WHERE id = ?`,
@@ -110,23 +118,4 @@ async function replaceList(
 /** A stored JSON column's value. */
 function stored(value: unknown): unknown {
    return typeof value === "string" ? JSON.parse(value) : value;
-}
-
-/**
- * A value's JSON with every object's keys sorted: equal for the same settings
- * however a request ordered them, so a resend moves no revision. An array's
- * order is kept, since it can mean something.
- */
-function canonical(value: unknown): string {
-   const sorted = (v: unknown): unknown =>
-      Array.isArray(v)
-         ? v.map(sorted)
-         : v && typeof v === "object"
-           ? Object.fromEntries(
-                Object.keys(v as Record<string, unknown>)
-                   .sort()
-                   .map((k) => [k, sorted((v as Record<string, unknown>)[k])]),
-             )
-           : v;
-   return JSON.stringify(sorted(value));
 }

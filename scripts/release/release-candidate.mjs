@@ -5,7 +5,14 @@
 // Choose what a release run does, and plan it.
 //
 //   node scripts/release/release-candidate.mjs --creator <login> --out <dir> --staged <dir> \
-//        [--skip-gates] [--version <x.y.z>] [--actor <login>]
+//        [--skip-gates] [--version <x.y.z>] [--commit <sha>] [--actor <login>]
+//
+// --commit is a repository admin's choice of the commit to release, in place
+// of the newest one whose marks pass: a patch's ledger names the commit its
+// gates passed on, so main may move on during the patch's window. It must be
+// on main's first-parent line since the last release and carry every gate
+// mark, and it is refused otherwise (chooseCandidate). With --skip-gates the
+// marks are not required. The notes count only up to that commit.
 //
 // --version is a repository admin's choice of the Publisher version, in place
 // of the one the changes compute (overrideProblems checks it). It never
@@ -76,6 +83,7 @@ import {
   verifyRecord,
 } from "./record.mjs";
 import { GATES, latestByContext, passed, readStatuses } from "./statuses.mjs";
+import { NOTE } from "./unavailable-macs.mjs";
 
 const PUBLISHER_LINE = LINES.find((line) => line.id === "publisher");
 
@@ -111,6 +119,51 @@ export async function newestPassing(shas, marksOf, gates = GATES) {
     if (passed(await marksOf(sha), gates)) return sha;
   }
   return null;
+}
+
+/**
+ * The commit a run releases. With `commit` (an admin's choice, a full or
+ * abbreviated sha), exactly that commit: it has to be one of `shas` (main's
+ * first-parent line since the last release) and, unless `skipGates`, carry
+ * every gate mark. Otherwise the newest of `shas` under the usual rules.
+ * Throws a message naming the problem, so the run fails rather than
+ * releasing something else.
+ */
+export async function chooseCandidate({
+  shas,
+  marksOf,
+  commit = null,
+  skipGates = false,
+  gates = GATES,
+}) {
+  if (!commit) {
+    return skipGates ? (shas[0] ?? null) : newestPassing(shas, marksOf, gates);
+  }
+  if (!/^[0-9a-f]{7,40}$/i.test(commit)) {
+    throw new Error(`commit "${commit}" is not a git sha`);
+  }
+  const matches = shas.filter((s) => s.startsWith(commit.toLowerCase()));
+  if (matches.length > 1) {
+    throw new Error(`commit ${commit} is ambiguous; give the full sha`);
+  }
+  const sha = matches[0];
+  if (!sha) {
+    throw new Error(
+      `commit ${commit} is not on main's first-parent line since the last release`,
+    );
+  }
+  if (!skipGates && !passed(await marksOf(sha), gates)) {
+    throw new Error(
+      `commit ${commit} does not carry a passing ${gates.join(", ")}; gate it with release-gates.yml first`,
+    );
+  }
+  return sha;
+}
+
+/** What a commit's marks say of Macs its gate run went without, or null. */
+export function macsNote(latest) {
+  const said = latest.get("publisher/cross-platform")?.description ?? "";
+  return said.includes(NOTE) ? said : null;
 }
 
 /** A plan's shape for destinations(), from a release's tags alone. */
@@ -197,6 +250,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const skipGates = process.argv.includes("--skip-gates");
   const actor = option("actor");
   const version = option("version") || null;
+  const commit = option("commit") || null;
   const head = git("rev-parse", "origin/main");
 
   const releases = await listReleases({ token: RELEASE_TOKEN });
@@ -231,7 +285,17 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   }
 
   // A chosen version is checked before this run changes anything. A resumed
-  // release keeps the version its record holds.
+  // release keeps the version its record holds. A named commit cannot apply to
+  // a resume either: the record's commit is the one finished.
+  if (commit && resume) {
+    const recorded = localRecord(resume.tag)?.sha ?? "";
+    if (!recorded.startsWith(commit.toLowerCase())) {
+      console.error(
+        `::error title=Release commit::${resume.tag} is tagged and not finished at ${recorded.slice(0, 7)}; it is finished before any other is released, so commit ${commit} cannot be used now`,
+      );
+      process.exit(1);
+    }
+  }
   if (version) {
     const problems = resume
       ? [resumeConflict(localRecord(resume.tag)?.tags ?? [resume.tag], version)]
@@ -329,15 +393,28 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     )
       .split("\n")
       .filter(Boolean);
-    const candidate = skipGates
-      ? (shas[0] ?? null)
-      : await newestPassing(shas, async (sha) =>
-          latestByContext(await readStatuses(sha), creator),
-        );
+    const marksOf = async (sha) =>
+      latestByContext(await readStatuses(sha), creator);
+    const candidate = await chooseCandidate({
+      shas,
+      commit,
+      skipGates,
+      marksOf,
+    }).catch((err) => {
+      console.error(`::error title=Release commit::${err.message}`);
+      process.exit(1);
+    });
+    const macs =
+      candidate && !skipGates ? macsNote(await marksOf(candidate)) : null;
+    if (macs) {
+      console.error(
+        `::warning title=Release commit::${candidate.slice(0, 7)}: publisher/cross-platform is ${macs}`,
+      );
+    }
     let plan = null;
     if (!candidate) {
       console.error(
-        `No commit on main since ${newest.tag} carries a passing ${GATES.join(" and ")}; nothing to release.`,
+        `No commit on main since ${newest.tag} carries a passing ${GATES.join(", ")}; nothing to release.`,
       );
     } else {
       plan = await planWithAuthors(
@@ -376,6 +453,11 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         computed_version: plan.override?.computed ?? "",
         ...destinations(plan),
       });
+    } else if (commit) {
+      console.error(
+        `::error title=Release commit::commit ${commit} was asked for, and it ships nothing new`,
+      );
+      process.exit(1);
     } else if (version) {
       console.error(
         `::error title=Release version::version ${version} was asked for, and there is nothing to release`,

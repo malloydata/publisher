@@ -80,6 +80,38 @@ class SendsWhatTheAgentSent(unittest.TestCase):
             {"target_type": "dimension", "search_text": "brand"}])
 
 
+# A response as the server's own specs give it (retrieval/search/format.spec.ts, "a dimension target's example
+# values" and "nests matched values under their dimension").
+FLIGHTS = {"retrieval": "lexical", "warnings": [
+    'flights.origin.airport_name was picked for "airport name", but its values are not indexed for search, so the '
+    'example value "Denver" was not checked against it. Check with execute_query.'],
+    "sources": [{"source_info": {"resource_id": {"source": "flights"}}, "entities": [
+        {"entity_id": "dimension:flights:arrives_at", "name": "arrives_at", "docs": "Where it lands",
+         "matched_targets": [{"search_text": "where the flight lands"}],
+         "values": [{"value": "Chicago O'Hare (ORD)", "search_text": "Chicago"},
+                    {"value": "Denver International (DIA)", "search_text": "Denver"}]},
+        {"entity_id": "dimension:flights:origin.airport_name", "name": "origin.airport_name",
+         "matched_targets": [{"search_text": "airport name"}]}]}]}
+
+
+class TheStoredValuesOfACall(unittest.TestCase):
+    def test_a_stored_call_keeps_the_values_each_field_came_with_and_the_example_each_matched(self):
+        from boxes import measure_rules
+        kept = measure_search.call_event("q", {}, FLIGHTS, None)["rankedSummary"]
+        self.assertEqual(kept["values"], {"dimension:flights:arrives_at": [
+            ["Chicago O'Hare (ORD)", "Chicago"], ["Denver International (DIA)", "Denver"]]})
+        self.assertEqual(kept["values_not_checked"], ["dimension:flights:origin.airport_name"])
+        # Bounded, and it says how many it left out.
+        many = [{"value": "x" * 300 + str(n), "search_text": str(n)} for n in range(measure_rules.MAX_VALUES_KEPT + 2)]
+        [card] = FLIGHTS["sources"]
+        got = measure_rules.values_of({"sources": [{**card, "entities": [{**card["entities"][0], "values": many}]}]})
+        [values] = got["values"].values()
+        self.assertEqual((len(values), len(values[0][0]), got["values_cut"]),
+                         (measure_rules.MAX_VALUES_KEPT, measure_rules.MAX_VALUE_CHARS, 2))
+        self.assertEqual(got["values_clipped"], ["dimension:flights:arrives_at"])
+        self.assertNotIn("values_clipped", kept)
+
+
 class TheModeIsWhatTheAnswersSaid(unittest.TestCase):
     """Every number so far was measured with no chat model configured, and nothing said so. A check's
     search mode is read from its answers: how they were ranked, and whether the server's model picked the
@@ -88,6 +120,17 @@ class TheModeIsWhatTheAnswersSaid(unittest.TestCase):
 
     def answer(self, **kw):
         return lambda args: {**fixtures.response(fixtures.SALES, text="revenue"), "ranking": "relevance", **kw}
+
+    def test_an_answer_that_names_no_model_records_none_not_off(self):
+        # A hosted answer names no judge model; "off" would say the server ran none.
+        m = measure_search.measure(self.ITEMS, fixtures.SUBJECT, "wl-1", self.answer())
+        call = m.items[0]["event"]["tries"][0]["calls"][0]
+        self.assertIsNone(call["judge_model"])
+        self.assertNotIn("retrieval_model", call)
+        m = measure_search.measure(self.ITEMS, fixtures.SUBJECT, "wl-1",
+                                   self.answer(judge_model="off", retrieval_model="e@512"))
+        call = m.items[0]["event"]["tries"][0]["calls"][0]
+        self.assertEqual((call["judge_model"], call["retrieval_model"]), ("off", "e@512"))
 
     def test_a_check_s_mode_and_each_call_say_who_picked(self):
         none = measure_search.measure(self.ITEMS, fixtures.SUBJECT, "wl-1", self.answer(judge_model="off"))

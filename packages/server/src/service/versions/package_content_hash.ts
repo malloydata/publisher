@@ -32,8 +32,40 @@ const SKIPPED_DIRECTORIES = new Set([".git"]);
  * digest, which is always taken in sorted order.
  */
 export async function hashPackageTree(root: string): Promise<string> {
+   return (await walkPackageTree(root)).contentHash;
+}
+
+/**
+ * {@link hashPackageTree}'s value and the tree's file manifest
+ * ({@link versionFilesOf}), from one read of every file.
+ */
+export async function hashPackageTreeWithFiles(
+   root: string,
+): Promise<{ contentHash: string; files: VersionFiles }> {
+   const walked = await walkPackageTree(root);
+   return {
+      contentHash: walked.contentHash,
+      files: versionFilesOf(walked),
+   };
+}
+
+/** What one walk of a tree read: its content hash, and each entry the manifest names. */
+interface Walked {
+   contentHash: string;
+   /** Each regular file's size and sha256, by path. */
+   seen: Map<string, { size: number; sha256: string }>;
+   /** Each link, by path: never followed. */
+   links: string[];
+   /** Each entry that is no file, directory or link (a FIFO, a socket), by path. */
+   others: string[];
+}
+
+/** The walk: the content hash, and each regular file's size and sha256, by path. */
+async function walkPackageTree(root: string): Promise<Walked> {
+   const seen = new Map<string, { size: number; sha256: string }>();
+   const others: string[] = [];
    const hash = crypto.createHash("sha256");
-   const entries = await listEntries(root, "");
+   const entries = await listEntries(root, "", others);
    entries.sort((a, b) =>
       a.relative < b.relative ? -1 : a.relative > b.relative ? 1 : 0,
    );
@@ -58,21 +90,77 @@ export async function hashPackageTree(root: string): Promise<string> {
          hash.update(`link\0${relative}\0${content.target}\0`);
       } else {
          hash.update(`file\0${relative}\0${content.size}\0`);
+         // The same bytes, hashed alone for the file manifest.
+         const own = crypto.createHash("sha256");
          if (content.bytes) {
             hash.update(content.bytes);
+            own.update(content.bytes);
          } else {
             await new Promise<void>((resolve, reject) => {
                fs.createReadStream(content.absolute, {
                   highWaterMark: READ_WHOLE_MAX_BYTES,
                })
-                  .on("data", (chunk) => hash.update(chunk))
+                  .on("data", (chunk) => {
+                     hash.update(chunk);
+                     own.update(chunk);
+                  })
                   .on("end", () => resolve())
                   .on("error", reject);
             });
          }
+         seen.set(relative, { size: content.size, sha256: own.digest("hex") });
       }
    }
-   return hash.digest("hex");
+   return {
+      contentHash: hash.digest("hex"),
+      seen,
+      links: entries.filter((e) => e.kind === "link").map((e) => e.relative),
+      others,
+   };
+}
+
+/**
+ * A version's file manifest (docs/addressing-design.md §1.1): each regular
+ * file of the tree, dot files and directories skipped as a package listing
+ * skips them, by its package-relative path, size and sha256 (one
+ * `[path, size, sha256]` entry each); each link, never followed, and each
+ * entry that is no regular file (a FIFO, a socket), as refused, by path;
+ * and whether the files exceed the extract's caps.
+ */
+export interface VersionFiles {
+   files: ReadonlyMap<string, { size: number; sha256: string }>;
+   refused: ReadonlyMap<string, string>;
+   /** More files or bytes than an extract names by content: no file is named by it. */
+   overCaps?: true;
+}
+
+/** The most files a manifest names by content: the extract's cap. */
+const MANIFEST_FILE_CAP = 10_000;
+/** The most bytes a manifest names by content: the extract's cap. */
+const MANIFEST_BYTE_CAP = 4 * 1024 ** 3;
+
+/** Whether `relative` is under a dot name, which a package listing skips. */
+const dotted = (relative: string) =>
+   relative.split("/").some((part) => part.startsWith("."));
+
+/** The manifest of what the walk read: no file is opened again, and nothing throws. */
+function versionFilesOf(walked: Walked): VersionFiles {
+   const files = [...walked.seen]
+      .filter(([file]) => !dotted(file))
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+   const refused = [
+      ...walked.links
+         .filter((file) => !dotted(file))
+         .map((file) => [file, "is a link"] as const),
+      ...walked.others
+         .filter((file) => !dotted(file))
+         .map((file) => [file, "is not a regular file"] as const),
+   ].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+   const bytes = files.reduce((total, [, { size }]) => total + size, 0);
+   if (files.length > MANIFEST_FILE_CAP || bytes > MANIFEST_BYTE_CAP) {
+      return { files: new Map(), refused: new Map(), overCaps: true };
+   }
+   return { files: new Map(files), refused: new Map(refused) };
 }
 
 /** How many entries are read at once, ahead of the one being hashed. */
@@ -105,7 +193,12 @@ interface TreeEntry {
    relative: string;
 }
 
-async function listEntries(root: string, prefix: string): Promise<TreeEntry[]> {
+async function listEntries(
+   root: string,
+   prefix: string,
+   /** Filled with each entry that is no file, directory or link, which the hash skips. */
+   others: string[] = [],
+): Promise<TreeEntry[]> {
    const directory =
       prefix === "" ? root : path.join(root, ...prefix.split("/"));
    const dirents = await fs.promises.readdir(directory, {
@@ -119,9 +212,11 @@ async function listEntries(root: string, prefix: string): Promise<TreeEntry[]> {
       } else if (dirent.isDirectory()) {
          if (SKIPPED_DIRECTORIES.has(dirent.name)) continue;
          entries.push({ kind: "dir", relative });
-         entries.push(...(await listEntries(root, relative)));
+         entries.push(...(await listEntries(root, relative, others)));
       } else if (dirent.isFile()) {
          entries.push({ kind: "file", relative });
+      } else {
+         others.push(relative);
       }
    }
    return entries;

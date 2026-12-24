@@ -17,12 +17,13 @@ import { describeTurnedAwayByBroker } from "./describe_turned_away";
 const refusal = () =>
    ConnectionPoolExhaustedError.forSessions({
       connection: "dbx",
-      lane: "metadata",
+      class: "query",
+      catalogConnection: true,
       cap: 3,
       inUse: 1,
       waiting: 1,
       waitedMs: 50,
-      cause: "lane",
+      cause: "cap",
    });
 
 /** A Databricks origin whose first `refusals` statements the broker turns away. */

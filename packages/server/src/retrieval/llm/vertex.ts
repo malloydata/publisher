@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { GoogleAuth } from "google-auth-library";
-import { HttpRequestError } from "../../service/http_retry";
+import { HttpRequestError } from "../../http_retry";
 import type { RawChat, RawChatRequest } from "./chat_model";
 import { checkVectors, type EmbedChunkFn } from "./embedding_http";
 import { bareModelName, geminiGenerateBody, parseGeminiReply } from "./google";

@@ -51,7 +51,7 @@ replays (compare_rules.forecast_refusal).
 from __future__ import annotations
 
 import dataclasses
-from typing import Any
+from typing import Any, Iterable
 
 from boxes import compare_rules, values
 
@@ -115,6 +115,15 @@ def same_way(base: values.Scorecard, cand: values.Scorecard) -> str | None:
     differ = compare_rules.setting_differences(base.instrument, base.totals.get("settings"),
                                                cand.totals.get("settings")) if not diffs else []
     settings = [f"{name} (base {was!r}, candidate {now!r}: {why})" for name, was, now, why in differ]
+    # A search Scorecard names the server that answered it (its `server` setting). Across two servers, a side
+    # whose answers named no retriever is refused (compare_rules.provenance_refusal).
+    if base.instrument == "search":
+        refused = compare_rules.provenance_refusal(
+            *({"label": which, "engine": (sc.totals.get("settings") or {}).get("server"),
+               "unreported": compare_rules.unreported_provenance(sc.search_mode)}
+              for which, sc in (("base", base), ("candidate", cand))))
+        if refused:
+            return refused
     if not diffs and not settings:
         return None
     # A setting of the Scorer is fixed by scoring again; a setting of the Measurement by measuring again.
@@ -323,6 +332,11 @@ POOLED_FIELDS = ("split", "tags", "base_tries", "base_passes", "base_measured", 
                  "base_fails", "candidate_fails")
 
 
+# The version of the rule below (each side's totals and each question's tries pooled, as a Comparison stores
+# them), to be stored beside each fact it makes.
+POOL_VERSION = 1
+
+
 def side_totals(scs: list[values.Scorecard], best: str, aside: set[str] = frozenset()) -> dict[str, Any]:
     order = scs[0].statuses
     every = [v for s in scs for v in s.items if v["status"] in order and v["qid"] not in aside]
@@ -343,10 +357,11 @@ def side_totals(scs: list[values.Scorecard], best: str, aside: set[str] = frozen
 
 
 def pool(bases: list[values.Scorecard], cands: list[values.Scorecard],
-         first_pin: dict[str, str] | None = None) -> values.Comparison:
+         first_pin: dict[str, str] | None = None, gone: Iterable[str] = ()) -> values.Comparison:
     """Several Scorecards a side, paired item by item. `first_pin` is the run's
     first pin of each golden (qid -> golden_sha): an item whose golden changed
-    since is set aside, awaiting sign-off (compare_rules.changed_since_first_pin)."""
+    since is set aside, awaiting sign-off (compare_rules.changed_since_first_pin).
+    `gone`: the items whose golden can no longer be scored, set aside too."""
     if not bases or not cands:
         raise CompareRefused("Refused: a pooled comparison needs at least one scorecard on each side.")
     ids = [s.id for s in [*bases, *cands]]
@@ -389,6 +404,8 @@ def pool(bases: list[values.Scorecard], cands: list[values.Scorecard],
     def aside_why(q: str) -> str | None:
         """Set aside when any try's item or key differs from the first base try's,
         or the golden changed since the run's first pin."""
+        if q in gone:
+            return compare_rules.GOLDEN_GONE
         if q in since:
             return since[q]
         vs = [v for s in [*bases, *cands] for v in s.items if v["qid"] == q]

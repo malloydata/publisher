@@ -46,7 +46,7 @@ class RoleSkillsTest(unittest.TestCase):
             probe = (
                 "import json, pathlib, shutil, agent_harness as h\n"
                 "out = {}\n"
-                "for role in ('analysis', 'modeling'):\n"
+                "for role in ('analysis',):\n"
                 "    m = h.default_manifest(role, h.HERE_REPO)\n"
                 "    names = h.manifest_skills(m, h.HERE_REPO)\n"
                 "    work = h.build_workspace(names, h.skills_roots(), None)\n"
@@ -59,7 +59,7 @@ class RoleSkillsTest(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             got = json.loads(r.stdout.strip().splitlines()[-1])
             shipped = agent_harness.shipped_role_skills()
-            for role in ("analysis", "modeling"):
+            for role in ("analysis",):
                 self.assertEqual(got[role]["manifest"], f"publisher-local#{role}")
                 self.assertEqual(got[role]["skills"], shipped[f"publisher-local#{role}"])
                 self.assertTrue(set(got[role]["skills"]) <= set(got[role]["installed"]))

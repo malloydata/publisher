@@ -6,8 +6,9 @@ import { ConnectionRepository } from "./ConnectionRepository";
 import type { CatalogDriver } from "../catalog_driver";
 import { EnvironmentRepository } from "./EnvironmentRepository";
 import { applyEnvironmentChange } from "./environment_change";
-import { IncrementalLedgerRepository } from "./IncrementalLedgerRepository";
 import { StorageDestinationRepository } from "./StorageDestinationRepository";
+import { SyncRepository } from "./SyncRepository";
+import { MaterializationTargetRepository } from "./MaterializationTargetRepository";
 import { MaterializationRepository } from "./MaterializationRepository";
 import type { RunLeasePolicy } from "./run_lease";
 import { PackageRepository } from "./PackageRepository";
@@ -31,9 +32,10 @@ export function createDuckDBRepository(
    const versions = new VersionRepository(db);
    const contracts = new VersionContractRepository(db);
    const connections = new ConnectionRepository(db);
+   const syncs = new SyncRepository(db);
    const destinations = new StorageDestinationRepository(db);
    const materializations = new MaterializationRepository(db, lease);
-   const ledger = new IncrementalLedgerRepository(db);
+   const targets = new MaterializationTargetRepository(db);
    const history = new RunHistoryCache();
 
    /**
@@ -75,7 +77,15 @@ export function createDuckDBRepository(
       deleteEnvironment: (id, within) =>
          writing(() => environments.deleteEnvironmentCascade(id, within)),
       applyEnvironmentChange: (environmentId, change) =>
-         writing(() => applyEnvironmentChange(db, environmentId, change)),
+         writing(
+            () => applyEnvironmentChange(db, environmentId, change),
+            // Syncs hold no run history; only a change carrying more drops it.
+            change.description === undefined &&
+               change.connections === undefined &&
+               change.storageDestinations === undefined
+               ? () => undefined
+               : undefined,
+         ),
       ensurePackage: (environmentId, name) =>
          writing(() => packages.ensurePackage(environmentId, name)),
 
@@ -90,14 +100,8 @@ export function createDuckDBRepository(
          writing(() => versions.deletePackage(id, within)),
       setPackageDescription: (environmentId, name, description) =>
          packages.setPackageDescription(environmentId, name, description),
-      async hasPackageRunState(environmentId, packageName) {
-         return (
-            (await materializations.hasAnyForPackage(
-               environmentId,
-               packageName,
-            )) || (await ledger.hasAnyForPackage(environmentId, packageName))
-         );
-      },
+      hasPackageRunState: (environmentId, packageName) =>
+         materializations.hasAnyForPackage(environmentId, packageName),
 
       listVersions: (environmentId, packageName) =>
          versions.list(environmentId, packageName),
@@ -158,6 +162,15 @@ export function createDuckDBRepository(
          contracts.delete(environmentId, packageName, versionId),
       markVersionHostOwned: (environmentId, packageName, versionId) =>
          versions.markHostOwned(environmentId, packageName, versionId),
+      setVersionFiles: (environmentId, packageName, versionId, fileManifest) =>
+         writing(() =>
+            versions.setFiles(
+               environmentId,
+               packageName,
+               versionId,
+               fileManifest,
+            ),
+         ),
       setVersionRestoreStatus: (
          environmentId,
          packageName,
@@ -205,6 +218,11 @@ export function createDuckDBRepository(
       deleteConnection: (id) => connections.deleteConnection(id),
       deleteConnections: (ids) => connections.deleteConnections(ids),
 
+      listSyncs: (environmentId) => syncs.list(environmentId),
+      listSyncNames: (environmentId) => syncs.listNames(environmentId),
+      getSync: (environmentId, name) => syncs.get(environmentId, name),
+      updateSyncs: (environment, decide) => syncs.update(environment, decide),
+
       listStorageDestinations: (environmentId) =>
          destinations.list(environmentId),
       getStorageDestinationByName: (environmentId, name) =>
@@ -233,6 +251,8 @@ export function createDuckDBRepository(
             packageName,
             version,
          ),
+      newestMaterializationHostFence: (environmentId, packageName) =>
+         materializations.newestHostFence(environmentId, packageName),
       getMaterializationById: (id) => materializations.getById(id),
       getActiveMaterialization: (environmentId, packageName, lockVersion) =>
          materializations.getActive(environmentId, packageName, lockVersion),
@@ -259,9 +279,15 @@ export function createDuckDBRepository(
             () => materializations.update(id, updates),
             (run) => run,
          ),
-      updateMaterializationFrom: (id, updates, fromStatuses) =>
+      updateMaterializationFrom: (id, updates, fromStatuses, whileLatest) =>
          writing(
-            () => materializations.updateFrom(id, updates, fromStatuses),
+            () =>
+               materializations.updateFrom(
+                  id,
+                  updates,
+                  fromStatuses,
+                  whileLatest,
+               ),
             // Null: the status was another, and nothing was written.
             (run) => run ?? undefined,
          ),
@@ -270,11 +296,13 @@ export function createDuckDBRepository(
       renewMaterializationLease: (id) => materializations.renewLease(id),
       deleteMaterialization: (id) =>
          writing(() => materializations.deleteById(id)),
-
-      getIncrementalLedgerEntry: (environmentId, table) =>
-         ledger.get(environmentId, table),
-      upsertIncrementalLedgerEntry: (entry) => ledger.upsert(entry),
-      deleteIncrementalLedgerEntry: (environmentId, table) =>
-         ledger.deleteEntry(environmentId, table),
+      // A target's row is not part of the run history the cache folds.
+      writeMaterializationTarget: (write) => targets.write(write),
+      writeMaterializationTargets: (writes) => targets.writeAll(writes),
+      listMaterializationTargets: (id) => targets.listByRun(id),
+      findSwappedMaterializationTarget: (query) => targets.findSwapped(query),
+      listOwingMaterializationTargets: (query) => targets.listOwing(query),
+      writeMaterializationTargetHandles: (key, handles) =>
+         targets.writeHandles(key, handles),
    };
 }

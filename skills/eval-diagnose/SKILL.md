@@ -1,6 +1,6 @@
 ---
 name: eval-diagnose
-description: 'Diagnose why a scored answer failed and who owns the fix, then cluster the failures by shared root cause. Walk dataset, agent-call, get_context/model, get_context/retrieval, construction, then model-definition. Write issue events to findings.jsonl in the run folder, linked by traceId, one per cluster. Use after eval-answer, when triaging a run, or before changing a model. Does not edit the model (eval-improve).'
+description: 'Find why a scored answer failed and who owns the fix, then group failures by shared cause. Use after eval-answer, when triaging a run, or before changing a model. Does not edit the model (eval-improve).'
 ---
 
 # Diagnose One Answer
@@ -261,7 +261,7 @@ trace row. The first row that holds decides.
 | Cause | Recognised by | Owner |
 |---|---|---|
 | `copy_gives_another_answer` | it came back only on a published source built on the route's source, where the route's query gives another value | model |
-| `server_cut` | the trace says the server's model picked it, and the response left it out (`later_source`, `target_limit`) | retrieval |
+| `server_cut` | the trace says the server's model picked it, and the response left it out (`left_out`) | retrieval |
 | `needs_absence` | the route's query tests a joined field for null, and it is the field missing | model |
 | `not_indexed` | a target asked for it, and a sentence of its doc is not in the index: the trace reports it, or no model is configured and the sentence holds a rule word | model |
 | `sibling_won` | a target asked for it, and a field of the same name on another source was served | model |
@@ -270,6 +270,7 @@ trace row. The first row that holds decides.
 | `asked_other_kind` | no target of its kind asked for it, and a target of the other kind (a measure, for a dimension) whose words share its name returned nothing the route reads | model |
 | `never_asked` | no target asked for it. When a field of its source was served for the target it ranked best under, it goes with that field, and the model owns it. With none, whoever chose the searches does | model, else agent-skill or dataset |
 | `no_trace` | the server sent no trace: a target of its kind was sent and it did not come back | model |
+| `value_not_returned` | read apart from the rows above, on any try: the route's query filters the field on a stored value, the field came back for a search that carried a value to look for, and that stored value did not | model |
 
 "A target asked for it" means its words hold every word of the field's name
 (kept among its candidates or not), or the field ranked in its first ten with
@@ -278,8 +279,10 @@ first. A response's `warnings` are quoted as evidence and decide no cause.
 
 The script reads names and ranks, not meaning. Before an edit is aimed, settle
 what it cannot: whether two fields always go together (`never_asked`),
-whether a target of another kind meant this field (`asked_other_kind`), and
-whether a field under another name means the same (`sibling_won`). The fix for
+whether a target of another kind meant this field (`asked_other_kind`),
+whether a field under another name means the same (`sibling_won`), and whether
+the searched words mean the stored value and the model has a readable name for
+it (`value_not_returned`). The fix for
 each cause is in eval-improve, "The fix for each cause of a search miss".
 
 ### Construction (only after sufficiency)
@@ -308,7 +311,7 @@ what sent the agent the wrong way, and quote it.
 
 | Code | When | Owner |
 |---|---|---|
-| `WRONG-DEFINITION` | the entity was found and used, and its definition or the data behind it is wrong (bad grain, wrong join key, inverted filter), or its doc makes a factual claim the data contradicts (a population statement, a grain claim) | model |
+| `WRONG-DEFINITION` | the entity was found and used, and its definition or the data behind it is wrong (bad grain, wrong join key, inverted filter), or its doc makes a factual claim the data contradicts (a population statement, a grain claim). `diagnose.py` also files one itself for each field that an agent checking a golden reported as wrong, with no probe, so its sufficiency is `unknown` | model |
 | `OVERFIT` | a kept edit fits only the question it was aimed at: a sibling question (same pattern, another family) fails at the final check, for example a `summer_sales_2025` view while "summer sales in 2024" stays wrong | model: replace the canned view with reusable pieces |
 
 A false doc is a wrong definition even when the field computes correctly. Probe

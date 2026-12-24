@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * `#@ persist` on a top-level `query:`, through the real package path (load,
+ * `#(materialize)` on a top-level `query:`, through the real package path (load,
  * build, bind, query). With PUBLISHER_MATERIALIZE on, a persisted query's
  * table answers exactly the shapes that call it (REST and MCP `queryName`, a
  * report naming it, `run: q`, `run: q -> { … }`), equal to live: its rows, and
@@ -19,8 +19,8 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { unrecordedAudit } from "../../../src/service/access_record";
-import { QueryPrivileges } from "../../../src/service/model_query_request";
+import { unrecordedAudit } from "../../../src/service/governance/access_record";
+import { QueryPrivileges } from "../../../src/service/query/model_query_request";
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import { startMetricsHarness } from "../../../src/test_helpers/metrics_harness";
 import { resetMaterializationTelemetryForTesting } from "../../../src/materialization_metrics";
@@ -65,31 +65,31 @@ source: fl is ${TABLE} extend {
 }
 
 # bar_chart
-#@ persist
+#(materialize)
 query: by_carrier is fl -> { group_by: carrier; aggregate: n, dist; order_by: dist desc }
 
-#@ persist
+#(materialize)
 query: by_carrier_database is fl -> { group_by: carrier; aggregate: n, dist; order_by: dist desc, carrier }
 
-#@ persist
+#(materialize)
 query: top is fl -> { group_by: carrier; aggregate: n; order_by: n desc, carrier; limit: 2 }
 
-#@ persist
+#(materialize)
 query: by_month is fl -> { group_by: m is ts.month; aggregate: n; order_by: m }
 
-#@ persist
+#(materialize)
 query: by_month_dist is fl -> { group_by: m is ts.month; aggregate: n, dist; order_by: m }
 
-#@ persist
+#(materialize)
 query: listing is fl -> { select: id, carrier, tenant; order_by: id }
 
-#@ persist
+#(materialize)
 query: flagged is fl -> { group_by: carrier; aggregate: busy is n > 1; order_by: carrier }
 
-#@ persist
+#(materialize)
 query: two_stage is fl -> { group_by: carrier, tenant; aggregate: n } -> { group_by: carrier; aggregate: tenants is count(); order_by: carrier }
 
-#@ persist
+#(materialize)
 query: nested is fl -> {
   group_by: carrier
   aggregate: dist
@@ -97,19 +97,19 @@ query: nested is fl -> {
   order_by: carrier
 }
 
-#@ persist
+#(materialize)
 query: select_nest is fl -> { group_by: carrier; nest: rows is { select: tenant } }
 
-#@ persist
+#(materialize)
 query: with_dupes is fl -> { select: carrier, tenant; order_by: carrier, tenant }
 
-#@ persist
+#(materialize)
 query: having_only is fl -> { aggregate: n; having: n > 100 }
 
-#@ persist
+#(materialize)
 query: totals is fl -> { aggregate: n, dist }
 
-#@ persist
+#(materialize)
 query: null_flag is fl -> { group_by: carrier; aggregate: big is d.sum() { where: d > 1000 } > 1; order_by: carrier }
 
 query: over_by_carrier is by_carrier -> { aggregate: total is dist.sum() }
@@ -121,10 +121,10 @@ query: fl_q is fl -> { group_by: carrier; aggregate: c is count() }
 #(access_filter) tenant = $TENANT
 source: ops is ${GATED_TABLE} extend { measure: n is count() }
 
-#@ persist
+#(materialize)
 query: ops_by_tenant is ops -> { group_by: tenant, carrier; aggregate: n; order_by: tenant, carrier }
 
-#@ persist
+#(materialize)
 query: ops_by_carrier is ops -> { group_by: carrier; aggregate: n }
 `;
 
@@ -136,10 +136,10 @@ import "m.malloy"
 /** A query declared in another file than its (ungated) source, and one over a gated source. */
 const OTHER_FILE = `import "m.malloy"
 
-#@ persist
+#(materialize)
 query: elsewhere is fl -> { group_by: tenant; aggregate: n; order_by: tenant }
 
-#@ persist
+#(materialize)
 query: elsewhere_gated is ops -> { group_by: tenant; aggregate: n }
 `;
 
@@ -147,17 +147,17 @@ query: elsewhere_gated is ops -> { group_by: tenant; aggregate: n }
  * A query over an inline run target, in a model with no gate (a governed
  * model refuses a run target with no name, live or served).
  */
-const INLINE = `#@ persist
+const INLINE = `#(materialize)
 query: inline_target is ${TABLE} -> { group_by: tenant; aggregate: c is count(); order_by: tenant }
 
 source: vs is ${TABLE} extend {
   measure: c is count()
-  #@ persist
+  #(materialize)
   view: by_tenant is { group_by: tenant; aggregate: c; order_by: tenant desc }
 }
 
 // Each result differs from the others, so no two share a table address.
-#@ persist
+#(materialize)
 query: vq is vs -> { group_by: tenant; aggregate: c; order_by: c desc, tenant }
 
 query: vs_q is vs -> { group_by: tenant; aggregate: c }
@@ -366,7 +366,7 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
          ].sort(),
       );
       const notBuilt = fixture.warnings
-         .filter((w) => w.code === "persist-query-not-built")
+         .filter((w) => w.code === "materialize-query-not-built")
          .map((w) => w.subject)
          .sort();
       expect(notBuilt).toEqual([
@@ -376,7 +376,7 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
          "ops_by_tenant",
          "select_nest",
       ]);
-      // Never the source warning a persisted query once raised.
+      // Never a source's warning.
       expect(
          fixture.warnings.some((w) => w.code === "persist-not-materializable"),
       ).toBe(false);

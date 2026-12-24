@@ -18,6 +18,7 @@
 import { describe, expect, it } from "bun:test";
 import { tableNamesFoldCase } from "./domain/storage_table_path";
 import { dialectsWith } from "./domain/dialect";
+import { recordedTableKey } from "./domain/physical_table";
 import {
    incrementalPolicyRejections,
    incrementalUnbuildableReason,
@@ -36,9 +37,9 @@ import {
    planSourceRefresh,
    type IncrementalRunContext,
 } from "./run/incremental_build";
-import { sqlOf } from "../dialects/sql";
+import { sqlOf } from "./run/sql";
 
-import { ownedElsewhere } from "./run/table_ownership";
+import { markedElsewhere } from "./run/table_ownership";
 import { persistStoredColumnsOf } from "./serve/bind";
 import { bigIntegerReadOf, liveKeepsBigIntegers } from "./stored_column_types";
 
@@ -145,9 +146,7 @@ async function probesServerVersion(dialect: string): Promise<boolean> {
       reseed: false,
       now: new Date("2024-07-01T00:00:00Z"),
       declarations: {},
-      ledger: {
-         getIncrementalLedgerEntry: async () => MERGE_LEDGER,
-      },
+      boundLedger: new Map([[recordedTableKey(MERGE_LINEAGE), MERGE_LEDGER]]),
    } as unknown as IncrementalRunContext;
    try {
       await planSourceRefresh({
@@ -302,7 +301,7 @@ function databaseCast(dialect: string, nativeType: string): string | null {
 
 async function ownershipProbed(dialect: string): Promise<boolean> {
    let ran = false;
-   await ownedElsewhere(
+   await markedElsewhere(
       {
          dialect,
          segments: (name) => ["sch", name],

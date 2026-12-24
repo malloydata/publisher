@@ -89,6 +89,7 @@
 import { existsSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "fs";
 import os from "os";
 import path from "path";
+import { Client } from "pg";
 import { Rest } from "./rest";
 import { log, sleep } from "./util";
 
@@ -102,6 +103,7 @@ import {
    type Scenario,
    type ScenarioContext,
    type SourceTable,
+   type StoreLocation,
 } from "../scenarios/framework";
 
 interface Col {
@@ -329,7 +331,12 @@ type Step =
    | { kind: "store"; label: string; sql: string }
    /** `## Rows <label>`: read the stopped store with SQL, compared to Expect:. */
    | { kind: "rows"; label: string; sql: string; expect: Table }
-   | { kind: "ledger"; expect?: Table; count?: number | "all" }
+   | {
+        kind: "ledger";
+        expect?: Table;
+        /** A row total, or `all` less `fewer` of this build's migrations. */
+        count?: number | { all: true; fewer: number };
+     }
    | { kind: "move" }
    | {
         /** `## Version <pkg>@<x.y.z>`: publish an immutable version. */
@@ -1285,21 +1292,23 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                   );
                }
             }
-            // `all`: as many rows as this build has migrations, so a scenario
-            // does not need editing each time a migration is added.
-            const count: number | "all" | undefined =
+            // `all`: as many rows as this build has migrations, and `all - n`
+            // that many fewer, so a scenario does not need editing each time a
+            // migration is added.
+            const relative = countKey?.trim().match(/^all(?:\s*-\s*(\d+))?$/);
+            const count: number | { all: true; fewer: number } | undefined =
                countKey === undefined
                   ? undefined
-                  : countKey.trim() === "all"
-                    ? "all"
+                  : relative
+                    ? { all: true, fewer: Number(relative[1] ?? 0) }
                     : Number(countKey);
             if (
                count !== undefined &&
-               count !== "all" &&
+               typeof count === "number" &&
                !Number.isInteger(count)
             ) {
                throw new Error(
-                  `## ${sec.header}: count: must be a whole number or \`all\``,
+                  `## ${sec.header}: count: must be a whole number, \`all\` or \`all - <n>\``,
                );
             }
             steps.push({ kind: "ledger", expect, count });
@@ -2086,12 +2095,58 @@ interface OrchestratedBody {
          materializedTableId: string;
          physicalTableName: string;
          realization: string;
+         generation: number;
       }[];
       referenceManifest?: {
          sourceEntityId: string;
          physicalTableName: string;
          connectionName?: string;
       }[];
+   };
+}
+
+/**
+ * The generations this harness has handed out, per server, package and
+ * address: a host never mints one twice, whether or not its build committed.
+ */
+const mintedGenerations = new Map<string, number>();
+
+/**
+ * Mints each address's generation as a host does (every build instruction
+ * names one): one past the newest it knows there, from every run's manifest
+ * entries on the server and every generation this harness already handed out.
+ */
+async function generationMinter(
+   rest: Rest,
+   pkg: string,
+): Promise<(address: string) => number> {
+   const known = new Map<string, number>();
+   const note = (address: string, generation: unknown) => {
+      if (
+         typeof generation === "number" &&
+         generation > (known.get(address) ?? 0)
+      ) {
+         known.set(address, generation);
+      }
+   };
+   for (const run of await rest.listMaterializations(pkg)) {
+      const entries =
+         (
+            run.manifest as
+               | { entries?: Record<string, { generation?: unknown }> }
+               | undefined
+         )?.entries ?? {};
+      for (const [address, entry] of Object.entries(entries)) {
+         note(address, entry?.generation);
+      }
+   }
+   return (address) => {
+      const key = `${rest.baseUrl}|${rest.env}|${pkg}|${address}`;
+      note(address, mintedGenerations.get(key));
+      const next = (known.get(address) ?? 0) + 1;
+      known.set(address, next);
+      mintedGenerations.set(key, next);
+      return next;
    };
 }
 
@@ -2121,6 +2176,7 @@ async function buildOrchestratedBody(
    reuseEids: Map<string, UpstreamReuse>;
 }> {
    const eids = await rest.sourceEntityIds(step.pkg);
+   const mint = await generationMinter(rest, step.pkg);
    const failedEids = new Set<string>();
    const reuseEids = new Map<string, UpstreamReuse>();
    const sources = step.sources.map((s) => {
@@ -2137,6 +2193,7 @@ async function buildOrchestratedBody(
          materializedTableId: `mt-${s.name}`,
          physicalTableName: s.name,
          realization: "COPY",
+         generation: mint(eid),
       };
    });
    const referenceManifest: {
@@ -3313,53 +3370,42 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
             case "store": {
                if (ctx.isRunning(activeName)) {
                   throw new Error(
-                     `## Store ${step.label}: the publisher is running and holds publisher.db; add ## Stop before it`,
+                     `## Store ${step.label}: the publisher is running and holds its store; add ## Stop before it`,
                   );
                }
-               await withStore(ctx.storePathOf(activeName), (c) =>
-                  c.run(step.sql),
-               );
+               await onStore(ctx.storeOf(activeName), step.sql);
                break;
             }
             case "rows": {
                if (ctx.isRunning(activeName)) {
                   throw new Error(
-                     `## Rows ${step.label}: the publisher is running and holds publisher.db; add ## Stop before it`,
+                     `## Rows ${step.label}: the publisher is running and holds its store; add ## Stop before it`,
                   );
                }
                // Read-only, so a statement that writes after its SELECT is
-               // refused by DuckDB rather than changing the fixture.
-               const rows = await withStore(
-                  ctx.storePathOf(activeName),
-                  async (c) =>
-                     (
-                        await c.runAndReadAll(step.sql)
-                     ).getRowObjectsJS() as Record<string, unknown>[],
-                  { readOnly: true },
-               );
+               // refused by the database rather than changing the fixture.
+               const rows = await onStore(ctx.storeOf(activeName), step.sql, {
+                  readOnly: true,
+               });
                compareRows(assert, `rows ${step.label}`, step.expect, rows);
                break;
             }
             case "ledger": {
                if (ctx.isRunning(activeName)) {
                   throw new Error(
-                     "## Ledger: the publisher is running and holds publisher.db; add ## Stop before it",
+                     "## Ledger: the publisher is running and holds its store; add ## Stop before it",
                   );
                }
-               const rows = await withStore(
-                  ctx.storePathOf(activeName),
-                  async (c) =>
-                     (
-                        await c.runAndReadAll(
-                           "SELECT version, name, checksum, compatible_with_prior FROM schema_migrations ORDER BY version",
-                        )
-                     ).getRowObjectsJS() as Array<{
-                        version: number;
-                        name: string;
-                        checksum: string;
-                        compatible_with_prior: boolean;
-                     }>,
-               );
+               const rows = (await onStore(
+                  ctx.storeOf(activeName),
+                  "SELECT version, name, checksum, compatible_with_prior FROM schema_migrations ORDER BY version",
+                  { readOnly: true },
+               )) as Array<{
+                  version: number;
+                  name: string;
+                  checksum: string;
+                  compatible_with_prior: boolean;
+               }>;
                log.info(
                   `ledger:\n${rows
                      .map(
@@ -3370,9 +3416,10 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                );
                if (step.count !== undefined) {
                   const want =
-                     step.count === "all"
-                        ? Object.keys(await releaseChecksums()).length
-                        : step.count;
+                     typeof step.count === "number"
+                        ? step.count
+                        : Object.keys(await releaseChecksums()).length -
+                          step.count.fewer;
                   assert.eq("ledger: rows", rows.length, want);
                }
                if (step.expect) {
@@ -3603,20 +3650,33 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
    };
 }
 
-/** Open a stopped publisher's publisher.db, run `fn`, and close it. */
-async function withStore<T>(
-   dbPath: string,
-   fn: (c: import("@duckdb/node-api").DuckDBConnection) => Promise<T>,
+/** Run `sql` on a stopped publisher's store and return the rows it answers. */
+async function onStore(
+   store: StoreLocation,
+   sql: string,
    { readOnly = false }: { readOnly?: boolean } = {},
-): Promise<T> {
+): Promise<Record<string, unknown>[]> {
+   if ("url" in store) {
+      const client = new Client({
+         connectionString: store.url,
+         options: readOnly ? "-c default_transaction_read_only=on" : undefined,
+      });
+      await client.connect();
+      try {
+         return (await client.query(sql)).rows as Record<string, unknown>[];
+      } finally {
+         await client.end();
+      }
+   }
    const { DuckDBInstance } = await import("@duckdb/node-api");
    const instance = await DuckDBInstance.create(
-      dbPath,
+      store.path,
       readOnly ? { access_mode: "READ_ONLY" } : undefined,
    );
    const connection = await instance.connect();
    try {
-      return await fn(connection);
+      const read = await connection.runAndReadAll(sql);
+      return read.getRowObjectsJS() as Record<string, unknown>[];
    } finally {
       connection.closeSync();
       instance.closeSync();

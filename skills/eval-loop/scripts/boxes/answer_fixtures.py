@@ -101,7 +101,7 @@ def finish(d: pathlib.Path, set_dir: pathlib.Path, model: str) -> pathlib.Path:
     """The old path: rebuild the run with run_baseline.py (no model call),
     then pin the model it answered from, as a real run records it."""
     with contextlib.redirect_stdout(io.StringIO()):
-        code = rb.main(["--set", str(set_dir), "--out", str(d), "--no-coverage",
+        code = rb.main(["--set", str(set_dir), "--out", str(d),
                         "--environment", "e", "--package", "p", "--rebuild",
                         # A closed port: the rebuild asks the server what it serves, and
                         # eval.toml's default port may be a real server.

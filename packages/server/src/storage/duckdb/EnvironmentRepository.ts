@@ -38,9 +38,9 @@ export class EnvironmentRepository {
       environment: Omit<
          EnvironmentRecord,
          "id" | "createdAt" | "updatedAt" | "revision"
-      >,
+      > & { id?: string },
    ): Promise<EnvironmentRecord> {
-      const id = newId();
+      const id = environment.id ?? newId();
       const now = new Date();
 
       try {
@@ -128,14 +128,16 @@ export class EnvironmentRepository {
       within?: (tx: CatalogQueries) => Promise<void>,
    ): Promise<void> {
       await this.db.transaction(async (tx) => {
-         // The secrets its connections and destinations own go with them.
+         // The secrets its connections, destinations and syncs own go with them.
          await deleteEnvironmentSecrets(tx, "connections", id);
+         await deleteEnvironmentSecrets(tx, "syncs", id);
          await deleteEnvironmentSecrets(tx, "storage_destinations", id);
          for (const table of [
             "version_contracts",
-            "incremental_ledger",
+            "materialization_targets",
             "materializations",
             "connections",
+            "syncs",
             "storage_destinations",
             "versions",
             "packages",

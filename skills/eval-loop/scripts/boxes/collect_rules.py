@@ -1,7 +1,7 @@
 """Collect's rules: what counts as a question, which questions are one
 question, the sample, and which group a question goes in. Stdlib only.
 
-Each rule is defined here once. sample_logs.py, derive_keys.py, build_set.py,
+Each rule is defined here once. sample_logs.py, derive_keys.py,
 set_audit.py, set_store.py, workload_from_logs.py and record.py ask these
 functions; none keeps a copy. Collect never looks at a golden.
 
@@ -255,3 +255,94 @@ def kind_of(text: str) -> str:
 SAMPLE_SIZE = 20
 # The window R sample-logs pick reads when no --since is given, in days.
 WINDOW_DAYS = 7
+
+
+# ---- The newest row of a revisioned table ----
+# A case, a golden, a review and the set's settings are stored again with a higher revision when they
+# change, and every revision is kept. The row that counts is the highest revision; on a tie the row written
+# later. One rule for every reader: a pulled set (set_store.py), the resume, and the stored `latest` mark.
+LATEST_VERSION = 1
+
+
+def revision(r: dict) -> int:
+    """A stored row's revision as a number; 0 when it holds none, or one that is not a number."""
+    try:
+        return int(r.get("revision") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def latest(rows: Iterable[dict], keys: tuple[str, ...] = ("target", "qid")) -> dict[tuple, dict]:
+    """The highest revision per key. On a tie the row written later (`at`,
+    when both rows carry one) wins, else the row read later, so the order
+    rows were loaded in does not decide between two contents
+    (history_model.raw_sql reads the same way)."""
+    out: dict[tuple, dict] = {}
+    for r in rows:
+        k = tuple(str(r.get(c) or "") for c in keys)
+        prev = out.get(k)
+        if prev is None or revision(r) > revision(prev):
+            out[k] = r
+        elif revision(r) == revision(prev):
+            a, b = str(r.get("at") or ""), str(prev.get("at") or "")
+            if not (a and b) or a >= b:
+                out[k] = r
+    return out
+
+
+def newest_of_revision(rows: Iterable[dict]) -> list[dict]:
+    """One row a question and revision: the one written last (`at`), else the one read last."""
+    out: dict[tuple[str, str, str], dict] = {}
+    for r in rows:
+        k = (str(r.get("target") or ""), str(r.get("qid") or ""), str(r.get("revision") or ""))
+        if k not in out or str(r.get("at") or "") >= str(out[k].get("at") or ""):
+            out[k] = r
+    return list(out.values())
+
+
+# ---- The set over time ----
+SET_EVENTS_VERSION = 1
+SET_EVENTS = ("added", "retired", "selected_again", "golden_revised", "golden_accepted", "golden_rejected")
+
+
+def set_events(cases: Iterable[dict], goldens: Iterable[dict], reviews: Iterable[dict]) -> list[dict]:
+    """What happened to one target's set, counted by day (UTC), workflow run
+    and kind (SET_EVENTS), oldest first: questions `added` (their first
+    revision, by `source`), `retired` and `selected_again` (a later revision
+    whose state differs from the one before it), goldens stored again with a
+    higher revision (`golden_revised`), and a person's reviews (the newest
+    review of each golden revision: `golden_accepted`, or `golden_rejected`).
+    `cases`, `goldens` and `reviews` are the stored rows of each revision. A
+    revision stored with two contents (the key holds the content's hash) is
+    counted once: the content written last at it."""
+    n: dict[tuple[str, str, str, str], int] = {}
+    cases = newest_of_revision(cases)
+    goldens = newest_of_revision(goldens)
+
+    def count(at: object, run: object, what: str, source: object = "") -> None:
+        key = (str(at or "")[:10], str(run or ""), what, str(source or ""))
+        n[key] = n.get(key, 0) + 1
+    by_q: dict[str, list[dict]] = {}
+    for c in cases:
+        by_q.setdefault(str(c["qid"]), []).append(c)
+    for rows in by_q.values():
+        before = None
+        for c in sorted(rows, key=revision):
+            state = c.get("state") or None
+            if c.get("revision") in (None, "") or revision(c) == 1:
+                count(c.get("at"), c.get("workflow_run_id"), "added", c.get("source"))
+            elif state != before:
+                count(c.get("at"), c.get("workflow_run_id"), "retired" if state == "retired" else "selected_again")
+            before = state
+    for g in goldens:
+        if g.get("revision") not in (None, "") and revision(g) > 1:
+            count(g.get("at"), g.get("workflow_run_id"), "golden_revised")
+    newest: dict[tuple[str, str], dict] = {}
+    for r in reviews:
+        k = (str(r["qid"]), str(r.get("revision") or ""))
+        if k not in newest or str(r.get("at") or "") > str(newest[k].get("at") or ""):
+            newest[k] = r
+    for r in newest.values():
+        count(r.get("at"), r.get("workflow_run_id"), "golden_accepted" if r.get("decision") == "accept" else "golden_rejected")
+    return [{"on_day": day, "workflow_run_id": run or None, "what": what, "source": source or None, "n": k}
+            for (day, run, what, source), k in sorted(n.items())]

@@ -80,7 +80,7 @@ source: orders is duckdb.table('orders.parquet') extend {
 ```
 
 - **A source may declare more than one annotation on a route; repeats AND together.** `#(access_filter) region = $REGION` and a second `#(access_filter) org_id in $GROUPS` on the same source both apply, and a caller must satisfy every one of them. `or` is still refused by the grammar, so there is still no way to admit-if-either inside a single gate — see [OR semantics](#or-semantics) for the two-sources alternative.
-- **Both only gate from the `source:` line.** The same annotation on a `dimension:`/`measure:`/`join_*:`/`view:` line inside the source, or on a top-level `query:`, is never enforced from there — it fails the load naming the position instead of silently protecting nothing. See [Enforcement](#enforcement).
+- **Both only gate from the `source:` line.** The same annotation on a `dimension:`/`measure:`/`join_*:`/`view:` line inside the source, or on a top-level `query:`, is never enforced from there — it fails the load naming the position instead of silently protecting nothing. So does one written inside a view's or query's stages (before `group_by:`, `nest:` and the like) or before a `run:` statement, as `authorize-invalid` or `access-filter-invalid` with its line. See [Enforcement](#enforcement).
 - A source with no annotation of its own or inherited is **unrestricted**.
 
 > **`##(access_filter)` (file-level) is deprecated and refused at load.** An earlier version of this
@@ -292,7 +292,7 @@ stale between rebuilds is the row DATA the gate filters on: a row whose access d
 it changed owner) keeps serving to its former owner until the source rebuilds. See
 [materialization.md](materialization.md#the-freshness-contract-for-a-gated-database-table)
 for the full contract and how to bound that staleness. The same bar admits
-a `#(materialize)` source (or a legacy `#@ persist` one) whose own gate is a row filter, an
+a `#(materialize)` source whose own gate is a row filter, an
 `#(authorize)` lock (its own or one it inherits from a source it derives from or extends), or both.
 Its table, in the author's warehouse, holds every caller's rows, and the gate is grafted and proven
 on each read through Publisher, exactly as on live. A row filter the source inherits, a gate reached
@@ -321,6 +321,10 @@ source: orders_summary is orders_raw -> {
   aggregate: total is amount.sum()
 } extend {}
 ```
+
+### Warehouse-side policies and stored tables
+
+A gate here is evaluated per request against a stored table as against the warehouse. A policy the warehouse enforces by principal is not. The principal a connection runs as is not part of a stored table's identity, so one stored table serves every principal on the connection, built with what its first builder could see. A connection whose principals see different rows (warehouse row-level security, masking policies, authorized views) must not use stored tables, or must be split into one connection per visibility class. See [materialization.md](materialization.md#one-stored-table-serves-every-principal-on-a-connection).
 
 ## The `#(authorize)` lock
 

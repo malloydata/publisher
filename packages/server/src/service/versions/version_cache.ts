@@ -2,11 +2,17 @@
 // SPDX-License-Identifier: MIT
 
 import { PackageLoadTimeoutError } from "../../errors";
+import { locks } from "../locks";
+import {
+   VersionSlot,
+   type NotLoadedCause,
+   type VersionSlotEvent,
+} from "../environment/version_slot";
 import {
    outsideAnyLoad,
    waitUnlessAborted,
    withPackageLoadDeadline,
-} from "../package_load_deadline";
+} from "../sessions/package_load_deadline";
 
 /**
  * A load that finished after its version was evicted. Its result was
@@ -22,26 +28,21 @@ export class VersionEvictedDuringLoadError extends Error {
    }
 }
 
-/**
- * Why a version this cache does not hold is not loaded, when something other
- * than "never asked for" explains it: its last load failed, or it was taken
- * out of the cache under memory pressure, or because a rebind of its binding
- * failed. Held until the version next loads (or is put), so `/status` can
- * tell a version that will load on demand from one that cannot.
- */
-export type NotLoadedCause =
-   | { kind: "load_failed"; error: unknown }
-   | { kind: "memory_unloaded" }
-   | { kind: "bind_failed"; error: unknown };
+export type { NotLoadedCause } from "../environment/version_slot";
 
 /** An unload's cause, for {@link VersionCache.evict} and {@link VersionCache.detach}. */
 export type UnloadCause = Exclude<NotLoadedCause, { kind: "load_failed" }>;
 
-export interface VersionCacheHooks<T> {
+interface VersionCacheHooks<T> {
    /** Load one version. Runs at most once at a time per version. */
    load(packageName: string, versionId: string): Promise<T>;
    /** Release a loaded version that leaves the cache (close its connections). */
    release(packageName: string, versionId: string, loaded: T): void;
+   /**
+    * A copy entered the cache, by any way in: called in the step that makes
+    * it findable, before anything can read it from here.
+    */
+   entered?(value: T): void;
    /**
     * A load was cached: it finished and no evict overtook it. Not called for
     * a load whose result was released instead.
@@ -62,7 +63,26 @@ export interface VersionCacheHooks<T> {
     * as its {@link NotLoadedCause}. Every failure is, when absent.
     */
    isVersionFault?(error: unknown): boolean;
+   /**
+    * The version's slot, whose phase this cache moves and whose cause it
+    * reports (docs/design/server-domain.md §1.5): the environment's, on the
+    * package's node. Without it the cache keeps slots of its own.
+    */
+   slot?(packageName: string, versionId: string): VersionPhaseCell;
+   /** The version's slot when there is one: a read never makes one. */
+   peekSlot?(
+      packageName: string,
+      versionId: string,
+   ): VersionPhaseCell | undefined;
+   /** The slots of every version of a package that has one. */
+   slotsOf?(packageName: string): Iterable<VersionPhaseCell>;
 }
+
+/** What the cache reads and moves of a version's slot. */
+export type VersionPhaseCell = Pick<
+   VersionSlot,
+   "apply" | "notLoadedCause" | "phase"
+>;
 
 /**
  * The loaded versions of an environment's packages, keyed by
@@ -77,18 +97,45 @@ export interface VersionCacheHooks<T> {
  */
 export class VersionCache<T> {
    private readonly loaded = new Map<string, T>();
+   /**
+    * The loaded version ids of each package, kept beside {@link loaded} by
+    * {@link setLoaded} and {@link deleteLoaded}, so one package's versions
+    * are found without scanning every loaded version (`/status` asks for
+    * each package's).
+    */
+   private readonly loadedByPackage = new Map<string, Set<string>>();
    private readonly loading = new Map<string, Promise<T>>();
    /** Bumped by every evict, so a load in flight can tell it was overtaken. */
    private readonly generations = new Map<string, number>();
    /** When each loaded version was last served from the cache ({@link get}), or cached. */
    private readonly lastUsed = new Map<string, number>();
-   /** Why each version not held here is not, when it is known (see NotLoadedCause). */
-   private readonly notLoaded = new Map<string, NotLoadedCause>();
+   /** The cache's own slots, when the hooks give none (a cache on its own). */
+   private readonly ownSlots = new Map<string, VersionSlot>();
 
    constructor(
       private readonly hooks: VersionCacheHooks<T>,
       private readonly now: () => number = Date.now,
    ) {}
+
+   /** The version's slot: where its phase, and so its not-loaded cause, live. */
+   private slot(packageName: string, versionId: string): VersionPhaseCell {
+      if (this.hooks.slot) return this.hooks.slot(packageName, versionId);
+      const k = key(packageName, versionId);
+      let slot = this.ownSlots.get(k);
+      if (!slot) {
+         slot = new VersionSlot(k, versionId);
+         this.ownSlots.set(k, slot);
+      }
+      return slot;
+   }
+
+   private move(
+      packageName: string,
+      versionId: string,
+      event: VersionSlotEvent,
+   ): void {
+      this.slot(packageName, versionId).apply(event);
+   }
 
    /** The loaded version, without loading it. */
    peek(packageName: string, versionId: string): T | undefined {
@@ -100,11 +147,56 @@ export class VersionCache<T> {
    }
 
    /**
+    * Record that a load of the version made off the cache, from
+    * `generation`, failed: why it is not loaded, as a failed load through
+    * {@link get} records it, unless a copy is held or an evict overtook it.
+    * With a load through the cache in flight, that load speaks for the
+    * version: the failure is kept as the cause it reports while it runs, and
+    * leaves if it ends without speaking (an abort).
+    */
+   noteLoadFailed(
+      packageName: string,
+      versionId: string,
+      error: unknown,
+      generation: number,
+   ): void {
+      const k = key(packageName, versionId);
+      if (this.loaded.has(k)) return;
+      if ((this.generations.get(k) ?? 0) !== generation) return;
+      if (!(this.hooks.isVersionFault?.(error) ?? true)) return;
+      if (this.loading.has(k)) {
+         // Its phase is loading: `loaded` from registered is illegal, so
+         // the failure goes on the load in flight, never a phase of its own.
+         this.move(packageName, versionId, {
+            type: "loadFaultedBeside",
+            generation,
+            error,
+         });
+         return;
+      }
+      // On the slot, as a load through the cache that failed moves it.
+      this.move(packageName, versionId, { type: "beginLoad", generation });
+      this.move(packageName, versionId, {
+         type: "loadFaulted",
+         generation,
+         error,
+      });
+   }
+
+   /** Whether a load of the version is in flight now. */
+   isLoading(packageName: string, versionId: string): boolean {
+      return this.loading.has(key(packageName, versionId));
+   }
+
+   /**
     * The loaded version, loading it first if it is not. A load is shared by
     * every caller that asks while it runs, so it runs outside any caller's
     * package load (package_load_deadline.ts), under a deadline of its own:
     * a caller cancelled (its deadline, its client gone) stops waiting for
-    * it, and never stops it for the others.
+    * it, and never stops it for the others. It starts from `locks.detach`
+    * too, holding none of the locks its first caller holds: it is not that
+    * caller's work, and a lock it takes is ordered on its own
+    * (docs/design/server-domain.md §2.3, rule 3).
     */
    async get(packageName: string, versionId: string): Promise<T> {
       const k = key(packageName, versionId);
@@ -117,79 +209,104 @@ export class VersionCache<T> {
       if (inFlight) return this.waitFor(inFlight);
 
       const generation = this.generations.get(k) ?? 0;
+      this.move(packageName, versionId, { type: "beginLoad", generation });
       const entry: { load?: Promise<T> } = {};
-      entry.load = outsideAnyLoad(async () => {
-         // Yield first, so the entry is registered below before anything in
-         // here can settle, even a load that throws synchronously.
-         await Promise.resolve();
-         try {
-            // Its own deadline, from its start, so what precedes the compile
-            // (restoring missing files, waiting for the files lock) is
-            // bounded and cancelled too, never a caller's deadline.
-            // A version the hook returned, though the deadline then refused
-            // the load (it passed during the binds after the compile), is
-            // released: nothing caches or serves it.
-            let produced: { value: T } | undefined;
-            const value = await withPackageLoadDeadline(
-               packageName,
-               async () => {
-                  const loaded = await this.hooks.load(packageName, versionId);
-                  produced = { value: loaded };
-                  return loaded;
-               },
-               { startedAt: performance.now() },
-            ).catch((caught: unknown) => {
-               let error = caught;
-               if (produced) {
-                  // A write the load made before the deadline refused it is
-                  // not undone by the release, so the timeout says it stays.
-                  const retained =
-                     error instanceof PackageLoadTimeoutError &&
-                     error.retained === undefined &&
-                     error.rolledBack === undefined
-                        ? this.hooks.retainedOnRefusal?.(
-                             packageName,
-                             versionId,
-                             produced.value,
-                          )
-                        : undefined;
-                  this.hooks.release(packageName, versionId, produced.value);
-                  if (retained !== undefined) {
-                     const timeout = error as PackageLoadTimeoutError;
-                     error = new PackageLoadTimeoutError(
-                        timeout.packageName,
-                        timeout.phase,
-                        timeout.setting,
-                        timeout.limitMs,
-                        retained,
+      entry.load = detached(() =>
+         outsideAnyLoad(async () => {
+            // Yield first, so the entry is registered below before anything in
+            // here can settle, even a load that throws synchronously.
+            await Promise.resolve();
+            try {
+               // Its own deadline, from its start, so what precedes the compile
+               // (restoring missing files, waiting for the files lock) is
+               // bounded and cancelled too, never a caller's deadline.
+               // A version the hook returned, though the deadline then refused
+               // the load (it passed during the binds after the compile), is
+               // released: nothing caches or serves it.
+               let produced: { value: T } | undefined;
+               const value = await withPackageLoadDeadline(
+                  packageName,
+                  async () => {
+                     const loaded = await this.hooks.load(
+                        packageName,
+                        versionId,
                      );
+                     produced = { value: loaded };
+                     return loaded;
+                  },
+                  { startedAt: performance.now() },
+               ).catch((caught: unknown) => {
+                  let error = caught;
+                  if (produced) {
+                     // A write the load made before the deadline refused it is
+                     // not undone by the release, so the timeout says it stays.
+                     const retained =
+                        error instanceof PackageLoadTimeoutError &&
+                        error.retained === undefined &&
+                        error.rolledBack === undefined
+                           ? this.hooks.retainedOnRefusal?.(
+                                packageName,
+                                versionId,
+                                produced.value,
+                             )
+                           : undefined;
+                     this.hooks.release(packageName, versionId, produced.value);
+                     if (retained !== undefined) {
+                        const timeout = error as PackageLoadTimeoutError;
+                        error = new PackageLoadTimeoutError(
+                           timeout.packageName,
+                           timeout.phase,
+                           timeout.setting,
+                           timeout.limitMs,
+                           retained,
+                        );
+                     }
                   }
+                  // Only a load still current speaks for the version: an evict
+                  // overtook any other, and says why itself.
+                  if (
+                     (this.generations.get(k) ?? 0) === generation &&
+                     (this.hooks.isVersionFault?.(error) ?? true)
+                  ) {
+                     this.move(packageName, versionId, {
+                        type: "loadFaulted",
+                        generation,
+                        error,
+                     });
+                  } else {
+                     this.move(packageName, versionId, {
+                        type: "loadAborted",
+                        generation,
+                     });
+                  }
+                  throw error;
+               });
+               if ((this.generations.get(k) ?? 0) !== generation) {
+                  this.hooks.release(packageName, versionId, value);
+                  this.move(packageName, versionId, {
+                     type: "loadAborted",
+                     generation,
+                  });
+                  throw new VersionEvictedDuringLoadError(
+                     packageName,
+                     versionId,
+                  );
                }
-               // Only a load still current speaks for the version: an evict
-               // overtook any other, and says why itself.
-               if (
-                  (this.generations.get(k) ?? 0) === generation &&
-                  (this.hooks.isVersionFault?.(error) ?? true)
-               ) {
-                  this.notLoaded.set(k, { kind: "load_failed", error });
-               }
-               throw error;
-            });
-            if ((this.generations.get(k) ?? 0) !== generation) {
-               this.hooks.release(packageName, versionId, value);
-               throw new VersionEvictedDuringLoadError(packageName, versionId);
+               this.setLoaded(packageName, versionId, value);
+               this.move(packageName, versionId, {
+                  type: "loaded",
+                  generation,
+               });
+               this.lastUsed.set(k, this.now());
+               this.hooks.loaded?.(packageName, versionId, value);
+               return value;
+            } finally {
+               // Only its own entry: an evict may already have let a newer load
+               // take the slot.
+               if (this.loading.get(k) === entry.load) this.loading.delete(k);
             }
-            this.loaded.set(k, value);
-            this.notLoaded.delete(k);
-            this.lastUsed.set(k, this.now());
-            this.hooks.loaded?.(packageName, versionId, value);
-            return value;
-         } finally {
-            // Only its own entry: an evict may already have let a newer load
-            // take the slot.
-            if (this.loading.get(k) === entry.load) this.loading.delete(k);
-         }
-      });
+         }),
+      );
       this.loading.set(k, entry.load);
       // Settled here whatever the waiters do, so a waiter that stops waiting
       // leaves no unhandled rejection behind.
@@ -214,8 +331,8 @@ export class VersionCache<T> {
          this.hooks.release(packageName, versionId, value);
          return;
       }
-      this.loaded.set(k, value);
-      this.notLoaded.delete(k);
+      this.setLoaded(packageName, versionId, value);
+      this.move(packageName, versionId, { type: "placed" });
       this.lastUsed.set(k, this.now());
    }
 
@@ -233,8 +350,8 @@ export class VersionCache<T> {
       this.loading.delete(k);
       const value = this.loaded.get(k);
       if (value === undefined) return;
-      if (cause !== undefined) this.notLoaded.set(k, cause);
-      this.loaded.delete(k);
+      this.move(packageName, versionId, { type: "evicted", cause });
+      this.deleteLoaded(packageName, versionId);
       this.lastUsed.delete(k);
       this.hooks.release(packageName, versionId, value);
    }
@@ -254,10 +371,10 @@ export class VersionCache<T> {
       this.generations.set(k, (this.generations.get(k) ?? 0) + 1);
       this.loading.delete(k);
       const value = this.loaded.get(k);
-      if (value !== undefined && cause !== undefined) {
-         this.notLoaded.set(k, cause);
+      if (value !== undefined) {
+         this.move(packageName, versionId, { type: "detached", cause });
       }
-      this.loaded.delete(k);
+      this.deleteLoaded(packageName, versionId);
       this.lastUsed.delete(k);
       return value;
    }
@@ -286,8 +403,8 @@ export class VersionCache<T> {
       this.generations.set(k, generation + 1);
       this.loading.delete(k);
       const previous = this.loaded.get(k);
-      this.loaded.set(k, value);
-      this.notLoaded.delete(k);
+      this.setLoaded(packageName, versionId, value);
+      this.move(packageName, versionId, { type: "replaced" });
       this.lastUsed.set(k, this.now());
       return { previous };
    }
@@ -311,12 +428,16 @@ export class VersionCache<T> {
       versionId: string,
    ): NotLoadedCause | undefined {
       const k = key(packageName, versionId);
-      return this.loaded.has(k) ? undefined : this.notLoaded.get(k);
+      if (this.loaded.has(k)) return undefined;
+      const slot = this.hooks.slot
+         ? this.hooks.peekSlot?.(packageName, versionId)
+         : this.ownSlots.get(k);
+      return slot?.notLoadedCause;
    }
 
    /** Forget why a version is not loaded: it was deleted. */
    forgetNotLoaded(packageName: string, versionId: string): void {
-      this.notLoaded.delete(key(packageName, versionId));
+      this.move(packageName, versionId, { type: "forgetNotLoaded" });
    }
 
    /**
@@ -330,24 +451,21 @@ export class VersionCache<T> {
       versionId: string,
       cause: NotLoadedCause | undefined,
    ): void {
-      const k = key(packageName, versionId);
-      const now = this.notLoaded.get(k);
-      if (!this.loaded.has(k) && now !== undefined && now !== cause) {
-         if (now.kind !== "load_failed") return;
-      }
-      if (this.loaded.has(k) || cause === undefined) {
-         this.notLoaded.delete(k);
-      } else {
-         this.notLoaded.set(k, cause);
-      }
+      this.move(packageName, versionId, {
+         type: "restoreNotLoaded",
+         prior: cause ?? null,
+      });
    }
 
    /** Evict every version of a package, loaded or loading. */
    evictPackage(packageName: string): void {
       const prefix = `${packageName}@`;
-      for (const k of [...this.notLoaded.keys()]) {
-         if (k.startsWith(prefix)) this.notLoaded.delete(k);
-      }
+      const slots = this.hooks.slotsOf
+         ? this.hooks.slotsOf(packageName)
+         : [...this.ownSlots]
+              .filter(([k]) => k.startsWith(prefix))
+              .map(([, slot]) => slot);
+      for (const slot of slots) slot.apply({ type: "forgetNotLoaded" });
       const keys = new Set([...this.loaded.keys(), ...this.loading.keys()]);
       for (const k of keys) {
          if (k.startsWith(prefix))
@@ -357,10 +475,29 @@ export class VersionCache<T> {
 
    /** The versions of one package loaded now. */
    loadedVersionsOf(packageName: string): string[] {
-      const prefix = `${packageName}@`;
-      return [...this.loaded.keys()]
-         .filter((k) => k.startsWith(prefix))
-         .map((k) => k.slice(prefix.length));
+      const versions = this.loadedByPackage.get(packageName);
+      return versions ? [...versions] : [];
+   }
+
+   /** The one way into {@link loaded}: keeps {@link loadedByPackage} in step. */
+   private setLoaded(packageName: string, versionId: string, value: T): void {
+      this.loaded.set(key(packageName, versionId), value);
+      let versions = this.loadedByPackage.get(packageName);
+      if (!versions) {
+         versions = new Set();
+         this.loadedByPackage.set(packageName, versions);
+      }
+      versions.add(versionId);
+      this.hooks.entered?.(value);
+   }
+
+   /** The one way out of {@link loaded}: keeps {@link loadedByPackage} in step. */
+   private deleteLoaded(packageName: string, versionId: string): void {
+      this.loaded.delete(key(packageName, versionId));
+      const versions = this.loadedByPackage.get(packageName);
+      if (!versions) return;
+      versions.delete(versionId);
+      if (versions.size === 0) this.loadedByPackage.delete(packageName);
    }
 
    /**
@@ -395,4 +532,11 @@ export class VersionCache<T> {
 /** Package names cannot contain `@`, so the first one splits the key. */
 function key(packageName: string, versionId: string): string {
    return `${packageName}@${versionId}`;
+}
+
+/** `fn`, started from `locks.detach`, as a promise of its outcome. */
+function detached<T>(fn: () => Promise<T>): Promise<T> {
+   return new Promise<T>((resolve, reject) => {
+      locks.detach(() => fn().then(resolve, reject));
+   });
 }

@@ -43,7 +43,7 @@ out while it was known-red (#2635). The right answer is 350:
 
 source: orders is orders_pg.table('public.pow_orders')
 
-#@ persist name="pow_daily"
+#(materialize) name="pow_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -51,7 +51,7 @@ source: daily is orders -> {
   where: total_amount > 100
 }
 
-#@ persist name="pow_rollup"
+#(materialize) name="pow_rollup"
 source: rollup is daily -> {
   aggregate: grand_total is total_amount.sum()
 }

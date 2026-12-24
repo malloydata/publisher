@@ -17,17 +17,17 @@ import { logger } from "../logger";
 import { safeJoinUnderRoot, stepsOutside } from "../path_safety";
 import { confinedPackagePath } from "../utils";
 import { pathToFileURL } from "url";
-import type { PackageLookup } from "../service/environment_ports";
-import { versionRefOf } from "../route_params";
+import type { PackageLookup } from "../service/server_root/environment_ports";
+import { versionRefOf } from "./route_params";
 import { apiRoute } from "./json_route";
 import {
    parseEnvironmentName,
    parsePackageName,
    VersionRef,
-} from "../service/identity";
+} from "../service/core/identity";
 
 /** The data-app listing route, relative to the API prefix (api-doc.yaml pins it). */
-export const DATA_APPS_ROUTE =
+const DATA_APPS_ROUTE =
    "/environments/:environmentName/packages/:packageName/data-apps";
 
 // `/environments/<env>/packages/<pkg>/<file>` serves `<pkgRoot>/public/<file>`
@@ -96,8 +96,8 @@ async function serveFromPackage(
       // root, so a public/ that links out serves nothing (403), whatever it
       // leads to; one that links inside the package (`public -> web`) serves.
       // A file must then resolve inside the real public/: a link out of it
-      // answers 403 whatever it leads to. A symlinked package root (watch
-      // mode's in-place mount) is tolerated. A package with no public/
+      // answers 403 whatever it leads to. A package root reached through a
+      // link (an older release's watch mount) is tolerated. A package with no public/
       // directory answers 404 here, and a missing file 404s when it is sent.
       const served = await servedPublic(publicRoot);
       if (served.kind === "none") {

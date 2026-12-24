@@ -5,8 +5,8 @@ import type {
    CatalogDatabase,
    EnvironmentPeek,
    PackageLookup,
-} from "../service/environment_ports";
-import type { Package } from "../service/package";
+} from "../service/server_root/environment_ports";
+import type { Package } from "../service/package/package";
 import type { TransactionQueries } from "../storage/duckdb/DuckDBConnection";
 import type { EmbeddingIndexStatus } from "./index/embedding_index";
 import {
@@ -24,22 +24,19 @@ import { RetrievalRegistry } from "./registry";
 import { type FcjQueryArgs, runFcjQuery } from "./search/engine";
 
 /** One ranked search: everything runFcjQuery takes but the registry, the store, the catalog and its own signal. */
-export type SearchArgs = Omit<
+type SearchArgs = Omit<
    FcjQueryArgs,
    "registry" | "environmentStore" | "catalog" | "signal"
 >;
 
 /** One search_database_schema ranking: everything rankTables takes but the caches. */
-export type RankSchemaTablesArgs = Omit<
-   Parameters<typeof rankTables>[0],
-   "caches"
->;
+type RankSchemaTablesArgs = Omit<Parameters<typeof rankTables>[0], "caches">;
 
 /**
  * What retrieval reads from the environment store: packages by name, and
  * (when the store can say) whether a package is still the one served.
  */
-export type RetrievalStore = PackageLookup & Partial<EnvironmentPeek>;
+type RetrievalStore = PackageLookup & Partial<EnvironmentPeek>;
 
 /**
  * The catalog for a RetrievalService that never builds or purges an index

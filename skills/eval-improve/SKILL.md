@@ -1,6 +1,6 @@
 ---
 name: eval-improve
-description: 'Make the smallest safe edit that closes a diagnosed gap the model repo owns: a Malloy model edit, or a package skill in the default skill set. Every factual claim carries a probe receipt. Use after eval-diagnose, or when asked to fix a model so an agent can discover the right answer. Never accepts its own edit; the acceptance check belongs to eval-loop. Does not decide whether an answer was wrong (eval-answer) or why (eval-diagnose).'
+description: 'Make the smallest safe model edit, or package skill edit, that closes a diagnosed gap, with a probe behind every claim. Use after eval-diagnose. Never accepts its own edit: the keep rule in eval-loop decides.'
 ---
 
 # Improve the Model
@@ -30,7 +30,7 @@ Both live in the model repo, so one git commit checkpoints or rolls back either.
    and make no edit if your probe does not reproduce it. A finding from
    eval-transcript-review (`REVIEW-...`) is always `unknown`. A cluster whose `standing` is
    `contributing` or `unfalsified` (eval-diagnose Step 5) is not a root cause:
-   `improve.py` skips it, and `R candidate` leaves out a target only it holds,
+   `R candidate` leaves out a target only it holds,
    unless `--target-ok <qid> --why "..."` (the eval-loop skill's
    `workflows/improve-quality.md`, step 2.1, has the one rule).
 2. **Never accept your own edit.** You propose and verify; the acceptance check
@@ -122,8 +122,7 @@ Know which copy of the file the server reads. A reload of a copy that is not
 your working tree succeeds and changes nothing. On open-source Publisher, a
 package outside a watched environment is an immutable published version: a
 reload answers `mode: unchanged`. Serve the model in watch mode
-(`eval.py serve model --set <set> --watch-env <env> --reinit`, then
-`improve.py --watch-mode`).
+(`eval.py serve model --set <set> --watch-env <env> --reinit`).
 
 ## Step 3: One smallest edit
 
@@ -150,16 +149,20 @@ Every edit states one kind: `describe`, `structure`, `define`, `curate` or
 says what each does and what each needs; that table is the rule, and this is
 how you follow it.
 
-- You state it: `R candidate --edit-kind <kind>` when you conduct with `R`,
-  `editKind` in your reply when `improve.py` started you. A script never
-  guesses it, and refuses an edit with none.
+- You state it: `R candidate --edit-kind <kind>`. A script never guesses it,
+  and refuses an edit with none.
 - A `define` edit adds business meaning: a definition, or which of several
   similar terms a plain word means. The loop cannot invent that. Name who or
-  what says so (`--attested-by`, or `attestedBy`): a convention of the set by
+  what says so (`--attested-by`): a convention of the set by
   its id, or the person or the document. With no source, say why the edit
-  should go ahead (`--why`, or `--kind-ok <issue> --why`): it is stored
+  should go ahead (`--why`): it is stored
   flagged, and the run's report names it for a person to confirm. A source
-  that names nobody is refused.
+  that names nobody is refused. In an unattended run the source is a
+  convention of the set, by its id, that the question's golden cites or that
+  is of the term, and nothing else. There an edit of any kind that adds a
+  field for a question with a term nobody defines, by its golden or its
+  diagnosis, is held to the same: leave
+  the term as it is, and the run proposes its definition at the end (below).
 - A default among several defined terms goes in the field's `#(doc)` in the
   model, where every agent reads it, not only in a package guide. A script
   flags a define edit that changes no `.malloy` file.
@@ -183,7 +186,9 @@ came back only on a copy of its source that gives another answer. The package pu
 source (a report's or a data app's `source: tiles is orders extend { ... }`),
 search returns its copy of a field of `orders`, and the same query gives
 another value there. A copy that gives the same value is no finding: it is
-another way to answer the question. The edit is an
+another way to answer the question, and one that finds no rows there is no
+finding either. Read both values and both filters in the copy's note first.
+The edit is an
 `index.malloy` at the package root. That file is the package's published
 surface: it imports the model files and exports the sources people should
 query. `examples/feederwatch/index.malloy` is the worked example, with a
@@ -244,13 +249,14 @@ What a good model does is in the malloy-modeling skill's
 A caveat ("pair with X") is retrieved, read and declined; a measure or a
 `where:` that is already the safe scope is not. Doc
 length trades against the entity's own rank. Keep a description edit to a few
-words: a longer one can push other questions' fields down, and the search check
-drops it. A field computed from another is searched with the first sentence of
+words: a longer one can push other questions' fields down. The search check
+drops it when a question's fields are no longer found at all, and holds it for
+an answer run when one is only found later or none is found sooner. A field computed from another is searched with the first sentence of
 that field's description, so words added there lift every field computed from
 it too. Search drops common words such as "total", "count" and "number", so
 they tell no two fields apart. A declared join is invisible to retrieval: put
 the rule on the entities agents search for. Follow the
-`malloy-gotchas-modeling` skill (installed for the improver).
+`malloy-gotchas-modeling` skill.
 
 ### The fix for each cause of a search miss
 
@@ -271,6 +277,7 @@ names:
 | `not_indexed` | Say what the field is first, in a sentence with no rule word ("only", "never", "always", "must", "should", "do not", "exclude", "unless", "avoid", "instead of", "note that", "filter by"); put the rule second (13) | describe |
 | `sibling_won` | Say on each of the two which rows it counts, or publish one (14). A joined field served only under its own source takes a dimension on the source people query | describe, curate, or structure |
 | `copy_gives_another_answer` | The curate edit, above | curate |
+| `value_not_returned` | `#(index)` on the readable name people say, when the model has one, beside the code (5). Check that the name selects the same rows as the code, that a search by the code still works, and that a name two things share does not silently pick one. The search check cannot keep it: it is held for the answer phase | index |
 | `server_cut` | None: it is the search tool's. Report it with the trace row | none |
 
 **The loop does not invent a business meaning.** A measure over a field the
@@ -282,6 +289,45 @@ what "active" means) is a `define` edit: name who or what says so
 cause's kind can move a finding, do not force one: say so, and the search
 phase ends with that reason.
 
+### Propose a definition for a person
+
+After its last decision a run asks one agent to propose what each term
+nobody defined means (`R definitions`). You prove nothing right: a person
+reads your entry in the pull request and approves it by merging, or drops
+its commit. For each term in the request:
+
+1. **Look for what the term means here**, strongest first: the package's
+   documents and guides (`docs`), the queries people ran, given with the
+   term (`query`), related fields of the model (`field`), and patterns in
+   the data (`data`). A pattern shows what is in the data, not what the
+   business means, so alone it is weak, and the pull request says so.
+2. **Give each piece of evidence its place.** For a document: the file, and
+   its words copied exactly. For a query: its `id`. For a field:
+   `source.field`, and what its description says. For the data: the query
+   you ran. A script drops evidence that is not where you say.
+3. **With real evidence, define it.** `rule` says the rule in one or two
+   plain sentences, `readings` lists what else the term could mean, and
+   `edit` adds a dimension, a measure or a yes/no dimension to filter by,
+   with a `#(doc)` that states the rule and uses the term's words. Only add
+   to a model file: `old` is text the file has exactly once, and `new` is
+   that text with your lines added. Add whole `dimension:` or `measure:`
+   statements, between two statements of a source and never between a field
+   and its description. Nothing else: a `where:`, a join or a filter on a
+   field that exists changes numbers nobody will measure, and the script
+   leaves the entry out. A filter inside your own measure is fine. When the
+   term needs more than new fields, say so in `question` instead. Never add
+   a view for one question.
+   Compile the change first (`compile_model`).
+4. **With none, ask.** Give `question`, what to ask a person, and the
+   `readings` you see, with no `edit`. A question costs a person a minute;
+   a made-up rule costs them their trust in the numbers.
+
+Never state a figure as the answer to a question. An entry with a number or a
+value of any golden is dropped, unless the package or a question already says
+it: "90 days" stands when a guide says 90. The script compiles each
+edit and searches for the term's words; one that fails, or whose field that
+search does not return, is left out and listed with why.
+
 ### A speed edit (component `performance`)
 
 An issue from a query replay (`SLOW-QUERY`, `HOT-SOURCE`, `TABLE-REFUSED`) is a
@@ -292,15 +338,17 @@ and the access-filter cases where no table may be added.
 
 You write the annotation into the model yourself, then compile-check it
 (`compile_model`) and load it without building (`eval.py simulate --candidate
-<copy dir>`), and fix any error either reports. The acceptance check then
-requires the targeted queries to be answered by your table.
+<copy dir>`), and fix any error either reports. The latency keep rule then
+needs a measured gain on a query you aimed at: being answered by your table is
+not enough (the eval-loop skill's `reference/latency-concepts.md`, "The keep
+rule").
 
 Which annotation to write, for each `[performance] serving` mode, is one rule:
 the eval-loop skill's `reference/latency-concepts.md`, "Which table to propose".
 Read each query's `shape` (its path report: `groupedBy`, `filteredBy`,
-`measures`) against it. In every mode: never `storage=`, never `#@ persist` on a
-source, never `#@ preaggregate` (write `#(rollup)`). Improve mode and
-`simulate --candidate` refuse an edit that adds one.
+`measures`) against it. In every mode: never `storage=`, never `#@ persist`
+(retired: it fails the load; write `#(materialize)`), never `#@ preaggregate` (write `#(rollup)`).
+`simulate --candidate` refuses an edit that adds one.
 
 **Annotations first.** A change to the model's shape (a new, split or extracted
 source, a restructured join, a moved field) is the last resort: propose it with
@@ -321,12 +369,9 @@ Two differences from other edits:
 1. **Propose it, then wait for the user.** A stored table costs storage and a
    rebuild on every refresh. Show the annotation, the issue's queries and their
    times, and the source's build cost from its materialization history, and edit
-   only when they say yes. `TABLE-NOT-BUILT` and `LIVE-FALLBACK` need no edit
-   (`improve.py` skips both): build and replay, or read the server's log for the
-   failed read.
-   When the prompt says nobody is here to ask (the routine's improve mode), make
-   the edit: it is measured, left on a branch with its speedup and build cost in
-   the commit message, and approved by whoever merges it.
+   only when they say yes. `TABLE-NOT-BUILT` and `LIVE-FALLBACK` need no edit: build and replay, or read the server's log for the failed read. When the
+   prompt says nobody is here to ask, make the edit: it is measured, left on a
+   branch, and approved by whoever merges it.
 2. **It changes no name and no doc.** A speed edit that also renames or
    redocuments something is two edits.
 
@@ -335,26 +380,25 @@ Its acceptance is a query replay, not an answer run (the eval-loop skill's
 
 ### Read what was already tried, and keep the answer out of the edit
 
-Your prompt carries the attempts already made on this set, from
-`<set>/attempts.jsonl`: each edit, what became of it, and the rule it failed. Read them before Step 3.
+`R show` and `<set>/attempts.jsonl` hold the attempts already made: each edit,
+what became of it, and the rule it failed. Read them before Step 3.
 
 - Do not make a dropped edit again, in any words. If the drop names a
   regression, your edit must be one that could not cause it. If you think the
   drop was noise, or something changed since (a repaired golden, a different
-  base), say so in `disagreement`. The conductor decides whether to retry it
-  (`improve.py --repeat-ok`, with that reason).
+  base), say so under `DISAGREEMENT`. The conductor decides whether to retry
+  it, with that reason.
 - A kept edit is already in the model. Build on it.
 
-A script checks your diff when you finish, for two things. Either stops the
-acceptance check until the conductor passes it with a written reason
-(`--leak-ok <qid>` or `--repeat-ok <issue>`, with `--why`):
+`R candidate` and `R decide` check your diff for two things. Either refuses
+the edit until the conductor passes it with a written reason (`--why`):
 
 - **It states a case's answer.** A number in a line you added that matches a
   number some case accepts: three or more significant digits and at least 100
   (a year is not one), a decimal of three or more significant digits ("$48.23",
   "12.34%"), or a figure scaled by a suffix or word (489K, "1.23 million"). Or a
   golden query pasted whole. For a held-out case the report names no case and
-  quotes only your line, and `--leak-ok` cannot pass it: take the figures out. A
+  quotes only your line, and no reason can pass it: take the figures out. A
   doc says what a field MEANS and how it is computed, never what it adds up to.
 - **It is the same edit as a rejected attempt**, compared by the lines it adds
   and removes.
@@ -384,17 +428,15 @@ do steps 1 to 3 below. Instead:
   for it (`concepts.md`, "When something is stuck"). A flip classed `golden_wrong`
   is a lead for the same check; diagnose's owner still decides.
 
-**You were started by `improve.py`** (a plain local run). Your prompt names a
-case file: the working cases whole, and the holdout and test cases as their
-questions only. Read no other case file, and never the set's own folder. Search
-it for each entity on your list: every case whose rubric,
+**A plain local run by hand.** Search the working cases for each entity on
+your list, and never open a holdout or test golden: every case whose rubric,
 `canonicalQuery` or stated value mentions one is in question. Report each as
 `golden_suspect` with the entity and the case. Do not re-derive or repair the
 golden yourself: deriving a golden is the Golden step's job (the eval-import
 skill's `reference/deriving-a-golden.md`), and an improver that touches the golden
-its edit is scored against removes the only independent check. `improve.py` runs
-the set's golden verification after your edit, against the TRUTH package
-(`--truth-publisher`), never the model you changed. A verifier that could not
+its edit is scored against removes the only independent check. The conductor runs
+`eval.py verify` after your edit, against the TRUTH package, never the model
+you changed. A verifier that could not
 run is a harness failure, never a suspect golden. A non-empty suspect list blocks
 the acceptance check until the conductor settles each one.
 
@@ -409,10 +451,7 @@ record the proposal (every proposal is recorded, kept or not):
   `R decide` records what became of it. Write the report below in the candidate's note
   (`<out>/notes/<candidate>.md`). Never open a run's `events.jsonl`: it holds the
   judge's reasons, and the golden audit counts naming it as a golden read.
-- **Started by `improve.py`:** end your reply with the report and the JSON object
-  in `reference/output-contract.md`. `improve.py` writes the `candidate` event;
-  do not append one yourself.
-- **A plain local run by hand, no `improve.py`:** append a `candidate` event to
+- **A plain local run by hand:** append a `candidate` event to
   the run's `events.jsonl` (shape in the eval-answer skill's
   `reference/ledger-schema-events.md`): files touched, a one-line diff summary
   per file, the issue_ids, probe receipts, and this report.

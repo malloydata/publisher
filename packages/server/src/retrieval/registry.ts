@@ -16,8 +16,8 @@
  * a reload builds a new Package, so a stale entry drops out on its own.
  */
 
-import { QuerySlots } from "../query_concurrency";
-import type { Package } from "../service/package";
+import { QuerySlots } from "../service/query/query_concurrency";
+import type { Package } from "../service/package/package";
 import { SerialQueue } from "./index/embedding_sync_queue";
 import type { FcjState } from "./index/fcj_state";
 import { SchemaIndexCaches } from "./index/schema_index";
@@ -28,7 +28,7 @@ import type { PackageIndexCache } from "./model/package_entities";
 import { HeldResults } from "./search/held_results";
 import type { QueryModelResolver, ValueQueryDeps } from "./search/values";
 
-export interface RetrievalRegistryOptions {
+interface RetrievalRegistryOptions {
    /**
     * The process's query-slot pool, which value lookups take a slot from.
     * Defaults to a pool of the registry's own (a spec's).

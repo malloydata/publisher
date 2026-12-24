@@ -43,12 +43,12 @@
  * an entry-point gate.
  */
 
-import { compileFacts, type CompileFacts } from "../../compile_facts";
-import { activeName } from "../../governance/ir/fields";
-import { parseSourceID } from "../../source_identity";
-import { VIEW_AUTHOR_COPY_SUFFIX } from "../../variant_copy";
+import { compileFacts, type CompileFacts } from "../../model/compile_facts";
+import { activeName } from "../../model/ir/fields";
+import { parseSourceID } from "../../core/source_identity";
+import { VIEW_AUTHOR_COPY_SUFFIX } from "../../core/variant_copy";
 import { VariantCompileCache } from "./variant_compile_cache";
-import { surfaceOf } from "../../surface_view";
+import { surfaceOf } from "../../governance/surface_view";
 import { runTargetName } from "./run_target";
 import type {
    ModelDef,
@@ -58,20 +58,23 @@ import type {
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { logger } from "../../../logger";
-import type { GraftRuntime, GraftScope } from "../../gate_classification";
+import type {
+   GraftRuntime,
+   GraftScope,
+} from "../../governance/gate_classification";
 import {
    readPreparedQuery,
    resolveStructRefSource,
-} from "../../governance/ir/prepared_query";
+} from "../../model/ir/prepared_query";
 import {
    doubleQuotedString,
    identifier,
    stringLiteral,
-} from "../../malloy_text";
-import { queryTimezoneOf } from "../../governance/ir/compiled_model";
-import type { ModelConnectionInput } from "../../model_runtime";
-import type { RunViewCall } from "../../query_text";
-import { calledView } from "../../view_call";
+} from "../../core/malloy_text";
+import { queryTimezoneOf } from "../../model/ir/compiled_model";
+import type { ModelConnectionInput } from "../../model/model_runtime";
+import type { RunViewCall } from "../../core/query_text";
+import { calledView } from "../../core/view_call";
 import type { BuildManifest } from "../domain/types";
 import {
    generatePersistedResultFile,
@@ -922,7 +925,7 @@ interface ViewColumn {
 }
 
 /** A compiled query stage, as far as the shape reads it. */
-export interface StageIR {
+interface StageIR {
    type?: unknown;
    outputStruct?: { fields?: unknown[] };
    orderBy?: { field?: unknown; dir?: unknown }[];
@@ -1086,7 +1089,7 @@ function viewShape(
  * declared (the bind's `leftOutColumns`), which every query on the result
  * reads. Undefined when none is.
  */
-export function alteredColumnsRefusal(
+function alteredColumnsRefusal(
    table: Pick<ResolvedTable, "leftOut">,
 ): string | undefined {
    return table.leftOut?.length

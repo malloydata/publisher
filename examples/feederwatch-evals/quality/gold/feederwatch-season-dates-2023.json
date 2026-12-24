@@ -19,5 +19,217 @@
   "note": "agree on first, last"
  },
  "derivedAt": "2026-12-09",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:35:16Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "d4f19aa04b936628",
+  "query": "run: observations -> { where: season = 2023; aggregate: first_count_date is min(observation_date), last_count_date is max(observation_date) }\n-> { select: `first` is cast(`first_count_date`::date as string), `last` is cast(`last_count_date`::date as string) }",
+  "costUsd": 0.2010812,
+  "verdict": "confirmed",
+  "why": "The query uses the model's valid-only observations, its season definition and its count start date. The first and last dates, 2023-11-01 and 2024-04-29, both have over a thousand checklists, and the season has no null or out-of-window dates.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: season = 2023 and (observation_date < @2023-11-06 or observation_date > @2024-04-22); group_by: observation_date, season_label; aggregate: observation_count, checklist_count, site_count; order_by: observation_date }",
+    "shows": "In the season's edge weeks, the first date is 2023-11-01 with 2,261 checklists and the last is 2024-04-29 with 1,245 checklists, all labelled 2023-24, so neither end is a stray row.",
+    "rows": [
+     {
+      "observation_date": "2023-11-01T00:00:00.000Z",
+      "season_label": "2023-24",
+      "observation_count": 21455,
+      "checklist_count": 2261,
+      "site_count": 2237
+     },
+     {
+      "observation_date": "2023-11-02T00:00:00.000Z",
+      "season_label": "2023-24",
+      "observation_count": 9026,
+      "checklist_count": 968,
+      "site_count": 961
+     },
+     {
+      "observation_date": "2023-11-03T00:00:00.000Z",
+      "season_label": "2023-24",
+      "observation_count": 8434,
+      "checklist_count": 909,
+      "site_count": 902
+     },
+     {
+      "observation_date": "2023-11-04T00:00:00.000Z",
+      "season_label": "2023-24",
+      "observation_count": 29002,
+      "checklist_count": 2997,
+      "site_count": 2981
+     },
+     {
+      "observation_date": "2023-11-05T00:00:00.000Z",
+      "season_label": "2023-24",
+      "observation_count": 9078,
+      "checklist_count": 994,
+      "site_count": 991
+     },
+     {
+      "observation_date": "2024-04-23T00:00:00.000Z",
+      "season_label": "2023-24",
+      "observation_count": 7926,
+      "checklist_count": 623,
+      "site_count": 623
+     },
+     {
+      "observation_date": "2024-04-24T00:00:00.000Z",
+      "season_label": "2023-24",
+      "observation_count": 9023,
+      "checklist_count": 693,
+      "site_count": 693
+     },
+     {
+      "observation_date": "2024-04-25T00:00:00.000Z",
+      "season_label": "2023-24",
+      "observation_count": 7846,
+      "checklist_count": 615,
+      "site_count": 614
+     },
+     {
+      "observation_date": "2024-04-26T00:00:00.000Z",
+      "season_label": "2023-24",
+      "observation_count": 7067,
+      "checklist_count": 540,
+      "site_count": 539
+     },
+     {
+      "observation_date": "2024-04-27T00:00:00.000Z",
+      "season_label": "2023-24",
+      "observation_count": 29846,
+      "checklist_count": 2223,
+      "site_count": 2221
+     },
+     {
+      "observation_date": "2024-04-28T00:00:00.000Z",
+      "season_label": "2023-24",
+      "observation_count": 10170,
+      "checklist_count": 769,
+      "site_count": 767
+     },
+     {
+      "observation_date": "2024-04-29T00:00:00.000Z",
+      "season_label": "2023-24",
+      "observation_count": 16107,
+      "checklist_count": 1245,
+      "site_count": 1245
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { group_by: season, season_label; aggregate: observation_count, checklist_count, d1 is min(observation_date), d2 is max(observation_date), null_dates is count() { where: observation_date is null }, day_count is count(observation_date), in_window is count() { where: observation_date >= @2023-11-01 and observation_date < @2024-05-01 }; order_by: season }",
+    "shows": "All 2,566,366 rows of season 2023 (label 2023-24) fall between 2023-11-01 and 2024-04-30, with no null dates and 181 distinct dates, which is every day from Nov 1 to Apr 29.",
+    "rows": [
+     {
+      "season": 2020,
+      "season_label": "2020-21",
+      "observation_count": 2940981,
+      "checklist_count": 253167,
+      "d1": "2020-11-07T00:00:00.000Z",
+      "d2": "2021-04-30T00:00:00.000Z",
+      "null_dates": 0,
+      "day_count": 170,
+      "in_window": 0
+     },
+     {
+      "season": 2021,
+      "season_label": "2021-22",
+      "observation_count": 2635275,
+      "checklist_count": 234659,
+      "d1": "2021-11-12T00:00:00.000Z",
+      "d2": "2022-10-31T00:00:00.000Z",
+      "null_dates": 0,
+      "day_count": 170,
+      "in_window": 0
+     },
+     {
+      "season": 2022,
+      "season_label": "2022-23",
+      "observation_count": 2842952,
+      "checklist_count": 249604,
+      "d1": "2022-11-01T00:00:00.000Z",
+      "d2": "2023-04-29T00:00:00.000Z",
+      "null_dates": 0,
+      "day_count": 180,
+      "in_window": 0
+     },
+     {
+      "season": 2023,
+      "season_label": "2023-24",
+      "observation_count": 2566366,
+      "checklist_count": 233750,
+      "d1": "2023-11-01T00:00:00.000Z",
+      "d2": "2024-04-29T00:00:00.000Z",
+      "null_dates": 0,
+      "day_count": 181,
+      "in_window": 2566366
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023; group_by: mon is observation_date.month; aggregate: observation_count, checklist_count, day_count is count(observation_date), d1 is min(observation_date), d2 is max(observation_date); order_by: mon }",
+    "shows": "Every day of each month from November to March has counts, and April has 29 days ending 2024-04-29, so the season has no gaps and no counts starting on April 30.",
+    "rows": [
+     {
+      "mon": "2023-11-01T00:00:00.000Z",
+      "observation_count": 400865,
+      "checklist_count": 41773,
+      "day_count": 30,
+      "d1": "2023-11-01T00:00:00.000Z",
+      "d2": "2023-11-30T00:00:00.000Z"
+     },
+     {
+      "mon": "2023-12-01T00:00:00.000Z",
+      "observation_count": 432578,
+      "checklist_count": 43292,
+      "day_count": 31,
+      "d1": "2023-12-01T00:00:00.000Z",
+      "d2": "2023-12-31T00:00:00.000Z"
+     },
+     {
+      "mon": "2024-01-01T00:00:00.000Z",
+      "observation_count": 479695,
+      "checklist_count": 43911,
+      "day_count": 31,
+      "d1": "2024-01-01T00:00:00.000Z",
+      "d2": "2024-01-31T00:00:00.000Z"
+     },
+     {
+      "mon": "2024-02-01T00:00:00.000Z",
+      "observation_count": 427262,
+      "checklist_count": 38521,
+      "day_count": 29,
+      "d1": "2024-02-01T00:00:00.000Z",
+      "d2": "2024-02-29T00:00:00.000Z"
+     },
+     {
+      "mon": "2024-03-01T00:00:00.000Z",
+      "observation_count": 458124,
+      "checklist_count": 37658,
+      "day_count": 31,
+      "d1": "2024-03-01T00:00:00.000Z",
+      "d2": "2024-03-31T00:00:00.000Z"
+     },
+     {
+      "mon": "2024-04-01T00:00:00.000Z",
+      "observation_count": 367842,
+      "checklist_count": 28595,
+      "day_count": 29,
+      "d1": "2024-04-01T00:00:00.000Z",
+      "d2": "2024-04-29T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

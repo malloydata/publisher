@@ -2,9 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 import { beforeEach, describe, expect, it, spyOn } from "bun:test";
+import fs from "fs";
+import os from "os";
+import path from "path";
 import { sanitizeLunrQuery as sanitizeQuery } from "../shared";
 import { logger } from "../../logger";
-import { setRetrievalConfig } from "../config";
+import { setRetrievalConfig } from "../../settings/retrieval_config";
+import { _clearCredentialFileCacheForTests } from "../llm/credential_file";
 import { EmbeddingProvider } from "../llm/embedding_provider";
 import { DEFAULT_EMBEDDING_MIN_SIMILARITY } from "../../config";
 import {
@@ -494,6 +498,57 @@ describe("rankTables", () => {
       await rankTables(args);
       await rankTables(args);
       expect(calls).toBe(1);
+   });
+
+   it("tries again inside the cooldown once the credential file holds another key", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "schema-credential-"));
+      const file = path.join(dir, "retrieval.json");
+      const write = (apiKey: string) => {
+         fs.writeFileSync(`${file}.tmp`, JSON.stringify({ apiKey }));
+         fs.renameSync(`${file}.tmp`, file);
+      };
+      setRetrievalConfig({
+         embedding: {
+            credentialFile: file,
+            queryPrefix: "",
+            documentPrefix: "",
+         },
+      });
+      try {
+         let calls = 0;
+         let refuse = true;
+         const provider = fakeProvider({
+            embedBatch: async (texts: string[]) => {
+               calls++;
+               if (refuse) throw new Error("401");
+               return texts.map((text) =>
+                  MARKERS.map((m) => (text.toLowerCase().includes(m) ? 1 : 0)),
+               );
+            },
+         });
+         const rank = () =>
+            rankTables({
+               tables: ALL,
+               query: "customers",
+               limit: 10,
+               provider,
+               caches,
+               cacheKey: "k",
+            });
+         write("bad-key");
+         expect((await rank()).ranking).toBe("lexical");
+         // The same key, written again: still cooling down.
+         write("bad-key");
+         refuse = false;
+         expect((await rank()).ranking).toBe("lexical");
+         expect(calls).toBe(1);
+         write("good-key");
+         expect((await rank()).ranking).toBe("semantic");
+      } finally {
+         setRetrievalConfig(undefined);
+         _clearCredentialFileCacheForTests();
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
    });
 
    it("cools down per schema, not globally", async () => {

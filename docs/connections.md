@@ -76,22 +76,16 @@ A database holds schemas, `dbo` by default, and a table is addressed `schema.tab
 `warehouse_mssql.table('dbo.orders')`. The schema browser lists the schemas that own a table or a
 view.
 
-Every session Publisher opens on a SQL Server database comes from the same per-database session
-budget as Postgres ([sizing the session budget](#sizing-the-session-budget)): `sessions.perDatabase`
-(default 5) across every connection and environment that names the database, and a connection's
-`sessionLimit` lowers it. This replaces the driver's own pool of up to 4 per connection, so three
-connections to one database that could hold 12 sessions now share 5.
+Every session Publisher opens on a SQL Server database comes from the connection's own pools, as for
+Postgres ([sizing database sessions](#sizing-database-sessions)): a `query` pool
+(`queryPoolSize`, default 4), a `build` pool (`buildPoolSize`, default 2), and a catalog connection
+on the same login whose `query` pool carries its schema and catalog reads and its connection tests.
+This replaces the driver's own pool of up to 4 per connection.
 
-- **The database** is the server, then the instance name when one is set (it is found through SQL
-  Browser and the port is not used) or else the port, then the database name, folded to lower case.
-  A named instance and the port it listens on count as two databases, so name it one way in every
-  connection that reaches it. Likewise a connection that names no `database` (its login's default,
-  which Publisher cannot know before it logs in) and one that names that database count as two:
-  name the database in every connection.
 - **Size it against the instance.** SQL Server's `user connections` limit is the instance's, not a
-  database's: sum the caps of every database on the instance, over every Publisher process that
-  reaches it, and leave headroom for its other clients. Azure SQL's session limits are per database
-  or per elastic pool instead.
+  database's: sum every connection's pools (query + build + catalog query) over every Publisher
+  process that reaches the instance, and leave headroom for its other clients. Azure SQL's session
+  limits are per database or per elastic pool instead.
 - **Reuse.** A session is reused and reset between callers with `sp_reset_connection`, which rolls
   back an open transaction and drops temporary tables and session settings, `SESSION_CONTEXT` and
   `CONTEXT_INFO` included, so nothing a statement sets reaches the next caller and no session is
@@ -106,20 +100,19 @@ connections to one database that could hold 12 sessions now share 5.
   timeout, so Publisher times the whole statement on the wall clock, while its rows stream and while
   its reader is paused: at the deadline it fails with `ETIMEOUT`, an attention cancels it on the
   server, and the session is closed. A query that ends this way answers 504, as a timeout, like
-  Postgres's statement timeout. A catalog read also gets `SET LOCK_TIMEOUT 5000`. The lane and
-  path go in `CONTEXT_INFO` (`malloy-publisher/metadata/schema`, say), set again after the
+  Postgres's statement timeout. A catalog read, on the catalog connection, also gets `SET
+  LOCK_TIMEOUT 5000`. The pool and path go in `CONTEXT_INFO` (`malloy-publisher/query/query`, or
+  `malloy-publisher/catalog/schema` for a catalog read), set again after the
   connection's `setupSQL` on every batch, since the program name (`APP_NAME()`, `program_name`) is
   fixed at login: it is `malloy-publisher` unless the connection sets an `applicationName`.
 - **Cancel.** A cancelled statement's session is closed, not reused.
 - **`pooler`** means nothing for SQL Server: `pooler: "transaction"` is ignored, with a warning, and
   sessions are reused and lent with their lane's settings as above.
-- **From load.** A configured SQL Server connection is on its database before its first statement,
-  as a Postgres one is: `GET /api/v0/status` lists the database under `databases`, naming the
-  connection and its environment, and a `sessionLimit` is in force from the start. No session opens
-  until a statement asks for one.
-- **No federated builds.** DuckDB does not attach SQL Server, so a SQL Server database holds no
-  attach and needs no cap of 4: an extract reads it in the build lane, one session per read, held to
-  `sessions.statementsPerDatabase`.
+- **From load.** A configured SQL Server connection joins the broker before its first statement,
+  as a Postgres one does: `GET /api/v0/status` lists it under `connections`, with its environment.
+  No session opens until a statement asks for one.
+- **No federated builds.** DuckDB does not attach SQL Server, so a SQL Server connection holds no
+  attach: an extract reads it from its `build` pool, one session per read.
 
 A login the server refuses answers as rejected credentials (424, `CONNECTION_AUTH_FAILED`), and a
 server that cannot be reached as unreachable (502, `CONNECTION_FAILED`). Two limits:
@@ -192,9 +185,10 @@ Constraints:
   that read a BigQuery source through DuckDB — DuckDB's `BIGQUERY` secret authenticates with
   a service account key, not a token. Both cases are rejected with an explicit error.
 - If you also set the connection-level `fingerprint`, make it vary with the impersonated
-  identity: the fingerprint replaces the derived connection digest verbatim, and the derived
-  digest already incorporates the impersonation reference precisely so that two environments
-  with different identities never share persisted-table ids.
+  identity: the fingerprint replaces the derived connection digest verbatim. A stored table's
+  address does not read the fingerprint; its connection's stored identity incorporates the
+  impersonation reference, so two environments with different identities never share
+  persisted-table ids.
 
 ## BigQuery table and column descriptions (`dbmeta`)
 
@@ -257,7 +251,7 @@ The script runs whenever the connection is opened, and again after it has been i
 - **Use absolute paths.** A relative path resolves against the directory the server was started from, not the environment directory. A read-write `ATTACH` of a path that does not exist there does not fail: DuckDB creates a new, empty database, and queries then run against no tables. Attach with `READ_ONLY` where you can, so a wrong path fails instead.
 - **Don't name an attachment after the connection.** The connection's own database already has its name, so `ATTACH … AS orca` on a connection named `orca` fails with `database with name "orca" already exists`.
 - **The script is withheld from API responses**, as credentials are, since it may hold them. Reads list it in `withheldFields` as `duckdbConnection.setupSQL`. An update that leaves it out keeps the stored script; to remove it, send `"setupSQL": ""`. See [Credentials in API responses](#credentials-in-api-responses).
-- **Editing the script does not move a stored table's address.** The script may hold credentials, so it is not part of the connection's digest, which every stored table's address hashes. This holds for a Databricks connection's `setupSQL` too. After an edit that changes the data the connection reads (a different `ATTACH`, a secret, a search path), run a full build, so no table built from the old data keeps serving. See [materialization.md](materialization.md#what-moves-an-address).
+- **Editing the script does not move a stored table's address.** The script may hold credentials, so it is not part of the connection's digest, which every stored table's address hashes. This holds for a Databricks connection's `setupSQL` too. After an edit that changes the data the connection reads (a different `ATTACH`, a secret, a search path), run a full build, so no table built from the old data keeps serving. The same holds for a MotherDuck token that belongs to another account, and for a DuckLake catalog `connectionString` that names no database and changes host. See [materialization.md](materialization.md#what-moves-an-address).
 
 ## DuckLake connections (`type: "ducklake"`)
 
@@ -290,11 +284,44 @@ Materialized data always lands as **Parquet** in the storage bucket (Publisher d
 
 The storage credential reaches only the catalog's data path. Publisher scopes the DuckDB secret it creates to `bucketUrl` (or, when the config leaves it out, to the path the catalog recorded), and on S3 turns off DuckDB's fallback to the host's `AWS_*` keys, so a read of any other object through this connection is unsigned. DuckDB's Azure extension has no such fallback: an Azure read no secret covers is unsigned, whatever `AZURE_*` variables the host sets. See [What the storage credential reaches](ducklake.md#what-the-storage-credential-reaches).
 
+## Syncs (`syncs`)
+
+A sync is a [dlt](https://dlthub.com) source with its settings and credentials, held by the environment: `syncs` is a sibling of `connections` and `storageDestinations`, keyed by `(environment, name)`. No connection holds one, and deleting a connection leaves the syncs. A sync is a record of its own, not part of any connection's configuration, and its name is the lake schema its streams land in. Nothing runs a sync, and 0.30.0 removes `syncs`: an ingest is declared in the model instead ([ingest](ingest-design.md#appendix-m-removing-syncs)).
+
+```json
+{
+  "name": "shop_env",
+  "connections": [{ "name": "lake", "type": "ducklake", "managed": true, "ducklakeConnection": { "…": "…" } }],
+  "syncs": [
+    {
+      "name": "orders",
+      "source": "builtin:url",
+      "package": "shop",
+      "settings": { "format": "csv" },
+      "secrets": { "url": "${ORDERS_CSV_URL}" }
+    }
+  ]
+}
+```
+
+- `name` is lowercase letters, digits and underscores, starting with a letter, at most 63 characters, and not `main`, `memory`, `system`, `temp`, `information_schema`, `pg_catalog`, `materialized` or `staging`.
+- `source` is `builtin:<name>`, a source the dlt child ships (`url` or `rest_api`; the name rule is `[a-z][a-z0-9_]*`). Anything else is refused with a 400 whose message names `source`: a path, `..`, an absolute path and a file source (`<name>.py:<function>`) included. A write may change `source`, and the stored sync takes the new one with none of its stored secrets, since a credential was given for the source it was given to: the entry sends the ones the new source needs.
+- `package` is the package that owns the sync, a package name, required on a new sync (a 400 without, or with an empty one; a config file that omits it fails to load). It is not a secret and a read returns it. Nothing reads it.
+- `settings` is an object of non-secret settings, returned on a read as written. A key that names a credential (`password`, `token`, `api_key`, …) is refused whatever it holds; so is a string, of any length, under a key that contains one or anywhere below one, in an object or a list (`stripe_api_key`, `db_password`, `dbpassword`, `api_tokens: ["…"]`), while a number or flag there (`bypass_cache: true`) is allowed. A short list of harmless compounds (`token_type`, `max_tokens`, `tokenizer`, `sasl_mechanism`, `cookie_domain`, `cookie_path`, `compass_mode`, `bypass_cache`, `bypass_ssl`, `passenger_type`, `cookie_name`, `token_location`, `api_key_location`, `api_key_in`, `credential_type`, `authorization_type`, `private_key_format` and `sasl_mechanisms`, in any spelling that normalises the same) is allowed with any value; the list is `HARMLESS_KEYS` in `packages/server/src/service/syncs/sync_service.ts`. `token_url` and `access_token_url` are allowed when they hold an http(s) URL. An object hint in a dlt `columns` map keyed by a column name that contains a secret's name (`password_hash: {"data_type": "text"}`) is allowed; a column named as a secret (`password`), or a string directly under a column name, is refused. A string that a redaction pass would mask (a token, a `password=…`, an `Authorization` value: any `Bearer …`, or a token-shaped `Basic …`, `Digest …` or `Token …`), a `value`, `header_value` or `val` beside a `name`, `key`, `header`, `header_name` or `param` that contains a secret's name, in any case (`{"name": "X-Api-Key", "value": …}`), the second of a pair whose first item contains a secret's name (`["X-Api-Key", …]`) when the pair is a list item or its name is hyphenated, or, under a key ending in `header` or `headers`, when its name is a credential's exact name (`Authorization`), and a URL with a query string, userinfo or fragment (`https://user:pw@host/…`, `user:pw@host`, `…?token=…`, `…#access_token=…`; a drive-letter path such as `C:/exports/x@1.csv` is not one) are refused too. Each is a 400 naming the key and pointing to `secrets`. The check is best-effort: redaction knows the shapes it knows and not a provider's own token prefix such as `sk_live_` or `ghp_`, so a credential belongs in `secrets` whatever the key.
+- `secrets` is an object of credentials under the keys the source reads, whatever they are called but `__proto__`, `constructor` and `prototype` (a 400: a secret under one could not be stored). A value is at least 8 characters (use the source's API token or a longer secret) and at most 128 KiB less 64 bytes, the values total at most 1 MiB once merged with the stored ones, and none holds a NUL byte: a dlt child gets each one as an environment variable, and an event field that holds one is refused, which a shorter value would make impossible to tell from the data it guards. They are stored in the store's `secrets` table, named by the sync's `secret_ref`, and never in the sync's own row. They are write-only like a connection's credentials: no read returns them, `withheldFields` lists them (`secrets.account_sid`), and no log line or error message carries them.
+- A sync has no `configEtag`: an entry that carries one is refused with a 400 naming it as a field a sync does not define. A serving push carries no secrets, so a host has no credential to see converge.
+
+Secrets merge as a connection's credentials do ([how an update treats a credential it cannot read](#credentials-in-api-responses)): an entry that leaves `secrets` out (or sends `{}`) keeps them, one that sends a key replaces that key, an empty key is cleared, `secrets: null` clears them all, and a read sent back keeps them. An entry that changes `source` is the exception: it starts with no stored secrets. Removing a sync is accepted: it deletes the sync's stored secrets and leaves the tables it landed. The posture is a connection's: write access to a sync is as good as read access to its secrets, so a deployment that gates reads and writes separately should gate sync writes as tightly as it gates credential reads (the last paragraph of that section).
+
+A sync reaches Publisher in `syncs` of the environment in `publisher.config.json`, or in `syncs` of an environment `POST` or `PATCH`. A `syncs` list the config file declares replaces the environment's syncs when the environment is first created from the file (a first boot, or `--init`) and at a reload alike, as a push's does: a sync it leaves out is removed with its secrets. A restart that finds the environment in the store keeps its stored syncs, as it keeps its connections and storage destinations, so a file edited to `syncs: []` takes effect at a reload. A file that declares none leaves the stored syncs as they are. A push to a running environment writes its `syncs`, `connections`, `storageDestinations` and `readme` in one transaction: if the store cannot save it, the request answers a `ConnectionSaveError` and none of it changed, and repeating the request converges. A connection or storage destination entry that carries `syncs` is refused with a 400. In a push, a `syncs` list replaces the environment's syncs; an entry merges into its stored sync by `name`, as a connection entry does: a `source` or `settings` it leaves out is kept, an entry that is exactly `{name}` keeps the sync whole, `settings: null` clears them, a new sync needs a `source` and a `package` (400 without), an entry that leaves out `secrets` keeps them, a key sent replaces that secret, a key sent as an empty string or `null` removes it, and `secrets: null` removes them all. Leaving `syncs` out keeps the syncs as they are. The environment's own `GET`, `POST` and `PATCH` show each sync without its `secrets`; `/status` and the environment list omit syncs.
+
+**The sync's schema.** A [managed](ducklake.md) DuckLake connection reads a sync's streams from the schema the sync is named for, which the connection lists in `readableSchemas`. When a storage destination writes the same catalog, Publisher creates that schema if it is missing, as the environment loads and when a push adds the sync, before the managed connection attaches. It never alters a schema that exists. A schema that cannot be created is logged, and Publisher tries again on the next load or the next push that carries `syncs`, `connections` or `storageDestinations`.
+
 ## Storage destinations
 
 An [extract](extracts.md)'s copy is built into, and served from, a
-**storage destination** over its target catalog. A `storage=` declaration names a destination
-too, and is [rewritten into an extract](extracts.md#rewritten-storage-declarations) at load. Destinations are declared in
+**storage destination** over its target catalog. A retired `storage=` declaration names a destination
+too, and [fails the load](extracts.md#retired-storage-declarations), naming the `#(extract)` to write. Destinations are declared in
 `storageDestinations`, a sibling of `connections`:
 
 ```jsonc
@@ -349,7 +376,7 @@ there, and one bad entry must not take an environment offline.
 
 ### A managed connection writes with its destination's credentials
 
-A stored source (`#(materialize)`, `#@ persist`, a rollup) on a `managed` DuckLake
+A stored source (`#(materialize)`, a rollup) on a `managed` DuckLake
 connection is built inside that connection's catalog, where the connection reads it:
 a bare `name=` in the catalog's `main`, a qualified one in `main` or a
 `readableSchemas` schema. Publisher builds into `main` when asked, but a host may
@@ -791,55 +818,52 @@ the connection's configuration. A refused login (`28xxx`), a database that does 
 (`3D000`), a full disk (`53100`) and a statement timeout (`57014`) are never transient, and
 fail at once.
 
-### Sizing the session budget
+### Sizing database sessions
 
-Publisher keeps one budget of sessions per Postgres or SQL Server **database** (host, port and
-database name; for SQL Server, the instance name in place of the port when one is set, and the
-database name folded to lower case; behind an
-SSH tunnel, the database at the far end), shared by every connection and environment
-that names it, and by every kind of work: queries, schema and catalog reads, connection tests,
-builds, and the session DuckDB opens itself for a DuckDB connection's attached Postgres database.
-The design is in [#2456](https://github.com/malloydata/publisher/pull/2456).
+Publisher keeps its sessions per Postgres or SQL Server **connection**, by its environment and
+name: one connection's traffic never waits on another's, and nothing is shared per database, within
+`sessions.total` (64 by default), this server's backstop across every connection: when it is reached
+and no connection has an idle session to close, a statement of any connection waits, `pool.cause`
+`total`. Each
+connection has two pools, `query` (`queryPoolSize`, default 4) and `build` (`buildPoolSize`, default
+2), each with a hard size and its own first-in, first-out queue, and a **catalog connection**: a
+second set of sessions on the same login (the same credentials, role, `setupSQL`, SSL settings,
+pooler and SSH tunnel) whose `query` pool, of the same size, carries the connection's schema,
+catalog and collation reads and its connection tests, so catalog reads never wait behind queries or
+builds. `sessions.queryPoolSize` and `sessions.buildPoolSize` are the defaults a connection's own
+fields replace; `sessions.total` (default 64) caps every session one Publisher process holds. The
+design is in [database-sessions.md](database-sessions.md).
 
-A connection test always logs in fresh, under its database's cap: it is never lent an idle session
-of a live connection with the same login, so it proves the credentials it was given, and its
-session is closed after the test. A `sessionLimit` on the connection being tested does not lower
-the cap while it runs. It does not wait behind catalog reads: its probe has an allowance of its own,
-one test at a time per database. A test for which this server had no free session anyway (the
-cap is full) is not a failed test: `POST /connections/test` answers `503 CONNECTION_POOL_EXHAUSTED`
-with a `pool` field and a `Retry-After`, where a wrong password or an unreachable host still
+A connection test always logs in fresh: it is never lent an idle session of a live connection with
+the same login, so it proves the credentials it was given, and its session is closed after the
+test. It takes one of its catalog connection's login tokens and no pool slot, so it never waits
+behind the connection's queries, builds or catalog reads; with no token left it answers `503
+CONNECTION_POOL_EXHAUSTED` at once, `pool.cause` `login_rate`. A draft connection under test gets a
+throwaway catalog connection with a bucket of its own. A wrong password or an unreachable host still
 answers `200` with `status: "failed"`.
 
-A build's or an extract's DuckDB attach of a Postgres source reserves 1 session from the build lane
-for as long as the build holds it (DuckDB's pool for the attach is capped at 1, waiting for it when
-a scan wants more), and the build's own statements on that database run under that reservation, so
-a build never waits behind its own attach. As many builds run at once on one database as the build
-lane's ceiling allows: 1 at the default cap of 5, 2 at 6 or 7, 3 from a cap of 8; one still runs
-beside a long-lived attach, borrowing the top slot of the query floor. A federated build holds two
-sessions (its attach and its own statement) and needs a cap of at least 4: below it, its attach is
-refused at once with `sessions-cap-too-small`, naming the connection and the cap of 4 it needs. A
-build's attach is admitted only when its own statement will fit beside it, and neither takes the
-slot held for catalog reads' floor or a direct query's last slot. Builds have no floor: under a
-steady query load at the query lane's ceiling, a build waits up to `sessions.waitMs`, then fails
-`connection_pool_exhausted` (retryable). An attach whose connection lists several hosts
-(`host=a,b`) reserves its session on every listed host's database, so no host's cap is exceeded
-whichever one libpq reaches. A build's statements under
-its reservation are not held to `sessions.statementsPerDatabase`; every other statement is, an
-in-warehouse build's (one with no attach) included. Not counted against the cap yet, so budget them beside it: a DuckLake catalog kept in
-Postgres (DuckDB opens at most 2 sessions to it: at 1, a DuckLake transaction that
-reads its catalog again waits on itself; if DuckDB refuses that cap, the catalog keeps DuckDB's own
-pool and the log says so), the admin API's DuckLake table lock (one session per write on the admin
-catalog's database), and each admin catalog read running at once (one session each).
+A build's or an extract's DuckDB attach of a Postgres source reserves two slots of that
+connection's `build` pool for as long as the build holds it: the attach's session (DuckDB's pool
+for the attach is capped at 1) and a slot for the build's own statement, which runs under that
+reservation, so a build never waits behind its own attach. At the default `build` pool of 2 one
+federated build runs per connection and a second waits; at a pool of 1 a federated build is refused
+at once with `sessions-cap-too-small`, naming the connection and `buildPoolSize`. A DuckDB
+connection's attached Postgres database holds one session per host it may reach for as long as it
+is attached, under the DuckDB connection's own name, held only to `sessions.total`: when the total
+has no room within `sessions.waitMs`, the attach is refused at load with `sessions-cap-too-small`,
+reported under the DuckDB connection in `/status` and on its environment's packages until it
+attaches or the connection is removed. Not counted yet, so count them beside the pools: a
+DuckLake catalog kept in Postgres (DuckDB opens at most 2 sessions to it), the admin API's DuckLake
+table lock, and each admin catalog read running at once.
 
-- **The cap.** `sessions.perDatabase` (`PUBLISHER_SESSIONS_PER_DATABASE`, default 5) is the most
-  sessions one Publisher process opens on one database; `sessions.total` (default 64) the most
-  across all of them. A connection's `sessionLimit` can only lower the cap for its database, never
-  raise it, and when several connections name one database the lowest wins. `postgres.poolMax` is a deprecated alias
-  of `sessions.perDatabase`: it now applies per database, not per connection.
-- **Reuse.** A session goes back to the pool after each statement, reset (Postgres: `ROLLBACK`,
+- **Pools.** A statement takes a slot of its connection's `query` pool, or of its `build` pool for a
+  materialization or extract build; a catalog read takes its catalog connection's `query` pool. No
+  pool lends past its size, and no pool borrows from another.
+- **Reuse.** A session goes back to its connection after each statement, reset (Postgres: `ROLLBACK`,
   `DISCARD ALL`, the connection's setup again; SQL Server: `sp_reset_connection`, which rolls back
   an open transaction and drops temporary tables and session settings), and closes after 10 s idle
-  (`sessions.idleMs`) or 30 min of life (`sessions.maxLifetimeMs`). A Postgres session on which a
+  (`sessions.idleMs`) or 30 min of life (`sessions.maxLifetimeMs`). Idle sessions are never lent to
+  another connection, even one with the same login. A Postgres session on which a
   statement set a custom (dotted) setting
   (`set_config(...)`, `SET app.tenant = ...`) is closed instead of reset: Postgres keeps such a
   setting's name past `DISCARD ALL`, so the next caller would read `''` where a fresh session reads
@@ -848,58 +872,47 @@ catalog's database), and each admin catalog read running at once (one session ea
   per-session setting off, the connection's own setup (`setupSQL`, its statement timeout) included:
   a session setting would land on whichever backend the pooler hands the statement, then on no one.
   The log says so once for the connection.
-- **Logins** go through a token bucket per database: 5 a second, a burst of 5
-  (`sessions.loginsPerSecond`, `sessions.loginBurst`). A failed login spends its token. A
-  connection with `pooler: "transaction"` logs in to its pooler once per statement and skips the
-  bucket; the cap and the breaker still apply to it.
-- **Lanes.** Statements are admitted by what they do: `query`, `metadata` (schema, catalog and
-  collation reads, connection tests) and `build`. At a cap of 3 or more, `query` keeps half the cap
-  for itself and `metadata` one session, and at most 2 catalog statements run at once per database,
-  so loads reading the catalog cannot take every session from queries. A connection test is not
-  held behind them: its probe takes any free session under the cap, one test at a time per
-  database. A DuckDB connection's
-  attached Postgres database holds one `query` session for as long as it is attached, from those
-  above the query floor only, and leaving room for one federated build beside catalog reads' floor
-  and a direct query's slot, so direct queries keep their floor and builds never starve: at a cap
-  of 5 one such attach fits per database (at 4 none: the room is the build's), at 6 or 7 two, and
-  in general floor(cap/2) − 1 from a cap of 5, so n attaches need a cap of max(5, 2n + 2) (at
-  caps 1 and 2, the cap less one). An attach past that room is refused at load, and the
-  environment's packages, `/status` and the log carry a `sessions-cap-too-small` warning naming the
-  connection and the cap that would hold every attach (raise `sessions.perDatabase`, or the
-  connections' `sessionLimit`). A package's warning comes from the refusal itself, for its own
-  environment's connection, never another environment's of the same name, including one refused
-  because another environment's attaches hold the room; the log also names, at load, each attach
-  a database's configured connections declare past its room. A build is never starved beside them: where the floors and the attaches leave the build
-  lane no room (a cap of 3 or 4; a cap of 5 with an attached database), a running build borrows the
-  top slot of the query floor, and direct queries keep at least one slot of their floor whenever it
-  is more than one. A build's own statements under its reservation never take the slot held for
-  catalog reads' floor. The lanes serve their waiters strictly first in, first out.
-- **Waiting.** A statement that finds no session waits up to 10 s (`sessions.waitMs`) in a queue of
-  at most 100 per database and lane (`sessions.queueMax`), then fails with `503
+- **Logins** go through a token bucket per connection, and another for its catalog connection: 5
+  a second, a burst of 5 (`sessions.loginsPerSecond`, `sessions.loginBurst`). A failed login spends
+  its token. A connection with `pooler: "transaction"` logs in to its pooler once per statement and
+  skips the bucket; its pools and the breaker still apply to it.
+- **Edits.** An edit that keeps a connection's session group (only its pool sizes or description
+  change) keeps its pools and idle sessions. One that changes it (its login, host, port, database or
+  SSL settings, or its `setupSQL`, `pooler` or `buildStatementTimeoutMs`) opens full pools for the
+  new configuration at once
+  while the old configuration's statements finish, never cancelled: until they do, the connection
+  may hold up to twice its pool sizes.
+- **Waiting.** A statement that finds no slot waits in its pool's queue, of at most 100
+  (`sessions.queueMax`), up to 10 s (`sessions.waitMs`); a package load's, a publish's or a bind's
+  catalog read waits until its own deadline instead, and a load or publish that reaches it answers
+  `504 PACKAGE_LOAD_TIMEOUT`. Otherwise it fails with `503
   CONNECTION_POOL_EXHAUSTED` and a `Retry-After`, whose body's `pool` names the connection, the
-  lane, the cap, the sessions in use and waiting, the wait and its cause. `pool.cause` is a stable
-  value to act on: `breaker` (the database refused a login and no other is tried until the
-  `Retry-After`; another server would meet the same database, so answer rather than retry
-  elsewhere), `cap` and `queue_full` (this server's sessions of the database are all in use, or
-  too many statements wait), `lane` (the statement's lane is full), `statements` (the statement
-  cap), `login_rate` (the login token bucket) and `total` (this server's sessions across every
-  database). The message always starts `Connection '<name>' has no free database session`. A
-  statement whose own login to the database is still running at the deadline is not short of a
-  session: it fails with `502 CONNECTION_FAILED`, `Connection '<name>' did not finish logging in to
-  its database within 10 s (sessions.waitMs)`, as an unreachable database does (a package load
-  stops with `503 DATABASE_BUSY`, and a build's failure is retryable). The login carries on, and
-  its session joins the pool if it succeeds.
+  pool's `class` (`query` or `build`), `catalogConnection: true` for a catalog read, the pool's size
+  in force (`cap`), its slots in use and
+  statements waiting, the wait and its cause. `pool.cause` is a stable value to act on: `breaker`
+  (the database refused this connection a login and no other is tried until the `Retry-After`;
+  another server would meet the same database, so answer rather than retry elsewhere), `cap` and
+  `queue_full` (the pool is full, or too many statements wait in it), `login_rate` (the login token
+  bucket) and `total` (this server's sessions across every connection). The message always starts
+  `Connection '<name>' has no free database session`. A statement whose own login to the database
+  is still running at the deadline is not short of a session: it fails with `502
+  CONNECTION_FAILED`, `Connection '<name>' did not finish logging in to its database within 10 s
+  (sessions.waitMs)`, as an unreachable database does (a package load stops with `503
+  DATABASE_BUSY`, and a build's failure is retryable). The login carries on, and its session joins
+  the pool if it succeeds.
 - **Refusals.** When the database refuses a login for lack of connections (Postgres `53300`, a
   role's `CONNECTION LIMIT` included, or a pooler's refusal; SQL Server 17809 for its `user
-  connections` limit, and Azure SQL's resource limits 10928, 10929 and 10936), the breaker opens (`sessions.breaker`): the
-  cap on statement sessions drops to those open less one, at least one, and no other login is
-  tried for a cool-down of 5 s. During it, a statement that can take a session of its connection
-  that is idle or comes free gets one; one that would need a new login fails at once with `503
-  CONNECTION_POOL_EXHAUSTED` (cause `breaker`), its `Retry-After` the cool-down left. The cap climbs
-  back by one after each cool-down and with each login that succeeds.
+  connections` limit, and Azure SQL's resource limits 10928, 10929 and 10936), that connection's
+  breaker opens (`sessions.breaker`): its two pools drop, in proportion, to the sessions it has open
+  less one, at least one, and no other login is tried for it for a cool-down of 5 s. During it, a
+  statement that can take a session of its connection that is idle or comes free gets one; one
+  that would need a new login fails at once with `503 CONNECTION_POOL_EXHAUSTED` (cause `breaker`),
+  its `Retry-After` the cool-down left. The pools climb back by one after each cool-down and with
+  each login that succeeds. Another connection to the same database is not lowered: it trips its
+  own breaker if it meets the refusal too.
 - **Fixed timings and per-session settings.** A login gives up after 30 s from connect to ready (and
-  is abandoned after 35 s with its setup); a session's reset or its lane settings after 10 s, the
-  session then destroyed and its slot freed. A lent session gets `statement_timeout` by lane:
+  is abandoned after 35 s with its setup); a session's reset or its settings after 10 s, the
+  session then destroyed and its slot freed. A lent session gets `statement_timeout` by pool:
   `sessions.queryStatementTimeoutMs` for queries (30 s less than the query's timeout, so the
   database cancels it first, which answers `504` as a timeout: 270 s at the default 300 s; under 60 s,
   half; never under 1 s),
@@ -908,37 +921,45 @@ catalog's database), and each admin catalog read running at once (one session ea
   build statement past it is cancelled on the database, its session destroyed, and the build fails
   as a timed-out build does), and a
   connection's own `statementTimeoutMilliseconds` when lower; `lock_timeout` 5 s and read-only on
-  the catalog-read lane only; `idle_in_transaction_session_timeout` 60 s on every lane; and an
-  `application_name` naming its lane and path. A session behind a transaction-mode pooler, or a
-  connection test's, is lent none of these: its catalog reads run in a read-only transaction of
-  their own with the catalog lane's statement and lock timeouts set for it. A pooler's sessions run
-  no setup of the connection's at all; a connection test's runs it.
+  the catalog connection only; `idle_in_transaction_session_timeout` 60 s on every session; and an
+  `application_name` naming its pool and path (`malloy-publisher/catalog/schema` for a catalog
+  read). A session behind a transaction-mode pooler, or a connection test's, is lent none of these:
+  its catalog reads run in a read-only transaction of their own with the catalog statement and lock
+  timeouts set for it. A pooler's sessions run no setup of the connection's at all; a connection
+  test's runs it.
   A SQL Server session's settings differ, as [SQL Server](#sql-server-type-sqlserver) says: its
-  login gives up after 15 s, its lane's timeout is a wall-clock deadline Publisher keeps on the whole
-  statement, its catalog reads get `SET LOCK_TIMEOUT 5000`, and its lane and path go in
+  login gives up after 15 s, its timeout is a wall-clock deadline Publisher keeps on the whole
+  statement, its catalog reads get `SET LOCK_TIMEOUT 5000`, and its pool and path go in
   `CONTEXT_INFO`.
 
-`GET /api/v0/status` reports each physical database under `databases` from when its environment
-loads, before any statement (so a `sessionLimit` is in force from the start), one entry per database
-(the cap is per database), its `connections` listing every environment and connection that reaches
-it as `{ environment, connection }`: two environments' `warehouse` connections to different
-databases are two entries, each naming its environment, and two connections to one database are
-one entry listing both. The `publisher_db_session*` metrics carry the same numbers per connection
-and lane; their `connection` label is the first connection that reached the database, unchanged.
+`GET /api/v0/status` reports each connection under `connections` from when its environment loads,
+before any statement, one entry per connection as `{ environment, connection, sessions }`, where
+`sessions` holds its `query` and `build` pools (`open`, `inUse`, `waiting`, `size`, `sizeEffective`),
+its breaker, and its catalog connection's `query` pool and breaker. The `publisher_db_session*`
+metrics carry the same numbers, labelled by the connection's own name, `class` (`query` or `build`)
+and `catalog` (`true` for the catalog connection).
 
-**Size it against the database.** Sizing is the host's job; Publisher does not check it. For one
-database, every server's cap, every build runner's, the uncounted sessions above, and room for the
-database's other clients must stay under its `max_connections` and the role's `CONNECTION LIMIT`:
+**Size it against the database.** Sizing is the host's job; Publisher makes no database-wide check.
+A database's total follows from its connections, the servers that run them and their pool sizes:
 
 ```
-cap x replicas + runner cap x concurrent runners + headroom <= max_connections
+for each connection that reaches the database, per server:
+    query + build + query (its catalog connection's; it opens no build sessions)
+summed over connections and servers, plus build runners, the uncounted sessions above,
+connection tests in flight (each a fresh login outside every pool, with no budget of its own:
+headroom inside sessions.total), and headroom
+    <=  max_connections  (and each role's CONNECTION LIMIT)
 ```
 
-During a rollout old and new servers run together, so "replicas" is the peak. A small managed
-database with 20 or 25 connections is run out by five servers at the default; lower
-`sessions.perDatabase`, or the connections' `sessionLimit`, for such a database, and statements
-beyond the cap wait in Publisher instead of being refused by the database. For a large fleet, put
-a pooler in front of the database and let it hold the connections.
+At the defaults that is 4 + 2 + 4 = 10 per connection per server: 3 connections on 2 servers can
+hold 60. During a rollout old and new servers run together, so "servers" is the peak, and an edit
+that changes a connection's login may hold twice that connection's sessions until its old
+statements finish. When a database runs short, lower the connections' `queryPoolSize` and
+`buildPoolSize` (or `sessions.queryPoolSize` and `sessions.buildPoolSize` for every connection), or
+run fewer connections to it; statements beyond a pool wait in Publisher instead of being refused by
+the database. For a large fleet, put a pooler in front of the database and let it hold the
+connections. `sessions.perDatabase`, `postgres.poolMax` and `sessions.statementsPerDatabase`, and a
+connection's `sessionLimit`, are retired in 0.27.0: warned about and ignored, nothing translated.
 
 A DuckLake catalog connection given as fields applies `sslmode` (when unset, the deployment
 `PGSSLMODE` applies) but not `statementTimeoutMilliseconds`.
@@ -954,11 +975,15 @@ build. A connection that sets neither keeps the identity it had before. Together
 bound above, this means raising a timeout that cancelled a build also rebuilds every persisted
 source on a connection without a `fingerprint`.
 
+## The principal and stored tables
+
+A connection's user, role, impersonated service account or auth client is its principal. The principal a connection runs as is not part of a stored table's identity, so one stored table serves every principal on the connection, built with what its first builder could see. A connection whose principals see different rows (warehouse row-level security, masking policies, authorized views) must not use stored tables, or must be split into one connection per visibility class. See [materialization.md](materialization.md#one-stored-table-serves-every-principal-on-a-connection).
+
 ## Credentials in API responses
 
 A connection's credentials are write-only. `password`, `connectionString`, `serviceAccountKeyJson`,
 `privateKey`, `privateKeyPass`, `token`, `oauthClientSecret`, `accessToken`, `peakaKey`,
-`secretAccessKey`, `sessionToken`, `secret`, `clientSecret`, `sasUrl` and a DuckDB connection's `setupSQL` are accepted when you create
+`secretAccessKey`, `sessionToken`, `secret`, `clientSecret`, `sasUrl`, a DuckDB connection's `setupSQL` and a [sync](#syncs-syncs)'s `secrets` are accepted when you create
 or update a connection, and no read returns them. The connection, environment and status endpoints
 return the non-secret fields only: host, port, database, user, region, an object store's key ID, a
 bastion's public host key.

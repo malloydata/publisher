@@ -56,12 +56,12 @@ first row that applies decides. A candidate ends **kept**, **dropped** or
 | 2 | The base's check or the candidate's check is not valid (`measurement.md`, "The check does this part") | undecided (`check_invalid`) |
 | 3 | Fewer than 2 candidate runs | dropped (`twice`) |
 | 4 | The score: the pooled pass rate over the scored working questions does not rise, or net is 0 or less. Also when it has already lost: even if every pending try went the edit's way, it would not rise. There is no override | dropped (`score_rises`) |
-| 5 | No held-out question broke: a holdout stable pass failed 2 or more tries with the candidate. This rule alone reports it, and the decision names the question by its id, never its golden | dropped (`no_held_out_question_broke`) |
+| 5 | No held-out question broke: a holdout stable pass failed 2 or more tries with the candidate. This rule alone reports it, and it counts the questions and names none | dropped (`no_held_out_question_broke`) |
 | 6 | The set has a holdout and the runs did not answer both groups | dropped (`both_splits`) |
 | 7 | Something besides the model changed: judge, judge prompt, answerer, turn cap, effort | dropped (`one_change`) |
 | 8 | With `--replay`: the replay changed rows | dropped (`rows_held`) |
-| 9 | A golden doubted only with the edit decides it: net is above 0 without it and not with it, or the holdout drops only on it | undecided (`doubted_golden`): a person repairs the golden first |
-| 10 | A target short of its tries (3 a side, 5 when it is the only target), or a question that passed before failed with the candidate and has not had its reruns | undecided (`more_runs`), with the reruns named; after the last round, undecided (`targets_tried` or `regressions`) |
+| 9 | A golden doubted only with the edit decides it: net is above 0 without it and not with it, the holdout drops only on it, or it passed every try before and no try with the edit got a verdict | undecided (`doubted_golden`): a person repairs the golden first |
+| 10 | A target short of its tries (3 a side, 5 when it is the only target), or a question that passed before failed with the candidate and has not had its reruns | undecided (`more_runs`), with the reruns said, a held-out question counted; after the last round, undecided (`targets_tried` or `regressions`) |
 | 10a | Every target was set aside or held for repair, so nothing it aimed at could be compared, and no rule above failed. A loss elsewhere still drops it (row 4) | undecided (`aimed_not_compared`) |
 | 10b | A target (an aimed-at question) had no verdict on any of as many tries with the candidate as it needs: out of turns every time, say. More of the same measures nothing | undecided (`aimed_unmeasured`) at once, with no reruns. `R decide` names the decision, the comparison, and each run's void reasons and transcripts for an agent to repair |
 | 11 | A trigger fired (below) and no written reason of 20 characters or more was given; for a ton of movement, one that does not name each lost question by its id | undecided (`needs_reason`) |
@@ -92,9 +92,21 @@ blocks or weakens the result. The test group never decides.
   **held for repair** (`heldForRepair`), left out of every rule, and blocks
   only itself.
 - Doubted only with the edit: it counts as the worst case for the edit, a loss
-  when it was lost, and it is never rerun. If the edit is kept anyway, the
-  question is held for repair with the reason "doubted only with the edit".
-  When the decision hinges on it, row 9 applies.
+  when it was lost, and it is never rerun, a target included. A working
+  question that passed every try before and now fails is a lost easy question the
+  conductor explains, unless the decision already waits on its golden. If the
+  edit is kept anyway, the question is held for repair with the reason
+  "doubted only with the edit". When the decision hinges on it, row 9 applies.
+
+**A held-out question is counted, never named.** You conduct the run and write
+the next edit, so nothing you run says which held-out question broke, was
+short of tries, lost its verdict or has a doubted golden: `R decide`,
+`eval.py accept`, `attempts.jsonl`, `R check` and `flip_table.py` say how
+many. What needs the ids takes them itself: `R decide` and `R measure --rerun`
+rerun them, `eval.py run --rerun <result> --rerun-side baseline|candidate`
+does it outside a workflow run, and the repair agent reads them in the result
+file `R` names. The stored decision and the history app keep the ids for a
+person. Do not look them up there or in the result file.
 
 Never net a doubted golden against other flips. Settle it first
 (`repair-agent.md`, or `golden-side-door.md` for a set kept as files).
@@ -107,8 +119,7 @@ A target that passed every try is **solved**; one that passed some is
 The script has already applied the rule above. This section is the part left
 to you. Any of these triggers makes `R decide` refuse to record **kept** until
 someone writes one explanation of at least 20 characters with
-`R decide --explain "..."`. With nobody there to write it (the nightly
-routine), the candidate is undecided (`needs_reason`), never kept:
+`R decide --explain "..."`. With nobody there to write it, the candidate is undecided (`needs_reason`), never kept:
 
 - **a ton of movement:** net is above 0 and lost is at least net
   (`CHURN_LOST_PER_NET`). +200/-199 fires; +100/-2 and +12/-4 do not. This
@@ -150,7 +161,7 @@ candidates tried the same targets, prefer the best net, all else equal:
 
 ## When it cannot decide yet
 
-`R decide` answers **more runs needed**, naming what to rerun on each model: a
+`R decide` answers **more runs needed**, saying what to rerun on each model: a
 target short of tries, and a question that passed before and failed with the
 candidate. Each round reruns each question as many more times as it needs, at
 most 3 a side (`decide_rules.rerun_plan`), then decides again. After 2 rounds
@@ -184,8 +195,8 @@ missing.
   those questions on the model before the edits, inside the same 2 rounds,
   when it can serve each model, and decides again. A third pass means the
   question broke and the edits are dropped. A fail means it never always
-  passed. Still short after 2 rounds, it stays undecided. You see the ids and
-  the counts, never the answers.
+  passed. Still short after 2 rounds, it stays undecided. You see the counts,
+  never the ids or the answers.
 - A question the edits aimed at got no verdict on any try with them
   (`aimed_unmeasured`): every try was void, or the check left it out. The
   evidence must hold what the edits aimed at, so nothing is confirmed without
@@ -216,7 +227,8 @@ decision read was repaired since:
 An edit that a check of several edits dropped (a confirm check, or an
 answer-phase candidate's check over the edits kept at search) is reopened
 the same way, with no rule or golden changed: it is kept again, not confirmed, and
-waits for its own confirm check. Reopen one edit, or a half, to find which one
+waits for its own confirm check. Put its edit in the model's files before
+you open another candidate. Reopen one edit, or a half, to find which one
 lost the question. Each such confirm check is an answer check counted under
 `--max-tries`. An edit confirmed again on its own and dropped is not reopened.
 

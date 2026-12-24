@@ -30,6 +30,10 @@
  * changes a clean diff is the empty list.
  */
 
+import {
+   readableSegment,
+   sourceLabel,
+} from "../../service/materialization/domain/table_name";
 import { createHash } from "crypto";
 import {
    freshnessWindowSeconds,
@@ -57,10 +61,13 @@ export const DIFF_CLASSES = [
    "E13_unbound_parameter_refused",
    "E14_unkeyable_refused_by_name",
    "E15_storage_over_pair_table_planned",
+   "F1_address_scheme_changed",
+   "F2_parent_edge_added",
+   "F3_shared_address_split",
    "unexpected",
 ] as const;
 
-export type DiffClass = (typeof DIFF_CLASSES)[number];
+type DiffClass = (typeof DIFF_CLASSES)[number];
 
 /** One difference. `sourceID` names a source, a file, or a finding's subject. */
 export interface DiffRow {
@@ -145,10 +152,35 @@ function compared(fact: keyof SnapshotSource, value: unknown): unknown {
    };
 }
 
+/**
+ * How `diffPlans` compares. `flip`: the address flip's comparison, a base
+ * on today's address against a candidate on the text address. The
+ * candidate's address is its `textAddress` (until the flip puts it on the
+ * wire), else, for a candidate whose plan names its `addressScheme`, its
+ * `sourceEntityId`; its move from the base's is F1, and a candidate source
+ * with neither is unexpected, with why it has none. A candidate that names
+ * its scheme and also carries a different text address is unexpected: its
+ * wire address is not the one the flip computes. An edge the candidate
+ * adds, to a source both plans hold that is the named input its query
+ * reads (`inputName`), is F2: the flip's release also gives an in-place
+ * input's source its edge to the parent it reads. Any other added edge is
+ * classed as without the flip. A table name that moves because the source
+ * shared its base address with a source of another text, and now has an
+ * address of its own (the design's "shared addresses that split"), is F3:
+ * the source keeps its own readable name, and the one that named the shared
+ * table keeps it. Every other fact (the compiler key, the build SQL, the
+ * table name, the incremental declaration and fold, a lost edge) must be
+ * byte-identical.
+ */
+interface DiffOptions {
+   flip?: boolean;
+}
+
 /** Diff `base` against `candidate`. Rows are sorted by sourceID, then class. */
 export function diffPlans(
    base: PlanSnapshot,
    candidate: PlanSnapshot,
+   options: DiffOptions = {},
 ): DiffRow[] {
    const rows: BuildingRow[] = [];
    if (base.loadFailed !== candidate.loadFailed) {
@@ -168,7 +200,7 @@ export function diffPlans(
    }
    const e1 = inheritedOnlyLeft(base, candidate);
    const e2 = materializeOnInheritedPlanned(base, candidate);
-   diffSources(base, candidate, rows, e1, e2);
+   diffSources(base, candidate, rows, e1, e2, options);
    diffRefusals(base, candidate, rows);
    diffOmissions(base, candidate, rows);
    diffFindings(base, candidate, rows, e1, e2);
@@ -185,6 +217,10 @@ export function diffPlans(
          // from a v2 base too.
          if (
             row.class === "unexpected" ||
+            // F1 is the flip's, whatever planner either side runs.
+            row.class === "F1_address_scheme_changed" ||
+            row.class === "F2_parent_edge_added" ||
+            row.class === "F3_shared_address_split" ||
             row.class === "E13_unbound_parameter_refused" ||
             row.class === "E14_unkeyable_refused_by_name" ||
             row.class === "E15_storage_over_pair_table_planned"
@@ -446,6 +482,7 @@ function diffSources(
    rows: BuildingRow[],
    e1: InheritedOnly,
    e2: ReadonlyMap<string, string>,
+   options: DiffOptions,
 ): void {
    for (const [id, b] of Object.entries(base.sources)) {
       const c = candidate.sources[id];
@@ -459,7 +496,7 @@ function diffSources(
          continue;
       }
       if (c) {
-         diffSource(id, b, c, base, candidate, rows, e1);
+         diffSource(id, b, c, base, candidate, rows, e1, options);
          continue;
       }
       const left = e1.get(id);
@@ -553,10 +590,46 @@ function diffSource(
    candidate: PlanSnapshot,
    rows: BuildingRow[],
    e1: InheritedOnly,
+   options: DiffOptions = {},
 ): void {
+   // Across the flip, the candidate's address is its text address: the
+   // only fact that may move, and only to it.
+   if (options.flip) {
+      // A flipped candidate names its scheme on the wire and carries the
+      // text address as its sourceEntityId; any other with none is a
+      // failure to compute it, never a quiet pass.
+      const address =
+         c.textAddress ??
+         (c.addressScheme !== undefined ? c.sourceEntityId : undefined);
+      if (address === undefined) {
+         rows.push({
+            sourceID: id,
+            class: "unexpected",
+            detail: `has no text address on the candidate: ${c.textAddressMissing ?? "none recorded"}`,
+         });
+      } else if (
+         c.addressScheme !== undefined &&
+         c.textAddress !== undefined &&
+         c.textAddress !== c.sourceEntityId
+      ) {
+         rows.push({
+            sourceID: id,
+            class: "unexpected",
+            detail: `its wire address ${short(c.sourceEntityId)} under ${c.addressScheme} is not its text address ${short(c.textAddress)}`,
+         });
+      } else if (address !== b.sourceEntityId) {
+         rows.push({
+            sourceID: id,
+            class: "F1_address_scheme_changed",
+            detail: `address moved to the text address: ${short(b.sourceEntityId)} -> ${short(address)}`,
+            full: `address moved to the text address: ${b.sourceEntityId} -> ${address}`,
+         });
+      }
+   }
    // A source another file imports: under the native planner it takes its
    // declaring file's layers, not the last importer's.
    for (const fact of SOURCE_FACTS) {
+      if (options.flip && fact === "sourceEntityId") continue;
       if (!same(compared(fact, b[fact]), compared(fact, c[fact]))) {
          rows.push({
             sourceID: id,
@@ -578,7 +651,11 @@ function diffSource(
                       : fact === "tableName" &&
                           namesUnderivedOnBase(base, candidate)
                         ? "E14_unkeyable_refused_by_name"
-                        : "unexpected",
+                        : fact === "tableName" &&
+                            options.flip &&
+                            splitFromSharedAddress(id, base, candidate)
+                          ? "F3_shared_address_split"
+                          : "unexpected",
             detail: `${fact} moved: ${short(b[fact])} -> ${short(c[fact])}`,
             full: `${fact} moved: ${whole(b[fact])} -> ${whole(c[fact])}`,
          });
@@ -616,6 +693,20 @@ function diffSource(
          continue;
       }
       const upstream = candidate.sources[edge];
+      // Across the flip, an edge to the named input its query reads.
+      if (
+         options.flip &&
+         edge !== id &&
+         c.inputName !== undefined &&
+         upstream?.name === c.inputName
+      ) {
+         rows.push({
+            sourceID: id,
+            class: "F2_parent_edge_added",
+            detail: `a new edge to ${edge}, the parent it reads`,
+         });
+         continue;
+      }
       rows.push(
          upstream?.sqlSelect && upstream.origin === "persist"
             ? {
@@ -636,6 +727,52 @@ function diffSource(
                 },
       );
    }
+}
+
+/**
+ * Whether source `id`'s table name moved as a shared address splits: on the
+ * base it shared its address (and its table) with another planned source;
+ * on the candidate it is at an address none of them is, its table takes its
+ * OWN readable name (`<…>__<its name>__p<8 hex>`, Publisher's, never an
+ * author's), and a sharer keeps the name they shared. Any other move, to
+ * another name or with no sharer keeping the old one, is unexpected.
+ */
+function splitFromSharedAddress(
+   id: string,
+   base: PlanSnapshot,
+   candidate: PlanSnapshot,
+): boolean {
+   const b = base.sources[id];
+   const c = candidate.sources[id];
+   if (!b || !c || b.tableName === undefined) return false;
+   const sharers = Object.entries(base.sources).filter(
+      ([other, s]) => other !== id && s.sourceEntityId === b.sourceEntityId,
+   );
+   if (sharers.length === 0) return false;
+   const address = (s: SnapshotSource) =>
+      s.addressScheme !== undefined ? s.sourceEntityId : s.textAddress;
+   const own = address(c);
+   if (own === undefined) return false;
+   const apart = sharers.every(([other]) => {
+      const now = candidate.sources[other];
+      return now === undefined || address(now) !== own;
+   });
+   const keeps = sharers.some(
+      ([other]) => candidate.sources[other]?.tableName === b.tableName,
+   );
+   const label = readableSegment(
+      sourceLabel(c.name, undefined, { persistedQuery: true }),
+   );
+   const ownName =
+      typeof c.tableName === "string" &&
+      new RegExp(`(^|\\.|__)${escapeRe(label)}__p[0-9a-f]{8}$`).test(
+         c.tableName,
+      );
+   return apart && keeps && ownName;
+}
+
+function escapeRe(text: string): string {
+   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 /**

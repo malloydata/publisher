@@ -25,7 +25,7 @@
 
 import { queryNameOfBuildName } from "../domain/table_name";
 import { isUnkeyable } from "./addressing";
-import { sourceDefOf } from "../../governance/ir/compiled_model";
+import { sourceDefOf } from "../../model/ir/compiled_model";
 import type { PersistSource } from "@malloydata/malloy";
 import { tableKeepsGates } from "../domain/gate_policy";
 import {
@@ -35,8 +35,8 @@ import {
 } from "../domain/gate_refusal";
 import { capabilitiesOf } from "../domain/dialect";
 import { MaterializationEligibilityError } from "../../../errors";
-import type { AnnotationNote } from "../../annotations";
-import { parseAuthorizeAnnotation } from "../../authorize";
+import type { AnnotationNote } from "../../core/annotations/annotations";
+import { parseAuthorizeAnnotation } from "../../governance/authorize";
 import {
    declaresEmptyStorage,
    deriveAnnotationFields,
@@ -59,7 +59,7 @@ import {
    inheritedGivenWhereRefusal,
    readTimeDynamicTerms,
 } from "./persist_dynamic_terms";
-import { routeReadsEnv } from "../../motly";
+import { routeReadsEnv } from "../../core/annotations/motly";
 import { EVERY_SOURCE } from "../domain/compiled_build_plan";
 import { EMPTY_STORAGE_REASON } from "./declaration";
 import { mergeKeyColumns, type AnnotationFields } from "../domain/types";
@@ -706,7 +706,7 @@ export interface TierGateInputs {
  * A persisted view or named query as a refusal names it: as its author
  * wrote it, in the spelling it was declared with.
  */
-export interface PersistedResultSubject {
+interface PersistedResultSubject {
    /** `#(materialize) view 'v' of source 's'`, `#@ persist query 'q'`. */
    label: string;
    spelling?: "materialize";
@@ -721,7 +721,7 @@ export interface PersistedResultSubject {
  * or named query's generated build source; undefined for any other source.
  * A view the plan holds no names for is named by its build source.
  */
-export function persistedResultSubject(
+function persistedResultSubject(
    source: Pick<PersistSource, "sourceID" | "name">,
    plan: TierGateInputs | undefined,
 ): PersistedResultSubject | undefined {

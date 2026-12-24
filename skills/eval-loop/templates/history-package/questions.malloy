@@ -39,7 +39,7 @@ source: question_rows is slots extend {
 
 #(doc) Each question's answers over every measurement that was not voided: how many were right, and how many were scored (pass or fail).
 source: question_answers is answer extend {
-  join_one: void is measurement_void on void.run_id = run_id
+  join_one: void is measurement_voids on void.run_id = run_id
 } -> {
   where: void.run_id is null
   group_by: target, qid
@@ -84,6 +84,8 @@ source: questions_read is question_rows extend {
     golden_agree is g.agree
     #(doc) Who settles its golden (golden_rules.AUTHORITIES, by name); empty for one that states none.
     golden_authority is g.authority
+    #(doc) What verified its golden: which queries gave the value, or who did (golden_rules.VERIFIED_BY_CONFIRMED).
+    golden_verified_by is g.verified_by
     golden_derived_at is g.derived_at
     #(doc) Its golden's status after a person's review: verified or invalid for one that needed review or was repaired, else as stored.
     golden_status is
@@ -118,7 +120,7 @@ source: questions_read is question_rows extend {
 #(doc) One row per question of the set the latest run measured: its case (`question` and the stored case columns), its split and state, its golden's kind and status (never its value), how its answers did and how often people asked it. See questions_read for each rule. This is the set the latest run measured, not the set the next run starts from: pull_set.py makes that from the newest stored rows (stored_case, stored_golden).
 source: questions is questions_read -> {
   select: `key`, target, qid, revision, workflow_run_id, `at`, question, question_sha, split, state, `source`, family,
-    patterns, tags, extra_json, content_sha, golden_kind, golden_revision, golden_agree, golden_authority,
+    patterns, tags, extra_json, content_sha, golden_kind, golden_revision, golden_agree, golden_authority, golden_verified_by,
     golden_derived_at, golden_status, effective_status, effective_status_label, answers_right, answers_scored, asks, users,
     first_seen, last_seen
 } extend {
@@ -135,7 +137,7 @@ source: questions is questions_read -> {
   #(doc) Every question, with its golden's status and never its value. A held-out question is named with no text (listed_question).
   view: by_question is {
     select: qid, question is listed_question, split, state, `source`, golden_kind, golden_status, effective_status, effective_status_label,
-      golden_revision, golden_agree, golden_authority, golden_derived_at, answers_right, answers_scored, asks
+      golden_revision, golden_agree, golden_authority, golden_verified_by, golden_derived_at, answers_right, answers_scored, asks
     order_by: qid
     limit: 5000
   }
@@ -153,7 +155,7 @@ source: questions is questions_read -> {
       golden_revision, golden_agree, golden_derived_at, answers_right, answers_scored, asks, users,
       first_seen, last_seen
   }
-  #(doc) Goldens a person must review: the two derivations disagreed on the truth model, or no truth model checked them (not scored until reviewed); or an agent repaired the golden during a run (scored, until a review rejects it).
+  #(doc) Goldens a person must review: its queries gave different values, or the agent that checked it did not confirm it (not scored until reviewed); or an agent repaired the golden during a run (scored, until a review rejects it).
   view: review_queue is {
     where: golden_status = 'needs_review' or golden_status = 'repaired'
     group_by: qid, question, split, golden_kind, golden_revision, golden_agree, golden_derived_at
@@ -185,7 +187,7 @@ source: set_versions is set_version extend {
 
 #(doc) The set and model each check's runs measured: the set_sha its measurements read, and its model (the content hash, else the version).
 source: check_measured is measurement_named extend {
-  join_many: cr is check_try_run on cr.run_id = run_id
+  join_many: cr is check_item -> { where: from_table = 'check_try_run'; select: * } on cr.run_id = run_id
 } -> {
   where: cr.run_id is not null
   group_by: workflow_run_id is cr.workflow_run_id, check_n is cr.check_n
@@ -231,9 +233,10 @@ source: set_measured is checks -> {
 }
 
 #(doc) Each question a check scored (pass or fail on some try): its split, and whether it passed (every try that scored it passed).
-source: check_question_results is check_try_run extend {
+source: check_question_results is check_item extend {
   join_many: a is answer on a.run_id = run_id
 } -> {
+  where: from_table = 'check_try_run'
   where: a.scored
   group_by: workflow_run_id, check_n, qid is a.qid
   aggregate:
@@ -378,21 +381,6 @@ source: log_samples is log_sample extend {
     select: log_kind, question_source, window_start, window_end, texts_read, asks, question_groups,
       share_covered_by_set, new_groups, sampled, sampled_asks
     order_by: window_start
-    limit: 200
-  }
-}
-
-#(doc) A sample of one run's answers judged again, once per set version and judge (R judge-check): how often a verdict the judge was sure of came out differently. Counts only; no verdict text.
-source: judge_checks is judge_check extend {
-  primary_key: `key`
-  measure:
-    sampled_total is sum(sampled)
-    sure_total is sum(sure)
-    sure_changed_total is sum(sure_changed)
-  view: by_set_version is {
-    select: workflow_run_id, run_id, set_sha, judge_version, `at`, judge_model, `repeat`, sampled, sure,
-      sure_changed, changed, unstable
-    order_by: `at` desc
     limit: 200
   }
 }

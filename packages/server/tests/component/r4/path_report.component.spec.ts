@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// The path report (materialization v2, D1) for a v1 `#@ persist` table, over
+// The path report (materialization v2, D1) for a `#(materialize)` table, over
 // the R4 harness: real builds into the source's own database, real served
 // copy. A table is named by its content address, never its physical path
 // (query_path.component.spec.ts takes the same report through a package).
@@ -22,7 +22,7 @@ afterAll(async () => {
    await disposeScenarios();
 });
 
-describe("the path report over a v1 #@ persist table", () => {
+describe("the path report over a #(materialize) table", () => {
    let fixture: R4Fixture;
    let daily: string;
    beforeAll(async () => {
@@ -31,7 +31,7 @@ describe("the path report over a v1 #@ persist table", () => {
             "m.malloy": `##! experimental.persistence
 source: orders is duckdb.table('orders') extend { primary_key: id }
 
-#@ persist
+#(materialize)
 source: daily is orders -> {
   group_by: order_date, region
   aggregate: total is amount.sum()
@@ -44,6 +44,7 @@ source: daily is orders -> {
                (2, DATE '2026-01-02', 'west', 3.5)
              ) AS t(id, order_date, region, amount)`,
          ],
+         materialize: true,
       });
       // Its content address, never the physical table path.
       daily = fixture.tableIds.daily;
@@ -55,10 +56,9 @@ source: daily is orders -> {
          "run: daily -> { group_by: region; aggregate: t is total.sum() }",
       );
       expect(servedFrom).toBe("database");
-      // The served copy answers a v1 `#@ persist` table (the v1 cutover).
       expect(path?.servedBy).toEqual({
          kind: "materialized",
-         origin: "persist",
+         origin: "materialize",
          tier: "database",
          tableId: daily,
          via: "served_copy",
@@ -69,7 +69,7 @@ source: daily is orders -> {
          {
             tableId: daily,
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
             sourceName: "daily",
             outcome: "used",
          },
@@ -87,7 +87,7 @@ source: daily is orders -> {
          {
             tableId: daily,
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
             sourceName: "daily",
             outcome: "used",
          },
@@ -109,7 +109,7 @@ source: daily is orders -> {
          {
             tableId: daily,
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
             sourceName: "daily",
             outcome: "skipped",
             reason: "STALE",
@@ -170,7 +170,7 @@ source: daily is orders -> {
          {
             tableId: daily,
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
             sourceName: "daily",
             outcome: "skipped",
             reason: "READ_FAILED",
@@ -185,7 +185,7 @@ source: daily is orders -> {
    // that against the instance, and only then answers live whatever the
    // fallback): it keeps the binding's fallback.
    it("keeps the fallback for a binder error naming a catalog the destination does not hold", async () => {
-      for (const freshnessFallback of [undefined, "stale_ok" as const]) {
+      for (const freshnessFallback of [undefined, "refuse" as const]) {
          fixture.setBindings(
             fixture.bindings.map((b) => {
                const { freshnessFallback: _, ...rest } = b;
@@ -206,10 +206,10 @@ source: daily is orders -> {
 
    // A table gone since the bind is the drift handler's failed-read
    // trigger: answered live in that same query, unless its fallback refuses
-   // live (`refuse`, or the retired `stale_ok`), whose table is the only
+   // live (`refuse`), whose table is the only
    // answer: then the failure is the answer, never the warehouse.
    it("answers a missing table, not catalog, live, unless its fallback refuses live", async () => {
-      for (const freshnessFallback of ["refuse", "stale_ok"] as const) {
+      for (const freshnessFallback of ["refuse"] as const) {
          fixture.setBindings(
             fixture.bindings.map((b) => ({
                ...b,

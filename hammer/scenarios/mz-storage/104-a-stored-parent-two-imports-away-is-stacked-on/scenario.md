@@ -38,7 +38,7 @@ and `weekly` `daily`'s, which its planning model never names.
 
 import "b.malloy"
 
-#@ persist name="tim_monthly"
+#(materialize) name="tim_monthly"
 source: monthly is weekly -> {
   aggregate: grand_total is weekly_total.sum()
 }
@@ -51,7 +51,7 @@ source: monthly is weekly -> {
 
 import "a.malloy"
 
-#@ persist name="tim_weekly"
+#(materialize) name="tim_weekly"
 source: weekly is daily -> {
   group_by: order_date
   aggregate: weekly_total is total_amount.sum()
@@ -65,7 +65,7 @@ source: weekly is daily -> {
 
 source: orders is orders_pg.table('public.tim_orders')
 
-#@ persist name="tim_daily"
+#(materialize) name="tim_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()

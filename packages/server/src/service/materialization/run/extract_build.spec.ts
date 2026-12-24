@@ -92,6 +92,7 @@ function context(
    over: Partial<ExtractBuildContext> = {},
 ): ExtractBuildContext {
    return {
+      owner: "e1/pkg",
       environment: {
          getApiConnection: () => ({ name: "pg", type: "postgres" }) as never,
          getStorageDestination: () => lake.destination,
@@ -129,8 +130,8 @@ async function build(
                ? base.physicalTableName
                : `${p.address}__g${generation}`,
             destination: "lake",
+            generation,
             extract: {
-               generation,
                ...(base
                   ? {
                        mode: "incremental" as const,
@@ -173,10 +174,10 @@ describe("what an extract build reports", () => {
          physicalTableName: `${ADDRESS}__g1`,
          destination: "lake",
          rowCount: 2,
+         generation: 1,
          extract: {
             target: "credible.orders",
             address: ADDRESS,
-            generation: 1,
          },
       });
       expect(typeof first.entry.extract?.snapshot).toBe("number");
@@ -394,7 +395,8 @@ describe("what an extract build reports", () => {
       expect(reseeded.failure).toBeUndefined();
       expect(reseeded.entry).toMatchObject({
          physicalTableName: `${ADDRESS}__g2`,
-         extract: { generation: 2 },
+         generation: 2,
+         extract: {},
       });
       expect(reseeded.entry.extract?.base).toBeUndefined();
       // A base snapshot the table does not hold cannot be extended.
@@ -441,6 +443,7 @@ describe("an extract built over stored tables", () => {
                {
                   sourceEntityId: "m_address",
                   physicalTableName: "stored_m",
+                  generation: 4,
                   builtAt: "2026-12-05T10:05:00.000Z",
                   dataAsOf: "2026-12-05T10:00:00.000Z",
                },
@@ -462,6 +465,7 @@ describe("an extract built over stored tables", () => {
             kind: "stored",
             sourceEntityId: "m_address",
             physicalTableName: "stored_m",
+            generation: 4,
             builtAt: "2026-12-05T10:05:00.000Z",
          },
          {
@@ -554,6 +558,77 @@ describe("an extract build's telemetry", () => {
                { tier: "extract" },
             ),
          ).toMatchObject({ count: 1, sum: 4096 });
+      } finally {
+         resetMaterializationTelemetryForTesting();
+         await harness.shutdown();
+      }
+   });
+
+   it("counts an incremental extract's steps beside a stored table's, mechanism extract: a full generation when decided, a delta once it commits, a reseed by its reason", async () => {
+      const harness = await startMetricsHarness();
+      resetMaterializationTelemetryForTesting();
+      try {
+         const p = planned({
+            incremental: { watermark: "updated_at", mergeKey: "id" },
+         });
+         // A host's full order: it asked for one.
+         const g1 = (
+            await build(
+               p,
+               1,
+               context(() => ROWS),
+            )
+         ).entry;
+         // A delta.
+         const g2 = await build(
+            p,
+            2,
+            context(() => ROWS),
+            g1,
+         );
+         expect(g2.failure).toBeUndefined();
+         // A delta whose merge key repeats, reseeded in the same run.
+         const repeated = `SELECT * FROM (VALUES (3::BIGINT, TIMESTAMP '2026-01-03 00:00:00', 3.30::DECIMAL(12,2)), (3, TIMESTAMP '2026-01-03 00:00:00', 3.30)) t(id, updated_at, amount)`;
+         expect(
+            (
+               await build(
+                  p,
+                  3,
+                  context(() => repeated, { reseedInRun: true }),
+                  g2.entry,
+               )
+            ).failure,
+         ).toBeUndefined();
+         // A delta onto g1, whose table g2 moved past, reseeded too.
+         expect(
+            (
+               await build(
+                  p,
+                  4,
+                  context(() => ROWS, { reseedInRun: true }),
+                  g1,
+               )
+            ).failure,
+         ).toBeUndefined();
+         // Not incremental: no step.
+         await build(
+            planned(),
+            1,
+            context(() => ROWS),
+         );
+         const steps = await harness.collectAttributes(
+            "publisher_materialization_incremental_step_total",
+         );
+         expect(steps).toEqual([
+            { mechanism: "extract", step: "seed", reason: "forced" },
+            { mechanism: "extract", step: "delta", reason: "none" },
+            {
+               mechanism: "extract",
+               step: "seed",
+               reason: "merge_key_not_unique",
+            },
+            { mechanism: "extract", step: "seed", reason: "head_mismatch" },
+         ]);
       } finally {
          resetMaterializationTelemetryForTesting();
          await harness.shutdown();
@@ -765,7 +840,8 @@ describe("a chained full generation, and a cancel after COMMIT", () => {
             materializedTableId: `m-${p.address}`,
             physicalTableName: `${p.address}__g1`,
             destination: "lake",
-            extract: { generation: 1 },
+            generation: 1,
+            extract: {},
          })),
          [up, down],
       );
@@ -1064,6 +1140,43 @@ describe("a standalone run's extract orders", () => {
       // A reseed, or an extract that is not incremental, builds in full.
       expect((await orderOf(p, { [ADDRESS]: g1 }, true)).mode).toBe("full");
       expect((await orderOf(planned(), { [ADDRESS]: g1 })).mode).toBe("full");
+      // And an incremental one's full order says why, for the step counter.
+      const [first] = await autoExtractOrders(
+         [p],
+         {},
+         {
+            environment: context(() => ROWS).environment,
+            runId: "run",
+            reseed: false,
+         },
+      );
+      expect(first.fullReason).toBe("no_boundary");
+      const [reseeded] = await autoExtractOrders(
+         [p],
+         { [ADDRESS]: g1 },
+         {
+            environment: context(() => ROWS).environment,
+            runId: "run",
+            reseed: true,
+         },
+      );
+      expect(reseeded.fullReason).toBe("forced");
+      // A prior generation whose table the destination no longer lists:
+      // base_snapshot_missing, not head_mismatch (its head cannot be read).
+      await lake.query(`DROP TABLE "lake"."main"."${ADDRESS}__g1"`);
+      const [missing] = await autoExtractOrders(
+         [p],
+         { [ADDRESS]: g1 },
+         {
+            environment: context(() => ROWS).environment,
+            runId: "run",
+            reseed: false,
+         },
+      );
+      expect([missing.mode, missing.fullReason]).toEqual([
+         "full",
+         "base_snapshot_missing",
+      ]);
    });
 
    it("numbers past a generation the catalog tags, in full, when the run's records do not know it", async () => {

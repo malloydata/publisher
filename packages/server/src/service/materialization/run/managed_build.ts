@@ -38,16 +38,16 @@ import {
    MaterializationEligibilityError,
    ServerConfigurationError,
 } from "../../../errors";
-import { managedSearchPathSql } from "../../dialects/ducklake";
+import { managedSearchPathSql } from "../../connections/types/ducklake";
 import {
    managedCatalogRefusal,
    modelTextOutOfScope,
    moveTableReferences,
-} from "../../managed_catalog_scope";
-import { runInternalSQL } from "../../duckdb_lockdown";
-import { duckdbLiteral, quoteIdentifier, TablePath } from "../../quoting";
-import { fileOutsideScope } from "../../same_catalog_tables";
-import { serializeSQL } from "../../single_select";
+} from "../../connections/managed_catalog_scope";
+import { runInternalSQL } from "../../duckdb/duckdb_lockdown";
+import { duckdbLiteral, quoteIdentifier, TablePath } from "../../core/quoting";
+import { fileOutsideScope } from "../../connections/same_catalog_tables";
+import { serializeSQL } from "../../duckdb/single_select";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import { isSameCatalog, onSameCatalog } from "../domain/same_catalog_build";
 import {
@@ -327,7 +327,7 @@ export async function renameDestinationCatalog(
  * ({@link withManagedBuildSession}, `build`), and the drops and ownership
  * marks that follow it ({@link onWritableConnection}).
  */
-export async function withManagedWriteSession<T>(
+async function withManagedWriteSession<T>(
    args: {
       connection: ApiConnection;
       environmentPath: string;
@@ -365,7 +365,7 @@ export async function withManagedWriteSession<T>(
 }
 
 /** What {@link onWritableConnection} reads a connection's config from. */
-export interface ConnectionConfigs {
+interface ConnectionConfigs {
    getApiConnection(connectionName: string): ApiConnection;
    getEnvironmentPath(): string;
    /** The storage destinations ({@link managedWriteConnection}). Absent: none. */

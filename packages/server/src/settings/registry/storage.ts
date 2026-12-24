@@ -7,55 +7,75 @@ import { setting } from "../setting";
 import { boolean, integer, oneOf, string } from "../types";
 
 /**
- * The whole CPUs a cgroup CPU quota allows, from a quota and period in
- * microseconds; undefined for no quota (v2 `max`, v1 `-1`) or text that is not
- * one. A fractional quota rounds up: half a CPU still runs one thread.
+ * The CPUs a cgroup CPU quota allows, unrounded (`250000 100000` is 2.5), from
+ * a quota and period in microseconds; undefined for no quota (v2 `max`, v1
+ * `-1`) or text that is not one.
  */
-export function cgroupCpuLimit(
+function cgroupCpuCores(
    quota: string | undefined,
    period: string | undefined,
 ): number | undefined {
-   const limit = Math.ceil(Number(quota) / Number(period));
-   return Number.isFinite(limit) && limit >= 1 ? limit : undefined;
+   const cores = Number(quota) / Number(period);
+   return Number.isFinite(cores) && cores > 0 ? cores : undefined;
 }
 
-/** The CPUs the cgroup CPU quota allows (v2, else v1); undefined for none. */
-function cgroupQuota(): number | undefined {
-   const reads: (() => [string | undefined, string | undefined])[] = [
-      // cgroup v2: "<quota> <period>", or "max <period>" for none.
-      () => {
-         const [quota, period] = fs
-            .readFileSync("/sys/fs/cgroup/cpu.max", "utf8")
-            .trim()
-            .split(/\s+/);
-         return [quota, period];
-      },
-      // cgroup v1: the quota is -1 for none.
-      () => [
-         fs.readFileSync("/sys/fs/cgroup/cpu/cpu.cfs_quota_us", "utf8").trim(),
-         fs.readFileSync("/sys/fs/cgroup/cpu/cpu.cfs_period_us", "utf8").trim(),
-      ],
-   ];
-   for (const read of reads) {
-      try {
-         return cgroupCpuLimit(...read());
-      } catch {
-         // Not this cgroup version, or not Linux.
-      }
+/** Reads a file's text; undefined when it cannot be read. */
+type CgroupFileReader = (file: string) => string | undefined;
+
+const readCgroupFile: CgroupFileReader = (file) => {
+   try {
+      return fs.readFileSync(file, "utf8");
+   } catch {
+      // Not this cgroup version, or not Linux.
+      return undefined;
    }
-   return undefined;
+};
+
+/**
+ * The unrounded CPUs the cgroup CPU quota allows (v2, else v1), read at the
+ * namespace root; undefined for none.
+ */
+export function cgroupQuotaCores(
+   read: CgroupFileReader = readCgroupFile,
+): number | undefined {
+   // cgroup v2: "<quota> <period>", or "max <period>" for none.
+   const v2 = read("/sys/fs/cgroup/cpu.max");
+   if (v2 !== undefined) {
+      const [quota, period] = v2.trim().split(/\s+/);
+      return cgroupCpuCores(quota, period);
+   }
+   // cgroup v1: the quota is -1 for none.
+   const quota = read("/sys/fs/cgroup/cpu/cpu.cfs_quota_us");
+   const period = read("/sys/fs/cgroup/cpu/cpu.cfs_period_us");
+   if (quota === undefined || period === undefined) return undefined;
+   return cgroupCpuCores(quota.trim(), period.trim());
 }
 
 /**
  * The CPUs this process may run on: the host's (its CPU affinity), bounded by
  * a cgroup CPU quota when the container sets one, as DuckDB bounds its own
  * default. `os.availableParallelism()` reports the node's cores inside a
- * CPU-limited container.
+ * CPU-limited container. A fractional quota rounds up: half a CPU still runs
+ * one thread.
  */
 export function availableCpus(): number {
    const cpus = os.availableParallelism();
-   const quota = cgroupQuota();
-   return quota === undefined ? cpus : Math.min(cpus, quota);
+   const quota = cgroupQuotaCores();
+   return quota === undefined ? cpus : Math.min(cpus, Math.ceil(quota));
+}
+
+/**
+ * The CPU this process may use, in cores, unrounded: the cgroup CPU quota when
+ * it binds below the host's CPUs, else the host's (`os.availableParallelism()`).
+ */
+export function cpuLimit(
+   read: CgroupFileReader = readCgroupFile,
+   hostCpus: number = os.availableParallelism(),
+): { cores: number; source: "cgroup" | "host" } {
+   const quota = cgroupQuotaCores(read);
+   return quota !== undefined && quota < hostCpus
+      ? { cores: quota, source: "cgroup" }
+      : { cores: hostCpus, source: "host" };
 }
 
 /** The configuration design's `duckdb`, `ducklake`, `persist`, `materialization` table. */
@@ -237,5 +257,30 @@ export const storage = [
       notes: "How often the scheduler sweeps for due schedules, in ms. Minimum `1000`. Only read when the scheduler is enabled.",
       defaultText: "`60000` (1 min)",
       aliases: { env: ["PUBLISHER_MATERIALIZATION_SCHEDULER_INTERVAL_MS"] },
+   }),
+   setting({
+      key: "materialization.runTimeoutSeconds",
+      // setTimeout's ceiling, in seconds: a longer delay fires at once.
+      type: integer({ min: 0, max: 2_147_483 }),
+      default: 0,
+      description:
+         "Stop a materialization run still running after this many seconds; 0 sets no deadline.",
+      notes: "A deadline on the whole of every materialization run in this process, scheduled, on demand or host-instructed, from the moment it starts building. A run still running at it is aborted as `POST …/materializations/{id}?action=cancel` aborts one, but records `FAILED`, not `CANCELLED` (nobody stopped it), with `error` `Timed out: the run passed materialization.runTimeoutSeconds`, `metadata.errorCode: \"RUN_TIMED_OUT\"`, `metadata.timedOut: true` and `metadata.errorRetryable: false`, logging `materialization.run.timed_out` at `warn`. A scheduled run's retry is its schedule's next occurrence, and it counts toward the schedule's failure streak. As with a stop, a statement that does not honour the abort runs on until it ends, and the run keeps its slot until it unwinds. `0`, the default, sets none: a run is bounded only by each statement's own timeout (`sessions.buildStatementTimeoutMs` and the drivers'). Read as each run starts.",
+   }),
+   setting({
+      key: "materialization.schedulerMaxRuns",
+      type: integer({ min: 0 }),
+      default: 4,
+      description:
+         "Most scheduled runs in flight at once, server-wide; 0 for no cap.",
+      notes: "The most runs the standalone scheduler's own fires hold in flight at once, across every environment and package of this server, counted from each fire's create until its run settles. A schedule that comes due at the cap is not dropped: it stays due, with every instant that passes meanwhile coalesced into one fire, and the due schedules fire most overdue first as runs settle. Its first hold logs `materialization.schedule.skipped` with `reason: \"at_capacity\"` at `info`, and a wait past one sweep interval logs it once at `warn`, with `waitedMs`. It counts only runs the scheduler started: a run started through the API, the CLI or a host is never held back and is not counted. It changes when a scheduled run starts, never what it builds. Per-connection pacing is the session broker's (`sessions.buildPoolSize`). `0` turns the cap off. Only read when the scheduler is enabled.",
+   }),
+   setting({
+      key: "materialization.resumeOnBoot",
+      type: boolean(),
+      default: true,
+      description:
+         "Resume a standalone run a crash or shutdown interrupted, once, when its package next loads.",
+      notes: 'On (the default), a standalone run that a crash, a `SIGKILL` or a shutdown interrupted (`RUN_INTERRUPTED`), and that recorded the tables it builds, is resumed once its package next loads: a new run, linked to it both ways (`metadata.resumeOf` on the new run, `metadata.resumedBy` on the interrupted one), keeps each table the interrupted run had already swapped into place (`reused: "resumed"` on its entry), and builds the rest. A run is resumed at most once: a resumed run that is interrupted in turn is recorded `RUN_INTERRUPTED_REPEATEDLY`, not retryable, and is not resumed. A host-instructed run is never resumed: its host sends the instruction again. Off, an interrupted run stays `FAILED`, retryable, as before 0.28.0. See [local-state.md](local-state.md#a-run-resumed-on-boot).',
    }),
 ];

@@ -175,7 +175,7 @@ def attempt_key(e: dict[str, Any]) -> tuple:
 # `test_kinds_by_target_matches_the_server` pins it against that file, because
 # this module stays stdlib-only and cannot import TypeScript. That map, not the
 # one in get_context_request.ts, is what a default server answers with: value
-# search is on by default (retrieval/defaults.ts), and it answers a value
+# search is on by default (settings/registry/retrieval_defaults.ts), and it answers a value
 # target with the dimension that holds the value. Getting this wrong in either
 # direction misattributes a miss: too narrow and the agent is blamed for not
 # asking when it did, too wide and a real never-asked reads as a retrieval
@@ -430,21 +430,6 @@ def load_coverage_report(path: str) -> dict[str, str | None]:
         data = json.load(fh)
     return {r["qid"]: r.get("verdict") for r in data.get("cases_detail", [])}
 
-
-def coverage_report_summary(path: str) -> dict[str, Any]:
-    """What run.json records about a coverage report it consumed.
-
-    Enough to say which measurement charged the failures: the file, the model
-    version it was stamped with, the judge that decided it, and how much of the
-    set it actually decided. `decided` of `cases` matters more than the
-    percentage: a report that decided 4 of 49 is not a coverage number, it is a
-    sample size.
-    """
-    with open(path) as fh:
-        d = json.load(fh)
-    return {"path": path, "version": d.get("version"),
-            "agentModel": d.get("agentModel"),
-            "decided": d.get("decided"), "cases": d.get("cases")}
 
 
 def score_case(case: dict[str, Any], events: list[dict[str, Any]],

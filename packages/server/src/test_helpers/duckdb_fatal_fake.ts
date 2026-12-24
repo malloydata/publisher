@@ -8,7 +8,7 @@
 // so the fresh connection a probe opens answers the invalidated text too.
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { expect } from "bun:test";
-import { instanceOfHandle } from "../service/duckdb_hard_close";
+import { instanceOfHandle } from "../service/duckdb/duckdb_hard_close";
 import { rawSQL } from "./ducklake_fake";
 
 export const INTERNAL_ERROR =
@@ -17,7 +17,7 @@ export const INVALIDATED_ERROR =
    "FATAL Error: Failed: database has been invalidated because of a previous fatal error. The database must be restarted prior to being used again.";
 
 /** The node-api handle, as far as these helpers drive it. */
-export type FatalFakeHandle = {
+type FatalFakeHandle = {
    run(sql: string): Promise<unknown>;
    stream?(sql: string): Promise<unknown>;
 };

@@ -9,21 +9,22 @@
  * real Environment and MaterializationService on DuckDB.
  */
 
+import { spyOnDuckDB } from "../../src/test_helpers/duckdb_prototype_spy";
 import { DuckDBConnection as MalloyDuckDBConnection } from "@malloydata/db-duckdb";
-import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName } from "../../src/service/core/identity";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
-import { QueryPrivileges } from "../../src/service/model_query_request";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
 import type {
    Materialization,
    ResourceRepository,
 } from "../../src/storage/DatabaseInterface";
 import { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
-import { __setPackageLoadPoolForTests } from "../../src/package_load/package_load_pool";
+import { __setPackageLoadPoolForTests } from "../../src/service/package/load/package_load_pool";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 import {
@@ -109,10 +110,7 @@ describe("a #(materialize) chain across files", () => {
       }));
       statements = [];
       const runSQL = MalloyDuckDBConnection.prototype.runSQL;
-      spy = spyOn(
-         MalloyDuckDBConnection.prototype,
-         "runSQL",
-      ).mockImplementation(function (
+      spy = spyOnDuckDB("runSQL").mockImplementation(function (
          this: MalloyDuckDBConnection,
          sql: string,
          ...rest: unknown[]
@@ -320,6 +318,47 @@ describe("a #(materialize) chain across files", () => {
          expect(answered.rows).toEqual(live.get(liveKey(query, givens))!);
       }
    }
+
+   it("builds a child, a view and a query from the raw rows when their parent's file sets a time zone", async () => {
+      await setUp({
+         "a.malloy": TWO_FILES["a.malloy"].replace(
+            "raw extend {\n",
+            "raw extend {\n  timezone: 'Europe/Paris'\n",
+         ),
+         "b.malloy": `import "a.malloy"
+
+#(materialize) name="child_t"
+source: child is parent extend { dimension: label is concat(cat, '-', sub) }
+
+source: viewed is parent extend {
+  #(materialize) name="view_t"
+  view: by_cat is { group_by: cat; aggregate: total }
+}
+
+#(materialize) name="query_t"
+query: named is parent -> { group_by: cat; aggregate: total }
+`,
+      });
+      const m = await build();
+      expect([m.status, m.error]).toEqual(["MANIFEST_FILE_READY", null]);
+      for (const name of ["child", "viewed__by_cat__view", "named__query"]) {
+         const entry = entryOf(m, name);
+         expect(entry.upstreamReuse).toBeUndefined();
+         const create = createdBy(entry.physicalTableName);
+         expect(create).toContain(RAW_MARK);
+         expect(create).not.toContain(entryOf(m, "parent").physicalTableName);
+         expect(
+            await rowsOf(`SELECT * FROM ${entry.physicalTableName}`),
+         ).toEqual(await rowsOf(await plannedSQL(entry)));
+      }
+      const answered = await answer("b.malloy", "run: named");
+      expect(answered.servedBy).toBe("query");
+      expect(answered.rows).toEqual([
+         { cat: "a", total: 3.5 },
+         { cat: "b", total: 4.25 },
+         { cat: "c", total: -3 },
+      ]);
+   });
 
    it("builds a child over its parent's table in another file: the warehouse build's rows, and live's answers", async () => {
       await setUp(TWO_FILES);

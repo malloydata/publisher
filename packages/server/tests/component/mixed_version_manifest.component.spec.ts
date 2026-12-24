@@ -11,10 +11,10 @@
  * Each manifest is run through a frozen copy of v0.17.2's projection
  * (frozen/manifest_loader_0_17_2.ts):
  *
- *  - a manifest a real run writes now: DuckDB's database tier (a `#@ persist`
+ *  - a manifest a real run writes now: DuckDB's database tier (a `#(materialize)`
  *    source, a `#(materialize)` table, a pair table and a persisted view over
  *    one), and, when `PUBLISHER_TEST_POSTGRES_URL` names a Postgres, a
- *    `#@ persist` table and a `#(materialize)` one in a Postgres warehouse;
+ *    `#(materialize)` table and a `#(materialize)` one in a Postgres warehouse;
  *  - a frozen golden of every tier and origin a release has written
  *    (frozen/manifest_with_contract.golden.json), covered on every run.
  *
@@ -29,7 +29,7 @@ import { PostgresConnection } from "@malloydata/db-postgres";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { Environment } from "../../src/service/environment";
+import { Environment } from "../../src/service/environment/environment";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
 import type {
    Materialization,
@@ -61,7 +61,14 @@ const GOLDEN = path.join(
 );
 
 /** The fields an older worker never reads: what this server added. */
-const NEW_ENTRY_FIELDS = ["contract", "builtAt", "builtFrom", "builtAddress"];
+const NEW_ENTRY_FIELDS = [
+   "contract",
+   "builtAt",
+   "builtFrom",
+   "builtAddress",
+   "addressScheme",
+   "generation",
+];
 
 const withoutNewFields = (entry: FrozenEntry): FrozenEntry =>
    Object.fromEntries(
@@ -154,7 +161,7 @@ const MODEL = `##! experimental { persistence }
 source: raw is warehouse.table('__T__mv_orders')
 source: items is warehouse.table('__T__mv_items') extend { primary_key: item_id }
 
-#@ persist name="__T__mv_daily"
+#(materialize) name="__T__mv_daily"
 source: daily is raw -> { group_by: cat; aggregate: total is amount.sum() }
 
 #(materialize)
@@ -340,7 +347,7 @@ describe.skipIf(!POSTGRES_URL)(
                "m.malloy": `##! experimental { persistence }
 source: raw is warehouse.table('public.mv_orders')
 
-#@ persist name="public.mv_daily"
+#(materialize) name="public.mv_daily"
 source: daily is raw -> { group_by: cat; aggregate: total is amount.sum() }
 
 #(materialize) name="public.mv_plain"

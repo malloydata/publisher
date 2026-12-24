@@ -18,11 +18,11 @@ export interface Resolving {
 
 /**
  * How a setting's deprecated names are read where that differs from the
- * setting's type, so no value changes meaning: where a boolean's reading here
- * and the common reader disagree, the deprecated name's reading wins, with a
- * warning.
+ * setting's type. A value this reading and the common reader disagree on fails
+ * startup, so it cannot change meaning when the deprecated name goes; a value
+ * both read the same way still works.
  */
-export interface TodayReading {
+interface TodayReading {
    /**
     * How a boolean's variable is read today:
     * - `exactly-true`: on only for the exact text `true`; anything else is off.
@@ -38,15 +38,13 @@ export interface TodayReading {
     * - `json-boolean`: a JSON boolean only.
     */
    file?: "truthy" | "boolean-or-reference" | "json-boolean";
-   /** A value that does not parse is the default today, with a warning. */
-   invalid?: "warn";
 }
 
 /**
  * A setting's deprecated names, ones that shipped before its derived names,
  * each read with a deprecation warning.
  */
-export interface Aliases {
+interface Aliases {
    env?: readonly string[];
    /**
     * Flags. A boolean's flag takes no value: `--no-x` sets it off and any other
@@ -65,9 +63,9 @@ export interface Aliases {
  * as a whole, `launch` settings decide which file is read (or must not come
  * from one), and every other setting is `server`.
  */
-export type SettingKind = "server" | "launch" | "structured";
+type SettingKind = "server" | "launch" | "structured";
 
-export type DefaultValue<T> = T | ((resolving: Resolving) => T);
+type DefaultValue<T> = T | ((resolving: Resolving) => T);
 
 export interface Setting<K extends string = string, T = unknown> {
    readonly key: K;
@@ -90,8 +88,8 @@ export interface Setting<K extends string = string, T = unknown> {
     * `noFlag`). `materialize.simulate`, so a config file that travels
     * between servers cannot carry it; `snowflake.applicationName`, because a
     * C library in the process reads the variable too. Unlike a launch
-    * setting, it does not decide which file is read. Startup ignores one
-    * found in the file, and says so.
+    * setting, it does not decide which file is read. One found in the file
+    * fails startup.
     */
    readonly fileForbidden?: true;
    /**
@@ -105,6 +103,14 @@ export interface Setting<K extends string = string, T = unknown> {
     * to depend on it.
     */
    readonly temporary?: true;
+   /**
+    * Said at startup when a variable or a file key for the setting is present
+    * but blank (a `null` in the file is not), which reads as unset, and
+    * nothing else gives a value: what being unset turns off. For a setting whose
+    * absence turns a check off, where `NAME=${UNSET}` would otherwise turn it
+    * off with no word.
+    */
+   readonly blankWarning?: string;
    readonly aliases: Aliases;
    /** Carries the value type for `settings.get`; never set. */
    readonly valueType?: { value: T };
@@ -123,6 +129,7 @@ interface Entry<K extends string, T> {
    fileForbidden?: true;
    masked?: true;
    temporary?: true;
+   blankWarning?: string;
    aliases?: Aliases;
 }
 
@@ -154,6 +161,9 @@ export function setting<K extends string, T>(
       ...(entry.fileForbidden ? { fileForbidden: true as const } : {}),
       ...(entry.masked ? { masked: true as const } : {}),
       ...(entry.temporary ? { temporary: true as const } : {}),
+      ...(entry.blankWarning !== undefined
+         ? { blankWarning: entry.blankWarning }
+         : {}),
       aliases: entry.aliases ?? {},
    };
 }

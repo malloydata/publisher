@@ -455,7 +455,7 @@
     },
     {
       "name": "get_status",
-      "description": "Report the server's health: its state and every configured package or environment that failed to load or serves a stale model. The only MCP surface showing a load failure: call it before concluding a package is empty or missing, and after a model edit whose reload you did not run yourself (e.g. you rely on watch mode).\n\n## Response\nA JSON object with:\n- operationalState: \"initializing\" | \"serving\" | \"throttled\" | \"draining\".\n- initialized: whether startup finished.\n- version: this server's release version.\n- environments: each environment's packages, each with a status of {serving, loading} (both while a reload serves). A package loading for the first time is not listed (REST: includeLoading=true).\n- environments[].materialization: per materializing package, { package, mode, counts by state, notServed }.\n- emptyReason (only when no config was found at startup or the --config path was missing): why, and the path checked; the server still reports serving.\n- initError (only when startup failed): why. The server stays \"initializing\" and never serves; usually an unwritable server root (publisher.db) or an unset ${VAR} in the config's environments. A load failure is under loadErrors instead.\n- loadErrors (only present when something failed): entries of {environment, package?, message, stale?, transient?}. WITHOUT stale: the package (or whole environment, when package is absent) did not load and is missing from environments, a failed package add included. WITH stale: true: the package IS serving, but not from its current state; the message says why (often a reload that failed to compile: fix the file and reload_package). transient: true: the database refused (or a DuckDB instance is being replaced, or a DuckLake catalog is lost), not a model fault.\n- unrecoverable (only when something is down): {environment, kind: \"connection\" | \"destination\" | \"package\", name, versionId?} entries that answer 503 CONNECTION_UNRECOVERABLE until a restart. Do not retry; ask the user to restart a local server.\n\nNo loadErrors key means everything configured loaded and nothing is stale; no unrecoverable key means nothing is held down.",
+      "description": "Report the server's health: its state and every configured package or environment that failed to load or serves a stale model. The only MCP surface showing a load failure: call it before concluding a package is empty or missing, and after a model edit whose reload you did not run yourself.\n\n## Response\nA JSON object with:\n- operationalState: \"initializing\" | \"serving\" | \"throttled\" | \"draining\".\n- initialized: whether startup finished.\n- version: this server's release version.\n- bootId: new on each restart.\n- environments: each environment's packages, each with a status of {serving, loading} (both while a reload serves). A package loading for the first time is not listed (REST: includeLoading=true).\n- environments[].materialization: per materializing package, { package, mode, counts by state, notServed }.\n- emptyReason (only when no config was found at startup or the --config path was missing): why, and the path checked; the server still reports serving.\n- initError (only when startup failed): why. The server stays \"initializing\" and never serves; usually an unwritable server root (publisher.db) or an unset ${VAR} in the config's environments. A load failure is under loadErrors instead.\n- loadErrors (only present when something failed): entries of {environment, package?, message, stale?, transient?}. WITHOUT stale: the package (or whole environment, when package is absent) did not load and is missing from environments, a failed package add included. WITH stale: true: the package IS serving, but not from its current state; the message says why (often a reload that failed to compile: fix the file and reload_package). transient: true: the database refused (or a DuckDB instance is being replaced, or a DuckLake catalog is lost), not a model fault.\n- unrecoverable (only when something is down): {environment, kind: \"connection\" | \"destination\" | \"package\", name, versionId?} entries that answer 503 CONNECTION_UNRECOVERABLE until a restart. Do not retry; ask the user to restart a local server.\n\nNo loadErrors key means everything configured loaded and nothing is stale; no unrecoverable key means nothing is held down.",
       "inputSchema": {
         "type": "object",
         "properties": {},
@@ -845,35 +845,35 @@
     },
     {
       "name": "eval-answer",
-      "description": "Score one analytical answer against a verified golden, and score which of the entities the golden depends on retrieval delivered to the answerer. Run the contamination checklist, re-execute the submitted query yourself, then spawn a judge subagent per skill:eval-judge. Append attempt, tool_call, score, and retrieval_score events to the file ledger (reference/ledger-schema.md). Never explain the failure (eval-diagnose) or edit the model (eval-improve). Use when asked whether an answer was correct, to score a run, or to baseline a model."
+      "description": "Score one answer against its verified golden, and score which entities the golden needs that search delivered. Re-run the submitted query, then have a judge decide per eval-judge. Use to check whether an answer was right or to score a run. Does not diagnose (eval-diagnose) or edit the model (eval-improve)."
     },
     {
       "name": "eval-diagnose",
-      "description": "Diagnose why a scored answer failed and who owns the fix, then cluster the failures by shared root cause. Walk dataset, agent-call, get_context/model, get_context/retrieval, construction, then model-definition. Write issue events to findings.jsonl in the run folder, linked by traceId, one per cluster. Use after eval-answer, when triaging a run, or before changing a model. Does not edit the model (eval-improve)."
+      "description": "Find why a scored answer failed and who owns the fix, then group failures by shared cause. Use after eval-answer, when triaging a run, or before changing a model. Does not edit the model (eval-improve)."
     },
     {
       "name": "eval-import",
-      "description": "Turn a list of questions into an eval set, whatever shape it arrived in: a JSONL a customer sent, a CSV, a spreadsheet export, a markdown doc, an email thread, or a pull from production logs. Classify each item by what came WITH the question (a query, a number, prose criteria, or nothing), write cases.jsonl and set.json per reference/case-format.md, keep the file as it arrived, and seal each question so a later edit is detectable. Never marks a value-bearing golden verified and never invents a question. Use when questions arrive from outside and need to become a set, or before the first run against a set nobody here authored."
+      "description": "Turn a list of questions in any shape (JSONL, CSV, a spreadsheet, a doc, production logs) into an eval set, sorted by what came with each question, sealed so a later edit shows. Never marks a golden that holds a value verified, or invents a question. Use when questions arrive from outside."
     },
     {
       "name": "eval-improve",
-      "description": "Make the smallest safe edit that closes a diagnosed gap the model repo owns: a Malloy model edit, or a package skill in the default skill set. Every factual claim carries a probe receipt. Use after eval-diagnose, or when asked to fix a model so an agent can discover the right answer. Never accepts its own edit; the acceptance check belongs to eval-loop. Does not decide whether an answer was wrong (eval-answer) or why (eval-diagnose)."
+      "description": "Make the smallest safe model edit, or package skill edit, that closes a diagnosed gap, with a probe behind every claim. Use after eval-diagnose. Never accepts its own edit: the keep rule in eval-loop decides."
     },
     {
       "name": "eval-judge",
-      "description": "Decide whether ONE answer matches its golden, and say whether you believe the golden. Read this before emitting any verdict. Covers containment, column pairing, the tag on a wrong answer, the policy for an unclear question, refusals, and the judge_doubt judgement. Use when scoring an attempt in an evaluation run; never to conduct a run (eval-loop), diagnose a failure (eval-diagnose) or edit a model (eval-improve)."
+      "description": "Decide whether one answer matches its golden, and whether the golden is believable. Read before giving any verdict in an evaluation run. Does not run the loop (eval-loop), diagnose (eval-diagnose) or edit (eval-improve)."
     },
     {
       "name": "eval-loop",
-      "description": "Conduct a local Publisher evaluation loop in five steps: scrape/run, eval, diagnose, improve, checkpoint. You are the conductor: import cases into the file ledger, spawn a blind answerer, then run eval-answer, eval-diagnose, and eval-improve. Persistence is plain files: the set beside the model package in its repository, runs in the set's workdir, never in git; checkpoints are git commits of the model repo. `eval.py` runs each step from the set's eval.toml. Use to score a model, diagnose failures, improve behind an acceptance check, or roll back a bad direction."
+      "description": "Run the quality and latency loop on a Malloy package: score answers against goldens, diagnose failures, keep only the model edits the keep rule supports. Use to score, improve or speed up a model over a set of questions. Not for one answer (eval-answer) or one stored table (malloy-materialization)."
     },
     {
       "name": "eval-report",
-      "description": "Write the summary a person reads after an evaluation run: what ran, what it scored, which failures were the MODEL and which were the EVAL itself (out of turns, contaminated, unestablished golden, unreadable judge), what was learned, and what to do next. Every claim links to the artifact behind it. Use at the end of any run, before quoting a number to anyone. Never scores an answer (eval-answer) or decides who owns a failure (eval-diagnose)."
+      "description": "Write the summary a person reads after an evaluation run: what ran and scored, which failures were the model and which the eval itself, and what to do next, each claim linked to its evidence. Use at the end of any run, before quoting a number."
     },
     {
       "name": "eval-transcript-review",
-      "description": "Review how an analytics agent behaved in a sample of chat transcripts, against a rubric, with no golden. Checks that the answer is faithful to what the tools returned, that queries used what search returned, that no calls were wasted, that the agent recovered from errors and thin results, that it used the right package, and that it handled undefined terms and refusals the way malloy-analysis says. A script works out the countable facts first; one reviewer agent per transcript judges the rest and may re-run queries to check a claim. Use on real traffic samples or on any eval run, to find agent, model and search problems a pass rate hides. Never scores an answer against a golden (eval-answer) or edits anything (eval-improve)."
+      "description": "Review how an analytics agent behaved in a sample of chat transcripts against a rubric, with no golden: faithful answers, queries that used what search returned, no wasted calls, recovery from errors. Use on real traffic or any eval run. Never scores against a golden (eval-answer)."
     },
     {
       "name": "intro-to-publisher",
@@ -941,7 +941,7 @@
     },
     {
       "name": "malloy-materialization",
-      "description": "Use to materialize a Malloy source, roll up a measure or persist a view (`#(materialize)`, `#(rollup)`), to check one before publishing, or when a stored table is not built or not read."
+      "description": "Use to make a slow Malloy source, measure or view fast (`#(materialize)`, `#(rollup)`), to keep a copy in a managed database (`#(extract)`), or when one is refused, not built, unread or answers 409."
     },
     {
       "name": "malloy-model",

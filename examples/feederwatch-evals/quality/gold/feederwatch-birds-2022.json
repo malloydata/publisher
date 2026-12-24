@@ -17,5 +17,138 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-08",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:28:31Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "c8e5060a7af99524",
+  "query": "run: observations -> { where: season = 2022; aggregate: birds_counted }\n-> { select: `value` is `birds_counted` }",
+  "costUsd": 0.22993400000000003,
+  "verdict": "confirmed",
+  "why": "The model restricts rows to VALID = 1 and maps season 2022 to 2022-23. The total of 9,974,339 holds up: there are no duplicate checklist-species rows, no null or non-positive counts, and no implausible outliers. The dates fit the season, and the monthly parts add up to the total.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { group_by: season, season_label; aggregate: n is count(), checklist_count, birds_counted, nulls is count() {where: bird_count is null}, negs is count() {where: bird_count <= 0}, mx is bird_count.max(), d0 is observation_date.min(), d1 is observation_date.max(); order_by: season }",
+    "shows": "Season 2022 is labelled 2022-23 and covers 2022-11-01 to 2023-04-29, with no null or non-positive counts, a largest single count of 2,000, and a total in line with the neighbouring seasons.",
+    "rows": [
+     {
+      "season": 2020,
+      "season_label": "2020-21",
+      "n": 2940981,
+      "checklist_count": 253167,
+      "birds_counted": 10804099,
+      "nulls": 0,
+      "negs": 0,
+      "mx": 5000,
+      "d0": "2020-11-07T00:00:00.000Z",
+      "d1": "2021-04-30T00:00:00.000Z"
+     },
+     {
+      "season": 2021,
+      "season_label": "2021-22",
+      "n": 2635275,
+      "checklist_count": 234659,
+      "birds_counted": 9802457,
+      "nulls": 0,
+      "negs": 0,
+      "mx": 5000,
+      "d0": "2021-11-12T00:00:00.000Z",
+      "d1": "2022-10-31T00:00:00.000Z"
+     },
+     {
+      "season": 2022,
+      "season_label": "2022-23",
+      "n": 2842952,
+      "checklist_count": 249604,
+      "birds_counted": 9974339,
+      "nulls": 0,
+      "negs": 0,
+      "mx": 2000,
+      "d0": "2022-11-01T00:00:00.000Z",
+      "d1": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "season": 2023,
+      "season_label": "2023-24",
+      "n": 2566366,
+      "checklist_count": 233750,
+      "birds_counted": 8739298,
+      "nulls": 0,
+      "negs": 0,
+      "mx": 1000,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2022; group_by: checklist_id, species_code; aggregate: n is count(), total is bird_count.sum(), biggest is bird_count.max() } -> { aggregate: pairs is count(), row_total is n.sum(), repeated_pairs is count() {where: n > 1}, birds is total.sum(), birds_deduped is biggest.sum() }",
+    "shows": "All 2,842,952 rows are distinct checklist-species pairs with none repeated, and the total rebuilt from one count per pair is still 9,974,339.",
+    "rows": [
+     {
+      "pairs": 2842952,
+      "row_total": 2842952,
+      "repeated_pairs": 0,
+      "birds": 9974339,
+      "birds_deduped": 9974339
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: observation_date >= @2022-10-01 and observation_date < @2023-07-01; group_by: season, m is observation_date.month; aggregate: n is count(), birds_counted; order_by: m }",
+    "shows": "Selecting by date instead of season gives November 2022 to April 2023 all in season 2022, and the six monthly totals sum to 9,974,339; the only other rows are 8 from October 2022, assigned to season 2021.",
+    "rows": [
+     {
+      "season": 2021,
+      "m": "2022-10-01T00:00:00.000Z",
+      "n": 8,
+      "birds_counted": 52
+     },
+     {
+      "season": 2022,
+      "m": "2022-11-01T00:00:00.000Z",
+      "n": 445807,
+      "birds_counted": 1492707
+     },
+     {
+      "season": 2022,
+      "m": "2022-12-01T00:00:00.000Z",
+      "n": 504250,
+      "birds_counted": 1906905
+     },
+     {
+      "season": 2022,
+      "m": "2023-01-01T00:00:00.000Z",
+      "n": 508104,
+      "birds_counted": 1983970
+     },
+     {
+      "season": 2022,
+      "m": "2023-02-01T00:00:00.000Z",
+      "n": 460890,
+      "birds_counted": 1743090
+     },
+     {
+      "season": 2022,
+      "m": "2023-03-01T00:00:00.000Z",
+      "n": 478479,
+      "birds_counted": 1618106
+     },
+     {
+      "season": 2022,
+      "m": "2023-04-01T00:00:00.000Z",
+      "n": 445422,
+      "birds_counted": 1229561
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

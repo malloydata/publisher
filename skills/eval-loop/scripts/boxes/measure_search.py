@@ -103,14 +103,20 @@ def call_event(qid: str, args: dict[str, Any], payload: Any, error: str | None,
     if error is None:
         ids = entity_ids(payload or {})
         ranked = {"entityIds": ids, "hits": entity_hits(payload or {}), "resultCount": len(ids),
-                  "docTokens": doc_tokens(payload or {}), "cards": cards_of(payload or {})}
+                  "docTokens": doc_tokens(payload or {}), "cards": cards_of(payload or {}),
+                  # The stored values it carried, per field (measure_rules.values_of).
+                  **measure_rules.values_of(payload)}
     mode = payload.get("retrieval") if isinstance(payload, dict) else None
     warnings = payload.get("warnings") if isinstance(payload, dict) else None
     extra: dict[str, Any] = {}
     if isinstance(payload, dict) and error is None:
         # Who picked the fields, as the answer says it: the model it names, and whether its ranking step answered.
-        extra.update(judge_model=payload.get("judge_model") or "off", ranking=payload.get("ranking"),
+        # A model the answer does not name is None, never "off": a hosted answer names none, and "off" would read
+        # as a server that ran no model.
+        extra.update(judge_model=payload.get("judge_model"), ranking=payload.get("ranking"),
                      picked=measure_rules.picked(payload))
+        if payload.get("retrieval_model") is not None:
+            extra["retrieval_model"] = payload["retrieval_model"]
         # The server's own trace, when it sent one: each target's candidates, and what was served or cut.
         # What the answer cost the server's model, when it says (measure_rules.model_use).
         use = measure_rules.model_use(payload)

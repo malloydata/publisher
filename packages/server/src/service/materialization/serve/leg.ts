@@ -11,7 +11,7 @@
  * `{ kind, applies, attempt }` and nothing more: `applies` is pure and
  * compiles nothing; `attempt` resolves with a {@link LegAnswer} or throws a
  * `LegDecline` (domain/leg_decline.ts). A leg does not know the gate policy or
- * the router: the query pipeline (`variantsOf` in `service/query_serving.ts`)
+ * the router: the query pipeline (`variantsOf` in `service/query/query_serving.ts`)
  * asks the policy before an attempt, by leg kind, and after it, over the
  * bindings the answer read, and it reads the decline's code itself.
  *
@@ -32,7 +32,7 @@
  * {@link makeLegs}, and its rows in `domain/leg_decline.ts`.
  */
 
-import { isDuckLakeCatalogUnavailable } from "../../ducklake_catalog_unavailable";
+import { isDuckLakeCatalogUnavailable } from "../../duckdb/ducklake_catalog_unavailable";
 import { isMissingRelation } from "../../../relation_errors";
 import type { Leg as LegName } from "../domain/vocabulary";
 import type {
@@ -40,9 +40,9 @@ import type {
    QueryMaterializer,
    VirtualMap,
 } from "@malloydata/malloy";
-import type { GraftScope } from "../../gate_classification";
+import type { GraftScope } from "../../governance/gate_classification";
 import { isRuntimeGivenError } from "../../governance/givens";
-import type { ConsideredVariant } from "../../query_router";
+import type { ConsideredVariant } from "../../query/query_router";
 import {
    type Binding,
    type KeyedTable,
@@ -435,6 +435,8 @@ export function canDegradeToLive(
        * warehouse, whatever the failure.
        */
       refusesLive?: boolean;
+      /** A connection edit during the run unbound a table the answer reads. */
+      unbound?: boolean;
    },
 ): answer is RoutedAnswer {
    if (
@@ -449,7 +451,7 @@ export function canDegradeToLive(
    // A stored table that no longer holds what the query reads (a column or
    // the table gone since the bind): the table is the incompatible one, and
    // live answers, on every leg.
-   if (isMissingRelation(error)) return true;
+   if (opts.unbound || isMissingRelation(error)) return true;
    if (!answer.answer.virtualMap) {
       return answer.answer.storeFailureFallback === "base";
    }

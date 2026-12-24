@@ -7,12 +7,12 @@ import * as os from "os";
 import * as path from "path";
 import { DuckDBConnection as MalloyDuckDB } from "@malloydata/db-duckdb";
 import type { Connection } from "@malloydata/malloy";
-import { Model } from "../../service/model";
-import { DEFAULT_PACKAGE_RETRIEVAL } from "../../service/package_retrieval_settings";
+import { Model } from "../../service/package/model";
+import { DEFAULT_PACKAGE_RETRIEVAL } from "../../service/package/package_retrieval_settings";
 import { getPackageIndex } from "../model/package_entities";
 import { storeServing } from "../../test_helpers/get_context_join_fixture";
-import { setRetrievalConfig } from "../config";
-import { DEFAULT_FCJ_SETTINGS } from "../../service/package_retrieval_settings";
+import { setRetrievalConfig } from "../../settings/retrieval_config";
+import { DEFAULT_FCJ_SETTINGS } from "../../service/package/package_retrieval_settings";
 import { createCatalogTables } from "../../storage/duckdb/schema";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import {
@@ -26,6 +26,7 @@ import {
    scriptedChat,
    stubEmbeddingProvider,
 } from "../../test_helpers/get_context_llm_harness";
+import { RETIRED_TABLES } from "../../storage/duckdb/schema_shape";
 import { deleteEngineRows, ENGINE_TABLES } from "./catalog_store";
 import { listItems, resolveDocParts, splitDocByRules } from "./doc_parts";
 import { buildFcjIndex } from "./index_build";
@@ -53,6 +54,32 @@ describe("doc parts by rules", () => {
          what: "Order amount in dollars.",
          values: [],
          rules: ["Exclude test orders when summing."],
+         examples: [],
+      });
+   });
+
+   it("keeps a first sentence that defines the field, rule words and all", () => {
+      expect(
+         splitDocByRules(
+            "Number of distinct checklists, valid rows only. A checklist that reported no birds at all has no valid row, so it is not counted.",
+         ),
+      ).toEqual({
+         what: "Number of distinct checklists, valid rows only. A checklist that reported no birds at all has no valid row, so it is not counted.",
+         values: [],
+         rules: ["Number of distinct checklists, valid rows only."],
+         examples: [],
+      });
+   });
+
+   it("seeds the value list from a first sentence that lists values, and still searches it", () => {
+      expect(
+         splitDocByRules(
+            "Values: DTC, B2B or Amazon. The sales channel of the order.",
+         ),
+      ).toEqual({
+         what: "Values: DTC, B2B or Amazon. The sales channel of the order.",
+         values: ["DTC", "B2B", "Amazon"],
+         rules: [],
          examples: [],
       });
    });
@@ -491,11 +518,27 @@ describe("index build", () => {
                   )
                )[0].n,
             );
-         expect(await count("dimension_values")).toBeGreaterThan(0);
+         expect(await count("dimension_value_reads")).toBeGreaterThan(0);
          expect(await count("value_embeddings")).toBeGreaterThan(0);
          await deleteEngineRows(db, "env", "fixture");
          for (const table of ENGINE_TABLES) {
             expect([table, await count(table)]).toEqual([table, 0]);
+         }
+      });
+
+      it("writes none of the retired tables, the catalog and value copies included (#2850)", async () => {
+         const built = await withValues();
+         expect(built.values.distinctValues()).toEqual(VALUES);
+         for (const table of RETIRED_TABLES) {
+            const present = await db.all(
+               "SELECT 1 FROM duckdb_tables() WHERE table_name = ?",
+               [table],
+            );
+            if (present.length === 0) continue;
+            const [row] = await db.all<{ n: number }>(
+               `SELECT CAST(count(*) AS INTEGER) AS n FROM ${table}`,
+            );
+            expect([table, row.n]).toEqual([table, 0]);
          }
       });
 

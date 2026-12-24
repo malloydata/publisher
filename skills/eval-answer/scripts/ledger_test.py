@@ -2,6 +2,7 @@
 """Tests for ledger.py, the event contract. Stdlib only: python ledger_test.py"""
 from __future__ import annotations
 
+import ast
 import json
 import os
 import shutil
@@ -67,7 +68,7 @@ class Contaminated(unittest.TestCase):
 
     def test_is_contaminated_reads_a_bool_and_refuses_a_string(self):
         # An old run's string is converted, never read: "false" read as a bool is True.
-        with self.assertRaisesRegex(ValueError, "got 'false'. Fix: convert the run"):
+        with self.assertRaisesRegex(ValueError, "got 'false'. Fix: start a new run"):
             ledger.is_contaminated({"contaminated": "false"})
         self.assertFalse(ledger.is_contaminated({"contaminated": False}))
         self.assertTrue(ledger.is_contaminated({"contaminated": True}))
@@ -89,8 +90,8 @@ class StoredRuns(unittest.TestCase):
         return d
 
     def test_a_string_on_disk_is_an_error(self):
-        # An old run's "false" is converted to a bool (convert_record.py); one
-        # left as a string is refused, never read as contaminated.
+        # An old run's "false" string is refused, never read as contaminated:
+        # nothing of an older run is converted.
         d = self._run_dir([{"kind": "attempt", **ATTEMPT,
                             "contaminated": "false"}])
         errors, _ = ledger.validate_run(d)
@@ -232,6 +233,34 @@ class WriteContract(unittest.TestCase):
         self.assertIn("answererModel", str(cm.exception))
 
 
+class EveryWriterMatchesTheSchema(unittest.TestCase):
+    """A field a script writes and the schema lacks crashes that script after its agents were paid for. Read
+    from the source, so a write no test reaches is checked too."""
+
+    def test_every_event_and_run_field_written_is_in_the_schema(self):
+        skills = pathlib.Path(__file__).resolve().parents[2]
+        known = {k: v["required"] | v["optional"] for k, v in ledger.EVENTS.items()}
+        run = ledger.RUN_REQUIRED | ledger.RUN_OPTIONAL
+        seen, bad = 0, []
+        for f in sorted(skills.glob("eval-*/scripts/**/*.py")):
+            if f.name.endswith("_test.py"):
+                continue
+            for n in ast.walk(ast.parse(f.read_text())):
+                if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                        and getattr(n.func.value, "id", "") == "ledger"):
+                    continue
+                if n.func.attr == "event" and n.args and isinstance(n.args[0], ast.Constant):
+                    fields = known.get(n.args[0].value, set())
+                elif n.func.attr in ("update_run", "run_config"):
+                    fields = run
+                else:
+                    continue
+                seen += 1
+                bad += [f"{f.name}:{n.lineno} {k.arg}" for k in n.keywords if k.arg and k.arg not in fields]
+        self.assertGreater(seen, 10)
+        self.assertEqual(bad, [])
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -292,4 +321,4 @@ class Findings(unittest.TestCase):
             f.write(json.dumps({"kind": "issue", "issue_id": "x"}) + "\n")
         errors, _ = ledger.validate_run(d)
         self.assertIn("events.jsonl:2: a issue event belongs in findings.jsonl "
-                      "(eval-loop's convert_record.py moves it)", errors)
+                      "(an older run's ledger is not converted: start a new run)", errors)

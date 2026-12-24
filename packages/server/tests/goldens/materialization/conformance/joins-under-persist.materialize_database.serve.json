@@ -71,7 +71,7 @@
         "source": "line_totals"
       },
       "equalToLive": true,
-      "malloy": "run: line_totals -> { group_by: region; aggregate: c is lines.sum(), a is avg_qty.max(), nn is n.sum() }",
+      "malloy": "run: line_totals -> { group_by: region; aggregate: c is lines.sum(), a is avg_qty.max(), nn is n.sum(); order_by: region }",
       "path": {
         "considered": [
           {
@@ -79,7 +79,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "line_totals",
-            "tableId": "31a18323a69306c9fbffb933cc967780fa76d52875d8acf21548991c45f31816"
+            "tableId": "abf8d89af7bd0ab869af26f3a5c2ccb9c6330599404139aa2f1970eb29452b17"
           }
         ],
         "notConsidered": [
@@ -89,7 +89,7 @@
             "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "segment_totals",
-            "tableId": "b23aac1dbb6d26baf32516b16ab8c3292dc0d6095ffb4bdb354ebf614eb8e206"
+            "tableId": "0d3e2ff16df54f58e279851454cb1e42a29c6354e5455bf9961d80aa20095e7e"
           },
           {
             "built": true,
@@ -97,7 +97,7 @@
             "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "with_lines",
-            "tableId": "4fdc1f71fde2e75f144819b490bd3b432a0253f77143d86000817fe0bcaeab0e"
+            "tableId": "dd24eacaeea8a5051a1312c9fbdab0ed0f88f12d2b27d3c043f959642013f034"
           }
         ],
         "query": {
@@ -118,8 +118,8 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "31a18323a69306c9fbffb933cc967780fa76d52875d8acf21548991c45f31816",
-          "tableSql": "sha256:caec5e1ee5760466",
+          "tableId": "abf8d89af7bd0ab869af26f3a5c2ccb9c6330599404139aa2f1970eb29452b17",
+          "tableSql": "sha256:22edfc68431726de",
           "tier": "database",
           "via": "served_copy"
         },
@@ -176,7 +176,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "segment_totals",
-            "tableId": "b23aac1dbb6d26baf32516b16ab8c3292dc0d6095ffb4bdb354ebf614eb8e206"
+            "tableId": "0d3e2ff16df54f58e279851454cb1e42a29c6354e5455bf9961d80aa20095e7e"
           }
         ],
         "notConsidered": [
@@ -186,7 +186,7 @@
             "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "line_totals",
-            "tableId": "31a18323a69306c9fbffb933cc967780fa76d52875d8acf21548991c45f31816"
+            "tableId": "abf8d89af7bd0ab869af26f3a5c2ccb9c6330599404139aa2f1970eb29452b17"
           },
           {
             "built": true,
@@ -194,7 +194,7 @@
             "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "with_lines",
-            "tableId": "4fdc1f71fde2e75f144819b490bd3b432a0253f77143d86000817fe0bcaeab0e"
+            "tableId": "dd24eacaeea8a5051a1312c9fbdab0ed0f88f12d2b27d3c043f959642013f034"
           }
         ],
         "query": {
@@ -213,7 +213,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "b23aac1dbb6d26baf32516b16ab8c3292dc0d6095ffb4bdb354ebf614eb8e206",
+          "tableId": "0d3e2ff16df54f58e279851454cb1e42a29c6354e5455bf9961d80aa20095e7e",
           "tableSql": "sha256:735019ae6805708a",
           "tier": "database",
           "via": "served_copy"
@@ -271,7 +271,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "with_lines",
-            "tableId": "4fdc1f71fde2e75f144819b490bd3b432a0253f77143d86000817fe0bcaeab0e"
+            "tableId": "dd24eacaeea8a5051a1312c9fbdab0ed0f88f12d2b27d3c043f959642013f034"
           }
         ],
         "notConsidered": [
@@ -281,7 +281,7 @@
             "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "line_totals",
-            "tableId": "31a18323a69306c9fbffb933cc967780fa76d52875d8acf21548991c45f31816"
+            "tableId": "abf8d89af7bd0ab869af26f3a5c2ccb9c6330599404139aa2f1970eb29452b17"
           },
           {
             "built": true,
@@ -289,7 +289,7 @@
             "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "segment_totals",
-            "tableId": "b23aac1dbb6d26baf32516b16ab8c3292dc0d6095ffb4bdb354ebf614eb8e206"
+            "tableId": "0d3e2ff16df54f58e279851454cb1e42a29c6354e5455bf9961d80aa20095e7e"
           }
         ],
         "query": {
@@ -308,7 +308,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "4fdc1f71fde2e75f144819b490bd3b432a0253f77143d86000817fe0bcaeab0e",
+          "tableId": "dd24eacaeea8a5051a1312c9fbdab0ed0f88f12d2b27d3c043f959642013f034",
           "tableSql": "sha256:2bac8e4b5043e8c7",
           "tier": "database",
           "via": "served_copy"
@@ -367,7 +367,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "with_lines",
-            "tableId": "4fdc1f71fde2e75f144819b490bd3b432a0253f77143d86000817fe0bcaeab0e"
+            "tableId": "dd24eacaeea8a5051a1312c9fbdab0ed0f88f12d2b27d3c043f959642013f034"
           }
         ],
         "notConsidered": [
@@ -377,7 +377,7 @@
             "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "line_totals",
-            "tableId": "31a18323a69306c9fbffb933cc967780fa76d52875d8acf21548991c45f31816"
+            "tableId": "abf8d89af7bd0ab869af26f3a5c2ccb9c6330599404139aa2f1970eb29452b17"
           },
           {
             "built": true,
@@ -385,7 +385,7 @@
             "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "segment_totals",
-            "tableId": "b23aac1dbb6d26baf32516b16ab8c3292dc0d6095ffb4bdb354ebf614eb8e206"
+            "tableId": "0d3e2ff16df54f58e279851454cb1e42a29c6354e5455bf9961d80aa20095e7e"
           }
         ],
         "query": {
@@ -404,7 +404,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "4fdc1f71fde2e75f144819b490bd3b432a0253f77143d86000817fe0bcaeab0e",
+          "tableId": "dd24eacaeea8a5051a1312c9fbdab0ed0f88f12d2b27d3c043f959642013f034",
           "tableSql": "sha256:81c350a4beb813dc",
           "tier": "database",
           "via": "served_copy"

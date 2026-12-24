@@ -25,7 +25,7 @@ import path from "path";
 import {
    boundedDeclaration,
    computeSourceContentSha,
-} from "../../src/service/package_revision";
+} from "../../src/service/core/package_revision";
 import {
    adoptWorkflows,
    readPackageWorkflows,

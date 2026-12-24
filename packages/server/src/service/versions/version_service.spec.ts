@@ -10,7 +10,8 @@ import { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import { createDuckDBRepository } from "../../storage/duckdb/DuckDBRepository";
 import type { ResourceRepository } from "../../storage/DatabaseInterface";
 import { initializeSchema } from "../../storage/duckdb/schema";
-import { requestedVersionId, VersionService } from "./version_service";
+import { requestedVersionId } from "../core/version_id";
+import { VersionService } from "./version_service";
 
 const ENV_ID = "env-1";
 
@@ -36,7 +37,6 @@ async function addPackage(repo: ResourceRepository, name: string) {
    await repo.createPackage({
       environmentId: ENV_ID,
       name,
-      manifestPath: `/env/${name}`,
    });
 }
 

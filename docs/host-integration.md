@@ -30,20 +30,44 @@ entry carries `name`, `resource` and `status`. The other entry fields are presen
 says. A first-time load listed under `?includeLoading=true` carries only `name` and `status` until
 the load finishes:
 
-| Field                                                                    | Meaning                                                                                                                                                                                                                                                                                                                                                                                        |
-| ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `timestamp`, `initialized`, `version`                                    | When the status was read, whether startup finished, and the server's release                                                                                                                                                                                                                                                                                                                   |
-| `operationalState`                                                       | `initializing`, `serving`, `draining` or `throttled` (memory back-pressure). Act on nothing until `serving`. `draining` and `throttled` mean: send no new work here                                                                                                                                                                                                                            |
-| `environments[].packages[]`                                              | One entry per package, and for a versioned package one entry per version this worker holds                                                                                                                                                                                                                                                                                                     |
-| entry `name`, `resource`                                                 | Which package the entry describes                                                                                                                                                                                                                                                                                                                                                              |
-| entry `versionId`, `latestVersion`, `loaded`, `archived`                 | On a version's entry only (absent on an unversioned package's): the version, the package's `latest` (`null` while it has none), whether the version is in memory, and whether it is archived. A `loaded: false` version that is not archived is still held: it loads when a request next names it. A version still being published, listed under `?includeLoading=true`, has no `archived` yet |
-| entry `status.serving`, `status.loading`                                 | Whether a compiled copy serves, and whether a load is running. `loading` is per package today: while one version of a package loads, every version of it reports `loading: true`                                                                                                                                                                                                               |
-| entry `manifestBindingStatus`, `boundManifestUri`, `boundManifestDigest` | Present only on a loaded copy. `bound` plus a digest equal to the sha256 of the bytes you wrote confirms a bind                                                                                                                                                                                                                                                                                |
+| Field                                                                                   | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| --------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `timestamp`, `initialized`, `version`                                                   | When the status was read, whether startup finished, and the server's release                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `bootId` (from 0.27)                                                                    | One UUID per process start. A different value on a later poll means the worker restarted, even on the same host and pid: treat what it held in memory as gone, and read its versions again                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `operationalState`                                                                      | `initializing`, `serving`, `draining` or `throttled` (memory back-pressure). Act on nothing until `serving`. `draining` and `throttled` mean: send no new work here                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `environments[].packages[]`                                                             | One entry per package, and for a versioned package one entry per version this worker holds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| entry `name`, `resource`                                                                | Which package the entry describes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| entry `versionId`, `latestVersion`, `loaded`, `archived`                                | On a version's entry only (absent on an unversioned package's): the version, the package's `latest` (`null` while it has none), whether the version is in memory, and whether it is archived. A `loaded: false` version that is not archived is still held: it loads when a request next names it. A version still being published, listed under `?includeLoading=true`, has no `archived` yet                                                                                                                                                                                                                                                                                                                         |
+| entry `status.serving`, `status.loading`                                                | Whether a compiled copy serves, and whether a load is running. `loading` is per package today: while one version of a package loads, every version of it reports `loading: true`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| entry `manifestBindingStatus`, `boundManifestUri`, `boundManifestDigest`                | Present only on a loaded copy. `bound` plus a digest equal to the sha256 of the bytes you wrote confirms a bind                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `inputFindings[]` `load-table-entry-missing`, `load-table-entry-declined` (from 0.27.1) | A stored table the version's build plan holds and the manifest you bound binds no table for: its source answers by its `freshness.fallback` (live, or refused under `refuse`). The host-only `manifestEntry` names the source and its `sourceEntityId`. `missing`: the manifest has no entry for it, and the finding clears once a manifest you bind holds one this server binds. `declined`: the manifest holds one and this server declined it, for `manifestEntry.declineReason` (`no_table_name`, `unusable_name`, `storage_destination`, `refused`, `address_moved`, `connection_mismatch`, `connection_unresolved`, `unquotable_name`, `build_plan_unavailable`); sending the same entry again does not clear it |
 
 **Optional fields.** These are present only when non-empty, and absent means "none":
-`loadErrors`, `unrecoverable`, `databases`, `inputFindings`, `degraded`, `emptyReason`,
+`loadErrors`, `unrecoverable`, `connections`, `inputFindings`, `degraded`, `emptyReason`,
 `initError` and `duckdbMemoryOvercommit` at the top level, and `appliedGeneration` on a version
-entry.
+entry. `resourceUsage` (from 0.29) is absent only until the first sample, about 5 s after start.
+
+**Resource usage.** `resourceUsage` reports the process's memory and CPU, for placing work on the
+worker with the most headroom. The server samples them every 5 s on its own timer and stores the
+block, so a poll does no extra work:
+
+- `memory.currentBytes` is the process's RSS, the memory the memory governor throttles on, DuckDB's
+  included. `limitBytes` is the tightest cgroup memory limit on the process, else the host's memory
+  (`limitSource` `cgroup` or `host`). `highWaterBytes`, present only while back-pressure can start
+  (`memory.maxBytes` set and `memory.backpressureEnabled` not false), is where back-pressure starts: stop placing work above it, and without it,
+  near `limitBytes`. The cgroup's own count of memory (page cache, tmpfs) can be higher than RSS.
+- `cpu.limitCores` is the cgroup CPU quota, unrounded (`2.5`), when it binds below the host's CPUs,
+  else the host's CPUs. Use is in cores (CPU seconds per second, every thread included), so the share
+  is `avgCores / limitCores`.
+- `memory.windows` and `cpu.windows` hold one entry each for the last 60, 600 and 3600 seconds:
+  `avgBytes`/`peakBytes` or `avgCores`/`peakCores`. A peak is the largest 5 s sample.
+  `coveredSeconds` is the time actually sampled, less than `seconds` until the process has run that
+  long, and the average is over it alone. A new `bootId` means the windows started again.
+
+**The reduced body.** On a server with [a bearer token set](security-posture.md#bearer-token-authentication),
+a poll that sends no credential is not refused: it gets `200` with only `operationalState` and
+`redacted: true`. Check for `redacted` before you read an absent environment as missing, and send the
+token to get the whole body. A token that does not match gets `401`.
 
 **Parse leniently.** New fields appear in minor releases. `loadErrors[].sources` was removed in 0.25.
 The schema marks only `name` as required, so a generated client enforces nothing else. In practice:
@@ -53,9 +77,9 @@ The schema marks only `name` as required, so a generated client enforces nothing
 - Treat an unknown `operationalState` or `manifestBindingStatus` value as "not serving for new work".
   Do not tear anything down over it.
 
-**Keep `PUBLISHER_PACKAGE_INLINE_FIELDS` off**, which is the default. With it `on`, each `/status`
-entry carries the whole package response, and a poll that meets a copy whose metadata was not
-captured yet builds it on the spot. That build can take seconds on a large package.
+**A `/status` entry carries only what a reconcile reads.** 0.27.0 removed
+`PUBLISHER_PACKAGE_INLINE_FIELDS`, which made each entry the whole package response; set, it is
+ignored with a startup warning.
 
 **Judge a worker's health over several polls.** `/status` shares the event loop with work that runs
 on the main thread, so one poll can be slow under load. Use a generous timeout (10 s or more).
@@ -124,14 +148,16 @@ body is retried once on another replica, which may hold a newer generation
 ## What a host must not do
 
 - **Do not re-place a package elsewhere** in response to `ADMISSION_REFUSED`,
-  `CONNECTION_POOL_EXHAUSTED` or an open session breaker (`/status` `databases[].breaker: open`, or a 503 whose `pool.cause` is `breaker`).
+  `CONNECTION_POOL_EXHAUSTED` or an open session breaker (`/status` `connections[].sessions.breaker`,
+  or a 503 whose `pool.cause` is `breaker`).
   - `ADMISSION_REFUSED` caused by that package's own memory just moves the pressure to the next
     worker.
-  - Each worker opens its own `sessions.perDatabase` sessions (5 by default) on a database, so more
-    replicas of a package push the database's role closer to its connection limit. A login refused
-    for that reason opens the breaker on every worker, for every tenant of that database.
-  - Size `sessions.perDatabase` × workers below the role's limit
-    ([connections.md](connections.md#sizing-the-session-budget)).
+  - Each worker opens its own pools for each connection to a database (`query`, `build`, and the
+    catalog connection's `query`: 10 sessions by default), so more replicas of a package push the
+    database's role closer to its connection limit. A login refused for that reason opens that
+    connection's breaker on every worker.
+  - Size connections × workers × pool sizes below the role's limit
+    ([connections.md](connections.md#sizing-database-sessions)).
 - **Do not retry a package load on another replica after `503 ADMISSION_REFUSED` on 0.25.0 or
   earlier.** On those releases a publish, dry run or reload that ran out of time answered this, with
   `Retry-After: 5`. Treat it as a load timeout: retry later on the same target, with jitter. Rule 2
@@ -155,8 +181,56 @@ body is retried once on another replica, which may hold a newer generation
     (`details.activeMaterializationId`, from 0.26.1) rather than starting another.
   - When you give up on a worker you cannot reach, defer dropping the tables it was building until
     you know its runs have stopped.
+  - From 0.29.0, send a fence ([below](#the-fence-an-epoch-per-placement)), so a worker you have
+    replaced cannot overwrite what the new one wrote.
 - **Do not retry in lockstep** on `Retry-After`. Add your own jitter. From 0.26 an
   `ADMISSION_REFUSED` answer's `Retry-After` is already drawn from 5 to 10 s; jitter anyway.
+
+## The fence: an epoch per placement
+
+From 0.29.0 a host that moves packages between workers can send an epoch with each run,
+`buildInstructions.fence`: an integer of 1 or more that you raise each time you place the package on
+another worker. It is opt-in. A run without one is exactly as before, and a server that does not
+know the field ignores it.
+
+- **Where it is checked.**
+  - At create: an epoch older than one a run of the package that this server still records carried
+    is refused with **422 `FENCE_STALE`**. That status is permanent, not a 409: do not retry the same epoch.
+  - At an extract's generation claim, inside its DuckLake transaction, against the epochs the
+    address's commits carry.
+  - At an in-place write on Postgres or DuckDB, inside the write's transaction, against the epoch the
+    `publisher_fences` table in the table's schema records for it. An in-place write is an incremental
+    delta, or the swap of a full refresh onto the table's name.
+  - Under a fence, an instruction whose `generation` is older than the build its table already holds
+    is refused too.
+  - A write refused this way fails its source with `code: fence_stale`. Nothing is written, and the
+    source is not `retryable`.
+  - An equal epoch is the same owner, and passes.
+- **What is not checked.** A stored table on BigQuery, Snowflake or any other warehouse has no epoch
+  check at its write: it relies on a fresh generation per placement, as before. The generation check
+  above still applies there under a fence. A run without a fence is not checked, even over a table
+  a fenced run wrote. Send the fence on every run of a fenced package.
+- **The echo.** A fenced run carries its epoch in `metadata.fence`. Before you commit a run's
+  manifest or advance a ledger from it, check the echo against your current epoch, and refuse a run
+  whose echo is older.
+- **Telling a server reads it.** The echo is the signal: a run created with a fence whose record
+  has no `metadata.fence` was built by a server that ignored the field (one older than 0.29.0, or one
+  rolled back to one). Treat such a run as unfenced. `GET /api/v0/status` `version` tells you the
+  same thing up front.
+- **Epochs only rise.** The create check compares against the newest epoch carried by the runs of
+  the package that the server still records, with no expiry. Deleting runs (a run delete, a package
+  delete, or a re-publish that clears a version's runs) can lower that newest epoch, so the create
+  check is an early answer, not the guard; the write-time checks are, and they do not read run
+  records. A host that resets its counter is refused with 422 on that worker until it sends an epoch
+  above the old ones.
+- **`fence_stale` from an older generation.** Under a fence, an instruction whose `generation` is
+  older than the build its table holds fails `fence_stale` even when its epoch is the newest: number
+  generations upward across placements.
+- **The `publisher_fences` table** holds one row per fenced table, `(table_name, fence)`. It is
+  Publisher's, and costs one row per table. A fenced run needs permission to create it in the
+  written table's schema, and it shows when that schema's tables are listed. Dropping it forgets the
+  epochs, so the next fenced write records its own. On DuckDB the table has no key, so two workers'
+  very first fenced writes to one table can both pass. Every later write is checked.
 
 ## When the host is absent
 

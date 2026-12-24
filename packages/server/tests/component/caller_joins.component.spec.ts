@@ -6,7 +6,7 @@
 // grafted into the caller join's ON, and a source off the query boundary is
 // unreachable. Author (model-declared) joins keep the entry-point-only rule.
 
-import { unrecordedAudit } from "../../src/service/access_record";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { Connection, GivenValue } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -17,13 +17,13 @@ import {
    internalErrorToHttpError,
    NotQueryableError,
 } from "../../src/errors";
-import { Model, ModelPolicy } from "../../src/service/model";
+import { Model, ModelPolicy } from "../../src/service/package/model";
 import { governorOf } from "../../src/test_helpers/governor";
 import {
    seededDuckdb,
    writeTempPackage,
 } from "../../src/test_helpers/temp_package";
-import { QueryPrivileges } from "../../src/service/model_query_request";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
 
 let PKG_DIR: string;
 let removePkgDir: () => void;
@@ -93,10 +93,19 @@ source: qs_over_locked is gated -> { select: id, secret } extend { primary_key: 
 source: hidden_rg is duckdb.table('t') extend { primary_key: id }
 source: qs_over_hidden_rg is hidden_rg -> { select: id, region } extend { primary_key: id }
 
+// Exported, but reading a source the file does not export.
+source: comp_h is compose(hidden_gated, plain)
+source: comp_h_nested is compose(comp_h, plain)
+source: comp_h_ext is comp_h extend { dimension: e is 1 }
+source: comp_hrg is compose(hidden_rg, plain)
+query: q_over_comp_h is comp_h -> { group_by: id, hsecret }
+query: q_over_hidden_rg is hidden_rg -> { group_by: id, region }
+
 export {
   gated, rowgated, plain, open_src, gated_ext, gated_sql, gated_q,
   rg_q, hq_exp, nq_author, comp, comp_rg, comp_plain,
-  rg_anon, rg_anon_qs, lock_anon, qs_over_locked, qs_over_hidden_rg
+  rg_anon, rg_anon_qs, lock_anon, qs_over_locked, qs_over_hidden_rg,
+  comp_h, comp_h_nested, comp_h_ext, comp_hrg, q_over_comp_h, q_over_hidden_rg
 }
 `;
 
@@ -634,6 +643,74 @@ describe("a caller join into an #(access_filter) row gate", () => {
    });
 });
 
+describe("a caller join into an exported source whose gate is on an unexported one", () => {
+   const join = (declares: string, source: string, field: string) =>
+      `${declares}run: plain extend { join_one: j is ${source} on id = j.id } -> { group_by: id, v is j.${field} }`;
+   const LOCKED: Array<[string, string]> = [
+      ["a composite", join("", "comp_h", "hsecret")],
+      ["a composite, reading only a shared field", join("", "comp_h", "name")],
+      ["a nested composite", join("", "comp_h_nested", "hsecret")],
+      ["an extend of a composite", join("", "comp_h_ext", "hsecret")],
+      ["a named query over a composite", join("", "q_over_comp_h", "hsecret")],
+      [
+         "a query expression over a composite",
+         join("", "(comp_h -> { select: id, hsecret })", "hsecret"),
+      ],
+      [
+         "a caller alias of a composite",
+         join("source: mine is comp_h\n", "mine", "hsecret"),
+      ],
+      [
+         "a composite, beside a caller source under the member's name",
+         join("source: hidden_gated is plain\n", "comp_h", "hsecret"),
+      ],
+   ];
+   for (const [label, query] of LOCKED) {
+      it(`decides the lock through ${label}`, async () => {
+         await expectDenied(boundaryModel, query, DENY, "j");
+         const { rows } = await run(boundaryModel, query, ADMIT);
+         expect(rows).toHaveLength(2);
+      });
+   }
+
+   it("refuses a composite with a row-filtered member", async () => {
+      await expectDenied(
+         boundaryModel,
+         join("", "comp_hrg", "region"),
+         ADMIT,
+         "j",
+      );
+   });
+
+   it("filters a named query over a row-filtered source", async () => {
+      const { rows } = await run(
+         boundaryModel,
+         join("", "q_over_hidden_rg", "region"),
+         ADMIT,
+      );
+      expect(byId(rows)).toEqual([
+         { id: 1, v: "US" },
+         { id: 2, v: null },
+      ]);
+   });
+
+   it("does not apply the unexported source's lock to a caller's own source of that name", async () => {
+      const { rows } = await run(
+         boundaryModel,
+         join(
+            "source: hidden_gated is plain extend { dimension: own is 'mine' }\n",
+            "hidden_gated",
+            "own",
+         ),
+         DENY,
+      );
+      expect(byId(rows)).toEqual([
+         { id: 1, v: "mine" },
+         { id: 2, v: "mine" },
+      ]);
+   });
+});
+
 describe("the query boundary reaches caller joins", () => {
    it("control: the hidden source is not queryable as a run target", async () => {
       // A run target is refused by name, before the joins are read.
@@ -1098,11 +1175,22 @@ describe("a caller join under an author named-query run target", () => {
       ]);
    });
 
-   it("holds the join to the boundary", async () => {
-      await expectNotQueryable(
-         boundaryModel,
-         "run: rg_q + { extend: { join_one: h is hidden_q on id = h.id } group_by: h.name }",
-         ADMIT,
+   it("answers a join to a hidden query as one to a name that does not exist", async () => {
+      // #1161 (Q1=A): a derivation over an exported query is admitted as
+      // `run: q` is, and a hidden name then reads as a missing one (a 400).
+      const joining = (name: string) =>
+         answerOf(
+            boundaryModel,
+            `run: rg_q + { extend: { join_one: h is ${name} on id = h.id } group_by: h.name }`,
+            ADMIT,
+            false,
+         );
+      // The same length as `hidden_q`, so every position in the message matches.
+      const hidden = await joining("hidden_q");
+      const missing = await joining("nosuch_q");
+      expect(JSON.parse(hidden).status).toBe(400);
+      expect(hidden.replaceAll("hidden_q", "<name>")).toBe(
+         missing.replaceAll("nosuch_q", "<name>"),
       );
    });
 });

@@ -18,6 +18,7 @@ import {
    DROP_OCCASIONS,
    KEY_CHECK_KINDS,
    KEY_CHECK_OUTCOMES,
+   observeSchedules,
    recordQueryWalk,
    recordAnnotationFindings,
    recordAttributionSkipped,
@@ -28,6 +29,7 @@ import {
    recordBuildPlanComputeDuration,
    recordBuildPlanComputeFailed,
    recordBuildReadBytes,
+   INCREMENTAL_STEP_MECHANISMS,
    recordIncrementalStep,
    recordContractCapture,
    recordIncompatibleDetected,
@@ -97,8 +99,10 @@ import {
    invalidCodes,
    ownedTagCodes,
    parseCodes,
-} from "./service/annotation_placement";
-import { GIVEN_CONTROL_UNKNOWN_KEY_CODE } from "./service/annotation_reader";
+} from "./service/core/annotations/annotation_placement";
+import { GIVEN_CONTROL_UNKNOWN_KEY_CODE } from "./service/core/annotations/annotation_reader";
+import { GIVEN_CONTROL_MISPLACED_CODE } from "./service/core/annotations/annotation_placement";
+import { oneRoutePerLineCodes } from "./service/core/annotations/note_shape_findings";
 import { withoutMetrics } from "./telemetry";
 
 describe("materialization_metrics", () => {
@@ -274,7 +278,10 @@ describe("materialization_metrics", () => {
          "cancelled",
          "swept",
       ]);
-      expect(INCREMENTAL_STEP_REASONS).toHaveLength(17);
+      // 16 (table_rebuilt_since_ledger the newest), plus head_mismatch and
+      // base_snapshot_missing (an extract's), and address_scheme_changed (the
+      // flip's one reseed).
+      expect(INCREMENTAL_STEP_REASONS).toHaveLength(19);
 
       // Each kind builds in one tier: a stored kind in `database`, an extract
       // in `extract`. build_total: failure_class is none for the four other
@@ -288,17 +295,25 @@ describe("materialization_metrics", () => {
       expect([...BUILD_TIERS]).toEqual(["database", "extract"]);
    });
 
-   it("labels an incremental step with its closed reason code", async () => {
+   it("labels an incremental step with its mechanism and its closed reason code, one vocabulary for both", async () => {
       recordIncrementalStep("seed", "no_boundary");
       recordIncrementalStep("delta");
+      recordIncrementalStep("seed", "head_mismatch", "extract");
+      recordIncrementalStep("delta", undefined, "extract");
       expect(
          await harness.collectAttributes(
             "publisher_materialization_incremental_step_total",
          ),
       ).toEqual([
-         { step: "seed", reason: "no_boundary" },
-         { step: "delta", reason: "none" },
+         { mechanism: "stored", step: "seed", reason: "no_boundary" },
+         { mechanism: "stored", step: "delta", reason: "none" },
+         { mechanism: "extract", step: "seed", reason: "head_mismatch" },
+         { mechanism: "extract", step: "delta", reason: "none" },
       ]);
+      expect(INCREMENTAL_STEP_REASONS).toContain("base_snapshot_missing");
+      expect(INCREMENTAL_STEP_REASONS).not.toContain("ledger_unreadable");
+      expect(INCREMENTAL_STEP_REASONS).not.toContain("ledger_unheld");
+      expect([...INCREMENTAL_STEP_MECHANISMS]).toEqual(["stored", "extract"]);
    });
 
    it("labels an annotation finding by its severity", async () => {
@@ -496,6 +511,15 @@ const EMISSIONS: Record<string, () => void> = {
       recordPinExcluded("expired"),
    publisher_materialization_simulation_reads_total: () =>
       recordSimulationReads("timed_out", 2),
+   publisher_materialization_schedules: () =>
+      observeSchedules(() => ({
+         armed: 1,
+         due: 0,
+         held: 0,
+         stuck: 0,
+         disarmed: 0,
+         failing: 0,
+      })),
 };
 
 /** Every instrument name `materialization_metrics.ts` passes to a lazy constructor. */
@@ -504,9 +528,11 @@ function declaredInstruments(): string[] {
       path.join(__dirname, "materialization_metrics.ts"),
       "utf8",
    );
-   return [...text.matchAll(/lazy(?:Counter|Histogram)\(\s*"([a-z_]+)"/g)].map(
-      (m) => m[1],
-   );
+   return [
+      ...text.matchAll(
+         /(?:lazy(?:Counter|Histogram)|createObservableGauge)\(\s*"([a-z_]+)"/g,
+      ),
+   ].map((m) => m[1]);
 }
 
 describe("every materialization instrument", () => {
@@ -1007,9 +1033,9 @@ describe("one served-copy outcome per source per compile", () => {
 const CODE_FAMILY =
    "(?:persist|materialize|rollup|preaggregate|annotation|materialization|deprecated|column|incremental)";
 
-/** The producers of the findings the metric counts: the readers, the `#(column)` and index checks, the `query_metadata` reader and the planners. */
+/** The producers of the findings the metric counts: the readers, the registry's placement checks, the D1 note-shape checks, the `#(column)` and index checks, the `query_metadata` reader and the planners. */
 const COUNTED_PRODUCER =
-   /^service\/(?:annotation_reader|annotation_near_miss|column_note|dbmeta_note|index_note|filter|materialization\/domain\/query_metadata_group)\.ts$|^service\/materialization\/plan\//;
+   /^service\/(?:core\/annotations\/(?:annotation_reader|annotation_placement|column_note|dbmeta_note|index_note|note_shape_findings)|model\/annotation_near_miss|governance\/filter|materialization\/domain\/query_metadata_group)\.ts$|^service\/materialization\/plan\//;
 
 const SET_ASIDE =
    "a counted producer writes it, and Package.annotationFindingWarnings leaves it out";
@@ -1033,12 +1059,9 @@ const FRESHNESS_CHECK =
 const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
    "incremental-shared-address": SET_ASIDE,
    "deprecated-malloynb-notebook": DEPRECATION,
-   // A deprecated host input (0.26.0, refusal planned for 0.27.0): logged
-   // once per lineage and counted in publisher_deprecated_usage_total, and
-   // a build instruction's also on the run's metadata.deprecations.
-   "deprecated-build-instruction-destination": HOST_INPUT_DEPRECATION,
-   "deprecated-extract-generation-alias": HOST_INPUT_DEPRECATION,
-   "deprecated-extract-generation-entry": HOST_INPUT_DEPRECATION,
+   // A deprecated host input (0.28.0, refusal planned for 0.30.0): logged
+   // once per lineage and counted in publisher_deprecated_usage_total.
+   "deprecated-stored-entry-without-generation": HOST_INPUT_DEPRECATION,
    "materialization-unreachable": SERVE_VERDICT,
    "materialization-connection-cannot-hold-table": SERVE_VERDICT,
    "materialization-contract-missing": SERVE_VERDICT,
@@ -1073,23 +1096,34 @@ const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
  * (checked where they are), so each writes its `persist-` code alone.
  */
 const TEMPLATED: Readonly<Record<string, readonly string[]>> = {
-   'service/annotation_reader.ts: `${route === "@" ? "persist" : route}-retired-key`':
+   'service/core/annotations/annotation_reader.ts: `${route === "@" ? "persist" : route}-retired-key`':
       ["persist-retired-key", "materialize-retired-key"],
-   "service/annotation_reader.ts: `${routeCodeWord(route)}-unknown-key`": [
-      "persist-unknown-key",
-      "column-unknown-key",
-      "materialize-unknown-key",
-   ],
-   "service/annotation_placement.ts: `${routeCodeWord(route)}-invalid`":
+   "service/core/annotations/annotation_reader.ts: `${routeCodeWord(route)}-unknown-key`":
+      ["persist-unknown-key", "column-unknown-key", "materialize-unknown-key"],
+   "service/core/annotations/annotation_placement.ts: `${routeCodeWord(route)}-invalid`":
       invalidCodes(),
-   "service/annotation_placement.ts: `${routeCodeWord(route)}-unparseable`":
+   "service/core/annotations/annotation_placement.ts: `${routeCodeWord(route)}-unparseable`":
       parseCodes(),
-   "service/annotation_reader.ts: `deprecated-${word}`":
+   // assertNoEmptyGates: a gate note with no condition, on either gate route.
+   "service/governance/authorize.ts: `${routeCodeWord(route)}-invalid`": [
+      "authorize-invalid",
+      "access-filter-invalid",
+   ],
+   "service/core/annotations/annotation_reader.ts: `deprecated-${word}`":
       deprecatedRouteCodes().filter((c) => c.startsWith("deprecated-")),
-   "service/annotation_reader.ts: `${word}-retired`":
+   "service/core/annotations/annotation_reader.ts: `${word}-retired`":
       deprecatedRouteCodes().filter((c) => c.endsWith("-retired")),
-   'service/annotation_reader.ts: `${tag.replaceAll("_", "-")}-unknown-key`':
-      ownedTagCodes().filter((c) => c !== GIVEN_CONTROL_UNKNOWN_KEY_CODE),
+   'service/core/annotations/annotation_reader.ts: `${tag.replaceAll("_", "-")}-unknown-key`':
+      ownedTagCodes().filter(
+         (c) =>
+            c.endsWith("-unknown-key") && c !== GIVEN_CONTROL_UNKNOWN_KEY_CODE,
+      ),
+   'service/core/annotations/annotation_placement.ts: `${tag.replaceAll("_", "-")}-misplaced`':
+      ownedTagCodes().filter(
+         (c) => c.endsWith("-misplaced") && c !== GIVEN_CONTROL_MISPLACED_CODE,
+      ),
+   "service/core/annotations/note_shape_findings.ts: `${routeCodeWord(route)}-bad-value`":
+      oneRoutePerLineCodes(),
 };
 
 /** The words after a listed code's family, for a template outside the producers. */
@@ -1127,9 +1161,19 @@ function sourceFiles(): Map<string, string> {
          continue;
       }
       const text = readFileSync(path.join(__dirname, file), "utf8")
-         .split("\n")
+         .split(/\r?\n/)
          .filter((line) => !/^\s*(?:\/\/|\/\*|\*)/.test(line))
+         // A deprecation register row's id (`id: "persist-origin"`) names the
+         // row, not a finding code; its warning codes are still read.
+         .filter(
+            (line) =>
+               file !== "deprecations/registry.ts" || !/^\s*id: "/.test(line),
+         )
          .map((line) => line.replace(/\s\/\/\s.*$/, ""))
+         // So does the id a guard's generic refusal is read by.
+         .map((line) =>
+            line.replace(/guardRefusal\("[^"]*"\)/g, "guardRefusal()"),
+         )
          .join("\n");
       out.set(file, text);
    }

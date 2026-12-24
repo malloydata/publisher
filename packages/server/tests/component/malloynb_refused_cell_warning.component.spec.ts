@@ -16,12 +16,12 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { resetReportMetricsForTest } from "../../src/report_metrics";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { setEventLoopYieldBudgetMsForTesting } from "../../src/service/event_loop_yield";
-import { Model } from "../../src/service/model";
+import { resetReportMetricsForTest } from "../../src/service/reports/report_metrics";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { setEventLoopYieldBudgetMsForTesting } from "../../src/service/core/event_loop_yield";
+import { Model } from "../../src/service/package/model";
 import { startMetricsHarness } from "../../src/test_helpers/metrics_harness";
-import { Package } from "../../src/service/package";
+import { Package } from "../../src/service/package/package";
 import {
    loadPackageCopy,
    loadTempPackage,

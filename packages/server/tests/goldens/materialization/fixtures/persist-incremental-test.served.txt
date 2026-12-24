@@ -18,7 +18,7 @@ source: raw_orders is duckdb.table('data/orders.csv')
 // has no proven transactional delta apply — and that refusal is fatal, so this
 // package is here to NOT load and to NOT publish.
 #(materialize) name="daily_orders" refresh="incremental" watermark="order_date"
-source: daily_orders is duckdb.virtual('6cd3f84e267911e8786dd5c6096d29018e7170ed5a6e96c7ac35b0bbdc1c2fd2')::daily_orders__served extend {
+source: daily_orders is duckdb.virtual('f3f01b69de677fc0ab74689120a5a4eafcfe3d520226bfcb7f689e3f871bd560')::daily_orders__served extend {
   private rename:
     total_revenue__stored is total_revenue
   dimension:

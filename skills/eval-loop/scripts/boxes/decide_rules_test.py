@@ -1,4 +1,4 @@
-"""The homes of Compare's and Decide's rules, and the loop's stops: each rule once, and no second copy."""
+"""The homes of Compare's and Decide's rules and of the loop's stops, and no number of theirs typed elsewhere."""
 import json
 import pathlib
 import re
@@ -10,10 +10,6 @@ from boxes import decide_rules as dr
 from boxes import loop_rules as lr
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent.parent
-
-
-def src(name: str) -> str:
-    return (SCRIPTS / name).read_text()
 
 
 class CompareRules(unittest.TestCase):
@@ -210,22 +206,7 @@ class LatencyKeep(unittest.TestCase):
         self.assertIsNone(dr.spread([155]))
 
 
-class ReplaysAgree(unittest.TestCase):
-    """The scheduled routine's rule over the Decisions of its replays of one edit."""
-
-    def test_kept_only_when_every_one_of_two_replays_kept_it(self):
-        kept, short = ("kept", dr.LATENCY_HELD), ("undecided", "no_measured_gain")
-        self.assertEqual(dr.replays_agree([kept, kept]), ("kept", dr.LATENCY_HELD, None))
-        self.assertEqual(dr.replays_agree([kept]), ("undecided", "more_runs", None))
-        self.assertEqual(dr.replays_agree([]), ("undecided", "more_runs", None))
-        self.assertEqual(dr.replays_agree([kept, short]), ("undecided", "no_measured_gain", 2))
-
-    def test_a_drop_on_either_replay_drops_it_whatever_the_other_said(self):
-        kept, unsure, drop = ("kept", dr.LATENCY_HELD), ("undecided", "simulated"), ("dropped", "rows_changed")
-        self.assertEqual(dr.replays_agree([kept, drop]), ("dropped", "rows_changed", 2))
-        self.assertEqual(dr.replays_agree([unsure, drop]), ("dropped", "rows_changed", 2))
-        self.assertEqual(dr.replays_agree([drop]), ("dropped", "rows_changed", 1))
-
+class BoundsOf(unittest.TestCase):
     def test_a_replay_is_decided_by_the_band_and_floor_it_compared_with(self):
         self.assertEqual(dr.bounds_of({"latencyBand": 0.3, "minDeltaMs": 9}), (0.3, 9.0))
         self.assertEqual(dr.bounds_of({}), (dr.LATENCY_BAND, dr.MIN_DELTA_MS))
@@ -332,7 +313,7 @@ class DecideQuality(unittest.TestCase):
                              ("undecided", "held_out_short", {"baseline": {"h": 1}}), search_kept)
             self.assertEqual(d["detail"], "1 held-out question passed every try before and failed with the edits, "
                                           "and had too few tries before to say it always passed: 1 more try of it "
-                                          "on the model before the edits would settle it (h)")
+                                          "on the model before the edits would settle it")
         self.assertEqual(dr.REASONS["held_out_short"][0], "undecided")
 
     def test_a_held_out_question_with_no_verdict_with_the_edits_is_undecided_never_kept(self):
@@ -346,7 +327,7 @@ class DecideQuality(unittest.TestCase):
             d = dr.confirm_quality(r, search_kept=search_kept)
             self.assertEqual((d["result"], d["reason"]), ("undecided", "held_out_unmeasured"), search_kept)
             self.assertEqual(d["detail"], "1 held-out question passed every try before and got no verdict on any "
-                                          "try with the edits, so nothing says it held (h): an agent reads why "
+                                          "try with the edits, so nothing says it held: an agent reads why "
                                           "each try was void, then the confirm check is measured again")
         self.assertEqual(dr.REASONS["held_out_unmeasured"][0], "undecided")
         # A held-out question that broke still drops them, whatever else was not measured.
@@ -442,36 +423,13 @@ class DecideQuality(unittest.TestCase):
 
 
 class LoopRules(unittest.TestCase):
-    def test_undecided_is_tried_and_not_a_drop(self):
-        self.assertEqual(lr.dropped_in_a_row(["dropped", "undecided", "dropped"]), 2)
-        self.assertEqual(lr.dropped_in_a_row(["dropped", "kept", "dropped"]), 1)
-        self.assertEqual(lr.stops(tried=3, results=["dropped"] * 3, max_candidates=3, max_dropped=3),
-                         ["candidates", "dropped"])
+    def test_the_candidate_limit_and_nothing_left(self):
+        self.assertEqual(lr.stops(tried=3, max_candidates=3), ["candidates"])
         self.assertEqual(lr.stops(tried=1, findings=[{"owner": "retrieval"}]), ["nothing_left"])
-        self.assertEqual(lr.stops(tried=1, findings=[{"owner": "model"}], spent=5, cap=5), ["cost"])
+        self.assertEqual(lr.stops(tried=1, findings=[{"owner": "model"}]), [])
 
 
 class OneHome(unittest.TestCase):
-    def test_no_second_copy_of_a_rule_or_its_numbers(self):
-        # Each pattern was a copy that now lives in the home: it must not come back.
-        gone = {"query_replay.py": [r"DEFAULT_MIN_DELTA_MS", r"--repeats 5", r"repeats, 5"],
-                "improve_mode.py": [r"RERUN_TRIES_MAX", r"total_ratio.*band", r"or 0\.2"],
-                "flip_table.py": [r"or 0\.2\b"],
-                "record.py": [r"^MAX_TRIES = ", r"^RERUNS = ", r"^MAX_RERUN_ROUNDS = ", r"^EXPLAIN_WORDS",
-                              r"def accept_reasons"],
-                "optimize.py": [r">= 20\b"],
-                "routine.py": [r"default=3,", r"default=1,"],
-                "boxes/keep_answer.py": [r"^MIN_ATTEMPTS", r"^REGRESSION_", r"^CHURN_LOST_PER_NET", r"^NUMBERS ="],
-                "boxes/decide.py": [r"def speed\(", r"0\.2, 10\.0"],
-                "boxes/search_loop.py": [r'"max_candidates": 10'],
-                "boxes/loop_rules.py": [r"MODEL_OWNERS"],
-                "../../eval-transcript-review/scripts/review_transcripts.py": [r'"platform"\)$'],
-                "../../eval-answer/scripts/score_retrieval.py": [r'"(agent-skill|model)", "']}
-        for f, patterns in gone.items():
-            text = src(f)
-            for pat in patterns:
-                self.assertIsNone(re.search(pat, text, re.M), f"{f} holds a second copy: {pat}")
-
     def test_no_band_floor_or_tries_typed_outside_their_home(self):
         # Any script that mentions the band or the floor next to the built-in
         # 0.2 or 10 retyped it (box.py, build_speed_package.py and run_index.py
@@ -558,6 +516,30 @@ class OneHome(unittest.TestCase):
         # The parts of a run the app names, as the loop's rules say them.
         self.assertEqual(s["phases"], loop_rules.APP_PHASES)
         self.assertEqual(list(s["phases"]), ["start", "search", "answer"])
+
+
+class ReviewedRules(unittest.TestCase):
+    """What a review of the facts found (PR #2686)."""
+
+    def test_the_tenth_change_of_a_run_is_numbered_after_the_second(self):
+        got = dr.kind_numbers([{"candidate_id": f"261201_ab12_c{n}", "target": "t", "kind": "quality"}
+                               for n in (10, 2, 1)])
+        self.assertEqual(got, {"261201_ab12_c1": 1, "261201_ab12_c2": 2, "261201_ab12_c10": 3})
+
+    def test_a_question_over_its_tries_is_read_one_way(self):
+        for outcomes in (["pass"], ["pass", "fail"], ["fail"], ["unsure"], ["pass", "unsure"], [None, "pass"]):
+            self.assertEqual(dr.question_reading(iter(outcomes)), cr.check_reading(list(outcomes))["reading"], outcomes)
+        # A generator is read once: the reading of one right try is `every`, not `none`.
+        self.assertEqual(cr.check_reading(o for o in ["pass"])["reading"], "every")
+
+    def test_events_in_one_second_have_one_order_for_every_reader(self):
+        es = [{"candidate_id": "c", "event": "dropped", "at": "2026-01-01T10:00:00"},
+              {"candidate_id": "c", "event": "kept", "at": "2026-01-01T10:00:00"},
+              {"candidate_id": "c", "event": "open", "at": "2026-01-01T10:00:00"}]
+        ordered = sorted(es, key=dr.event_order)
+        self.assertEqual([e["event"] for e in ordered], ["open", "kept", "dropped"])
+        self.assertEqual((dr.standing(e["event"] for e in ordered), dr.newest_event(es)["event"]), ("dropped", "dropped"))
+        self.assertEqual(dr.kept_changes(es), [])
 
 
 if __name__ == "__main__":

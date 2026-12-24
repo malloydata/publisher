@@ -22,8 +22,8 @@
  * Pure.
  */
 
-import { createHash } from "crypto";
 import { capabilitiesOf } from "./dialect";
+import { digest, short } from "../../address/digest";
 
 /** The floors of the truncation steps (see {@link fitReadable}). */
 const PKG_FILE_FLOOR = 6;
@@ -147,7 +147,7 @@ export function readableSegment(raw: string | undefined): string {
  * a valid leaf ({@link isReadablePrefix}). No leaf reproduces the readable
  * name `namespace=` gave the table, which joins its parts with `__`.
  */
-export function rollupLeafOfGrain(grain: readonly string[]): string {
+function rollupLeafOfGrain(grain: readonly string[]): string {
    return readableSegment(["by", ...grain].join("_"));
 }
 
@@ -365,19 +365,18 @@ export function readableTableName(args: {
    dialect: string | undefined;
 }): string {
    const { identity } = args;
-   const hash = createHash("sha256")
-      .update(
-         JSON.stringify([
-            "publisher-table/1",
-            identity.environmentName,
-            identity.packageName,
-            identity.modelPath,
-            identity.sourceName,
-            identity.version ?? null,
-         ]),
-      )
-      .digest("hex")
-      .slice(0, 8);
+   // A frozen preimage: it names a table.
+   const hash = short(
+      digest([
+         "publisher-table/1",
+         identity.environmentName,
+         identity.packageName,
+         identity.modelPath,
+         identity.sourceName,
+         identity.version ?? null,
+      ]),
+      8,
+   );
    const tail =
       (identity.version !== undefined
          ? `__${readableVersion(identity.version)}`
@@ -429,6 +428,33 @@ const NAME_SEGMENT = /^[A-Za-z0-9_-]+$/;
  */
 export function isPlainNamePath(path: string): boolean {
    return path.split(".").every((segment) => NAME_SEGMENT.test(segment));
+}
+
+/**
+ * Why a `name=` as written can name no table: a
+ * value that is not quoted text (`name=123`), an empty one (`name=""`), or
+ * one with more than three dot-separated segments, more than any warehouse
+ * reads (`catalog.schema.table`). An omitted `name=` gets the readable
+ * default, so it is never a problem here.
+ */
+export function writtenNameProblem(
+   tag: {
+      has(key: string): boolean;
+      scalarType(key: string): string | undefined;
+   },
+   name: string | undefined,
+): string | undefined {
+   if (!tag.has("name")) return undefined;
+   if (tag.scalarType("name") !== "string") {
+      return 'its name= is not quoted text; write the table name in quotes, as name="orders_daily", or leave name= out for the default name';
+   }
+   if (name === undefined || name === "") {
+      return 'its name= is empty; write the table name, as name="orders_daily", or leave name= out for the default name';
+   }
+   if (name.split(".").length > 3) {
+      return `its name= "${name}" has more than three dot-separated segments; write at most catalog.schema.table, as name="analytics.orders_daily"`;
+   }
+   return undefined;
 }
 
 /**

@@ -61,7 +61,7 @@ import {
    probeKey,
    readMetadata,
    type ProbeSql,
-} from "../../compile_facts";
+} from "../../model/compile_facts";
 import { runBounded } from "../domain/bounded_pool";
 import {
    type Connection,
@@ -69,9 +69,9 @@ import {
    type ModelDef,
    type QueryMaterializer,
 } from "@malloydata/malloy";
-import { malloyIdentifiers } from "../../query_text";
-import { identifier } from "../../malloy_text";
-import { queryTableReads } from "../../governance/ir/source_reads";
+import { malloyIdentifiers } from "../../core/query_text";
+import { identifier } from "../../core/malloy_text";
+import { queryTableReads } from "../../model/ir/source_reads";
 import {
    type Collation,
    PG_COLLATION_COLUMNS,
@@ -80,7 +80,7 @@ import {
 } from "../domain/collation";
 import { DUCKDB_COLLATE_DEFINITIONS } from "../domain/collation";
 import { collationReaderOf } from "./collation";
-import { isExtractBound } from "../../connection_type";
+import { isExtractBound } from "../../connections/connection_type";
 import {
    BINARY_COLLATION,
    type BigQueryBuildUnread,
@@ -218,7 +218,7 @@ interface SourceCapability {
  * other texts on the connection first), or `probe_failed` (the probe did not
  * compile). Bounded, never naming a project.
  */
-export type BigQueryFieldGap = DryRunGap | "past_limit" | "probe_failed";
+type BigQueryFieldGap = DryRunGap | "past_limit" | "probe_failed";
 
 /** What a model's bind read of how its sources compare strings. */
 export interface StringCapabilities {

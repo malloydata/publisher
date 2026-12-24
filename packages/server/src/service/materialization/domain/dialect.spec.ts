@@ -106,8 +106,15 @@ const DECIDED: Record<Flag, DialectName[]> = {
    // Where a `name=`'s container is read (F-03); elsewhere it is not.
    containerCatalog: ["duckdb", "postgres", "snowflake", "standardsql"],
    caseSensitiveCollationNames: ["postgres"],
-   // Its connector creates no table: a database `#@ persist` is refused.
+   // Its connector creates no table: a database `#(materialize)` is refused.
    readOnly: ["sqlserver"],
+   // Its connector tags a statement beside its text, so a build's run tag
+   // (`publisher_run`) rides with query metadata off.
+   nativeQueryTag: ["snowflake", "standardsql"],
+   orphanStatements: ["duckdb", "postgres", "snowflake", "standardsql"],
+   stampsWithCreate: ["postgres"],
+   // Fenced in place only where the epoch commits with the write (fence.ts).
+   inPlaceFence: ["duckdb", "postgres"],
    displayName: ["standardsql"],
 };
 

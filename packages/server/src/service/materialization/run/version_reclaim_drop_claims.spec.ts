@@ -13,7 +13,7 @@
 import { describe, expect, it } from "bun:test";
 import { MaterializationConflictError } from "../../../errors";
 import type { Materialization } from "../../../storage/DatabaseInterface";
-import { WRITES_TABLES_KEY } from "../../versions/materialization_scope";
+import { WRITES_TABLES_KEY } from "../domain/serving_line";
 import { leafKey } from "../domain/physical_table";
 import type { BuildInstruction, ManifestEntry } from "../domain/types";
 import { Reclaimer } from "./reclaimer";
@@ -42,6 +42,8 @@ function v1Run(): Materialization {
       status: "MANIFEST_FILE_READY",
       manifest: { entries: { [`src-${TABLE}`]: entry(TABLE) } },
       metadata: { mode: "auto", scope: "version" },
+      mode: "auto",
+      scope: "version",
       error: null,
       createdAt: new Date("2026-12-01T00:00:00Z"),
       completedAt: new Date("2026-12-01T00:01:00Z"),
@@ -58,6 +60,7 @@ function v2HostRun(): Materialization {
       status: "PENDING",
       manifest: null,
       metadata: { mode: "orchestrated" },
+      mode: "orchestrated",
       error: null,
       createdAt: new Date("2026-12-02T00:00:00Z"),
       completedAt: null,

@@ -21,7 +21,7 @@
  *    `child` names child_id 1 'north', 2 'south'.
  */
 
-import { unrecordedAudit } from "../service/access_record";
+import { unrecordedAudit } from "../service/governance/access_record";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
@@ -39,12 +39,15 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { AccessDeniedError } from "../errors";
-import { malloyGivenToApi, type MalloyGiven } from "../service/given";
-import { Model, ModelPolicy, QueryPrivileges } from "../service/model";
+import {
+   malloyGivenToApi,
+   type MalloyGiven,
+} from "../service/governance/given";
+import { Model, ModelPolicy, QueryPrivileges } from "../service/package/model";
 import { seededDuckdb as seededTempDuckdb } from "./temp_package";
 import { governorOf } from "./governor";
 
-export const AUTHORIZE_SEED_SQL = `
+const AUTHORIZE_SEED_SQL = `
 CREATE OR REPLACE TABLE customers (id INTEGER, name VARCHAR, region VARCHAR);
 INSERT INTO customers VALUES (1, 'a', 'us-west'), (2, 'b', 'us-east');
 CREATE OR REPLACE TABLE nested_cols (
@@ -245,7 +248,7 @@ const ROOT = "file:///authorize-tests/";
 
 /** Private `Model` members the request-time specs reach past the public
  *  surface (same idiom as `authorize_gate_walk.spec.ts`'s `GateWalker`). */
-export interface ModelInternals {
+interface ModelInternals {
    authorizeAndBindRunnable(
       runnable: QueryMaterializer,
       givens: Record<string, GivenValue>,
@@ -277,7 +280,7 @@ export interface ModelInternals {
    modelMaterializer: ModelMaterializer;
 }
 
-export interface GatedModel {
+interface GatedModel {
    model: Model;
    internals: ModelInternals;
    mm: ModelMaterializer;

@@ -408,9 +408,6 @@ export function VersionSwitch({
                const details = [
                   archived ? "Archived" : undefined,
                   publishedOn(version.createdAt),
-                  version.gitCommitSha
-                     ? version.gitCommitSha.slice(0, 7)
-                     : undefined,
                ]
                   .filter(Boolean)
                   .join(" · ");

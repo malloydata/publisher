@@ -14,12 +14,13 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { unrecordedAudit } from "../service/access_record";
-import { Environment } from "../service/environment";
-import type { PackageAdmin } from "../service/environment_ports";
-import { parsePackageName } from "../service/identity";
-import { QueryPrivileges } from "../service/model_query_request";
-import type { Package } from "../service/package";
+import { internalErrorToHttpError } from "../errors";
+import { unrecordedAudit } from "../service/governance/access_record";
+import { Environment } from "../service/environment/environment";
+import type { PackageAdmin } from "../service/server_root/environment_ports";
+import { parsePackageName } from "../service/core/identity";
+import { QueryPrivileges } from "../service/query/model_query_request";
+import type { Package } from "../service/package/package";
 import { withNativeSchema } from "../test_helpers/host_manifest";
 import { fakeOf } from "../test_helpers/store_fakes";
 import { writePackageFiles } from "../test_helpers/temp_package";
@@ -145,4 +146,139 @@ describe("a reload of a package bound to a manifest rewritten in place", () => {
       expect(served.getManifestLocation()).toBe(manifest);
       expect(await total(served)).toBe(7);
    }, 30_000);
+});
+
+describe("a reload whose re-fetched publisher.json cannot be read", () => {
+   let root: string;
+   let env: Environment;
+
+   beforeEach(() => {
+      root = fs.realpathSync(
+         fs.mkdtempSync(path.join(os.tmpdir(), "reload-bad-publisher-json-")),
+      );
+   });
+
+   afterEach(async () => {
+      await env?.closeAllConnections().catch(() => {});
+      fs.rmSync(root, { recursive: true, force: true });
+   });
+
+   /** Installs `pkg` (bound to a manifest when asked), breaks the location's publisher.json with `break_`, reloads, and says what was answered and what is left. */
+   async function reloadBroken(
+      bound: boolean,
+      break_: (publisherJson: string) => void,
+   ) {
+      const source = path.join(root, "source");
+      writePackageFiles(
+         source,
+         { "m.malloy": MODEL },
+         {
+            manifest: {
+               name: "pkg",
+               description: "declared",
+               explores: ["m.malloy"],
+            },
+         },
+      );
+      fs.mkdirSync(path.join(root, "env"));
+      env = await Environment.create("testEnv", path.join(root, "env"), []);
+      env.setRunStoreBindingResolver(async () => ({}));
+      await env.installPackage(
+         "pkg",
+         async (staging) => fs.cpSync(source, staging, { recursive: true }),
+         { update: { location: source } },
+      );
+      const pkg = await env.getPackage(parsePackageName("pkg"), false);
+      const id = Object.values(pkg.getBuildPlan()?.sources ?? {})[0]!
+         .sourceEntityId!;
+      const manifest = path.join(root, "b.manifest.json");
+      fs.writeFileSync(
+         manifest,
+         manifestText(id, "old_t", "2026-01-01T00:00:00Z"),
+      );
+      await (
+         await pkg.getMalloyConfig().connections.lookupConnection("duckdb")
+      ).runSQL(
+         "CREATE OR REPLACE TABLE old_t AS SELECT 1 AS a, 42::BIGINT AS n",
+      );
+      if (bound) await env.updatePackage("pkg", { manifestLocation: manifest });
+      const publisherJson = path.join(source, "publisher.json");
+      const before = fs.readFileSync(
+         path.join(root, "env", "pkg", "publisher.json"),
+         "utf-8",
+      );
+      break_(publisherJson);
+      const store = fakeOf<PackageAdmin>({
+         getEnvironment: async () => env,
+         downloadPackageInto: async (
+            _environment: string,
+            _package: string,
+            location: string,
+            target: string,
+         ) => fs.cpSync(location, target, { recursive: true }),
+      } as never);
+      const answer = await new PackageController(store, testRetrieval(store))
+         .reloadPackage("testEnv", "pkg")
+         .then(
+            (reloaded) => ({ mode: reloaded.mode }),
+            (error: unknown) => ({
+               status: internalErrorToHttpError(error as Error, { log: false })
+                  .status,
+            }),
+         );
+      return {
+         answer,
+         pkg,
+         publisherJsonUnchanged:
+            fs.readFileSync(
+               path.join(root, "env", "pkg", "publisher.json"),
+               "utf-8",
+            ) === before,
+      };
+   }
+
+   const INVALID_JSON = '{ "name": "pkg", "description": "new", }';
+   const cases: [
+      string,
+      boolean,
+      (publisherJson: string) => void,
+      { status: number },
+   ][] = [
+      [
+         "invalid JSON, bound to a manifest",
+         true,
+         (pj) => fs.writeFileSync(pj, INVALID_JSON),
+         { status: 424 },
+      ],
+      [
+         "a JSON array, bound to a manifest",
+         true,
+         (pj) => fs.writeFileSync(pj, "[]"),
+         { status: 424 },
+      ],
+      [
+         "missing, bound to a manifest",
+         true,
+         (pj) => fs.rmSync(pj),
+         { status: 400 },
+      ],
+      [
+         "invalid JSON, bound to none",
+         false,
+         (pj) => fs.writeFileSync(pj, INVALID_JSON),
+         { status: 424 },
+      ],
+      ["missing, bound to none", false, (pj) => fs.rmSync(pj), { status: 400 }],
+   ];
+   for (const [label, bound, break_, expected] of cases) {
+      it(`refuses a re-fetched publisher.json that is ${label}, and the served copy and its file go on`, async () => {
+         const { answer, pkg, publisherJsonUnchanged } = await reloadBroken(
+            bound,
+            break_,
+         );
+         expect(answer).toEqual(expected);
+         expect(env.peekPackage("pkg")).toBe(pkg);
+         expect(publisherJsonUnchanged).toBe(true);
+      }, 30_000);
+   }
 });

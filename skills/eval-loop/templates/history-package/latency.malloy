@@ -72,7 +72,7 @@ source: timings is timing extend {
   view: by_query is {
     select: query_id, source_name, median_ms, min_ms, max_ms, stored_table, stable, error, times_run,
       weighted_ms, share, `bytes`, weighted_bytes, query_text
-    order_by: weighted_ms desc
+    order_by: weighted_ms desc, query_id
     limit: 5000
   }
   #(doc) The latest replay of the model people use, the same columns as by_query: what the Latency page opens on, with no replay to look up first.
@@ -80,7 +80,7 @@ source: timings is timing extend {
     where: in_latest_replay
     select: run_id, query_id, source_name, median_ms, min_ms, max_ms, stored_table, stable, error, times_run,
       weighted_ms, share, `bytes`, weighted_bytes, query_text
-    order_by: weighted_ms desc
+    order_by: weighted_ms desc, query_id, run_id
     limit: 5000
   }
   #(doc) What people run, from the latest replay's workload (the queries the logs held, each with how often it ran): one row per source.
@@ -98,7 +98,7 @@ source: timings is timing extend {
   view: traffic_by_query is {
     where: in_latest_replay
     select: query_id, source_name, view_name, times_run, median_ms, stored_table, query_text
-    order_by: times_run desc, median_ms desc
+    order_by: times_run desc, median_ms desc, query_id
     limit: 500
   }
   #(doc) The workload before and after, one row per query: its typical time at the first replay of the model people use (first_ms) and at the latest (latest_ms), and the same times how often it runs a day (first_day_ms, latest_day_ms). A query only one of the two replays ran has the other side null.
@@ -140,8 +140,8 @@ source: measurements is measurement_totals extend {
   }
   #(doc) One measurement, filtered by run_id.
   view: one is {
-    select: run_id, label, workflow_run_id, kind, kind_label, role, candidate_id, check_n, side, slice, part,
-      parts, rerun, selection, selection_label, selection_requested, selection_reason, selection_reason_label,
+    select: run_id, label, workflow_run_id, kind, role, candidate_id, check_n, side, slice, part,
+      parts, rerun, selection, selection_requested, selection_reason,
       selection_members, confirms_kept,
       base_version, draft, content_hash, retrieval_mode, started_at, ended_at, `seconds`, status,
       answerer_model, judge_model, max_turns, questions, passed, decided, not_scored, unsure, try_passed,
@@ -152,9 +152,9 @@ source: measurements is measurement_totals extend {
   }
   #(doc) One workflow run's measurements, filtered by workflow_run_id.
   view: in_run is {
-    select: run_id, label, seq, kind, kind_label, role, candidate_id, check_n, side, slice, part, parts, draft,
-      base_version, started_at, status, rerun, selection, selection_label, selection_requested,
-      selection_reason_label, selection_members, confirms_kept,
+    select: run_id, label, seq, kind, role, candidate_id, check_n, side, slice, part, parts, draft,
+      base_version, started_at, status, rerun, selection, selection_requested,
+      selection_reason, selection_members, confirms_kept,
       passed, decided, unsure, questions, try_passed, try_questions, turns_total, input_tokens, output_tokens,
       total_ms, queries, failed, p50_ms, p95_ms, bytes_weighted, bytes_recorded, `seconds`, usable_replay,
       voided, void_why
@@ -245,45 +245,17 @@ source: query_pairs is confirm_items extend {
       weighted_saved_ms, compared, move, base_status, candidate_status, same_rows, base_served_from, candidate_served_from,
       candidate_tier, candidate_measured_on, candidate_served_by_stable, candidate_table_id, base_table_id,
       candidate_skipped, base_error, candidate_error, query_text
-    order_by: weighted_saved_ms asc
+    order_by: weighted_saved_ms asc, query_id, candidate_run_id
     limit: 5000
   }
 }
 
-#(doc) The latency candidates that wrote each simulated option, kept ones first then the newest: the candidate that chose it, how many did, and each one's name and status in words.
-source: option_candidates is candidate_status -> {
-  where: kind = 'latency' and (option_id ?? '') != ''
-  group_by: target, option_id, simulation_id, candidate_id, status, status_label, title
-    kept_first is pick 1 when status = 'kept' | 'pr_opened' | 'merged' | 'published' else 0
-  calculate: nth is row_number() {
-    partition_by: target, option_id, simulation_id
-    order_by: kept_first desc, candidate_id desc
-  }
-}
-
-#(doc) Each option's chosen candidate (option_candidates' first), how many candidates wrote it, and each in words.
-source: option_choice is option_candidates -> {
-  group_by: target, option_id, simulation_id
-  aggregate:
-    candidate_id is max(candidate_id) { where: nth = 1 }
-    candidates is count()
-    candidates_words is string_agg(concat(regexp_extract(title, r'^[^:]*'), ': ', status_label), '; ') {
-      order_by: candidate_id }
-}
-
-#(doc) Each option the latency simulator scored, and the candidate that wrote it (`chosen`), if one did. `simulated_at` is when `R options` recorded its simulation.
+#(doc) Each option the latency simulator scored, and the candidate that wrote it (`chosen`), if one did: the stored candidate_id and candidates (propose_rules.option_writers), with that candidate's status codes as its row stores them. `simulated_at` is when `R options` recorded its simulation.
 source: options is option extend {
   primary_key: `key`
-  join_one: ch is option_choice on ch.target = target and ch.option_id = `option` and ch.simulation_id = simulation_id
-  join_one: s is candidate_status on s.candidate_id = ch.candidate_id
   dimension:
-    candidate_id is ch.candidate_id
-    candidate_status is pick s.status when s.candidate_id is not null else null
-    candidate_status_label is pick s.status_label when s.candidate_id is not null else null
-    candidates is ch.candidates ?? 0
-    candidates_words is ch.candidates_words
     #(doc) A candidate wrote it.
-    chosen is ch.candidate_id is not null
+    chosen is candidate_id is not null
   measure: option_count is count()
   view: by_option is {
     select: workflow_run_id, run_id, simulation_id, `option`, kind, `source`, grain, measures, covered,
@@ -291,8 +263,9 @@ source: options is option extend {
       slow_share_before, slow_share_after, slow_query_ms, faster_queries,
       build_ms, refreshes_per_day, build_ms_per_day, max_build_ms_per_day, stored_bytes, build_bytes,
       warehouse_bytes_per_day, warehouse_ms_per_day, feasible, infeasible_because, chosen,
-      candidate_id, candidate_status, candidate_status_label, candidates, candidates_words, simulated_at, `key`
-    order_by: simulated_at desc, chosen desc, slow_share_after, p95_after_ms, objective_after
+      candidate_id, candidates, candidate_status, candidate_reason, candidate_undecided, candidate_confirm_run_id,
+      simulated_at, `key`
+    order_by: simulated_at desc, chosen desc, slow_share_after, p95_after_ms, objective_after, `option`, simulation_id
     limit: 2000
   }
 }
@@ -309,7 +282,11 @@ source: option_rows is option_query extend {
     option_grain is o.grain
     chosen is o.chosen
     candidate_id is o.candidate_id
-    candidate_status_label is o.candidate_status_label
+    #(doc) The writer's status codes, stored with its option: the app says them in words (candidateWords).
+    candidate_status is o.candidate_status
+    candidate_reason is o.candidate_reason
+    candidate_undecided is o.candidate_undecided
+    candidate_confirm_run_id is o.candidate_confirm_run_id
     feasible is o.feasible
     option_infeasible_because is o.infeasible_because
     build_ms is o.build_ms
@@ -323,35 +300,24 @@ source: option_rows is option_query extend {
   view: for_row is {
     select: workflow_run_id, simulation_id, simulated_at, `option`, option_key, option_kind, option_source,
       option_grain, before_ms, predicted_ms, saves_ms, covered, stored_table, missed_because, missed_code, `bytes`,
-      chosen, candidate_id, candidate_status_label, feasible, option_infeasible_because, build_ms, build_ms_per_day,
+      chosen, candidate_id, candidate_status, candidate_reason, candidate_undecided, candidate_confirm_run_id,
+      feasible, option_infeasible_because, build_ms, build_ms_per_day,
       max_build_ms_per_day, refreshes_per_day, build_bytes, stored_bytes
-    order_by: simulated_at desc, simulation_id desc, chosen desc, predicted_ms
+    order_by: simulated_at desc, simulation_id desc, chosen desc, predicted_ms, `option`
     limit: 2000
   }
   #(doc) One option's forecast for every replayed row, filtered by option_key.
   view: for_option is {
     select: query_id, source_name, times_run, before_ms, predicted_ms, saves_ms, covered, stored_table,
       missed_because, missed_code, `bytes`
-    order_by: saves_ms desc, before_ms desc
+    order_by: saves_ms desc, before_ms desc, query_id
     limit: 5000
   }
 }
 
-#(doc) The latency candidate that wrote each simulated option: a kept one first, then the newest. Read from the candidates and whether each was kept, so the forecast pages need no candidate's status.
-source: option_writer is candidate_shown extend {
-  join_one: kc is candidate_kept on kc.candidate_id = candidate_id
-} -> {
-  where: kind = 'latency' and (option_id ?? '') != ''
-  group_by: target, option_id, simulation_id, candidate_id, kept_first is pick 1 when kc.kept else 0
-  calculate: nth is row_number() { partition_by: target, option_id, simulation_id; order_by: kept_first desc, candidate_id desc }
-} -> {
-  where: nth = 1
-  select: target, option_id, simulation_id, candidate_id
-}
-
 #(doc) The simulator's forecast for each option a candidate wrote, per query.
 source: chosen_option_rows is option_query extend {
-  join_one: w is option_writer on w.target = target and w.option_id = `option` and w.simulation_id = simulation_id
+  join_one: w is option on w.`option` = `option` and w.simulation_id = simulation_id
 } -> {
   where: w.candidate_id is not null
   select: target, candidate_id is w.candidate_id, simulation_id, `option`, query_id, source_name, times_run, before_ms,
@@ -380,7 +346,7 @@ source: forecast_measured is chosen_option_rows extend {
       forecast_before_ms, forecast_ms, forecast_saves_ms, base_ms, candidate_ms, measured_saves_ms, miss_ms,
       forecast_covered, answered_by_table, forecast_table, forecast_missed_because, candidate_tier, candidate_skipped,
       same_rows, move, query_text
-    order_by: miss_ms desc
+    order_by: miss_ms desc, simulation_id, `option`, query_id, candidate_run_id
     limit: 5000
   }
   view: totals is {
@@ -403,33 +369,11 @@ source: domain_measured is domain_result -> {
     measured_meets is meets, measured_run_id is run_id
 }
 
-#(doc) The simulation each target's domain pages show: the one whose option its newest kept latency change wrote (the candidate's simulation_id), else its newest simulation (simulated_at, then its id).
-source: shown_simulation is domain_result extend {
-  join_one: ks is candidate extend {
-    join_one: kc is candidate_kept on kc.candidate_id = candidate_id
-  } -> {
-    where: kind = 'latency' and kc.kept and simulation_id != ''
-    group_by: simulation_id
-    aggregate: kept_writer is max(candidate_id)
-  } on ks.simulation_id = simulation_id
-} -> {
-  where: recorded_from = 'forecast'
-  group_by: target, simulation_id, simulated_at, kept_writer is ks.kept_writer ?? ''
-  calculate: nth is row_number() {
-    partition_by: target
-    order_by: kept_writer desc, simulated_at desc, simulation_id desc
-  }
-} -> {
-  where: nth = 1
-  select: target, simulation_id
-}
-
 #(doc) Each option's result per analytical domain (record.py's `domain_result`, domains.py): the domain's targets, what the option delivers, and whether it meets them. A report's load time is an estimate. `measured_*` is what a replay of the same option measured, when one did. `newest`: from the target's newest simulation (`simulated_at`, when `R options` recorded it).
 source: domain_results is domain_result extend {
   primary_key: `key`
   join_one: o is option on o.simulation_id = simulation_id and o.`option` = `option`
   join_one: m is domain_measured on m.simulation_id = simulation_id and m.`option` = `option` and m.`domain` = `domain`
-  join_one: ns is shown_simulation on ns.target = target
   where: recorded_from = 'forecast'
   dimension:
     build_ms_per_day is o.build_ms_per_day
@@ -440,8 +384,8 @@ source: domain_results is domain_result extend {
     measured_report_load_ms is m.measured_report_load_ms
     measured_meets is m.measured_meets
     measured_run_id is m.measured_run_id
-    #(doc) From the simulation the target's domain pages show (shown_simulation): the one its newest kept latency change's option came from, else its newest.
-    newest is (simulation_id = ns.simulation_id) ?? false
+    #(doc) From the simulation the target's domain pages show (the option's stored `shown`, propose_rules.shown_simulation): the one its newest kept latency change's option came from, else its newest.
+    newest is o.shown ?? false
   #(doc) Per domain, the option the newest simulation picked: the target and the result side by side, its cost a day in time and bytes, and where it serves from. Its price is in cost.malloy's domain_costs, not here.
   view: by_domain is {
     where: newest and chosen
@@ -468,22 +412,6 @@ source: domain_results is domain_result extend {
       measured_p95_ms, serving
     order_by: simulated_at, `domain`
     limit: 5000
-  }
-}
-
-#(doc) Each table a replayed package had built, one row per table (record.py's `build`): what it cost to build, where it is stored and whether it serves. A number the server did not report is null; a build with no time is `unknown` (reference/latency-data.md).
-source: builds is build extend {
-  primary_key: build_id
-  measure:
-    build_count is count()
-    total_build_ms is build_ms.sum()
-    unreported_build_ms is count() { where: build_ms is null }
-  #(doc) One replay's tables, filtered by run_id.
-  view: by_run is {
-    select: build_id, recorded_from, `source`, kind, grain, physical_table, table_id, storage_destination,
-      ended_at, build_ms, `rows`, scanned_bytes, stored_bytes, status, error, refresh, serving_state, data_as_of
-    order_by: `source`, physical_table
-    limit: 2000
   }
 }
 
@@ -539,20 +467,9 @@ source: host_build_units is host_build_unit extend {
   }
 }
 
-#(doc) How large each source, or one of its tables, was each time it was measured (record.py's `source_size`). `grain` is `all` for every row.
-source: source_sizes is source_size extend {
-  primary_key: `key`
-  #(doc) Every measurement, the newest first; filter by `source`.
-  view: by_source is {
-    select: `source`, kind, grain, measured_at, `rows`, `bytes`, method, error, run_id, simulation_id,
-      counted_at, as_of
-    order_by: measured_at desc, `source`
-    limit: 2000
-  }
-}
-
 #(doc) Each candidate's measurements, the baseline replayed beside each confirm included: record.py links it as `beside_confirm`, naming the confirm in `paired_with`.
-source: candidate_runs is candidate_run extend {
+source: candidate_runs is workflow_event extend {
+  where: from_table = 'candidate_run'
   primary_key: `key`
   join_one: measurement is measurements on run_id = measurement.run_id
   #(doc) One candidate's measurements, oldest first, filtered by candidate_id; a baseline replayed beside a confirm names that confirm in paired_with.

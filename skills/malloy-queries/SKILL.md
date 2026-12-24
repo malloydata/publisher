@@ -95,7 +95,7 @@ run: source -> {
 
 ## Field Paths and Joins
 
-**Use the joins the model declares.** When you answer a question over a published model, every query is rooted on one source, and you reach a joined source's fields by a dotted path within the query body (for example `stores.region`). Do not write `join_one` or `join_many` in an answer query, and never invent a join key. (A join written in a query does compile, and model files and notebooks use them; the rule is that an answer uses the joins the model declares.) If the field you need is on a source the model does not join, say so and ask the user to add the join to the model. If you do write a join in query text, it is gated as if you had entered that source yourself: a locked source refuses the query with a 403 that names your alias, and a row-filtered source filters the rows your join sees, so a denial on a join you wrote means the joined source refused you, not that the model is broken.
+**Use the joins the model declares.** An answer query is rooted on one source and reaches a joined source's fields by a dotted path (`stores.region`). Do not write `join_one` or `join_many` in an answer query, and never invent a join key (model files and notebooks may declare joins; answers use the model's). If the field you need is on a source the model does not join, say so and ask the user to add the join. A join you write in query text is gated as if you had entered that source: a locked source refuses with a 403 naming your alias, and a row-filtered source filters what your join sees. Such a denial means the joined source refused you, not that the model is broken.
 
 The `->` operator separates a **source** from a **view** (query transformation). It does NOT navigate between joined sources.
 
@@ -172,7 +172,7 @@ where: order_date >= @2020-01-01
 
 ### Truncation accessors return timestamps, not integers
 
-`order_date.month` returns a month-truncated timestamp (e.g., `2025-06-01 00:00:00`), useful for `group_by:`. It is NOT a 1-12 integer.
+`order_date.month` returns a month-truncated timestamp (e.g., `2025-06-01 00:00:00`): right for a time-series `group_by:`, which then orders correctly. It is NOT a 1-12 integer; `month(ts)` is, and is right for comparing across years. `year(ts)` renders as `2,018`; tag it `# number=id`, as for zip codes and IDs.
 
 Available truncations: `.year`, `.quarter`, `.month`, `.week`, `.day`, `.hour`, `.minute`, `.second`.
 
@@ -278,19 +278,27 @@ group_by: region_alias is customer.region
 
 ## String Matching
 
-Malloy's `~` operator is **regex**, not SQL LIKE. Use the raw-string `r'...'` form; no `%` wildcards.
+To find text inside a value, use `~` with `%` wildcards. This is SQL `LIKE`, and it runs on every database:
 
-Wrong: `where: name ~ '%Alonso%'`
-Right: `where: name ~ r'Alonso'`
+```malloy
+where: name ~ '%Alonso%'           -- contains
+where: lower(name) ~ '%alonso%'    -- contains, in any case
+```
 
-Both sides must be strings. For multi-value equality, use the `?` partial-match operator:
+Without a `%`, the pattern must match the whole value. `_` matches any one character; write `\\%` or `\\_` for the character itself. `!~` means "does not match", and keeps rows where the value is null.
+
+Only the `r'...'` form is a regular expression: `name ~ r'^Al(on|f)so'`. There, `%` is plain text, not a wildcard. **SQL Server cannot run it**, so use it only when `%` cannot say what you need.
+
+**SQL Server has no true/false columns.** In `group_by:` or `select:`, turn a condition into a value: `is_match is pick 'yes' when name ~ '%Alonso%' else 'no'`. In `where:`, write the condition by itself, never `= true`. A stored `bit` column is a number there: `where: flag = 1`.
+
+With either pattern, the left side must be a string. For multi-value equality, use the `?` partial-match operator:
 ```malloy
 where: region ? 'US' | 'CA' | 'MX'
 ```
 
 ## Order By
 
-`order_by:` can reference a `group_by` alias or a column position. It **cannot** reference a dotted join path; alias the field in `group_by:` first.
+`order_by:` names only an output column (a `group_by`/`aggregate` alias) or a column position. `order_by: total` fails with `Unknown field total in output space` when the query never emits `total`, and a dotted join path cannot be named; alias the field in `group_by:` first.
 
 Wrong: `order_by: customer.region`
 Right:
@@ -298,6 +306,13 @@ Right:
 group_by: region is customer.region
 aggregate: revenue
 order_by: region
+```
+
+**End `order_by:` with something unique per row when the order matters.** Rows that tie on every `order_by:` column come back in whatever order the database picks, and that order can change between runs. With `limit:`, it can change which rows you get. Add the `group_by:` fields last, or, in a `select:` query, a key you also select (`order_by:` names only fields in the output):
+```malloy
+group_by: species
+aggregate: n is count()
+order_by: n desc, species
 ```
 
 ## Field Selection Tips
@@ -321,7 +336,7 @@ run: source -> {
 }
 ```
 
-Charts render only the **first** aggregate. For multiple measures on one chart, place `# y` above the `aggregate:` keyword or use the `y=['a','b']` shorthand. A chart annotation left as the last line inside `{ }` fails with *"Parser enountered unexpected statement type 'unimplemented'"* (the compiler's spelling); one after the closing `}` fails with *"Object annotation not connected to any object"*.
+Charts render only the **first** aggregate. For multiple measures on one chart, place `# y` above the `aggregate:` keyword or use `y=['a','b']`; or nest separate chart views in a `# dashboard`. A chart annotation left as the last line inside `{ }` fails with *"Parser enountered unexpected statement type 'unimplemented'"* (the compiler's spelling); one after the closing `}` fails with *"Object annotation not connected to any object"*.
 
 Read the `malloy-charts` skill for chart types, properties, data shape requirements, and selection guidance.
 
@@ -351,15 +366,9 @@ For only the top row, use `order_by: n desc` with `limit: 1`.
 
 **A dotted path must name a join the source declares.** If the source declares the join as `carrier`, `carriers.name` fails with `'carriers.name' is not a source or join`. Confirm the join name and the field under it in a `get_context` result; do not infer either from a table name or a plural/singular guess.
 
-**`order_by:` can only name an output column.** `order_by: total` fails with `Unknown field total in output space` when the query never emits `total`. `group_by` or `aggregate` it first, and alias it if it comes through a join.
-
-**Charts: one aggregate per view.** A `# bar_chart` or `# line_chart` view renders only its first aggregate. For several metrics, nest separate chart views in a `# dashboard`, or use `y=['revenue','cost']`.
-
 **Define measures and dimensions in the source, and reference them in the view.** `aggregate: revenue` in a view, not a fresh `sum(total)` there.
 
-**Truncate for charts, extract for comparisons.** `ts.month` is the first day of the month (right for a time-series chart, which then orders correctly); `month(ts)` is the number 1 to 12 (right for comparing across years). `year(ts)` renders as `2,018`; tag it `# number=id`, as for zip codes and IDs.
-
-**Combine an alternation with other filters using a comma.** `where: is_us = true, party ? 'Democrat' | 'Republican'`. The `?` alternation means "any of these values". With `and` it works only when the alternation comes second.
+**Combine an alternation with other filters using a comma.** `where: is_us, party ? 'Democrat' | 'Republican'`. The `?` alternation means "any of these values". With `and` it works only when the alternation comes second.
 
 **Strings.** An apostrophe inside single quotes ends the literal (`no viable alternative at input 's'`), so use double quotes: `"Mac's Diner"`. There is no concatenation operator (`unexpected '+'`, `no viable alternative at input '||'`): write `concat(origin, '-', destination)`.
 
@@ -374,11 +383,12 @@ Read the error against the tables above and below. Most failures match a known p
 | Error message | Likely cause / fix |
 |---|---|
 | `Cannot compare a timestamp to a number` | Comparing `date.year` to an integer. Use `date >= @2020-01-01` instead. |
-| `no viable alternative at input '<word>'` | Often a `;` between fields within one clause - fields under one `aggregate:`/`group_by:` are comma- or newline-separated (the error points at the field right after the `;`). |
-| `unexpected '<field>', expected 'not' or 'null'` | A **reserved word used as a name**, in a multi-line `aggregate:` / `group_by:` list. `second`, `minute`, `hour`, `day`, `week`, `month`, `quarter`, `year` are reserved. On its own line the compiler says so plainly (`'second' is a reserved word, so to use it as a name you must quote it`), but as a later entry in a multi-line list the parser has already committed, and the error points at the NEXT field instead - so you read it as a problem with the line below. Rename the field or backtick it. Verified against the compiler both ways. |
-| `'logical operator' Can't use type <string\|date\|...>` | **A `?` apply that comes before `and` needs parentheses**, not just the alternation form. `where: t ? 'a' | 'b' and flag` swallows `and flag` into the alternation list, and `where: d ? @2015 and x = 'y'` fails the same way with `Can't use type date`. Wrap the apply: `where: (d ? @2015) and x = 'y'`. An apply that comes after `and` (`where: flag and t ? 'a' | 'b'`) compiles as written. The error names the *type on the left of the apply*, so it points at a clause that is perfectly fine and tells you nothing about the missing parentheses; on a date column it can also surface a spurious second error about `!= null` on an unrelated line. |
+| `no viable alternative at input '<word>'` | Often a `;` between fields within one clause (see above); the error points at the field after the `;`. |
+| `unexpected '<field>', expected 'not' or 'null'` | A **reserved word used as a name** (`second`, `hour`, `day`, `month`, `year`, ...) in a multi-line `aggregate:` / `group_by:` list. On its own line the compiler names the reserved word; in a list it points at the NEXT field instead, so it reads as a problem with the line below. Rename the field or backtick it. |
+| `'logical operator' Can't use type <string\|date\|...>` | **A `?` apply before `and` needs parentheses.** `where: t ? 'a' | 'b' and flag` swallows `and flag` into the alternation, and `where: d ? @2015 and x = 'y'` fails the same way. Write `where: (d ? @2015) and x = 'y'`. An apply after `and` compiles as written. The error names the type on the left of the apply, not the missing parentheses, and on a date column can add a spurious `!= null` error on another line. |
+| `SQL Server dialect does not support regular expressions before SQL Server 2025` | Use `~ '%text%'` instead of `~ r'text'`. Malloy refuses a regular expression on every SQL Server version. |
 | `Circular reference to '<name>' in definition` | A **measure aliased to its own name** (`aggregate: games is games`), which compiles fine until a `having:` references it. Alias to a different name, or drop the alias entirely. |
-| `Unknown function '<name>'. Use '<name>!(...)' to call a SQL function directly.` | The function does not exist in Malloy (`substring` is `substr`; there is no `median`, and no `percentile`, either as `percentile(x, 0.5)` or as `x.percentile(50)`). If `get_context` lists a percentile or median measure, use that. **In an ad-hoc query the suggested fix is a dead end**: a query sent to a server is compiled in restricted mode, so `median!(...)` then fails with "direct SQL function calls are not permitted" and following the error message costs two round trips. A saved model file is not compiled that way, so the same call is allowed there and fails only on its own merits. Use the Malloy spelling, or express it another way (an ordered `limit` for a median-like value); reach for `!(...)` only in a model file, and only knowing it pins you to one dialect. |
+| `Unknown function '<name>'. Use '<name>!(...)' to call a SQL function directly.` | Not a Malloy function (`substring` is `substr`; there is no `median` or `percentile` in any form). If `get_context` lists a percentile or median measure, use that. **In an ad-hoc query the suggested `!(...)` fix is a dead end**: server queries compile in restricted mode, where it fails with "direct SQL function calls are not permitted". Use the Malloy spelling or another form (an ordered `limit` for a median-like value); `!(...)` works only in a model file, and pins it to one dialect. |
 | `Required filter "<name>" (dimension: <dim>) was not provided` | The source declares a required `#(filter)`. `get_context` lists it under `source_info.filter_params` with its `name`, `type` and `required`; pass a value through `execute_query`'s filter-parameters argument, keyed by the filter's `name` (not the dimension). A `where:` on the dimension does not satisfy it. |
 | `'<field_name>' is not defined` | Field doesn't exist in the source. Re-check against the model definition; you may have stripped a join prefix. |
 | `field is a bar chart, but is not a repeated record` | Chart annotation placed inside `{ }`. Move `# bar_chart` above `run:` / `view:` / `nest:`. |

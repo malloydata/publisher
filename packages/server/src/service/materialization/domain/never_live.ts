@@ -21,14 +21,14 @@
  */
 
 /** The wire field for an entry whose table is never live (`neverLive`), or nothing for a cache of a live source. */
-export function neverLiveField(neverLive: boolean): { neverLive?: true } {
+function neverLiveField(neverLive: boolean): { neverLive?: true } {
    return neverLive ? { neverLive: true } : {};
 }
 
 /**
  * The `neverLive` field of a plan entry, derived from its resolved freshness,
  * never from its kind: `true` when its fallback refuses a live answer
- * (`refuse`, or the retired `stale_ok`). An extract resolves to
+ * (`refuse`). An extract resolves to
  * {@link EXTRACT_FALLBACK}, fixed, so every extract carries it. The one call
  * every plan entry and refused source takes.
  */
@@ -36,7 +36,7 @@ export function neverLiveOf(
    freshness: { fallback?: string | null } | null | undefined,
 ): { neverLive?: true } {
    const fallback = freshness?.fallback;
-   return neverLiveField(fallback === "refuse" || fallback === "stale_ok");
+   return neverLiveField(fallback === "refuse");
 }
 
 /**
@@ -44,3 +44,30 @@ export function neverLiveOf(
  * warehouse to answer from. Its author may not write one on `#(extract)`.
  */
 export const EXTRACT_FALLBACK = "refuse" as const;
+
+/**
+ * The refusals a refused source declared `refuse` is held refused for
+ * (409 SOURCE_REFUSED, `load-table-unbuilt`) rather than answered live: an
+ * address that could not be computed, or an upstream not read, both
+ * cleared by a later plan (docs/addressing-design.md §4.1). A terminal
+ * refusal (a gate, a given, a dialect) answers live, as before 0.28.0.
+ */
+const REFUSED_UNTIL_ADDRESSED: ReadonlySet<string> = new Set([
+   "address_unresolved",
+   "upstream_unread",
+]);
+
+/** Whether `refused`, a refused source, is held refused rather than answered live. */
+export function heldRefused(refused: {
+   reason: string;
+   tier?: string;
+   extractFinding?: unknown;
+   freshness?: { fallback?: string | null } | null;
+}): boolean {
+   return (
+      refused.tier !== "extract" &&
+      refused.extractFinding === undefined &&
+      REFUSED_UNTIL_ADDRESSED.has(refused.reason) &&
+      neverLiveOf(refused.freshness).neverLive === true
+   );
+}

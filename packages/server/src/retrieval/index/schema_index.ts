@@ -1,26 +1,27 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { createHash } from "crypto";
-import { noCredentialIn } from "../llm/credential_file";
+import { credentialDigest, noCredentialIn } from "../llm/credential_file";
 import type { EmbeddingModel } from "../llm/types";
 import lunr from "lunr";
 import { logger } from "../../logger";
-import { publicMessage } from "../../service/http_retry";
+import { publicMessage } from "../../http_retry";
 import {
    embeddingBatchTimeoutMs,
+   embeddingCredential,
    EMBEDDING_QUERY_TIMEOUT_MS,
    MAX_BULK_EMBED_ROWS,
 } from "../llm/embedding_provider";
 // Shared with the package index so a query is humanized the same way
 // whichever index answers it.
-import { isRecordColumnType } from "../../service/record_column_type";
+import { isRecordColumnType } from "../../service/connections/record_column_type";
 import { humanizeName } from "./embedding_index";
 import {
    PROVIDER_FAILURE_COOLDOWN_MS,
    providerKeyFor,
    sanitizeLunrQuery,
 } from "../shared";
+import { sha256Hex } from "../../service/address/digest";
 
 /**
  * Ranking layer for `search_database_schema`: rank a schema's introspected
@@ -111,7 +112,7 @@ export const MAX_CACHED_SCHEMAS = 8;
  * name holds a dot is not one, even when its prefix names another column
  * (`a.zip_code` beside an integer `a`).
  */
-export function recordMembers(columns: readonly SchemaColumn[]): Set<string> {
+function recordMembers(columns: readonly SchemaColumn[]): Set<string> {
    const records = new Set(
       columns.filter((c) => isRecordColumnType(c.type)).map((c) => c.name),
    );
@@ -190,7 +191,8 @@ export function schemaFingerprint(tables: SchemaTableEntity[]): string {
       )
       .sort()
       .join("");
-   return createHash("sha256").update(canonical).digest("hex");
+   // Its own framing, kept: the stored embedding cache's key.
+   return sha256Hex(canonical);
 }
 
 /**
@@ -277,17 +279,22 @@ function cosineSimilarity(a: number[], b: number[]): number {
    return dot / (Math.sqrt(magA) * Math.sqrt(magB));
 }
 
-export interface VectorCacheEntry {
+interface VectorCacheEntry {
    /** Keyed by table resource. */
    vectors: Map<string, number[]>;
    fingerprint: string;
    providerKey: string;
 }
 
-export interface LexicalCacheEntry {
+interface LexicalCacheEntry {
    index: lunr.Index;
    byResource: Map<string, SchemaTableEntity>;
    fingerprint: string;
+}
+
+interface SchemaCooldown {
+   untilMs: number;
+   failedWith: string;
 }
 
 /**
@@ -310,8 +317,11 @@ export class SchemaIndexCaches {
     * rebuilds.
     */
    readonly lexical = new Map<string, LexicalCacheEntry>();
-   /** Until when a schema whose embedding failed ranks lexically. */
-   readonly cooldownUntilMs = new Map<string, number>();
+   /**
+    * Until when a schema whose embedding failed ranks lexically, and the
+    * credential (a digest) it failed under: under another, it is tried at once.
+    */
+   readonly cooldowns = new Map<string, SchemaCooldown>();
 }
 
 /** Read an entry and mark it most-recently-used (Map insertion order is the LRU). */
@@ -347,11 +357,11 @@ function storeCacheEntry(
  * grows this map: a persistently failing provider never reaches the success
  * path, so pruning there would let it add an entry per schema forever.
  */
-function pruneCooldowns(cooldownUntilMs: Map<string, number>): void {
-   if (cooldownUntilMs.size <= MAX_CACHED_SCHEMAS * 4) return;
+function pruneCooldowns(cooldowns: Map<string, SchemaCooldown>): void {
+   if (cooldowns.size <= MAX_CACHED_SCHEMAS * 4) return;
    const now = Date.now();
-   for (const [k, until] of cooldownUntilMs) {
-      if (until <= now) cooldownUntilMs.delete(k);
+   for (const [k, { untilMs }] of cooldowns) {
+      if (untilMs <= now) cooldowns.delete(k);
    }
 }
 
@@ -385,8 +395,17 @@ async function tryRankSemantically(args: {
       return null;
    }
 
-   const until = caches.cooldownUntilMs.get(cacheKey);
-   if (until !== undefined && Date.now() < until) return null;
+   // Read before anything is sent, so a key written while this call runs
+   // counts as a change.
+   const credential = credentialDigest(embeddingCredential());
+   const cooldown = caches.cooldowns.get(cacheKey);
+   if (
+      cooldown &&
+      Date.now() < cooldown.untilMs &&
+      cooldown.failedWith === credential
+   ) {
+      return null;
+   }
 
    const fingerprint = schemaFingerprint(tables);
    const providerKey = providerKeyFor(provider);
@@ -457,11 +476,11 @@ async function tryRankSemantically(args: {
       // No key in the credential file is not a provider failure: no request
       // was sent, and a key written next must be used at the next call.
       if (!noCredentialIn(error)) {
-         caches.cooldownUntilMs.set(
-            cacheKey,
-            Date.now() + PROVIDER_FAILURE_COOLDOWN_MS,
-         );
-         pruneCooldowns(caches.cooldownUntilMs);
+         caches.cooldowns.set(cacheKey, {
+            untilMs: Date.now() + PROVIDER_FAILURE_COOLDOWN_MS,
+            failedWith: credential,
+         });
+         pruneCooldowns(caches.cooldowns);
       }
       // The message can carry a provider body excerpt but never the API key,
       // which stays in the Authorization header.

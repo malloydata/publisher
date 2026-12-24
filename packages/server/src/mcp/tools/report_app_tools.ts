@@ -22,15 +22,15 @@ import type { GivenValue } from "@malloydata/malloy";
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod/v3";
 import type { components } from "../../api";
-import type { McpServices } from "../../app_services";
+import type { McpServices } from "../../routes/app_services";
 import {
    BadRequestError,
    internalErrorToHttpError,
    ReportNotFoundError,
 } from "../../errors";
-import { queryVersionRefOf } from "../../route_params";
-import { accessIdentityOf } from "../../service/access_record";
-import { VersionRef } from "../../service/identity";
+import { queryVersionRefOf } from "../../routes/route_params";
+import { accessIdentityOf } from "../../service/governance/access_record";
+import { VersionRef } from "../../service/core/identity";
 import { settings } from "../../settings";
 import { SERVER_VERSION } from "../../version";
 import { buildMalloyUri, classifyToolError } from "../handler_utils";
@@ -45,13 +45,13 @@ export const MCP_APP_MIME_TYPE = "text/html;profile=mcp-app";
 export const REPORT_PANEL_URI = "ui://publisher/report.html";
 
 /** What `report_api` answers: the reads `Report` makes, and nothing else. */
-export const REPORT_API_OPERATIONS = [
+const REPORT_API_OPERATIONS = [
    "status",
    "listReports",
    "getReport",
    "query",
 ] as const;
-export type ReportApiOperation = (typeof REPORT_API_OPERATIONS)[number];
+type ReportApiOperation = (typeof REPORT_API_OPERATIONS)[number];
 
 /**
  * The REST origin the panel loads from, as `scheme://host[:port]`. A value
@@ -113,7 +113,7 @@ export function reportPanelHtml(origin: string, version = SERVER_VERSION) {
  * without MCP Apps it is listed to the model like any tool, and it runs a
  * query on a notebook's path under the REST route's rules.
  */
-export const isLegacyNotebook = (reportPath: string) =>
+const isLegacyNotebook = (reportPath: string) =>
    reportPath.endsWith(".malloynb");
 
 type ReportManifest = components["schemas"]["ReportManifest"];
@@ -251,7 +251,7 @@ type ReportApiArgs = {
 };
 
 /** What one `report_api` call answered: the REST status and body the same request would have got. */
-export interface ReportApiAnswer {
+interface ReportApiAnswer {
    status: number;
    data: unknown;
 }
@@ -268,7 +268,7 @@ function required(
 }
 
 /** The shared services the report tools call. */
-export type ReportAppServices = Pick<
+type ReportAppServices = Pick<
    McpServices,
    "environmentStore" | "reportController" | "queryController" | "themeStore"
 >;

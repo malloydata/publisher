@@ -8,8 +8,8 @@ works is in [materialization.md](materialization.md#simulated-materialization). 
 Credible's side of predicting a host, one simulated-contract gap, and the later items; see
 [what remains](#the-authoring-journey-what-remains). One question is open: the database tier on a
 DuckLake branch. Phases and dependencies only, no estimates. Examples follow the authoring rule
-(#2065): `#(materialize)` for sources, `#@ persist` only for named queries and views, `#(rollup)`,
-never `#@ preaggregate`.
+(#2065): `#(materialize)` for sources, views and named queries, `#(rollup)`,
+never `#@ persist` or `#@ preaggregate`, both retired.
 
 Citations: `origin/main` at `8448af8ad`, by symbol where possible. `server/` is
 `packages/server/src/`, `mat/` is `server/service/materialization/`, `cli/` is `packages/cli/src/`.
@@ -52,7 +52,7 @@ no listener, prints findings and exits 0, 1 or 2; `GET /health/readiness?strict=
 **One per-source summary.** A source's fate is spread today over the plan's refusals, the serve
 verdicts (`mat/serve_verdicts.ts`) and the dry run's `servePath` (`withCutoverPaths`, same file). One
 pure function, `materializationSummary(pkg)`, joins them into a row per `#(materialize)` source,
-`#@ persist` view or query, and `#(rollup)`:
+`#(materialize)` view or query, and `#(rollup)`:
 
 | Field                 | Values                                                        |
 | --------------------- | ------------------------------------------------------------- |
@@ -126,7 +126,7 @@ destination connection (`connectionUri: …/connections/<lake>`), and sets
 `PUBLISHER_ALLOW_PROXY_CONNECTIONS=true` (`allow.proxyConnections`). The two GETs on it return the
 host's existing tables, their columns and row counts.
 
-- **Its type.** A proxy resolves only the remote `dialectName` (`server/service/dialects/publisher.ts`),
+- **Its type.** A proxy resolves only the remote `dialectName` (`packages/server/src/service/connections/types/publisher.ts`),
   and a dialect does not tell DuckDB from DuckLake. The remote connection type comes from
   `getConnection`'s `connectionData`, which `server/service/connection_type.ts` records for **every**
   proxy, source or destination ([step 2.1](#1-load-and-plan-predicting-the-host)). DuckLake compares
@@ -225,8 +225,8 @@ The build runs up to execution and emits every artifact but the data:
 - the column contract, from column metadata through the contract writer (`compareFrom` in
   `mat/domain/column_contract.ts`, from #2077);
 - the manifest entry `ManifestCommitter` would commit, with `mode: "simulated"`, real address and real
-  name (the dry run's `preview_` name never reaches an entry), and `builtAt` set to the simulated
-  build's time.
+  name (the dry run's `preview_` name never reaches an entry), and `builtAt` and `dataAsOf` set
+  to the simulated build's time.
 
 **What "will it build?" cannot settle locally.** Build SQL is compiled and planned, never run, so it is
 `unvalidated` until a real build, and a warehouse-side failure (permission, dialect gap, statement
@@ -298,7 +298,7 @@ names, else (direct connections) the local `storageDestinations` config.
 | Collation                  | Source side from column metadata (`include=collations`); destination side from the destination (DuckLake binary, database tier the warehouse's own); judged by `mat/domain/collation.ts`                                                | `exact` given the destination |
 | Row counts                 | Table stats for base tables; the skill's counts at a grain                                                                                                                                                                              | per method, banded            |
 | Key uniqueness             | One aggregate query per key, below                                                                                                                                                                                                      | `predicted`                   |
-| Freshness                  | A simulated entry's `builtAt` is its simulated build, so locally it is fresh; whether the host serves it `stale_ok` or live past its window depends on host build times                                                                 | `not_knowable_locally`        |
+| Freshness                  | A simulated table never ages, so locally it is fresh; whether the host serves it stale or live past its window depends on host build times                                                                                              | `not_knowable_locally`        |
 | Limits                     | Not a connection property (the worker's DuckDB bound and the like) ([Later](#later-out-of-scope))                                                                                                                                       | `not_knowable_locally`        |
 | Build time and cost        | Bytes the build reads, from table stats, as an upper bound; calibrating throughput needs the host's build records ([Later](#later-out-of-scope))                                                                                        | `predicted`, wide band        |
 | Tables already on the host | Which tables exist, their columns and row counts, from the lake proxy's `getTable` with `include=collations`, and `stats`                                                                                                               | `exact` as of `asOf`          |
@@ -334,11 +334,11 @@ for the estimating skill's own queries, does not apply to it.
 
 ### 6. Watch mode
 
-Simulation runs in watch mode's recompile, only for packages `--watch-env` mounts in place
+Simulation runs in watch mode's recompile, only for packages `--watch-env` serves from their source
 (`watchEnvironments`, `server/settings/registry/launch.ts`); a published version plans as today, and
 the author never publishes locally. A save that compiles re-runs plan, simulated build and rebind; one
 that fails keeps the previous simulation and marks the package `stale: true`. A package published
-before watch mode needs `--watch-env <env> --init` once (AGENTS.md section 6); a scaffolded
+before watch mode is served from its source on the next `--watch-env` boot (AGENTS.md section 6); a scaffolded
 `npm start` is already in watch mode. Only the first watched environment recompiles on a save, so a
 second one is simulated at load and on `reload_package` only.
 
@@ -382,8 +382,7 @@ the `Reclaimer` (`mat/run/reclaimer.ts`) drops tables at startup and on delete. 
   version-deleted hook for each version it removes), and an environment delete (whose cascade drops
   its packages' rows) answer 409 `SIMULATION_ACTIVE`, since the reclaimer is skipped and its debt
   would be orphaned;
-- a runtime watch-mode change (`PUT` and `DELETE /watch-mode` on the admin API, and the deprecated
-  `…/watch-mode/start` and `…/watch-mode/stop` on the main API) answers 409 `SIMULATION_ACTIVE`,
+- a runtime watch-mode change (`PUT` and `DELETE /watch-mode` on the admin API) answers 409 `SIMULATION_ACTIVE`,
   since the watched set is fixed at startup;
 - a manifest binding (`PATCH …/packages/{pkg}`, and `PUT …/versions/{v}/manifest`, which exists
   today) answers 409 `SIMULATION_ACTIVE`;
@@ -440,7 +439,7 @@ rows less than 10×, a table over an author-set size, an extension keeping most 
 come in two tiers:
 
 1. **Annotations on the existing shape:** `#(materialize)` and its options (`inline=` or reference
-   joins, `storage=` or the database tier), `#(rollup)` on existing measures, `#@ persist` on existing
+   joins, `#(extract)` or the database tier), `#(rollup)` on existing measures, `#(materialize)` on existing
    views and queries, refresh and incremental settings.
 2. **Last resort, shape changes:** a child-grain source, a selective extension, a domain rollup source,
    any restructuring; each with its diff, approved one by one.
@@ -486,7 +485,7 @@ annotations approved as a set, and any shape change individually with its diff; 
   - the standalone-build guidance ("Trigger one explicitly (`malloy-pub materialize …`)" and rung 0,
     "Did a build actually run?"): with simulation on in a scaffold, those builds answer 409, so say to
     restart with `--no-materialize-simulate` for a real local build;
-  - one line on the `#@ preaggregate` synonym (designed in #2069, shipped in the persist flip, #2085): it is read as `#(rollup)` and warns, so write
+  - one line on `#@ preaggregate`, retired (it fails the load as `preaggregate-retired`): write
     `#(rollup)`.
 - `reference/chaining.md`: the named-base rule (below). The fix has landed: `chainedStringReads`
   (`mat/plan/build_plan.ts`, through `chainBuildBaseOf` in `mat/reads/result_reads.ts`) follows a
@@ -506,9 +505,7 @@ it cannot follow there is refused. A named base is the remedy only for a query o
 or over a base more than one source declares. A string read through a join to a source not
 stored in the downstream's destination needs the join pointed at a source stored there. Raw SQL (a `sql_` function, a `name!(…)` call) is
 never built over a stored table, named base or not. The shapes below are the ones
-`stacked_storage_inline_extend_collation.component.spec.ts` builds against Postgres: a `#@ persist`
-downstream over a `#@ persist` base. A `#(materialize)` downstream over an extend of a
-`#(materialize)` base is built from the warehouse instead, unstacked, so the rule does not reach it.
+`stacked_storage_inline_extend_collation.component.spec.ts` built against Postgres at the pinned citation (`8448af8ad`). The `#@ persist storage="lake"` syntax is retired and fails the load (`persist-retired`, `storage-retired`, since v0.28.0); [materialization.md](materialization.md) and [extracts.md](extracts.md) have today's form.
 
 ```malloy
 // Builds: the downstream reads a NAMED stored base.
@@ -580,7 +577,7 @@ source: orders_by_region is (orders_base extend { dimension: r is sql_string("lo
   author's action: rebuild the upstream, make the upstream's read find byte order (Postgres: a `C`
   collation; DuckDB: no `default_collation` and no `COLLATE` in any table, view or macro the instance
   holds; BigQuery: no collation on the tables it reads and no `COLLATE` in its SQL), materialize the warehouse source (declaring an
-  inline table as a named source first), or drop `storage=` so the chain builds in the warehouse;
+  inline table as a named source first), or drop `storage=` so the chain builds in the warehouse (`storage=` is retired and fails the load since v0.28.0);
   one awaiting a capability read says the plan is derived again once it lands, and reads Publisher
   did not record, or could not trace to a given upstream, say to report it (a source under a
   dot-directory records none, which moving its file clears).

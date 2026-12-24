@@ -1,6 +1,6 @@
 ---
 name: eval-answer
-description: 'Score one analytical answer against a verified golden, and score which of the entities the golden depends on retrieval delivered to the answerer. Run the contamination checklist, re-execute the submitted query yourself, then spawn a judge subagent per skill:eval-judge. Append attempt, tool_call, score, and retrieval_score events to the file ledger (reference/ledger-schema.md). Never explain the failure (eval-diagnose) or edit the model (eval-improve). Use when asked whether an answer was correct, to score a run, or to baseline a model.'
+description: 'Score one answer against its verified golden, and score which entities the golden needs that search delivered. Re-run the submitted query, then have a judge decide per eval-judge. Use to check whether an answer was right or to score a run. Does not diagnose (eval-diagnose) or edit the model (eval-improve).'
 ---
 
 # Evaluate One Answer
@@ -62,7 +62,7 @@ record it as `run: <source> -> <view>`.
 and not by itself a reason to withhold a verdict. No verdict is issued
 (`verdict: null`, with the reason) when the attempt produced neither a query
 nor any answer text, when the golden is missing, provisional, invalid, ambiguous,
-or needs review (its two derivations disagreed, until a person accepts it), or
+or needs review (until a person accepts it), or
 when a verified golden that holds a value has no local artifact to compare.
 Which statuses a run scores is in eval-loop `reference/set-states.md`. A
 `criteria` golden needs no artifact: its clauses are the whole comparison. An
@@ -129,8 +129,8 @@ python3 check_coverage.py --set evals/ecommerce --model model.malloy --version 0
 ```
 
 Use `--model <file-or-dir>` for a local package or `--publisher <url>
---package <pkg>` for a served one. Hand the report to the run with
-`run_baseline.py --coverage <report>`: its verdict beats the case's authored
+--package <pkg>` for a served one. No run starts it. Hand the report to
+`score_retrieval.py --coverage <report>`: its verdict beats the case's authored
 `coverage` label in retrieval attribution, and each retrieval row says whether
 `measured`, `authored` or `none` charged the failure.
 
@@ -145,6 +145,9 @@ Use `--model <file-or-dir>` for a local package or `--publisher <url>
 - `--compare-labels` prints where the verdict and the authored labels differ.
 - Undecided cases are left out of the percentage and reported on their own
   line. Read it.
+- A model over 400,000 characters is read in parts, the sources each question
+  could use first, and a gap is reported only once the whole model was read.
+  Each case's `read` says what was.
 
 **Read `reference/coverage-limits.md` before quoting a coverage number.** It
 is a rough signal over many cases, not a verdict on one. Do not narrow

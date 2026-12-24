@@ -27,16 +27,14 @@ different goldens, and the work is a day.
   reproduces stays provisional until the person settles it. A written
   criterion with no number is verified on arrival.
 
-Then `eval.py routine --kind quality --mode improve` climbs on the set. Such a
-set has no `control` or `holdout` cases, so improve mode re-asks every case
-after each edit.
+Then the improve workflow (`workflows/improve-quality.md`) climbs on the set.
 
 ## What you need first
 
 - A Malloy package with a `publisher.json`, in a git repository (git pins the
-  measured model and rolls back an improve step).
-- Python 3.11+ and Node.js 20+. With no built Publisher clone, `serve` runs
-  the published server through npx at the release `[paths]
+  measured model and rolls back a dropped edit).
+- Python 3.11+ and Node.js 24 or newer. With no built Publisher clone, `serve`
+  runs the published server through npx at the release `[paths]
   publisher_version` pins; pin it. A built clone (`bun install && bun run
   build`) is used when there is one.
 - `PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY` exported, for semantic retrieval.
@@ -44,7 +42,7 @@ after each edit.
 - The chat model that picks the fields of a `get_context` answer, exported
   the same way. `serve` passes these to the model server whenever they are
   set, so the model picks by default. With none set the server returns each
-  target's top 2 measures and top 5 dimensions, `serve` says so, and the
+  target's top 3 measures and top 5 dimensions, `serve` says so, and the
   run goes on. For a Vertex model:
 
       export PUBLISHER_RETRIEVAL_LLM_PROVIDER=vertex
@@ -75,7 +73,7 @@ One directory per set, in the same repository as the model package
 | `cases.jsonl` | one case per question: text, split, golden | `skill:eval-import` |
 | `as-received/` | the questions exactly as they arrived | you, untouched |
 | `eval.toml` | where each step finds its servers | you |
-| `gold/<qid>.json` | a golden's second derivation | you, when you derive one |
+| `gold/<qid>.json` | the rows a golden's queries gave, and what the agent that checked it found | `verify_goldens.py --promote` |
 
 `set.json`, at minimum (`reference/ledger-schema.md` in `skill:eval-answer`
 has every field):
@@ -105,9 +103,11 @@ arrival, a `scalar` value that is a bare number rather than `{"<column>":
 <value>}`. A set of bare questions is valid; each is counted as not scorable
 until it has a golden.
 
-## 3. Build the truth package, if any case holds a value
+## 3. Build the truth package, where raw data exists
 
-A golden holding a value is re-derived before every run from a truth package:
+Goldens can be verified without one: their queries then run on the model, and
+the score says they rest on it. With one, raw data checks the model too, and a
+golden holding a value is re-derived from it before every run. It is
 the raw tables your model reads, with no modelling, served on a second server
 the answerer cannot reach. Scaffold it OUTSIDE the model package (Publisher
 serves every `.malloy` under a package directory):
@@ -137,7 +137,7 @@ It lists what it could not carry:
   `publisher.config.json` says the connection is Snowflake. A parse written
   another way is not seen.
 
-A set of criteria goldens or bare questions needs no truth package.
+A set of criteria goldens or bare questions gains nothing from a truth package.
 
 On a hosted target, the truth model goes into the environment's history
 package (`optimization`, `workflows/concepts.md`) as `truth/<target>/`, and
@@ -157,8 +157,6 @@ repo        = "<path to the model package>"   # relative to this file
 port        = 4811
 mcp_port    = 4812
 
-versioning  = true     # the server's default; false installs edits in place
-
 [truth]                  # only with a truth package; an empty [truth] takes 4881/4882
 environment = "truth"
 package_dir = "<path to the truth package>"
@@ -166,7 +164,7 @@ port        = 4881
 mcp_port    = 4882
 
 [paths]
-publisher_version = "0.12.6"   # the server npx runs when there is no built clone
+publisher_version = "0.29.2"   # the server npx runs when there is no built clone
 publisher_dir = "<clone>/packages/server"  # optional: a built server (dist/server.mjs) to run
                                            # instead; default this clone's, when it is built
 
@@ -174,12 +172,12 @@ publisher_dir = "<clone>/packages/server"  # optional: a built server (dist/serv
 path = "<a shared folder outside the repository>"
 ```
 
-With versioning on, the package is published as the version its
-`publisher.json` names, and `eval.py versions` lines runs up by it. An edit is
-then a version bump and `eval.py publish`, or an experiment
-(`eval.py experiment start`), which needs no bump. `versioning = false`
-installs each publish in place and records the version as "unpublished".
-`[store]` is in `sharing-runs.md`.
+Started without `--watch-env`, the server answers from a published version, and
+an edit reaches it by a version bump and `eval.py publish` (`team-workflow.md`,
+"A record"). Started with it, the server reads your files: saving is enough,
+publishing is refused, and runs record the version as "unpublished".
+`eval.py versions` lines runs up by version. `[store]` is in
+`sharing-runs.md`.
 
 `package` here and `targetPackage` in `set.json` must agree; `check` refuses
 the set until they do.
@@ -223,27 +221,23 @@ eval.py verify --set <set>                 # free: re-derives every golden
 ```
 
 `verify` exits 0 when every golden re-derives, 1 when one drifted, and 3 when
-it could not check. Read 3 as "not run", never as a pass.
+it could not check. Read 3 as "not run", never as a pass. With `--promote` it exits 3
+when it held back a golden it tried, and says which kind. With no truth package it exits 0 when it promoted
+them all, and says how many rest on the published model alone.
 
 ## 6. Turn provisional goldens into scorable ones
 
-A provisional golden takes no verdict. What `--promote` needs to mark one
-`verified` is in `skill:eval-import`, `reference/deriving-a-golden.md`. Write
-the second derivation into the case:
-
-```json
-"verification": {"primaryAxis": "group by zone name through the join",
-                 "variesAxis": "group by raw location id, no join",
-                 "verifyQuery": "run: t_trips -> { group_by: PULocationID; aggregate: revenue is total_amount.sum(); ... }"}
-```
+A provisional golden takes no verdict. One command verifies it:
 
 ```bash
-eval.py verify --set <set> --promote
+eval.py verify --set <set> --promote       # paid: one agent call for each golden with a value
 ```
 
-It runs `verifyQuery` on the truth server, writes both queries and their rows
-to `gold/<qid>.json`, and prints why it left each golden alone. `check` shows
-the scorable count. For a value a person checked by hand,
+It runs the golden's queries, and an agent that did not write the golden checks
+the value. `skill:eval-import`, `reference/deriving-a-golden.md`, says each
+step and what each kind of golden needs. It prints why it left each golden
+alone, and `check` shows the scorable count. `--minutes` stops it in time; run
+it again and it goes on with the rest. For a value a person checked by hand,
 `--promote --attest "<who checked, when, how>"` promotes it and records that
 text on the golden.
 
@@ -251,7 +245,7 @@ text on the golden.
 
 ```bash
 eval.py run --set <set> --label smoke --only <qid>[,<qid>...] --max-turns 40   # a case or two first
-eval.py routine --kind quality --set <set> --label baseline-01   # run, diagnose, package, history
+eval.py routine --kind quality --set <set> --label baseline-01   # run, diagnose, package
 eval.py routine --kind speed --set <set> --label baseline-01-perf   # time its passing queries
 ```
 
@@ -271,8 +265,8 @@ optimizers, each a skill set of one skill and two workflows:
 
 | Optimizer | `*-nightly-run` | `*-nightly-improve` |
 |---|---|---|
-| `quality-optimizer` | `routine --kind quality`: the pass rate | `--mode improve`: one edit for the largest cluster, re-asked and rerun as the acceptance check asks, left on a branch if accepted |
-| `latency-cost-optimizer` | `routine --kind speed`: the queries' time and the build cost | `--mode improve`: one materialization for the costliest source, left on a branch if both replays show it faster |
+| `quality-optimizer` | `routine --kind quality`: the pass rate | `workflows/improve-quality.md`, by its one command `eval.py optimize`: edits decided by the keep rule, the kept ones in one pull request |
+| `latency-cost-optimizer` | `routine --kind speed`: the queries' time and the build cost | `workflows/improve-latency.md`: one materialization, in one pull request if a replay over the built table shows it faster |
 
 Copy `skill_sets/quality-optimizer/`, `skill_sets/latency-cost-optimizer/`,
 the four `workflows/quality-nightly-*/` and `workflows/latency-cost-nightly-*/`

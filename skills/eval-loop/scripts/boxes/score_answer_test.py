@@ -84,6 +84,41 @@ class JudgeGate(unittest.TestCase):
         self.assertEqual(v["reason"], "golden_provisional")
 
 
+class ModelForJudge(unittest.TestCase):
+    FILES = {"index.malloy": 'import "orders.malloy"\nexport { orders }',
+             "orders.malloy": 'import "base.malloy"\nsource: orders is base',
+             "base.malloy": "source: base is t", "other.malloy": "source: other is u"}
+
+    def test_the_whole_package_when_it_fits(self):
+        text = sa.model_for_judge(self.FILES, "index.malloy", "", whole=1000)
+        self.assertTrue(all(t in text for t in self.FILES.values()))
+        self.assertNotIn("Not the whole model", text)
+        self.assertIn("one file unread", sa.model_for_judge(self.FILES, "index.malloy", "", "one file unread"))
+
+    def test_a_large_package_keeps_what_the_question_reads_and_names_the_rest(self):
+        text = sa.model_for_judge(self.FILES, "index.malloy", "run: orders -> { aggregate: n }", whole=10)
+        self.assertIn("source: base is t", text)
+        self.assertNotIn("source: other", text)
+        self.assertIn("1 source(s) this question does not name were left out: other.", text)
+        self.assertIn("never call it missing", text)
+
+    def test_two_sources_of_one_file_are_not_both_paid_for(self):
+        files = {"shop.malloy": "source: orders is t\nsource: returns is u\n"}
+        text = sa.model_for_judge(files, "shop.malloy", "run: returns -> { aggregate: n }", whole=10)
+        self.assertNotIn("orders is t", text)
+        # Nothing named: the case's own file is shown whole.
+        self.assertIn("orders is t", sa.model_for_judge(files, "shop.malloy", "how many?", whole=10))
+
+    def test_two_sources_of_one_name_are_both_shown_or_the_one_left_out_is_named_with_its_file(self):
+        files = {"new.malloy": "source: orders is t.table('new')", "old.malloy": "source: orders is t.table('old')"}
+        text = sa.model_for_judge(files, "new.malloy", "run: orders -> { aggregate: n }", whole=10)
+        self.assertIn("-- new.malloy\nsource: orders is t.table('new')", text)
+        self.assertIn("-- old.malloy\nsource: orders is t.table('old')", text)
+        self.assertNotIn("Not the whole model", text)
+        text = sa.model_for_judge(files, "new.malloy", "run: orders -> { aggregate: n }", whole=10, cap=10)
+        self.assertIn("left out: orders (old.malloy).", text)
+
+
 class VerdictObject(unittest.TestCase):
     """Finding the judge's verdict in a reply that holds other braces.
 
@@ -891,6 +926,38 @@ class RunJudgeVoting(unittest.TestCase):
                              {"answer_text": "x", "submitted": True}, a, self.tmp, "", "", False)
         self.assertEqual((again["verdict"], again["judge_votes"]), ("match", "no_match,match,match"))
 
+    def test_a_third_judge_is_not_paid_for_when_two_already_agree(self):
+        # A third vote cannot change the verdict, so the miss is judged twice, not three times.
+        self.replies = [self.reply("no_match", 9), self.reply("no_match", 8)]
+        v = self.judge({"q": "pass"})
+        self.assertEqual((self.calls, v["verdict"], v["judge_votes"]), (2, "no_match", "no_match,no_match"))
+        self.assertFalse((self.tmp / "q" / "judge-3.md").exists())
+
+    def test_two_votes_that_agree_but_are_both_unsure_get_the_third(self):
+        self.replies = [self.reply("no_match", 4), self.reply("no_match", 5), self.reply("no_match", 9)]
+        self.assertEqual((self.judge()["verdict"], self.calls), ("no_match", 3))
+
+    def test_an_unfinished_answer_counts_as_not_right_under_its_own_tag_and_no_judge_reads_it(self):
+        case = {"qid": "q", "question": "?", "golden": {"status": "verified", "kind": "scalar", "value": {"n": 1}}}
+        att = {"answer_text": "I'll write the answer now.", "submitted": True, "unfinished": True}
+        a = argparse.Namespace(rebuild=False, rejudge=False, set_dir=None)
+        v = sa.run_judge(case, att, a, self.tmp, "", "", False)
+        self.assertEqual((v["verdict"], v["wrong_tag"], self.calls), ("no_match", "unfinished", 0))
+        self.assertEqual(sa.score_rules.try_outcome(v["verdict"], tag=v["wrong_tag"]), ("wrong", "unfinished"))
+        self.assertEqual(sa.score_rules.tally([v])["failed"], 1)
+        # The tag is a script's: a judge that writes it is not believed.
+        self.assertNotIn("wrong_tag", sa.parse_verdict(json.dumps(
+            {"verdict": "no_match", "wrong_tag": "unfinished", "why": "w", "confidence": 9})))
+
+    def test_a_script_verdict_replaces_the_replies_of_an_earlier_judging(self):
+        self.replies = [self.reply("no_match", 9)]
+        self.judge(no_code_scorer=True)
+        with mock.patch.object(sa, "prediction_for"), \
+                mock.patch.object(sa, "predicted_rows", return_value=[{"n": 4512}]):
+            self.assertEqual(self.judge()["scorer"], "code")
+            again = self.judge(rebuild=True)
+        self.assertEqual((again["verdict"], again["scorer"]), ("match", "code"))
+
     def test_a_changed_verdict_is_judged_again(self):
         self.replies = [self.reply("no_match", 9), self.reply("match", 9), self.reply("no_match", 9)]
         v = self.judge({"q": "pass"})
@@ -1051,6 +1118,25 @@ class RouteAndSearch(unittest.TestCase):
         both = self.att("dimension:order_items:customers.customer_id", "dimension:order_items:status")
         got, _ = sa.retrieval({"qid": "q"}, both, self.ROUTES, blind, "right")
         self.assertEqual((got["search_outcome"], got["route"], got["note"]), ("first_search", 0, ""))
+
+    def test_the_first_call_of_an_answer(self):
+        from boxes import score_answer as sa
+        [search] = self.att("dimension:order_items:customers.customer_id", "dimension:order_items:status")["calls"]
+        whole = {"host_log": True, "error": None, "finished": True}
+        read = lambda att, case=None: sa.retrieval({"qid": "q", **(case or {})}, att, self.ROUTES)[0]  # noqa: E731
+        got = read({**whole, "calls": [search]})
+        self.assertEqual(got["first_call_complete"], "passed")
+        self.assertEqual(sa.verdict_columns({"search": got})["first_call_complete"], "passed")
+        # A first call that errored was still the first call, and says nothing of what search holds.
+        got = read({**whole, "calls": [{**search, "error": "timed out", "rankedSummary": None}, search]})
+        self.assertEqual((got["search_outcome"], got["first_call_complete"]), ("first_search", "unknown"))
+        # No call: a miss only when the transcript is known to hold every call the answerer made.
+        none = {**whole, "calls": [], "n_get_context": 0}
+        self.assertEqual(read(none)["first_call_complete"], "failed")
+        for att, case in (({**none, "error": "turn cap"}, None), ({**none, "host_log": False}, None),
+                          ({**none, "finished": False}, None),
+                          ({**none, "n_get_context": 1}, None), (none, {"context": {"priorQuestions": ["x"]}})):
+            self.assertEqual(read(att, case)["first_call_complete"], "unknown", (att, case))
 
     def test_an_answer_s_own_listing_is_a_listing(self):
         from boxes import score_answer as sa

@@ -54,6 +54,7 @@ LABEL_LISTS = {
     "route_checks": lambda: dict(_rules("score_rules").ROUTE_CHECKS),
     "answer_search": lambda: {k: dict(v) for k, v in _rules("score_rules").ANSWER_SEARCH_WORDS.items()},
     "rests_on": lambda: dict(_rules("golden_rules").RESTS_ON_WORDS),
+    "confirmed": lambda: dict(_rules("golden_rules").VERIFIED_BY_CONFIRMED),
     "series": lambda: {k: v["words"] for k, v in _rules("compare_rules").SERIES_READINGS.items()},
     "overfit": lambda: dict(_rules("compare_rules").OVERFIT_WORDS),
     "awaiting_signoff": lambda: _rules("compare_rules").AWAITING_SIGNOFF,
@@ -222,11 +223,9 @@ class PlainWords(unittest.TestCase):
         self.assertGreater(len(texts), 2000)
         self.assertTrue(any("What the words mean" in s for s in texts))
         self.assertTrue(any("left out of the rate" in s for s in texts))
-        # The model's pick chains are read too (history_model_test.WordsInTheModel holds them to their Python home).
-        from boxes.decide_rules import REASON_WORDS
+        # The model's own words are read too; a code's words are rules.json's (history_model_test.WordsInOnePlace).
         model = [s for w, s in shown() if ".malloy" in w]
-        self.assertIn(REASON_WORDS["slower"], model)
-        self.assertGreater(len(model), 400)
+        self.assertGreater(len(model), 100)  # the word lists moved to rules.json (R5)
         self.assertIn("Runs that stopped early and were not run again", model)
 
     def test_no_internal_word_is_shown_unexplained(self):

@@ -27,6 +27,7 @@ from boxes import measure_rules, values
 
 import ledger  # noqa: E402
 import publisher_rest  # noqa: E402
+import record_text  # noqa: E402
 
 INSTRUMENT = "replay"
 from boxes.measure_rules import ROWS_KEPT, QUERY_TIMEOUT_S, repeats as configured_repeats  # noqa: E402
@@ -141,6 +142,11 @@ def retry_once(got: dict[str, Any]) -> bool:
     return reason == "EXTRACT_AWAITING_BUILD"
 
 
+def timed_out(got: dict[str, Any]) -> bool:
+    """Whether a call ended because its time ran out, here or at the server. The same call again would too."""
+    return got.get("httpStatus") in (408, 504) or "timed out" in str(got.get("error") or "")
+
+
 def table_time(sb: dict[str, Any]) -> bool | None:
     """Whether a query's time is a table's: True when a table answered and
     the time was measured on it, False when a table was routed to and the time
@@ -193,7 +199,7 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None,
              compiled_sql: Callable[..., tuple[str | None, str | None]] = publisher_rest.compiled_sql
              ) -> dict[str, Any]:
     """One query: a warm-up, then `a.repeats` timed calls, then its SQL's hash
-    (`sql_identity`). `timed_query` sends one call (publisher_rest.timed_query)
+    (`sql_identity`). None is made after one that timed out. `timed_query` sends one call (publisher_rest.timed_query)
     and `compiled_sql` asks for the SQL (publisher_rest.compiled_sql);
     query_replay passes its own names for them, so a test that replaces those
     names still reaches every call."""
@@ -244,12 +250,12 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None,
         # The cutoff did not run in its first form (a refined view that
         # outputs a private field): try the next, as the cold path does, and
         # keep it only when it runs.
-        if not calls[0]["error"]:
+        if not calls[0]["error"] or timed_out(calls[0]):
             break
         was = (q["as_of_form"], q["sent"])
         q["as_of_form"], q["sent"] = form_, text
         retry = call(0, False)
-        if retry["error"]:
+        if retry["error"] and not timed_out(retry):
             q["as_of_form"], q["sent"] = was
             break
         q["as_of_reason"] = f"{was[0]} did not run: {calls[0]['error'][:160]}"
@@ -267,17 +273,20 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None,
             if f(q.get("sent") or q["query"], "probe") == (q.get("sent") or q["query"]):
                 continue      # this form does not apply to the query's shape
             first = call(1, True)
-            if not first["error"]:
+            if not first["error"] or timed_out(first):
                 break
-        if first is None or first["error"]:
+        if first is None or first["error"] and not timed_out(first):
             bust, form[0] = False, None
             cold_note = ("timed as written, not cold: no cache-buster compiled for this query"
                          + (f" ({first['error'][:160]})" if first and first["error"] else ""))
             first = call(1, False)
         calls.append(first)
-    else:
+    elif not timed_out(calls[0]):
         calls.append(call(1, False))
-    calls += [call(i, bust) for i in range(2, a.repeats + 1)]
+    for i in range(2, a.repeats + 1):
+        if timed_out(calls[-1]):
+            break  # the query has no time already, and each more call would take the whole time-out
+        calls.append(call(i, bust))
     row: dict[str, Any] = {k: q.get(k) for k in ("qid", "tags", "query", "givens",
                                                  "modelPath", "source")}
     for k in ("surfaces", "report", "notebook", "loggedModelPath", "as_of", "as_of_form", "as_of_reason",
@@ -366,6 +375,7 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None,
             row["timing"] = "not cold (no cache-buster compiled): " + row["timing"]
         row.update(result_cache(calls[0], timed, row))
     row["rows"] = calls[-1]["rows"][:ROWS_KEPT]
+    row.update(empty_result(row, all(not c["rows"] for c in calls)))
     row.update(sql_identity(compiled_sql(a.publisher, a.environment, a.package, q["modelPath"],
                                          q.get("sent") or q["query"], givens=q.get("givens"),
                                          version=version)))
@@ -413,6 +423,22 @@ def cold_source(text: str, nonce: str) -> str:
 # The cache-busters, in the order tried: refine the query, else filter the
 # source it runs on.
 COLD_FORMS = (cold_query, cold_source)
+
+
+def empty_result(row: dict[str, Any], none: bool) -> dict[str, Any]:
+    """What to change in a row whose query found no data here.
+
+    `none`: every call returned no rows. How long nothing takes is not how long the query takes for the people
+    who run it, so the row keeps its rows' hash (an answer that turns empty is still a changed answer) and has
+    no time: `empty_ms` is what the call took. An aggregate over nothing returns one row, of zeros and nulls.
+    That row is also a true answer sometimes ("0 refunds"), so it is only marked (`maybe_empty`) and stays
+    timed. A null or a zero beside a real value, or an empty nest, is not seen at all."""
+    if none:
+        return {"empty": True, "empty_ms": row["median_ms"], "median_ms": None, "max_ms": None, "min_ms": None}
+    rows = row.get("rows") or []
+    if row.get("n_rows") == 1 and all(v in (None, 0, "0", []) for v in rows[0].values()):
+        return {"maybe_empty": True}
+    return {}
 
 
 def result_cache(first: dict[str, Any], timed: list[dict[str, Any]],
@@ -551,7 +577,6 @@ def item_summary(event: dict[str, Any] | None) -> dict[str, Any]:
     it, its tags, how many rows its source held, and its error on one line.
     None for what the replay did not record. A retired lake name in
     `served_from` reads as the one in use (rules.EXTRACT)."""
-    import record  # here: record imports the boxes
     import rules  # noqa: E402
     e = event or {}
     sb = e.get("served_by") if isinstance(e.get("served_by"), dict) else {}
@@ -572,7 +597,7 @@ def item_summary(event: dict[str, Any] | None) -> dict[str, Any]:
             "max_ms": _float(e.get("max_ms")), "min_ms": _float(e.get("min_ms")), "served_from": served or None,
             "query_bytes": None if bytes_ is None else int(bytes_), "rows_sha": _text(e.get("rows_sha")),
             "rows_stable": not bool(_flag(e.get("unstable_rows"))), "error_line": err,
-            "query_text": record.clip("measurement_item", "query_text",
+            "query_text": record_text.clip("measurement_item", "query_text",
                                       (text.strip() or None) if isinstance(text, str) else None),
             "times_run": _float(e.get("count")), "table_id": _text(sb.get("tableId")), "ran_on": _text(e.get("ran_on")),
             "tags": tag_text, "served_tier": _text(sb.get("tier")), "served_mode": _text(sb.get("mode")),
@@ -652,6 +677,10 @@ def measure_run(run_dir: Any, w: values.Workload, subject: values.Subject) -> va
                            # `slice`): Score then reads a keyed query it did not run as left out, not missing
                            # (score_replay.expected_of), whoever scores it.
                            **({NARROWED: True} if meta.get("slice") else {}),
+                           # What of the draft it timed was not the published version's, or was not compared; and the
+                           # tables built again while it ran.
+                           **({"only_described": meta["onlyDescribed"]} if meta.get("onlyDescribed") else {}),
+                           **({"rebuilt": meta["rebuilt"]} if meta.get("rebuilt") else {}),
                            # The time its sources were cut off at (--as-of), None for no cut-off, when the run
                            # says: two replays cut off at different times read different rows.
                            **({"as_of": meta["asOf"]} if "asOf" in meta else {})})

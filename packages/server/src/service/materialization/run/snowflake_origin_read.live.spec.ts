@@ -33,7 +33,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
 import { describeExtractColumns } from "../../extracts/describe_extract";
 import { extractQueryOf } from "../../../test_helpers/extract_query";
-import { buildSnowflakeConnection } from "../../snowflake_connection";
+import { buildSnowflakeConnection } from "../../connections/snowflake_connection";
 import type { OriginDescribe } from "../host";
 import type { PlannedExtract } from "../domain/extract_generation";
 import { checkExtractInstructions } from "../domain/extract_instructions";
@@ -376,6 +376,7 @@ query: inc_tz is inc -> { select: ID, NTZ, LTZ, TZ }
             },
          };
          return {
+            owner: "e1/pkg",
             environment: {
                getApiConnection: () =>
                   ({
@@ -407,8 +408,8 @@ query: inc_tz is inc -> { select: ID, NTZ, LTZ, TZ }
                      ? base.physicalTableName
                      : `${p.address}__g${generation}`,
                   destination: "lake",
+                  generation,
                   extract: {
-                     generation,
                      ...(base
                         ? {
                              mode: "incremental" as const,

@@ -1,0 +1,116 @@
+# address
+
+## Purpose
+
+The server's hash primitives, and the names and addresses derived with them
+that must stay stable across releases: a stored table's text address
+(`publisher-stored/1`), a connection's stored identity (`storedIdentity/1`),
+an extract's physical table name, and a column contract's digest. The design
+of record is [`docs/addressing-design.md`](../../../../../docs/addressing-design.md);
+the hashing rules are [`docs/design/hashing.md`](../../../../../docs/design/hashing.md).
+
+Each module is pure and frozen. A change that would move an address is a new
+scheme or a new version constant (an epoch bump), never an edit in place.
+
+It does not gather the inputs, plan tables or build them. The plan computes
+each planned table's address from here in
+`service/materialization/plan/text_addresses.ts`, and the package supplies the
+inputs that need I/O through `service/package/stored_address_port.ts`. Extract
+naming is called from `service/extracts/extract_binding.ts`
+([`service/extracts/`](../extracts/README.md)).
+
+## Interface
+
+**Public files:** every file (an open library).
+
+- [`digest.ts`](./digest.ts): `sha256Hex`, `sha256Bytes`, `sha256Stream`,
+  `canonicalJson`, `digest([schemeTag, ...parts])`, `short`, and the
+  `FileEntry` type. The one hash function and canonical encoding for the
+  whole server. Imported across `service/` (connections, duckdb, extracts,
+  inputs, materialization, package, versions and others), `retrieval/`,
+  `storage/`, `controller/` and `routes/`.
+- [`stored_address.ts`](./stored_address.ts): `storedTextAddress`,
+  `storedTextKey`, `upstreamFold`, `STORED_ADDRESS_SCHEME`, `DIALECT_EPOCHS`.
+  Called by `service/materialization/` (plan, run, simulated build) and
+  `service/extracts/extract_scan.ts`.
+- [`stored_identity.ts`](./stored_identity.ts): `storedIdentity`,
+  `STORED_IDENTITY_VERSION`, `DIGEST_IDENTITY_PREFIX`, `UnknownConnectionKeys`.
+  Called by `service/package/` (`package.ts`, `stored_address_port.ts`,
+  `load/package_load_pool.ts`).
+- [`source_column_reads.ts`](./source_column_reads.ts): `sourceColumnReads`,
+  the upstream columns one compiled source reads. The IR walk is passed in
+  (`SourceReadWalker`), so this module imports nothing above it. Called by
+  `materialization/plan/text_addresses.ts`.
+- [`annotation_key_classes.ts`](./annotation_key_classes.ts):
+  `materializeContent` and the key-class tables for `#(materialize)`,
+  `#@ persist` and `#(rollup)`. Called by `materialization/plan/text_addresses.ts`.
+- [`extract_name.ts`](./extract_name.ts): `extractPhysicalName`
+  (`<target>__x<16 hex>`). Called by `service/extracts/extract_binding.ts`.
+- [`contract_digest.ts`](./contract_digest.ts): `contractDigest`, recorded
+  per upstream as `builtFrom[].contractDigest`. Called by
+  `materialization/run/run_instructions.ts`.
+- [`address_spelling.ts`](./address_spelling.ts): `addressSpelling`, the one
+  speller of a native type in every persisted hash.
+
+The directory has no entry in `MODULE_PUBLIC`
+([`module_public.mjs`](../../../module_public.mjs)).
+
+## Domain model
+
+- **Stored text address** (`StoredAddressInput` → 64 hex characters): a hash
+  of what a table's rows are made of. Inputs are the scheme, environment and
+  package names, the connection's name and stored identity, the text
+  (`StoredText`: kind, body, ancestors, aliases and the rest), the table fold,
+  the upstream fold (`UpstreamColumns`), package files (`PackageFileInput`),
+  and a dialect epoch when it is not the default. The header of
+  `stored_address.ts` lists what is hashed and what is not.
+- **Stored identity**: a connection's principal-free identity. Each
+  `Connection` field has a class (`FieldClass`: `identity`, `session`,
+  `principal`, `cost`, `metadata`, `secret`) in
+  [`connection_classes.ts`](./connection_classes.ts); only `identity` and
+  `session` are hashed (`HASHED_CLASSES`). Fields at their default
+  ([`connection_defaults.ts`](./connection_defaults.ts),
+  `connectionDefaults/1`) are dropped. A key the schema does not class is
+  dropped and logged once. A connection with no identity of its own is
+  identified by its driver's secret-free digest, prefixed `digest:`.
+- **Annotation key class** (`AnnotationKeyClass`: `content`, `placement`,
+  `non-content`): which annotation keys an address reads. Only `content` keys
+  are hashed (`MaterializeContent`).
+- **Source column read** (`SourceColumnRead`): one input (`ReadKind`:
+  `table`, `virtual`, `sql`) and the sorted columns read, or `all`.
+- **Extract name input** (`ExtractNameInput`): the declaration, connection
+  identities and package files an extract's table name hashes.
+- **Version constants**: `addressSpelling/1`, `connectionDefaults/1`,
+  `storedIdentity/1`, `publisher-stored/1`, `publisher-extract/1`
+  (private to `extract_name.ts`), and `DIALECT_EPOCHS`.
+
+## Architecture
+
+- `digest.ts` is a leaf that imports only `crypto`. Lint rule R20 in
+  [`eslint.config.mjs`](../../../eslint.config.mjs) keeps it that way, so
+  every layer may import it.
+- The other modules import only each other, plus `stored_identity.ts`'s
+  imports of the API types and `pg-connection-string`. What they need from
+  above (a logger port, the driver's digest, the IR walker) is passed in.
+- No I/O, no locks, no persistence. The callers persist the results (plan
+  entries, build records, extract bindings).
+- Guards:
+   - `address_guards.spec.ts` checks that only this directory builds an
+     extract or text address and hashes through `digest.ts`.
+   - `text_address_mutation.spec.ts` checks which edits move an address and
+     which do not.
+   - `connection_classes.spec.ts` and `annotation_key_classes.spec.ts` fail
+     when the schema or a route gains an unclassed key.
+   - Goldens in `packages/server/tests/goldens/address/` pin the spelling, the
+     stored identities and the column reads.
+   - `scripts/address_golden_rule.ts` (with `address_golden_rule.spec.ts`)
+     makes a pull request that changes a build golden say whether addresses
+     follow.
+
+## Where to start reading
+
+1. [`digest.ts`](./digest.ts)
+2. [`stored_address.ts`](./stored_address.ts)
+3. [`stored_identity.ts`](./stored_identity.ts), with
+   [`connection_classes.ts`](./connection_classes.ts)
+4. [`extract_name.ts`](./extract_name.ts)

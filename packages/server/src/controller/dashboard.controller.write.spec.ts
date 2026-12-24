@@ -15,18 +15,18 @@ import {
    InstalledFromLocationError,
    internalErrorToHttpError,
 } from "../errors";
-import { resetReportMetricsForTest } from "../report_metrics";
+import { resetReportMetricsForTest } from "../service/reports/report_metrics";
 import {
    startMetricsHarness,
    type MetricsHarness,
 } from "../test_helpers/metrics_harness";
-import { readReportTag } from "../service/report";
+import { readReportTag } from "../service/reports/report";
 import { contentHashOf, ReportController } from "./report.controller";
 import { fakeOf } from "../test_helpers/store_fakes";
 import type {
    ConfigFreezeReader,
    PackageLookup,
-} from "../service/environment_ports";
+} from "../service/server_root/environment_ports";
 
 /**
  * The write path, against a stubbed environment: what is refused before

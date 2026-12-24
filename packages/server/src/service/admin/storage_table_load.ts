@@ -1,0 +1,1763 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * Loading a file into a DuckLake destination as a table
+ * ({@link loadStorageTable}), and applying Parquet objects to a table
+ * by key under a schema contract ({@link mergeStorageTable}): the execution,
+ * running the SQL storage_table_sql.ts writes. Read by catalog_admin.ts.
+ *
+ * Effects: one DuckLake transaction per table on a transient read-write
+ * session. A load reads only under the destination's data path, and renders
+ * a caller's reader options as typed literals, never spliced text.
+ */
+
+import type { DuckDBConnection } from "@malloydata/db-duckdb";
+import path from "path";
+import { components } from "../../api";
+import { duckDBByteSize } from "../../config";
+import {
+   BadRequestError,
+   ConflictError,
+   logInternalFailure,
+} from "../../errors";
+import { attachDuckLakeReadWrite } from "../connections/connection";
+import {
+   recordedCatalogSettings,
+   stripTrailingSlashes,
+} from "../connections/types/ducklake_catalog";
+import { redactSecrets } from "../../redaction";
+import {
+   runInternalSQL,
+   runInternalStatement,
+} from "../duckdb/duckdb_lockdown";
+import {
+   escapeSQL,
+   installAndLoadExtension,
+} from "../duckdb/duckdb_session_setup";
+import { commitMessageSql } from "../materialization/domain/duckdb_sql";
+import {
+   applyLoadSessionSettings,
+   CommitOutcomeUnknownError,
+   createLocalDataPaths,
+   inTransaction,
+   isCatalogDestination,
+   type IsolatedSessionConnection,
+   lockDownDestinationSession,
+   pinSessionToUTC,
+   lostCreateRace,
+   withIsolatedSession,
+} from "../materialization";
+import { quoteIdentifier } from "../core/quoting";
+import { errMessage } from "../../utils";
+import { STORAGE_DIALECT } from "../materialization/domain/dialect";
+import { losslessWidening } from "../materialization/domain/lossless_widening";
+import { runSQLBounded } from "../core/bounded_sql";
+import {
+   CHANGES,
+   type Column,
+   comparePasses,
+   contractRefusal,
+   fold,
+   HELPER_PREFIX,
+   IDENT,
+   inScope,
+   insertInto,
+   keyJoin,
+   type LoadColumn,
+   type LoadFormat,
+   type LoadLayout,
+   loadLayout,
+   type LoadOptions,
+   LoadRefusalError,
+   mergeStatements,
+   packColumnGroups,
+   q,
+   quotedList,
+   readerSql,
+   readObjects,
+   readObjectsByName,
+   type SchemaShape,
+   sourceColumns,
+   STAGE,
+   STALE,
+   typeBytes,
+   typeVariants,
+   writtenColumns,
+} from "./storage_table_sql";
+
+type ApiConnection = components["schemas"]["Connection"];
+
+/**
+ * Refuses an object outside the catalog's data path: the session holds only
+ * that location's credential, and a load may read nothing else. A sibling
+ * prefix that merely shares the string (`…/ds_a` vs `…/ds_ab`) is outside.
+ */
+export function assertUnderDataPath(uri: string, dataPath: string): void {
+   const root = stripTrailingSlashes(dataPath);
+   const outside = () =>
+      new BadRequestError(
+         `The object must sit under the catalog's data path (${root}/).`,
+      );
+   if (!root || !uri.startsWith(`${root}/`)) throw outside();
+   // A prefix match is only a containment check when nothing in the rest can
+   // climb or fan out: DuckDB resolves `..` in a local path, and its readers
+   // expand glob patterns, so either would read outside the prefix through a
+   // string that starts inside it.
+   const rest = uri.slice(root.length + 1);
+   if (
+      rest.length === 0 ||
+      /[\\*?[\]{}]/.test(rest) ||
+      rest
+         .split("/")
+         .some((part) => part === "" || part === "." || part === "..")
+   ) {
+      throw outside();
+   }
+   // A local path is also resolved, so no spelling of it lands elsewhere.
+   if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(uri)) {
+      const resolved = path.resolve(uri);
+      if (!resolved.startsWith(`${path.resolve(root)}${path.sep}`)) {
+         throw outside();
+      }
+   }
+}
+
+/**
+ * Loads one object into a table of a DuckLake destination, for an orchestrator
+ * that stages a file in the destination's own bucket.
+ *
+ * - The object must sit under the destination's `bucketUrl`: the session holds
+ *   only that bucket's credential, and a load may read nothing else.
+ * - The bytes are rewritten as the catalog's own Parquet, never registered in
+ *   place, so an encrypted catalog stays encrypted throughout.
+ * - One DuckLake transaction: a reader sees the old table or the new one.
+ *   `create` refuses a table that exists (409); `replace` swaps it.
+ * - A transient session with the build session's teardown, so it strands no
+ *   catalog backend.
+ */
+export async function loadStorageTable(params: {
+   destinationName: string;
+   destinationConnection: ApiConnection;
+   schemaName: string;
+   tableName: string;
+   uri: string;
+   format: LoadFormat;
+   options?: LoadOptions;
+   mode: "create" | "replace";
+   record: CopyRecord;
+   /** Throws when the caller's exclusion on the table is gone; called right before the commit. */
+   assertLockHeld: () => Promise<void>;
+}): Promise<{ rowCount: number; columns: { name: string; type: string }[] }> {
+   const reader = readerSql(params.uri, params.format, params.options);
+   return withLoadSession(
+      {
+         ...params,
+         purpose: "load",
+         uris: [params.uri],
+         extensions: params.format === "xlsx" ? ["excel"] : [],
+      },
+      (session) =>
+         writeTableAs(session, params, reader, (error) =>
+            objectUnreadable(error, [params.uri], true),
+         ),
+   );
+}
+
+/**
+ * The session an admin table write that reads objects runs on: an isolated
+ * session with the load settings, the destination attached read-write, every
+ * object checked against the destination's data path (configured, or recorded by
+ * the attach), `extensions` loaded, and the session confined to that path
+ * (duckdb_lockdown.ts) before `fn` runs. The reader takes caller options, so
+ * nothing outside the data path may be read.
+ */
+async function withLoadSession<T>(
+   params: {
+      purpose: string;
+      destinationName: string;
+      destinationConnection: ApiConnection;
+      schemaName: string;
+      tableName: string;
+      uris: readonly string[];
+      extensions?: string[];
+   },
+   fn: (session: IsolatedSessionConnection) => Promise<T>,
+): Promise<T> {
+   const { destinationName, destinationConnection, schemaName, tableName } =
+      params;
+   if (
+      !isCatalogDestination(destinationConnection) ||
+      !destinationConnection.ducklakeConnection
+   ) {
+      throw new BadRequestError(
+         `Storage destination '${destinationName}' is not DuckLake; only a DuckLake catalog takes a load.`,
+      );
+   }
+   if (!IDENT.test(schemaName) || !IDENT.test(tableName)) {
+      throw new BadRequestError(
+         "Schema and table names must be plain identifiers.",
+      );
+   }
+   // A configured data path is checked before anything attaches; with none,
+   // the catalog's recorded path is checked once it is attached.
+   const ducklake = destinationConnection.ducklakeConnection;
+   const configuredPath = ducklake.storage?.bucketUrl;
+   if (configuredPath) {
+      for (const uri of params.uris) assertUnderDataPath(uri, configuredPath);
+   }
+
+   return withIsolatedSession(
+      `${params.purpose}_${destinationName}`,
+      async (session) => {
+         await applyLoadSessionSettings(session);
+         await attachDuckLakeReadWrite(session, destinationName, ducklake);
+         if (!configuredPath) {
+            const recorded = await recordedCatalogSettings(
+               session,
+               destinationName,
+               ducklake.catalog?.metadataSchema,
+            );
+            for (const uri of params.uris) {
+               assertUnderDataPath(uri, recorded.data_path ?? "");
+            }
+         }
+         for (const extension of params.extensions ?? []) {
+            await installAndLoadExtension(session, extension);
+         }
+         const allow = configuredPath ? [configuredPath] : [];
+         // The load writes the destination's table files.
+         createLocalDataPaths(session, allow);
+         await lockDownDestinationSession(session, allow);
+         return fn(session);
+      },
+   );
+}
+
+/**
+ * read_xlsx reports a workbook it cannot use (a sheet that isn't there, no rows, not a zip) as Binder or IO errors.
+ * A remote object cut short mid-download could also read as "Failed to open zip": that rare transient answers a terminal 422.
+ */
+const XLSX_CONTENT =
+   /^Binder Error: (Sheet ".*" not found in xlsx file|Invalid range|No rows found in xlsx file|No sheets found|No \[Content_Types\]\.xml found)|^IO Error: Failed to open zip for reading/;
+
+/**
+ * What a reader's failure says of the objects it read: `missing` (nothing at
+ * the URI) or `content` (not Parquet, or a value its column's type cannot hold),
+ * neither of which a retry cures. Null for anything else -- a storage error, a
+ * refused credential, a full spill disk -- which a retry may cure, so it stays a 500.
+ * A missing local file counts only when the message names one of `uris`, since a
+ * spill file can go missing too.
+ */
+function readerFault(
+   error: Error,
+   uris: readonly string[],
+): "missing" | "content" | null {
+   const message = error.message;
+   if (
+      /^(Invalid Input|Conversion) Error:|^Invalid Error: TProtocolException/.test(
+         message,
+      ) ||
+      XLSX_CONTENT.test(message)
+   ) {
+      return "content";
+   }
+   if (!/^(IO|HTTP) Error:/.test(message)) return null;
+   if (
+      /No files found that match the pattern|\bHTTP 404\b|\b404 \(Not Found\)/.test(
+         message,
+      ) ||
+      (/No such file or directory/.test(message) &&
+         uris.some((uri) => message.includes(uri)))
+   ) {
+      return "missing";
+   }
+   return null;
+}
+
+/** Where DuckDB starts echoing the statement it failed, which names every object it read. */
+const ECHOED_SQL = /\n\s*LINE \d+:/;
+
+/**
+ * DuckDB's words for a reader's failure, each URI replaced by its label and the
+ * SQL it echoes after `LINE` dropped. A URI the reader respelled
+ * (`https://storage.googleapis.com/…`, percent-encoded) matches no label, so
+ * every storage URL left is redacted.
+ */
+function readerWords(
+   error: Error,
+   labels: readonly (readonly [uri: string, label: string])[],
+): string {
+   let words = error.message.split(ECHOED_SQL)[0];
+   // Longest first, so a URI that prefixes another never splits it.
+   for (const [uri, label] of [...labels].sort(
+      ([a], [b]) => b.length - a.length,
+   )) {
+      words = words.split(uri).join(label);
+   }
+   return redactSecrets(words).trim();
+}
+
+/**
+ * `CREATE [OR REPLACE] TABLE <destination>.<schema>.<table> AS SELECT * FROM
+ * <from>` on a session that has the destination attached read-write, with
+ * inlining off, and the table's row count and columns after.
+ *
+ * `refused` classifies a failure of that statement alone: the error it returns
+ * is thrown in place of the original (the load passes {@link objectUnreadable}).
+ * It never sees the flush, count or describe that follow, which fail against the
+ * catalog after the table is committed, so a retry would meet the table.
+ *
+ * Exported as a test seam: its callers reach it only after a DuckLake attach,
+ * which needs a Postgres catalog, so a spec drives it on a file catalog.
+ */
+export async function writeTableAs(
+   session: IsolatedSessionConnection,
+   params: {
+      destinationName: string;
+      schemaName: string;
+      tableName: string;
+      mode: "create" | "replace";
+      /** Committed with the table, on its snapshot. */
+      record: CopyRecord;
+      /** Throws when the caller's exclusion on the table is gone; called right before the commit. */
+      assertLockHeld: () => Promise<void>;
+   },
+   from: string,
+   refused?: (error: unknown) => Error | null,
+): Promise<{ rowCount: number; columns: { name: string; type: string }[] }> {
+   const { destinationName, schemaName, tableName } = params;
+   // Rows go to Parquet, never into the catalog database: inlining off for this
+   // session, and the flush below for a catalog that records its own limit.
+   await session.runSQL("SET ducklake_default_data_inlining_row_limit = 0");
+   const target = [destinationName, schemaName, tableName]
+      .map((part) => quoteIdentifier(part, STORAGE_DIALECT))
+      .join(".");
+   const create =
+      params.mode === "replace" ? "CREATE OR REPLACE TABLE" : "CREATE TABLE";
+   try {
+      await inTransaction(
+         session,
+         target,
+         async () => {
+            try {
+               await session.runSQL(
+                  `${create} ${target} AS SELECT * FROM ${from}`,
+               );
+            } catch (error) {
+               throw refused?.(error) ?? error;
+            }
+            await setCommitRecord(
+               session,
+               destinationName,
+               `put ${schemaName}.${tableName}`,
+               params.record,
+            );
+            const snapshot = await currentSnapshot(session, destinationName);
+            await params.assertLockHeld();
+            return snapshot;
+         },
+         "Failed to roll back a table write",
+         (snapshot) => snapshot,
+      );
+   } catch (error) {
+      // At the CREATE or, across sessions, at the COMMIT.
+      if (params.mode === "create" && lostCreateRace(error)) {
+         throw tableAlreadyExists(destinationName, schemaName, tableName);
+      }
+      throw error;
+   }
+   // The SET above is only DuckLake's default: a catalog that records its own
+   // data_inlining_row_limit (dataInliningRowLimit on POST/PATCH) keeps it, so a
+   // table under that limit would sit as rows in the catalog database,
+   // unencrypted whatever the catalog's encryption. Flush them to its Parquet.
+   // The table is committed: what fails from here is not a write that left nothing behind.
+   try {
+      await flushInlinedRows(session, destinationName, schemaName, tableName);
+      const counted = rows(
+         await runSQLBounded(session, `SELECT count(*) AS n FROM ${target}`),
+      );
+      return {
+         rowCount: Number(counted[0]?.n ?? 0),
+         columns: await describeColumns(session, target),
+      };
+   } catch (error) {
+      return afterCommit(error);
+   }
+}
+
+/** DuckLake's commit-time refusal of a write into a schema another transaction dropped after this one began. */
+export const schemaDroppedMeanwhile = (error: unknown) =>
+   /Transaction conflict - attempting to .* - but another transaction has dropped this schema/.test(
+      errMessage(error),
+   );
+
+const tableAlreadyExists = (
+   destination: string,
+   schema: string,
+   table: string,
+) =>
+   new ConflictError(
+      `Table '${schema}.${table}' already exists in '${destination}'.`,
+   );
+
+/** Sets the author, message and, when given, the record of the snapshot the session's transaction commits. */
+function setCommitRecord(
+   session: DuckDBConnection,
+   destinationName: string,
+   message: string,
+   record?: LoadRecord | TableRecord,
+   author: string = LOAD_COMMIT_AUTHOR,
+): Promise<void> {
+   return runInternalStatement(
+      session,
+      commitMessageSql(
+         destinationName,
+         author,
+         message,
+         record === undefined ? undefined : JSON.stringify(record),
+      ),
+   );
+}
+
+/** Moves the rows a table holds inlined in the catalog database into Parquet; a table with none is untouched. */
+async function flushInlinedRows(
+   session: DuckDBConnection,
+   destinationName: string,
+   schemaName: string,
+   tableName: string,
+): Promise<void> {
+   await session.runSQL(
+      `CALL ducklake_flush_inlined_data('${escapeSQL(destinationName)}', schema_name => '${escapeSQL(schemaName)}', table_name => '${escapeSQL(tableName)}')`,
+   );
+}
+
+/** The columns of a table, temporary table or `SELECT`, as DuckDB names and types them; `notNull` only when the column is NOT NULL. */
+async function describeColumns(
+   session: DuckDBConnection,
+   relation: string,
+): Promise<Column[]> {
+   return rows(await runSQLBounded(session, `DESCRIBE ${relation}`)).map(
+      (r) => ({
+         name: String(r.column_name),
+         type: String(r.column_type),
+         ...(r.null === "NO" ? { notNull: true } : {}),
+      }),
+   );
+}
+
+function rows(result: unknown): Record<string, unknown>[] {
+   const r = result as
+      | { rows?: Record<string, unknown>[] }
+      | Record<string, unknown>[];
+   return Array.isArray(r) ? r : (r?.rows ?? []);
+}
+
+/** What a keyed load answers: counts of rows, with the cursor column's greatest value. */
+export interface LoadResult {
+   rowsInserted: number;
+   rowsReplaced: number;
+   rowsUnchanged: number;
+   rowsDeleted: number;
+   /** Rows dropped because the table's stored row of their key has a greater cursor. */
+   rowsStale: number;
+   rowCount: number;
+   cursorMax: string | null;
+   cursorType?: string;
+   /** Present on a load that wrote: the names of the columns it added (every written column when it created the table) and widened. */
+   columnsAdded?: string[];
+   columnsWidened?: string[];
+}
+
+/** The author a table write's snapshot carries. */
+export const LOAD_COMMIT_AUTHOR = "publisher-admin";
+
+/** What a record starts with, which a reader matches as text: a record of one kind is never read as the other's, whatever an older replica checks. */
+export const LOAD_RECORD_PREFIX = '{"publisherLoad":1,';
+export const TABLE_RECORD_PREFIX = '{"publisherTable":1,';
+/** The start of a `define` record: what marks a table a define made. */
+export const DEFINE_RECORD_PREFIX = `${TABLE_RECORD_PREFIX}"kind":"define"`;
+
+/** The start of a `copy` record: what a keyed copy's replay reads. */
+export const COPY_RECORD_PREFIX = `${TABLE_RECORD_PREFIX}"kind":"copy"`;
+
+/** The record of a `{source}` copy, on the snapshot that writes the table. */
+export interface CopyRecord {
+   publisherTable: 1;
+   kind: "copy";
+   /** The SHA-256 of the `Idempotency-Key`, which is all the record keeps of it. */
+   keyDigest?: string;
+   requestDigest: string;
+   /** Whether the table was new, not replaced. */
+   created: boolean;
+}
+
+/** The record of a table write that is not a load, on the snapshot that creates the table. */
+export type TableRecord = { publisherTable: 1; kind: "define" } | CopyRecord;
+
+/**
+ * A load's record: the `extra_info` of the snapshot it commits, so it is
+ * atomic with the data, readable by every replica and expires with the
+ * snapshot. `table` is the folded `<schema>.<table>`; digests are SHA-256 hex.
+ */
+export interface LoadRecord {
+   publisherLoad: 1;
+   id: string;
+   table: string;
+   keyDigest?: string;
+   requestDigest: string;
+   mode: "merge" | "replace";
+   result: LoadResult;
+}
+
+/** What a load reports: its counts, and whether it committed a snapshot. */
+export interface LoadOutcome {
+   result: LoadResult;
+   /** Present when the load committed: the snapshot its transaction read, a floor below its own snapshot for finding its record. */
+   committedAfter?: number;
+   /** Present when the load committed nothing: the snapshot its transaction read, the floor of any file its flush writes. */
+   readAt?: number;
+}
+
+/** The schemas of the objects, one row per distinct schema rather than one per object, in a fixed order. */
+async function readSchemaShapes(
+   session: DuckDBConnection,
+   uris: readonly string[],
+): Promise<SchemaShape[]> {
+   const shapes = rows(
+      await runSQLBounded(
+         session,
+         "SELECT names, kids, kinds, types, min(file_name) AS uri FROM (SELECT file_name, list(name) AS names, " +
+            "list(coalesce(num_children, 0)) AS kids, list(logical_type) AS kinds, " +
+            "list(concat_ws('|', type, converted_type, scale, precision, type_length)) AS types " +
+            `FROM parquet_schema([${quotedList(uris)}]) GROUP BY file_name) ` +
+            "GROUP BY names, kids, kinds, types ORDER BY names, kids, kinds, types",
+      ),
+   );
+   return shapes.map((shape) => ({
+      names: shape.names as string[],
+      kids: (shape.kids as unknown[]).map(Number),
+      kinds: shape.kinds as (string | null)[],
+      types: shape.types as string[],
+      uri: String(shape.uri),
+   }));
+}
+
+/**
+ * Refuses a column some object types in a way that does not convert without
+ * loss ({@link losslessWidening}) to the type the objects are read together
+ * as. Only the objects behind a differing type are described, in one
+ * statement with the combined read.
+ */
+async function assertObjectTypesConvert(
+   session: DuckDBConnection,
+   uris: readonly string[],
+   variants: ReadonlyMap<string, readonly string[]>,
+): Promise<void> {
+   if (variants.size === 0) return;
+   const describe = (uri: string, reader: string) =>
+      `SELECT '${escapeSQL(uri)}' AS uri, column_name, column_type FROM (DESCRIBE SELECT * FROM ${reader})`;
+   const objects = [...new Set([...variants.values()].flat())];
+   const described = rows(
+      await runSQLBounded(
+         session,
+         [
+            describe("", readObjectsByName(uris)),
+            ...objects.map((uri) => describe(uri, readObjects([uri]))),
+         ].join(" UNION ALL "),
+      ),
+   );
+   const typeOf = new Map(
+      described.map((r) => [
+         `${r.uri}\0${r.column_name}`,
+         String(r.column_type),
+      ]),
+   );
+   for (const [column, objects] of variants) {
+      const together = typeOf.get(`\0${column}`);
+      for (const uri of objects) {
+         const own = typeOf.get(`${uri}\0${column}`);
+         if (own && together && !losslessWidening(own, together)) {
+            throw contractRefusal(
+               "type_change",
+               column,
+               `Column '${column}' is ${own} in an object and ${together} once the objects are read together.`,
+               { loadType: own },
+            );
+         }
+      }
+   }
+}
+
+/**
+ * The objects a load's reader refused ({@link readerFault}), as a 422 in DuckDB's
+ * words, with each URI named by its place in `objects` and the SQL it echoes dropped.
+ * A table PUT's one object has no place in a list, so `byName` names it by its file
+ * name and gives no `detail`. Null for anything else (a storage or catalog failure),
+ * which stays a 500. The original, which holds the staging path and the SQL, is
+ * logged at warn. Exported for tests.
+ */
+export function objectUnreadable(
+   error: unknown,
+   uris: readonly string[],
+   byName = false,
+): LoadRefusalError | null {
+   if (!(error instanceof Error) || !readerFault(error, uris)) return null;
+   logInternalFailure("Load could not read an object", error, "warn");
+   const said = error.message.split(ECHOED_SQL)[0];
+   const object = uris.findIndex((uri) => said.includes(uri));
+   const words = readerWords(
+      error,
+      uris.map(
+         (uri, i) =>
+            [uri, byName ? path.posix.basename(uri) : `objects[${i}]`] as const,
+      ),
+   );
+   if (byName) return new LoadRefusalError("OBJECT_UNREADABLE", words);
+   return new LoadRefusalError(
+      "OBJECT_UNREADABLE",
+      object < 0
+         ? `An object of the load could not be read: ${words}`
+         : `objects[${object}] could not be read: ${words}`,
+      object < 0 ? undefined : { object },
+   );
+}
+
+/**
+ * The columns the objects hold, from their footers alone (no row is read) and
+ * checked as a load checks them: {@link sourceColumns}, then each type they
+ * differ in ({@link assertObjectTypesConvert}). The stage and a define both
+ * start here.
+ */
+async function readObjectColumns(
+   session: DuckDBConnection,
+   uris: readonly string[],
+): Promise<ReturnType<typeof sourceColumns>> {
+   const shapes = await readSchemaShapes(session, uris);
+   const source = sourceColumns(shapes);
+   await assertObjectTypesConvert(session, uris, typeVariants(shapes));
+   return source;
+}
+
+/**
+ * Reads the objects into a temporary stage keyed by their position in the
+ * request, which decides which of two rows of one key is later, and returns
+ * its columns. Each row also carries its place in its own object. The join to
+ * the positions is one hash join, where a per-row search of the list costs
+ * seconds per million rows.
+ */
+async function createStage(
+   session: DuckDBConnection,
+   uris: readonly string[],
+): Promise<{ columns: Column[]; nullTyped: string[]; partial: string[] }> {
+   let nullTyped: string[];
+   let partial: string[];
+   try {
+      const source = await readObjectColumns(session, uris);
+      const columns = source.columns;
+      nullTyped = source.nullTyped;
+      partial = source.partial;
+      const positions = uris
+         .map((uri, i) => `('${escapeSQL(uri)}', ${i})`)
+         .join(", ");
+      const threads = Number(
+         rows(
+            await runSQLBounded(
+               session,
+               "SELECT current_setting('threads') AS n",
+            ),
+         )[0].n,
+      );
+      // Remote objects wait on storage, not the CPU: more threads for the read alone.
+      await session.runSQL("SET threads = 4");
+      try {
+         await session.runSQL(
+            `CREATE TEMP TABLE ${STAGE} AS SELECT ${columns.map((c) => `__r.${q(c)}`).join(", ")}, ` +
+               "__u.pos AS __publisher_pos, __r.file_row_number AS __publisher_row " +
+               `FROM ${readObjectsByName(uris, ["filename = '__publisher_file'", "file_row_number = true"])} AS __r ` +
+               `LEFT JOIN (VALUES ${positions}) AS __u(uri, pos) ON __r.__publisher_file = __u.uri`,
+         );
+      } finally {
+         try {
+            await session.runSQL(`SET threads = ${threads}`);
+         } catch {
+            // The session is this load's own and is disposed with it.
+         }
+      }
+   } catch (error) {
+      throw objectUnreadable(error, uris) ?? error;
+   }
+   return {
+      columns: (await describeColumns(session, STAGE)).filter(
+         (c) => !c.name.startsWith(HELPER_PREFIX),
+      ),
+      nullTyped,
+      partial,
+   };
+}
+
+/** Refuses a scope value that does not cast to the scope's type and back to the same text (a fraction into an integer, a month 13 into a DATE). */
+async function assertScopeValues(
+   session: DuckDBConnection,
+   scope: NonNullable<LoadLayout["scope"]>,
+): Promise<void> {
+   const [bad] = rows(
+      await runSQLBounded(
+         session,
+         `SELECT v FROM (VALUES ${scope.values.map((v) => `('${escapeSQL(v)}')`).join(", ")}) AS t(v) ` +
+            `WHERE TRY_CAST(TRY_CAST(v AS ${scope.type}) AS VARCHAR) IS DISTINCT FROM v LIMIT 1`,
+      ),
+   );
+   if (bad) {
+      throw contractRefusal(
+         "scope_value",
+         scope.name,
+         `Scope value '${String(bad.v)}' is not a ${scope.type} value as ${scope.type} writes it.`,
+         { tableType: scope.type },
+      );
+   }
+}
+
+/**
+ * The stage's row count and, when it can hold two rows of one key, the later
+ * row of each (by object position, then place in the object). Refuses an
+ * object whose name is not the URI it was given, a NULL key, a staged row
+ * outside the scope (or, among the rows left, a staged key already stored
+ * outside it, in `stored`, the table a keyed load plans against, null when
+ * there is none), and a NULL in a column the table holds NOT NULL (among the
+ * rows left). A staged row whose key is stored with a greater cursor is
+ * dropped first, and its key is kept in {@link STALE}. Returns the rows left,
+ * the cursor's greatest value over them, and the rows dropped as stale.
+ */
+async function settleStage(
+   session: DuckDBConnection,
+   layout: LoadLayout,
+   stored: string | null,
+): Promise<{ rows: number; cursorMax: string | null; stale: number }> {
+   const keys = layout.keys.map(q);
+   const required = layout.notNull.map((c) => q(c.name));
+   const { scope, cursor } = layout;
+   if (scope) await assertScopeValues(session, scope);
+   const measure = async () => {
+      const [r] = rows(
+         await runSQLBounded(
+            session,
+            "SELECT count(*) AS n, count(*) FILTER (WHERE __publisher_pos IS NULL) AS strays, " +
+               (scope
+                  ? `count(*) FILTER (WHERE NOT coalesce(${inScope(scope, q(scope.name))}, FALSE)) AS out_of_scope, `
+                  : "0 AS out_of_scope, ") +
+               (keys.length > 0
+                  ? `count(*) FILTER (WHERE ${keys.map((k) => `${k} IS NULL`).join(" OR ")}) AS null_keys, ` +
+                    `count(DISTINCT ${keys.length === 1 ? keys[0] : `(${keys.join(", ")})`}) AS distinct_keys, `
+                  : "0 AS null_keys, 0 AS distinct_keys, ") +
+               required
+                  .map(
+                     (c, i) =>
+                        `count(*) FILTER (WHERE ${c} IS NULL) AS nn${i}, `,
+                  )
+                  .join("") +
+               `${cursor?.maxSql ?? "NULL"} AS cursor_max FROM ${STAGE}`,
+         ),
+      );
+      return {
+         rows: Number(r.n),
+         strays: Number(r.strays),
+         outOfScope: Number(r.out_of_scope),
+         nullKeys: Number(r.null_keys),
+         distinctKeys: Number(r.distinct_keys),
+         nullRequired: required.map((_, i) => Number(r[`nn${i}`])),
+         cursorMax: r.cursor_max == null ? null : String(r.cursor_max),
+      };
+   };
+   let stats = await measure();
+   if (stats.strays > 0) {
+      throw new BadRequestError(
+         "An object's name is not the URI it was given in 'objects'.",
+      );
+   }
+   if (stats.nullKeys > 0) {
+      throw contractRefusal(
+         "null_key",
+         layout.keys.join(", "),
+         "The objects hold a row with a NULL key.",
+      );
+   }
+   const outside = (
+      what: string,
+      { name, type }: NonNullable<LoadLayout["scope"]>,
+   ) =>
+      contractRefusal(
+         "out_of_scope",
+         name,
+         `${what} outside the scope's values for '${name}'.`,
+         { tableType: type },
+      );
+   if (scope && stats.outOfScope > 0) {
+      throw outside("The objects hold a row with a NULL or a value", scope);
+   }
+   let stale = 0;
+   if (stored !== null && cursor?.comparable && keys.length > 0) {
+      await session.runSQL(
+         `CREATE TEMP TABLE ${STALE} AS SELECT __s.rowid AS __publisher_rowid, ${keys.map((k) => `__s.${k}`).join(", ")} ` +
+            `FROM ${STAGE} AS __s SEMI JOIN ${stored} AS __t ON ${keyJoin(layout.keys)} AND __t.${q(cursor.name)} > __s.${q(cursor.name)}`,
+      );
+      stale = Number(
+         rows(
+            await runSQLBounded(session, `SELECT count(*) AS n FROM ${STALE}`),
+         )[0].n,
+      );
+      if (stale > 0) {
+         await session.runSQL(
+            `DELETE FROM ${STAGE} WHERE rowid IN (SELECT __publisher_rowid FROM ${STALE})`,
+         );
+         stats = await measure();
+      }
+   }
+   // After the stale drop, which leaves rows this load never writes; matched against the whole table, since a key stored outside the scope must not be written a second time.
+   if (
+      scope &&
+      stored !== null &&
+      rows(
+         await runSQLBounded(
+            session,
+            `SELECT 1 FROM ${STAGE} AS __s JOIN ${stored} AS __t ON ${keyJoin(layout.keys)} ` +
+               `WHERE NOT coalesce(${inScope(scope, `__t.${q(scope.name)}`)}, FALSE) LIMIT 1`,
+         ),
+      ).length > 0
+   ) {
+      throw outside("A key of the objects is stored with a value", scope);
+   }
+   if (keys.length > 0 && stats.rows !== stats.distinctKeys) {
+      await session.runSQL(
+         `DELETE FROM ${STAGE} WHERE rowid IN (SELECT rowid FROM (SELECT rowid, row_number() OVER ` +
+            `(PARTITION BY ${keys.join(", ")} ORDER BY __publisher_pos DESC, __publisher_row DESC) AS n ` +
+            `FROM ${STAGE}) WHERE n > 1)`,
+      );
+      stats = await measure();
+   }
+   const nullIn = layout.notNull.find((_, i) => stats.nullRequired[i] > 0);
+   if (nullIn) {
+      throw contractRefusal(
+         "not_null",
+         nullIn.name,
+         `Column '${nullIn.name}' is NOT NULL in the table and the objects hold a row with a NULL in it.`,
+         { tableType: nullIn.type },
+      );
+   }
+   return { rows: stats.rows, cursorMax: stats.cursorMax, stale };
+}
+
+/**
+ * Each column's bytes per stage row in the objects, by case-folded top-level
+ * name, from the Parquet footers alone. A nested column sums its leaves, whose
+ * `path_in_schema` begins with its name.
+ */
+export async function parquetRowBytes(
+   session: DuckDBConnection,
+   uris: readonly string[],
+   names: readonly string[],
+   stageRows: number,
+): Promise<Map<string, number>> {
+   const longestFirst = [...names].sort((a, b) => b.length - a.length);
+   const perRow = new Map<string, number>();
+   for (const { path, bytes } of rows(
+      await runSQLBounded(
+         session,
+         "SELECT path_in_schema AS path, sum(total_uncompressed_size) AS bytes " +
+            `FROM parquet_metadata([${quotedList(uris)}]) GROUP BY path_in_schema`,
+      ),
+   )) {
+      const leaf = fold(String(path));
+      const name = longestFirst.find(
+         (n) => leaf === n || leaf.startsWith(`${n}, `),
+      );
+      if (name !== undefined) {
+         perRow.set(
+            name,
+            (perRow.get(name) ?? 0) + Number(bytes) / Math.max(stageRows, 1),
+         );
+      }
+   }
+   return perRow;
+}
+
+/** The bytes both sides of a compare pass may hold: `columnGroupBudget`, else half the session's memory. */
+async function compareBudget(
+   session: DuckDBConnection,
+   params: KeyedLoadParams,
+): Promise<number> {
+   return (
+      params.columnGroupBudget ??
+      duckDBByteSize(
+         String(
+            rows(
+               await runSQLBounded(
+                  session,
+                  "SELECT current_setting('memory_limit') AS size",
+               ),
+            )[0].size,
+         ),
+      ) / 2
+   );
+}
+
+/** Each column's bytes per row in a hash table: its type's width at least, since a Parquet encoding is smaller than the row a join holds. */
+async function rowWidths(
+   session: DuckDBConnection,
+   params: KeyedLoadParams,
+   layout: LoadLayout,
+   stageRows: number,
+): Promise<{ keyBytes: number; columnBytes: number[] }> {
+   const measured = await parquetRowBytes(
+      session,
+      params.objects,
+      [...layout.keys, ...layout.columns.map((c) => c.name)].map(fold),
+      stageRows,
+   );
+   const width = (name: string, type: string) =>
+      Math.max(measured.get(fold(name)) ?? 0, typeBytes(type));
+   return {
+      keyBytes: layout.keys.reduce(
+         (sum, k, i) => sum + width(k, layout.keyTypes[i]),
+         0,
+      ),
+      columnBytes: layout.columns.map((c) => width(c.name, c.type)),
+   };
+}
+
+/**
+ * The compared columns split into the groups of {@link mergeStatements}, each
+ * sized to hold both sides of the smaller side's rows within the compare budget
+ * ({@link compareBudget}).
+ */
+async function columnGroups(
+   session: DuckDBConnection,
+   params: KeyedLoadParams,
+   layout: LoadLayout,
+   stageRows: number,
+   rowsBefore: number,
+): Promise<LoadColumn[][]> {
+   if (layout.columns.length < 2) return [layout.columns];
+   const budget = await compareBudget(session, params);
+   const { keyBytes, columnBytes } = await rowWidths(
+      session,
+      params,
+      layout,
+      stageRows,
+   );
+   return packColumnGroups(
+      layout.columns.map((column, i) => ({ column, bytes: columnBytes[i] })),
+      keyBytes,
+      Math.min(stageRows, rowsBefore),
+      budget,
+   );
+}
+
+/** A failure after the load applied its rows, which the admin API answers as a 500 whatever the message says. */
+export class PostApplyError extends Error {
+   constructor(cause: unknown) {
+      super(cause instanceof Error ? cause.message : String(cause), { cause });
+   }
+}
+
+/** A failure after the load's rows were committed, which the admin API must not report as a load that wrote nothing. */
+export class CommittedLoadError extends PostApplyError {}
+
+/**
+ * A flush of inlined rows failed, which may have written files whose reply was
+ * lost (DuckLake issue 1985 then deletes them). A load's is a post-apply 500
+ * unless the caller finds the files written above `fromSnapshot` missing.
+ */
+export class FlushOutcomeUnknownError extends PostApplyError {
+   constructor(
+      cause: unknown,
+      /** The snapshot the load or compaction read: the floor of every file its commit or flush wrote. */
+      readonly fromSnapshot: number,
+      /** What the load applied before its flush (`committedAfter` is absent for a load that changed nothing); absent for a compaction, whose flush is its first step. */
+      readonly outcome?: LoadOutcome,
+   ) {
+      super(cause);
+   }
+}
+
+const afterCommit = (error: unknown): never => {
+   throw new CommittedLoadError(error);
+};
+
+/** What a load will do, counted in rows before anything is written. */
+interface LoadPlan {
+   inserted: number;
+   replaced: number;
+   deleted: number;
+   unchanged: number;
+}
+
+async function planKeyedLoad(
+   session: DuckDBConnection,
+   params: KeyedLoadParams,
+   layout: LoadLayout,
+   target: string,
+   stageRows: number,
+   rowsBefore: number,
+): Promise<LoadPlan> {
+   const { changes } = mergeStatements({
+      target,
+      mode: params.mode,
+      keys: layout.keys,
+      columns: layout.columns,
+      groups: await columnGroups(
+         session,
+         params,
+         layout,
+         stageRows,
+         rowsBefore,
+      ),
+      scope: layout.scope,
+      protectStale: layout.cursor?.comparable,
+   });
+   for (const statement of changes) await session.runSQL(statement);
+   const [r] = rows(
+      await runSQLBounded(
+         session,
+         "SELECT count(*) FILTER (WHERE __publisher_status = 'new') AS inserted, " +
+            "count(*) FILTER (WHERE __publisher_status = 'changed') AS replaced, " +
+            "coalesce(sum(__publisher_stored) FILTER (WHERE __publisher_status = 'changed'), 0) AS changed_stored, " +
+            "coalesce(sum(__publisher_stored) FILTER (WHERE __publisher_status = 'deleted'), 0) AS deleted_stored " +
+            `FROM ${CHANGES}`,
+      ),
+   );
+   const [inserted, replaced] = [Number(r.inserted), Number(r.replaced)];
+   return {
+      inserted,
+      replaced,
+      // Stored rows that leave: absent keys, and the copies beyond one of a key rewritten.
+      deleted: Number(r.changed_stored) - replaced + Number(r.deleted_stored),
+      unchanged: stageRows - inserted - replaced,
+   };
+}
+
+/** A keyless replace as multisets (an edit is one deleted and one inserted), compared in hash shares to bound memory; an empty side needs no compare. */
+async function planKeylessLoad(
+   session: DuckDBConnection,
+   params: KeyedLoadParams,
+   layout: LoadLayout,
+   target: string,
+   stageRows: number,
+   rowsBefore: number,
+): Promise<LoadPlan> {
+   if (stageRows === 0) {
+      return { inserted: 0, replaced: 0, deleted: rowsBefore, unchanged: 0 };
+   }
+   if (rowsBefore === 0) {
+      return { inserted: stageRows, replaced: 0, deleted: 0, unchanged: 0 };
+   }
+   const { columnBytes } = await rowWidths(session, params, layout, stageRows);
+   const passes = comparePasses(
+      columnBytes.reduce((sum, bytes) => sum + bytes, 0),
+      stageRows + rowsBefore,
+      await compareBudget(session, params),
+   );
+   const names = layout.columns.map((c) => q(c.name)).join(", ");
+   const side = (from: string, has: (c: LoadColumn) => boolean, sign: number) =>
+      `SELECT ${layout.columns.map((c) => (has(c) ? q(c.name) : `NULL AS ${q(c.name)}`)).join(", ")}, ${sign} AS __publisher_side FROM ${from}`;
+   let inserted = 0;
+   let deleted = 0;
+   for (let pass = 0; pass < passes; pass++) {
+      // The share is taken over the union's columns, not each side's: hash() depends on the physical type, which the two sides may type differently.
+      const share =
+         passes > 1 ? `WHERE hash(${names}) % ${passes} = ${pass} ` : "";
+      const [r] = rows(
+         await runSQLBounded(
+            session,
+            "SELECT coalesce(sum(greatest(net, 0)), 0) AS inserted, coalesce(sum(greatest(-net, 0)), 0) AS deleted FROM " +
+               `(SELECT ${names}, sum(__publisher_side) AS net FROM (` +
+               `${side(STAGE, (c) => c.inStage, 1)} UNION ALL ${side(target, (c) => c.inTable, -1)}` +
+               `) ${share}GROUP BY ALL HAVING sum(__publisher_side) <> 0)`,
+         ),
+      );
+      inserted += Number(r.inserted);
+      deleted += Number(r.deleted);
+   }
+   return { inserted, replaced: 0, deleted, unchanged: stageRows - inserted };
+}
+
+interface KeyedLoadParams {
+   destinationName: string;
+   destinationConnection: ApiConnection;
+   schemaName: string;
+   tableName: string;
+   /** The commit's message; `load <schema>.<table>` when absent. */
+   commitMessage?: string;
+   mode: "merge" | "replace";
+   /** Empty for a keyless replace. */
+   key: string[];
+   objects: string[];
+   cursor?: string;
+   /** The most rows the load may delete; absent is 0, for a merge as for a replace. */
+   maxDeletedRows?: number;
+   /** The most rows a merge may rewrite; absent is no limit. */
+   maxReplacedRows?: number;
+   missingColumns?: "write_null" | "refuse";
+   /** A keyed replace only. */
+   scope?: { column: string; values: string[] };
+   /** The snapshot's author; {@link LOAD_COMMIT_AUTHOR} when absent. */
+   author?: string;
+   /** The load's identity, recorded in the snapshot it commits. */
+   record: Pick<LoadRecord, "id" | "table" | "keyDigest" | "requestDigest">;
+   /** The live table was made by a define (its creating snapshot says so): while it holds no row, the load takes the objects' own layout, as a first load does. */
+   defined?: boolean;
+   /** Throws when the caller's exclusion on the table is gone; called right before the commit. */
+   assertLockHeld: () => Promise<void>;
+   /** Internal: the bytes both sides of a compare pass may hold, in place of half the session's memory limit; tests set it small to force several passes. */
+   columnGroupBudget?: number;
+}
+
+/**
+ * Applies Parquet objects to a table of a DuckLake destination by key,
+ * leaving every row they do not change as it is: a retry after a commit finds
+ * nothing to do and writes nothing.
+ *
+ * - `merge` upserts by `key`; `replace` makes the table equal to the objects,
+ *   by `key` (among the rows in `scope`, when given), or as a whole table when
+ *   it has none. Either mode is refused when it would delete more rows than
+ *   `maxDeletedRows` (0 when absent), and a merge when it would rewrite more
+ *   than `maxReplacedRows`.
+ * - With a `cursor`, a staged row older than its key's stored row is dropped.
+ * - The objects are read once into a stage that keeps the latest row of a
+ *   key; they are checked against the table's columns (see {@link loadLayout}).
+ * - Everything that reads the table (its columns, the plan, the counts, the
+ *   delete limit) runs inside the one transaction (one snapshot) that writes
+ *   it, so DuckLake's commit-time check refuses a load whose table another
+ *   replica replaced or dropped meanwhile. The caller's lock is confirmed
+ *   before the commit; a load that changes nothing commits nothing.
+ * - The caller holds the table's exclusion and the load slot: DuckLake checks
+ *   a commit's conflicts per table, not per key, so it would let two loads of
+ *   one new key both commit.
+ */
+export async function mergeStorageTable(
+   params: KeyedLoadParams,
+): Promise<LoadOutcome> {
+   return withLoadSession(
+      { ...params, purpose: "load", uris: params.objects },
+      (session) => mergeIntoTable(session, params),
+   );
+}
+
+/** {@link mergeStorageTable} on a session that has the destination attached; a test seam, as {@link writeTableAs} is. */
+export async function mergeIntoTable(
+   session: IsolatedSessionConnection,
+   params: KeyedLoadParams,
+): Promise<LoadOutcome> {
+   const { destinationName, schemaName, tableName } = params;
+   // The keyless delete and a merge's plan do not bound themselves to a scope, so an unvalidated one must not reach them.
+   if (params.scope && (params.mode !== "replace" || params.key.length === 0)) {
+      throw new Error("A scope applies only to a keyed replace.");
+   }
+   await session.runSQL("SET ducklake_default_data_inlining_row_limit = 0");
+   await pinSessionToUTC(session);
+   const target = [destinationName, schemaName, tableName].map(q).join(".");
+   const stage = await createStage(session, params.objects);
+   const outcome = await inTransaction(
+      session,
+      target,
+      () => planAndApply(session, params, target, stage),
+      "Failed to roll back a table load",
+      (applied) => applied.committedAfter,
+   );
+   await flushInlinedRows(
+      session,
+      destinationName,
+      schemaName,
+      tableName,
+   ).catch((error: unknown) => {
+      // A load that changed nothing committed nothing, but its flush may have written files.
+      throw new FlushOutcomeUnknownError(
+         error,
+         (outcome.committedAfter ?? outcome.readAt)!,
+         outcome,
+      );
+   });
+   return outcome;
+}
+
+/**
+ * Creates a table empty, with the columns a first load of `objects` would
+ * create, from the objects' footers alone: no row is read or written. The
+ * snapshot carries a define record, which makes a load into the table, while it
+ * is still empty, take the objects' own layout rather than meet this one. A
+ * table that exists is a {@link ConflictError}. The caller holds the table's
+ * lock; no load slot is needed, as nothing is written.
+ */
+export async function defineStorageTable(params: {
+   destinationName: string;
+   destinationConnection: ApiConnection;
+   schemaName: string;
+   tableName: string;
+   key: string[];
+   objects: string[];
+   /** Throws when the caller's exclusion on the table is gone; called right before the commit. */
+   assertLockHeld: () => Promise<void>;
+}): Promise<void> {
+   return withLoadSession(
+      { ...params, purpose: "load", uris: params.objects },
+      (session) => createEmptyTable(session, params),
+   );
+}
+
+/** {@link defineStorageTable} on a session that has the destination attached; a test seam. */
+export async function createEmptyTable(
+   session: IsolatedSessionConnection,
+   params: {
+      destinationName: string;
+      schemaName: string;
+      tableName: string;
+      key: readonly string[];
+      objects: readonly string[];
+      assertLockHeld: () => Promise<void>;
+   },
+): Promise<void> {
+   const { destinationName, schemaName, tableName, objects } = params;
+   const target = [destinationName, schemaName, tableName].map(q).join(".");
+   let source: { columns: string[]; nullTyped: string[] };
+   let described: Column[];
+   try {
+      source = await readObjectColumns(session, objects);
+      described = await describeColumns(
+         session,
+         `SELECT ${source.columns.map(q).join(", ")} FROM ${readObjectsByName(objects)}`,
+      );
+   } catch (error) {
+      throw objectUnreadable(error, objects) ?? error;
+   }
+   const layout = loadLayout(params, described, null, source.nullTyped);
+   try {
+      await inTransaction(
+         session,
+         target,
+         async () => {
+            await session.runSQL(
+               `CREATE TABLE ${target} (${writtenColumns(layout)
+                  .map((c) => `${q(c.name)} ${c.type}`)
+                  .join(", ")})`,
+            );
+            await setCommitRecord(
+               session,
+               destinationName,
+               `define ${schemaName}.${tableName}`,
+               { publisherTable: 1, kind: "define" },
+            );
+            const snapshot = await currentSnapshot(session, destinationName);
+            await params.assertLockHeld();
+            return snapshot;
+         },
+         "Failed to roll back a table define",
+         (snapshot) => snapshot,
+      );
+   } catch (error) {
+      if (lostCreateRace(error)) {
+         throw tableAlreadyExists(destinationName, schemaName, tableName);
+      }
+      throw error;
+   }
+}
+
+/**
+ * Flushes the rows a table holds inlined in the catalog database. A replayed
+ * load runs it, since the retry it answers may follow a load that committed
+ * and failed before its own flush.
+ */
+export async function flushCommittedLoad(params: {
+   destinationName: string;
+   destinationConnection: ApiConnection;
+   schemaName: string;
+   tableName: string;
+   /** Throws when the caller's exclusion on the table is gone; called before the flush writes. */
+   assertLockHeld: () => Promise<void>;
+}): Promise<void> {
+   return withLoadSession({ ...params, purpose: "load", uris: [] }, (session) =>
+      params
+         .assertLockHeld()
+         .then(() =>
+            flushInlinedRows(
+               session,
+               params.destinationName,
+               params.schemaName,
+               params.tableName,
+            ),
+         )
+         .catch(afterCommit),
+   );
+}
+
+async function currentSnapshot(
+   session: DuckDBConnection,
+   destinationName: string,
+): Promise<number> {
+   const [snapshot] = rows(
+      await runInternalSQL(
+         session,
+         `SELECT id FROM ${q(destinationName)}.current_snapshot()`,
+      ),
+   );
+   return Number(snapshot.id);
+}
+
+/** The message a compaction's snapshots carry, which with no record is how a reader finds them; the names are folded as the engine folds them, so a spelling of the table finds the compaction sent under another. */
+export const compactionMessage = (schema: string, table: string) =>
+   `compact ${fold(schema)}.${fold(table)}`;
+
+/** DuckLake merges every group in one call unless capped, and a cap counts the files the merge creates; 8 keeps one call's merge (and the table lock it holds) short, and the caller repeats until a call merges nothing. */
+const MAX_COMPACTED_FILES = 8;
+
+/** What a compaction did: the files each step processed. */
+export interface CompactionResult {
+   filesRewritten: number;
+   filesMerged: number;
+}
+
+/**
+ * Compacts one table: flushes the rows it holds inlined in the catalog
+ * database, rewrites the data files whose deletes pass DuckLake's threshold,
+ * then merges adjacent small files. Each step that changes the table commits as
+ * `publisher-admin` with the message `compact <schema>.<table>`, names in lower case, and no record,
+ * so no load reader matches it. The caller holds the table's lock.
+ */
+export async function compactStorageTable(params: {
+   destinationName: string;
+   destinationConnection: ApiConnection;
+   schemaName: string;
+   tableName: string;
+   /** Throws when the caller's exclusion on the table is gone; called before the flush and before each commit. */
+   assertLockHeld: () => Promise<void>;
+}): Promise<CompactionResult> {
+   return withLoadSession(
+      { ...params, purpose: "compact", uris: [] },
+      (session) => compactTable(session, params),
+   );
+}
+
+/** {@link compactStorageTable} on a session that has the destination attached; a test seam, as {@link writeTableAs} is. */
+export async function compactTable(
+   session: IsolatedSessionConnection,
+   params: {
+      destinationName: string;
+      schemaName: string;
+      tableName: string;
+      assertLockHeld: () => Promise<void>;
+   },
+): Promise<CompactionResult> {
+   const { destinationName, schemaName, tableName } = params;
+   const target = [destinationName, schemaName, tableName].map(q).join(".");
+   await params.assertLockHeld();
+   const snapshotBefore = await currentSnapshot(session, destinationName);
+   // Nothing has committed yet, so a failed flush is no post-commit failure, but its files may have been written and lost.
+   await flushInlinedRows(
+      session,
+      destinationName,
+      schemaName,
+      tableName,
+   ).catch((error: unknown) => {
+      throw new FlushOutcomeUnknownError(error, snapshotBefore);
+   });
+   // A merge does not see the files a rewrite made in its own transaction, so each step commits on its own and one call leaves nothing for the next.
+   const step = (fn: string, options = "") =>
+      inTransaction(
+         session,
+         target,
+         async () => {
+            // Read whole: a limit would fail a step that already ran.
+            const files = rows(
+               await session.runSQL(
+                  `CALL ${fn}('${escapeSQL(destinationName)}', '${escapeSQL(tableName)}', schema => '${escapeSQL(schemaName)}'${options})`,
+                  { rowLimit: Number.MAX_SAFE_INTEGER },
+               ),
+            ).reduce((n, row) => n + Number(row.files_processed ?? 0), 0);
+            // A step that changed nothing commits nothing.
+            if (files === 0) return { files };
+            await setCommitRecord(
+               session,
+               destinationName,
+               compactionMessage(schemaName, tableName),
+            );
+            const committedAfter = await currentSnapshot(
+               session,
+               destinationName,
+            );
+            await params.assertLockHeld();
+            return { files, committedAfter };
+         },
+         "Failed to roll back a table compaction",
+         (done) => done.committedAfter,
+      ).then((done) => done.files);
+   const filesRewritten = await step("ducklake_rewrite_data_files");
+   const filesMerged = await step(
+      "ducklake_merge_adjacent_files",
+      `, max_compacted_files => ${MAX_COMPACTED_FILES}`,
+   );
+   return { filesRewritten, filesMerged };
+}
+
+/**
+ * Whether storage still holds every one of `paths`, by one `read_blob` of their
+ * sizes: a HEAD request per object, never a read of its bytes. A path that is
+ * not there is `"missing"`; a store that cannot say (a 403, a 5xx, a timeout)
+ * throws, since neither answer is then proven.
+ */
+export async function filesPresent(
+   session: DuckDBConnection,
+   paths: readonly string[],
+): Promise<"present" | "missing"> {
+   // A hung store otherwise holds the table lock for minutes (4 attempts of 30 s).
+   await session.runSQL("SET http_timeout = 10");
+   await session.runSQL("SET http_retries = 1");
+   try {
+      const sizes = rows(
+         await runSQLBounded(
+            session,
+            `SELECT size FROM read_blob([${quotedList(paths)}])`,
+         ),
+      );
+      // A local path that does not exist yields no row, where storage answers 404.
+      return sizes.length < paths.length ? "missing" : "present";
+   } catch (error) {
+      if (error instanceof Error && readerFault(error, paths) === "missing") {
+         return "missing";
+      }
+      throw error;
+   } finally {
+      // The session is discarded next, so a failed reset must not hide the check's own answer.
+      await session.runSQL("RESET http_timeout").catch(() => undefined);
+      await session.runSQL("RESET http_retries").catch(() => undefined);
+   }
+}
+
+/**
+ * `filesPresent` for files named by their catalog metadata path, which is
+ * relative to the data path or absolute: they are resolved against the table's
+ * live files (`ducklake_list_files`, data and delete columns only; its other
+ * columns carry encryption keys), matching the whole path or its tail after a
+ * separator. Both sides are compared with `\` read as `/`: DuckLake joins a
+ * local path on Windows with `\`, so a live file there reads
+ * `D:\lake\s\t\ducklake-….parquet`.
+ */
+export async function checkTableFiles(
+   session: DuckDBConnection,
+   params: {
+      destinationName: string;
+      schemaName: string;
+      tableName: string;
+      files: readonly { path: string }[];
+   },
+): Promise<"present" | "missing"> {
+   const wanted = params.files.map((file) => `('${escapeSQL(file.path)}')`);
+   const resolved = rows(
+      await runSQLBounded(
+         session,
+         `SELECT v.w AS w, l.p AS p FROM (VALUES ${wanted.join(", ")}) v(w) LEFT JOIN ` +
+            `(SELECT DISTINCT unnest([data_file, delete_file]) AS p FROM ` +
+            `ducklake_list_files('${escapeSQL(params.destinationName)}', '${escapeSQL(params.tableName)}', schema => '${escapeSQL(params.schemaName)}')) l ` +
+            `ON l.p IS NOT NULL AND (l.p = v.w OR ends_with(` +
+            `replace(l.p, '\\', '/'), '/' || replace(v.w, '\\', '/')))`,
+      ),
+   );
+   // A path that resolves to no live file is no proof either way, so the check cannot be made.
+   const unresolved = [
+      ...new Set(resolved.filter((row) => row.p == null).map((r) => r.w)),
+   ];
+   if (unresolved.length > 0) {
+      throw new Error(
+         `Could not resolve ${unresolved.length} of the committed files to a live file of the table: ${unresolved.join(", ")}`,
+      );
+   }
+   return filesPresent(session, [...new Set(resolved.map((r) => String(r.p)))]);
+}
+
+/**
+ * Whether the files a commit wrote (as `readFilesSince` lists them) are all in
+ * storage, checked in a fresh load session since the one that committed is gone.
+ * A check that cannot be made is a failure after a commit.
+ */
+export async function checkFilesPresent(params: {
+   destinationName: string;
+   destinationConnection: ApiConnection;
+   schemaName: string;
+   tableName: string;
+   files: readonly { path: string }[];
+}): Promise<"present" | "missing"> {
+   if (params.files.length === 0) return "present";
+   return withLoadSession({ ...params, purpose: "load", uris: [] }, (session) =>
+      checkTableFiles(session, params).catch(afterCommit),
+   );
+}
+
+/** The name DuckLake gives every data and delete file it writes, after a `/` or, locally on Windows, a `\`. */
+const DUCKLAKE_FILE = /(?:^|[\\/])ducklake-[0-9a-f-]+(?:-delete)?\.parquet$/;
+
+/**
+ * A read of the table that found one of its own files gone from storage: a
+ * missing DuckLake-named file the request's `objects` do not name (those are
+ * 422s, read once into the stage). A 404 that names no such file, and a failed
+ * COMMIT whatever its cause says, are not. The table is then broken until it is
+ * rebuilt.
+ */
+export function tableFileMissing(
+   error: unknown,
+   objects: readonly string[],
+): boolean {
+   if (
+      !(error instanceof Error) ||
+      error instanceof CommitOutcomeUnknownError
+   ) {
+      return false;
+   }
+   const said = error.message.split(ECHOED_SQL)[0];
+   if (objects.some((uri) => said.includes(uri))) return false;
+   // DuckDB quotes a path with double quotes locally and single quotes over HTTP.
+   const named = [...said.matchAll(/(["'])([^"']+\.parquet)\1/g)]
+      .map((m) => m[2])
+      .filter((path) => DUCKLAKE_FILE.test(path));
+   return named.length > 0 && readerFault(error, named) === "missing";
+}
+
+/** Defense in depth: DuckDB's NOT NULL refusal as the load's own, should a NULL get past the staged-row check. */
+export function notNullViolation(error: unknown): LoadRefusalError | null {
+   // DuckDB spells it `<table>.<column>`, unquoted; a table name has no dot and a column name may.
+   const failed =
+      error instanceof Error &&
+      /NOT NULL constraint failed: [^.\n]*\.([^\n]+)/.exec(error.message);
+   if (!failed) return null;
+   const column = failed[1];
+   return contractRefusal(
+      "not_null",
+      column,
+      `Column '${column}' is NOT NULL in the table and the load would write a NULL into it.`,
+   );
+}
+
+/** Reads the table, plans the load against it, refuses a replace past its guard, and writes what changes: the body of the load's transaction. */
+async function planAndApply(
+   session: DuckDBConnection,
+   params: KeyedLoadParams,
+   target: string,
+   stage: {
+      columns: readonly Column[];
+      nullTyped: readonly string[];
+      partial: readonly string[];
+   },
+): Promise<LoadOutcome> {
+   const present =
+      rows(
+         await runSQLBounded(
+            session,
+            `SELECT 1 FROM duckdb_tables() WHERE database_name = '${escapeSQL(params.destinationName)}' ` +
+               `AND lower(schema_name) = lower('${escapeSQL(params.schemaName)}') AND lower(table_name) = lower('${escapeSQL(params.tableName)}')`,
+         ),
+      ).length > 0;
+   const tableColumns = present ? await describeColumns(session, target) : null;
+   const rowsBefore = present
+      ? Number(
+           rows(
+              await runSQLBounded(
+                 session,
+                 `SELECT count(*) AS n FROM ${target}`,
+              ),
+           )[0].n,
+        )
+      : 0;
+   // An empty table a define made is no contract yet: it is replaced as an absent one is created.
+   const defined = present && !!params.defined && rowsBefore === 0;
+   const exists = present && !defined;
+   const layout = loadLayout(
+      params,
+      stage.columns,
+      exists ? tableColumns : null,
+      stage.nullTyped,
+      stage.partial,
+   );
+   const stats = await settleStage(session, layout, exists ? target : null);
+   const plan: LoadPlan = !exists
+      ? { inserted: stats.rows, replaced: 0, deleted: 0, unchanged: 0 }
+      : params.key.length > 0
+        ? await planKeyedLoad(
+             session,
+             params,
+             layout,
+             target,
+             stats.rows,
+             rowsBefore,
+          )
+        : await planKeylessLoad(
+             session,
+             params,
+             layout,
+             target,
+             stats.rows,
+             rowsBefore,
+          );
+   if (plan.deleted > (params.maxDeletedRows ?? 0)) {
+      throw new LoadRefusalError(
+         "LOAD_DELETE_LIMIT_EXCEEDED",
+         `The load would delete ${plan.deleted} of the table's ${rowsBefore} rows, more than maxDeletedRows (${params.maxDeletedRows ?? 0}).`,
+         {
+            wouldDelete: plan.deleted,
+            rowsBefore,
+            maxDeletedRows: params.maxDeletedRows ?? 0,
+         },
+      );
+   }
+   if (
+      params.maxReplacedRows !== undefined &&
+      plan.replaced > params.maxReplacedRows
+   ) {
+      throw new LoadRefusalError(
+         "LOAD_REPLACE_LIMIT_EXCEEDED",
+         `The load would rewrite ${plan.replaced} rows, more than maxReplacedRows (${params.maxReplacedRows}).`,
+         {
+            wouldReplace: plan.replaced,
+            maxReplacedRows: params.maxReplacedRows,
+         },
+      );
+   }
+   const result: LoadResult = {
+      rowsInserted: plan.inserted,
+      rowsReplaced: plan.replaced,
+      rowsUnchanged: plan.unchanged,
+      rowsDeleted: plan.deleted,
+      rowsStale: stats.stale,
+      rowCount: rowsBefore + plan.inserted - plan.deleted,
+      cursorMax: stats.cursorMax,
+      ...(layout.cursor?.type ? { cursorType: layout.cursor.type } : {}),
+   };
+   const changesRows = plan.inserted + plan.replaced + plan.deleted > 0;
+   const writes = defined
+      ? stats.rows > 0 || !sameColumns(tableColumns!, writtenColumns(layout))
+      : !exists ||
+        changesRows ||
+        layout.added.length > 0 ||
+        layout.retyped.length > 0;
+   if (writes) {
+      // `layout.added` is empty for a table the load creates, which writes every column.
+      const written: LoadResult = {
+         ...result,
+         columnsAdded: (exists ? layout.added : writtenColumns(layout)).map(
+            (c) => c.name,
+         ),
+         columnsWidened: layout.retyped.map((c) => c.name),
+      };
+      return {
+         result: written,
+         committedAfter: await applyLoad(
+            session,
+            params,
+            layout,
+            target,
+            { exists, replacesDefined: defined, changesRows },
+            written,
+         ),
+      };
+   }
+   return {
+      result,
+      readAt: await currentSnapshot(session, params.destinationName),
+   };
+}
+
+const sameColumns = (a: readonly Column[], b: readonly Column[]) =>
+   a.length === b.length &&
+   a.every((c, i) => c.name === b[i].name && c.type === b[i].type);
+
+/** What the plan decided about the table: whether it holds this layout, whether a define's empty table is replaced, and whether rows change. */
+interface ApplyShape {
+   exists: boolean;
+   replacesDefined: boolean;
+   changesRows: boolean;
+}
+
+/**
+ * Writes the stage to the table inside the load's transaction: the new and
+ * widened columns, then, when rows change, the stale rows deleted and the new and
+ * changed rows inserted, and the commit message and record set. Answers the
+ * snapshot id the transaction reads, which the commit lands above.
+ */
+async function applyLoad(
+   session: DuckDBConnection,
+   params: KeyedLoadParams,
+   layout: LoadLayout,
+   target: string,
+   { exists, replacesDefined, changesRows }: ApplyShape,
+   result: LoadResult,
+): Promise<number> {
+   const keyed = params.key.length > 0;
+   const statements = keyed
+      ? mergeStatements({
+           target,
+           mode: params.mode,
+           keys: layout.keys,
+           columns: layout.columns,
+           scope: layout.scope,
+        })
+      : {
+           delete: `DELETE FROM ${target}`,
+           insert: `${insertInto(target, [], layout.columns)} FROM ${STAGE} AS __s`,
+        };
+   const message =
+      params.commitMessage ?? `load ${params.schemaName}.${params.tableName}`;
+   if (!exists) {
+      const columns = writtenColumns(layout).map((c) => q(c.name));
+      const create = replacesDefined
+         ? "CREATE OR REPLACE TABLE"
+         : "CREATE TABLE";
+      await session.runSQL(
+         `${create} ${target} AS SELECT ${columns.join(", ")} FROM ${STAGE}`,
+      );
+   } else {
+      for (const column of layout.added) {
+         await session.runSQL(
+            `ALTER TABLE ${target} ADD COLUMN ${q(column.name)} ${column.type}`,
+         );
+      }
+      // DuckLake records a widening as metadata: files already written keep their type and read back cast.
+      for (const column of layout.retyped) {
+         await session
+            .runSQL(
+               `ALTER TABLE ${target} ALTER COLUMN ${q(column.name)} SET TYPE ${column.type}`,
+            )
+            .catch((error: unknown) => {
+               if (
+                  error instanceof Error &&
+                  /Cannot change type of column/.test(error.message)
+               ) {
+                  throw contractRefusal(
+                     "type_change",
+                     column.name,
+                     `Column '${column.name}' cannot be widened to ${column.type}.`,
+                     { loadType: column.type },
+                  );
+               }
+               throw error;
+            });
+      }
+      if (changesRows) {
+         await session.runSQL(statements.delete);
+         await session.runSQL(statements.insert).catch((error: unknown) => {
+            throw notNullViolation(error) ?? error;
+         });
+      }
+   }
+   const record: LoadRecord = {
+      publisherLoad: 1,
+      ...params.record,
+      mode: params.mode,
+      result,
+   };
+   await setCommitRecord(
+      session,
+      params.destinationName,
+      message,
+      record,
+      params.author,
+   );
+   const snapshot = await currentSnapshot(session, params.destinationName);
+   await params.assertLockHeld();
+   return snapshot;
+}

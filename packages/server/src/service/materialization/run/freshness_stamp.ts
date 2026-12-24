@@ -122,6 +122,30 @@ export function declaredFreshnessIndex(
 }
 
 /**
+ * The freshness facts a package's bound tables are held to when they are
+ * served and reported: the declared ones ({@link declaredFreshnessIndex}),
+ * less the window and max when simulated materialization serves the package
+ * (`simulated`). A simulated table never ages: its rows are answered live,
+ * and nothing rebuilds it but a save or a reload, so aging it would turn its
+ * routing off in a session longer than its window. Its `fallback` stays.
+ */
+export function servedFreshnessIndex(
+   plan: Parameters<typeof declaredFreshnessIndex>[0],
+   simulated: boolean,
+): Pick<DeclaredFreshnessIndex, "factsAt"> {
+   const declared = declaredFreshnessIndex(plan);
+   if (!simulated) return declared;
+   return {
+      factsAt(sourceEntityId) {
+         const fallback = declared.factsAt(sourceEntityId)?.freshnessFallback;
+         return fallback === undefined
+            ? undefined
+            : { freshnessFallback: fallback };
+      },
+   };
+}
+
+/**
  * Whether a standalone run must rebuild a table it would otherwise carry
  * forward unchanged: its declared window has passed at `at`, or it declares a
  * window and its entry has no anchor to age it by (built before tables were
@@ -147,8 +171,8 @@ export function pastDeclaredWindow(
 
 /**
  * An entry with no freshness facts: its anchor, and any window, fallback or
- * max it carried in (a host's manifest, or a store written before the
- * declaration alone decided them), which nothing reads.
+ * max a host's manifest or an older store still carries (keys no entry has
+ * any more, which nothing reads), so a run never writes them back.
  */
 function withoutFreshness(entry: ManifestEntry): ManifestEntry {
    const {
@@ -157,7 +181,11 @@ function withoutFreshness(entry: ManifestEntry): ManifestEntry {
       freshnessFallback: _fallback,
       freshnessMaxSeconds: _max,
       ...rest
-   } = entry as ManifestEntry & { freshnessMaxSeconds?: unknown };
+   } = entry as ManifestEntry & {
+      freshnessWindowSeconds?: unknown;
+      freshnessFallback?: unknown;
+      freshnessMaxSeconds?: unknown;
+   };
    return rest;
 }
 

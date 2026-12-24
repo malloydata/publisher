@@ -3,7 +3,7 @@
 
 import * as path from "path";
 
-import { BadRequestError } from "./errors";
+import { BadRequestError, PackageVersionError } from "./errors";
 
 /**
  * Directory-traversal defenses for paths built from request data, in two
@@ -28,17 +28,6 @@ const SAFE_ENVIRONMENT_PATH_RE = /^(?:\/|[A-Za-z]:[\\/])[\x20-\x7E]*$/;
 const MAX_ENVIRONMENT_PATH_LEN = 4096;
 
 /**
- * The key a name is locked by: its folded form. A package's or an
- * environment's folder is named after it, and on a case-insensitive file
- * system (macOS, Windows) `Sales` and `sales` are one folder, so the locks
- * over it must be one lock. Names are ASCII (SAFE_NAME_RE), so lower case is
- * the whole fold.
- */
-export function lockKeyOf(name: string): string {
-   return name.toLowerCase();
-}
-
-/**
  * The name in `existing` that differs from `name` only in letter case, if
  * any. An environment's directory is named after it, so on a case-insensitive
  * file system (macOS, Windows) the two resolve to one directory.
@@ -55,9 +44,27 @@ export function caseVariantOf(
 }
 
 /**
- * Reject an environment name that differs only in case from one in
- * `existing`: on a case-insensitive file system both would resolve to one
- * directory, and share its files.
+ * The first two names in `names` that differ only in letter case, if any: a
+ * pair of packages that would share one folder on a case-insensitive file
+ * system (SD-A6).
+ */
+export function caseVariantPairOf(
+   names: Iterable<string>,
+): [string, string] | undefined {
+   const seen = new Map<string, string>();
+   for (const name of names) {
+      const earlier = seen.get(name.toLowerCase());
+      if (earlier !== undefined && earlier !== name) return [earlier, name];
+      seen.set(name.toLowerCase(), name);
+   }
+   return undefined;
+}
+
+/**
+ * Refuse an environment name that differs only in case from one in
+ * `existing` with 409 `ENVIRONMENT_NAME_CASE_CONFLICT`, as a package name is
+ * refused with `PACKAGE_NAME_CASE_CONFLICT`: on a case-insensitive file
+ * system both would resolve to one directory, and share its files.
  */
 export function assertNoCaseVariantEnvironment(
    name: string,
@@ -65,10 +72,11 @@ export function assertNoCaseVariantEnvironment(
 ): void {
    const variant = caseVariantOf(name, existing);
    if (variant !== undefined) {
-      throw new BadRequestError(
+      throw new PackageVersionError(
+         "ENVIRONMENT_NAME_CASE_CONFLICT",
          `Environment name "${name}" differs only in letter case from the ` +
-            `existing environment "${variant}". Environment names must ` +
-            `differ in more than case; choose another name.`,
+            `existing environment "${variant}". Use the existing spelling, ` +
+            `or choose a name that differs in more than case.`,
       );
    }
 }

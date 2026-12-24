@@ -36,7 +36,7 @@ friction log, item 7) is caught here rather than 25 hours later.
 A restart PRESERVES the server root. `--init` is passed only to seed a fresh
 one, when `--reinit` asks for a wipe, or, with --role, when the config this
 script writes differs from the one on disk, because it drops every table
-including `entity_embeddings` and a restart that re-embeds makes every call
+including the retrieval index (on servers before 0.12.0) and a restart that re-embeds makes every call
 during the sync answer `retrieval: "indexing"` instead of ranking. Reading
 `publisher.config.json` is the flag's other job, so without --role `--reinit`
 is how a hand edit to it takes effect. With --role, an eval.toml edit to the
@@ -101,6 +101,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Mapping
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
                        / "eval-answer" / "scripts"))
@@ -131,24 +132,34 @@ def alive(port: int) -> bool:
 
 
 def listening(port: int) -> bool:
-    """Something accepts connections on 127.0.0.1:port, HTTP or not.
+    """Something accepts connections on the port, HTTP or not: on 127.0.0.1, on
+    ::1, or on an address of this server's own (`bind_hosts`).
 
     Not `alive`: that asks for a Publisher REST route, and the MCP port answers
     no such route. A second process can also bind 127.0.0.1 beside another's
     0.0.0.0 on the same port, so a bind would succeed and the answerer's URL
     would reach whichever the OS picks. A connect sees both.
     """
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=1):
-            return True
-    except OSError:
-        return False
+    for host in dict.fromkeys(("127.0.0.1", "::1", *bind_hosts(os.environ))):
+        try:
+            with socket.create_connection((host, port), timeout=1):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def bind_hosts(env: Mapping[str, str]) -> list[str]:
+    """The addresses the server would bind that are neither loopback nor every address: what the shell sets
+    in the host settings, which `server_env` passes on (the old name too, on an older release)."""
+    named = (env.get(k, "").strip() for k in ("PUBLISHER_HOST", "PUBLISHER_MCP_HOST", "MCP_HOST"))
+    return [h for h in named if h not in ("", "0.0.0.0", "::", "localhost")]
 
 
 # `--init` only when there is no store to preserve, or when asked for.
 #
 # It sets `force=true` on `initializeSchema`, which calls `dropAllTables`, and
-# that list includes `entity_embeddings` -- the semantic retrieval index.
+# on servers before 0.12.0 that list included the semantic retrieval index.
 # Passed on every start, as it was, each restart wiped the embedded facets and
 # the next `get_context` re-embedded all of them. The cost is real money and
 # ~180 log lines, but the reason this is a correctness bug rather than a slow
@@ -195,9 +206,9 @@ def init_decision(root: pathlib.Path, reinit: bool,
 
 def mounted_in_place(root: pathlib.Path | None, watch_env: str) -> bool:
     """Whether the server root already mounts the environment's packages in
-    place: each is a link to its folder, which is how Publisher leaves a
-    package it first loaded under --watch-env. A root with a copied package,
-    or with none yet, is not."""
+    place: each is a link to its folder, which is how a release before
+    0.28.0 leaves a package it first loaded under --watch-env. A root with a
+    copied package, or with none yet, is not."""
     if root is None:
         return False
     d = pathlib.Path(root) / "publisher_data" / watch_env
@@ -208,17 +219,31 @@ def mounted_in_place(root: pathlib.Path | None, watch_env: str) -> bool:
     return bool(packages) and all(p.is_symlink() for p in packages)
 
 
-def watch_note(watch_env: str | None, seed: bool, root: pathlib.Path | None = None) -> str | None:
+# The release from which --watch-env serves a package from its source
+# directory on any boot, with no --init and no link under publisher_data.
+WATCH_BY_LOCATION_FROM = (0, 28, 0)
+
+
+def watches_by_location(version: str | None) -> bool:
+    """Whether the server started takes --watch-env on any boot: a clone, the
+    latest release, or a pinned release from WATCH_BY_LOCATION_FROM on."""
+    m = re.match(r"^(\d+)\.(\d+)\.(\d+)", version or "")
+    return not m or tuple(int(x) for x in m.groups()) >= WATCH_BY_LOCATION_FROM
+
+
+def watch_note(watch_env: str | None, seed: bool, root: pathlib.Path | None = None,
+               version: str | None = None) -> str | None:
     """The warning for --watch-env on a start that does not seed, or None.
 
-    An environment is mounted in place only when it is first loaded from the
-    config, so on a preserved root a package already published stays a
-    version: the flag sets PUBLISHER_WATCH_ENVIRONMENTS and changes nothing an edit
-    reaches. A root that was first served watching already mounts its
-    packages in place (`mounted_in_place`): an edit reaches them, and there is
-    nothing to warn about.
+    From 0.28.0 (`watches_by_location`) the flag takes effect on any boot, so
+    there is nothing to warn about. On an older pinned release an environment
+    is mounted in place only when it is first loaded from the config, so on a
+    preserved root a package already published stays a version: the flag
+    changes nothing an edit reaches. A root that was first served watching
+    already mounts its packages in place (`mounted_in_place`).
     """
-    if not watch_env or seed or mounted_in_place(root, watch_env):
+    if (not watch_env or seed or watches_by_location(version)
+            or mounted_in_place(root, watch_env)):
         return None
     return (f"  ! --watch-env {watch_env} on a preserved server root: a package "
             f"this root already published stays an immutable version, so an "
@@ -545,9 +570,9 @@ def lay_record(cfg: config.Config) -> str | None:
     form = history_model.form_of(cfg.set_dir)
     if not form:
         return None
-    import record
+    import record_schema
     have = home / "record.malloy"
-    if have.is_file() and have.read_text() == record.RECORD_FILES[form].read_text():
+    if have.is_file() and have.read_text() == record_schema.RECORD_FILES[form].read_text():
         return None
     return history_model.place_record(home, form)
 
@@ -645,7 +670,7 @@ def picker_note(env: dict[str, str], config: dict | None) -> str | None:
     llm = ((config or {}).get("retrieval") or {}).get("llm") if isinstance(config, dict) else None
     if (env.get(LLM_PROVIDER) or "").strip() or (isinstance(llm, dict) and llm.get("provider")):
         return None
-    return ("  ! get_context is serving each target's top 2 measures and top 5 dimensions: no model picks. "
+    return ("  ! get_context is serving each target's top 3 measures and top 5 dimensions: no model picks. "
             "Set PUBLISHER_RETRIEVAL_LLM_PROVIDER, _MODEL and _API_KEY to turn the picker on.")
 
 
@@ -762,12 +787,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--trace-retrieval", action="store_true")
     ap.add_argument("--watch-env", metavar="ENV",
                     help="serve ENV in watch mode (PUBLISHER_WATCH_ENVIRONMENTS): its local "
-                         "packages are mounted in place, so an edit is read on "
-                         "reload, which eval-improve needs. Without it each "
-                         "package is a published version, which no edit "
-                         "reaches. The mount is decided when the environment "
-                         "is first loaded, so add --reinit to switch a server "
-                         "root that is already serving")
+                         "packages are served from their source directories, so "
+                         "an edit is read on reload, which eval-improve needs. "
+                         "Without it each package is a published version, which "
+                         "no edit reaches. From 0.28.0 it takes effect on any "
+                         "boot; on an older pinned release the mount is decided "
+                         "when the environment is first loaded, so add --reinit "
+                         "to switch a server root that is already serving")
     ap.add_argument("--materialize-simulate", action="store_true",
                     help="serve with simulated materialization: every materialized "
                          "source, view and rollup is planned and routed by the real "
@@ -859,7 +885,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if a.materialize_simulate and not a.watch_env:
         raise SystemExit("--materialize-simulate needs --watch-env: Publisher simulates "
-                         "only the packages watch mode mounts in place, and refuses to "
+                         "only the packages watch mode serves from source, and refuses to "
                          "start without one")
     if a.warm_retrieval and not (a.environment and a.package):
         raise SystemExit("--warm-retrieval needs --environment and --package")
@@ -906,9 +932,6 @@ def main(argv: list[str] | None = None) -> int:
     changed, previous = (write_config(root, role_config(cfg, a.role))
                          if cfg is not None else (False, None))
     env = server_env(os.environ, root, derived, picker=a.role != "truth")
-    if cfg is not None and a.role == "model" and cfg.get("model", "versioning") is not None:
-        # Unset leaves the server's default (on, from 0.13).
-        env["PUBLISHER_PACKAGE_VERSIONING"] = "on" if cfg.versioned() else "off"
     if a.allow_proxy:
         env["PUBLISHER_ALLOW_PROXY_CONNECTIONS"] = "true"
     if a.trace_retrieval:
@@ -917,7 +940,8 @@ def main(argv: list[str] | None = None) -> int:
         env["PUBLISHER_WATCH_ENVIRONMENTS" if derived else "PUBLISHER_WATCH"] = a.watch_env
     seed, why = init_decision(root, a.reinit, changed)
     print(why)
-    stale_watch = watch_note(a.watch_env, seed, root)
+    stale_watch = watch_note(a.watch_env, seed, root,
+                             None if a.publisher_dir else version)
     if stale_watch:
         print(stale_watch)
     note = retrieval_note(env) if a.role != "truth" else None

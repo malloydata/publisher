@@ -1,5 +1,4 @@
-"""Score's rules (boxes/score_rules.py): one pass rate in every reader, and
-each rule in one home."""
+"""Score's rules (boxes/score_rules.py): one pass rate in every reader."""
 import json
 import pathlib
 import re
@@ -10,7 +9,6 @@ import unittest
 from boxes import score_rules as R
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
-SKILLS = HERE.parent.parent
 
 # Two passes, two fails, judges not sure, and a pass against a golden the
 # judge says is wrong. Before score_rules, the run summary, the check, the
@@ -133,15 +131,24 @@ class OnePassOneUnsure(unittest.TestCase):
         # Every Python reader of a pass rate asks score_rules.rate: none divides passes by a count of its own.
         own = re.compile(r"(passes|passed|\bp[bc]_?|\bp)(\"\])? / (len\(|\(p \+ f\)|decided|d[bc]_?\b|s\[\"decided\"\])")
         for f in ("boxes/compare.py", "boxes/compare_rules.py", "boxes/keep_answer.py", "routine.py",
-                  "predictions.py", "convert_record.py"):
+                  "fixture_values.py"):
             hits = [line.strip() for line in (HERE / f).read_text().splitlines() if own.search(line)]
             self.assertEqual(hits, [], f)
 
 
 class Outcome(unittest.TestCase):
+    def test_a_fixture_s_old_outcomes_are_stored_as_today_s(self):
+        # An old near match is a wrong try, and an old `not_counted` a golden that does not count: no try.
+        import fixture_values
+        got = {v["qid"]: v for v in fixture_values.answer_values("r", [
+            {"qid": "q2", "verdict": "near_match", "outcome": "near"},
+            {"qid": "q5", "verdict": "match", "outcome": "not_counted"}], [], {"started_at": "2026-12-01T00:00:00"})["verdict"]}
+        self.assertEqual((got["q2"]["try_outcome"], got["q2"]["counts"]), ("wrong", True))
+        self.assertEqual((got["q5"]["try_outcome"], got["q5"]["counts"]), (None, False))
+
     def test_each_verdict(self):
-        # The judge's retired words `wrong` and `refused_wrongly` are no fail now: convert_record.py rewrites them.
-        # The retired near_match is no verdict now: convert_record.py rewrites it as no_match.
+        # The judge's retired words `wrong` and `refused_wrongly` are no fail now.
+        # The retired near_match is no verdict now: a test fixture's (fixture_values.py) is no_match.
         self.assertEqual([R.outcome(v) for v in ("match", "no_match", "wrong", "refused_wrongly", "near_match",
                                                  "needs_human", None, "made_up")],
                          ["pass", "fail", "neither", "neither", "neither", "neither", "neither", "neither"])
@@ -256,32 +263,8 @@ class SameRows(unittest.TestCase):
         self.assertFalse(R.rows_close([{"a": 1.0}], []))
 
 
-class OneHome(unittest.TestCase):
-    """A second copy of a Score rule, retyped where it used to live, fails here."""
-
-    GONE = {
-        "eval-loop/scripts/run_baseline.py": ["JUDGE_VOTES = 3", "LOW_CONFIDENCE = 7", "CODE_SCORE_MAX_VALUES = 12",
-                                              "conf <= 5", '"verified_wrong")\n'],
-        "eval-loop/scripts/record.py": ["MAX_UNSCORED_SHARE = 0.05", "MAX_DOUBTED = 2", "JUDGE_MIXED_MAX = 0.10",
-                                        "more than 10% of answers"],
-        "eval-loop/scripts/flip_table.py": ["def outcome(", 'PASS = {"match"}', "EXCLUDED_GOLD"],
-        "eval-loop/scripts/boxes/score_replay.py": ["FLOAT_REL_TOL = 1e-9", "def rows_close("],
-        "eval-loop/scripts/boxes/measure_replay.py": ["ROWS_SHA_DIGITS = 12"],
-        "eval-loop/scripts/retrieval_replay.py": ["def recall_exact("],
-        "eval-loop/scripts/search_rows.py": ['("exact", "alias", "in_docs")'],
-        "eval-answer/scripts/score_retrieval.py": ["PASSING = ", "def delivery(", "def split_entity("],
-    }
-
-    def test_no_second_copy(self):
-        for rel, needles in self.GONE.items():
-            text = (SKILLS / rel).read_text()
-            for n in needles:
-                with self.subTest(file=rel, copy=n):
-                    self.assertNotIn(n, text)
-
-
 class CheckFailures(unittest.TestCase):
-    """R check's tests, one function for R check and improve mode."""
+    """R check's tests, one function."""
 
     def test_each_test_at_its_boundary(self):
         ok = dict(items=40, unscored=2, doubted=2, voided=0, run_failed_flips=0)

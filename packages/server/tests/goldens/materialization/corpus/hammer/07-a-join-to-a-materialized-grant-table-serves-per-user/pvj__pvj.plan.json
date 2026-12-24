@@ -1,37 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"accounts\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
-        "model": "pvj.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"pvj_accounts_t\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "accounts"
-      },
-      {
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"grants\": `name`, `freshness` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
-        "model": "pvj.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"pvj_grants_t\" freshness.window=\"1h\" freshness.fallback=\"live\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "grants"
-      },
-      {
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"opps\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
-        "model": "pvj.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"pvj_opps_t\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "opps"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -89,7 +58,6 @@
         "persist": {
           "name": "pvj_accounts_t"
         },
-        "persistSynonym": true,
         "readTimeTerms": [
           {
             "at": [
@@ -191,7 +159,6 @@
           "freshness.window": "1h",
           "name": "pvj_grants_t"
         },
-        "persistSynonym": true,
         "readTimeTerms": [
           {
             "at": [
@@ -321,26 +288,6 @@
             "url": "<hammer>/pvj/pvj.malloy"
           }
         ],
-        "joinedStored": [
-          {
-            "carried": true,
-            "declaration": {
-              "range": {
-                "end": {
-                  "character": 1,
-                  "line": 20
-                },
-                "start": {
-                  "character": 8,
-                  "line": 18
-                }
-              },
-              "url": "<hammer>/pvj/pvj.malloy"
-            },
-            "sourceID": "grants@<hammer>/pvj/pvj.malloy",
-            "sourceName": "grants"
-          }
-        ],
         "leftOut": [
           {
             "dimension": "visible",
@@ -352,7 +299,6 @@
         "persist": {
           "name": "pvj_opps_t"
         },
-        "persistSynonym": true,
         "readTimeTerms": [
           {
             "at": [
@@ -465,6 +411,7 @@
     "refusedSources": {},
     "sources": {
       "accounts@<hammer>/pvj/pvj.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "pvj_accounts_t"
         },
@@ -487,9 +434,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "fd23eb961ebce416e2efbcfa822d44848635eb2003d7711ddda1abd7d4126195",
+        "sourceEntityId": "77aa46462a58ae2eb8c6fdf6c0fc4ed4dad70b6fce9349c31c222a4c6c275ac7",
         "sourceID": "accounts@<hammer>/pvj/pvj.malloy",
-        "sql": "sha256:1670163abb4659cd",
+        "sql": "sha256:6a9dc4931ed8d5b6",
         "strippedTerms": [
           {
             "code": "org_id = $ORG_ID",
@@ -500,6 +447,7 @@
         ]
       },
       "grants@<hammer>/pvj/pvj.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "pvj_grants_t"
         },
@@ -529,9 +477,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "ddb6090be76dc7348a5b30e0548f6ef2e98836a942916176c986d167b8a36055",
+        "sourceEntityId": "1dd54a1b223522baf44e999a5380df39d448b1fc158be6a4635a08682d633ff1",
         "sourceID": "grants@<hammer>/pvj/pvj.malloy",
-        "sql": "sha256:4bbc91d4efa3c362",
+        "sql": "sha256:c4457c36806ed7e0",
         "strippedTerms": [
           {
             "code": "org_id = $ORG_ID and user_id = $USER_ID",
@@ -543,6 +491,7 @@
         ]
       },
       "opps@<hammer>/pvj/pvj.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "pvj_opps_t"
         },
@@ -573,9 +522,17 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "74b09e2476274c68e976da42e43118968918ab2bb3316d322c27e043910d4b12",
+        "sourceEntityId": "b615fa7482f72a08ef797fd0c6ed0053a0cb8b8414206cf31c5e12f3b474ddd9",
         "sourceID": "opps@<hammer>/pvj/pvj.malloy",
-        "sql": "sha256:bebccedbe55000c0"
+        "sql": "sha256:e4aae7be084160ee",
+        "strippedTerms": [
+          {
+            "code": "org_id = $ORG_ID",
+            "givens": [
+              "ORG_ID"
+            ]
+          }
+        ]
       }
     }
   }

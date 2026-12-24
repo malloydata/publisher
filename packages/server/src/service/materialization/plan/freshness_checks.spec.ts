@@ -90,7 +90,7 @@ describe("the chain rule (R1)", () => {
 });
 
 describe("one table, one freshness", () => {
-   it("compares after resolution: 24h and 1d agree, no fallback agrees with live, stale_ok with refuse", () => {
+   it("compares after resolution: 24h and 1d agree, no fallback agrees with live", () => {
       const shared = { sourceEntityId: "same" };
       expect(
          freshnessCheckFindings({
@@ -105,14 +105,6 @@ describe("one table, one freshness", () => {
                   freshness: { window: "1d" },
                   freshnessMaxSeconds: 172_800,
                }),
-            ),
-         }),
-      ).toEqual([]);
-      expect(
-         freshnessCheckFindings({
-            plan: plan(
-               entry("a", { ...shared, freshness: { fallback: "refuse" } }),
-               entry("b", { ...shared, freshness: { fallback: "stale_ok" } }),
             ),
          }),
       ).toEqual([]);

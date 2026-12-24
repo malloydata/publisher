@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import pathlib
 import time
 from typing import Any, Callable, Iterable
@@ -242,6 +243,29 @@ def index_line(counts: dict[str, Any]) -> str:
     return "; ".join(said)
 
 
+# What an index holds once built, for index_identity: a rebuild of the same content gives the same values.
+IDENTITY_PARTS = {"questions": ("nodes", "missing"), "docParts": ("longDocs",), "vectors": ("rows", "dims")}
+
+
+def index_identity(counts: dict[str, Any]) -> dict[str, Any]:
+    """What an index holds, from index_counts, leaving out what differs between two builds of the same
+    content: how long the build took (`ms`), how its work split between new and reused (questions written
+    or reused; vectors embedded, reused, deleted, characters embedded), and how a chat model split long docs
+    (byModel, byRules; how many long docs there are, longDocs, is the content's and is kept). Two builds of
+    one model on one server, R's own serve between them, compare equal here while their lines differ.
+    Questions `missing` is kept although it can differ between two builds of the same content (a chat call
+    that failed in one build and not the other): then the two indexes do hold different questions."""
+    out: dict[str, Any] = {k: counts[k] for k in ("status", *INDEX_ROWS) if k in counts}
+    for part, got in counts.items():
+        if not isinstance(got, dict):
+            continue
+        kept = {k: got[k] for k in IDENTITY_PARTS.get(part, ()) if k in got}
+        kept.update({k: got[k] for k in ("skipped", "failure") if k in got})
+        if kept:
+            out[part] = kept
+    return out
+
+
 def index_record(index: Any) -> dict[str, Any] | None:
     """What a measurement stores of the index it ran on (its `index` setting): {"report": the object as the
     server gave it, "counts", "line"}. None when the server gave none."""
@@ -332,7 +356,7 @@ def index_state(publisher: str, environment: str, package: str) -> dict[str, Any
 INDEX_FILE = "search_index.json"
 
 
-def model_state(publisher: str, environment: str, package: str) -> dict[str, Any]:
+def model_state(publisher: str, environment: str, package: str, version: str | None = None) -> dict[str, Any]:
     """Whether the server serves the package's current model, from
     `GET /api/v0/status` `loadErrors[]`. An entry for the package with
     `stale: true` means it IS answering, but from the model it compiled before
@@ -340,6 +364,10 @@ def model_state(publisher: str, environment: str, package: str) -> dict[str, Any
     refused what would bring it current), not from the files on disk. Its
     package entry and its package resource both still read serving; this
     array is the only place that says so (AGENTS.md, "stale").
+
+    With `version` (a request pinned to one published version), an entry the
+    server scoped to another version (`versionId`) is not this one's: another
+    version's failed reload says nothing about the pinned one.
 
     `read` False when the status could not be read (an older server, a host
     that does not serve the route): unknown, never taken for current. Never
@@ -351,14 +379,30 @@ def model_state(publisher: str, environment: str, package: str) -> dict[str, Any
         return {"read": False, "stale": None, "error": str(e)[:200]}
     entries = [e for e in (got.get("loadErrors") if isinstance(got, dict) else None) or []
                if isinstance(e, dict) and e.get("package") == package
-               and e.get("environment") in (None, environment)]
+               and e.get("environment") in (None, environment)
+               and (version is None or e.get("versionId") in (None, version))]
     stale = [e for e in entries if e.get("stale")]
     out: dict[str, Any] = {"read": True, "stale": bool(stale)}
+    if isinstance(got, dict) and got.get("bootId"):
+        out["bootId"] = got["bootId"]
     if stale:
         e = stale[0]
         out.update({"message": str(e.get("message") or ""), "transient": bool(e.get("transient")),
                     "failedAt": e.get("failedAt"), "codes": e.get("codes") or []})
     return out
+
+
+def other_server(publisher: str, was: str | None, now: str | None) -> str | None:
+    """Why a run stops when the server's `bootId` (GET /api/v0/status, one per start) is not the one it had
+    when the run began, or None. Two servers can listen on one port, one on every address and one on
+    127.0.0.1, and which answers can change between requests. None too when either is unknown: an older
+    server names no `bootId`."""
+    if not was or not now or was == now:
+        return None
+    return (f"another server answered at {publisher}: it began as bootId {was} and now says {now}. Either a "
+            f"second server listens on that port or this one was restarted, so some answers may be from another "
+            f"model. Nothing of this run is recorded as a result. Fix: `lsof -nP -iTCP:<port> -sTCP:LISTEN` "
+            f"lists who listens; leave one, then run again")
 
 
 def stale_refusal(publisher: str, environment: str, package: str, st: dict[str, Any],
@@ -498,9 +542,9 @@ PIN_KEYS = ("runId", "started", "environment", "package", "modelPath",
 
 
 def served_pins(publisher: str | None, environment: str | None, package: str | None,
-                model_file: pathlib.Path | None = None) -> dict[str, Any]:
+                model: bytes | None = None) -> dict[str, Any]:
     """packageSha and servedRevision as the server states them, and modelSha,
-    the hash of the served model file's bytes when the file is known. Each is
+    the hash of the served model file's bytes (`model`) when they are known. Each is
     None when it cannot be read; never raises."""
     out: dict[str, Any] = {"packageSha": None, "servedRevision": None, "modelSha": None}
     if publisher and environment and package:
@@ -511,11 +555,8 @@ def served_pins(publisher: str | None, environment: str | None, package: str | N
             out["servedRevision"] = ident.get("servedRevision")
         except Exception:  # noqa: BLE001 -- a pin it cannot read is null, not fatal
             pass
-    if model_file is not None:
-        try:
-            out["modelSha"] = hashlib.sha256(pathlib.Path(model_file).read_bytes()).hexdigest()
-        except OSError:
-            pass
+    if model is not None:
+        out["modelSha"] = hashlib.sha256(model).hexdigest()
     return out
 
 
@@ -523,14 +564,20 @@ def write_pins(out: pathlib.Path, pins: dict[str, Any], indent: int = 1) -> dict
     """Write a run's pins to `<out>/run.json` and return what was written.
 
     Refuses a runner that left a PIN_KEYS key out, so no runner can drop a pin
-    the others write. The record itself is ledger.run_config's."""
+    the others write. The record itself is ledger.run_config's. Written whole
+    or not at all: a run.json is what makes a folder a run."""
     import ledger  # noqa: E402
     missing = [k for k in PIN_KEYS if k not in pins]
     if missing:
         raise ValueError(f"write_pins: run.json would lack {', '.join(missing)}. Fix: pass each, "
                          f"None when it cannot be known")
     record = ledger.run_config(**pins)
-    (pathlib.Path(out) / "run.json").write_text(json.dumps(record, indent=indent) + "\n")
+    tmp = pathlib.Path(out) / f".run.json.{os.getpid()}.tmp"
+    try:
+        tmp.write_text(json.dumps(record, indent=indent) + "\n")
+        tmp.replace(pathlib.Path(out) / "run.json")
+    finally:
+        tmp.unlink(missing_ok=True)
     return record
 
 
@@ -549,3 +596,113 @@ def set_audit(set_dir: pathlib.Path, *, baseline: list[dict] | None = None,
     from boxes.collect_rules import stopping_gaps
     r = audit_.audit(audit_.read_cases(set_dir), baseline, declared=declared)
     return r, stopping_gaps(r["gaps"], growing)
+
+
+# ---------------------------------------------------------------- routes
+
+# The version of the rule of the stored fact measurement.routes_id (routes_read). 2: routes that stand in for ones
+# never stored are of the same questions and goldens, not only of the same model version.
+ROUTES_OF_VERSION = 2
+
+
+def newest_routes(rows: Iterable[dict[str, Any]], subject_id: str,
+                  workload_id: str | None = None) -> dict[str, Any] | None:
+    """The newest `routes` row stored for this Subject (and this Workload, when named), or None. On a tie, the
+    first read."""
+    got = [r for r in rows if r.get("subject_id") == subject_id
+           and (workload_id is None or r.get("workload_id") == workload_id)]
+    return max(got, key=lambda r: str(r.get("at") or "")) if got else None
+
+
+CHANGE_ROUTES_VERSION = 3  # 2: only the routes the change's own run wrote; 3: or that its Scorecards read
+
+
+def change_routes(candidates: Iterable[dict[str, Any]], measurements: Iterable[dict[str, Any]],
+                  routes: Iterable[dict[str, Any]], route_rows: Iterable[dict[str, Any]],
+                  scorecards: Iterable[dict[str, Any]] = ()) -> dict[tuple[str, str], str]:
+    """{(candidate_id, qid): routes_id}: for each change and each question whose routes were written again for its
+    edit (the candidate row's comma-joined `routes_written`), the newest Routes value the change's own workflow run
+    stored, or read, for a model version (Subject) the change itself was measured on, never its baseline's, that
+    holds a route of the question. Read: a Scorecard of one of the change's own measurements in that run names it
+    (`routes_id`). R does not store a Routes value the record already holds under the same id, so a change whose
+    routes equal an earlier run's stores none and reads that one. Another run's routes for the same version are
+    not the ones written for this edit.
+
+    Newest by when the run last touched it: the `at` of a Scorecard of the run that read it, or of the routes row
+    when the run stored it. Both are the run's own rows, so a folder of that run and the whole record give the same
+    answer. Two in the same second: the smallest routes_id, so every reader takes the same one."""
+    subjects: dict[str, set[str]] = {}
+    mine: dict[str, set[str]] = {}   # candidate -> the measurement ids of its own runs (not its baseline's)
+    for m in measurements:
+        if (m.get("candidate_id") or "") and (m.get("role") or "") != "baseline":
+            if m.get("subject_id"):
+                subjects.setdefault(m["candidate_id"], set()).add(m["subject_id"])
+            mine.setdefault(m["candidate_id"], set()).add(f'{m.get("workflow_run_id") or ""}|{m.get("measurement_id") or ""}')
+    run_of_measurement = {m.get("measurement_id"): m.get("workflow_run_id") or "" for m in measurements}
+    read: dict[str, list[dict[str, Any]]] = {}   # measurement id -> the Scorecards made of it that name routes
+    for sc in scorecards:
+        if sc.get("routes_id") and sc.get("measurement_id"):
+            read.setdefault(sc["measurement_id"], []).append(sc)
+    of_subject: dict[str, list[dict[str, Any]]] = {}
+    for r in routes:
+        if r.get("subject_id"):
+            of_subject.setdefault(r["subject_id"], []).append(r)
+    has: dict[str, set[str]] = {}
+    for x in route_rows:
+        if x.get("qid"):
+            has.setdefault(x.get("routes_id") or "", set()).add(x["qid"])
+    out: dict[tuple[str, str], str] = {}
+    for c in candidates:
+        cid, written = c.get("candidate_id") or "", [q for q in str(c.get("routes_written") or "").split(",") if q]
+        wf = c.get("workflow_run_id") or ""
+        touched: dict[str, float] = {}
+        for s in subjects.get(cid, ()):
+            for r in of_subject.get(s, []):
+                if (r.get("workflow_run_id") or "") == wf:
+                    touched[r["routes_id"]] = max(touched.get(r["routes_id"], float("-inf")), _seconds(r.get("at")))
+        for key in mine.get(cid, ()):
+            run, mid = key.split("|", 1)
+            if run != wf:
+                continue
+            for sc in read.get(mid, []):
+                if run_of_measurement.get(mid) == wf:
+                    touched[sc["routes_id"]] = max(touched.get(sc["routes_id"], float("-inf")), _seconds(sc.get("at")))
+        for q in written:
+            held = [rid for rid in touched if q in has.get(rid, ())]
+            if held:
+                out[(cid, q)] = min(held, key=lambda rid: (-touched[rid], rid))
+    return out
+
+
+def _seconds(at: Any) -> float:
+    """A stored time as seconds since 1970, UTC when it names no zone; an empty one is the oldest."""
+    if not at:
+        return float("-inf")
+    import datetime
+    d = datetime.datetime.fromisoformat(str(at).replace("Z", "+00:00"))
+    return (d if d.tzinfo else d.replace(tzinfo=datetime.timezone.utc)).timestamp()
+
+
+def asked(item: dict[str, Any]) -> str:
+    """What a Workload item asks, as one text to compare: a question under the same qid that differs in it is another
+    question. Its split, its tags, whose searches it is measured with and how many tries it takes are not part."""
+    return json.dumps({k: v for k, v in item.items() if v and k not in ("qid", "split", "tags", "searchesFrom", "tries")},
+                      sort_keys=True)
+
+
+def routes_read(routes_id: str | None, subject_id: str | None, rows: list[dict[str, Any]],
+                scored: dict[str, tuple[str, str]], checked: dict[str, dict[str, tuple[str, str]]]) -> str | None:
+    """The Routes value a page reads for a Scorecard: the one Score read (`routes_id`) when it is stored. An older
+    Scorecard scored from the set's routes files names a Routes value that was never stored; the newest stored for
+    its Subject stands in, when each question in both is the same question with the same golden. `scored` gives each
+    question the Scorecard scored as (asked, golden_sha), and `checked` the same for each Routes value; "" is not
+    known, and matches nothing. Otherwise None: routes of another set's question, or of a golden repaired since, are
+    not how these questions were scored."""
+    if routes_id and any(r.get("routes_id") == routes_id for r in rows):
+        return routes_id
+    for r in sorted((r for r in rows if subject_id and r.get("subject_id") == subject_id),
+                    key=lambda r: str(r.get("at") or ""), reverse=True):
+        both = [(it, scored[q]) for q, it in (checked.get(r["routes_id"]) or {}).items() if q in scored]
+        if both and all(all(a) and a == b for a, b in both):
+            return r["routes_id"]
+    return None

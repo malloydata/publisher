@@ -19,9 +19,9 @@ Every edit, in order:
    Where `append` answers 403 `INHERITED_FILTER_UNVERIFIED` (a Publisher bug on
    a source imported from a file whose base has a `where:`), check at `file`
    and say so.
-2. **Publish.** Save, then `eval.py publish` (or `eval.py experiment start
-   <name>` to serve it beside the main package). It publishes, confirms the
-   package is not stale, and builds anything persisted.
+2. **Publish.** Save, bump the package's version, then `eval.py publish`
+   (`team-workflow.md`, "A record"). A server that watches the package needs
+   only the save.
 3. **Replay stored queries.** The stored final queries of cases that passed
    must still run, and still match. `eval.py query-replay --from <stored
    replay> --baseline <stored replay>` does it: a query whose rows are
@@ -46,8 +46,8 @@ edit. Read a package-skill diff before measuring it: a guide that names the
 case, quotes its expected number, or encodes one question's shape fails the
 expert test in `skill:eval-improve` and is dropped without a run.
 
-**Speed edits** (`#(rollup)`, `#(materialize)`, `#(extract)`, or `#@ persist`
-on a view or named query, each approved by the user) are decided on a query
+**Speed edits** (`#(rollup)`, `#(materialize)` on a source, view or named
+query, or `#(extract)`, each approved by the user) are decided on a query
 replay by the latency keep rule (`latency-concepts.md`, "The keep rule"), not
 by this page. `query-performance.md` has the steps. A speed edit that also
 renames a field or changes a doc is two edits; the second takes the steps
@@ -62,5 +62,5 @@ regressions, holdout delta, reason) before any commit, so a dropped direction
 leaves a record. Name the lost questions, and any explanation, in the
 checkpoint commit message.
 
-On a drop: revert the files (`git restore`) and reload. On keep:
+On a drop: `R undo` (or revert the files yourself where `R` keeps no text of them) and reload. On keep:
 `issue_status: fixed` for what the edit closed, then checkpoint.

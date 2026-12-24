@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Lay the history package down: the template's static Malloy files, the
-record file the set's storage reads, and history.malloy, which imports them
-and holds the few sources still written as SQL. Stdlib only, apart from
+record file the set's storage reads, history.malloy, which imports them
+and holds the few sources still written as SQL, and index.malloy, which
+publishes the sources something reads (PUBLISHED). Stdlib only, apart from
 DuckDB to give a local store an empty file for each table it lacks.
 
   python3 history_model.py --set <set> [--out history.malloy]
@@ -24,14 +25,15 @@ static Malloy in the template, the same local and hosted, copied as it is
 (STATIC_MODELS): every source the app, the scripts and the agents read, each
 with its doc. history.malloy imports them all. It still holds, as SQL over
 the same tables (named as record.malloy names them, record_refs), the sources
-that read the search tables, the answer verdict's columns and the findings:
-tool_calls, search_targets, search_hits, needs, search_scorecards,
-search_comparisons, findings, search_needs and verdicts. Another change is
+that read the search tables and the answer verdict's columns:
+tool_calls, search_targets, search_hits, needs, search_scorecards and
+search_comparisons. Another change is
 reshaping those tables; they move to static Malloy with it, and then this
 script writes no model at all.
 
 With --package (the history package, `optimization`, one per environment),
-the model goes to <copy>/history.malloy, the template page to <copy>/public/,
+the model goes to <copy>/history.malloy and the package's surface to
+<copy>/index.malloy, the template page to <copy>/public/,
 the dollar views over each target's price card to cost.malloy, truth/ gets
 its note, and the copy's publisher.json gets the next patch version (a
 published version never changes, so every rebuild is a new one). The model
@@ -49,13 +51,13 @@ source that wants one row per question picks its newest.
 No view the app runs carries a dollar figure. Which file defines each source
 the app reads (workflows/build-history-app.md lists the views it runs):
 
-  set.malloy        the set's stored rows: goldens, golden_reviews, set_meta (as set_meta_now), case_asks,
-                    set_members, set_audits, golden_history, set_events
-  questions.malloy  questions, set_versions, set_noise, set_measured, recently_asked, log_samples, judge_checks
+  set.malloy        the set's stored rows: goldens, golden_reviews, set_meta (as set_meta_now), set_audits,
+                    golden_history, set_events
+  questions.malloy  questions, set_versions, set_noise, set_measured, recently_asked, log_samples
   runs.malloy       kind_status, run_facts, workflows, timeline, names
   targets.malloy    targets (picker, listed_targets, next_quality, next_latency, publish_queue), attention
-  boxes.malloy      the boxes' tables read as they are, measurement_voids, golden_pins, run_copies, spends,
-                    candidate_targets, messages, prices
+  boxes.malloy      the boxes' tables a view still reads here, messages, prices (a stored table as stored is
+                    stored_<table>, below)
   steps.malloy, measurements.malloy, measured.malloy, candidates.malloy, checks.malloy, answers.malloy,
   replays.malloy, changes.malloy, evidence.malloy, latency.malloy, search.malloy
                     steps, measurements, checks, answers, replays, candidates and their evidence, the quality
@@ -73,8 +75,8 @@ import sys
 sys.dont_write_bytecode = True  # a package draft refuses binary files such as __pycache__
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import record  # noqa: E402
-from record import SCHEMA, RECORD_OF_KIND, record_tables  # noqa: E402
+import record_schema  # noqa: E402
+from record_schema import SCHEMA, RECORD_OF_KIND, record_tables  # noqa: E402
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "eval-answer" / "scripts"))
 from ledger import HELD_OUT_SPLITS  # noqa: E402
 
@@ -82,9 +84,7 @@ SAFE_TARGET = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 SAFE_RUN = re.compile(r"^[a-z0-9_]{1,128}$")  # a workflow run id, as record.py writes it
 PACKAGE_TEMPLATE = pathlib.Path(__file__).resolve().parent.parent / "templates" / "history-package"
 TEMPLATE = PACKAGE_TEMPLATE / "public"
-# The history package's manifest: the one the optimization package template
-# ships (optimization_package.py lays it down for the local loop too).
-MANIFEST = pathlib.Path(__file__).resolve().parent.parent / "templates" / "optimization-package" / "publisher.json.tmpl"
+MANIFEST = PACKAGE_TEMPLATE / "publisher.json.tmpl"
 # The data app kit the app is built on: the malloy-html-data-apps skill's.
 # It sits beside eval-loop in skills/, or in publisher-skills/ beside skills/
 # when a package keeps its copy of the malloy-* skills there.
@@ -96,17 +96,17 @@ KIT = next((d / "malloy-html-data-apps" / "assets" / "data-app" / "kit"
 
 def table_sql(table: str, ref: str, every_revision: bool = False, every_content: bool = False) -> str:
     """One stored table as its sources read it. The writer keeps one row per
-    key (record.LOAD_KEYS), typed, so a table with no revision is read as
+    key (record_schema.LOAD_KEYS), typed, so a table with no revision is read as
     stored. A revisioned table keeps every revision: its newest revision per
     declared key is read (the newest written at that revision breaks a tie),
     `every_revision` keeps one row per key and revision (a golden's history),
     and `every_content` one per key and content hash (the set's tables,
-    record.CONTENT_TABLES): every content ever stored, for a reader that finds a
+    record_io.CONTENT_TABLES): every content ever stored, for a reader that finds a
     row by the hash another row names."""
-    names = {c for c, _, _ in SCHEMA[table][1]}
+    names = {c for c, _, _ in record_schema.kind_of(table)[1]}
     if "revision" not in names:
         return f"select * from {ref}"
-    part = ", ".join(f'"{k}"' for k in SCHEMA[table][0])
+    part = ", ".join(f'"{k}"' for k in record_schema.kind_of(table)[0])
     order = '"revision" desc nulls last' + (', "at" desc nulls last' if "at" in names else "")
     return (f"select * from {ref}\n    qualify row_number() over (partition by {part}"
             + (', "revision"' if every_revision else "") + (', "content_sha"' if every_content else "")
@@ -117,14 +117,23 @@ def record_refs(form: str) -> tuple[str, dict[str, str]]:
     """The connection the record file of `form` reads, and each stored table
     as the SQL sources name it: a Parquet file's path as a quoted string
     (DuckDB reads the file), a database table by its name. Read from the
-    record file (record.record_tables), so where a table is lives in one place."""
+    record file (record_schema.record_tables), so where a table is lives in one place."""
     tables = record_tables(form)
     conns = {conn for _, conn, _ in tables.values()}
     if len(conns) != 1 or set(tables) != set(SCHEMA):
-        raise SystemExit(f"{record.RECORD_FILES[form]} must read every table of record.SCHEMA through one "
+        raise SystemExit(f"{record_schema.RECORD_FILES[form]} must read every table of record_schema.SCHEMA through one "
                          f"connection; it reads {sorted(tables)} through {sorted(conns)}.")
-    return conns.pop(), {t: ("'" + ref + "'" if ref.endswith(".parquet") else ref)
-                         for t, (_, _, ref) in tables.items()}
+    return conns.pop(), {t: ("'" + ref + "'" if ref.endswith(".parquet") else ref) for t, (_, _, ref) in tables.items()}
+
+
+def kind_refs(refs: dict[str, str]) -> dict[str, str]:
+    """`refs` (each stored table as the SQL reads it) with each kind of a shared table (record_schema.ROW_KINDS) as
+    that table's rows of the kind, as the kind holds them."""
+    out = dict(refs)
+    for k, t in record_schema.MERGED_INTO.items():
+        cols = ", ".join(f'"{c}"' for c, _, _ in record_schema.ROW_KINDS[k][1])
+        out[k] = f"(select kind_key as \"key\", {cols} from {refs[t]} where from_table = '{k}')"
+    return out
 
 
 
@@ -197,7 +206,7 @@ ANSWER_COUNTED = """select a.* from ({answer}) a
     where a.run_id not in (select run_id from ({measurement_void}))"""
 
 
-# An answer is scored when its outcome is pass or fail (record.ANSWER_OUTCOMES):
+# An answer is scored when its outcome is pass or fail (score_rules.ANSWER_OUTCOMES):
 # the pass rate is passes over these, as score_rules.pass_rate says. "Judges
 # not sure" (`unsure`) and an answer whose golden the judge says is wrong
 # (`not_counted`) are neither. Every count of scored answers here
@@ -248,7 +257,7 @@ ENTITY_NEEDS = """select n.target, n.qid, n.entity, coalesce(f.kind, n.kind) as 
 # (boxes/score_rules.SEARCH_FOUND). The share is over the items with one of the
 # four ranked search outcomes: one with no route, or not judged, is in neither number. Over
 # every item and over the working items, the ones not held out.
-SEARCH_SCORECARDS = """select s.*, s.first_search as found,
+SEARCH_SCORECARDS = """select s.* exclude (working_items, working_found), s.first_search as found,
       s.first_search * 1.0 / nullif(s.first_search + s.later_search + s.listing + s.never, 0) as found_share,
       w.working_items, w.working_found, w.working_found * 1.0 / nullif(w.working_items, 0) as working_found_share,
       b.content_hash
@@ -303,14 +312,14 @@ import "targets.malloy"
 import "boxes.malloy"
 
 // Every stored table as stored: the record file's own source for it, one source a table, exported under
-// stored_<table> (record.stored_source). A reader that rebuilds state in Python from rows reads these and no
+// stored_<table> (record_schema.stored_source). A reader that rebuilds state in Python from rows reads these and no
 // derived source: a resume from another machine (R begin --resume W --print-queries) and pull_set.py.
 import {{
 {stored}
 }} from "record.malloy"
 
 // What a resume reads of a stored table that also holds a golden's content: the named columns, each row as
-// stored (record.RESUME_COLUMNS). The rows of a resume's queries land in a folder the conductor's session
+// stored (record_schema.RESUME_COLUMNS). The rows of a resume's queries land in a folder the conductor's session
 // reads, so they never hold a golden's value, query or rows.
 {resume}
 
@@ -449,34 +458,10 @@ source: search_comparisons is {db}.sql(\"\"\"{search_comparisons}\"\"\") extend 
     limit: 1000
   }}
 }}
-
-// Each Finding of a search Scorecard (boxes/diagnose_search.py): items that
-// miss or are shaky on one needed field for one cause, with its owner.
-source: findings is {db}.sql(\"\"\"{finding}\"\"\") extend {{
-  primary_key: finding_id
-  // One scorecard's, filtered by scorecard_id: the largest first.
-  view: of_scorecard is {{
-    select: finding_id, need, cause, code, owner, items, qids
-    order_by: items desc, need
-    limit: 500
-  }}
-}}
-
-// Each need of a search Scorecard, delivered or not (search_rows.py's rules).
-source: search_needs is {db}.sql(\"\"\"{search_need}\"\"\") extend {{
-  primary_key: `key`
-}}
-
-// Every box verdict, of all four instruments (boxes/store.py), with its
-// Scorecard: its status, its score (higher is better), its flags (`doubted`)
-// and the rest of the verdict as JSON. None of it is in a quality or latency
-// number above: R's own rows are those.
-source: verdicts is {db}.sql(\"\"\"{verdict}\"\"\") extend {{
-  primary_key: `key`
-  join_one: scorecards on scorecard_id = scorecards.scorecard_id
-}}
 """
 
+
+HISTORY = "history.malloy"
 
 # The model files the template ships as they are: every one but the record,
 # which is laid down in one of its two forms (place_record).
@@ -503,6 +488,75 @@ STATIC_MODELS = ('set.malloy',
 FILTER_RULE = ("a where: is never written inside an inline `X extend { ... }` that a `-> { ... }` follows. Write "
                "it in the query stage (`X extend { joins } -> { where: ... }`), or name the filtered source "
                "(`source: y is X extend { where: ... }`) and build on `y`")
+
+
+# What index.malloy publishes: every source a reader names, and no other. This is the list's one home. A reader
+# queries the package through index.malloy (record_schema.HISTORY_INDEX), so a source it starts to read is added here;
+# history_index_test.py reads the app, the scripts and the pages and names one that is missing, and one that
+# nothing reads any more.
+#
+# The sources the app's queries name (public/app.js).
+APP_SOURCES = (
+    "answer_queries", "answer_routes", "answers", "attention", "built_tables", "candidate_events",
+    "candidate_evidence", "candidate_routes", "candidate_runs", "candidates", "check_splits", "checks", "decisions",
+    "domain_results", "flips", "forecast_measured", "golden_authority", "golden_history", "host_build_units",
+    "host_builds", "issues", "kept_changes", "latency_history", "log_samples", "measurement_splits", "measurements",
+    "messages", "model_edits", "model_findings", "names", "needs", "option_rows", "options", "quality_history",
+    "quality_points", "query_pairs", "question_routes", "questions", "recently_asked", "retrieval_needs",
+    "retrieval_points", "run_model_findings", "search_answers", "search_candidates", "search_checks", "search_hits",
+    "search_items", "search_moves", "search_targets", "search_tries", "set_audits", "set_events", "set_meta",
+    "targets", "timeline", "timing_calls", "timings", "tool_calls", "workflows")
+# The sources only a page sends a person or an agent to (reference/, workflows/).
+PAGE_SOURCES = (
+    "candidate_status", "goldens", "measurement_totals", "question_stability", "search_calls", "search_cards",
+    "search_comparisons", "search_scorecards", "search_try_pairs", "set_measured", "try_fields")
+# The stored tables no reader reads as stored (the transcripts are read through `messages`). Every other one is
+# published as stored_<table>: a run that resumes on another machine reads each of its rows back.
+UNREAD_TABLES = ("message",)
+PUBLISHED = (*APP_SOURCES, *PAGE_SOURCES, *record_schema.RESUME_SOURCES.values(),
+             *(record_schema.stored_source(t) for t in record_schema.SCHEMA if t not in UNREAD_TABLES))
+
+
+def index_text(form: str) -> str:
+    """index.malloy, the package's surface: each PUBLISHED source, imported by name from the file that declares
+    it. A file hands an importer only what it declares itself, never what it imports, so history.malloy alone
+    would not do."""
+    homes = {s: n for n, text in ((HISTORY, build(form)),
+                                  *((n, (PACKAGE_TEMPLATE / n).read_text()) for n in STATIC_MODELS))
+             for s in re.findall(r"^source: (\w+) is", text, re.M)}
+    stored = {record_schema.stored_source(t): s for t, s in record_sources(form).items()}
+    takes: dict[str, list[str]] = {}
+    for s in PUBLISHED:
+        if s in stored:
+            takes.setdefault("record.malloy", []).append(f"{s} is {stored[s]}")
+        elif s in homes:
+            takes.setdefault(homes[s], []).append(s)
+        else:
+            raise ValueError(f"No model file declares the published source {s!r}. Fix: take it out of "
+                             f"history_model.PUBLISHED, or give the model a source of that name.")
+    imports = "\n".join(f"import {{\n  {(',' + chr(10) + '  ').join(names)}\n}} from \"{home}\""
+                        for home, names in takes.items())
+    return f"""// Written by eval-loop/scripts/history_model.py from its PUBLISHED list. Do not edit: write it again.
+// What this package publishes: the sources the app, the scripts and the pages read. Query them here.
+// Every other source is a building block, in the file that declares it.
+{imports}
+
+export {{
+  {(',' + chr(10) + '  ').join(PUBLISHED)}
+}}
+"""
+
+
+def keep_hidden_queryable(publisher_json: pathlib.Path) -> None:
+    """index.malloy decides what the package lists. By default it also decides what answers a query, and that
+    would refuse the truth models, which this package holds and goldens are derived and checked on by path
+    (truth/<target>/). `"queryableSources": "all"` keeps a file that is not listed answering by its path. It is
+    deprecated and goes at Publisher 1.0: before then the truth models need a package of their own."""
+    if not publisher_json.is_file():
+        return
+    meta = json.loads(publisher_json.read_text())
+    if meta.get("queryableSources") != "all":
+        publisher_json.write_text(json.dumps({**meta, "queryableSources": "all"}, indent=2) + "\n")
 
 
 def inline_filters(text: str) -> list[tuple[int, str]]:
@@ -541,9 +595,9 @@ def inline_filters(text: str) -> list[tuple[int, str]]:
 def record_sources(form: str) -> dict[str, str]:
     """The record file's source for each stored table, by table: named for the table, except where the
     table's name is a word Malloy keeps (`case` is `case_row`). Read from the file's own table lines."""
-    text = record.RECORD_FILES[form].read_text()
+    text = record_schema.RECORD_FILES[form].read_text()
     named = {t: s for s, t in re.findall(r"^source: (\w+) is \w+\.table\('(?:rows/|\w+\.)(\w+?)(?:\.parquet)?'\)", text, re.M)}
-    missing = [t for t in record.SCHEMA if t not in named]
+    missing = [t for t in record_schema.SCHEMA if t not in named]
     if missing:
         raise ValueError(f"record.{form}.malloy has no source for the stored table(s) {', '.join(missing)}. "
                          f"Fix: add one source a table, as the file's other tables have.")
@@ -555,18 +609,18 @@ def build(form: str) -> str:
     static files' imports and the sources still written as SQL."""
     db, refs = record_refs(form)
     sql = sources(refs)
-    head = ["// Written by eval-loop/scripts/history_model.py from record.py's SCHEMA.",
+    head = ["// Written by eval-loop/scripts/history_model.py from record_schema.SCHEMA.",
             f"// Do not edit: write it again. It reads the {form} record (record.{form}.malloy)."]
     named = record_sources(form)
-    stored = ",\n".join(f"  {record.stored_source(t)} is {named[t]}" for t in record.SCHEMA)
-    resume = "\n".join(f"source: {record.resume_source(t)} is {record.stored_source(t)} -> {{ select: {', '.join(cols)} }}"
-                       for t, cols in record.RESUME_COLUMNS.items())
+    stored = ",\n".join(f"  {record_schema.stored_source(t)} is {named[t]}" for t in record_schema.SCHEMA)
+    resume = "\n".join(f"source: {record_schema.resume_source(t)} is {record_schema.stored_source(t)} -> {{ select: {', '.join(cols)} }}"
+                       for t, cols in record_schema.RESUME_COLUMNS.items())
     body = MALLOY.format(db=db, stored=stored, resume=resume, **{k: "\n    " + v + "\n  " for k, v in sql.items()})
     return "\n".join(head) + "\n" + body
 
 
 def form_of(set_dir: pathlib.Path | None) -> str | None:
-    """The record form a set's [storage] kind reads (record.RECORD_OF_KIND), or None when it names none."""
+    """The record form a set's [storage] kind reads (record_schema.RECORD_OF_KIND), or None when it names none."""
     if not set_dir:
         return None
     import config
@@ -576,21 +630,22 @@ def form_of(set_dir: pathlib.Path | None) -> str | None:
 
 def place_record(home: pathlib.Path, form: str) -> str:
     """Lay the record file of `form` down as <home>/record.malloy. Returns what it says."""
-    shutil.copyfile(record.RECORD_FILES[form], home / "record.malloy")
+    shutil.copyfile(record_schema.RECORD_FILES[form], home / "record.malloy")
     return (f"record.malloy: the {form} record, " + ("each table a Parquet file in rows/" if form == "local"
-            else f"each table a keyed table in the hosted database {record.hosted_database()}"))
+            else f"each table a keyed table in the hosted database {record_schema.hosted_database()}"))
 
 
 def model_text(form: str = "local") -> str:
     """Every model file of the package, one after another: history.malloy,
     the record file and the template's static files. What a test reads when it
     looks for a source or a column by name."""
-    return "\n".join([build(form), record.RECORD_FILES[form].read_text(),
+    return "\n".join([build(form), record_schema.RECORD_FILES[form].read_text(),
                       *((PACKAGE_TEMPLATE / n).read_text() for n in STATIC_MODELS)])
 
 
 def place_models(home: pathlib.Path, form: str) -> str:
-    """Beside history.malloy: record.malloy in `form`, and the template's static model files."""
+    """Beside history.malloy: record.malloy in `form`, the template's static model files, and index.malloy."""
+    (home / record_schema.HISTORY_INDEX).write_text(index_text(form))
     for name in STATIC_MODELS:
         shutil.copyfile(PACKAGE_TEMPLATE / name, home / name)
     return place_record(home, form)
@@ -606,7 +661,8 @@ def sources(refs: dict[str, str]) -> dict[str, str]:
     needs is a named, materialized CTE at the top of its statement, read once,
     and the parts below it select from that name. `refs` names each stored
     table as the SQL reads it (record_refs)."""
-    body: dict[str, str] = {t: table_sql(t, refs[t]) for t in SCHEMA}
+    refs = kind_refs(refs)
+    body: dict[str, str] = {t: table_sql(t, refs[t]) for t in (*SCHEMA, *record_schema.ROW_KINDS)}
     body["measurement_stored"], body["candidate_stored"] = body["measurement"], body["candidate"]
     for t in ("tool_call", "search_target", "search_hit"):
         body[f"{t}_stored"] = body[t]
@@ -877,6 +933,7 @@ def main(argv: list[str]) -> int:
                           f"record.malloy reads {rows}: a run's new rows will not show here until they are "
                           f"stored there", file=sys.stderr)
         # Every table the model reads is a file, an empty one where nothing is stored yet.
+        import record  # here: only this path writes a store
         record.local_load(rows, [])
     refuse_dangling(rows if form == "local" else None, a.target)
     published = a.published_version
@@ -888,6 +945,7 @@ def main(argv: list[str]) -> int:
     a.out.write_text(build(form))
     said = place_models(home, form)
     print(f"{a.out}: over the {form} record")
+    print(f"{record_schema.HISTORY_INDEX}: publishes {len(PUBLISHED)} sources")
     print(said)
     if a.package:
         cfg = None
@@ -908,8 +966,10 @@ def main(argv: list[str]) -> int:
             except (SystemExit, Exception):  # noqa: BLE001 -- the note only names the environment
                 pass
         print(f"# the app shows this version only on a server that watches its folder: start it once with "
-              f"eval.py serve truth --set <set> --watch-env {env} --reinit (reference/optimizing-locally.md); a "
+              f"eval.py serve truth --set <set> --watch-env {env}, adding --reinit on a release before 0.28.0 "
+              f"(reference/optimizing-locally.md); a "
               f"server started without --watch-env keeps serving the version it published", file=sys.stderr)
+    keep_hidden_queryable(home / "publisher.json")
     return 0
 
 

@@ -25,11 +25,12 @@ counted.
                                             "dimension:products:category"]]}}]}
 ```
 
-- The targets are the `searchTargets` an answer run scores against
-  (`skill:eval-answer`'s `reference/ledger-schema.md`), validated by
-  `import_cases.py`. `target_type` and `search_text` are sent as written; a
-  target with no `search_text` lists every entity of its type.
-  `example_values` is sent on a `dimension` target, the only type that takes it.
+- The targets are the case's `searchTargets` (`skill:eval-answer`'s
+  `reference/ledger-schema.md`), validated by `import_cases.py`. Only this
+  replay scores against them; an answer run's search is scored on the golden's
+  routes. `target_type` and `search_text` are sent as written; a target with
+  no `search_text` lists every entity of its type. `example_values` is sent on
+  a `dimension` target, the only type that takes it.
 - A target's `expectedEntities` is that one search's label: what it should
   return. `required`, `requiredAnyOf` and `acceptable` mean what
   `reference/ledger-schema.md` says. The case's labels are every target's,
@@ -79,7 +80,13 @@ Another MCP server: pass `--mcp-url`, and `--target platform` with
 `--mcp-header 'Name: value'` (repeatable) adds a header to every request; only
 header names are written to the run. `--get-context-url <url>` posts each
 request straight to a retrieval service over HTTP, with the `--mcp-header`
-values as headers and no readiness probe.
+values as headers and no readiness probe. A host does not say which model
+version it serves, so a platform replay reads no routes unless
+`--routes-model <contentHash>` names one; without it, a set that holds routes
+prints and records `route scoring skipped: no served content hash`, and each
+case is scored by its targets' own labels alone. A `--routes-model` the set
+holds no routes for is refused, and so is one that differs from the hash a
+local server says it serves.
 
 For a set from a versioned bundle, `--set-version` and `--set-manifest` record
 the version and its manifest's sha256 in `run.json`.

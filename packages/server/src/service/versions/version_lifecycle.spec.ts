@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { Mutex } from "async-mutex";
+import { Lock } from "../locks";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
@@ -12,6 +12,7 @@ import {
    type PackageVersionErrorReason,
    VersionFilesMissingError,
 } from "../../errors";
+import { logger } from "../../logger";
 import { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import type { ResourceRepository } from "../../storage/DatabaseInterface";
 import { VersionHost, VersionService } from "./version_service";
@@ -25,7 +26,8 @@ import { restoredSpies } from "../../test_helpers/restored_spies";
 import {
    runExclusiveUnlessAborted,
    withPackageLoadDeadline,
-} from "../package_load_deadline";
+} from "../sessions/package_load_deadline";
+import { standaloneVersionSlots } from "../../test_helpers/version_slots";
 
 const spied = restoredSpies();
 
@@ -60,7 +62,7 @@ let throwOnArchive: boolean;
 let rowsAtCleanup: Promise<unknown>[];
 
 function host(): VersionHost<Loaded> {
-   const lock = new Mutex();
+   const lock = new Lock("package", PKG);
    return {
       loadVersion: async (_pkg, _path, version) => {
          loadStarted.get(version.versionId)?.();
@@ -85,10 +87,13 @@ function host(): VersionHost<Loaded> {
          await fs.promises.cp(location, stagingPath, { recursive: true });
       },
       admit: () => {},
-      withPackageLock: (_pkg, fn) => lock.runExclusive(fn),
+      ...standaloneVersionSlots(),
+      withPackageLock: (_pkg, fn) => lock.run(fn),
+      assertNoPackageCaseConflict: async () => {},
       isWatchMounted: async () => false,
       holdingUnversionedReads: (_packageName, fn) => fn(),
       retireUnversioned: () => {},
+      notePackageScope: () => {},
       boundManifestOf: (loaded) => loaded.manifest,
       onVersionLoaded: (_pkg, loaded, isLatest) =>
          log.push(`served ${loaded.versionId}${isLatest ? " latest" : ""}`),
@@ -919,12 +924,20 @@ describe("lifecycle races and failures", () => {
       await publish(service(), "1.0.0");
       const restarted = service();
       const release = holdLoad("1.0.0");
+      const started = loadStarts("1.0.0");
       // A read starts loading the version from the row (no manifest)...
       const read = restarted.getLoaded(PKG, "1.0.0");
-      await tick();
-      // ...and a rebind lands while it runs.
+      await started;
+      // ...and a rebind lands while it runs, joining that load.
+      let joined!: () => void;
+      const joining = new Promise<void>((resolve) => (joined = resolve));
+      const get = restarted.cache.get.bind(restarted.cache);
+      spyOn(restarted.cache, "get").mockImplementation((pkg, versionId) => {
+         if (restarted.cache.isLoading(pkg, versionId)) joined();
+         return get(pkg, versionId);
+      });
       const bound = restarted.setManifest(PKG, "1.0.0", "gs://m/new.json");
-      await tick();
+      await joining;
       release();
       const loaded = await bound;
       expect(loaded.manifest).toBe("gs://m/new.json");
@@ -977,12 +990,24 @@ describe("lifecycle races and failures", () => {
       );
    });
 
-   it("leaves no lock behind for a version that does not exist", async () => {
-      const svc = service();
+   // A version's locks are fields of its slot (SD-Q14): a request for a
+   // version that does not exist is refused before it asks for one.
+   it("takes no lock for a version that does not exist", async () => {
+      const base = host();
+      const locked: string[] = [];
+      const svc = new VersionService<Loaded>(
+         repo,
+         ENV_ID,
+         new VersionStore(envPath),
+         {
+            ...base,
+            versionSlotLock: (pkg, versionId, kind) => {
+               locked.push(versionId);
+               return base.versionSlotLock(pkg, versionId, kind);
+            },
+         },
+      );
       await publish(svc, "1.0.0");
-      const locks = (svc as unknown as { versionLocks: Map<string, unknown> })
-         .versionLocks;
-      const before = locks.size;
       for (let i = 0; i < 20; i++) {
          await expectReason(
             svc.setArchived(PKG, `9.9.${i}`, true),
@@ -993,7 +1018,7 @@ describe("lifecycle races and failures", () => {
             "VERSION_NOT_FOUND",
          );
       }
-      expect(locks.size).toBe(before);
+      expect(locked.filter((v) => v.startsWith("9."))).toEqual([]);
    });
 
    it("archiving an archived version again unloads anything of it that is loaded", async () => {
@@ -1260,7 +1285,7 @@ describe("a publish of a new version that rolls back", () => {
 
 describe("deleting the last version while a publish that is then cancelled", () => {
    it("deletes the package once the cancelled publish settles, though its lock wait would be cancelled with it", async () => {
-      const lock = new Mutex();
+      const lock = new Lock("package", PKG);
       // The package lock as the environment takes it: a cancelled load's
       // wait for it ends at once.
       const svc = new VersionService<Loaded>(
@@ -1557,5 +1582,55 @@ describe("a placement that names a contract location and is cancelled", () => {
       const read = await svc.getLoaded(PKG, "1.0.0");
       expect(read?.loaded.versionId).toBe("1.0.0");
       expect(contractAtLoad).toEqual(["c1", "c0"]);
+   });
+});
+
+describe("version transition logs", () => {
+   it("logs one info line per publish, archive, unarchive, latest move and delete", async () => {
+      const info = spied(logger, "info").mockImplementation(() => logger);
+      const svc = service();
+      await publish(svc, "1.0.0");
+      await publish(svc, "2.0.0", "explicit");
+      await svc.setLatest(PKG, "2.0.0");
+      await svc.setArchived(PKG, "1.0.0", true);
+      await svc.setArchived(PKG, "1.0.0", false);
+      // Already in service: no change, so no line.
+      await svc.setArchived(PKG, "1.0.0", false);
+      await svc.setLatest(PKG, "1.0.0");
+      await svc.deleteVersion(PKG, "2.0.0");
+      const transitions = (
+         info.mock.calls as unknown as [string, Record<string, unknown>][]
+      ).filter(([message]) => message.startsWith("Package "));
+      expect(transitions).toEqual([
+         [
+            "Package version published",
+            {
+               packageName: PKG,
+               versionId: "1.0.0",
+               created: true,
+               latest: true,
+            },
+         ],
+         [
+            "Package version published",
+            {
+               packageName: PKG,
+               versionId: "2.0.0",
+               created: true,
+               latest: false,
+            },
+         ],
+         ["Package latest moved", { packageName: PKG, versionId: "2.0.0" }],
+         ["Package version archived", { packageName: PKG, versionId: "1.0.0" }],
+         [
+            "Package version unarchived",
+            { packageName: PKG, versionId: "1.0.0" },
+         ],
+         ["Package latest moved", { packageName: PKG, versionId: "1.0.0" }],
+         [
+            "Package version deleted",
+            { packageName: PKG, versionId: "2.0.0", packageRemoved: false },
+         ],
+      ]);
    });
 });

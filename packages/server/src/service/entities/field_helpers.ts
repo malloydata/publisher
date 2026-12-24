@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { Entity, JoinSourceMetadata } from "./internal_types";
-import { isOnRoute } from "../annotation_reader";
+import { isOnRoute } from "../core/annotations/annotation_reader";
 import { AccessModifierEnum, EntityTypeEnum } from "./internal_types";
 import {
    extractCodeFromEntity,
@@ -10,8 +10,8 @@ import {
    modelOffset,
    type ModelCode,
 } from "./model_text";
-import { motlyTag } from "../motly";
-import { statementHead } from "../malloy_lexer_core";
+import { motlyTag } from "../core/annotations/motly";
+import { statementHead } from "../core/malloy_lexer_core";
 import type {
    AtomicField,
    Explore,
@@ -411,7 +411,7 @@ const noteLineRange = (
  * points elsewhere) are dropped. See `getDirectTaglines` for the rationale.
  * The retrieval catalog reads a source's own notes with this too.
  */
-export const directlyDeclaredNotes = <N extends MalloyNote>(
+const directlyDeclaredNotes = <N extends MalloyNote>(
    notes: N[],
    exploreLoc: MalloyDocLocation | undefined,
    codeOf: (url: string) => ModelCode | undefined = modelCode,
@@ -524,7 +524,7 @@ function isFieldAggregate(field: Field) {
    return field.isAtomicField() && field.isCalculation();
 }
 
-export function fieldType(field: Field) {
+function fieldType(field: Field) {
    return field.isAtomicField() ? field.type.toString() : "query";
 }
 

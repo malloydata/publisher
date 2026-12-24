@@ -21,8 +21,8 @@
  */
 
 import type { ChatModel, EmbeddingModel } from "../llm/types";
-import type { FcjSettings } from "../../service/package_retrieval_settings";
-import type { PackageLookup } from "../../service/environment_ports";
+import type { FcjSettings } from "../../service/package/package_retrieval_settings";
+import type { PackageLookup } from "../../service/server_root/environment_ports";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import { logger } from "../../logger";
 import { humanizeName } from "./embedding_index";
@@ -37,7 +37,7 @@ import {
    type CatalogNode,
    type CatalogReport,
 } from "../model/catalog";
-import { catalogReportLine, saveCatalog } from "./catalog_store";
+import { catalogReportLine } from "./catalog_store";
 import { derivedText } from "./derived_text";
 import {
    DEFAULT_DOC_PARTS_INSTRUCTIONS,
@@ -45,7 +45,7 @@ import {
    resolveDocParts,
    type DocParts,
 } from "./doc_parts";
-import { getDimensionValueSettings } from "../config";
+import { getDimensionValueSettings } from "../../settings/retrieval_config";
 import { KeywordIndex } from "./keyword";
 import { QUESTIONS_INSTRUCTIONS } from "../llm/prompts/questions";
 import {
@@ -425,29 +425,6 @@ export async function buildFcjIndex(args: {
          ].join(" "),
       })),
    );
-
-   // A stopping build may hold the model a replacement already superseded:
-   // it leaves the stored catalog to the replacement.
-   if (!args.shouldStop?.()) {
-      try {
-         await saveCatalog(
-            db,
-            environmentName,
-            packageName,
-            catalog,
-            (k) => derived.get(k) ?? "",
-         );
-      } catch (error) {
-         logger.warn(
-            "[get_context fcj] The catalog could not be written to its tables",
-            {
-               environmentName,
-               packageName,
-               error: error instanceof Error ? error.message : String(error),
-            },
-         );
-      }
-   }
 
    const report: FcjBuildReport = {
       catalog: catalog.report,

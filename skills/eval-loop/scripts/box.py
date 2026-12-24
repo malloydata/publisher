@@ -306,7 +306,7 @@ def compare_line(c: values.Comparison) -> str:
 
 def cmd_decide(a: argparse.Namespace) -> int:
     st = store_for(a)
-    c = st.comparison(a.comparison)
+    c = st.comparison_to_decide(a.comparison)
     cand = st.candidate(a.candidate)
     st.target = st.subject(c.base_subject_id).package
     if cand.base_subject_id != c.base_subject_id:
@@ -337,7 +337,7 @@ def cmd_diagnose(a: argparse.Namespace) -> int:
         return 1
     box = importlib.import_module(name)
     # The Routes value the Scorecard read: the search Diagnose reads a route's query and state for its causes.
-    read = st.routes(sc.routes_id) if sc.routes_id and st.rows("route", routes_id=sc.routes_id) else None
+    read = st.routes(sc.routes_id) if sc.routes_id and st.rows("routes", routes_id=sc.routes_id) else None
     found = box.diagnose(sc, st.measurement(sc.measurement_id), at=ledger.now(),
                          fields=st.subject_fields(sc.subject_id), routes=read)
     st.write_findings(sc.id, found)

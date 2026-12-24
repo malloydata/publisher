@@ -30,8 +30,7 @@ import {
 import { readTableCollations } from "./database_column_read";
 import { mixedKeyTypes } from "./key_type_probe";
 import { logger } from "../../../logger";
-import { runInternalSQL } from "../../duckdb_lockdown";
-import { createHash } from "node:crypto";
+import { runInternalSQL } from "../../duckdb/duckdb_lockdown";
 import { recordKeyCheck } from "./run_telemetry";
 import { isActiveRun } from "./run_status";
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
@@ -43,6 +42,7 @@ import {
    type KeyTypeProbe,
    type MaterializePlan,
 } from "../domain/table_plans";
+import { sha256Stream } from "../../address/digest";
 
 /**
  * A `#(materialize)` source inlines a join_one (`inline=["j"]`) whose joined
@@ -364,11 +364,8 @@ export interface StoredJoin {
  * and name) and the exact SQL it runs, which names the join's key.
  */
 function checkDigest(table: string, sql: string): string {
-   return createHash("sha256")
-      .update(table)
-      .update("\u0000")
-      .update(sql)
-      .digest("hex");
+   // Its own NUL framing, kept: a run's metadata stores it.
+   return sha256Stream().update(table).update("\u0000").update(sql).hex();
 }
 
 /**
@@ -714,7 +711,7 @@ export async function runGrainJoinKeyCheck(
 export function uncontestedAutoRun<
    R extends {
       status: string;
-      metadata?: Record<string, unknown> | null;
+      mode?: string | null;
       createdAt?: Date | string | null;
       startedAt?: Date | string | null;
       completedAt?: Date | string | null;
@@ -727,10 +724,7 @@ export function uncontestedAutoRun<
    const previous = runs.reduce((a, b) =>
       at(b.createdAt) > at(a.createdAt) ? b : a,
    );
-   if (
-      previous.status !== "MANIFEST_FILE_READY" ||
-      previous.metadata?.mode !== "auto"
-   ) {
+   if (previous.status !== "MANIFEST_FILE_READY" || previous.mode !== "auto") {
       return undefined;
    }
    const began = at(previous.startedAt ?? previous.createdAt);

@@ -36,6 +36,9 @@ export interface ConnectionDecl {
    kind: "postgres" | "duckdb";
 }
 
+/** A publisher's store: its `publisher.db`, or its Postgres database. */
+export type StoreLocation = { path: string } | { url: string };
+
 /** Controls the server lifecycle a scenario runs against. */
 export interface ServerControl {
    /**
@@ -74,8 +77,8 @@ export interface ServerControl {
    stopPublisher(name?: string): Promise<void>;
    /** Whether the publisher is running. */
    isRunning(name?: string): boolean;
-   /** The publisher's `publisher.db`. */
-   storePathOf(name?: string): string;
+   /** Where the publisher keeps its records. */
+   storeOf(name?: string): StoreLocation;
    /**
     * Move the publisher's server root to another directory (a volume attached
     * at a different mount point); its next boot takes different ports.

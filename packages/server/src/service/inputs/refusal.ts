@@ -21,7 +21,7 @@
  * Pure: reads only what it is handed.
  */
 
-import { inputKey } from "../governance/ir/column_reads";
+import { inputKey } from "../model/ir/column_reads";
 import type { InputContract, VersionContract } from "./contract";
 import { statusFinding, type LoadFinding } from "./binding_check";
 import type { InputVerdict } from "./verdict";
@@ -236,6 +236,24 @@ export function refusalOf(
       }
    }
    return undefined;
+}
+
+/**
+ * The finding a refusal of source `sourceName` names, in the caller's form:
+ * the verdict's first finding located on that source when it has one
+ * (`readThrough` false), else its first finding, which belongs to a source
+ * the named one reads, a join's or a base's (`readThrough` true).
+ */
+export function refusalFindingFor(
+   verdict: InputVerdict,
+   sourceName: string,
+): { finding: LoadFinding; readThrough: boolean } | undefined {
+   const own = verdict.findings.find(
+      (f) => f.location?.sourceName === sourceName,
+   );
+   const chosen = own ?? verdict.findings[0];
+   if (!chosen) return undefined;
+   return { finding: statusFinding(chosen), readThrough: !own };
 }
 
 /**

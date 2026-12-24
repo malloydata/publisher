@@ -214,6 +214,7 @@ bun hammer/run.ts --scenarios flat-source  # one (by id substring; comma-separat
 bun hammer/run.ts --tags security          # by tag (match-any; comma-separated for several)
 bun hammer/run.ts --attention-older-than 30 # show only ⚠ callouts raised ≥30 days ago
 bun hammer/run.ts --workers 2              # scenarios in parallel (default 6)
+bun hammer/run.ts --store postgres         # every publisher keeps its store in Postgres, not publisher.db
 bun hammer/run.ts --rebuild                # force a fresh server build first
 bun hammer/run.ts --keep                   # leave the pg container + workdir up to inspect
 bun hammer/run.ts --reuse-pg               # reuse a hammer pg container a --keep run left (fast iteration)
@@ -329,7 +330,9 @@ runs the whole suite every night and on demand (`workflow_dispatch`, which takes
 an optional `scenarios` filter). It is not a pull-request check. It uses
 the runner's own Docker for the Postgres container, builds the server in a step
 of its own (`build:server-only`), checks every scenario parses with `--list`,
-then runs with `--workers 4` (a hosted runner has 4 cores).
+then runs with `--workers 4` (a hosted runner has 4 cores), once with each
+publisher's store in `publisher.db` and once with it in Postgres
+(`--store postgres`), whose logs and report are under `postgres-store/`.
 
 Set `HAMMER_LOG_DIR` to keep every publisher's log after the run removes its
 workdir; CI sets it and uploads that directory, with the run's own output as
@@ -344,14 +347,18 @@ job writes to its summary.
 `bun hammer/upgrade/run.ts` checks that a release's stored state survives an
 upgrade to this checkout. The last released server (npm's `latest`, or
 `--from <version>`) builds the fixture package in `hammer/upgrade/fixture`
-(`#@ persist`, `#(materialize)` and a `#(rollup)` in the Postgres warehouse,
-and `#@ persist` and `#(materialize)` in DuckDB), the source data changes, and
-the answers are recorded. This checkout's build then starts on the same server
+(named and unnamed `#(materialize)` and a `#(rollup)` in the Postgres
+warehouse, and named and unnamed `#(materialize)` in DuckDB), the source data
+changes, and the answers are recorded. This checkout's build then starts on the same server
 root and data and must load cleanly, answer every probe from the same tier
 with the same rows, read every run record and manifest, and build again. It
 reuses this harness's Postgres, server and REST helpers, and its header lists
 the differences between releases it deliberately does not assert on.
-`nightly.yml` runs it every night; with `HAMMER_LOG_DIR` set it writes
+It is a release gate: `release-gates.yml` runs it (`upgrade-test.yml`) on
+each release candidate and marks each commit it tests `publisher/upgrade`, and a
+release takes no commit without a passing mark (unless an admin releases past
+the gates with `skip_gates`). `store-migrations.yml` runs it
+on a pull request that changes the store. With `HAMMER_LOG_DIR` set it writes
 `upgrade-report.json`, which `bun hammer/upgrade/summary.ts` renders.
 
 ## Each scenario is a clean room

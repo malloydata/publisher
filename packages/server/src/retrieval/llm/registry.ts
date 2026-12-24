@@ -4,7 +4,13 @@
 import { EmbeddingProvider } from "./openai_embedding";
 import { ANTHROPIC_BASE_URL, AnthropicChat } from "./anthropic";
 import { ChatModelImpl, type RawChat, type RawChatRequest } from "./chat_model";
-import { credentialStatus, NoCredentialError } from "./credential_file";
+import { FailureCooldown } from "./cooldown";
+import {
+   credentialDigest,
+   credentialStatus,
+   type CredentialStatus,
+   NoCredentialError,
+} from "./credential_file";
 import { BatchEmbeddingModel } from "./embedding_http";
 import {
    GEMINI_BASE_URL,
@@ -12,21 +18,21 @@ import {
    GeminiChat,
    geminiEmbedChunk,
 } from "./google";
-import {
-   defaultOpenAiBaseUrl,
-   OpenAiCompatibleChat,
-} from "./openai_compatible";
-import { HttpRequestError, type RetryPolicy } from "../../service/http_retry";
+import { OpenAiCompatibleChat } from "./openai_compatible";
+import { defaultOpenAiBaseUrl } from "../../settings/registry/provider_names";
+import { HttpRequestError, type RetryPolicy } from "../../http_retry";
 import {
    EMBEDDING_PROVIDER_NAMES,
    type ChatModel,
    type ChatResult,
    type EmbeddingModel,
-   type EmbeddingSettings,
    type EmbedOptions,
-   type LlmSettings,
    type ProviderDeps,
 } from "./types";
+import type {
+   EmbeddingSettings,
+   LlmSettings,
+} from "../../settings/retrieval_config";
 import {
    adcAccessToken,
    vertexEmbedMaxBatch,
@@ -81,19 +87,31 @@ function openAiBase(
 /**
  * Build the chat model for resolved `retrieval.llm` settings. With a
  * credential file, the key, base URL and headers are read from it at each
- * call (see {@link CredentialFileChat}), so one model, and its cooldown,
- * serves across a key change.
+ * call (see {@link CredentialFileChat}), so one model serves across a
+ * key change; its cooldown holds only under the credential that failed.
  */
 export function createChatModel(
    settings: LlmSettings,
    deps: ProviderDeps = {},
 ): ChatModel {
-   const raw: RawChat = settings.credentialFile
-      ? new CredentialFileChat(settings, settings.credentialFile, deps)
+   const file = settings.credentialFile;
+   const raw: RawChat = file
+      ? new CredentialFileChat(settings, file, deps)
       : createRawChat(settings, deps);
    return new ChatModelImpl(settings.provider, settings.model, raw, {
       timeoutMs: settings.timeoutMs,
       retry: deps.retry,
+      ...(file
+         ? {
+              cooldown: new FailureCooldown(
+                 settings.provider,
+                 undefined,
+                 undefined,
+                 undefined,
+                 () => credentialDigest(fileStatus(settings, file, "llm")),
+              ),
+           }
+         : {}),
    });
 }
 
@@ -159,6 +177,18 @@ function createRawChat(settings: LlmSettings, deps: ProviderDeps): RawChat {
    return raw;
 }
 
+/** What `file` lets a call under `settings` use, now. */
+function fileStatus(
+   settings: LlmSettings | EmbeddingSettings,
+   file: string,
+   label: "llm" | "embedding",
+): CredentialStatus {
+   return credentialStatus(file, label, {
+      fallbackKey: settings.apiKey,
+      keyless: settings.provider === "ollama",
+   });
+}
+
 /**
  * The settings a call sends with: the credential file's key, base URL and
  * headers over the configured ones. Throws {@link NoCredentialError} when the
@@ -169,10 +199,7 @@ function withFileCredential<S extends LlmSettings | EmbeddingSettings>(
    file: string,
    label: "llm" | "embedding",
 ): S {
-   const status = credentialStatus(file, label, {
-      fallbackKey: settings.apiKey,
-      keyless: settings.provider === "ollama",
-   });
+   const status = fileStatus(settings, file, label);
    if (status.state !== "live") throw new NoCredentialError(label, status);
    return {
       ...settings,

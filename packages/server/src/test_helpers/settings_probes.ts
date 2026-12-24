@@ -5,11 +5,12 @@ import {
    inputCheckModeSetting,
    strictPublishDefault,
 } from "../service/inputs/binding_check";
+import { configuredBearerTokens, metricsOpen } from "../listener_auth";
 import { reportAppOrigin } from "../mcp/tools/report_app_tools";
 import {
    BYPASS_AUTHORIZE_HEADER,
    readBypassAuthorize,
-} from "../authorize_bypass_header";
+} from "../routes/authorize_bypass_header";
 import {
    assertDuckDBResourceConfig,
    getDefaultQueryRowLimit,
@@ -33,12 +34,12 @@ import {
    getMcpCorsOrigins,
    getMemoryGovernorConfig,
    getModelPageMode,
-   getSessionsPerDatabase,
    getSnowflakeApplicationName,
    getPublisherConfig,
    getQueryMetadataMode,
    getQueryTimeoutMs,
    getRetrievalConfig,
+   runShutdownWaits,
    getAzureCredentialChainPolicy,
    getS3CredentialChainPolicy,
    getServerApiSettings,
@@ -48,28 +49,27 @@ import {
    isDuckdbSetupSqlAllowed,
    isMcpIncludeHiddenFilesAndSources,
    isRestIncludeHiddenFilesAndSources,
-   isPackageInlineFieldsEnabled,
    isPublisherConfigFrozen,
    schemaEmbeddingEnabled,
 } from "../config";
-import { parseFrameAncestors } from "../frame_ancestors";
-import { mcpConfigEnabled } from "../mcp_config";
+import { parseFrameAncestors } from "../routes/frame_ancestors";
+import { mcpConfigEnabled } from "../boot/mcp_config";
 import {
    getPackageLoadSchemaCacheBytes,
    getPackageLoadWorkerCount,
-} from "../package_load/package_load_pool";
+} from "../service/package/load/package_load_pool";
 import {
    getDimensionValueSettings,
    loadedRetrievalConfig,
    setRetrievalConfig,
    type RetrievalLlmConfig,
-} from "../retrieval/config";
-import { EMBEDDING_BATCH_TIMEOUT_MS } from "../retrieval/defaults";
-import { callerHeaderName } from "../service/access_record";
-import { catalogAdminConfig } from "../service/catalog_admin";
-import { sessionsPerDestination } from "../service/destination_sessions";
-import { formatReadinessLine } from "../service/environment_store";
-import { allowUnverifiedHostKey } from "../service/proxy";
+} from "../settings/retrieval_config";
+import { EMBEDDING_BATCH_TIMEOUT_MS } from "../settings/registry/retrieval_defaults";
+import { callerHeaderName } from "../service/governance/access_record";
+import { catalogAdminConfig } from "../service/admin/catalog_admin";
+import { sessionsPerDestination } from "../service/duckdb/destination_sessions";
+import { formatReadinessLine } from "../service/server_root/environment_store";
+import { allowUnverifiedHostKey } from "../service/connections/proxy";
 import { brokerLimitsFromSettings } from "../service/sessions/instance";
 import { laneSettingsSQL } from "../service/sessions/postgres_sessions";
 import { settings } from "../settings";
@@ -92,13 +92,14 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    host: () => settings.get("host"),
    rateLimit: () => settings.get("rateLimit"),
    contractLargeColumns: () => settings.get("contractLargeColumns"),
+   "inputs.recheckSweepSeconds": () =>
+      settings.get("inputs.recheckSweepSeconds"),
    refuseOnDrift: () => inputCheckModeSetting() === "enforce",
    strictPublish: () => strictPublishDefault(),
    contractLocationRoots: () => settings.get("contractLocationRoots"),
    frameAncestors: () => parseFrameAncestors(settings.get("frameAncestors")),
    callerHeader: () => callerHeaderName(),
    versionPromotion: () => getVersionPromotionMode(),
-   packageInlineFields: () => isPackageInlineFieldsEnabled(),
    modelPage: () => getModelPageMode(),
    theme: ({ serverRoot }) => getInstanceTheme(serverRoot),
    environments: ({ serverRoot }) =>
@@ -164,7 +165,8 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "query.maxTimeoutMs": () => settings.get("query.maxTimeoutMs"),
    "query.maxConcurrent": () => getMaxConcurrentQueries(),
    "query.metadataEnabled": () => getQueryMetadataMode(),
-   "sessions.perDatabase": () => getSessionsPerDatabase(),
+   "sessions.queryPoolSize": () => brokerLimitsFromSettings().queryPoolSize,
+   "sessions.buildPoolSize": () => brokerLimitsFromSettings().buildPoolSize,
    "sessions.total": () => brokerLimitsFromSettings().total,
    "sessions.waitMs": () => brokerLimitsFromSettings().waitMs,
    "sessions.queueMax": () => brokerLimitsFromSettings().queueMax,
@@ -172,8 +174,6 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "sessions.maxLifetimeMs": () => brokerLimitsFromSettings().maxLifetimeMs,
    "sessions.loginsPerSecond": () => brokerLimitsFromSettings().loginsPerSecond,
    "sessions.loginBurst": () => brokerLimitsFromSettings().loginBurst,
-   "sessions.statementsPerDatabase": () =>
-      brokerLimitsFromSettings().statementsPerDatabase ?? null,
    "sessions.breaker": () => brokerLimitsFromSettings().breaker,
    "sessions.queryStatementTimeoutMs": () =>
       laneSettingsSQL("query", "probe", undefined),
@@ -243,6 +243,12 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       getMaterializationSchedulerConfig() !== null,
    "materialization.schedulerIntervalMs": () =>
       getMaterializationSchedulerConfig()?.tickIntervalMs,
+   "materialization.schedulerMaxRuns": () =>
+      getMaterializationSchedulerConfig()?.maxRuns,
+   "materialization.runTimeoutSeconds": () =>
+      settings.get("materialization.runTimeoutSeconds"),
+   "materialization.resumeOnBoot": () =>
+      settings.get("materialization.resumeOnBoot"),
 
    "allow.proxyConnections": () => settings.get("allow.proxyConnections"),
    "allow.duckdbSetupSql": () => isDuckdbSetupSqlAllowed(),
@@ -256,6 +262,8 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    }),
    "allow.s3CredentialChain": () => getS3CredentialChainPolicy(),
    "allow.azureCredentialChain": () => getAzureCredentialChainPolicy(),
+   "auth.bearerTokens": () => configuredBearerTokens(),
+   "auth.metricsOpen": () => metricsOpen(),
    "authorize.bypassSecret": () =>
       readBypassAuthorize({
          headers: { [BYPASS_AUTHORIZE_HEADER]: "s3cret" },
@@ -267,10 +275,14 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "logging.level": () => settings.get("logging.level"),
    "logging.responseBodiesEnabled": () =>
       settings.get("logging.responseBodiesEnabled"),
+   "tracing.sqlStatementsEnabled": () =>
+      settings.get("tracing.sqlStatementsEnabled"),
    "shutdown.drainDurationSeconds": () =>
       settings.get("shutdown.drainDurationSeconds"),
    "shutdown.gracefulCloseTimeoutSeconds": () =>
       settings.get("shutdown.gracefulCloseTimeoutSeconds"),
+   "shutdown.runDrainSeconds": () => runShutdownWaits().drainMs,
+   "shutdown.runCancelSeconds": () => runShutdownWaits().cancelMs,
 
    "retrieval.embedding.apiKey": (context) =>
       embedding(context)?.apiKey ?? null,

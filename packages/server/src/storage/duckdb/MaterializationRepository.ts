@@ -1,8 +1,10 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { FENCE_KEY, isFence } from "../../service/materialization/domain/fence";
 import {
    BuildManifestResult,
+   INTERRUPTED_RUN_METADATA,
    Materialization,
    MaterializationListOptions,
    MaterializationStatus,
@@ -61,6 +63,12 @@ function controlField(
    return typeof value === "string" ? value : null;
 }
 
+/** A fenced run's epoch from its metadata (`metadata.fence`), as its column holds it. */
+function hostFence(metadata: Record<string, unknown> | null): number | null {
+   const value = metadata?.[FENCE_KEY];
+   return isFence(value) ? value : null;
+}
+
 /**
  * DuckDB-backed repository for package materializations.
  *
@@ -117,7 +125,7 @@ export class MaterializationRepository {
    }
 
    /**
-    * `created_at` of the newest scheduler-fired (metadata.trigger `scheduler`)
+    * `created_at` of the newest scheduler-fired (trigger `scheduler`)
     * materialization for (env, package), or null if none. The standalone
     * scheduler re-anchors `nextFireAt` to `nextAfter(lastScheduledFire)` so a
     * restart fires exactly one catch-up instead of skipping the occurrence.
@@ -131,7 +139,7 @@ export class MaterializationRepository {
       const row = await this.db.get<{ created_at: unknown }>(
          `SELECT created_at FROM materializations
            WHERE environment_id = ? AND package_name = ?
-             AND coalesce(trigger, metadata->>'trigger') = 'scheduler'
+             AND trigger = 'scheduler'
              ${version !== undefined ? "AND version = ?" : ""}
            ORDER BY created_at DESC
            LIMIT 1`,
@@ -140,6 +148,23 @@ export class MaterializationRepository {
             : [environmentId, packageName],
       );
       return row?.created_at ? new Date(row.created_at as string) : null;
+   }
+
+   /**
+    * The newest host fence a run of (env, package) carried, or
+    * undefined when no run of it was fenced.
+    */
+   async newestHostFence(
+      environmentId: string,
+      packageName: string,
+   ): Promise<number | undefined> {
+      const row = await this.db.get<{ fence: unknown }>(
+         `SELECT max(host_fence) AS fence FROM materializations
+           WHERE environment_id = ? AND package_name = ?`,
+         [environmentId, packageName],
+      );
+      const fence = row?.fence == null ? undefined : Number(row.fence);
+      return fence !== undefined && isFence(fence) ? fence : undefined;
    }
 
    async getById(id: string): Promise<Materialization | null> {
@@ -196,8 +221,8 @@ export class MaterializationRepository {
 
       try {
          const rows = await this.db.all<Row>(
-            `INSERT INTO materializations (id, environment_id, package_name, status, active_key, metadata, manifest, created_at, updated_at, version, lease_owner, lease_expires_at, trigger, mode, scope)
-            VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
+            `INSERT INTO materializations (id, environment_id, package_name, status, active_key, metadata, manifest, created_at, updated_at, version, lease_owner, lease_expires_at, trigger, mode, scope, host_fence)
+            VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             RETURNING *`,
             [
                id,
@@ -211,11 +236,12 @@ export class MaterializationRepository {
                options.version ?? null,
                holdsLease ? ownerOf(this.lease) : null,
                holdsLease ? this.leaseExpiry() : null,
-               // The run's control fields as columns; the metadata keeps them
-               // for the release before.
+               // The run's control fields as columns, which are what is read;
+               // the metadata keeps them for the release before.
                controlField(metadata, "trigger"),
                controlField(metadata, "mode"),
                controlField(metadata, "scope"),
+               hostFence(metadata),
             ],
          );
          return mapRow(rows[0]);
@@ -253,21 +279,38 @@ export class MaterializationRepository {
     * one statement, so no writer can change the status between the check and
     * the write. Null when the status is another (or the run is gone), and
     * nothing is written.
+    *
+    * With `whileLatest`, also only while the run's package's `latest` is
+    * that version or unset, read in the same statement. On Postgres the
+    * package's row is read `FOR SHARE`: a move of `latest` not yet committed
+    * holds the write until it is, and the write then reads the moved value;
+    * one that comes after waits for the write. The embedded store runs one
+    * statement or transaction at a time, so no move lands inside it.
     */
    async updateFrom(
       id: string,
       updates: MaterializationUpdate,
       fromStatuses: readonly MaterializationStatus[],
+      whileLatest?: string,
    ): Promise<Materialization | null> {
       if (fromStatuses.length === 0) return null;
+      const statusCondition = `status IN (${fromStatuses.map(() => "?").join(", ")})`;
       const { sql, params } = updateRowSql(
          "materializations",
          id,
          ...updateColumns(updates),
-         {
-            condition: `status IN (${fromStatuses.map(() => "?").join(", ")})`,
-            params: [...fromStatuses],
-         },
+         whileLatest === undefined
+            ? { condition: statusCondition, params: [...fromStatuses] }
+            : {
+                 condition: `${statusCondition} AND EXISTS (
+                    SELECT 1 FROM packages
+                     WHERE packages.environment_id = materializations.environment_id
+                       AND packages.name = materializations.package_name
+                       AND (packages.latest_version IS NULL OR packages.latest_version = ?)${
+                          this.db.dialect === "postgres" ? " FOR SHARE" : ""
+                       })`,
+                 params: [...fromStatuses, whileLatest],
+              },
       );
       const rows = await this.db.all<Row>(`${sql} RETURNING *`, params);
       return rows.length > 0 ? mapRow(rows[0]) : null;
@@ -349,20 +392,40 @@ export class MaterializationRepository {
       if (ids.length === 0) return [];
       const placeholders = ACTIVE_RUN_STATUSES.map(() => "?").join(", ");
       const iso = new Date().toISOString();
+      // Each keeps its metadata and gains the interrupted code and
+      // `errorRetryable: true`, in the same statement.
+      const mergeMetadata =
+         this.db.dialect === "postgres"
+            ? "(coalesce(metadata::jsonb, '{}'::jsonb) || ?::jsonb)::json"
+            : "json_merge_patch(coalesce(metadata, '{}'::JSON), ?::JSON)";
       const rows = await this.db.all<Row>(
          `UPDATE materializations
              SET status = 'FAILED', active_key = NULL, error = ?, completed_at = ?, updated_at = ?,
+                 metadata = ${mergeMetadata},
                  revision = coalesce(revision, 1) + 1
            WHERE id IN (${ids.map(() => "?").join(", ")})
              AND status IN (${placeholders})
            RETURNING *`,
-         [error, iso, iso, ...ids, ...ACTIVE_RUN_STATUSES],
+         [
+            error,
+            iso,
+            iso,
+            JSON.stringify(INTERRUPTED_RUN_METADATA),
+            ...ids,
+            ...ACTIVE_RUN_STATUSES,
+         ],
       );
       return rows.map(mapRow);
    }
 
    async deleteById(id: string): Promise<void> {
-      await this.db.run("DELETE FROM materializations WHERE id = ?", [id]);
+      await this.db.transaction(async (tx) => {
+         await tx.run(
+            "DELETE FROM materialization_targets WHERE materialization_id = ?",
+            [id],
+         );
+         await tx.run("DELETE FROM materializations WHERE id = ?", [id]);
+      });
    }
 
    // Cascade deletes remove records only and issue no DDL: dropping physical
@@ -373,10 +436,15 @@ export class MaterializationRepository {
    // drops those tables, so they accumulate in the warehouse. A best-effort
    // drop-before-teardown belongs above these methods, not in them.
    async deleteByEnvironmentId(environmentId: string): Promise<void> {
-      await this.db.run(
-         "DELETE FROM materializations WHERE environment_id = ?",
-         [environmentId],
-      );
+      await this.db.transaction(async (tx) => {
+         await tx.run(
+            "DELETE FROM materialization_targets WHERE environment_id = ?",
+            [environmentId],
+         );
+         await tx.run("DELETE FROM materializations WHERE environment_id = ?", [
+            environmentId,
+         ]);
+      });
    }
 
    /** Whether a package has any run record, of any version or none. */
@@ -438,6 +506,10 @@ function mapRow(row: Row): Materialization {
          : null,
       error: row.error != null ? (row.error as string) : null,
       version: row.version != null ? (row.version as string) : null,
+      // The columns, not the metadata's copies (#2852).
+      trigger: row.trigger != null ? (row.trigger as string) : null,
+      mode: row.mode != null ? (row.mode as string) : null,
+      scope: row.scope != null ? (row.scope as string) : null,
       ...rowTimestamps(row),
       ...rowRevision(row),
       ...leaseOf(row),
@@ -452,7 +524,7 @@ function mapRow(row: Row): Materialization {
  * which would be served as though fresh. A run read from the store is
  * the one way such an entry at rest reaches serving, reuse or a reclaim.
  */
-export function withoutLegacyFailedEntries(
+function withoutLegacyFailedEntries(
    manifest: BuildManifestResult | null,
 ): BuildManifestResult | null {
    const entries = manifest?.entries;

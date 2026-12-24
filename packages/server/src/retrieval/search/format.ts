@@ -10,7 +10,7 @@
  *
  * - One card per source, in box 5's order. A source's card holds the fields
  *   its own call picked, best first, each naming the targets it answers in
- *   `matched_targets`, as {@link limitPicks} cuts them. A `source` target
+ *   `matched_targets` ({@link limitPicks}). A `source` target
  *   is answered by every served card its own search found, in served
  *   order, each naming it in the card's `matched_targets`; no card is
  *   marked as the answer. A kept source that is no target's result and
@@ -38,8 +38,8 @@
  * a target's first field.
  */
 
-import type { AccessIdentity } from "../../service/access_record";
-import type { PackageLookup } from "../../service/environment_ports";
+import type { AccessIdentity } from "../../service/governance/access_record";
+import type { PackageLookup } from "../../service/server_root/environment_ports";
 import type { ValueFetcher } from "./values";
 import { matchValues } from "./value_match";
 import {
@@ -62,18 +62,8 @@ import type { RankedSource } from "./rerank";
 import { keptValues } from "./judge";
 import { fieldOf, type Field } from "./fields";
 
-/**
- * How many fields a pick keeps when it is cut to its best field and at most
- * one more: every pick on a card after the first served one. The first
- * served source keeps every field its call picked, since a target often
- * needs several fields of the one source the query is written from.
- */
-export const FIELDS_PER_PICK_AFTER_FIRST = 2;
-/** Most fields one target returns over every source, in served order. */
-export const FIELDS_PER_TARGET = 8;
-
 /** What {@link limitPicks} reads of a picked field. */
-export interface PickedField {
+interface PickedField {
    /** The source whose card the field is on. */
    sourceKey: string;
    /** Reached through a join from that source (box 4's joined offer, or a joined copy the model holds). */
@@ -83,13 +73,12 @@ export interface PickedField {
 /**
  * The fields box 6 returns, from box 5's picks. Only fields of the card's
  * own source (its own, or reached through its joins) are kept, and a field
- * reached through a join counts like the source's own. Pure.
- *
- * - The first served card (the first with a field for a target of the
- *   Call) keeps every pick for a target; every other card keeps its best
- *   pick and at most one more ({@link FIELDS_PER_PICK_AFTER_FIRST}).
- * - Then each target is cut to {@link FIELDS_PER_TARGET}, filled in
- *   served-source order and the judge's order within a source.
+ * reached through a join counts like the source's own. Every card keeps
+ * every field its call picked for a target of the Call, in the judge's
+ * order: no card is cut to make room for another, so which fields a
+ * response carries does not depend on the order of its cards. A period's
+ * date fields are cut to {@link PERIOD_FIELDS_PER_SOURCE}, its own fields
+ * only. Pure.
  */
 export function limitPicks(
    ranked: readonly RankedSource[],
@@ -97,40 +86,24 @@ export function limitPicks(
 ): RankedSource[] {
    const mine = (r: RankedSource, keys: readonly string[]) =>
       keys.filter((k) => fieldOf(k)?.sourceKey === r.source);
-   // The first served card: the first source with a field placed on its
-   // own card for a target of the Call.
-   const first = ranked.findIndex((r) =>
-      r.picks.some(
-         (p) => p.target !== PERIOD_TARGET && mine(r, p.keys).length > 0,
-      ),
-   );
-   const perTarget = new Map<number, number>();
-   return ranked.map((r, i) => ({
+   return ranked.map((r) => ({
       ...r,
       picks: [...r.picks]
          .sort((a, b) => a.target - b.target)
-         .map((p) => {
-            const keys = mine(r, p.keys);
-            if (p.target === PERIOD_TARGET) {
-               return {
-                  ...p,
-                  keys: keys
-                     .filter((k) => !fieldOf(k)?.joined)
-                     .slice(0, PERIOD_FIELDS_PER_SOURCE),
-               };
-            }
-            const cut =
-               i === first ? keys : keys.slice(0, FIELDS_PER_PICK_AFTER_FIRST);
-            const used = perTarget.get(p.target) ?? 0;
-            const kept = cut.slice(0, Math.max(0, FIELDS_PER_TARGET - used));
-            perTarget.set(p.target, used + kept.length);
-            return { ...p, keys: kept };
-         }),
+         .map((p) => ({
+            ...p,
+            keys:
+               p.target === PERIOD_TARGET
+                  ? mine(r, p.keys)
+                       .filter((k) => !fieldOf(k)?.joined)
+                       .slice(0, PERIOD_FIELDS_PER_SOURCE)
+                  : mine(r, p.keys),
+         })),
    }));
 }
 
 /** Most date fields one source returns for a period the question names. */
-export const PERIOD_FIELDS_PER_SOURCE = 1;
+const PERIOD_FIELDS_PER_SOURCE = 1;
 /** The mark on a date field returned for a period the question names. */
 export const PERIOD_FIELD_REASON =
    "A date or time field of this source, returned because the question names a period.";
@@ -145,7 +118,7 @@ const GATED_LOOKUP_LIMIT = 2_000;
 const GATED_LOOKUP_TIMEOUT_MS = 8_000;
 
 /** Box 6's answer, before paging. */
-export interface Formatted {
+interface Formatted {
    /** Every card, in box 5's order. */
    sources: SourceCard[];
    clusters: unknown[];
@@ -177,7 +150,7 @@ function entityAt(node: CatalogNode, modelPath: string) {
  * The sentence a field reached through a join carries. No article depends
  * on the source's name ("a row of order_items", never "a order_items row").
  */
-export function populationNote(home: string, path: string): string {
+function populationNote(home: string, path: string): string {
    return `Reached from ${home} through ${path}, a left join: a row of ${home} with no match keeps a null here, so grouping or counting by it follows ${home}'s rows.`;
 }
 
@@ -311,10 +284,11 @@ export async function format(args: FormatArgs): Promise<Formatted> {
    const clusters: unknown[] = [];
    const covers: number[][] = [];
    const answered = new Set<number>();
-   const limited = limitPicks(ranked, (key) => {
+   const picked = (key: string) => {
       const f = fieldOf(index.catalog, key);
       return f && { sourceKey: f.sourceKey, joined: f.joinPath !== undefined };
-   });
+   };
+   const limited = limitPicks(ranked, picked);
    // By target: the picked fields an example value could not be checked
    // against (their values are not in the index).
    const uncheckedExamples = new Map<number, string[]>();
@@ -531,7 +505,7 @@ export async function format(args: FormatArgs): Promise<Formatted> {
  * sources its own search found. Box 5 asks no pick call about them; every
  * one of them that box 6 serves is a result of the target, in served order.
  */
-export function sourceTargetHits(
+function sourceTargetHits(
    index: FcjIndex,
    grouped: Grouped,
    targets: readonly Target[],
@@ -575,10 +549,7 @@ function matchedValuesFor(
  * checked against fields picked for it: fields whose values are not in the
  * index (not tagged #(index), or read under an access gate).
  */
-export function uncheckedExamplesWarning(
-   target: Target,
-   field: string,
-): string {
+function uncheckedExamplesWarning(target: Target, field: string): string {
    const examples = (target.exampleValues ?? []).map((v) => JSON.stringify(v));
    const list =
       examples.length === 1

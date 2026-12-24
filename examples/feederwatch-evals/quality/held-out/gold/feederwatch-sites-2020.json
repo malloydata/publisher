@@ -17,5 +17,108 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-08",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:37:53Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "b1b2bf7d642b4ec7",
+  "query": "run: observations -> { where: season = 2020; aggregate: site_count }\n-> { select: `value` is `site_count` }",
+  "costUsd": 0.19610719999999998,
+  "verdict": "confirmed",
+  "why": "Season 2020 is the 2020-21 season under the stated definition. Its 17,893 distinct sites hold up when recounted by date range instead of the season field, and the per-country counts add up to the same total, with no null, blank or variant site ids.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { group_by: season, season_label; aggregate: first_date is min(observation_date), last_date is max(observation_date), n is count(), site_count, null_sites is count() { where: site_id is null }; order_by: season }",
+    "shows": "Season 2020 is labelled 2020-21 and runs from 2020-11-07 to 2021-04-30, with 2,940,981 valid rows, no null site ids and 17,893 sites.",
+    "rows": [
+     {
+      "season": 2020,
+      "season_label": "2020-21",
+      "first_date": "2020-11-07T00:00:00.000Z",
+      "last_date": "2021-04-30T00:00:00.000Z",
+      "n": 2940981,
+      "site_count": 17893,
+      "null_sites": 0
+     },
+     {
+      "season": 2021,
+      "season_label": "2021-22",
+      "first_date": "2021-11-12T00:00:00.000Z",
+      "last_date": "2022-10-31T00:00:00.000Z",
+      "n": 2635275,
+      "site_count": 16319,
+      "null_sites": 0
+     },
+     {
+      "season": 2022,
+      "season_label": "2022-23",
+      "first_date": "2022-11-01T00:00:00.000Z",
+      "last_date": "2023-04-29T00:00:00.000Z",
+      "n": 2842952,
+      "site_count": 18273,
+      "null_sites": 0
+     },
+     {
+      "season": 2023,
+      "season_label": "2023-24",
+      "first_date": "2023-11-01T00:00:00.000Z",
+      "last_date": "2024-04-29T00:00:00.000Z",
+      "n": 2566366,
+      "site_count": 17185,
+      "null_sites": 0
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: observation_date >= @2020-10-01 and observation_date < @2021-07-01; group_by: site_id, latitude, longitude; aggregate: n is count() } -> { group_by: site_id; aggregate: locs is count(), n is n.sum() } -> { aggregate: sites is count(), rows_total is n.sum(), multi_loc is count() { where: locs > 1 }, blank_sites is count() { where: trim(site_id) = \"\" or site_id is null }, trimmed is count(upper(trim(site_id))) }",
+    "shows": "Selecting by observation date (October 2020 to June 2021) instead of season gives the same 2,940,981 rows and 17,893 sites, with no blank ids, no ids that merge after trimming or changing case, and no id with more than one coordinate.",
+    "rows": [
+     {
+      "sites": 17893,
+      "rows_total": 2940981,
+      "multi_loc": 0,
+      "blank_sites": 0,
+      "trimmed": 17893
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations extend { dimension: coord is concat(latitude::string, \"/\", longitude::string) } -> { where: season = 2020; group_by: country; aggregate: site_count, coords is count(coord), checklists is checklist_count; order_by: country }",
+    "shows": "The site counts by country (CA 3,044, PM 1, US 14,841, XX 7) add up to 17,893, so no site is counted under two countries.",
+    "rows": [
+     {
+      "country": "CA",
+      "site_count": 3044,
+      "coords": 3032,
+      "checklists": 45347
+     },
+     {
+      "country": "PM",
+      "site_count": 1,
+      "coords": 1,
+      "checklists": 21
+     },
+     {
+      "country": "US",
+      "site_count": 14841,
+      "coords": 14776,
+      "checklists": 207706
+     },
+     {
+      "country": "XX",
+      "site_count": 7,
+      "coords": 7,
+      "checklists": 93
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

@@ -2,7 +2,7 @@
 """Tests for serve.py: when it seeds the store, and how it warms retrieval.
 
 `--init` used to be passed on every start. It sets `force=true` on
-`initializeSchema`, whose `dropAllTables` list includes `entity_embeddings`, so
+`initializeSchema`, whose `dropAllTables` list included the retrieval index, so
 each restart wiped the semantic retrieval index. The sync that rebuilds it is
 lazy and non-blocking, so `get_context` calls arriving during the rebuild fall
 back to lexical retrieval without recording that they did -- a measurement
@@ -453,7 +453,7 @@ class Roles(unittest.TestCase):
         """Every search number of two paid runs was measured with no chat model configured, and nothing told
         the person who started the server. The harness does not refuse: it says it, where a person will see."""
         note = serve.picker_note({}, None)
-        self.assertEqual(note, "  ! get_context is serving each target's top 2 measures and top 5 dimensions: no model "
+        self.assertEqual(note, "  ! get_context is serving each target's top 3 measures and top 5 dimensions: no model "
                                "picks. Set PUBLISHER_RETRIEVAL_LLM_PROVIDER, _MODEL and _API_KEY to turn the picker on.")
         self.assertIsNone(serve.picker_note({"PUBLISHER_RETRIEVAL_LLM_PROVIDER": "anthropic"}, None))
         # The config file can name the model too (`retrieval.llm`).
@@ -524,6 +524,25 @@ class Roles(unittest.TestCase):
             self.assertTrue(serve.listening(s.getsockname()[1]))
         finally:
             s.close()
+
+    def test_listening_sees_a_server_on_the_other_loopback_address_only(self):
+        import socket
+        s = socket.socket(socket.AF_INET6)
+        self.addCleanup(s.close)
+        try:
+            s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            s.bind(("::1", 0))
+        except OSError:
+            self.skipTest("no IPv6 loopback here")
+        s.listen()
+        self.assertTrue(serve.listening(s.getsockname()[1]))
+
+    def test_the_address_the_server_would_bind_is_tried_too(self):
+        with mock.patch.dict(os.environ, {"PUBLISHER_HOST": "0.0.0.0", "PUBLISHER_MCP_HOST": "192.0.2.7"}), \
+                mock.patch.object(serve.socket, "create_connection", side_effect=OSError) as tried:
+            self.assertFalse(serve.listening(4999))
+        self.assertEqual([c.args[0] for c in tried.call_args_list],
+                         [("127.0.0.1", 4999), ("::1", 4999), ("192.0.2.7", 4999)])
 
     def test_a_relative_publisher_dir_is_resolved_before_use(self):
         root = pathlib.Path(tempfile.mkdtemp(prefix="serve-root-"))
@@ -605,18 +624,25 @@ class Roles(unittest.TestCase):
 
 
 class WatchNote(unittest.TestCase):
-    """--watch-env mounts in place only on a start that seeds the store."""
+    """Before 0.28.0, --watch-env mounts in place only on a start that seeds the store."""
 
-    def test_a_preserved_root_is_warned(self):
-        note = serve.watch_note("evals", seed=False)
+    OLD = "0.27.0"
+
+    def test_a_preserved_root_is_warned_on_an_older_release(self):
+        note = serve.watch_note("evals", seed=False, version=self.OLD)
         self.assertIn("--reinit", note)
         self.assertIn("immutable version", note)
 
+    def test_from_0_28_a_preserved_root_is_not(self):
+        """0.28.0 serves a watched package from its source on any boot."""
+        self.assertIsNone(serve.watch_note("evals", seed=False))
+        self.assertIsNone(serve.watch_note("evals", seed=False, version="0.28.0"))
+
     def test_a_seeding_start_is_not(self):
-        self.assertIsNone(serve.watch_note("evals", seed=True))
+        self.assertIsNone(serve.watch_note("evals", seed=True, version=self.OLD))
 
     def test_no_watch_env_is_not(self):
-        self.assertIsNone(serve.watch_note(None, seed=False))
+        self.assertIsNone(serve.watch_note(None, seed=False, version=self.OLD))
 
     def test_a_root_first_served_watching_gets_no_warning(self):
         """Paid run 9b: the warning told a conductor to pass --reinit on a root whose package was already
@@ -626,11 +652,11 @@ class WatchNote(unittest.TestCase):
         src.mkdir()
         env = root / "publisher_data" / "evals"
         env.mkdir(parents=True)
-        self.assertIsNotNone(serve.watch_note("evals", seed=False, root=root))  # no package yet
+        self.assertIsNotNone(serve.watch_note("evals", seed=False, root=root, version=self.OLD))  # no package yet
         (env / "pkg").symlink_to(src)
-        self.assertIsNone(serve.watch_note("evals", seed=False, root=root))
+        self.assertIsNone(serve.watch_note("evals", seed=False, root=root, version=self.OLD))
         (env / "copied").mkdir()
-        self.assertIsNotNone(serve.watch_note("evals", seed=False, root=root))
+        self.assertIsNotNone(serve.watch_note("evals", seed=False, root=root, version=self.OLD))
 
 
 class WarmByDefault(unittest.TestCase):

@@ -31,7 +31,7 @@
  *   it is imported.
  * - **Qualifying measures.** The measure grammar (rollup_measure_grammar.ts)
  *   over the measure's own text, checked against the compiled expression
- *   (governance/ir/measure_aggregates.ts): the leaves must be exactly the
+ *   (model/ir/measure_aggregates.ts): the leaves must be exactly the
  *   aggregates the compiler computes, or the measure is not stored. The text
  *   is read because the build re-emits each leaf as Malloy text, which the
  *   compiled IR cannot give back. A join-level aggregate is stored only when
@@ -71,18 +71,18 @@
  * on the serve side.
  *
  * Pure apart from the IR reads, which go through the source map (its join
- * readers are `governance/ir/source_graph.ts`'s single walk).
+ * readers are `model/ir/source_graph.ts`'s single walk).
  */
 
-import { mkSourceID, parseSourceID } from "../../source_identity";
+import { mkSourceID, parseSourceID } from "../../core/source_identity";
 import { refusalKey, type RollupRefusal } from "./refusal";
 import { keyCheckPipeline } from "../text/key_check_text";
 import {
    primaryKeyOf,
    recordedTimezoneOf,
    timezoneOf,
-} from "../../governance/ir/compiled_model";
-import type { ModelDef, SourceDef } from "@malloydata/malloy";
+} from "../../model/ir/compiled_model";
+import type { DocumentLocation, ModelDef, SourceDef } from "@malloydata/malloy";
 import { tableKeepsGates } from "../domain/gate_policy";
 import {
    gateKindName,
@@ -92,24 +92,27 @@ import {
 } from "../domain/gate_refusal";
 import { byReadCost } from "../domain/read_cost";
 import { basePersistNamespace } from "./rollup_base";
-import { rowFilterOnComposite } from "../../composite_row_filter";
-import { collectEntryPointGates } from "../../gate_classification";
-import { rowFilterFieldsRedefined } from "../../filter_binding_guard";
-import { createHash } from "node:crypto";
-import { ownLevelNotes, type AnnotationNote } from "../../annotations";
+import { rowFilterOnComposite } from "../../governance/composite_row_filter";
+import { collectEntryPointGates } from "../../governance/gate_classification";
+import { rowFilterFieldsRedefined } from "../../governance/filter_binding_guard";
+import {
+   ownLevelNotes,
+   type AnnotationNote,
+} from "../../core/annotations/annotations";
 import {
    declaredFieldNotes,
    declaredNotes,
    type NotedSourceDef,
    type SourceScope,
-} from "../../governance/ir/declared_notes";
+} from "../../model/ir/declared_notes";
 import {
    AUTHORIZE_ROUTE,
    canonicalAuthorizeRoute,
-} from "../../authorize_routes";
-import { stripMalloyCommentsAndLiterals } from "../../malloy_lexer_core";
+} from "../../governance/authorize_routes";
+import { stripMalloyCommentsAndLiterals } from "../../core/malloy_lexer_core";
 import {
    ROLLUP_INVALID_CODE,
+   ROLLUP_MULTI_DECLARATION_CODE,
    ROLLUP_RETIRED_KEY_CODE,
    noteOnlyDeletes,
    routeDeclarations,
@@ -117,7 +120,7 @@ import {
    unreadRouteKeys,
    writesPath,
    type RefusalKey,
-} from "../../annotation_reader";
+} from "../../core/annotations/annotation_reader";
 import type { RefusedReason } from "../domain/types";
 import {
    boundInvocationReason,
@@ -134,7 +137,7 @@ import {
    mergeRollupFreshness,
    readFreshnessGroup,
 } from "./freshness_declaration";
-import { malloyIdentifiers } from "../../query_text";
+import { malloyIdentifiers } from "../../core/query_text";
 import {
    classifyWhereTerms,
    currentTimeFields,
@@ -147,7 +150,7 @@ import { readRollupContainer } from "./rollup_container";
 import {
    measureAggregates,
    type MeasureAggregate,
-} from "../../governance/ir/measure_aggregates";
+} from "../../model/ir/measure_aggregates";
 import {
    decomposeMeasure,
    isMeasureRefusal,
@@ -178,9 +181,10 @@ import type { SourceMap, SourceNode } from "../text/source_map";
 import {
    filterJoinReads,
    joinedSourceReads,
-} from "../../governance/ir/source_graph";
+} from "../../model/ir/source_graph";
 import { fieldNotes } from "../text/field_notes";
 import { grainColumnOf, grainPathOf } from "../domain/rollup_grain";
+import { sha256Hex, short } from "../../address/digest";
 
 /** The route `#(rollup)` is on. */
 const ROLLUP_ROUTE = "rollup";
@@ -512,6 +516,15 @@ function readDeclaration(
          "has a grain=[…] that names nothing, or holds something other than quoted dimension names",
       );
    }
+   // A dimension listed twice stores nothing more.
+   const listed = (grain as string[]).map((g) => g.trim());
+   const twice = listed.find((g, i) => listed.indexOf(g) !== i);
+   if (twice !== undefined) {
+      return refuse(
+         ROLLUP_INVALID_CODE,
+         `lists "${twice}" twice in grain=[…]; list each dimension once`,
+      );
+   }
    if (emptyStorageOf(tag)) {
       return refuse(
          ROLLUP_INVALID_CODE,
@@ -553,12 +566,9 @@ function byCodepoint(a: string, b: string): number {
    return a < b ? -1 : a > b ? 1 : 0;
 }
 
-/** A short digest, for names. */
+/** A short digest, for names: its own NUL framing, kept, since it names a table. */
 function digest(parts: readonly string[]): string {
-   return createHash("sha256")
-      .update(parts.join("\u0000"))
-      .digest("hex")
-      .slice(0, 8);
+   return short(sha256Hex(parts.join("\u0000")), 8);
 }
 
 /** How much of the grain goes in the readable part of the name. */
@@ -748,10 +758,33 @@ function rollupDeclarationsOf(
          refused.push(notAMeasure(name, sourceName));
          continue;
       }
+      // Each grain once per measure: a second line at a grain already
+      // declared builds the same table again.
+      const grains = new Map<string, DocumentLocation | undefined>();
       for (const declaration of routeDeclarations(notes, ROLLUP_ROUTE)) {
          const read = readDeclaration(declaration, name, sourceName);
-         if ("outcome" in read) refused.push(read);
-         else declarations.push(placed(read));
+         if ("outcome" in read) {
+            refused.push(read);
+            continue;
+         }
+         const at = (
+            declaration.find((note) => !noteOnlyDeletes(note.text)) ??
+            declaration[0]
+         )?.at;
+         // Two lines at one grain placed apart (`name=`) are two tables.
+         const grainKey = JSON.stringify([
+            read.grain,
+            read.namespace ?? "",
+            read.authorTableName ?? "",
+         ]);
+         if (grains.has(grainKey)) {
+            refused.push(
+               repeatedGrain(read, sourceName, at, grains.get(grainKey)),
+            );
+            continue;
+         }
+         grains.set(grainKey, at);
+         declarations.push(placed(read));
       }
    }
    // A source-level declaration names no measure.
@@ -761,6 +794,27 @@ function rollupDeclarationsOf(
       }
    }
    return { declarations, refused };
+}
+
+/** A second `#(rollup)` line on one measure at the grain of `first`. */
+function repeatedGrain(
+   repeated: Declaration,
+   sourceName: string,
+   at: DocumentLocation | undefined,
+   firstAt: DocumentLocation | undefined,
+): RollupRefusal {
+   const line = firstAt ? ` on line ${firstAt.range.start.line + 1}` : "";
+   return {
+      kind: "rollup",
+      outcome: { malformed: ROLLUP_MULTI_DECLARATION_CODE },
+      reason:
+         `#(rollup) on measure "${repeated.measure}" of source "${sourceName}" ` +
+         `repeats the grain [${repeated.grain.join(", ")}] declared${line}; ` +
+         `remove one of the two lines`,
+      sourceName,
+      measure: repeated.measure,
+      ...(at ? { at } : {}),
+   };
 }
 
 /**

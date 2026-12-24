@@ -20,14 +20,16 @@
  * themselves; here it is one source with three model paths.
  */
 
-import { mkSourceID, parseSourceID } from "../../service/source_identity";
+import { mkSourceID, parseSourceID } from "../../service/core/source_identity";
 import { isSourceDef, type ModelDef } from "@malloydata/malloy";
-import { createHash } from "crypto";
-import { isIndexNote, marksSecure } from "../../service/annotation_reader";
-import { indexPolicyOf } from "../../service/index_note";
+import {
+   isIndexNote,
+   marksSecure,
+} from "../../service/core/annotations/annotation_reader";
+import { indexPolicyOf } from "../../service/core/annotations/index_note";
 import type { Relationship } from "@malloydata/malloy-interfaces";
 import { compareText as comparePaths } from "../../compare_text";
-import { forEachFieldPath } from "../../service/governance/ir/array_query";
+import { forEachFieldPath } from "../../service/model/ir/array_query";
 import {
    collectRecordMembers,
    entityDocs,
@@ -50,7 +52,8 @@ import {
 import {
    accessFilterTerms,
    isUnconditionalDenyAuthorize,
-} from "../../service/entities/access_gates";
+} from "../../service/governance/access_gates";
+import { sha256Hex } from "../../service/address/digest";
 
 type NodeKind = Entity["kind"];
 
@@ -251,7 +254,7 @@ export interface Catalog {
 }
 
 /** The part of a compiled model the catalog reads. */
-export interface CatalogModel {
+interface CatalogModel {
    modelPath: string;
    modelDef?: ModelDef;
    /** The model's SourceInfo list, for `#(index)` tags and view outputs. */
@@ -1420,7 +1423,8 @@ export function readDefinitionOf(
             : kept;
       },
    );
-   return createHash("sha256").update(text, "utf8").digest("hex");
+   // Its own JSON, kept: a stored value read's key, its replacer scrubbing what moves on every compile.
+   return sha256Hex(text);
 }
 
 const SCALAR_GIVEN_TYPES = new Set([
@@ -1483,7 +1487,7 @@ export function partitionKeyOf(
 const GIVEN_IN_TEXT = /\$([A-Za-z_][A-Za-z0-9_]*)/g;
 
 /** See {@link CatalogSource.readGivens}. */
-export function readGivensOf(
+function readGivensOf(
    modelDef: ModelDef | undefined,
    name: string,
 ): string[] | undefined {

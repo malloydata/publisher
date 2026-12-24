@@ -10,57 +10,33 @@ import "candidates.malloy"
 import "checks.malloy"
 import "search.malloy"
 
-#(doc) Each stored Routes value: the routes of a workload's questions on one Subject (a model version), and when it was stored.
-source: routes_stored is route -> {
-  group_by: routes_id, subject_id
-  aggregate: stored_at is max(`at`)
+#(doc) The Scorecard the workflow made of each answer run it named, as stored on the run's row: `scorecard_id` (measure_rules.run_scorecard: the first of its Measurement's; one box.py made later is its own) and `routes_id`, the Routes value its page reads (pin_rules.routes_read: the one Score read when the record holds it, else the newest stored for the same Subject whose questions and goldens are the ones scored; none otherwise).
+source: answer_scorecard is measurement extend {
+  join_one: sc is scorecard on sc.scorecard_id = scorecard_id
+} -> {
+  where: sc.instrument = 'answer'
+  select: scorecard_id, measurement_id, named_run is run_id, routes_id
 } extend {
-  primary_key: routes_id
+  primary_key: scorecard_id
 }
 
-#(doc) The newest Routes value stored for each Subject: the routes of that model version as the record last holds them.
-source: subject_routes is routes_stored -> {
-  group_by: subject_id, routes_id, stored_at
-  calculate: nth is row_number() { partition_by: subject_id; order_by: stored_at desc, routes_id asc }
-} -> {
-  where: nth = 1
-  select: subject_id, routes_id
-} extend {
-  primary_key: subject_id
-}
-
-#(doc) The Scorecard the workflow made of each Measurement it named: its first. A Scorecard box.py made of it later is its own. `routes_id` is the Routes value Score read when the record holds its rows. When it does not (an answer run scored from the set's routes files, whose Routes value was never stored), it is the newest Routes value stored for the same Subject: the same model version's routes, so a page never says a question has no route when the record holds one.
-source: answer_scorecard is scorecard extend {
-  join_one: m is measurement on m.measurement_id = measurement_id
-  join_one: rs is routes_stored on rs.routes_id = routes_id
-  join_one: sr is subject_routes on sr.subject_id = subject_id
-} -> {
-  where: instrument = 'answer' and m.run_id != m.measurement_id
-  group_by: scorecard_id, measurement_id, `at`, named_run is m.run_id,
-    routes_id is pick routes_id when rs.routes_id is not null else sr.routes_id ?? routes_id
-  calculate: nth is row_number() { partition_by: measurement_id; order_by: `at` asc, scorecard_id asc }
-} -> {
-  where: nth = 1
-  select: scorecard_id, measurement_id, named_run, routes_id
-}
-
-#(doc) One row per answer of a measurement the workflow named: its verdict, as a person's override corrected it (record.py answer_override: the person's outcome replaces the judge's, and its scorer reads `person`; the judge's own outcome stays beside it), and what the answerer did. The tries are separate runs, so `attempt` is 0. `try_outcome` is the try's outcome (score_rules.TRY_OUTCOMES, by name: the person's when the override states one), `wrong_tag` how a wrong one was wrong, `route_check` whether its final query took one of the golden's routes, `stale_routes` that it was right and search returned what its query read while the routes said search missed, and `routes_id` the routes Score read, or the same model version's stored routes when the record does not hold those (answer_scorecard).
+#(doc) One row per answer of a measurement the workflow named: its verdict, as a person's override corrected it (the stored outcome_now and overridden_by, score_rules.outcome_now: the person's outcome replaces the judge's, and its scorer reads `person`; the judge's own outcome stays beside it), and what the answerer did. The tries are separate runs, so `attempt` is 0. `try_outcome` is the try's outcome (score_rules.TRY_OUTCOMES, by name: the person's when the override states one), `wrong_tag` how a wrong one was wrong, `route_check` whether its final query took one of the golden's routes, `stale_routes` that it was right and search returned what its query read while the routes said search missed, and `routes_id` the routes Score read, or the same model version's stored routes when the record does not hold those (answer_scorecard).
 source: answer is verdict extend {
   join_one: s is answer_scorecard on s.scorecard_id = scorecard_id
   join_one: m is measurement on m.run_id = s.named_run
   join_one: i is measurement_item on i.run_id = s.named_run and i.qid = qid
-  join_one: o is answer_override on o.run_id = s.named_run and o.qid = qid and o.attempt = 0
+  join_one: o is workflow_event -> { where: from_table = 'answer_override'; select: * } on o.run_id = s.named_run and o.qid = qid and o.attempt = 0
 } -> {
   where: s.scorecard_id is not null
   select:
     `key` is concat(s.named_run, '|', qid, '|0'), run_id is s.named_run, workflow_run_id is m.workflow_run_id,
     target is m.target, qid, attempt is 0, split, verdict is judge_verdict,
-    outcome_code is o.outcome ?? outcome,
+    outcome_code is outcome_now,
     passed is
       pick o.outcome = 'pass' when o.outcome is not null
       pick null when counts = false
-      pick true when outcome = 'pass'
-      pick false when outcome = 'fail'
+      pick true when outcome_now = 'pass'
+      pick false when outcome_now = 'fail'
       else null,
     golden_revision, doubted is (flags ?? '') ~ '%doubted%', no_golden, final_query is i.final_query,
     answer_text is i.answer_text, judge_reason, `seconds` is i.`seconds`, turns is i.turns, tool_calls is i.tool_calls,
@@ -71,10 +47,10 @@ source: answer is verdict extend {
     retrieval, retrieval_recall, retrieval_recall_exact, retrieval_needed, retrieval_found, model_gap,
     // the one search measure, read off this answer's own calls (search.malloy, search_tries)
     search_outcome is search_outcome ?? '', search_source, search_rank, search_missing, search_ranked_by, search_picked_by,
-    searches, listings,
+    searches, listings, first_call_complete,
     scorer is pick 'person' when o.outcome is not null else scorer ?? '', judge_votes, judge_agree, counts,
     search_group is o.search_group ?? search_group,
-    judge_outcome is outcome, overridden_by is o.reviewer, override_reason is o.reason,
+    judge_outcome is outcome, overridden_by, override_reason is o.reason,
     try_outcome is pick o.try_outcome when (o.try_outcome ?? '') != '' else try_outcome ?? '',
     wrong_tag is pick o.wrong_tag ?? '' when (o.try_outcome ?? '') != '' else wrong_tag ?? '',
     route_check is route_check ?? '', stale_routes is stale_routes ?? false, routes_id is s.routes_id ?? ''
@@ -178,7 +154,7 @@ source: answers is answer extend {
       tool_calls, input_tokens, output_tokens, entities_required, entities_delivered, retrieval_state, recall,
       entities_needed, entities_found, retrieval_group, scorer, judge_votes, judge_agree, try_outcome, wrong_tag,
       route_check, stale_routes, model_version, search_outcome, search_source, search_rank, search_missing,
-      search_ranked_by, search_picked_by, searches, listings
+      search_ranked_by, search_picked_by, searches, listings, first_call_complete
   }
   #(doc) One measurement's answers that were not right, filtered by run_id, each with the judge's reason: the Quality page's "why not all of them".
   view: misses is {
@@ -330,10 +306,11 @@ source: retrieval_points is retrieval_point_rows extend {
 }
 
 #(doc) Each need of an answer: an entity its golden needs, whether search delivered it and how, and why not. Read from the needs Score stored with the answer's Scorecard (search_rows.py's rules).
-source: retrieval_needs is search_need extend {
+source: retrieval_needs is search_try extend {
   join_one: s is answer_scorecard on s.scorecard_id = scorecard_id
   join_one: m is measurement on m.run_id = s.named_run
 } -> {
+  where: from_table = 'search_need'
   where: s.scorecard_id is not null
   select: `key` is concat(s.named_run, '|', qid, '|0|', need), run_id is s.named_run,
     workflow_run_id is m.workflow_run_id, target is m.target, qid, attempt is 0, need, kind, found, delivery,
@@ -384,7 +361,8 @@ source: answer_routes is answer extend {
 }
 
 #(doc) Each query an answer ran, in order (Measure's query_run rows, measure_rules.query_record): the source it entered, the view it ran, the joins it went through and the fields it read, whether it failed, and whether it is the answer's final query. `known` is false when the server could not say what the query read.
-source: answer_queries is query_run extend {
+source: answer_queries is call extend {
+  where: from_table = 'query_run'
   dimension: answer_key is concat(run_id, '|', qid, '|0')
   #(doc) One answer's queries, filtered by answer_key.
   view: of_answer is {
@@ -421,6 +399,10 @@ source: run_subject is measurement -> {
 
 #(doc) What was found without scoring an answer's value. An agent's read of the model before any answer run (instrument `model_reader`): two definitions or two descriptions of one thing, a default that is not stated, a wrong route left reachable, a description that teaches something that fails. And what a script flagged from an answer run's record alone (instrument `answer`, code `STALE-ROUTES`, diagnose_answer.CAUSES): routes of a golden that are stale on that model version. No other finding of an answer run is here: a flip or an unstable question is not a stale route. Each has its failure group (`failure_group`, diagnose_rules.FAILURE_GROUPS), who owns the fix, the fields it names (`need`) and, in `items_json`, what a script checked of the agent's claim.
 source: model_findings is finding extend {
+  where: from_table = 'finding'
+  // `run_id` is an issue's (the diagnose agent's Finding); a script's Finding names its answer run below, as
+  // `answer_run_id`. The views still call it run_id.
+  except: run_id
   // Of an answer run's findings only the stale routes: a flip and an unstable question are findings of the
   // answer instrument too, with pages of their own, and neither says a route is stale.
   where: instrument = 'model_reader' or (instrument = 'answer' and code = 'STALE-ROUTES')
@@ -431,11 +413,11 @@ source: model_findings is finding extend {
     #(doc) The model version it was read on (the package's content hash); empty for a finding of an answer run.
     model_version is s.content_hash ?? ''
     #(doc) The answer measurement a script read it from; null for a read of the model.
-    run_id is m.run_id
+    answer_run_id is m.run_id
   #(doc) Every such finding of a target, newest first.
   view: every is {
     select: finding_id, instrument, code, owner, failure_group, cause, need, qids, items, items_json,
-      workflow_run_id, run_id, model_version, `at`
+      workflow_run_id, run_id is answer_run_id, model_version, `at`
     order_by: `at` desc, finding_id
     limit: 500
   }
@@ -446,7 +428,7 @@ source: run_model_findings is model_findings extend {
   join_many: rs is run_subject on rs.subject_id = subject_id
 } -> {
   group_by: finding_id, in_run is workflow_run_id ?? rs.workflow_run_id, target, instrument, code, owner,
-    failure_group, cause, need, qids, items, items_json, run_id, model_version, found_at is `at`
+    failure_group, cause, need, qids, items, items_json, run_id is answer_run_id, model_version, found_at is `at`
 } -> {
   where: in_run is not null
   select: finding_id, workflow_run_id is in_run, target, instrument, code, owner, failure_group, cause, need,
@@ -464,21 +446,28 @@ source: run_model_findings is model_findings extend {
 }
 
 #(doc) A finding, one row per question it names (the run's findings.jsonl): its code, owner and component. issue_key names the same gap from run to run.
-source: issues is issue extend {
+source: issues is finding_item extend {
+  join_one: i is finding on i.finding_id = finding_id
+} -> {
+  where: i.from_table = 'issue'
+  select: `key`, target, workflow_run_id, run_id is i.run_id, issue_id is finding_id, qid, seq, code is i.code,
+    owner is i.owner, component is i.component, issue_key is i.issue_key, subject is i.subject, kind is i.kind,
+    status is i.status, failure_group is i.failure_group
+} extend {
   primary_key: `key`
   measure:
     issue_count is count(issue_id)
     question_count is count(qid)
   #(doc) One measurement's diagnosis, filtered by run_id: each issue and the questions it explains.
   view: by_issue is {
-    select: issue_id, qid, code, owner, component
+    select: issue_id, qid, code, owner, component, subject, failure_group, run_id
     order_by: issue_id, qid
     limit: 2000
   }
   #(doc) The issues that name one question, filtered by qid.
   view: by_question is {
     select: run_id, issue_id, code, owner, component
-    order_by: run_id
+    order_by: run_id, issue_id
     limit: 500
   }
 }
@@ -543,7 +532,7 @@ source: question_stability is answer extend {
   }
 }
 
-#(doc) Each question's tries on one model version (`model_key`: the package's content hash, else its version), over the full answer measurements that were not voided. Never a rerun of chosen questions: these are the tries of the model's checks. `tries` had an outcome (right, wrong, or left for a person by judges that were not sure), `right_tries` were right: the tries as the loop's own reading of a question counts them (changes.malloy check_question_tries).
+#(doc) Each question's tries on one model version (`model_key`: the package's content hash, else its version), over the full answer measurements that were not voided. Never a rerun of chosen questions: these are the tries of the model's checks. `tries` had an outcome (right, wrong, or left for a person by judges that were not sure), `right_tries` were right: the tries as the loop's own reading of a question counts them (compare_rules.check_reading).
 source: model_question_tries is answer extend {
   join_one: m is measurement_named on m.run_id = run_id
 } -> {
@@ -597,6 +586,7 @@ source: search_answers is search_items extend {
       right_every is count() { where: answers_right = 'every' }
       right_some is count() { where: answers_right = 'some' }
       right_none is count() { where: answers_right = 'none' }
+    order_by: run_id, status, lacks
     limit: 5000
   }
 }

@@ -31,7 +31,7 @@ import {
 import {
    fcjSettingsOf,
    type FcjSettings,
-} from "../../service/package_retrieval_settings";
+} from "../../service/package/package_retrieval_settings";
 import { skillsFor } from "./response";
 import { KINDS_BY_TARGET, type Target } from "./find";
 import {
@@ -40,7 +40,7 @@ import {
 } from "./declared_inputs";
 
 /** Box 1's answer when the Call may be searched. */
-export interface Authorized {
+interface Authorized {
    /** The package's model: its search index, read once here. */
    index: FcjIndex;
    /** The Call's targets, in the caller's order. */
@@ -58,7 +58,7 @@ export interface Authorized {
 }
 
 /** Box 1's answer when it may not: the response to send instead. */
-export interface Refused {
+interface Refused {
    refusal: SearchResult;
    /** The index is still being built: the normal cold path, not a refusal of the call. */
    indexing?: true;

@@ -24,10 +24,20 @@ import * as path from "path";
 import { Client } from "pg";
 import { logger } from "../../logger";
 import { RevisionConflictError } from "../revision";
-import { isRemoteCatalogFailure, StorageManager } from "../StorageManager";
+import { randomUUID } from "crypto";
+import {
+   failInterruptedMaterializations,
+   isRemoteCatalogFailure,
+   StorageManager,
+} from "../StorageManager";
+import { INTERRUPTED_RUN_ERROR } from "../DatabaseInterface";
+import { createRunLeasePolicy } from "../duckdb/run_lease";
 import { unusableStoreReason } from "../unusable_store";
 import { isConnectionFailure } from "./catalog_health";
-import { PostgresCatalogDriver } from "./PostgresCatalogDriver";
+import {
+   PostgresCatalogDriver,
+   StoreLockUnavailableError,
+} from "./PostgresCatalogDriver";
 import { readLedger } from "../migrations/runner";
 import { MIGRATIONS } from "../migrations/index";
 
@@ -117,15 +127,21 @@ describe.skipIf(!PG_URL)("the catalog on Postgres", () => {
       }
    }
 
-   function manager(): StorageManager {
+   function manager(
+      url = postgresUrl,
+      leases?: ConstructorParameters<typeof StorageManager>[1],
+   ): StorageManager {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "catalog-pg-"));
       dirs.push(dir);
-      const m = new StorageManager({
-         type: "duckdb",
-         duckdb: { path: path.join(dir, "publisher.db") },
-         postgresUrl,
-         catalogPingMs: 100,
-      });
+      const m = new StorageManager(
+         {
+            type: "duckdb",
+            duckdb: { path: path.join(dir, "publisher.db") },
+            postgresUrl: url,
+            catalogPingMs: 250,
+         },
+         leases,
+      );
       managers.push(m);
       return m;
    }
@@ -191,7 +207,6 @@ describe.skipIf(!PG_URL)("the catalog on Postgres", () => {
       await repo.createPackage({
          environmentId: env.id,
          name: "pkg",
-         manifestPath: "/tmp/env/pkg",
       });
       const run = await repo.createMaterialization(env.id, "pkg", "PENDING", {
          trigger: "scheduler",
@@ -210,6 +225,37 @@ describe.skipIf(!PG_URL)("the catalog on Postgres", () => {
          n: number | bigint;
       }>("SELECT count(*) AS n FROM environments WHERE name = ?", [env.name]);
       expect(Number(local[0].n)).toBe(0);
+   });
+
+   it("settles a run another boot left FAILED, keeping its metadata and marking it interrupted and retryable", async () => {
+      const m = manager();
+      await m.initialize();
+      const repo = m.getRepository();
+      const env = await repo.createEnvironment({
+         name: `swept_${Date.now()}`,
+         path: "/tmp/swept",
+      });
+      const run = await repo.createMaterialization(env.id, "pkg", "PENDING", {
+         trigger: "scheduler",
+         mode: "auto",
+      });
+
+      // The open sweep of a later boot, on this catalog.
+      const settled = await failInterruptedMaterializations(
+         m.getCatalogDriver(),
+         createRunLeasePolicy({ bootId: randomUUID() }),
+      );
+
+      expect(settled.map((r) => r.id)).toContain(run.id);
+      const swept = (await repo.getMaterializationById(run.id))!;
+      expect(swept.status).toBe("FAILED");
+      expect(swept.error).toBe(INTERRUPTED_RUN_ERROR);
+      expect(swept.metadata).toEqual({
+         trigger: "scheduler",
+         mode: "auto",
+         errorCode: "RUN_INTERRUPTED",
+         errorRetryable: true,
+      });
    });
 
    it("tells a second create of the same package as a duplicate, which the package sync then updates", async () => {
@@ -343,6 +389,202 @@ describe.skipIf(!PG_URL)("the catalog on Postgres", () => {
       } finally {
          warn.mockRestore();
       }
+   }, 30_000);
+
+   const LOCK_KEY = "hashtext('malloy-publisher:public')";
+   /** End the session that holds the store's lock, as a failover does. */
+   async function dropLockSession(c: Client): Promise<void> {
+      const { rows } = await c.query(
+         `SELECT pg_terminate_backend(l.pid) AS ended
+            FROM pg_locks l JOIN pg_database d ON d.oid = l.database
+           WHERE l.locktype = 'advisory' AND l.granted AND d.datname = $1`,
+         [database],
+      );
+      expect(rows).toEqual([{ ended: true }]);
+   }
+   const codes = (spy: { mock: { calls: unknown[] } }) =>
+      (spy.mock.calls as unknown[][]).map(
+         (call) => (call[1] as { code?: string } | undefined)?.code,
+      );
+   const newEnv = (m: StorageManager, name: string) =>
+      m.getRepository().createEnvironment({ name, path: "/tmp/lock" });
+
+   /**
+    * End the lock's session with another process already in line for the
+    * lock, so that one has it before the first can take it back. Returns
+    * what lets the lock go.
+    */
+   async function takeStore(): Promise<() => Promise<void>> {
+      const taker = new Client({ connectionString: postgresUrl });
+      taker.on("error", () => undefined);
+      await taker.connect();
+      const taking = taker.query(`SELECT pg_advisory_lock(${LOCK_KEY})`);
+      await admin(async (c) => {
+         for (let i = 0; i < 100; i++) {
+            const { rows } = await c.query(
+               `SELECT 1 FROM pg_locks l JOIN pg_database d ON d.oid = l.database
+                 WHERE l.locktype = 'advisory' AND NOT l.granted AND d.datname = $1`,
+               [database],
+            );
+            if (rows.length > 0) break;
+            await new Promise((r) => setTimeout(r, 50));
+         }
+         await dropLockSession(c);
+      });
+      await taking;
+      return () => taker.end();
+   }
+   /** The session holding the store's lock. */
+   const lockHolder = () =>
+      admin(
+         async (c) =>
+            (
+               await c.query(
+                  `SELECT l.pid FROM pg_locks l JOIN pg_database d ON d.oid = l.database
+                    WHERE l.locktype = 'advisory' AND l.granted AND d.datname = $1`,
+                  [database],
+               )
+            ).rows[0]?.pid as number | undefined,
+      );
+
+   it("writes on the session that holds the lock, and commits nothing of a transaction it drops under", async () => {
+      const driver = new PostgresCatalogDriver(postgresUrl);
+      try {
+         expect(await driver.holdStoreLock()).toBe(true);
+         driver.opened();
+         await driver.run("DROP TABLE IF EXISTS lock_writes");
+         await driver.run("CREATE TABLE lock_writes (id INTEGER)");
+         const insert = (id: number) =>
+            driver.all<{ pid: number }>(
+               "INSERT INTO lock_writes VALUES (?) RETURNING pg_backend_pid() AS pid",
+               [id],
+            );
+         expect((await insert(1))[0].pid).toBe((await lockHolder())!);
+         await expect(
+            driver.transaction(async (tx) => {
+               await tx.run("INSERT INTO lock_writes VALUES (2)");
+               await admin(dropLockSession);
+               await tx.run("INSERT INTO lock_writes VALUES (3)");
+            }),
+         ).rejects.toThrow();
+         expect((await insert(4))[0].pid).toBe((await lockHolder())!);
+         expect(
+            await driver.all("SELECT id FROM lock_writes ORDER BY id"),
+         ).toEqual([{ id: 1 }, { id: 4 }]);
+         await driver.run("DROP TABLE lock_writes");
+      } finally {
+         await driver.close();
+      }
+   }, 30_000);
+
+   it("before the boot has opened the store, waits for a process that took it instead of giving up", async () => {
+      const driver = new PostgresCatalogDriver(postgresUrl);
+      let told = 0;
+      driver.onTakenOver = () => told++;
+      try {
+         expect(await driver.holdStoreLock()).toBe(true);
+         const release = await takeStore();
+         const write = () =>
+            driver.run("CREATE TABLE IF NOT EXISTS boot_t (id INTEGER)");
+         try {
+            await expect(write()).rejects.toBeInstanceOf(
+               StoreLockUnavailableError,
+            );
+            expect(await driver.holdStoreLock()).toBe(false);
+         } finally {
+            await release();
+         }
+         for (let i = 0; i < 50 && !(await driver.holdStoreLock()); i++) {
+            await new Promise((r) => setTimeout(r, 50));
+         }
+         await write();
+         await driver.run("DROP TABLE boot_t");
+         expect(told).toBe(0);
+      } finally {
+         await driver.close();
+      }
+   }, 30_000);
+
+   it("takes the store's lock back when its session drops, before the next write", async () => {
+      const warn = spyOn(logger, "warn");
+      try {
+         const m = manager();
+         await m.initialize();
+         await admin(dropLockSession);
+         await until(() => codes(warn).includes("store_lock_lost"));
+         await newEnv(m, `retaken_${Date.now()}`);
+         expect(m.catalogReachable()).toBe(true);
+         // The lock is held again: no other process can open the store.
+         const other = new PostgresCatalogDriver(postgresUrl);
+         try {
+            expect(await other.holdStoreLock()).toBe(false);
+         } finally {
+            await other.close();
+         }
+      } finally {
+         warn.mockRestore();
+      }
+   }, 30_000);
+
+   it("takes the lock back from its own session the server still holds after the network stalled", async () => {
+      // A name of its own in the URL does not hide whose session it is.
+      const named = new URL(postgresUrl);
+      named.searchParams.set("application_name", "analytics");
+      const m = manager(named.toString());
+      await m.initialize();
+      proxy.stall();
+      // The ping finds the session dead, while the server still has it.
+      await until(() => !m.catalogReachable());
+      await until(() => m.catalogReachable());
+      await newEnv(m, `stalled_${Date.now()}`);
+   }, 30_000);
+
+   it("refuses writes for good, not ready, once another process took the store, and leaves its runs to it", async () => {
+      const first = manager();
+      let toldTakenOver = 0;
+      first.onStoreTakenOver(() => toldTakenOver++);
+      await first.initialize();
+      const env = await newEnv(first, `taken_${Date.now()}`);
+      const run = await first
+         .getRepository()
+         .createMaterialization(env.id, "pkg", "PENDING", {
+            trigger: "scheduler",
+         });
+
+      const release = await takeStore();
+      try {
+         await until(() => toldTakenOver > 0);
+      } finally {
+         await release();
+      }
+
+      const refused = "Another Publisher process holds this server's";
+      expect(first.catalogReachable()).toBe(false);
+      await expect(newEnv(first, "refused")).rejects.toThrow(refused);
+
+      // The second server, a process of its own to the runs' leases, opens the
+      // store and settles the first's run.
+      const second = manager(postgresUrl, {
+         policy: createRunLeasePolicy({ bootId: randomUUID() }),
+      });
+      await second.initialize();
+      const settled = await second
+         .getRepository()
+         .getMaterializationById(run.id);
+      expect(settled?.status).toBe("FAILED");
+      await expect(
+         first.getRepository().updateMaterialization(run.id, {
+            status: "MANIFEST_FILE_READY",
+         }),
+      ).rejects.toThrow(refused);
+
+      // The other stopping does not give the store back: what this process
+      // holds in memory is no longer what the store says.
+      await second.close();
+      await new Promise((r) => setTimeout(r, 500));
+      expect(first.catalogReachable()).toBe(false);
+      await expect(newEnv(first, "refused")).rejects.toThrow(refused);
+      expect(toldTakenOver).toBe(1);
    }, 30_000);
 
    it("--initialize-storage resets the Postgres catalog", async () => {

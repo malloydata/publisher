@@ -14,8 +14,8 @@ import score_retrieval
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from score_retrieval import (  # noqa: E402
-    MEASURED_GAPS, attribute, cascade, coverage_report_summary,
-    load_coverage_report, main, score_case, summarise,
+    MEASURED_GAPS, attribute, cascade, load_coverage_report, main,
+    score_case, summarise,
 )
 
 M_SALES = "measure:order_items:total_sales"
@@ -444,20 +444,6 @@ class MeasuredCoverage(unittest.TestCase):
                     {"qid": "a", "verdict": "MODELLED"},
                     {"qid": "b", "verdict": None}]}, fh)
             self.assertEqual(load_coverage_report(path), {"a": "MODELLED", "b": None})
-
-    def test_coverage_report_summary_records_what_run_json_needs(self):
-        # The file, the version, the judge, and decided-of-cases. Not the
-        # percentage: 4 of 49 decided is a sample size, not a coverage number.
-        with tempfile.TemporaryDirectory() as d:
-            path = os.path.join(d, "cov.json")
-            with open(path, "w") as fh:
-                json.dump({"version": "0.0.58", "agentModel": "sonnet",
-                           "cases": 49, "decided": 45, "MODELLED": 22,
-                           "coverage": 0.489, "cases_detail": []}, fh)
-            got = coverage_report_summary(path)
-        self.assertEqual(got, {"path": path, "version": "0.0.58",
-                               "agentModel": "sonnet", "decided": 45,
-                               "cases": 49})
 
 
 class Cascade(unittest.TestCase):

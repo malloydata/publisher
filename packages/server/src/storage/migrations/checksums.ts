@@ -63,6 +63,22 @@ export const MIGRATION_CHECKSUMS: Readonly<Record<string, string>> = {
       "c879a31ee036b8b74761ffd8f83cb1cdd1e284427d4b1086173085103f23ac29",
    "0028_settings_and_secrets":
       "6dd8548242cfd58401fd313f38864af157dfa7c4936a0b6d66f6a381466ad068",
+   "0029_versions_owner":
+      "fd6f14f6144f768d6db8ba467879df4d5c5f155c956ca611a83367414194c76f",
+   "0030_syncs":
+      "e7d918d88e7ea519b7b554e47fc003c085bf8e9ef08132320511196a07ab673a",
+   "0031_version_files":
+      "881afd1da9afed0eb715d9541091b437cbe996df923b0c6815a49fd26b9bd96e",
+   "0032_materialization_targets":
+      "463ac3c567c0b3b1803035acd37764cb6a2471d1b368ce32766bcdfdf309ad97",
+   "0033_empty_retired_tables":
+      "1bd9173e84dd3650c19dd5de7530c45f84a58b654a49469dde5dd8fefcc3a606",
+   "0034_materialization_host_fence":
+      "6ebe89a5781490ff441c6c75a3198b52165532a31d585228fa0e22c666b7f3af",
+   "0035_empty_retrieval_copies":
+      "b7790511bc4582fa8eb2d0e95e4ffadb2277dd03631d199837b9b981643660f7",
+   "0036_owner_and_run_columns":
+      "1f47e9624327b6e389ef1b4da78181dafcb6914c7f356b59e45c865f844187f5",
 };
 
 // Checksums of earlier copies of a shipped migration that was rewritten on

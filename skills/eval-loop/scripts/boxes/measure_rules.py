@@ -25,10 +25,11 @@ It never reads a golden and never says right or wrong.
 """
 from __future__ import annotations
 
+import datetime
 import math
 import re
 
-from typing import Any, Iterable
+from typing import Any, Iterable, Sequence
 
 # ---------------------------------------------------------------- the answerer's limits
 
@@ -80,7 +81,7 @@ NO_SEARCH_TARGETS = "no search targets"
 # A ranked get_context answer is made in two steps. Search ranks the fields (lexical, or `semantic` when an
 # embedding provider is configured). Then either the server's chat model picks, for each source, which of
 # the fields search found answer each target (`retrieval.llm` configured), or, with no model, the server
-# serves each target's top 2 measures and top 5 dimensions (the server's rerank.ts, `unjudged`). The two
+# serves each target's top 3 measures and top 5 dimensions (the server's rerank.ts, `unjudged`). The two
 # give different answers to the same search, so every search number says which it was, and that is read
 # from the ANSWER, never from what was configured:
 #   model     the answer names a model (`judge_model`) and its ranking step answered
@@ -131,52 +132,16 @@ def ordered_by_search(payload: Any) -> bool:
 # its keyword score, the sources grouping kept and what each offers, and the fields served. A server that
 # sends none (an older one, a hosted one) is read as having none: the check stores no candidates.
 TRACE_HEADERS = {"X-Publisher-Retrieval-Trace": "full"}
-# The server's last step (retrieval/search/format.ts, limitPicks) cuts the picks before it writes the
-# response: the first source returned keeps every pick for a target, every other source its best
-# FIELDS_PER_PICK_AFTER_FIRST, and a target returns FIELDS_PER_TARGET fields at most over every source.
-# Copies of its two numbers; a test compares them with the server's file.
-FIELDS_PER_PICK_AFTER_FIRST = 2
-FIELDS_PER_TARGET = 8
 # Why a candidate was not served.
 CUT_WORDS = {
-    "top_hits": "with no model picking, the response serves only the top 2 measures and top 5 dimensions of a "
+    "top_hits": "with no model picking, the response serves only the top 3 measures and top 5 dimensions of a "
                 "target, counted over every kept source, and this field ranked below them",
     "not_picked": "the server's model was shown it on its source and did not pick it",
     "source_not_kept": "grouping did not keep its source: at most 7 sources are kept for a request",
     "not_offered": "its source was kept and did not offer it for this target (it is reached there through a "
                    "join, and served on its own source instead)",
-    "later_source": "it was picked for this target, and the response left it out: a source after the first one "
-                    f"returned keeps its best {FIELDS_PER_PICK_AFTER_FIRST} fields a target",
-    "target_limit": "it was picked for this target, and the response left it out: a target returns "
-                    f"{FIELDS_PER_TARGET} fields at most, over every source",
     "left_out": "it was picked for this target, and the response did not hold it",
 }
-
-
-def format_cuts(rerank: dict[str, Any]) -> dict[tuple[int, str], str]:
-    """Which picks the server's last step cuts, and by which of its two rules: {(target index, id): "later_source"
-    | "target_limit"}. limitPicks replayed over the trace's picks, which are in served order. It says why a pick
-    is missing from a response; whether it is missing is read from the response."""
-    sources = rerank.get("sources") or []
-    def own(s, p):
-        return [x for x in p.get("ids") or [] if str(x).split(":")[1:2] == [s.get("source")]]
-    def searched(s):  # the picks for a target the call sent; the period target (-1) is cut by a rule of its own
-        return sorted((p for p in s.get("picks") or [] if isinstance(p.get("target_index"), int) and p["target_index"] >= 0),
-                      key=lambda p: p["target_index"])
-    first = next((i for i, s in enumerate(sources) if any(own(s, p) for p in searched(s))), None)
-    used: dict[int, int] = {}
-    out: dict[tuple[int, str], str] = {}
-    for i, s in enumerate(sources):
-        for p in searched(s):
-            t = p["target_index"]
-            for j, x in enumerate(own(s, p)):
-                if i != first and j >= FIELDS_PER_PICK_AFTER_FIRST:
-                    out[(t, x)] = "later_source"
-                elif used.get(t, 0) >= FIELDS_PER_TARGET:
-                    out[(t, x)] = "target_limit"
-                else:
-                    used[t] = used.get(t, 0) + 1
-    return out
 
 
 # What one question of the search probe (search_probe.py) should cost, as a share of what one answer
@@ -207,7 +172,7 @@ def not_indexed_of(indexed: Any) -> dict[str, str]:
 def trace_of(payload: Any, in_response: Iterable[str]) -> dict[str, Any] | None:
     """One answer's trace as the record keeps it, or None when the answer carries none. `in_response` is
     the entity ids the answer's cards hold: a candidate is `served` when the response holds it, never because
-    it was picked, since the server's last step cuts picks (format_cuts). The trace says how the fields
+    it was picked. The trace says how the fields
     were picked (`picking`: judged by the model, unjudged, or degraded), the sources grouping kept, the
     model calls and tokens the answer cost, and per target its candidates in fused rank order, each
     {"rank", "id", "cosine", "facet" (the embedding row that gave the cosine), "cosine_rank", "bm25",
@@ -224,7 +189,6 @@ def trace_of(payload: Any, in_response: Iterable[str]) -> dict[str, Any] | None:
     picking = str(rerank.get("mode") or "")
     judged = picking == "judged"
     held = set(in_response)
-    cuts = format_cuts(rerank)
     targets = []
     for t in f["search"]:
         i = t.get("target_index")
@@ -237,14 +201,14 @@ def trace_of(payload: Any, in_response: Iterable[str]) -> dict[str, Any] | None:
         for c in t.get("candidates") or []:
             cid = c.get("id")
             src = str(cid).split(":")[1] if str(cid).count(":") >= 2 else ""
-            cut = "" if cid in held else cuts.get((i, cid), "left_out") if cid in picked \
+            cut = "" if cid in held else "left_out" if cid in picked \
                 else "source_not_kept" if src not in kept else "not_offered" if cid not in offered \
                 else "not_picked" if judged else "top_hits"
             ranks = c.get("ranks") or {}
             rows.append({"rank": c.get("rank"), "id": cid, "cosine": c.get("cosine"), "facet": c.get("facet"),
                          "cosine_rank": ranks.get("close"), "bm25": c.get("bm25"), "keyword_rank": ranks.get("keyword"),
                          "kept": cid in offered, "served": cid in held,
-                         "for_target": cid in held and cid in picked and (i, cid) not in cuts,
+                         "for_target": cid in held and cid in picked,
                          "picked_by_model": (cid in picked) if judged else None, "cut_by": cut})
         lists = t.get("lists") or {}
         targets.append({"index": i, "type": t.get("target_type"), "text": t.get("text"),
@@ -503,6 +467,11 @@ def repeats(cfg: Any = None) -> int:
     return int(value or config.BUILTIN[("performance", "repeats")])
 
 
+# The version of the rule below (a replay's p50 and p95, each query counted as often as it runs), to be
+# stored beside each fact it makes.
+PERCENTILE_VERSION = 1
+
+
 def weighted_percentile(pairs: list[tuple[float, int]], p: float) -> float | None:
     """The p-th percentile (0..1) of values each counted as often as its
     weight (a query's time and how often it ran): the smallest value whose
@@ -604,6 +573,53 @@ def voided_in_run(meta: dict[str, Any]) -> dict[str, str]:
     return {q: kind for kind in VOID_KINDS for q in meta.get(kind) or []}
 
 
+# ---------------------------------------------------------------- an answer that was never written
+
+# An answerer sometimes ends its turn on a promise ("Everything checks out. I'll write the answer now.") and
+# writes nothing. That is the agent stopping, not what the model led it to say: the case is answered once
+# more (measure_answer.recovery_reason), and one that stops again counts as not right, under its own tag
+# (score_rules.WRONG_TAGS), beside the model's failures and never among them.
+UNFINISHED = "unfinished"
+
+_LEAD_IN = r"^(?:(?:ok(?:ay)?|good|great|perfect|now|next|so|and|then|alright)\b[,.]?\s+)*"
+_SOON = (r"(?:let me|let's|i'll|i will|i'm going to|i am going to|i can now|time to)\b"
+         r"(?:\s+(?:now|just|then|also))*\s+")
+_THE_ANSWER = (r"(?:\s+\w+){0,4}?\s+(?:answer|summary|report|response|reply|write-?up|results|findings|up)"
+               r"(?:\s+(?:now|below|for|to|in|with|from|using|and)\b.*)?$")
+# The answer itself as what comes next: "write up the final answer", never "report that North leads".
+PROMISES_ANSWER = re.compile(
+    _LEAD_IN + "(?:" + _SOON + r"(?:write|compose|draft|prepare|put|compile|finali[sz]e|present|give|deliver|provide)"
+    + _THE_ANSWER + "|" + _SOON + r"(?:summari[sz]e(?:\s+\w+){0,3}|answer(?:\s+(?:the|this|your)(?:\s+question)?)?)"
+    r"(?:\s+now)?$|(?:writing|composing|drafting|preparing|putting|compiling|finali[sz]ing)" + _THE_ANSWER + ")", re.I)
+PROMISES_LOOK = re.compile(
+    _LEAD_IN + _SOON + r"(?:query|run|check|verify|confirm|pull|fetch|look|search|get|build|compute|calculate)\b", re.I)
+# What may stand before the promise and still be no answer: that the work is done, and nothing of its result.
+READY = re.compile(r"^(?:ok(?:ay)?|good|great|perfect|done|alright|"
+                   r"i (?:now )?have (?:everything|all|enough|what i need|the (?:data|numbers|figures|results))\b[^,:;\d]*|"
+                   r"(?:all |both )?(?:of )?(?:the |my )?(?:numbers|figures|queries|checks|results|data|rows|totals|"
+                   r"everything|it all)\b[^,:;\d]*\b(?:agrees?|match(?:es)?|checks? out|verified|confirmed|"
+                   r"in hand|ready|consistent|lines? up|reconciles?|adds? up))$", re.I)
+# A sentence that asks, refuses or sets a condition is an answer of its own kind, however it starts.
+ASKS_OR_REFUSES = re.compile(r"\?|n't\b|\bnot\b|\bno\b|\bcannot\b|\bunable\b|\bunless\b|\bif\b|\bonce you\b|"
+                             r"\bwhen you\b|\blet me know\b", re.I)
+
+
+def unfinished(blocks: Sequence[str]) -> bool:
+    """Did an answerer stop before it answered? `blocks` is every text it wrote, in order.
+
+    Only when all of it is nothing but promises: each sentence says the work is ready or that something
+    comes next, and the last says what. A sentence of any other kind, in any block, may be a result, a
+    refusal or a question back to the person, so the judge reads it: a full answer followed by "I'll write
+    the answer now." was answered."""
+    text = re.sub(r"[*_`#>]+", "", "\n".join(blocks)).replace("\u2019", "'").strip()
+    said = [s.strip(" .!:") for s in re.split(r"(?<=[.!:])\s+|\n+", text) if s.strip(" .!:")]
+    if not said or any(ASKS_OR_REFUSES.search(s) for s in said):
+        return False
+    kinds = ["next" if PROMISES_ANSWER.search(s) or PROMISES_LOOK.search(s)
+             else "ready" if READY.search(s) else "" for s in said]
+    return all(kinds) and kinds[-1] == "next" and lead_figure(text) is None
+
+
 # ---------------------------------------------------------------- did it finish
 
 # More than this share of a measurement's items void, and it measured the
@@ -673,6 +689,59 @@ def cards_of(payload: Any) -> list[list[Any]]:
             joins = [j["name"] for j in info.get("joins") or [] if isinstance(j, dict) and j.get("name")]
             out.append([rid["source"], rid.get("package"), rid.get("model_path"), joins])
     return out
+
+
+# The most stored values a call keeps per field. The server sends at most ten per target, so a field reaches
+# this only when many targets found it. A value cut by it is counted (`values_cut`), never dropped in silence.
+MAX_VALUES_KEPT = 50
+# The most characters kept of one stored value or example. Score compares values cut the same way.
+MAX_VALUE_CHARS = 200
+# The server says in a response's `warnings`, and nowhere else, that it did not check a field's values
+# (retrieval/search/format.ts). `{field}` is `source.field` as the card names it.
+_VALUES_NOT_CHECKED = ("{field} was picked for ", "The values of {field} were not searched")
+
+
+def values_of(payload: Any) -> dict[str, Any]:
+    """The stored values a response carried, and nothing else of the data: {"values": {entity id: [[stored
+    value, the example or search text it matched], ...]}} for each field that came with any, in the order
+    sent. `values` is always there, so an empty one says the response carried none, and a call stored
+    without the key was stored before values were kept. Beside it, only when there is something to say:
+    `values_cut`, how many MAX_VALUES_KEPT left out; `values_clipped`, the fields with a stored value longer
+    than MAX_VALUE_CHARS, kept by its start alone; `values_not_checked`, the fields a warning says were
+    returned with their values not checked. That last is a note read off the server's words: no rule decides
+    by it."""
+    kept: dict[str, list[list[str]]] = {}
+    unchecked: list[str] = []
+    clipped: list[str] = []
+    cut = 0
+    warned = [str(w) for w in (payload.get("warnings") if isinstance(payload, dict) else None) or []]
+    for node in (payload.get("sources") if isinstance(payload, dict) else None) or []:
+        info = (node.get("source_info") or {}) if isinstance(node, dict) else {}
+        src = (info.get("resource_id") or {}).get("source")
+        for ent in (node.get("entities") or []) if src else []:
+            if not isinstance(ent, dict) or not ent.get("name") and not ent.get("entity_id"):
+                continue
+            eid = ent.get("entity_id") or f"{str(ent.get('entity_type') or 'field').lower()}:{src}:{ent['name']}"
+            for v in ent.get("values") or []:
+                if not isinstance(v, dict) or v.get("value") is None:
+                    continue
+                if len(str(v["value"])) > MAX_VALUE_CHARS and eid not in clipped:
+                    clipped.append(eid)
+                pair = [str(v["value"])[:MAX_VALUE_CHARS], str(v.get("search_text") or "")[:MAX_VALUE_CHARS]]
+                have = kept.setdefault(eid, [])
+                if pair in have:
+                    continue
+                if len(have) >= MAX_VALUES_KEPT:
+                    cut += 1
+                else:
+                    have.append(pair)
+            field = ".".join(eid.split(":", 2)[1:])
+            starts = tuple(x.format(field=field) for x in _VALUES_NOT_CHECKED)
+            if eid not in unchecked and any(w.startswith(starts) for w in warned):
+                unchecked.append(eid)
+    return {"values": kept, **({"values_cut": cut} if cut else {}),
+            **({"values_clipped": clipped} if clipped else {}),
+            **({"values_not_checked": unchecked} if unchecked else {})}
 
 
 def card_joins(event: dict[str, Any]) -> dict[str, list[str]]:
@@ -913,3 +982,143 @@ def rests_on(printed: list[str], answered: list[str], holders: Iterable[str]) ->
     if answered:
         return answered[-1], "last_ok"
     return None, None
+
+
+# ---- A full measurement, and a measurement a person voided ----
+# Two facts of a Measurement that every count reads: whether it measured every question once (full), and
+# whether a person took it out of every number (voided). Each is stored on the measurement's row.
+FULL_MEASUREMENT_VERSION = 1
+MEASUREMENT_VOID_VERSION = 1
+
+
+def full_measurement(status: str | None, rerun: int | None, selection: str) -> bool:
+    """The one definition of a full measurement (measurement.full): complete,
+    not a rerun, and of every question. An empty selection is `all`, as on a
+    row stored before selections existed; `focus` and `rerun` are not."""
+    return status == "complete" and rerun is None and (selection or "all") == "all"
+
+
+def voided_measurements(void_rows: Iterable[dict[str, Any]]) -> set[str]:
+    """The run ids of the measurements a person voided (`R void --run`, one stored row each). A voided
+    measurement is no run of its check or round, and no number counts it."""
+    return {r["run_id"] for r in void_rows if r.get("run_id")}
+
+
+# ---- Whose measurement it is ----
+# A measurement the workflow named (R's run label) while the run was going is the run's. One box.py made
+# alone is named by its Measurement's id. One stored under a run's name after the run's last step ended
+# was added to the record by a person or a script. Neither of those is a try of a run's check, the
+# check the run stands on, or a number of the run.
+MADE_BY_VERSION = 2  # 2: a run still going has no end (loop_rules.run_ended_at), so nothing it makes is after it
+MADE_BY = ("run", "box", "after_run")
+# The instrument each loop's own number is read from; '' is a row written before the column existed.
+LOOP_INSTRUMENT = {"quality": ("answer", ""), "latency": ("replay", "")}
+
+
+def made_by(run_id: str, measurement_id: str | None, started_at: str | None = None,
+            run_ended_at: str | None = None) -> str:
+    """Who made a stored measurement row (MADE_BY): `box` when its name is
+    its Measurement's id; `after_run` when it started after its workflow
+    run's last step ended (`run_ended_at`, loop_rules.run_ended_at); else
+    `run`. The two times are compared as instants."""
+    if (measurement_id or "") == run_id:
+        return "box"
+    if started_at and run_ended_at and instant(started_at) > instant(run_ended_at):
+        return "after_run"
+    return "run"
+
+
+# The Scorecard that counts for a run the workflow named: the first made of its Measurement. One box.py made of
+# it later is its own. Store.run_scorecard_row and the stored fact (measurement.scorecard_id) both ask here.
+RUN_SCORECARD_VERSION = 1
+
+
+def run_scorecard(run_id: str, measurement_id: str | None, scorecards: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
+    """The `scorecard` row that counts for the run named `run_id`, whose Measurement is `measurement_id`: the
+    first of that Measurement's (by `at`, then id). None when the row is a box's (made_by) or no Scorecard
+    of it is stored."""
+    if not measurement_id or made_by(run_id, measurement_id) == "box":
+        return None
+    return min((s for s in scorecards if s.get("measurement_id") == measurement_id),
+               key=lambda s: (s.get("at") or "", s["scorecard_id"]), default=None)
+
+
+def instant(at: str) -> datetime.datetime:
+    """A stored time as an instant; one with no zone is UTC."""
+    d = datetime.datetime.fromisoformat(str(at).replace("Z", "+00:00"))
+    return d if d.tzinfo else d.replace(tzinfo=datetime.timezone.utc)
+
+
+def loop_measurement(kind: str | None, instrument: str | None, run_id: str, measurement_id: str | None) -> bool:
+    """Is this row one of a loop's own numbers: not a box's, and of its loop's
+    full instrument (an answer run for quality, a replay for latency)? A
+    search check and a simulation are measurements of another kind."""
+    return made_by(run_id, measurement_id) != "box" and (instrument or "") in LOOP_INSTRUMENT.get(kind or "", ())
+
+
+USABLE_REPLAY_VERSION = 1
+
+
+REPLAY_NUMBERS_VERSION = 1
+
+
+def replay_numbers(items: Iterable[dict[str, Any]]) -> dict[str, float | None]:
+    """A replay's numbers from its stored items, for the Scorecard
+    fixture_values.replay_values makes of a test fixture's replay written as
+    the old timing rows (which made none): the typical query (`p50_ms`) and the time
+    the slowest 5% take (`p95_ms`), each query counted as often as it runs
+    (`times_run`, 1 when the workload does not say), and the typical times
+    added up (`total_ms`). Every query with a time counts, as the history
+    model's replay_totals counts them."""
+    timed = [(float(i["median_ms"]), int(float(i.get("times_run") or 1))) for i in items
+             if i.get("median_ms") not in (None, "")]
+    return {"p50_ms": weighted_percentile(timed, 0.5), "p95_ms": weighted_percentile(timed, 0.95),
+            "total_ms": sum(ms for ms, _ in timed) if timed else None}
+
+
+def usable_replay(kind: str | None, status: str | None, p50_ms: float | None, voided: bool) -> bool:
+    """A replay that measured something: it ran to its end (`complete`, with
+    too many failed queries included), it has a typical time, and nobody
+    voided it."""
+    return kind == "latency" and status == "complete" and p50_ms is not None and not voided
+
+
+# ---- A try, and a try measured in parts ----
+TRY_VERSION = 1
+
+
+def try_key(workflow_run_id: str | None, check_n: Any, side: str | None, run_id: str) -> str:
+    """The try a measurement belongs to: its check and side when it is a try
+    of a check, else itself. The parts of a try measured in parts (one
+    measurement a slice of the set) share a key."""
+    return f"{workflow_run_id}|{int(check_n)}|{side}" if workflow_run_id and check_n not in (None, "") and side \
+        else run_id
+
+
+def try_totals(parts: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """A whole try from its parts: their passes and questions added up.
+    `parts` are the measurements of one `try_key`, each with its own
+    `passed` and `questions`; one that has no answers yet adds nothing."""
+    counted = [p for p in parts if p.get("questions") is not None]
+    return {"passed": sum(int(p.get("passed") or 0) for p in counted),
+            "questions": sum(int(p["questions"]) for p in counted), "parts": len(counted)}
+
+
+# ---- A replay's shares ----
+REPLAY_SHARES_VERSION = 1
+INSTANT_MS = 1000
+SLOW_MS = 5000
+
+
+def replay_shares(rows: Iterable[dict[str, Any]]) -> dict[str, float | None]:
+    """Of a replay's timed queries, each counted as often as the workload
+    runs it (`count`, 1 when it does not say): the share under INSTANT_MS
+    (`share_instant`) and the share over SLOW_MS (`share_slow`). None for a
+    share no query is in, so "none were slow" is told from 0% by the reader
+    that needs to."""
+    timed = [(float(r["median_ms"]), r.get("count") or 1) for r in rows if r.get("median_ms") is not None]
+    total = sum(c for _, c in timed)
+    instant = [c for ms, c in timed if ms < INSTANT_MS]
+    slow = [c for ms, c in timed if ms > SLOW_MS]
+    return {"share_instant": sum(instant) / total if instant and total else None,
+            "share_slow": sum(slow) / total if slow and total else None}

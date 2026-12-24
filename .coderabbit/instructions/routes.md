@@ -2,8 +2,12 @@
 id: routes
 paths:
   - "packages/server/src/controller/**"
+  - "packages/server/src/service/package/versioned_patch.spec.ts"
+  - "packages/server/src/service/package/versioned_patch.ts"
+  - "packages/server/src/service/versions/manifest_location.spec.ts"
+  - "packages/server/src/service/versions/manifest_location.ts"
   - "packages/server/src/routes/**"
-  - "packages/server/src/server*.ts"
+  - "packages/server/src/boot/server*.ts"
 ---
 <!--
 Copyright (c) Credible Data Inc.

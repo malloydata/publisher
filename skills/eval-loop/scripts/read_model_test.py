@@ -288,6 +288,16 @@ class TheCall(unittest.TestCase):
         self.assertEqual(sorted(t for t in rm.TOOLS if t.startswith("mcp__")),
                          sorted(f"mcp__publisher__{t}" for t in rm.MCP_TOOLS))
 
+    def test_a_state_that_cannot_be_read_is_refused_before_the_agent_is_paid(self):
+        (self.record / "state.json").write_text('{"workflow": "2612')
+        calls = []
+        rm.SPAWN = lambda *a, **kw: calls.append(a)
+        self.addCleanup(setattr, rm, "SPAWN", None)
+        with self.assertRaises(SystemExit) as e:
+            rm.read(self.tmp, self.record, work=self.tmp / "work")
+        self.assertIn("is not valid JSON", str(e.exception))
+        self.assertEqual(calls, [])
+
     def test_the_cost_and_the_transcript_are_kept_in_the_reading_note_with_the_open_workflow(self):
         (self.record / "state.json").write_text(json.dumps({"workflow": "261213095612_117e4b"}))
         rm.SPAWN, seen = self.spawn()

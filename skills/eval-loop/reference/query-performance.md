@@ -47,6 +47,25 @@ change is meant, replay once with no `--baseline` to start a new record.
 
 `--target-version 1.1.0` pins a published version on every request.
 
+**Stopped part way** (a host that ends a command after ten minutes): each
+finished query's time is kept, and the same command with the same `--label`
+goes on from there. It asks the queries it had not reached first. One that
+failed is asked once more after them. One the command was ended on is asked
+again until it has run for eight minutes in all as the first query of a command.
+Then it is not measured: it did not fail, and a candidate stays undecided on it.
+So the replay always ends. It starts over instead, and says why, when the model,
+its tables, the server, the queries or a setting changed, or no
+command went on with it for over two hours. A confirm that starts over when its
+baseline is over two hours old stops first: run the same command again, and it
+times both. A replay whose model changes before it ends records nothing.
+Until every query is timed the folder has no `run.json`, so nothing reads it as
+a replay. `run.json`'s `continued` says when it went on.
+
+**Tables built again while it runs** (a schedule): every query is timed again,
+once. If they are built again after that, the replay is recorded and
+`run.json`'s `rebuilt` names the tables: some of its times are of the older
+ones. A build that failed changes nothing.
+
 `run.json` records the package's `materialization` state at the start. **A
 reload unbinds the tables.** After any edit, `eval.py publish` publishes the
 package, runs the build and waits for it; time nothing before that. The
@@ -54,8 +73,8 @@ replay warns when a declared table is not built.
 
 The same state carries what each built table cost (`builds`: rows, build time,
 bytes scanned). A replay prints the build cost under the query times, with the
-baseline's beside it (`summary.json` `build`). Read the two together: 3
-seconds saved for a 40 second build each night is a trade, not a win. A
+baseline's beside it (`summary.json` `build`). Build time is a limit a day's
+builds must fit, never netted against the time saved (`latency-concepts.md`). A
 number the server did not report is null, never zero. After a replay each
 built table's rows and bytes are read once from the package's table stats
 route.
@@ -100,6 +119,27 @@ them. `count` is the window's runs over its days, from the timestamps or
 `--days`; with neither the file is refused. A package logged in more than one
 environment is refused until `--environment` names one.
 
+Every run counts, however many sessions a question came in: popular is not the
+same as scheduled. When the rows name a `session`, a line is marked
+`likely_test` (`group`) only on evidence, written as `why_test`: its `caller` is
+one `--test-caller` names, or the same `question` (or query, with none given)
+came in 5 sessions or more (`--repeated-sessions`), either all from one caller
+in a log that names others, or from one caller at near-even times. It still
+counts every run, beside what one session of it would count (`count_once`);
+`--likely-tests once` ranks it by that. A `dashboard` or `report` line is
+marked only by `--test-caller`. `--environment` also filters rows that
+name theirs, so a test environment can be left out.
+
+A query that finds no data here has no time: the replay lists it under the
+times, leaves it out of all of them, and says the likely cause, most often a
+given whose value has no rows on this server. It sees two cases. A query that
+returns no rows is always seen. An aggregate over nothing returns one row of
+zeros and nulls, which a true answer can be too: it is left out only when the
+count of its source, sent with the same givens, is 0; otherwise it is listed
+and stays timed. A filter written in the query that matches nothing is that
+second case. An aggregate that returns a constant or a label beside its zeros,
+and a nest that is empty, are not seen.
+
 Every replay reports `weighted_ms` beside `total_ms`: each query's time by its
 count. Rank on it. `eval.py routine --kind speed --queries <file>` runs the
 whole speed routine over the file.
@@ -109,8 +149,9 @@ cached result, reading 0 bytes. When the warm-up read bytes and the repeats
 read none, the replay reports the warm-up's time (`result_cache: repeats`).
 When the warm-up read none too, no call timed it: the query is listed under
 `cached_every_call`. Replay queries the cache has not seen (the same views
-with other filter values), and compare a candidate only on queries its
-tables answer.
+with other filter values), or pass `--cold`, which sends each timed call of a
+query answered live with a new always-true filter. Compare a candidate only on
+queries its tables answer.
 
 ## 2. What counts as slow
 
@@ -121,13 +162,13 @@ Three are forms of "slow", and each is read only by what its row names.
 | Setting | Default | What it does |
 |---|---|---|
 | `budget_ms` | unset | A query whose median is over it is marked slow in a replay's findings (`SLOW-QUERY`). Unset, the replay only reports times |
-| `slow_query_ms` | 1000 | The simulator's slow run, one a person waits for: the default objective lowers the share of runs over it first |
+| `slow_query_ms` | 1000 | The simulator's slow run, one a person waits for: `objective = "latency"` lowers the share of runs over it first |
 | `tail_ms` | 1000 | A domain's target for its slowest 5% of runs, tiles and reports (below) |
 | `freshness_hours` | 24 | How old a domain's stored data may be (`max_staleness_hours` is its older name) |
 | `max_build_ms_per_day` | 1 hour | Warehouse time a day may spend building tables. A limit, never netted against time saved |
 | `max_usd_per_day` | unset | The most an option may cost a day |
 | `serving` | `lake` | Where stored tables live: `lake` or `warehouse` (below) |
-| `objective` | `targets` | What `simulate` picks: the cheapest option that meets every target, fast first and then cheap |
+| `objective` | `targets` | What `simulate` picks: the cheapest option that meets every target. `latency`: the lowest share of runs over `slow_query_ms`, then the p95, then the p50. Also `weighted_ms` and `p95_ms` |
 | `latency_band`, `min_delta_ms` | 0.2, 30 ms | How far a query's time must move to count as faster or slower: by more than both, and by more than its measured noise when it ran live (`latency-concepts.md`, "The keep rule"). The band is a share of the old time, at most 1. 100 ms suits a warehouse |
 | `min_table_gain` | 0.2 | How much worse the objective must be without a table for it to earn its place in `fastest`. Its own number: widening `latency_band` does not change it |
 | `repeats` | 3 | Timed calls per query in a replay, after one warm-up |
@@ -138,8 +179,8 @@ not constraints (`../../eval-answer/scripts/config.py` lists each).
 
 A latency candidate names the queries it is meant to speed up (`R candidate
 --targets`, or by default the ones its option is forecast to answer from a
-stored table). That is narrower than any setting above: the keep rule asks a
-stored table to answer those queries.
+stored table). That is narrower than any setting above: the keep rule asks for a
+measured gain on one of those queries (`latency-concepts.md`, "The keep rule").
 
 ```toml
 [performance]
@@ -181,7 +222,7 @@ option's result per domain is in `domains.csv`, which `R options` stores as
 only `#(extract)` copies; `warehouse` keeps every table in the source's
 warehouse; the older `table_storage` also allows `either`. Setting both to
 different places is refused. `simulate` prices a table read where it will
-live, and improve mode refuses an edit that puts one anywhere else.
+live.
 
 Pick `budget_ms` for the warehouse and the people waiting on it. Left unset,
 the replay only reports times.
@@ -313,7 +354,15 @@ the grain (`join_not_in_grain`). Run it on every candidate before building.
 
 The third (`--check ... --against`) sets a simulation against a replay of the
 built candidate: which table answered each query, and the time. Correct a
-wrong coverage or `table_read_ms` before the next simulation.
+wrong coverage or `table_read_ms` before the next simulation. `--against` and
+`--calibrate` refuse a replay made under simulated materialization.
+
+`simulate` cannot propose the tables of a change to the model's shape. Write
+them in a JSON list (`--tables`), each `{name, kind, source, rows}` plus
+`answers` (the qids the change rewrote to read this table), `requires` (the
+tables it is built on), and `build_ms` and `build_bytes` (one build's cost).
+Such a table is shown as its own option, never picked unless
+`allow_model_changes = true`.
 
 ### Exact coverage under simulated materialization
 
@@ -342,6 +391,18 @@ predicted.
 size, build cost a day, time saved a day, and `changes_shape`. Show those,
 with their basis, before proposing a table.
 
+### Against a hosted Publisher
+
+Name the server with `--publisher`, `--environment` and `--package` (or
+`--target-version`). Set `EVAL_PUBLISHER_TOKEN` to a token for that
+environment first (your host's own skill or CLI covers getting one); it is
+sent as a bearer token and never printed. It is sent only over `https://`, or
+over `http://` to this machine. To any other host over plain `http://` the run
+stops, because the token could be read on the way; on a private network you
+trust, `EVAL_PUBLISHER_ALLOW_INSECURE_TOKEN=1` sends it anyway. A live hosted
+query can move more than the default band between two replays of an unchanged
+package: measure the band first (section 2).
+
 ## 5. Improve, and accept
 
 The edit is a table that answers a finding's queries, picked as
@@ -353,13 +414,13 @@ trade.
 
 For a speed edit:
 
-1. Compile, save, `eval.py publish` (or `eval.py experiment start <name>`),
+1. Compile, save, `eval.py publish`,
    and confirm the build made the table and did not refuse it.
 2. Query replay, `--from` the stored replay, over **every** stored query that
    reads the changed source. Every row stays the same.
 3. The latency keep rule decides it (`latency-concepts.md`, "The keep rule").
 
-A `#(rollup)`, a `#(materialize)`, a `#@ persist` on a view or query, and an
+A `#(rollup)`, a `#(materialize)` (on a source, a view or a query), and an
 `#(extract)` on a view or named query change no name and no doc, so no fresh
 answer run is needed. An extract that rewrites a source with a column list
 drops fields, so it takes the ordinary acceptance check too
@@ -370,27 +431,6 @@ To read it or hand it on, package the replays, baseline first:
 `eval.py package --set <set> --run <runs>/perf-01 --run <runs>/perf-02`. That
 builds `speed-perf-02` on the truth server: timings per replay and per source,
 and each query's time before and after, changed rows first.
-
-### Unattended
-
-`eval.py routine --kind speed --mode improve` does section 5 with nobody
-watching, for the finding whose source costs most (`--max-edits` of them).
-`TABLE-NOT-BUILT` and `LIVE-FALLBACK` are skipped: they need a build or a
-look at the server, not an edit.
-
-1. One agent adds the table annotation, told nobody will answer.
-2. The edit is committed on a new branch, `eval/<label>`, then served and
-   built as an experiment beside the main package.
-3. The night's replay is replayed against it twice.
-4. The latency keep rule decides each replay. The edit is kept only when both
-   keep it, dropped when either drops it, undecided otherwise. When the first
-   replay shows no targeted query answered by a table, the second is not run,
-   and the server's reason is recorded.
-5. A kept edit stays on the branch, with the time saved and the build cost in
-   its commit message. A dropped or undecided one is taken off. Either way the
-   attempt is a line in `attempts.jsonl` on that branch.
-
-The person's approval is the merge: nothing is published.
 
 Checkpoint as for any edit: a commit naming the replay's run id. Publishing it
 as a new package version puts the speedup in `eval.py versions`.

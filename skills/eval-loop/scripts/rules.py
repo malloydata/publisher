@@ -1,6 +1,6 @@
 """One definition of each rule the loop's steps would otherwise each restate.
 
-- answered_by_*: what answered a query (live, a table, or unknown).
+- kind: what answered a query (live, a table, or unknown).
 - percentile / weighted_percentile: one method for every latency summary
   (weighted_percentile lives in boxes/measure_rules.py).
 - table_annotations / check_annotations: the table annotations in model text,
@@ -16,30 +16,6 @@ from collections import Counter
 from typing import Any
 
 LIVE = "live"
-
-
-def answered_by_path(path: Any) -> str | None:
-    """From a query response's `path` report: `live`, a table kind
-    (`rollup`, `materialized`, ...), or None for unknown. The REST response
-    always carries a path on a server that reports one, so no path means the
-    server is too old to say: unknown, not live."""
-    sb = path.get("servedBy") if isinstance(path, dict) else None
-    return sb.get("kind") if isinstance(sb, dict) and sb.get("kind") else None
-
-
-def answered_by_record(record: dict[str, Any]) -> str | None:
-    """From an access record. Publisher leaves `path` out when the query ran
-    live and no table was considered, and says `pathUnavailable` when it could
-    not work the path out. So: a path names its kind; no path and no
-    `pathUnavailable` on a query that succeeded is live; anything else
-    (pathUnavailable, a failed or refused query) is unknown."""
-    if record.get("outcome") not in (None, "ok"):
-        return None
-    if isinstance(record.get("path"), dict):
-        return answered_by_path(record["path"])
-    if record.get("pathUnavailable"):
-        return None
-    return LIVE
 
 
 def kind(row: dict[str, Any]) -> str | None:
@@ -404,8 +380,8 @@ def table_annotations(text: str) -> list[dict[str, Any]]:
 
 def annotation_refusal(a: dict[str, Any]) -> str | None:
     """Why an edit may not add this table annotation, or None. Refused in
-    every `[performance] serving` mode: `#@ persist` on a source,
-    `#@ preaggregate`, and `storage=` on any table annotation (retired:
+    every `[performance] serving` mode: `#@ persist` anywhere (retired:
+    `#(materialize)` in its place), `#@ preaggregate`, and `storage=` on any table annotation (retired:
     Publisher rewrites it into an extract, and a host refuses a version that
     adds it)."""
     on = f"{a['on']} `{a['name']}`" if a.get("name") else "a definition"
@@ -414,9 +390,9 @@ def annotation_refusal(a: dict[str, Any]) -> str | None:
                 f"Fix: drop `storage=` to build the table in the source's own warehouse, or write "
                 f"`#(extract) into=\"<managed connection>.<name>\"` on a source written as a query "
                 f"(the malloy-materialization skill's reference/serving.md).")
-    if a["tag"] == "#@ persist" and a.get("on") == "source":
-        return (f"`#@ persist` on {on}: it belongs on a view or a named query. "
-                f"Fix: `#(materialize)` on the source.")
+    if a["tag"] == "#@ persist":
+        return (f"`#@ persist` on {on}: it is retired, and fails the load (`persist-retired`). "
+                f"Fix: `#(materialize)` in its place.")
     if a["tag"] in ("#@ preaggregate", "#(preaggregate)"):
         return (f"`{a['tag']}` on {on}: it is retired, and fails the load. "
                 f"Fix: `#(rollup) grain=[...]`.")

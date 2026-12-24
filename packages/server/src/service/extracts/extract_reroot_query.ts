@@ -27,24 +27,22 @@ import {
    ExtractRefinementRefusedError,
    type ExtractDeclaredBy,
 } from "../../errors";
-import { stripMalloyCommentsAndLiterals } from "../malloy_lexer_core";
-import { quotedIdentifier } from "../malloy_text";
-import { malloyIdentifiers } from "../query_text";
+import { stripMalloyCommentsAndLiterals } from "../core/malloy_lexer_core";
+import { quotedIdentifier } from "../core/malloy_text";
+import { malloyIdentifiers } from "../core/query_text";
 import {
    calledView,
    isAt,
    namePattern,
    viewCallHead,
    type NameAt,
-} from "../view_call";
+} from "../core/view_call";
 import { MalloyError, type ModelDef } from "@malloydata/malloy";
 import {
    markedStagesOf,
    type ExtractQueryTarget,
 } from "./extract_query_checks";
 import { GENERATED_PREFIX, isGeneratedExtractName } from "./extract_scan";
-
-export type { NameAt } from "../view_call";
 
 /** A view target, as the served scan declares it. */
 export interface ViewTarget {

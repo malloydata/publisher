@@ -66,10 +66,6 @@ CLONE = pathlib.Path(__file__).resolve().parents[3]
 SCHEMA: dict[str, dict[str, Any]] = {
     "model": {"environment": str, "package": str, "repo": "path",
               "port": int, "mcp_port": int, "publisher": str, "mcp_url": str,
-              # PUBLISHER_PACKAGE_VERSIONING for the model server: true
-              # publishes each edit as the version publisher.json names,
-              # false installs it in place. Unset, the server's default (on).
-              "versioning": bool,
               # A JSON file of the model environment's `connections` and
               # `storageDestinations`, which `eval.py serve model` writes into
               # the server's config: a managed DuckLake connection and its
@@ -185,8 +181,8 @@ SCHEMA: dict[str, dict[str, Any]] = {
                     # Where a materialized table may live: "warehouse" (the
                     # source's own), "lake" (an `#(extract)` in the
                     # managed lake), or "either". `serving` is the newer key,
-                    # "lake" by default. Improve mode refuses an edit that
-                    # puts one anywhere else, and `storage=` everywhere.
+                    # "lake" by default. An option that puts one anywhere
+                    # else is dropped (`R reject --reason serving_rule`).
                     "table_storage": str,
                     # The targets a person sets (eval-loop's domains.py):
                     # how old each domain's data may be, and how slow its
@@ -199,10 +195,6 @@ SCHEMA: dict[str, dict[str, Any]] = {
                     "freshness_hours": "positive", "tail_ms": "positive",
                     "domain": "domains", "serving": str,
                     "lake_slots": "count", "warehouse_slots": "count"},
-    # The optimization package (eval-loop's optimization_package.py): where its
-    # tables, both models and both apps live; the environments whose traffic is
-    # the loop's own and never production (ingest_logs.py); and how many
-    # production turns a night's judging samples (judge_sample.py).
     # The server that holds the target's published version: its address
     # and environment. With it, record.py checks before a baseline that the
     # served model is the published version (a host may hand a run an open
@@ -215,14 +207,16 @@ SCHEMA: dict[str, dict[str, Any]] = {
     # the conductor asks the person which they want.
     "storage": {"kind": str, "dir": "path", "database": str, "append": str, "create": str, "exists": str,
                 "rebuild": str},
-    "optimization": {"package_dir": "path", "production_environment": str,
-                     "exclude_environments": "names", "judge_sample": "count"},
     # Who signs off a change to a golden's fixed part (eval-loop's
     # boxes/golden_rules.signoff): `by` a person (the default) or
     # `review_agent`, which only a person turns on and names in
     # `turned_on_by`. Read through golden_rules.signoff, which falls back to a
     # person, and says so, for anything it cannot use.
     "signoff": {"by": str, "turned_on_by": str},
+    # The command `R decide` runs to serve each model for its reruns
+    # (eval-loop reference/keep-rule.md): `{side}` is `candidate` or
+    # `baseline`, `{candidate}` the candidate's id. $R_SERVE overrides it.
+    "optimize": {"serve": str},
 }
 
 BUILTIN: dict[tuple[str, str], Any] = {
@@ -265,7 +259,6 @@ BUILTIN: dict[tuple[str, str], Any] = {
     ("performance", "serving"): "lake",
     # A domain's target for its slowest 5% of runs (domains.py), not one query's.
     ("performance", "tail_ms"): 1000.0,
-    ("optimization", "judge_sample"): 25,
 }
 
 
@@ -299,16 +292,27 @@ def table_storage(cfg: Any) -> str:
     return v
 
 
+# Folders of a package that hold no model file, beside any whose name starts with ".".
+NOT_MODEL_FOLDERS = ("node_modules", "evals", "publisher_data")
+
+
+def is_model_file(root: pathlib.Path, path: str) -> bool:
+    """Whether the file at `path`, under the package folder `root`, is one of the model's own: the one rule for
+    it. What tests the model is not, nor is a copy of it: a file in an `evals` folder, an eval set
+    (`cases.jsonl`), another package's folder (`publisher.json`: a truth package), `node_modules`,
+    `publisher_data`, or a dot folder (a host's dev command keeps its server root, with a copy of every package,
+    in `.<host>/`)."""
+    p = pathlib.PurePath(path)
+    if any(x in NOT_MODEL_FOLDERS or x.startswith(".") for x in p.parts):
+        return False
+    folders = [root / d for d in p.parents if d.parts]
+    return not any((d / f).is_file() for d in folders for f in ("publisher.json", "cases.jsonl"))
+
+
 def malloy_files(root: pathlib.Path, recursive: bool = True) -> list[pathlib.Path]:
-    """The model files of a package folder, never a copy of them. A folder
-    whose name starts with "." (a host's dev command writes its server root,
-    with its own copy of every package, into `.<host>/` in the folder it
-    serves) and `node_modules` are skipped, as are AGENTS.md, CLAUDE.md and
-    .mcp.json, which are not models."""
+    """The model files of a package folder (is_model_file)."""
     found = root.rglob("*.malloy") if recursive else root.glob("*.malloy")
-    return sorted(f for f in found
-                  if not any(p.startswith(".") or p == "node_modules"
-                             for p in f.relative_to(root).parts))
+    return sorted(f for f in found if is_model_file(root, f.relative_to(root).as_posix()))
 
 
 def within(path: pathlib.Path, directory: pathlib.Path) -> bool:
@@ -433,12 +437,6 @@ class Config:
     def truth_package_dir(self) -> pathlib.Path:
         return self.get("truth", "package_dir") or (self.set_dir / "truth-package")
 
-    def optimization_dir(self) -> pathlib.Path:
-        """The optimization package: production history, eval runs, both models
-        and both apps. Never inside the served package: it holds the golden."""
-        return (self.get("optimization", "package_dir")
-                or self.workdir() / "packages" / f"optimization-{self.set_name}")
-
     def workdir(self) -> pathlib.Path:
         """Where runs, built packages and server roots go: never the repository.
 
@@ -468,9 +466,6 @@ class Config:
             return given
         here = CLONE / "packages" / "server"
         return here if (here / "dist" / "server.mjs").exists() else None
-
-    def versioned(self) -> bool:
-        return bool(self.get("model", "versioning"))
 
     def summary(self) -> dict[str, Any]:
         """What run.json records: the file read, and what it said."""

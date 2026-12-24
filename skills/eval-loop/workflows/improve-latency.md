@@ -14,7 +14,7 @@ depends on the model server's connection:
   first.
 - **A proxy to a host** (`type: "publisher"`): the tables are the host's. The
   candidate ends `predicted` and is confirmed on the host after a person
-  publishes. `eval.py publish`, `experiment start` and `R measure --confirm`
+  publishes. `eval.py publish` and `R measure --confirm`
   refuse here, and their Fix line says what to do.
 
 An extract needs a managed DuckLake destination
@@ -34,9 +34,9 @@ simulated time as a table's.
    replay the unchanged model twice as in `measure-latency` (`R measure`,
    `R measure`): the second is the base, and each query's noise counts
    every such replay (`../reference/latency-concepts.md`, "The band, the
-   floor and the noise"). Whether to ask before replaying is
-   `measure-latency.md`'s rule ("A replay costs warehouse time"); count the
-   `--count-rows` queries with the replays. When the
+   floor and the noise"). Whether to ask before replaying, and how to make a
+   replay cheaper, is `measure-latency.md`'s rule ("A replay costs warehouse
+   time"); count the `--count-rows` queries with the replays. When the
    workload is too costly to replay twice again, two replays of the same
    model from an earlier workflow run can stand in: `R candidate ...
    --baseline-replay <first>,<second>` (oldest first, the last is the
@@ -78,6 +78,11 @@ simulated time as a table's.
         extract is `#(extract) into="<managed connection>.<name>"` on a
         source written as a query (that skill's `reference/serving.md`;
         simulate prints the line). Never write `storage=`.
+      - Where a table's name needs a dataset (BigQuery), each `#(materialize)`
+        takes `name="<dataset>.<table>"`, with a dataset that exists. A
+        `#(rollup)` uses the dataset of its source's `#(materialize)` and
+        needs a `name=` of its own only when that names none. With no dataset
+        the dry run refuses the table (`needs_qualified_name`).
       - Every table annotation the edit writes (`#(materialize)`,
         `#(rollup)`, `#(extract)`) takes `freshness.window`, from
         `[performance] freshness_hours` (`"24h"`, or `"1h"`). A
@@ -203,6 +208,39 @@ simulated time as a table's.
    run stopped early (`R end` prints it as it works for this set: with
    `--package <copy>` only when no history package holds `[storage] dir`);
    `build-history-app.md` says whether a rebuild is needed.
+
+**Lookup models.** Some models store a figure that cannot be added up, such
+as a unique count, once per key, and guard its measure so it answers only for
+one row: `pick null when count(unique_visitors) > 1 else
+unique_visitors.max()`. That is a lookup, not a distinct count. **Never add up
+or average such a measure**, in a query, a rollup or a new measure: a visitor
+seen in two weeks would count twice.
+
+`simulate` names each lookup measure, and with `--count-rows` checks its key:
+the most rows any key holds must be 1. The key is every field the queries group
+or filter by, and the field the source's access gate reads. When a key holds
+more, nothing is proposed, and the report names a field that completes the key
+when it finds one. Otherwise write what it prints:
+
+```malloy
+measure:
+  #(rollup) grain=["region", "site", "week"]
+  lookup_rows is count()
+  #(rollup) grain=["region", "site", "week"]
+  unique_visitors_stored is unique_visitors.max()
+  unique_visitors_one_row is pick null when lookup_rows > 1 else unique_visitors_stored
+```
+
+- `#(rollup)` goes on the two stored measures, never on the `pick`: that one
+  is not built, and runs live.
+- A gated source must declare the gate itself, with the gate's field in the
+  grain. One that inherits its gate runs live: it needs a new source over the
+  table, with its own gate.
+- An extension that adds a `where:` is not answered by its base's rollup.
+  Write the measures on the extension itself.
+- `count()` is stricter than `count(x)`: two rows holding the same value pass
+  the old guard, and give null under this one. Compare the two measures'
+  answers, and report each difference as a repeated key, never as noise.
 
 **Rewriting callers.** A slow ad hoc query that no rollup or copy serves
 stays slow whatever is stored. When asked, make each a stored named query

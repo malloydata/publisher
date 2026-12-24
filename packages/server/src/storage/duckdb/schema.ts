@@ -3,7 +3,6 @@
 
 import { logger } from "../../logger";
 import { dimensionValueReads } from "../migrations/0017_dimension_value_reads";
-import { entityEmbeddingsFacet } from "../migrations/0011_entity_embeddings_facet";
 import { keyphrasesAndSummaries } from "../migrations/0012_keyphrases_and_summaries";
 import { retrievalCatalog } from "../migrations/0014_retrieval_catalog";
 import {
@@ -55,25 +54,6 @@ export async function createSourceSummariesTable(
    await db.run(keyphrasesAndSummaries.statements[1]);
 }
 
-export async function createEntityKeyphrasesTable(
-   db: CatalogDriver,
-): Promise<void> {
-   await db.run(keyphrasesAndSummaries.statements[0]);
-}
-
-/** Also drops a pre-`facet` copy of the table, as migration 0011 does. */
-export async function createEntityEmbeddingsTable(
-   db: CatalogDriver,
-): Promise<void> {
-   await db.transaction(async (tx) => {
-      await entityEmbeddingsFacet.run!(tx, async () => {
-         for (const statement of entityEmbeddingsFacet.statements) {
-            await tx.run(statement);
-         }
-      });
-   });
-}
-
 export async function createCatalogTables(db: CatalogDriver): Promise<void> {
    for (const statement of [
       ...retrievalCatalog.statements,
@@ -92,12 +72,9 @@ export async function createCatalogTables(db: CatalogDriver): Promise<void> {
  * Holds every table in ENGINE_TABLES (retrieval/index/catalog_store.ts).
  */
 export const RETRIEVAL_CACHE_TABLES = [
-   "catalog_nodes",
-   "catalog_edges",
    "doc_parts",
    "node_questions",
    "catalog_embeddings",
-   "dimension_values",
    "value_embeddings",
    "dimension_value_reads",
    "source_summaries",

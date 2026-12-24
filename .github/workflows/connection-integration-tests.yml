@@ -4,57 +4,60 @@
 name: Connection Integration Tests
 
 on:
+  # A push to a release branch runs it too, coalesced like build.yml's: it is
+  # part of the branch CI the branch watcher reads, so a red holds the branch.
   push:
-    branches: [main]
+    branches: [main, "release/**"]
     paths:
-      - "packages/server/src/service/connection.ts"
-      - "packages/server/src/service/connection.spec.ts"
-      - "packages/server/src/service/ducklake_init_race.spec.ts"
-      - "packages/server/src/service/ducklake_attach_race_postgres.spec.ts"
+      - "packages/server/src/service/connections/connection.ts"
+      - "packages/server/src/service/connections/connection.spec.ts"
+      - "packages/server/src/service/connections/ducklake_init_race.spec.ts"
+      - "packages/server/src/service/duckdb/ducklake_attach_race_postgres.spec.ts"
       - "packages/server/src/service/sessions/**"
-      - "packages/server/src/service/sqlserver_connection.ts"
-      - "packages/server/src/package_load/package_load_postgres_cancel.spec.ts"
+      - "packages/server/src/settings/registry/timeouts.spec.ts"
+      - "packages/server/src/settings/registry/timeouts.ts"
+      - "packages/server/src/service/connections/sqlserver_connection.ts"
+      - "packages/server/src/service/package/load/package_load_postgres_cancel.spec.ts"
       # What the Postgres cancellation spec exercises: the load deadline, the
       # pool that answers a job's reads under it, and the deadline's setting.
-      - "packages/server/src/service/package_load_deadline.ts"
-      - "packages/server/src/package_load/package_load_pool.ts"
+      - "packages/server/src/service/sessions/package_load_deadline.ts"
+      - "packages/server/src/service/package/load/package_load_pool.ts"
       - "packages/server/src/settings/registry/query.ts"
-      - "packages/server/src/service/ducklake_catalog_sessions_postgres.spec.ts"
-      - "packages/server/src/service/duckdb_lockdown.ts"
-      - "packages/server/src/service/duckdb_instance_sharing.ts"
-      - "packages/server/src/service/ducklake_catalog_unavailable.ts"
-      - "packages/server/src/service/proxy.ts"
+      - "packages/server/src/service/connections/ducklake_catalog_sessions_postgres.spec.ts"
+      - "packages/server/src/service/duckdb/duckdb_lockdown.ts"
+      - "packages/server/src/service/duckdb/duckdb_instance_sharing.ts"
+      - "packages/server/src/service/duckdb/ducklake_catalog_unavailable.ts"
+      - "packages/server/src/service/connections/proxy.ts"
       # The harnesses and fixtures every spec below is built on.
       - "packages/server/src/test_helpers/**"
       - "packages/server/tests/component/storage_build_bigquery.component.spec.ts"
       - "packages/server/tests/component/storage_build_bigquery_cancel.component.spec.ts"
       # The metadata bag's own contract, and the dialect-aware escaper the
       # Snowflake lookup builds its literal with.
-      - "packages/server/src/service/query_metadata.ts"
-      - "packages/server/src/service/introspection_sql.ts"
+      - "packages/server/src/service/connections/query_metadata.ts"
+      - "packages/server/src/service/connections/introspection_sql.ts"
       # The admin API's catalog routes, whose tests (tests/integration/admin_catalogs)
       # run against this job's Postgres.
-      - "packages/server/src/service/catalog_admin.ts"
+      - "packages/server/src/service/admin/catalog_admin.ts"
       - "packages/server/src/routes/admin.ts"
-      - "packages/server/src/query_concurrency.ts"
-      - "packages/server/src/service/statement_usage.ts"
+      - "packages/server/src/service/query/query_concurrency.ts"
+      - "packages/server/src/service/connections/statement_usage.ts"
       - "packages/server/tests/integration/admin_catalogs/**"
       # statement_usage records on a real server, against this job's Postgres.
-      - "packages/server/src/service/query_execution.ts"
-      - "packages/server/src/service/model_serving.ts"
+      - "packages/server/src/service/query/query_execution.ts"
+      - "packages/server/src/service/query/model_serving.ts"
       - "packages/server/src/controller/connection.controller.ts"
-      - "packages/server/src/controller/legacy_report.controller.ts"
-      - "packages/server/src/service/query_metadata.ts"
+      - "packages/server/src/service/connections/query_metadata.ts"
       - "packages/server/tests/integration/statement_usage/**"
       # Sessions a load opens against one Postgres database, read from the
       # server's connection log.
-      - "packages/server/src/package_load/**"
-      - "packages/server/src/service/package.ts"
-      - "packages/server/src/service/postgres_conninfo.ts"
+      - "packages/server/src/service/package/load/**"
+      - "packages/server/src/service/package/package.ts"
+      - "packages/server/src/service/connections/postgres_conninfo.ts"
       - "packages/server/tests/integration/postgres_session_budget/**"
       - "packages/server/tests/harness/spawn_server.ts"
       # Raw SQL on a Postgres connection returns its rows.
-      - "packages/server/src/stream_helpers.ts"
+      - "packages/server/src/controller/stream_helpers.ts"
       - "packages/server/tests/integration/connection_sql/**"
       # Materialization: the manifest's read-cost value, each dialect's
       # catalog read of a database table's column types, and the specs that
@@ -62,12 +65,22 @@ on:
       # store's Postgres semantics), with everything they exercise. The
       # environment holds the lock a version's rebind races a refresh under.
       - "packages/server/src/service/materialization/**"
+      - "packages/server/src/service/admin/storage_table_load.spec.ts"
+      - "packages/server/src/service/admin/storage_table_load.ts"
+      - "packages/server/src/service/query/live_big_integers.spec.ts"
+      - "packages/server/src/service/query/live_big_integers.ts"
+      - "packages/server/src/service/query/live_float4.spec.ts"
+      - "packages/server/src/service/query/live_float4.ts"
       # An extract's describe, and the IR reader it reads a query's columns with.
       - "packages/server/src/service/extracts/**"
-      - "packages/server/src/service/governance/ir/extract_query_shape.ts"
-      - "packages/server/src/service/environment.ts"
+      - "packages/server/src/service/connections/types/snowflake_session.spec.ts"
+      - "packages/server/src/service/connections/types/snowflake_session.ts"
+      - "packages/server/src/service/connections/types/trino_session.spec.ts"
+      - "packages/server/src/service/connections/types/trino_session.ts"
+      - "packages/server/src/service/model/ir/extract_query_shape.ts"
+      - "packages/server/src/service/environment/environment.ts"
       - "packages/server/src/storage/**"
-      - "packages/server/src/service/environment_store_unusable.spec.ts"
+      - "packages/server/src/service/server_root/environment_store_unusable.spec.ts"
       - "packages/server/tests/component/materialization_key_check_rebind.component.spec.ts"
       - "packages/server/tests/component/materialization_stale_chain.component.spec.ts"
       - "packages/server/tests/component/materialization_cancel_postgres_statement.component.spec.ts"
@@ -76,19 +89,24 @@ on:
       - "packages/server/tests/component/materialize_case_folded_names.component.spec.ts"
       - "packages/server/tests/component/r4/**"
       - "packages/server/tests/integration/materialization/**"
+      - "packages/server/tests/integration/crash_matrix.integration.spec.ts"
+      - "packages/server/tests/integration/crash_matrix_resume.integration.spec.ts"
+      - "packages/server/tests/integration/crash_matrix/**"
+      # The version routes, run again on a Postgres store (the postgres-store job).
+      - "packages/server/tests/integration/package_versions/**"
       - "packages/server/tests/integration/extracts/**"
       # Drift to refusal of a published version's inputs (docs/inputs.md).
       - "packages/server/src/service/inputs/**"
       - "packages/server/tests/integration/inputs/**"
       # The capability table observed on a real engine (test_helpers/dialect_evidence.ts).
       - "packages/server/tests/conformance/**"
-      - "packages/server/src/service/dialects/mysql.ts"
+      - "packages/server/src/service/connections/types/mysql.ts"
       - "packages/server/tests/integration/mysql_session/**"
       # Every other spec that needs a real Postgres, so an edit to one runs it
       # (scripts/postgres-gated-specs.spec.ts fails when a gated spec is left
       # out of these paths or of every Postgres job below).
       - "packages/server/src/controller/connection.controller.metadata.spec.ts"
-      - "packages/server/src/service/*_postgres.spec.ts"
+      - "packages/server/src/service/**/*_postgres.spec.ts"
       - "packages/server/src/storage/**"
       - "packages/server/tests/component/chained_build_upstream_drift.component.spec.ts"
       - "packages/server/tests/component/current_time_access_reads_runs.component.spec.ts"
@@ -104,7 +122,7 @@ on:
       - "packages/server/tests/component/extension_chain_pair_parent.component.spec.ts"
       - "packages/server/tests/component/extension_chains_incremental.component.spec.ts"
       - "packages/server/tests/component/incremental_held_across_named_runs.component.spec.ts"
-      - "packages/server/tests/component/incremental_ledger_unheld.component.spec.ts"
+      - "packages/server/tests/component/incremental_marker_committed.component.spec.ts"
       - "packages/server/tests/component/inline_composite_key_tiers.component.spec.ts"
       - "packages/server/tests/component/joined_shared_name_collation.component.spec.ts"
       - "packages/server/tests/component/materialization_incremental_late_rows.component.spec.ts"
@@ -130,57 +148,63 @@ on:
       - "bun.lock"
       - ".github/workflows/connection-integration-tests.yml"
   # Any base, not only main: a pull request stacked on another one (its base is
-  # that one's branch) runs these jobs too.
+  # that one's branch) runs these jobs too. A draft runs none of them (build.yml,
+  # "The draft tier"); `ready_for_review` starts the full run.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    # Not on a PR into a release branch: the branch's push runs these (above),
+    # where a red holds the branch's merges (scripts/release/branch-watch.mjs).
+    branches-ignore: ["release/**"]
     paths:
-      - "packages/server/src/service/connection.ts"
-      - "packages/server/src/service/connection.spec.ts"
-      - "packages/server/src/service/ducklake_init_race.spec.ts"
-      - "packages/server/src/service/ducklake_attach_race_postgres.spec.ts"
+      - "packages/server/src/service/connections/connection.ts"
+      - "packages/server/src/service/connections/connection.spec.ts"
+      - "packages/server/src/service/connections/ducklake_init_race.spec.ts"
+      - "packages/server/src/service/duckdb/ducklake_attach_race_postgres.spec.ts"
       - "packages/server/src/service/sessions/**"
-      - "packages/server/src/service/sqlserver_connection.ts"
-      - "packages/server/src/package_load/package_load_postgres_cancel.spec.ts"
+      - "packages/server/src/settings/registry/timeouts.spec.ts"
+      - "packages/server/src/settings/registry/timeouts.ts"
+      - "packages/server/src/service/connections/sqlserver_connection.ts"
+      - "packages/server/src/service/package/load/package_load_postgres_cancel.spec.ts"
       # What the Postgres cancellation spec exercises: the load deadline, the
       # pool that answers a job's reads under it, and the deadline's setting.
-      - "packages/server/src/service/package_load_deadline.ts"
-      - "packages/server/src/package_load/package_load_pool.ts"
+      - "packages/server/src/service/sessions/package_load_deadline.ts"
+      - "packages/server/src/service/package/load/package_load_pool.ts"
       - "packages/server/src/settings/registry/query.ts"
-      - "packages/server/src/service/ducklake_catalog_sessions_postgres.spec.ts"
-      - "packages/server/src/service/duckdb_lockdown.ts"
-      - "packages/server/src/service/duckdb_instance_sharing.ts"
-      - "packages/server/src/service/ducklake_catalog_unavailable.ts"
-      - "packages/server/src/service/proxy.ts"
+      - "packages/server/src/service/connections/ducklake_catalog_sessions_postgres.spec.ts"
+      - "packages/server/src/service/duckdb/duckdb_lockdown.ts"
+      - "packages/server/src/service/duckdb/duckdb_instance_sharing.ts"
+      - "packages/server/src/service/duckdb/ducklake_catalog_unavailable.ts"
+      - "packages/server/src/service/connections/proxy.ts"
       # The harnesses and fixtures every spec below is built on.
       - "packages/server/src/test_helpers/**"
       - "packages/server/tests/component/storage_build_bigquery.component.spec.ts"
       - "packages/server/tests/component/storage_build_bigquery_cancel.component.spec.ts"
       # The metadata bag's own contract, and the dialect-aware escaper the
       # Snowflake lookup builds its literal with.
-      - "packages/server/src/service/query_metadata.ts"
-      - "packages/server/src/service/introspection_sql.ts"
+      - "packages/server/src/service/connections/query_metadata.ts"
+      - "packages/server/src/service/connections/introspection_sql.ts"
       # The admin API's catalog routes, whose tests (tests/integration/admin_catalogs)
       # run against this job's Postgres.
-      - "packages/server/src/service/catalog_admin.ts"
+      - "packages/server/src/service/admin/catalog_admin.ts"
       - "packages/server/src/routes/admin.ts"
-      - "packages/server/src/query_concurrency.ts"
-      - "packages/server/src/service/statement_usage.ts"
+      - "packages/server/src/service/query/query_concurrency.ts"
+      - "packages/server/src/service/connections/statement_usage.ts"
       - "packages/server/tests/integration/admin_catalogs/**"
       # statement_usage records on a real server, against this job's Postgres.
-      - "packages/server/src/service/query_execution.ts"
-      - "packages/server/src/service/model_serving.ts"
+      - "packages/server/src/service/query/query_execution.ts"
+      - "packages/server/src/service/query/model_serving.ts"
       - "packages/server/src/controller/connection.controller.ts"
-      - "packages/server/src/controller/legacy_report.controller.ts"
-      - "packages/server/src/service/query_metadata.ts"
+      - "packages/server/src/service/connections/query_metadata.ts"
       - "packages/server/tests/integration/statement_usage/**"
       # Sessions a load opens against one Postgres database, read from the
       # server's connection log.
-      - "packages/server/src/package_load/**"
-      - "packages/server/src/service/package.ts"
-      - "packages/server/src/service/postgres_conninfo.ts"
+      - "packages/server/src/service/package/load/**"
+      - "packages/server/src/service/package/package.ts"
+      - "packages/server/src/service/connections/postgres_conninfo.ts"
       - "packages/server/tests/integration/postgres_session_budget/**"
       - "packages/server/tests/harness/spawn_server.ts"
       # Raw SQL on a Postgres connection returns its rows.
-      - "packages/server/src/stream_helpers.ts"
+      - "packages/server/src/controller/stream_helpers.ts"
       - "packages/server/tests/integration/connection_sql/**"
       # Materialization: the manifest's read-cost value, each dialect's
       # catalog read of a database table's column types, and the specs that
@@ -188,12 +212,22 @@ on:
       # store's Postgres semantics), with everything they exercise. The
       # environment holds the lock a version's rebind races a refresh under.
       - "packages/server/src/service/materialization/**"
+      - "packages/server/src/service/admin/storage_table_load.spec.ts"
+      - "packages/server/src/service/admin/storage_table_load.ts"
+      - "packages/server/src/service/query/live_big_integers.spec.ts"
+      - "packages/server/src/service/query/live_big_integers.ts"
+      - "packages/server/src/service/query/live_float4.spec.ts"
+      - "packages/server/src/service/query/live_float4.ts"
       # An extract's describe, and the IR reader it reads a query's columns with.
       - "packages/server/src/service/extracts/**"
-      - "packages/server/src/service/governance/ir/extract_query_shape.ts"
-      - "packages/server/src/service/environment.ts"
+      - "packages/server/src/service/connections/types/snowflake_session.spec.ts"
+      - "packages/server/src/service/connections/types/snowflake_session.ts"
+      - "packages/server/src/service/connections/types/trino_session.spec.ts"
+      - "packages/server/src/service/connections/types/trino_session.ts"
+      - "packages/server/src/service/model/ir/extract_query_shape.ts"
+      - "packages/server/src/service/environment/environment.ts"
       - "packages/server/src/storage/**"
-      - "packages/server/src/service/environment_store_unusable.spec.ts"
+      - "packages/server/src/service/server_root/environment_store_unusable.spec.ts"
       - "packages/server/tests/component/materialization_key_check_rebind.component.spec.ts"
       - "packages/server/tests/component/materialization_stale_chain.component.spec.ts"
       - "packages/server/tests/component/materialization_cancel_postgres_statement.component.spec.ts"
@@ -202,19 +236,24 @@ on:
       - "packages/server/tests/component/materialize_case_folded_names.component.spec.ts"
       - "packages/server/tests/component/r4/**"
       - "packages/server/tests/integration/materialization/**"
+      - "packages/server/tests/integration/crash_matrix.integration.spec.ts"
+      - "packages/server/tests/integration/crash_matrix_resume.integration.spec.ts"
+      - "packages/server/tests/integration/crash_matrix/**"
+      # The version routes, run again on a Postgres store (the postgres-store job).
+      - "packages/server/tests/integration/package_versions/**"
       - "packages/server/tests/integration/extracts/**"
       # Drift to refusal of a published version's inputs (docs/inputs.md).
       - "packages/server/src/service/inputs/**"
       - "packages/server/tests/integration/inputs/**"
       # The capability table observed on a real engine (test_helpers/dialect_evidence.ts).
       - "packages/server/tests/conformance/**"
-      - "packages/server/src/service/dialects/mysql.ts"
+      - "packages/server/src/service/connections/types/mysql.ts"
       - "packages/server/tests/integration/mysql_session/**"
       # Every other spec that needs a real Postgres, so an edit to one runs it
       # (scripts/postgres-gated-specs.spec.ts fails when a gated spec is left
       # out of these paths or of every Postgres job below).
       - "packages/server/src/controller/connection.controller.metadata.spec.ts"
-      - "packages/server/src/service/*_postgres.spec.ts"
+      - "packages/server/src/service/**/*_postgres.spec.ts"
       - "packages/server/src/storage/**"
       - "packages/server/tests/component/chained_build_upstream_drift.component.spec.ts"
       - "packages/server/tests/component/current_time_access_reads_runs.component.spec.ts"
@@ -230,7 +269,7 @@ on:
       - "packages/server/tests/component/extension_chain_pair_parent.component.spec.ts"
       - "packages/server/tests/component/extension_chains_incremental.component.spec.ts"
       - "packages/server/tests/component/incremental_held_across_named_runs.component.spec.ts"
-      - "packages/server/tests/component/incremental_ledger_unheld.component.spec.ts"
+      - "packages/server/tests/component/incremental_marker_committed.component.spec.ts"
       - "packages/server/tests/component/inline_composite_key_tiers.component.spec.ts"
       - "packages/server/tests/component/joined_shared_name_collation.component.spec.ts"
       - "packages/server/tests/component/materialization_incremental_late_rows.component.spec.ts"
@@ -266,16 +305,18 @@ env:
 permissions:
   contents: read
 
-# One run per pull request: a new push to a PR cancels that PR's run still in
-# flight, since only its newest commit can merge. Every other event (a push to
-# main, workflow_run, schedule, workflow_dispatch) gets a group of its own
-# keyed on the run id, so it is never cancelled and never replaced while it
-# waits: every merged commit is tested. (Keying those on github.ref with
-# cancel-in-progress off would still drop runs, because a group holds only one
-# pending run and a newer one cancels it.)
+# One run per pull request, and one per push to main: a new push to a PR
+# cancels that PR's run still in flight, since only its newest commit can
+# merge, and a new push to main cancels main's run still in flight or waiting,
+# since the newer commit holds everything the older one did. No release mark
+# comes from this workflow (the marks are release-gates.yml's alone), so a
+# cancelled main run leaves no patch or release without its evidence. Every
+# other event (workflow_dispatch) gets a group of its own keyed on the run id, so it
+# is never cancelled or replaced.
+# .github/workflows/CONTEXT.md, "Runner load", has the rule.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref) || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/') && github.ref) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 jobs:
   # The suite runs as parallel jobs, each with its own services and
@@ -301,7 +342,8 @@ jobs:
     # still run normally; workflow_dispatch bypasses the gate.
     if: >-
       github.event_name != 'pull_request'
-      || github.event.pull_request.head.repo.full_name == github.repository
+      || (github.event.pull_request.head.repo.full_name == github.repository
+      && !github.event.pull_request.draft)
 
     # Images come from mirrors, not Docker Hub: this job runs on GitHub's
     # runners, whose shared IPs Docker Hub rate-limits. postgres and mysql from
@@ -380,8 +422,8 @@ jobs:
             echo "$BIGQUERY_PUBLIC_DATA_SA" > /tmp/bq-public-data-credentials.json
           fi
           jq . /tmp/bq-public-data-credentials.json > /dev/null
-          echo "BIGQUERY_PUBLIC_DATA_CREDENTIALS=/tmp/bq-public-data-credentials.json" >> $GITHUB_ENV
-          echo "BIGQUERY_PUBLIC_DATA_PROJECT_ID=$(jq -r '.project_id' /tmp/bq-public-data-credentials.json)" >> $GITHUB_ENV
+          echo "BIGQUERY_PUBLIC_DATA_CREDENTIALS=/tmp/bq-public-data-credentials.json" >> "$GITHUB_ENV"
+          echo "BIGQUERY_PUBLIC_DATA_PROJECT_ID=$(jq -r '.project_id' /tmp/bq-public-data-credentials.json)" >> "$GITHUB_ENV"
           echo "BigQuery public-data credentials file written to /tmp/bq-public-data-credentials.json"
 
       - name: Run connection integration tests
@@ -393,7 +435,7 @@ jobs:
           POSTGRES_TEST_DATABASE: malloy_test
         run: |
           cd packages/server
-          bun test --timeout 100000 ./src/service/connection.spec.ts
+          bun test --timeout 100000 ./src/service/connections/connection.spec.ts
 
       # Builds attaching one DuckLake catalog that does not exist yet, at once,
       # on this job's Postgres: every one must write into it, not lose the
@@ -403,7 +445,7 @@ jobs:
           PUBLISHER_TEST_POSTGRES_URL: "postgresql://postgres:postgres@localhost:5432/malloy_test"
         run: |
           cd packages/server
-          bun test --timeout 120000 ./src/service/ducklake_init_race.spec.ts
+          bun test --timeout 120000 ./src/service/connections/ducklake_init_race.spec.ts
 
       # Overlapping first lookups of one DuckLake storage destination with an
       # S3 secret, on this job's Postgres: the catalog stays attached, and a
@@ -414,7 +456,7 @@ jobs:
           PUBLISHER_TEST_POSTGRES_URL: "postgresql://postgres:postgres@localhost:5432/malloy_test"
         run: |
           cd packages/server
-          bun test --timeout 120000 ./src/service/ducklake_attach_race_postgres.spec.ts
+          bun test --timeout 120000 ./src/service/duckdb/ducklake_attach_race_postgres.spec.ts
 
       # The destination specs with one session per destination, the behaviour
       # before the session pool, which the setting restores. These are the
@@ -429,7 +471,7 @@ jobs:
           PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION: "1"
         run: |
           cd packages/server
-          bun test --timeout 120000 ./src/service/ducklake_attach_race.spec.ts ./src/service/ducklake_attach_race_postgres.spec.ts ./src/service/storage_destinations.spec.ts
+          bun test --timeout 120000 ./src/service/duckdb/ducklake_attach_race.spec.ts ./src/service/duckdb/ducklake_attach_race_postgres.spec.ts ./src/service/connections/storage_destinations.spec.ts
 
       # Each metered statement's statement_usage record, read from a real
       # server's log: one per statement, and bytes_out equal to the bytes of the
@@ -464,7 +506,7 @@ jobs:
           PUBLISHER_TEST_POSTGRES_URL: "postgresql://postgres:postgres@localhost:5432/postgres"
         run: |
           cd packages/server
-          bun test --timeout 300000 ./src/storage/postgres ./src/service/environment_store_unusable.spec.ts
+          bun test --timeout 300000 ./src/storage/postgres ./src/service/server_root/environment_store_unusable.spec.ts
 
       # The storage suite again with the catalog on this job's Postgres: the
       # repository specs open their catalog through test_helpers/spec_catalog,
@@ -589,6 +631,7 @@ jobs:
     name: SQL Server sessions
     runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 15
+    if: ${{ !github.event.pull_request.draft }}
     services:
       sqlserver:
         image: mcr.microsoft.com/mssql/server:2022-latest
@@ -629,7 +672,8 @@ jobs:
     # Gated like the connections job, so a fork PR skips the whole suite.
     if: >-
       github.event_name != 'pull_request'
-      || github.event.pull_request.head.repo.full_name == github.repository
+      || (github.event.pull_request.head.repo.full_name == github.repository
+      && !github.event.pull_request.draft)
 
     services:
       postgres:
@@ -671,13 +715,14 @@ jobs:
   materialization:
     name: Postgres-gated materialization
     runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     # The materialization specs that skip unless a Postgres is reachable, on a
     # Postgres of their own.
     # Gated like the connections job, so a fork PR skips the whole suite.
     if: >-
       github.event_name != 'pull_request'
-      || github.event.pull_request.head.repo.full_name == github.repository
+      || (github.event.pull_request.head.repo.full_name == github.repository
+      && !github.event.pull_request.draft)
 
     services:
       postgres:
@@ -718,14 +763,26 @@ jobs:
       # catalog, the storage= rewrite to extracts, a Postgres gate's string
       # capability, and the Postgres row of the capability table observed on
       # this server (its conformance spec, the probes
-      # test_helpers/dialect_evidence.ts names). A path that names no file is
+      # test_helpers/dialect_evidence.ts names), and an interrupted run's orphaned
+      # statements cancelled by pid. A path that names no file is
       # silently a filter that matches nothing, so keep each one real.
       - name: Run Postgres-gated materialization tests
         env:
           PUBLISHER_TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/malloy_test
         run: |
           cd packages/server
-          bun test --timeout 200000 --max-workers=1 ./src/service/materialization/run/v1_cutover_postgres.spec.ts ./src/service/materialization/run/case_variant_renames_postgres.spec.ts ./tests/component/materialization_key_check_rebind.component.spec.ts ./tests/component/materialization_stale_chain.component.spec.ts ./tests/integration/materialization/cross_package_tables.integration.spec.ts ./tests/integration/materialization/simulation_through_proxy.integration.spec.ts ./tests/integration/materialization/storage_ducklake_postgres_bigint.integration.spec.ts ./src/service/materialization/run/database_served_copy.spec.ts ./tests/component/r4/served_big_integers.component.spec.ts ./tests/component/r4/served_copy_database.component.spec.ts ./tests/component/r4/served_copy_pair_counts.component.spec.ts ./tests/component/database_table_alter_at_bind.component.spec.ts ./tests/component/database_truncation_types.component.spec.ts ./tests/component/materialize_case_folded_names.component.spec.ts ./tests/component/materialization_rollup_over_incremental_base.component.spec.ts ./tests/component/database_table_drift_substituted.component.spec.ts ./tests/component/database_table_drift_value_loss.component.spec.ts ./tests/component/r4/rollup_postgres_parity.component.spec.ts ./tests/component/materialization_incremental_late_rows.component.spec.ts ./tests/component/r4/served_float4.component.spec.ts ./tests/component/r4/colocated_postgres_types.component.spec.ts ./tests/component/r4/served_copy_imported_postgres.component.spec.ts ./src/service/materialization/run/federation_alias_postgres.spec.ts ./tests/conformance/postgres.conformance.spec.ts ./src/service/materialization/serve/source_capability.spec.ts ./src/service/materialization/run/container_created_after_load_postgres.spec.ts ./tests/component/r4/database_table_shapes.component.spec.ts ./tests/component/r4/materialize_type_drift.component.spec.ts ./tests/integration/materialization/managed_ducklake_drop.integration.spec.ts ./tests/integration/materialization/managed_ducklake_database_build.integration.spec.ts ./tests/integration/materialization/managed_build_credentials.integration.spec.ts ./tests/integration/extracts/storage_rewrite.integration.spec.ts ./src/service/materialization/serve/collation/collation_lookup.spec.ts ./tests/component/materialization_incremental_merge_guards.component.spec.ts ./src/service/materialization/run/incremental_boundaries.spec.ts
+          bun test --timeout 200000 --max-workers=1 ./src/service/materialization/run/v1_cutover_postgres.spec.ts ./src/service/materialization/run/fence.spec.ts ./src/service/materialization/run/case_variant_renames_postgres.spec.ts ./tests/component/materialization_key_check_rebind.component.spec.ts ./tests/component/materialization_stale_chain.component.spec.ts ./tests/integration/materialization/cross_package_tables.integration.spec.ts ./tests/integration/materialization/simulation_through_proxy.integration.spec.ts ./tests/integration/materialization/storage_ducklake_postgres_bigint.integration.spec.ts ./src/service/materialization/run/database_served_copy.spec.ts ./tests/component/r4/served_big_integers.component.spec.ts ./tests/component/r4/served_copy_database.component.spec.ts ./tests/component/r4/served_copy_pair_counts.component.spec.ts ./tests/component/database_table_alter_at_bind.component.spec.ts ./tests/component/database_truncation_types.component.spec.ts ./tests/component/materialize_case_folded_names.component.spec.ts ./tests/component/materialization_rollup_over_incremental_base.component.spec.ts ./tests/component/database_table_drift_substituted.component.spec.ts ./tests/component/database_table_drift_value_loss.component.spec.ts ./tests/component/r4/rollup_postgres_parity.component.spec.ts ./tests/component/materialization_incremental_late_rows.component.spec.ts ./tests/component/r4/served_float4.component.spec.ts ./tests/component/r4/colocated_postgres_types.component.spec.ts ./tests/component/r4/served_copy_imported_postgres.component.spec.ts ./src/service/materialization/run/federation_alias_postgres.spec.ts ./tests/conformance/postgres.conformance.spec.ts ./src/service/materialization/serve/source_capability.spec.ts ./src/service/materialization/run/container_created_after_load_postgres.spec.ts ./src/service/materialization/run/build_session_wait_postgres.spec.ts ./tests/component/r4/database_table_shapes.component.spec.ts ./tests/component/r4/materialize_type_drift.component.spec.ts ./tests/integration/materialization/managed_ducklake_drop.integration.spec.ts ./tests/integration/materialization/managed_ducklake_database_build.integration.spec.ts ./tests/integration/materialization/managed_build_credentials.integration.spec.ts ./src/service/materialization/serve/collation/collation_lookup.spec.ts ./tests/component/materialization_incremental_merge_guards.component.spec.ts ./src/service/materialization/run/incremental_boundaries.spec.ts ./src/service/materialization/run/orphan_statements_postgres.spec.ts
+
+      # The crash matrix's Postgres rows: a run that dies between its extract
+      # and its manifest, whose DuckLake catalog is in Postgres, and two
+      # runners repairing and re-sending one build on a Postgres warehouse; and
+      # an interrupted run's resume on a Postgres catalog.
+      - name: Run the crash matrix on Postgres
+        env:
+          PUBLISHER_TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/malloy_test
+        run: |
+          cd packages/server
+          bun test --timeout 900000 --max-workers=1 ./tests/integration/crash_matrix.integration.spec.ts ./tests/integration/crash_matrix_resume.integration.spec.ts
 
   postgres-gated-components:
     name: Postgres-gated components
@@ -740,7 +797,8 @@ jobs:
     # Gated like the connections job, so a fork PR skips the whole suite.
     if: >-
       github.event_name != 'pull_request'
-      || github.event.pull_request.head.repo.full_name == github.repository
+      || (github.event.pull_request.head.repo.full_name == github.repository
+      && !github.event.pull_request.draft)
 
     services:
       postgres:
@@ -777,7 +835,7 @@ jobs:
           PUBLISHER_TEST_POSTGRES_URL: postgresql://postgres:gated-ci-x7kq@localhost:5432/malloy_test
         run: |
           cd packages/server
-          bun test --timeout 200000 --max-workers=1 ./src/controller/connection.controller.metadata.spec.ts ./src/service/ducklake_inlining_postgres.spec.ts ./src/service/managed_catalog_scope_postgres.spec.ts ./src/service/implicit_metadata_schema_postgres.spec.ts ./src/service/materialization/run/table_metadata_read.spec.ts ./src/service/pg_attach_credentials_postgres.spec.ts ./src/service/stored_table_connection_guard_postgres.spec.ts ./src/service/stored_upstream_connection_guard_postgres.spec.ts ./src/service/sessions/postgres_sessions.spec.ts ./src/package_load/package_load_postgres_cancel.spec.ts ./src/service/sessions/build_attach_postgres.spec.ts ./src/service/ducklake_catalog_sessions_postgres.spec.ts ./tests/component/chained_build_upstream_drift.component.spec.ts ./tests/component/current_time_access_reads_runs.component.spec.ts ./tests/component/database_query_filter_collation_alter.component.spec.ts ./tests/component/database_result_collation_alter.component.spec.ts ./tests/component/database_rollup_query_shaped_base.component.spec.ts ./tests/component/database_scope_collation_alter.component.spec.ts ./tests/component/downstream_reads_upstream_table.component.spec.ts ./tests/component/drop_materialized_table.component.spec.ts ./tests/component/extension_chain_left_out_terms.component.spec.ts ./tests/component/extension_chain_pair_parent.component.spec.ts ./tests/component/extension_chains_incremental.component.spec.ts ./tests/component/incremental_held_across_named_runs.component.spec.ts ./tests/component/incremental_ledger_unheld.component.spec.ts ./tests/component/inline_composite_key_tiers.component.spec.ts ./tests/component/joined_shared_name_collation.component.spec.ts ./tests/component/materialization_cancel_postgres_statement.component.spec.ts ./tests/component/materialization_incremental_widened_upstream.component.spec.ts ./tests/component/mixed_version_manifest.component.spec.ts ./tests/component/pair_table_view_over_stored.component.spec.ts ./tests/component/r4/rollup_stage_zone_postgres.component.spec.ts ./tests/component/r4/served_copy_rerooted_join_scope.component.spec.ts ./tests/component/r4/stored_computed_dimension_filter.component.spec.ts ./tests/component/r4/stored_null_test_scope.component.spec.ts ./tests/component/r4/stored_rolling_window_collation.component.spec.ts ./tests/component/r4/stored_stage_output_scope.component.spec.ts ./tests/component/row_scope_join_key_collation.component.spec.ts ./tests/component/simulation_metrics.component.spec.ts ./tests/component/simulation_pair_leaf.component.spec.ts ./tests/component/simulation.component.spec.ts ./tests/component/transient_connection_errors.component.spec.ts ./tests/component/upstream_table_dropped_rebind.component.spec.ts ./src/service/duckdb_open_transaction_close_postgres.spec.ts
+          bun test --timeout 200000 --max-workers=1 ./src/controller/connection.controller.metadata.spec.ts ./src/service/connections/ducklake_inlining_postgres.spec.ts ./src/service/connections/managed_catalog_scope_postgres.spec.ts ./src/service/environment/implicit_metadata_schema_postgres.spec.ts ./src/service/syncs/sync_schemas_postgres.spec.ts ./src/service/materialization/run/table_metadata_read.spec.ts ./src/service/connections/pg_attach_credentials_postgres.spec.ts ./src/service/query/stored_table_connection_guard_postgres.spec.ts ./src/service/query/stored_upstream_connection_guard_postgres.spec.ts ./src/service/sessions/postgres_sessions.spec.ts ./src/service/package/load/package_load_postgres_cancel.spec.ts ./src/service/sessions/build_attach_postgres.spec.ts ./src/service/connections/ducklake_catalog_sessions_postgres.spec.ts ./tests/component/chained_build_upstream_drift.component.spec.ts ./tests/component/current_time_access_reads_runs.component.spec.ts ./tests/component/database_query_filter_collation_alter.component.spec.ts ./tests/component/database_result_collation_alter.component.spec.ts ./tests/component/database_rollup_query_shaped_base.component.spec.ts ./tests/component/database_scope_collation_alter.component.spec.ts ./tests/component/downstream_reads_upstream_table.component.spec.ts ./tests/component/drop_materialized_table.component.spec.ts ./tests/component/extension_chain_left_out_terms.component.spec.ts ./tests/component/extension_chain_pair_parent.component.spec.ts ./tests/component/extension_chains_incremental.component.spec.ts ./tests/component/incremental_held_across_named_runs.component.spec.ts ./tests/component/incremental_marker_committed.component.spec.ts ./tests/component/inline_composite_key_tiers.component.spec.ts ./tests/component/joined_shared_name_collation.component.spec.ts ./tests/component/materialization_cancel_postgres_statement.component.spec.ts ./tests/component/materialization_incremental_widened_upstream.component.spec.ts ./tests/component/mixed_version_manifest.component.spec.ts ./tests/component/pair_table_view_over_stored.component.spec.ts ./tests/component/r4/rollup_stage_zone_postgres.component.spec.ts ./tests/component/r4/served_copy_rerooted_join_scope.component.spec.ts ./tests/component/r4/stored_computed_dimension_filter.component.spec.ts ./tests/component/r4/stored_null_test_scope.component.spec.ts ./tests/component/r4/stored_rolling_window_collation.component.spec.ts ./tests/component/r4/stored_stage_output_scope.component.spec.ts ./tests/component/row_scope_join_key_collation.component.spec.ts ./tests/component/simulation_metrics.component.spec.ts ./tests/component/simulation_pair_leaf.component.spec.ts ./tests/component/simulation.component.spec.ts ./tests/component/transient_connection_errors.component.spec.ts ./tests/component/upstream_table_dropped_rebind.component.spec.ts ./src/service/duckdb/duckdb_open_transaction_close_postgres.spec.ts
 
   postgres-gated-extract-conformance:
     name: Postgres-gated extract conformance
@@ -790,7 +848,8 @@ jobs:
     # Gated like the connections job, so a fork PR skips the whole suite.
     if: >-
       github.event_name != 'pull_request'
-      || github.event.pull_request.head.repo.full_name == github.repository
+      || (github.event.pull_request.head.repo.full_name == github.repository
+      && !github.event.pull_request.draft)
 
     services:
       postgres:
@@ -837,7 +896,8 @@ jobs:
     # Gated like the connections job, so a fork PR skips the whole suite.
     if: >-
       github.event_name != 'pull_request'
-      || github.event.pull_request.head.repo.full_name == github.repository
+      || (github.event.pull_request.head.repo.full_name == github.repository
+      && !github.event.pull_request.draft)
 
     services:
       postgres:
@@ -874,7 +934,7 @@ jobs:
           PUBLISHER_TEST_POSTGRES_URL: postgresql://postgres:gated-ci-x7kq@localhost:5432/malloy_test
         run: |
           cd packages/server
-          bun test --timeout 200000 --max-workers=1 ./tests/integration/connection_secrets/pg_attach_introspection.integration.spec.ts ./tests/integration/connection_secrets/pg_attach_system_schemas.integration.spec.ts ./tests/integration/duckdb_hard_close/churn.integration.spec.ts ./tests/integration/extracts/extract_builds.integration.spec.ts ./tests/integration/extracts/extract_runs.integration.spec.ts ./tests/integration/extracts/extracts_binding.integration.spec.ts ./tests/integration/extracts/extracts_surfaces.integration.spec.ts ./tests/integration/materialization/gated_persist_stored_stage_postgres.integration.spec.ts ./tests/integration/materialization/one_rename_rule_postgres.integration.spec.ts ./tests/integration/extracts/extract_reader_stored_chain.integration.spec.ts ./tests/integration/extracts/stored_join_over_extract.integration.spec.ts ./tests/integration/extracts/extract_over_stored.integration.spec.ts ./tests/integration/extracts/mixed_file_runs.integration.spec.ts ./tests/integration/extracts/extract_serve_guards.integration.spec.ts ./tests/integration/extracts/extract_generated_text.integration.spec.ts ./tests/integration/extracts/managed_database_deleted.integration.spec.ts ./tests/integration/extracts/extract_reader_scoped_runs.integration.spec.ts ./tests/integration/extracts/extract_index_reach.integration.spec.ts ./tests/integration/extracts/watch_extract_reload.integration.spec.ts ./tests/integration/inputs/drift_refusal_postgres.integration.spec.ts
+          bun test --timeout 200000 --max-workers=1 ./tests/integration/connection_secrets/pg_attach_introspection.integration.spec.ts ./tests/integration/connection_secrets/pg_attach_system_schemas.integration.spec.ts ./tests/integration/duckdb_hard_close/churn.integration.spec.ts ./tests/integration/extracts/extract_builds.integration.spec.ts ./tests/integration/extracts/extract_runs.integration.spec.ts ./tests/integration/extracts/extracts_binding.integration.spec.ts ./tests/integration/extracts/extracts_surfaces.integration.spec.ts ./tests/integration/materialization/gated_persist_stored_stage_postgres.integration.spec.ts ./tests/integration/materialization/one_rename_rule_postgres.integration.spec.ts ./tests/integration/extracts/extract_reader_stored_chain.integration.spec.ts ./tests/integration/extracts/stored_join_over_extract.integration.spec.ts ./tests/integration/extracts/extract_over_stored.integration.spec.ts ./tests/integration/extracts/extract_over_moved_table.integration.spec.ts ./tests/integration/extracts/mixed_file_runs.integration.spec.ts ./tests/integration/extracts/extract_serve_guards.integration.spec.ts ./tests/integration/extracts/extract_generated_text.integration.spec.ts ./tests/integration/extracts/managed_database_deleted.integration.spec.ts ./tests/integration/extracts/extract_reader_scoped_runs.integration.spec.ts ./tests/integration/extracts/extract_index_reach.integration.spec.ts ./tests/integration/extracts/watch_extract_reload.integration.spec.ts ./tests/integration/inputs/drift_refusal_postgres.integration.spec.ts
 
       # The DuckLake connection spec's Postgres-catalog case with a local data
       # path; its cases that also need S3 or GCS credentials stay skipped.
@@ -888,6 +948,90 @@ jobs:
         run: |
           cd packages/server
           bun test --timeout 120000 ./tests/integration/connections/ducklake.integration.spec.ts
+
+  postgres-store:
+    name: Postgres store
+    runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    # Specs that need no Postgres and run on publisher.db elsewhere, again with
+    # the server's store in Postgres (store.backend=postgres): the version and
+    # run routes over HTTP, and the crash matrix.
+    # Gated like the connections job, so a fork PR skips the whole suite.
+    if: >-
+      github.event_name != 'pull_request'
+      || (github.event.pull_request.head.repo.full_name == github.repository
+      && !github.event.pull_request.draft)
+
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: malloy_test
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Install dependencies
+        run: scripts/ci-install-with-retry.sh bun install
+
+      # These share one in-process server, and so one store.
+      - name: Run the version and run routes on a Postgres store
+        env:
+          PUBLISHER_STORE_BACKEND: postgres
+          PUBLISHER_STORE_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/malloy_test
+        run: |
+          cd packages/server
+          bun test --timeout 200000 --max-workers=1 ./tests/integration/package_versions/api_contract.integration.spec.ts ./tests/integration/package_versions/empty_version_id.integration.spec.ts ./tests/integration/package_versions/first_publish_reads.integration.spec.ts ./tests/integration/package_versions/manifest_location.integration.spec.ts ./tests/integration/package_versions/modes.integration.spec.ts ./tests/integration/package_versions/publish_locations.integration.spec.ts ./tests/integration/package_versions/routes.integration.spec.ts ./tests/integration/package_versions/version_delete.integration.spec.ts ./tests/integration/package_versions/versioning_flag.integration.spec.ts ./tests/integration/package_versions/versions_router.integration.spec.ts ./tests/integration/materialization/drop_materialized_table.integration.spec.ts ./tests/integration/materialization/freshness_gate.integration.spec.ts ./tests/integration/materialization/incremental_refresh.integration.spec.ts ./tests/integration/materialization/manifest_binding.integration.spec.ts ./tests/integration/materialization/materialization_lifecycle.integration.spec.ts ./tests/integration/materialization/orchestrated_rebind.integration.spec.ts ./tests/integration/materialization/reference_manifest.integration.spec.ts ./tests/integration/materialization/schedule_edit.integration.spec.ts ./tests/integration/materialization/scheduler_recovery.integration.spec.ts ./tests/integration/materialization/scheduler_transitions.integration.spec.ts ./tests/integration/materialization/scheduler_wiring.integration.spec.ts ./tests/integration/materialization/scheduler.integration.spec.ts ./tests/integration/materialization/storage_destinations_api.integration.spec.ts
+
+      # It starts servers of its own, and a Postgres store takes one server at
+      # a time, so it runs apart from the specs above and on another database.
+      - name: Run the version restart spec on a Postgres store
+        env:
+          PUBLISHER_STORE_BACKEND: postgres
+          PUBLISHER_STORE_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/postgres
+        run: |
+          cd packages/server
+          bun test --timeout 300000 ./tests/integration/package_versions/restart.integration.spec.ts
+
+      - name: Run the crash matrix on a Postgres store
+        env:
+          PUBLISHER_TEST_CATALOG: postgres
+          PUBLISHER_TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/malloy_test
+        run: |
+          cd packages/server
+          bun test --timeout 900000 --max-workers=1 ./tests/integration/crash_matrix.integration.spec.ts
+
+      # A spec that stopped passing PUBLISHER_STORE_* to its server would pass
+      # on publisher.db; only a server that opened a store migrates it. The crash matrix checks its own databases, which it drops.
+      - name: Check the route and restart specs used their Postgres stores
+        run: |
+          cd packages/server
+          for db in malloy_test postgres; do
+            STORE_URL="postgresql://postgres:postgres@localhost:5432/$db" bun -e '
+              import { Client } from "pg";
+              const client = new Client({ connectionString: process.env.STORE_URL });
+              await client.connect();
+              const { rows } = await client.query("SELECT count(*)::int AS n FROM schema_migrations");
+              console.log(client.database, rows[0].n, "migrations");
+              if (rows[0].n === 0) process.exitCode = 1;
+              await client.end();
+            '
+          done
 
   # The one result for the whole suite, under the name the single job had.
   # A part that failed or was cancelled fails it; parts skipped on a fork PR
@@ -904,6 +1048,7 @@ jobs:
       - postgres-gated-components
       - postgres-gated-integration
       - postgres-gated-extract-conformance
+      - postgres-store
     if: always()
     steps:
       - name: Check every part passed

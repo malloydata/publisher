@@ -14,8 +14,23 @@
  * store's unique index; every table write goes through its collaborators.
  */
 
-import { trackBackgroundWork } from "../../background_work";
+import { FENCE_KEY, runFence, withRunFence } from "../domain/fence";
+import {
+   extractTargetOf,
+   RunTargets,
+   type PlannedTarget,
+} from "./target_checkpoints";
+import {
+   RESUME_OF_KEY,
+   resumedTargetsOf,
+   RunResumer,
+   type ResumeConfig,
+   type ResumedTargets,
+} from "./run_resume";
+import { isGeneration } from "../domain/generation";
+import { trackBackgroundWork } from "../../core/background_work";
 import { errorCodeOf } from "../../../error_code";
+import { BuildCancelledError } from "../domain/build_cancelled";
 import { leafKey } from "../domain/physical_table";
 import { plansAnyTable } from "../domain/one_plan";
 import { resultOfBuildName } from "../domain/table_name";
@@ -31,12 +46,17 @@ import {
    MaterializationNotFoundError,
    PackageVersionError,
    UnconfiguredConnectionError,
+   FenceStaleError,
 } from "../../../errors";
-import { TablePath, UnquotableIdentifierError } from "../../quoting";
+import { TablePath, UnquotableIdentifierError } from "../../core/quoting";
 import { isUsableTableName } from "./manifest_loader";
 import { logger } from "../../../logger";
+import { redactLocation } from "../../../redaction";
 import type { MaterializationMode } from "../../../materialization_metrics";
-import { Materialization } from "../../../storage/DatabaseInterface";
+import {
+   Materialization,
+   type MaterializationTarget,
+} from "../../../storage/DatabaseInterface";
 import { DuplicateActiveMaterializationError } from "../../../storage/duckdb/MaterializationRepository";
 import type { components } from "../../../api";
 import { withSpan } from "../../../telemetry";
@@ -44,28 +64,25 @@ import {
    parseEnvironmentName,
    parsePackageName,
    VersionRef,
-} from "../../identity";
-import { resolveEnvironmentId } from "../../resolve_environment";
-import { refuseUnderSimulation } from "../../simulation";
+} from "../../core/identity";
+import { resolveEnvironmentId } from "./resolve_environment";
+import { refuseUnderSimulation, simulationActive } from "../../core/simulation";
 import {
+   isVersionOwnedRun,
    ownedVersionOf,
    ServingReader,
    tableNamesIn,
+   type WriteTarget,
    WRITES_TABLES_KEY,
-} from "../../versions/materialization_scope";
+} from "../domain/serving_line";
 import type {
+   ConnectionsAt,
    MaterializationEnvironment,
    MaterializationHost,
    MaterializationPackage,
    RunStore,
 } from "../host";
 import { compileRunPlan, type RunPlan, runPlanGateText } from "./run_plan";
-import { isManagedCatalog } from "./managed_build";
-import type { ApiConnection } from "../../model";
-import {
-   firstDeprecationLog,
-   recordDeprecatedUsage,
-} from "../../../deprecated_usage_metrics";
 import {
    BuildInstruction,
    BuildPlan,
@@ -104,8 +121,9 @@ import type {
    PlannedExtract,
 } from "../domain/extract_generation";
 import { checkExtractInstructions } from "../domain/extract_instructions";
-import { MAIN_ONLY, managedSchemasOf } from "../../connection_type";
+import { MAIN_ONLY, managedSchemasOf } from "../../connections/connection_type";
 import {
+   indexBoundLedger,
    incrementalRunContext,
    type IncrementalRunContext,
 } from "./incremental_build";
@@ -126,10 +144,10 @@ import {
    type EligibilityTier,
    planRefusalOf,
 } from "./materialization_instructed_run";
-import { isActiveRun, outcomeFor } from "./run_status";
+import { interruptedByShutdown, isActiveRun, outcomeFor } from "./run_status";
 import { packageRelativeRun, withPackageScope } from "./build_upstreams";
 import { recordSweptRuns, tallySources } from "./run_telemetry";
-import type { QueryContext } from "../../query_metadata";
+import type { QueryContext } from "../../connections/query_metadata";
 import { packageOwner } from "./table_mark_sql";
 import { Reclaimer, RENAMED_TABLES_KEY } from "./reclaimer";
 import { RunLifecycle } from "./run_lifecycle";
@@ -154,6 +172,7 @@ import {
    type StaleLedgerEntry,
    validateInstructions,
    writeTargetsFor,
+   placedInstructions,
 } from "./run_instructions";
 import { packageRelativeText } from "../../../package_relative_text";
 import { buildSource } from "./source_build";
@@ -162,8 +181,10 @@ import type { SkipReason } from "./skip_unchanged_inputs";
 import { TableClaims } from "./table_claims";
 import { uncarryLostTables, uncarryUnownedTables } from "./table_ownership";
 import { isRollupOrigin } from "../domain/table_plans";
-import { readRunHistory } from "../../versions/run_history";
+import { readRunHistory } from "./run_history";
 import { withSessionScope } from "../../sessions/scope";
+import { buildSessionWaitUntil } from "./build_session_wait";
+import { locks } from "../../locks";
 
 /** What a run is asked to do: createMaterialization's options, resolved. */
 export interface RunBuildOptions {
@@ -179,6 +200,8 @@ export interface RunBuildOptions {
    runContext?: components["schemas"]["RunContext"];
    /** The version createMaterialization resolved; null when unversioned. */
    version: string | null;
+   /** The interrupted run this run resumes (run_resume.ts). */
+   resumeOf?: string;
 }
 
 /**
@@ -198,7 +221,7 @@ export interface RunCollaborators {
    ): Promise<void>;
    /** An auto-run's instructions (run_instructions.ts). */
    deriveSelfInstructions: typeof deriveSelfInstructions;
-   /** The run's incremental context, over the service's ledger store. */
+   /** The run's incremental context. */
    incrementalRunContext(
       compiled: RunPlan,
       run: Parameters<typeof incrementalRunContext>[1],
@@ -240,7 +263,8 @@ interface CreateMaterializationOptions {
    /**
     * The caller-supplied incremental ledger (each entry a
     * `ManifestEntry.ledger` an earlier run reported). When present, even
-    * empty, it replaces the local store for the whole run.
+    * empty, it is the whole ledger for the run; absent, each boundary is
+    * read off the bound manifest.
     * Orchestrated-only; validated at create time.
     */
    ledger?: LedgerEntry[];
@@ -267,6 +291,17 @@ interface CreateMaterializationOptions {
     * `latest` that moves meanwhile never changes what this run builds.
     */
    versionId?: VersionRef;
+   /**
+    * The interrupted run this run resumes (run_resume.ts): recorded on the
+    * run, and its swapped tables are kept rather than built.
+    */
+   resumeOf?: string;
+   /**
+    * The host's epoch (`buildInstructions.fence`): checked at each
+    * in-place write and extract claim, and echoed in `metadata.fence`.
+    * Absent, the run is not fenced.
+    */
+   fence?: number;
 }
 
 /** One run's arguments, as each stage of the build reads them. */
@@ -280,114 +315,6 @@ interface RunScope {
    orchestrated: boolean;
    mode: MaterializationMode;
    startedAt: number;
-}
-
-/**
- * A deprecated input a run accepted and still honours, recorded on its
- * metadata (`deprecations`) and logged once per lineage. Refusing each is
- * planned for 0.27.0.
- */
-export interface RunDeprecation {
-   code: RunDeprecationCode;
-   sourceEntityId: string;
-   message: string;
-}
-
-/** The codes of {@link RunDeprecation}. */
-export type RunDeprecationCode =
-   | "deprecated-build-instruction-destination"
-   | "deprecated-extract-generation-alias";
-
-/**
- * Each deprecation's log line: fixed text, its subject in the fields. The
- * run's metadata carries the full message, which names caller input.
- */
-const RUN_DEPRECATION_LOG: Readonly<Record<RunDeprecationCode, string>> = {
-   "deprecated-build-instruction-destination":
-      "A build instruction names a destination for a stored table of a managed connection, which is ignored: the table is built in the connection. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: omit destination for a stored table",
-   "deprecated-extract-generation-alias":
-      "An extract's build instruction names its generation as extract.generation. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: send BuildInstruction.generation",
-};
-
-/**
- * Log `deprecations` once per lineage (environment, package, source and
- * code) and count every use (`publisher_deprecated_usage_total`).
- */
-function noteRunDeprecations(
-   environmentId: string,
-   packageName: string,
-   deprecations: readonly RunDeprecation[],
-): void {
-   for (const d of deprecations) {
-      recordDeprecatedUsage(
-         d.code === "deprecated-build-instruction-destination"
-            ? "build_instruction_destination"
-            : "extract_generation",
-      );
-      if (
-         !firstDeprecationLog([
-            d.code,
-            environmentId,
-            packageName,
-            d.sourceEntityId,
-         ])
-      ) {
-         continue;
-      }
-      logger.warn(RUN_DEPRECATION_LOG[d.code], {
-         code: d.code,
-         packageName,
-         sourceEntityId: d.sourceEntityId,
-      });
-   }
-}
-
-/**
- * Deprecated in 0.26.0, refusal planned for 0.27.0: a host fleet mixing releases
- * that placed a managed connection's stored table in a storage destination
- * with releases that build it in the connection sends one instruction
- * carrying `destination`. On an instruction for a stored (non-extract)
- * source on a managed DuckLake connection, `destination` is dropped, with a
- * deprecation, and the table is built where the connection reads it, with
- * the credentials managed_build.ts picks. Every other instruction is
- * returned as it is, so a destination on any other stored table keeps its
- * 400 (validateInstructions).
- */
-function ignoringManagedDestinations(
-   instructions: BuildInstruction[],
-   plan: BuildPlan | null,
-   environment: { getApiConnection(connectionName: string): ApiConnection },
-): { instructions: BuildInstruction[]; deprecations: RunDeprecation[] } {
-   const deprecations: RunDeprecation[] = [];
-   if (!plan) return { instructions, deprecations };
-   const byAddress = new Map(
-      Object.values(plan.sources).map((s) => [s.sourceEntityId, s]),
-   );
-   const managed = (connectionName: string) => {
-      try {
-         return isManagedCatalog(environment.getApiConnection(connectionName));
-      } catch {
-         return false;
-      }
-   };
-   const kept = instructions.map((instruction) => {
-      if (instruction.destination === undefined) return instruction;
-      const planned =
-         (instruction.sourceID
-            ? plan.sources[instruction.sourceID]
-            : undefined) ?? byAddress.get(instruction.sourceEntityId);
-      if (!planned || planned.extract || !managed(planned.connectionName)) {
-         return instruction;
-      }
-      deprecations.push({
-         code: "deprecated-build-instruction-destination",
-         sourceEntityId: instruction.sourceEntityId,
-         message: `BuildInstruction.destination '${instruction.destination}' on a stored table of managed connection '${planned.connectionName}' is ignored: the table is built in the connection. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: omit destination for a stored table`,
-      });
-      const { destination: _ignored, ...rest } = instruction;
-      return rest;
-   });
-   return { instructions: kept, deprecations };
 }
 
 /**
@@ -476,9 +403,18 @@ async function storedReadFor(
       upstreams: [...answered.reads].sort().map((id) => {
          const entry = built.entries[id];
          const dataAsOf = anchors[id]?.dataAsOf;
-         if (!entry?.physicalTableName || !entry.builtAt) {
+         // The build read: its generation; an entry written before stored
+         // generations (read through 0.28.x) is named by its builtAt.
+         // deprecation:stored-entry-without-generation
+         const generation = isGeneration(entry?.generation)
+            ? entry.generation
+            : undefined;
+         if (
+            !entry?.physicalTableName ||
+            (generation === undefined && !entry.builtAt)
+         ) {
             throw new ExtractBuildRefusedError(
-               `the entry of the stored table it read at ${id} names no table or no builtAt`,
+               `the entry of the stored table it read at ${id} names no table or no generation`,
             );
          }
          if (dataAsOf === undefined) {
@@ -489,7 +425,8 @@ async function storedReadFor(
          return {
             sourceEntityId: id,
             physicalTableName: entry.physicalTableName,
-            builtAt: entry.builtAt,
+            ...(generation !== undefined ? { generation } : {}),
+            ...(entry.builtAt ? { builtAt: entry.builtAt } : {}),
             dataAsOf,
          };
       }),
@@ -538,7 +475,46 @@ export function storedAnswerProblem(
    return undefined;
 }
 
+/**
+ * Every table a run means to build, as its record plans them: each stored
+ * instruction the package's plan places on a connection, and each extract
+ * generation.
+ */
+function plannedTargetsOf(
+   target: RunTarget,
+   derived: RunInstructions,
+): PlannedTarget[] {
+   const stored = placedInstructions(
+      target.pkg.getBuildPlan({ mechanism: "stored" }),
+      derived.instructions,
+   );
+   return [
+      ...stored.map(
+         ({ instruction, connectionName }): PlannedTarget => ({
+            sourceEntityId: instruction.sourceEntityId,
+            kind: "stored",
+            address: instruction.sourceEntityId,
+            ...(typeof instruction.generation === "number"
+               ? { generation: instruction.generation }
+               : {}),
+            physicalTableName: instruction.physicalTableName,
+            connectionName,
+         }),
+      ),
+      ...derived.extracts.map((o) => extractTargetOf(o)),
+   ];
+}
+
 /** The query context every statement of a run carries. */
+/**
+ * A build scope's session path naming its run, `<kind>/<run id>`, so the
+ * `application_name` a Postgres build session carries says which run sent
+ * the statement. `<kind>` alone when the run is not known.
+ */
+function runScopedPath(kind: string, runId: string | undefined): string {
+   return runId ? `${kind}/${runId}` : kind;
+}
+
 function runQueryContext(run: RunScope): QueryContext {
    const { id, environmentName, packageName, opts } = run;
    return {
@@ -575,6 +551,12 @@ interface RunState {
     * chose its table's name.
     */
    buildsStarted: { instruction: BuildInstruction; authorNamed: boolean }[];
+   /**
+    * Set when `latest` moved off the run's version as it committed: the run
+    * settles CANCELLED, and its own version, which its load bound, is
+    * rebound from the store too.
+    */
+   latestMovedAtCommit?: boolean;
 }
 
 /** The package a run builds, loaded and compiled. */
@@ -582,6 +564,8 @@ interface RunTarget {
    environmentId: string;
    environment: Awaited<ReturnType<MaterializationHost["getEnvironment"]>>;
    versionId: string | undefined;
+   /** The connections before the run compiled or read anything. */
+   connectionsAtStart: ConnectionsAt | undefined;
    pkg: Awaited<ReturnType<RunTarget["environment"]["getPackage"]>>;
    owned: string | undefined;
    reader: ServingReader;
@@ -752,6 +736,11 @@ export class MaterializationService {
     */
    readonly reclaimer: Reclaimer;
    /**
+    * Resumes a standalone run a crash or shutdown interrupted, once its
+    * package next loads (run_resume.ts). Off until {@link configureResume}.
+    */
+   readonly resumer: RunResumer;
+   /**
     * The tables each unsettled run in this process has started writing, by
     * run, so a retired run's drop keeps a table another run may have
     * rewritten since (Reclaimer.reclaimRetiredRunTables).
@@ -775,6 +764,8 @@ export class MaterializationService {
       // A run a store sweep settled ends here, as a run that settles itself
       // does in its own telemetry.
       host.storageManager.onRunsSwept?.(recordSweptRuns);
+      // The process that took the store fails and may resume this one's runs.
+      host.storageManager.onStoreTakenOver?.(() => this.lifecycle.abortAll());
       this.claims = new TableClaims(repository);
       this.committer = new ManifestCommitter({
          repository,
@@ -789,6 +780,8 @@ export class MaterializationService {
          lifecycle: this.lifecycle,
          dropManifestEntries: (...args) =>
             this.collaborators.dropManifestEntries(...args),
+         rebindLoadedVersions: (environmentName, packageName) =>
+            this.committer.rebindLoadedVersions(environmentName, packageName),
          // The locks a run's start takes for its active-run check, in the
          // same order (see createMaterialization), so a reclaim never
          // decides while a run starts, and never waits on a run's start
@@ -817,6 +810,30 @@ export class MaterializationService {
                drop,
             ),
       });
+      this.resumer = new RunResumer({
+         store: repository,
+         environmentIdOf: (name) => this.resolveEnvironmentId(name),
+         create: (environmentName, packageName, options) =>
+            this.createMaterialization(environmentName, packageName, options),
+         stopping: () => this.lifecycle.interrupting,
+         // The locks a reclaim of swept runs rewrites their metadata under
+         // (Reclaimer.underPackageLocks), in the same order.
+         underPackageLocks: async (environmentName, packageName, fn) => {
+            const environment = await this.host.getEnvironment(
+               parseEnvironmentName(environmentName),
+               false,
+            );
+            const environmentId =
+               await this.resolveEnvironmentId(environmentName);
+            return this.withRunLock(
+               environment,
+               environmentId,
+               packageName,
+               undefined,
+               () => this.claims.withTableLock(environmentId, packageName, fn),
+            );
+         },
+      });
       const real = this.realCollaborators();
       this.collaborators = {
          ...real,
@@ -843,7 +860,12 @@ export class MaterializationService {
       }
       const versions = environment.getVersionService();
       if (!versions) return fn();
-      return versions.withVersionLock(packageName, versionId, () =>
+      // A write of the version: a manifest bind waiting on the lock then
+      // loads again rather than install a copy it loaded before this.
+      const lock = versions.withVersionLockForWrite
+         ? versions.withVersionLockForWrite.bind(versions)
+         : versions.withVersionLock.bind(versions);
+      return lock(packageName, versionId, () =>
          this.claims.withTableLock(environmentId, packageName, fn),
       );
    }
@@ -857,7 +879,7 @@ export class MaterializationService {
          runBuild: (...args) => this.runBuild(...args),
          deriveSelfInstructions,
          incrementalRunContext: (compiled, run) =>
-            incrementalRunContext(compiled, run, this.repository),
+            incrementalRunContext(compiled, run),
          executeInstructedBuild: (...args) =>
             new InstructedBuild({
                buildOneSource: (...a) =>
@@ -879,13 +901,35 @@ export class MaterializationService {
          // own signal stays the build's: its cleanup (a staging table's
          // DROP, the swap) must still run after a cancel, which a scope
          // signal would refuse; `signal: undefined` keeps a caller's out too.
+         // The scope names the run's environment, as an extract's does, so a
+         // DuckDB attach made under it reserves from the `build` pool of the
+         // connection of that name in that environment.
+         // Its path names the run, so a Postgres session's
+         // `application_name` (`malloy-publisher/build/build/<run>`) finds
+         // a statement a dead process left running. A statement waits
+         // for a build session as long as a build statement may run, and a
+         // stop or the run deadline ends a wait under way (`waitSignal`).
          buildOneSource: (options) =>
             withSessionScope(
                {
                   lane: "build",
-                  path: "build",
+                  path: runScopedPath(
+                     "build",
+                     options.buildMetadata?.publisherRunId,
+                  ),
                   reservations: new Map(),
+                  environment: options.environment.getEnvironmentName(),
                   signal: undefined,
+                  waitSignal: options.signal,
+                  waitUntil: buildSessionWaitUntil,
+                  // Each Postgres backend the build's statements run on,
+                  // recorded on its target before the statement is sent.
+                  ...(options.checkpoint
+                     ? {
+                          onBuildSession: (backend) =>
+                             options.checkpoint!.handles({ backend }),
+                       }
+                     : {}),
                },
                () => buildSource(options),
             ),
@@ -1024,6 +1068,16 @@ export class MaterializationService {
    }
 
    /**
+    * The tables run `id` builds and how far each build got
+    * (target_checkpoints.ts), for a run {@link getMaterialization} found.
+    */
+   async getMaterializationTargets(
+      id: string,
+   ): Promise<MaterializationTarget[]> {
+      return this.repository.listMaterializationTargets(id);
+   }
+
+   /**
     * One run of the package. A run's id is unique, so with no `versionId` it
     * is found whichever version built it; naming a version also requires the
     * run to be that version's, or one from before any version existed.
@@ -1115,11 +1169,9 @@ export class MaterializationService {
          orchestrated,
          buildInstructions,
          sourceNames,
-         deprecations,
          ledger,
          malformedLedger,
       } = await this.resolveRunTarget(environmentName, packageName, options);
-      noteRunDeprecations(environmentId, packageName, deprecations);
       // The names it builds, as the plan names them, and the ledger it
       // reads, its stale entries dropped.
       options = {
@@ -1152,8 +1204,12 @@ export class MaterializationService {
          sourceNames: options.sourceNames ?? null,
          mode: orchestrated ? "orchestrated" : "auto",
          trigger,
-         // Deprecated inputs the run accepted; refusing each is planned for 0.27.0.
-         ...(deprecations.length > 0 ? { deprecations } : {}),
+         ...(options.resumeOf ? { [RESUME_OF_KEY]: options.resumeOf } : {}),
+         // The host's epoch, echoed so the host can refuse a stale run's
+         // commit; only on a run that sent one.
+         ...(orchestrated && options.fence !== undefined
+            ? { [FENCE_KEY]: options.fence }
+            : {}),
          // The wire Materialization has no version field, so the version a
          // run built rides its metadata, beside the scope that decided whose
          // tables it builds.
@@ -1172,6 +1228,13 @@ export class MaterializationService {
             : {}),
       };
 
+      // A fence older than one this server already recorded for the package:
+      // a newer owner exists, so refused before anything is recorded. The
+      // write-time checks are the guard; this answers early.
+      if (orchestrated && options.fence !== undefined) {
+         await this.refuseStaleFence(environmentId, packageName, options.fence);
+      }
+
       const start = (): Promise<Materialization> =>
          this.startRun({
             environmentId,
@@ -1188,6 +1251,15 @@ export class MaterializationService {
             reseed,
             trigger,
             retired,
+            // Only `latest` builds a `scope: package` package's shared tables
+            // (resolveRunTarget), so its auto-run checks again once recorded.
+            latestOf:
+               version !== null &&
+               versions &&
+               !orchestrated &&
+               scope === "package"
+                  ? () => versions.latestOf(packageName)
+                  : undefined,
          });
 
       // An unversioned package's run is created under the package's lock,
@@ -1224,7 +1296,6 @@ export class MaterializationService {
       options: CreateMaterializationOptions,
    ) {
       const environmentId = await this.resolveEnvironmentId(environmentName);
-      const deprecations: RunDeprecation[] = [];
 
       const environment = await this.host.getEnvironment(
          parseEnvironmentName(environmentName),
@@ -1252,13 +1323,13 @@ export class MaterializationService {
             `Package ${packageName} serves an older model than its files: its last reload refused them. Fix the files and reload the package, then run again.`,
          );
       }
-      // Whose tables a version's run builds (see materialization_scope).
+      // Whose tables a version's run builds (see domain/serving_line.ts).
       const scope =
          version !== null
             ? (pkg.getPackageMetadata().scope ?? "package")
             : null;
 
-      let buildInstructions = options.buildInstructions;
+      const buildInstructions = options.buildInstructions;
       // The caller's ledger, less the entries validateInstructions finds
       // stale; and what the controller dropped as malformed, with the stale
       // entries whose source seeds for it.
@@ -1281,9 +1352,12 @@ export class MaterializationService {
          throw new MaterializationConflictError(
             manifestLocation
                ? version !== null
-                  ? `${target} is bound to a host manifest (${manifestLocation}): its tables are served from a host manifest, so a local run would build tables it cannot serve. Pass buildInstructions to build into tables the host names.`
-                  : `${target} is bound to a host manifest (${manifestLocation}): its tables are served from a host manifest, so a local run would build tables it cannot serve. Clear its manifestLocation to build here, or pass buildInstructions to build into tables the host names.`
+                  ? `${target} is bound to a host manifest (${redactLocation(manifestLocation)}): its tables are served from a host manifest, so a local run would build tables it cannot serve. Pass buildInstructions to build into tables the host names.`
+                  : `${target} is bound to a host manifest (${redactLocation(manifestLocation)}): its tables are served from a host manifest, so a local run would build tables it cannot serve. Clear its manifestLocation to build here, or pass buildInstructions to build into tables the host names.`
                : `${target} has been bound or built by a host: it serves the host's manifest or live, never a local run's tables, so a local run would build tables it cannot serve. Pass buildInstructions to build into tables the host names.`,
+            undefined,
+            // Lasts until the binding is cleared: a retry fails the same way.
+            false,
          );
       }
       const versions = environment.getVersionService();
@@ -1334,15 +1408,6 @@ export class MaterializationService {
                `The build plan of package ${packageName} could not be derived, so the build instructions cannot be checked against it. Reload the package to derive it again.`,
             );
          }
-         // Stored entries alone: an extract's instruction names the
-         // destination that is its own to name.
-         const ignored = ignoringManagedDestinations(
-            buildInstructions!,
-            pkg.getBuildPlan({ mechanism: "stored" }),
-            environment,
-         );
-         buildInstructions = ignored.instructions;
-         deprecations.push(...ignored.deprecations);
          // An extract's instructions are held to the extract contract (its
          // generation, table, destination, mode and the entries it starts
          // from); the rest to the build plan's.
@@ -1352,13 +1417,6 @@ export class MaterializationService {
          );
          if (split.problems.length > 0) {
             throw new BuildInstructionsInvalidError(split.problems.join("; "));
-         }
-         for (const sourceEntityId of split.generationAliases) {
-            deprecations.push({
-               code: "deprecated-extract-generation-alias",
-               sourceEntityId,
-               message: `An extract's build instruction for '${sourceEntityId}' names its generation as extract.generation. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: send BuildInstruction.generation`,
-            });
          }
          // Before the plan's checks, which a run of extracts alone skips: no
          // run may carry a retired ledger entry past this point.
@@ -1410,7 +1468,6 @@ export class MaterializationService {
          orchestrated,
          buildInstructions,
          sourceNames,
-         deprecations,
          ledger,
          malformedLedger,
       };
@@ -1436,6 +1493,11 @@ export class MaterializationService {
       trigger: "on_demand" | "scheduler";
       /** Aborted when the package retired while this create ran. */
       retired: AbortSignal;
+      /**
+       * The package's `latest`, read again once the record is written, for
+       * a run only `latest` may make.
+       */
+      latestOf?: () => Promise<string | null>;
    }): Promise<Materialization> {
       const {
          environmentId,
@@ -1452,6 +1514,7 @@ export class MaterializationService {
          reseed,
          trigger,
          retired,
+         latestOf,
       } = args;
       const active = await this.repository.getActiveMaterialization(
          environmentId,
@@ -1513,10 +1576,48 @@ export class MaterializationService {
          retired.aborted ||
          (version === null && !environment.hasLoadedPackage(packageName))
       ) {
+         // Aborted by the server's shutdown: interrupted, not cancelled.
+         if (interruptedByShutdown(retired)) {
+            return this.lifecycle.transition(
+               created.id,
+               "FAILED",
+               this.lifecycle.interruptedSettle(created.metadata),
+            );
+         }
          return this.lifecycle.transition(created.id, "CANCELLED", {
             completedAt: new Date(),
             error: "Cancelled",
          });
+      }
+      // `latest` was read before this record existed, and a move stops only
+      // the runs it finds recorded (abortNonLatestPackageBuilds). Read again
+      // now: either the move's stop finds this record, or this read finds the
+      // move. A read that fails starts nothing either.
+      if (latestOf !== undefined) {
+         const latest = await latestOf().catch((error: unknown) => {
+            logger.warn(
+               "Could not read the package's latest version once a build of it was recorded; the build does not start",
+               {
+                  environmentName,
+                  packageName,
+                  versionId: version,
+                  code: errorCodeOf(error),
+               },
+            );
+            return undefined;
+         });
+         if (latest === undefined || (latest !== null && latest !== version)) {
+            if (latest !== undefined) {
+               logger.info(
+                  "Not starting a build of a version that is no longer latest: latest moved while the build was being created",
+                  { environmentName, packageName, versionId: version, latest },
+               );
+            }
+            return this.lifecycle.transition(created.id, "CANCELLED", {
+               completedAt: new Date(),
+               error: "Cancelled",
+            });
+         }
       }
 
       // Registered before the version's lock is released (see below), and
@@ -1540,33 +1641,62 @@ export class MaterializationService {
                      : "auto",
                },
                () =>
-                  this.collaborators.runBuild(
-                     created.id,
-                     environmentName,
-                     packageName,
-                     {
-                        sourceNames: options.sourceNames,
-                        forceRefresh,
-                        reseed,
-                        buildInstructions,
-                        // Orchestrated-only: an auto-run depends on the
-                        // local store, which a supplied ledger would replace.
-                        ledger: orchestrated ? options.ledger : undefined,
-                        ...(orchestrated && options.malformedLedger?.length
-                           ? { malformedLedger: options.malformedLedger }
-                           : {}),
-                        referenceManifest: options.referenceManifest,
-                        trigger,
-                        runContext: options.runContext ?? undefined,
-                        version,
-                     },
-                     signal,
+                  // The run's epoch reaches each write it fences.
+                  withRunFence(orchestrated ? options.fence : undefined, () =>
+                     this.collaborators.runBuild(
+                        created.id,
+                        environmentName,
+                        packageName,
+                        {
+                           sourceNames: options.sourceNames,
+                           forceRefresh,
+                           reseed,
+                           buildInstructions,
+                           // Orchestrated-only: an auto-run reads its
+                           // boundaries off its own committed manifests.
+                           ledger: orchestrated ? options.ledger : undefined,
+                           ...(orchestrated && options.malformedLedger?.length
+                              ? { malformedLedger: options.malformedLedger }
+                              : {}),
+                           referenceManifest: options.referenceManifest,
+                           trigger,
+                           runContext: options.runContext ?? undefined,
+                           version,
+                           ...(options.resumeOf
+                              ? { resumeOf: options.resumeOf }
+                              : {}),
+                        },
+                        signal,
+                     ),
                   ),
             ),
          release,
          { environmentName, packageName },
       );
       return created;
+   }
+
+   /**
+    * Refuse a run whose host fence is older than the newest this server has
+    * recorded on a run of the package (FENCE_STALE, 422): a newer owner
+    * exists. Per worker; the write-time checks hold across workers.
+    */
+   private async refuseStaleFence(
+      environmentId: string,
+      packageName: string,
+      fence: number,
+   ): Promise<void> {
+      const newest = await this.repository.newestMaterializationHostFence(
+         environmentId,
+         packageName,
+      );
+      if (newest !== undefined && newest > fence) {
+         throw new FenceStaleError(
+            `This run's fence ${fence} is older than fence ${newest}, which a run of package ${packageName} on this server already carried: a newer owner of the package exists. Send the current epoch.`,
+            fence,
+            newest,
+         );
+      }
    }
 
    /**
@@ -1655,7 +1785,16 @@ export class MaterializationService {
             },
          );
          if (incremental) {
-            withBoundTables(incremental, pkg, opts.ledger === undefined);
+            withBoundTables(incremental, pkg, {
+               echoed: opts.ledger !== undefined,
+               orchestrated,
+               referenceManifest: opts.referenceManifest,
+            });
+            await this.withReseedRecords(incremental, {
+               environmentId,
+               packageName,
+               id,
+            });
          }
 
          const derived = await this.withUntouchedCarried(
@@ -1716,7 +1855,13 @@ export class MaterializationService {
          // live from it until a reload. Derive it again first, so the bind
          // below, and a host's bind of this run's manifest, can admit it.
          await this.replanWhereRunPlans(run, target);
-         const committed = await this.commitRun(run, target, derived, built);
+         const committed = await this.commitRun(
+            run,
+            target,
+            derived,
+            built,
+            state,
+         );
          // The failures as the run records them: package-relative, redacted.
          pkg.noteRunOutcome?.(
             rebuiltAddresses(built.entries, derived),
@@ -1763,21 +1908,36 @@ export class MaterializationService {
                state.target?.pkg.noteRunOutcome?.([], relative.failures);
             }
          }
-         if (state.markedShared && opts.version !== null) {
-            // The run may have rebuilt some shared tables before it failed.
-            // Its record stays, so rebinding now leaves those tables unbound
-            // for every loaded version, as a restart would.
-            await this.committer.rebindLoadedVersions(
-               environmentName,
-               packageName,
-               opts.version,
-            );
-         }
+         await this.rebindAfterFailedRun(run, state);
          await this.reclaimIfRetired(run, state);
          throw err;
       } finally {
          this.buildsInFlight.delete(id);
       }
+   }
+
+   /**
+    * A run that failed or was stopped may have rebuilt some shared tables.
+    * Its record stays, so rebinding now leaves those tables unbound for
+    * every loaded version, as a restart would: its own version too when its
+    * load had already bound them (a commit `latest` moved off).
+    */
+   private async rebindAfterFailedRun(
+      run: RunScope,
+      state: RunState,
+   ): Promise<void> {
+      const { environmentName, packageName, opts } = run;
+      if (
+         (!state.markedShared && !state.latestMovedAtCommit) ||
+         opts.version === null
+      ) {
+         return;
+      }
+      await this.committer.rebindLoadedVersions(
+         environmentName,
+         packageName,
+         state.latestMovedAtCommit ? undefined : opts.version,
+      );
    }
 
    /** Record that `run` started writing `table` (see buildsInFlight). */
@@ -1808,6 +1968,16 @@ export class MaterializationService {
          environmentName,
          packageName,
          ...(run ? { runId: run.id } : {}),
+         // A load (not a run) resumes what its interrupted runs owe, once
+         // their repair has settled, before their tables are reclaimed: the
+         // resume, active and not yet recorded, keeps them until it claims
+         // the ones it keeps.
+         ...(run
+            ? {}
+            : {
+                 afterRepair: () =>
+                    this.resumer.resumePackage(environmentName, packageName),
+              }),
          inFlight: () => [
             ...(run?.writes ?? []),
             ...[...this.buildsInFlight.values()]
@@ -1899,6 +2069,7 @@ export class MaterializationService {
          false,
       );
       const versionId = opts.version ?? undefined;
+      const connectionsAtStart = environment.connectionsNow?.();
       const pkg = await environment.getPackage(
          parsePackageName(packageName),
          false,
@@ -1953,6 +2124,7 @@ export class MaterializationService {
          environmentId,
          environment,
          versionId,
+         connectionsAtStart,
          pkg,
          owned,
          reader,
@@ -1996,7 +2168,9 @@ export class MaterializationService {
          carried = await this.committer.seedFromReferences(
             opts.referenceManifest,
             pkg,
-            instructions,
+            environment.boundManifestSnapshot?.(pkg),
+            // Every instruction, an extract's too: a bound extract this run rebuilds is not carried.
+            opts.buildInstructions ?? [],
             { environmentId, packageName, excludeId: id, reader },
          );
       } else {
@@ -2035,10 +2209,30 @@ export class MaterializationService {
                ...(incremental.boundEntries ?? []),
                ...incrementalEntriesOf(newest),
             ]);
+            // Each source's boundary is its newest entry's, read through
+            // supersession: never the package binding's, which may name a
+            // table another version has since rebuilt under another
+            // definition (a delta onto it would mix the two).
+            incremental.boundLedger = indexBoundLedger(
+               Object.values(incrementalPriors),
+            );
          }
+         // Every generation a run of the package recorded writing, so the
+         // minter never hands out one a run swapped in and never committed.
+         const writtenGenerations = await this.committer.writtenGenerations(
+            environmentId,
+            packageName,
+            id,
+         );
+         // A resume names again the generation of each table the run it
+         // resumes swapped into place, so it keeps that table.
+         const resumedGenerations = opts.resumeOf
+            ? (await resumedTargetsOf(this.repository, opts.resumeOf)).map(
+                 (t) => ({ address: t.address, generation: t.generation! }),
+              )
+            : [];
          let recheck: Record<string, BuildInstruction>;
          let confirmExists: Record<string, BuildInstruction>;
-         let advanced: Record<string, ManifestEntry>;
          let resettleSkips: (() => Record<string, SkipReason>) | undefined;
          const freshness = declaredFreshnessIndex(
             pkg.getBuildPlan({ mechanism: "stored" }),
@@ -2062,7 +2256,6 @@ export class MaterializationService {
             confirmExists = {},
             renamed = [],
             rebuiltToVerify,
-            advanced,
             skipped = {},
             resettleSkips,
          } = await deriveHoldingCarried(
@@ -2100,18 +2293,14 @@ export class MaterializationService {
                      },
                      incompatible,
                      incrementalPriors,
+                     writtenGenerations,
+                     resumedGenerations,
                   },
                ),
             () => incompatibleTablesOf(pkg, priorEntries),
             hold,
             packageName,
          ));
-         // A delta advances only a table that read held: one whose ledger
-         // names any other (a seed whose run never committed, a destination
-         // it left) is reseeded (`ledger_unheld`).
-         if (incremental) {
-            incremental.heldAdvanced = new Map(Object.entries(advanced ?? {}));
-         }
          skipped = await recheckCarried({
             recheck,
             confirmExists,
@@ -2127,6 +2316,7 @@ export class MaterializationService {
                   buildMetadata: {
                      packageMaterialization: pkg.getMaterializationConfig(),
                      context: runQueryContext(run),
+                     publisherRunId: run.id,
                   },
                }),
          });
@@ -2214,6 +2404,43 @@ export class MaterializationService {
     * package's shared tables, also mark older entries superseded and rebind
     * the other loaded versions.
     */
+   /**
+    * Where an incremental run records each full rebuild before its swap
+    * (`noteReseed`, a `rebuilt` write record at the generation it writes),
+    * and, for a host's run that echoes no ledger, the bound boundaries less
+    * any whose table a run here rebuilt in full since its build. A
+    * standalone run's boundaries are read through the same records later
+    * (newestIncrementalEntries).
+    */
+   private async withReseedRecords(
+      incremental: IncrementalRunContext,
+      run: { environmentId: string; packageName: string; id: string },
+   ): Promise<void> {
+      const { environmentId, packageName, id } = run;
+      incremental.noteReseed = (record) => this.claims.recordReseed(id, record);
+      if (!incremental.boundLedger || !incremental.boundEntries) return;
+      const rebuilt = await this.committer.rebuiltSince(
+         environmentId,
+         packageName,
+         id,
+      );
+      incremental.boundLedger = indexBoundLedger(
+         [...incremental.boundEntries].flatMap(([address, e]) =>
+            !e.ledger ||
+            !rebuilt({
+               physicalTableName: e.ledger.physicalTableName,
+               address: e.builtAddress ?? address,
+               generation: isGeneration(e.generation)
+                  ? e.generation
+                  : undefined,
+               builtAt: e.builtAt,
+            })
+               ? [e]
+               : [],
+         ),
+      );
+   }
+
    private async claimRunTables(
       run: RunScope,
       target: RunTarget,
@@ -2319,9 +2546,12 @@ export class MaterializationService {
       target: RunTarget,
       derived: RunInstructions,
       stored: StoredSoFar,
+      targets: RunTargets,
    ): MechanismBuilder {
       const { environment } = target;
       const builder = extractBuilder(derived.extracts, {
+         targets,
+         owner: packageOwner(run.environmentName, run.packageName),
          environment,
          managedSchemas: async (connection) =>
             new Set(
@@ -2354,21 +2584,27 @@ export class MaterializationService {
          buildMetadata: {
             packageMaterialization: target.pkg.getMaterializationConfig(),
             context: runQueryContext(run),
+            publisherRunId: run.id,
          },
       });
       // An extract's reads of its origin go in the `build` lane: each node's
       // build in a scope of its own (AsyncLocalStorage, so it is the async
       // build that carries it), its reservations its own, as builds are
-      // serial.
+      // serial. Its DuckDB attach reserves from the `build` pool of the
+      // origin connection of that name in the run's environment, and a
+      // read waits for a build session as a materialize build's does.
       return {
          ...builder,
          build: (node: ExtractNode) =>
             withSessionScope(
                {
                   lane: "build",
-                  path: "extract",
+                  path: runScopedPath("extract", run.id),
                   reservations: new Map(),
+                  environment: run.environmentName,
                   signal: undefined,
+                  waitSignal: run.signal,
+                  waitUntil: buildSessionWaitUntil,
                },
                () => builder.build(node),
             ),
@@ -2389,6 +2625,19 @@ export class MaterializationService {
       incremental: IncrementalRunContext | undefined,
       state: RunState,
    ): Promise<InstructedBuildResult> {
+      // Every table the run means to build, recorded before it builds any
+      // (target_checkpoints.ts). A run whose record cannot be written
+      // builds nothing.
+      const targets = new RunTargets(
+         this.repository,
+         run.id,
+         target.environmentId,
+      );
+      await targets.plan(plannedTargetsOf(target, derived));
+      // A resume keeps the tables the run it resumes swapped into place.
+      const resumed = run.opts.resumeOf
+         ? await resumedTargetsOf(this.repository, run.opts.resumeOf)
+         : undefined;
       let extracts: MechanismBuilder | undefined;
       let built = await this.executeInstructedBuild(
          run,
@@ -2404,9 +2653,12 @@ export class MaterializationService {
                     target,
                     derived,
                     stored,
+                    targets,
                  );
                  return [extracts];
               },
+         targets,
+         resumed,
       );
       if (derived.untouched && Object.keys(derived.untouched).length > 0) {
          built = {
@@ -2442,6 +2694,8 @@ export class MaterializationService {
       incremental: IncrementalRunContext | undefined,
       state: RunState,
       otherBuilders: InstructedBuildOptions["otherBuilders"],
+      targets: RunTargets,
+      resumed: ResumedTargets | undefined,
    ): Promise<InstructedBuildResult> {
       const { id, packageName, opts, signal, orchestrated } = run;
       const { environmentId, environment, pkg, compiled } = target;
@@ -2473,11 +2727,30 @@ export class MaterializationService {
             // package-level layer.
             packageMaterialization: pkg.getMaterializationConfig(),
             context: runQueryContext(run),
+            publisherRunId: run.id,
          },
          incremental,
          priorRefusals: Object.values(derivedRefused),
          clearedTiers,
          ...(rebuiltToVerify ? { rebuiltToVerify } : {}),
+         targets,
+         ...(resumed
+            ? {
+                 resumed,
+                 recordResumeMove: (record: WriteTarget) =>
+                    this.claims.recordWrite(run.id, record),
+              }
+            : {}),
+         // The repair's own check, read fresh as each build asks.
+         committedBuild: async (build) =>
+            this.reclaimer.committedBuildOf(
+               environment,
+               (await readRunHistory(
+                  this.repository,
+                  environmentId,
+                  packageName,
+               )) ?? [],
+            )(build),
          hostInstructed: orchestrated,
          freshness: (() => {
             const index = declaredFreshnessIndex(
@@ -2586,10 +2859,22 @@ export class MaterializationService {
       target: RunTarget,
       derived: RunInstructions,
       built: InstructedBuildResult,
+      state: RunState,
    ): Promise<CommittedRun> {
       const { id, packageName, opts, signal, orchestrated, mode, startedAt } =
          run;
-      const { environment, versionId, pkg } = target;
+      const { environment, versionId, pkg, connectionsAtStart } = target;
+      // What the run built may hold rows of either database, at addresses
+      // that name the first, so none of it is recorded. Nothing is read from
+      // a connection past here: an edit later than this changes no row.
+      if (
+         connectionsAtStart !== undefined &&
+         environment.connectionsMovedSince?.(connectionsAtStart, pkg)
+      ) {
+         throw new Error(
+            "A connection this run builds from was edited to point elsewhere while it ran, so its tables were not recorded. Run it again, from the build plan as it is now.",
+         );
+      }
       const { carried, renamed } = derived;
       let derivedRefused = derived.refused;
       const {
@@ -2624,6 +2909,16 @@ export class MaterializationService {
          entries,
          failures,
          carried,
+         new Map<string, number | undefined>([
+            ...derived.instructions.map((i): [string, number | undefined] => [
+               i.sourceEntityId,
+               isGeneration(i.generation) ? i.generation : undefined,
+            ]),
+            ...derived.extracts.map((o): [string, number] => [
+               o.planned.sourceEntityId,
+               o.generation,
+            ]),
+         ]),
       );
       // Auto-run refusals ride the run's free-form metadata, not the manifest
       // a strict-schema caller parses. Orchestrated refusals are in
@@ -2690,6 +2985,8 @@ export class MaterializationService {
             ...(uniquenessChecks
                ? { [INLINE_UNIQUENESS_KEY]: uniquenessChecks }
                : {}),
+            // The host's epoch, echoed again for the same reason.
+            ...(runFence() !== undefined ? { [FENCE_KEY]: runFence() } : {}),
             // commitManifest replaces the metadata, so the version is set again.
             ...(versionId !== undefined
                ? {
@@ -2727,8 +3024,50 @@ export class MaterializationService {
                              : served,
                        ),
                  ),
+         undefined,
+         this.latestCommitGuard(run, target, state),
       );
       return { served, failures, sourcesFailed };
+   }
+
+   /**
+    * For a `scope: package` version's auto-run, the condition its commit's
+    * final write lands under: the package's `latest` is still the run's
+    * version (or unset), read in the same statement as the write, so no
+    * move of `latest` lands between the two. Once `latest` has moved off it,
+    * the run's tables are no longer its to serve, so it settles CANCELLED
+    * instead, as a move's stop says (abortNonLatestPackageBuilds), however
+    * late that stop reached it. A stop for any other reason does not cut a
+    * commit short.
+    */
+   private latestCommitGuard(
+      run: RunScope,
+      target: RunTarget,
+      state: RunState,
+   ): { version: string; moved: () => Promise<never> } | undefined {
+      const { id, environmentName, packageName, orchestrated } = run;
+      const { versionId, pkg } = target;
+      if (
+         orchestrated ||
+         versionId === undefined ||
+         (pkg.getPackageMetadata().scope ?? "package") !== "package"
+      ) {
+         return undefined;
+      }
+      return {
+         version: versionId,
+         moved: async () => {
+            logger.info(
+               "Not committing a build of a version that is no longer latest: latest moved while it was committing",
+               { environmentName, packageName, runId: id, versionId },
+            );
+            state.latestMovedAtCommit = true;
+            // Settled CANCELLED, as a stop is, whether or not the move's
+            // stop has reached the run yet.
+            await this.lifecycle.cancel(id);
+            throw new BuildCancelledError();
+         },
+      };
    }
 
    /**
@@ -2803,6 +3142,16 @@ export class MaterializationService {
                : async () => false,
          );
          if (kept !== undefined) pkg.setKeptTables?.(kept);
+         // The copies a crashed build left under another address of a table
+         // this run committed (the address flip's leftovers), once nothing
+         // holds them (Reclaimer.reclaimAddressLeftovers;
+         // deprecation:address-leftover-sweep).
+         await this.reclaimer.reclaimAddressLeftovers(
+            environmentName,
+            packageName,
+            id,
+            reader,
+         );
          // The extract generations this run superseded on its serving line:
          // all but the one bound now and the one before it, once nothing
          // else names them (Reclaimer.reclaimSupersededGenerations). A line
@@ -2817,8 +3166,10 @@ export class MaterializationService {
          // A version reclaim that kept tables a loaded copy was bound to is
          // tried again, now that the package's copies have rebound. Off the
          // run's path.
-         void trackBackgroundWork(() =>
-            this.reclaimer.retryVetoedReclaims(environmentName, packageName),
+         locks.detach(() =>
+            trackBackgroundWork(() =>
+               this.reclaimer.retryVetoedReclaims(environmentName, packageName),
+            ),
          );
       }
 
@@ -2896,8 +3247,8 @@ export class MaterializationService {
     * between the read and the write, and the next load would bind a table
     * rebuilt from another definition. The settle writer (RunLifecycle)
     * stays outside it: it merges into the settling run's own record, which
-    * is active, and an active run's passes are never relied on. Called with
-    * that lock held.
+    * is active, and an active run's passes are never relied on, so an
+    * active run is left alone. Called with that lock held.
     */
    private async forgetUniquenessPassesLocked(
       environmentId: string,
@@ -2911,6 +3262,10 @@ export class MaterializationService {
          [];
       for (const run of runs) {
          if (run.id === deletedId) continue;
+         // An active run's passes are never relied on, and it writes its own
+         // record without this lock (TableClaims.recordReseed): rewritten
+         // whole from this read, it could lose what that write records.
+         if (isActiveRun(run.status)) continue;
          const metadata = withoutUniquenessPasses(run.metadata);
          if (metadata) {
             await this.repository.updateMaterialization(run.id, { metadata });
@@ -2919,6 +3274,71 @@ export class MaterializationService {
    }
 
    // ==================== CANCELLATION ====================
+
+   /**
+    * Once `latest` has moved to `latest` (SD-F9(ii)):
+    * stop every active auto-run of the package's shared tables
+    * (`scope: package`) built for a version other than `latest`. Under
+    * `scope: package` only `latest` builds the shared tables (a run of
+    * another version is refused `VERSION_NOT_LATEST` at its start), so a
+    * build that started for the old latest, or for any version while the
+    * package had no `latest`, would write tables the new `latest` serves.
+    * A signal only: it does not wait for the runs to settle, so a caller
+    * holding the package's or the version's lock may send it. Orchestrated
+    * runs, and `scope: version` runs, which build their own version's
+    * tables, are left. Never throws.
+    */
+   async abortNonLatestPackageBuilds(
+      environmentName: string,
+      packageName: string,
+      latest: string,
+   ): Promise<void> {
+      if (simulationActive()) return;
+      try {
+         const environmentId = await resolveEnvironmentId(
+            this.repository,
+            environmentName,
+         );
+         const runs =
+            (await readRunHistory(
+               this.repository,
+               environmentId,
+               packageName,
+            )) ?? [];
+         for (const m of runs) {
+            if (
+               !isActiveRun(m.status) ||
+               m.mode !== "auto" ||
+               m.version === null ||
+               m.version === latest ||
+               isVersionOwnedRun(m)
+            ) {
+               continue;
+            }
+            logger.info(
+               "Stopping a build of a version that is not latest: latest moved, and only latest builds the package's shared tables",
+               {
+                  environmentName,
+                  packageName,
+                  runId: m.id,
+                  versionId: m.version,
+                  latest,
+               },
+            );
+            await this.lifecycle.cancel(m.id);
+         }
+      } catch (error) {
+         logger.warn(
+            "Could not stop the builds of versions that are no longer latest",
+            {
+               environmentName,
+               packageName,
+               latest,
+               code: errorCodeOf(error),
+            },
+         );
+      }
+   }
 
    /**
     * Abort every run of a package running in this process, and every create
@@ -2937,6 +3357,25 @@ export class MaterializationService {
          packageName,
          settleWithinMs,
       );
+   }
+
+   /**
+    * What the server's shutdown does with the runs in this process before
+    * the store closes: wait up to `drainMs` for them to finish, then abort
+    * the rest and wait up to `cancelMs` for them to unwind, each recording
+    * FAILED as interrupted (RunLifecycle.stopForShutdown).
+    */
+   stopRunsForShutdown(options: {
+      drainMs: number;
+      cancelMs: number;
+   }): Promise<void> {
+      this.resumer.stop();
+      return this.lifecycle.stopForShutdown(options);
+   }
+
+   /** Turn resume on boot on or off (`materialization.resumeOnBoot`). */
+   configureResume(config: ResumeConfig): void {
+      this.resumer.configure(config);
    }
 
    /** Cancel a non-terminal materialization. */
@@ -3324,17 +3763,42 @@ function priorMergeKeysOf(
  * its checks: what earlier deltas found missing (a delta or skip carries it
  * until a rebuild), each bound entry's build, each repeated merge key with
  * the build it is of (from this one snapshot: `boundEntries` is later
- * merged with newer store entries) and, for a standalone run, which build
- * of its parent's table each incremental extension last read, when the
- * local ledger store cannot say (a caller's ledger carries it,
- * incremental_build.ts).
+ * merged with newer store entries) and, when the caller echoed no ledger,
+ * which build of its parent's table each incremental extension last read
+ * (an echoed entry carries it, incremental_build.ts). A host's run that
+ * echoed no ledger reads its boundaries off what the host bound
+ * (`boundLedger`); a standalone run reads them later, off the store
+ * (deriveRunInstructions).
  */
 function withBoundTables(
    incremental: IncrementalRunContext,
    pkg: Pick<MaterializationPackage, "boundTables" | "noteIncrementalCheck">,
-   standalone: boolean,
+   run: {
+      echoed: boolean;
+      orchestrated: boolean;
+      referenceManifest?: ManifestReference[];
+   },
 ): void {
    const bound = pkg.boundTables?.();
+   if (run.orchestrated && run.referenceManifest) {
+      // A moved reference (its builtAddress not its key) proves no build
+      // at its key: its generation counts at another address.
+      incremental.referenceEntries = incrementalEntriesOf(
+         run.referenceManifest.map((ref) => [
+            ref.sourceEntityId,
+            {
+               ...(ref.ledger ? { ledger: ref.ledger } : {}),
+               ...(ref.builtAt ? { builtAt: ref.builtAt } : {}),
+               ...(ref.generation !== undefined
+                  ? { generation: ref.generation }
+                  : {}),
+               ...(typeof ref.builtAddress === "string"
+                  ? { builtAddress: ref.builtAddress }
+                  : {}),
+            },
+         ]),
+      );
+   }
    incremental.priorLateRows = bound?.boundLateRows();
    incremental.noteIncrementalCheck = (sourceEntityId, finding) =>
       pkg.noteIncrementalCheck?.(sourceEntityId, finding);
@@ -3343,7 +3807,12 @@ function withBoundTables(
       bound?.boundMergeKeysNotUnique(),
       incremental.boundEntries,
    );
-   if (standalone) incremental.boundParentReads = bound?.boundParentReads();
+   if (!run.echoed) incremental.boundParentReads = bound?.boundParentReads();
+   if (!run.echoed && run.orchestrated && incremental.boundEntries) {
+      incremental.boundLedger = indexBoundLedger(
+         incremental.boundEntries.values(),
+      );
+   }
 }
 
 /**

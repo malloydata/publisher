@@ -80,12 +80,13 @@ async function facade(models: () => Map<string, unknown> = () => new Map()) {
          if (state.busy) {
             throw ConnectionPoolExhaustedError.forSessions({
                connection: "duckdb",
-               lane: "metadata",
+               class: "query",
+               catalogConnection: true,
                cap: 3,
                inUse: 1,
                waiting: 1,
                waitedMs: 50,
-               cause: "lane",
+               cause: "cap",
             });
          }
          if (!state.readable) {
@@ -123,10 +124,17 @@ async function settle(): Promise<void> {
    for (let i = 0; i < 100; i++) await Promise.resolve();
 }
 
-/** Advance the fake clock by `ms`, then let what fired settle. */
+/**
+ * Advance the fake clock by `ms`, a second at a time, letting what fired
+ * settle after each step. A retry arms the next only once its read settles,
+ * and Bun 1.5's `advanceTimersByTime` fires only the timers armed when it is
+ * called, so one jump would run a single retry of the chain.
+ */
 async function advance(ms: number): Promise<void> {
-   jest.advanceTimersByTime(ms);
-   await settle();
+   for (let left = ms; left > 0; left -= 1_000) {
+      jest.advanceTimersByTime(Math.min(left, 1_000));
+      await settle();
+   }
 }
 
 beforeEach(() => {

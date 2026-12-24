@@ -15,13 +15,13 @@
  */
 
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
-import { escapeSQL } from "../../duckdb_session_setup";
-import { countOf } from "../../storage_read";
+import { escapeSQL } from "../../duckdb/duckdb_session_setup";
+import { countOf } from "../../duckdb/storage_read";
 import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";
 import type { StoredTableFacts } from "../domain/extract_generation";
 import { resultRows } from "./build_read_cost";
-import { runSQLBounded } from "../../bounded_sql";
+import { runSQLBounded } from "../../core/bounded_sql";
 
 /**
  * The facts of `schema.table` in the destination attached as

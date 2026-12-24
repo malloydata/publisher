@@ -63,7 +63,7 @@ Clopper-Pearson bound; `set_audit.questions_needed()` computes it):
 ## A set too small is grown, not given up on
 
 Every golden comes from a deterministic query, so a new question costs a
-template, a few slot values and two derivations. When a held-out question
+template, a few slot values and one derivation. When a held-out question
 fails on a pattern, or a pair of patterns, no working question has, the loop
 could not have learned it: add working questions on it. The audit lists each
 such pattern and pair, and `R check` names them after every check
@@ -89,8 +89,8 @@ Every case carries (`skill:eval-import` `reference/case-format.md`):
    combinations for the known traps.
 3. **Write 2 to 4 templates per pattern,** each a question shape with slots,
    and a few instances of each. A template and its instances are one family.
-4. **Derive each golden twice** over the truth package (eval-import
-   `reference/deriving-a-golden.md`), and keep it only where both agree.
+4. **Derive each golden, then verify it** with `verify_goldens.py --set <set>
+   --promote` (eval-import `reference/deriving-a-golden.md`).
 5. **Add real questions from the logs** (`R begin --task sample-logs`). A
    logged question has no template, so the audit does not ask it for
    patterns; tag it by hand to count it in a pattern's coverage.
@@ -151,8 +151,8 @@ the working copy, and prints ids and pattern names, never a golden.
   goes ahead on the gaps more questions close (groups, coverage, pairs,
   traffic), and is refused only for the rest. A cases file the audit cannot
   read refuses the run. To run anyway: `R begin ... --skip-set-audit "<why>"`;
-  the reason is stored on the run's `set_audit` row and shown in the history
-  app.
+  the reason is stored with the set audit on the run's `workflow` row and shown
+  in the history app.
 - **A set behind storage refuses the run too.** `R begin` compares the set's
   cases and goldens with the newest stored `case` and `golden` rows (its out
   folder and a local store only). Fix: pull the set (`pull_set.py`). To go on:

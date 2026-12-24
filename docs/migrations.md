@@ -26,7 +26,8 @@ refusal means.
 5. Builds the schema the migrations declare in an empty in-memory database and compares the store with it:
    every declared table and column, with its type, nullability, default and constraints. A difference refuses
    the store: `PUBLISHER_STORE_SCHEMA_MISMATCH`, naming each one. What the store holds beyond the declaration
-   (a newer release's table or column, a relic no release reads) is left alone.
+   (a newer release's table or column, a relic no release reads) is left alone. A retired table (`RETIRED_TABLES`, see
+   [Dropping a table](#dropping-a-table)) the store lacks is not a difference.
 
 ```mermaid
 flowchart TD
@@ -328,6 +329,27 @@ release tags by `generate_schema_history.ts` there.
    `--initialize-storage` keeps those tables whose shape matches, drops the ledger with everything else, and runs
    every migration again over them.
 
+### Dropping a table
+
+A table an earlier migration creates stays declared by that migration forever, and the shape check of every
+release before 0.28.3 refuses a store that lacks a table it declares. So a table cannot be dropped in the same release that stops
+using it, not even by a migration marked `compatibleWithPrior: true`: the release before would refuse the store
+with `PUBLISHER_STORE_SCHEMA_MISMATCH`. Dropping one takes two releases:
+
+1. Remove every reader and writer, empty the table with a migration if its rows should not linger (it then
+   needs no clean-up on delete), and add it to `RETIRED_TABLES` in `src/storage/duckdb/schema_shape.ts`. The
+   shape check still checks a retired table that is present, and accepts a store that lacks one.
+2. In a release whose rollback floor holds step 1, drop it with a new migration (`DROP TABLE IF EXISTS`),
+   `compatibleWithPrior: true`, and take it out of `RETIRED_TABLES`.
+
+`entity_embeddings`, `entity_keyphrases` and `incremental_ledger` are at step 1: 0033 (0.28.3) empties them,
+and 0.32.0 drops them ([#2844](https://github.com/malloydata/publisher/issues/2844)). 0.28.3 is the first release
+with `RETIRED_TABLES`, so no release before it opens a store with the tables dropped.
+`catalog_nodes`, `catalog_edges` and `dimension_values` are at step 1 too: 0.29.0 stops writing them, 0035
+empties them, and 0.32.0 drops them ([#2850](https://github.com/malloydata/publisher/issues/2850)). 0.28.x
+still writes them after a rollback, so 0.29.0 still deletes a package's rows from them while they exist, and
+no release before 0.29.0 opens a store with these dropped.
+
 ### What DuckDB will not do in place
 
 The embedded store's engine sets three limits worth knowing before writing the SQL:
@@ -338,6 +360,16 @@ The embedded store's engine sets three limits worth knowing before writing the S
   foreign key references ("Cannot alter entry … because there are entries that depend on it"). Most control
   tables have one, so such a change is expand/contract: create the new table, copy, switch the readers, and drop
   the old table a release later, with a guarded drop.
+- A column follows the same two steps. In release N, stop reading and writing it and add it to
+  `RETIRED_COLUMNS` (`src/storage/duckdb/schema_shape.ts`), so N's shape check accepts a store without it.
+  In N+1, drop it with a `compatibleWithPrior: true` migration (on DuckDB, dropping and recreating any
+  index on the table first) and take it out of `RETIRED_COLUMNS`. N is then the oldest release N+1 can roll back to.
+  A retired column that is `NOT NULL` with no default must still be written while it exists, and must not
+  be named once N+1 has dropped it: N asks the store whether it has the column before each insert
+  (`retiredManifestPath` in `PackageRepository.ts`). Changing its default or nullability in N instead is
+  a shape difference the release before refuses. `packages.metadata`, `packages.manifest_path`,
+  `version_contracts.contracts_malloy`, `version_contracts.captured_at` and `versions.git_commit_sha` are retired in 0.29.0 and
+  dropped in 0.32.0 ([#2851](https://github.com/malloydata/publisher/issues/2851)).
 - On DuckDB 1.5.0 to 1.5.3 (duckdb/duckdb#23209) `ADD COLUMN IF NOT EXISTS … DEFAULT` on an existing
   fixed-width column overwrites every row with the default. Give an `IF NOT EXISTS` add no default; backfill
   with an `UPDATE` instead.

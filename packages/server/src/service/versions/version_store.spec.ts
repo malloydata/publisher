@@ -9,9 +9,9 @@ import {
    PackageVersionError,
    type PackageVersionErrorReason,
 } from "../../errors";
-import { withPackageLoadDeadline } from "../package_load_deadline";
+import { withPackageLoadDeadline } from "../sessions/package_load_deadline";
 import { hashPackageTree } from "./package_content_hash";
-import { uuidV7, VersionStore } from "./version_store";
+import { PENDING_PLACEMENTS_DIR, uuidV7, VersionStore } from "./version_store";
 
 let root: string;
 let envPath: string;
@@ -166,11 +166,92 @@ describe("VersionStore.place", () => {
       expect(fs.existsSync(path.join(envPath, "sales"))).toBe(false);
    });
 
+   it("keeps a pending placement's marker when its folder's removal and read both fail", async () => {
+      await store.place(
+         await store.stage("sales", writes({ version: "1.0.0" })),
+         { pending: true },
+      );
+      const marker = path.join(
+         envPath,
+         PENDING_PLACEMENTS_DIR,
+         "sales",
+         "1.0.0",
+      );
+      expect(fs.existsSync(marker)).toBe(true);
+      const folder = path.join(envPath, "sales", "1.0.0");
+      const denied = () =>
+         Object.assign(new Error("EACCES: permission denied"), {
+            code: "EACCES",
+         });
+      const realRm = fs.promises.rm;
+      const realLstat = fs.promises.lstat;
+      const rm = spyOn(fs.promises, "rm").mockImplementation(((
+         target: fs.PathLike,
+         options?: fs.RmOptions,
+      ) =>
+         String(target) === folder
+            ? Promise.reject(denied())
+            : realRm(target, options)) as typeof fs.promises.rm);
+      const lstat = spyOn(fs.promises, "lstat").mockImplementation(((
+         target: fs.PathLike,
+      ) =>
+         String(target) === folder
+            ? Promise.reject(denied())
+            : realLstat(target)) as typeof fs.promises.lstat);
+      try {
+         await store.remove("sales", "1.0.0");
+      } finally {
+         rm.mockRestore();
+         lstat.mockRestore();
+      }
+      // Its folder may still be there: the marker still accounts for it.
+      expect(fs.existsSync(marker)).toBe(true);
+   });
+
    it("refuses a folder name that is not a version's", () => {
       for (const bad of ["..", "../x", "latest", ".staging", "1.0.0/../.."]) {
          expect(() => store.versionPath("sales", bad)).toThrow();
       }
       expect(() => store.versionPath("../sales", "1.0.0")).toThrow();
+   });
+});
+
+describe("VersionStore.removePackage", () => {
+   it("removes an older release's link, and not what it links to", async () => {
+      const target = path.join(root, "linked");
+      fs.mkdirSync(target);
+      fs.writeFileSync(path.join(target, "model.malloy"), "source: s is x");
+      fs.symlinkSync(
+         target,
+         path.join(envPath, "sales"),
+         process.platform === "win32" ? "junction" : "dir",
+      );
+      await store.removePackage("sales");
+      expect(fs.readdirSync(target)).toEqual(["model.malloy"]);
+      expect(fs.readdirSync(envPath)).not.toContain("sales");
+   });
+
+   it("never leaves an empty package folder, when stopped partway", async () => {
+      await store.place(
+         await store.stage(
+            "sales",
+            writes({ name: "sales", version: "1.0.0" }),
+         ),
+      );
+      // A recursive remove stopped after the children and before the folder.
+      const rm = spyOn(fs.promises, "rm").mockImplementation((async (
+         target: string,
+      ) => {
+         for (const entry of fs.readdirSync(target)) {
+            fs.rmSync(path.join(target, entry), { recursive: true });
+         }
+      }) as typeof fs.promises.rm);
+      try {
+         await store.removePackage("sales");
+      } finally {
+         rm.mockRestore();
+      }
+      expect(fs.existsSync(path.join(envPath, "sales"))).toBe(false);
    });
 });
 

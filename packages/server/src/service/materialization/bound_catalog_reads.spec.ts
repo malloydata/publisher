@@ -26,8 +26,8 @@ import * as path from "path";
 import {
    type BoundCatalogScope,
    recordExtractBoundConnection,
-} from "../connection_type";
-import { boundCatalogReads } from "../managed_catalog_scope";
+} from "../connections/connection_type";
+import { boundCatalogReads } from "../connections/managed_catalog_scope";
 import { warehouseColumns } from "./binding_lifecycle";
 import type { FreshnessManifest } from "./domain/types";
 

@@ -30,8 +30,8 @@
  */
 
 import type { Connection } from "@malloydata/malloy";
-import type { ExtractDescribeColumn } from "../governance/ir/extract_query_shape";
-import { MYSQL_SESSION_SETUP_SQL } from "../dialects/mysql";
+import type { ExtractDescribeColumn } from "../model/ir/extract_query_shape";
+import { MYSQL_SESSION_SETUP_SQL } from "../connections/types/mysql";
 import type { DescribeDeadline } from "./describe_timeout";
 import {
    type CastFamily,
@@ -491,7 +491,7 @@ async function readDeclaredTypes(
  * Where a MySQL session connects, as Malloy's MySQL connection
  * (`@malloydata/db-mysql`) and a `mysql` connection's configuration name it.
  */
-export interface MysqlConfig {
+interface MysqlConfig {
    host?: string;
    port?: number;
    user?: string;
@@ -504,7 +504,7 @@ export interface MysqlConfig {
  * (`multipleStatements: false`), every step within `deadline`. A session the
  * describe gave up on is destroyed, ending what it was running.
  */
-export async function withMysqlSession<T>(
+async function withMysqlSession<T>(
    config: MysqlConfig | undefined,
    deadline: DescribeDeadline,
    run: (session: MysqlDescribeSession) => Promise<T>,

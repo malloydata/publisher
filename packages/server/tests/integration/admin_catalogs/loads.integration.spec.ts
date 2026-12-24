@@ -32,24 +32,26 @@ import {
    CatalogAdminError,
    type Load,
    type LoadNoOp,
-} from "../../../src/service/catalog_admin";
+} from "../../../src/service/admin/catalog_admin";
 import {
    attachDuckLakeReadOnly,
    attachDuckLakeReadWrite,
-} from "../../../src/service/connection";
+} from "../../../src/service/connections/connection";
 import {
    createIsolatedBuildSession,
    inTransaction,
 } from "../../../src/service/materialization/run/materialization_build_session";
-import { canonicalSha } from "../../../src/service/package_revision";
+import { canonicalSha } from "../../../src/service/core/package_revision";
 import {
    CommittedLoadError,
    FlushOutcomeUnknownError,
-   type LoadRefusalError,
    defineStorageTable,
-   mergeStatements,
    mergeStorageTable,
-} from "../../../src/service/materialization/run/storage_table_load";
+} from "../../../src/service/admin/storage_table_load";
+import {
+   type LoadRefusalError,
+   mergeStatements,
+} from "../../../src/service/admin/storage_table_sql";
 import { startFaultProxy, type FaultProxy } from "./fault_proxy";
 import { SUPERUSER, superuser } from "./superuser";
 

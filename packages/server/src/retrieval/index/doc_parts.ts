@@ -39,6 +39,11 @@ export interface DocParts {
    values: string[];
    rules: string[];
    examples: string[];
+   /**
+    * Who split it: the chat model, or the rules in {@link splitDocByRules}.
+    * Set when the parts are resolved, never stored with a cached reply.
+    */
+   by?: "model" | "rules";
 }
 
 /** Docs per LLM call. */
@@ -50,7 +55,7 @@ const MAX_DOC_VALUES = 50;
 /** A value longer than this is prose, not a list item. */
 const MAX_DOC_VALUE_CHARS = 40;
 
-export function sentencesOf(doc: string): string[] {
+function sentencesOf(doc: string): string[] {
    const text = doc.replace(/\s+/g, " ").trim();
    if (!text) return [];
    return text
@@ -94,9 +99,14 @@ export function listItems(sentence: string): string[] {
 /**
  * The split by rules, with no model. A sentence that tells the reader what to
  * do or avoid is a rule; one that reads as Malloy is an example; one that
- * lists values seeds the value list; everything else is what the thing is. A
- * doc whose every sentence was taken keeps its first as "what it is", so no
- * node goes unsearchable for having a well-written caveat.
+ * lists values seeds the value list; everything else is what the thing is.
+ *
+ * The first sentence is always "what it is", because it is where a doc says
+ * what the field is: "Number of distinct checklists, valid rows only." is a
+ * definition that happens to contain "only". When it also reads as a rule it
+ * is shown to the judge as one too, and when it lists values ("Values: DTC,
+ * B2B or Amazon.") they seed the value list too. Only a first sentence that
+ * reads as Malloy is left out of the searched text.
  */
 export function splitDocByRules(doc: string): DocParts {
    const sentences = sentencesOf(doc);
@@ -107,15 +117,19 @@ export function splitDocByRules(doc: string): DocParts {
    const values: string[] = [];
    const rules: string[] = [];
    const examples: string[] = [];
-   for (const s of sentences) {
+   sentences.forEach((s, i) => {
       if (EXAMPLE.test(s)) examples.push(s);
-      else if (RULE.test(s)) rules.push(s);
+      else if (i === 0) {
+         what.push(s);
+         if (RULE.test(s)) rules.push(s);
+         else values.push(...listItems(s));
+      } else if (RULE.test(s)) rules.push(s);
       else {
          const items = listItems(s);
          if (items.length > 0) values.push(...items);
          else what.push(s);
       }
-   }
+   });
    if (what.length === 0) what.push(sentences[0]);
    return {
       what: what.join(" "),
@@ -226,7 +240,7 @@ export async function resolveDocParts(args: {
    for (const doc of new Set(args.docs)) {
       const hash = sha256(doc);
       if (needsSplit(doc)) long.push(doc);
-      else parts.set(hash, splitDocByRules(doc));
+      else parts.set(hash, { ...splitDocByRules(doc), by: "rules" });
    }
    let byModel = 0;
    let run: DocPartsOutcome["run"];
@@ -250,7 +264,7 @@ export async function resolveDocParts(args: {
          // A model that dropped every sentence of "what" leaves the node
          // unsearchable; the rule split is the better answer then.
          if (!value.what) continue;
-         parts.set(key, value);
+         parts.set(key, { ...value, by: "model" });
          byModel += 1;
       }
    }
@@ -258,7 +272,7 @@ export async function resolveDocParts(args: {
    for (const doc of long) {
       const hash = sha256(doc);
       if (parts.has(hash)) continue;
-      parts.set(hash, splitDocByRules(doc));
+      parts.set(hash, { ...splitDocByRules(doc), by: "rules" });
       byRules += 1;
    }
    return {
@@ -275,5 +289,5 @@ export function partsOf(
    parts: ReadonlyMap<string, DocParts>,
    doc: string,
 ): DocParts {
-   return parts.get(sha256(doc)) ?? splitDocByRules(doc);
+   return parts.get(sha256(doc)) ?? { ...splitDocByRules(doc), by: "rules" };
 }

@@ -13,7 +13,7 @@
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import { errorCodeOf } from "../../../error_code";
 import { logger } from "../../../logger";
-import type { ApiConnection } from "../../model";
+import type { ApiConnection } from "../../package/model";
 import {
    destinationSchemaOf,
    storageTablePath,
@@ -21,6 +21,7 @@ import {
 import { onWritableConnection } from "./managed_build";
 import { withDestinationSession } from "./materialization_build_session";
 import { STORAGE_DIALECT } from "../domain/dialect";
+import { resultRows } from "./build_read_cost";
 
 /** A table's site, in its dialect. */
 export interface TableSite {
@@ -28,11 +29,6 @@ export interface TableSite {
    /** The unquoted segments of a relation's full path. */
    segments(name: string): string[];
    run(sql: string): Promise<Record<string, unknown>[]>;
-}
-
-function rowsOf(result: unknown): Record<string, unknown>[] {
-   const rows = (result as { rows?: unknown } | null)?.rows;
-   return Array.isArray(rows) ? (rows as Record<string, unknown>[]) : [];
 }
 
 /** A database table's site: the source's own connection. */
@@ -47,7 +43,7 @@ export function databaseTableSite(
       // which reads a row per place one name resolves: a `rowLimit` would
       // wrap the mark in a SELECT on Trino and Presto.
       // eslint-disable-next-line no-restricted-syntax
-      run: async (sql) => rowsOf(await connection.runSQL(sql, runOptions)),
+      run: async (sql) => resultRows(await connection.runSQL(sql, runOptions)),
    };
 }
 
@@ -68,7 +64,7 @@ export function storageTableSite(
       // The mark and the probe, as on a database site; the session reads
       // whole (createIsolatedBuildSession).
       // eslint-disable-next-line no-restricted-syntax
-      run: async (sql) => rowsOf(await session.runSQL(sql)),
+      run: async (sql) => resultRows(await session.runSQL(sql)),
    };
 }
 
@@ -193,7 +189,7 @@ export async function destinationTableExists(
       async (session) => {
          // Nothing attached (no DuckDB file, no DuckLake catalog): unknown.
          // One row, a count.
-         const attached = rowsOf(
+         const attached = resultRows(
             // eslint-disable-next-line no-restricted-syntax
             await session.runSQL(
                `SELECT count(*)::INTEGER AS n FROM duckdb_databases() WHERE database_name = '${destinationName.replace(/'/g, "''")}'`,

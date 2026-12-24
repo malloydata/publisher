@@ -7,13 +7,13 @@ import {
    recordLlmJsonRepair,
    recordLlmRetry,
    recordLlmTokens,
-} from "../../llm_metrics";
+} from "./llm_metrics";
 import {
    DEFAULT_RETRY,
    HttpRequestError,
    type RetryPolicy,
    withRetry,
-} from "../../service/http_retry";
+} from "../../http_retry";
 import { httpFailureReason } from "./http";
 import { FailureCooldown, ProviderCooldownError } from "./cooldown";
 import { LlmJsonError, parseAndValidate } from "./json";
@@ -140,8 +140,9 @@ export class ChatModelImpl implements ChatModel {
       // An error `onRequest` threw is a refusal by the caller, not a failure
       // of the vendor: it is not counted as one.
       let refusal: unknown;
+      let credential: string | undefined;
       try {
-         this.cooldown.check();
+         credential = this.cooldown.check();
          const system = json
             ? [req.system, JSON_ONLY_INSTRUCTION].filter(Boolean).join("\n\n")
             : req.system;
@@ -185,11 +186,12 @@ export class ChatModelImpl implements ChatModel {
          // model that is only slow.
          if (error === refusal) throw error;
          if (
+            credential !== undefined &&
             !req.signal?.aborted &&
             error instanceof HttpRequestError &&
             error.retryable
          ) {
-            this.cooldown.failure();
+            this.cooldown.failure(credential);
          }
          recordLlmCall(
             this.provider,

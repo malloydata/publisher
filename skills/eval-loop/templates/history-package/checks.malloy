@@ -1,21 +1,17 @@
 ##! experimental.aggregate_order_by
 // The checks: two tries of one model, and whether their number can be trusted (eval-loop/workflows/concepts.md,
-// "Check"). Each check, its runs and its pass rate per try and split are stored by R check (record.py SCHEMA
+// "Check"). Each check, its runs and its pass rate per try and split are stored by R check (record_schema.py SCHEMA
 // check, check_try_run, check_try_split), and each flip's class by the flip classifier (finding, finding_item).
 // The words for a failed test or a flip's class are the app's (rules.json check_tests, flip_classes).
 import "record.malloy"
 import "measurements.malloy"
 import "candidates.malloy"
 
-#(doc) The runs each check compared, by try (side a or b) and in order (position, from 0). Read by `R begin --resume`.
-source: check_runs is check_try_run extend {
-  primary_key: `key`
-}
-
 #(doc) Each check's runs, comma-joined per try in order, its first run, and whether any of its runs was voided.
-source: check_run_lists is check_try_run extend {
-  join_one: void is measurement_void on void.run_id = run_id
+source: check_run_lists is check_item extend {
+  join_one: void is measurement_voids on void.run_id = run_id
 } -> {
+  where: from_table = 'check_try_run'
   group_by: workflow_run_id, check_n
   aggregate:
     run_a is string_agg(run_id, ',') { where: side = 'a'; order_by: `position` }
@@ -29,7 +25,7 @@ source: checks is check extend {
   primary_key: `key`
   join_one: r is check_run_lists on r.workflow_run_id = workflow_run_id and r.check_n = check_n
   join_one: fm is measurement_named on fm.run_id = r.first_run
-  join_one: kc is candidate_kept on kc.candidate_id = candidate_id
+  join_one: kc is candidate on kc.candidate_id = candidate_id
   dimension:
     #(doc) The check's result as R prints it: VALID, INVALID, or unverified.
     verdict is pick 'VALID' when result = 'valid' pick 'INVALID' when result = 'invalid' else result
@@ -70,7 +66,8 @@ source: checks is check extend {
 }
 
 #(doc) Each check's pass rate per try and split (`all` is the whole set), with the 95% Wilson range R check stored: the range the true rate plausibly lies in. Two ranges that overlap are not shown to differ.
-source: check_splits is check_try_split extend {
+source: check_splits is check_item extend {
+  where: from_table = 'check_try_split'
   primary_key: `key`
   #(doc) Every check's rates, per try and split.
   view: by_check_split is {
@@ -86,9 +83,10 @@ source: check_splits is check_try_split extend {
 }
 
 #(doc) The quality number over time: one row per VALID check of the model people use (a kept candidate's check included; never one that was not kept) and split, its two tries pooled, with the 95% Wilson range of the pooled rate (record.wilson).
-source: quality_points is check_try_split extend {
+source: quality_points is check_item extend {
   join_one: k is checks on k.workflow_run_id = workflow_run_id and k.check_n = check_n
 } -> {
+  where: from_table = 'check_try_split'
   where: k.verdict = 'VALID' and not k.voided and k.in_use
   group_by: workflow_run_id, check_n, split, target is k.target, `at` is k.`at`, role is k.role,
     candidate_id is k.candidate_id
@@ -111,7 +109,7 @@ source: quality_points is check_try_split extend {
   #(doc) Every point, oldest first.
   view: trend is {
     select: workflow_run_id, check_n, split, `at`, role, candidate_id, passed, scored, questions, rate, low, high
-    order_by: `at`
+    order_by: `at`, workflow_run_id, check_n, split
     limit: 5000
   }
 }

@@ -11,7 +11,7 @@
 
 import { DUCKDB_COLLATE_DEFINITIONS } from "../../domain/collation";
 import type { Collation, CollationReader, CatalogIO } from "./catalog_io";
-import { duckdbLiteral } from "../../../quoting";
+import { duckdbLiteral } from "../../../core/quoting";
 
 /**
  * A DuckDB-dialect source compares bytes unless the instance sets a

@@ -12,7 +12,7 @@
 import { describe, expect, it } from "bun:test";
 import { DEFAULT_EMBEDDING_MIN_SIMILARITY } from "../../config";
 import { EmbeddingProvider } from "./embedding_provider";
-import { HttpRequestError, publicMessage } from "../../service/http_retry";
+import { HttpRequestError, publicMessage } from "../../http_retry";
 import {
    instantRetry,
    jsonResponse,
@@ -21,7 +21,7 @@ import {
 import { checkVectors } from "./embedding_http";
 import { parseGeminiReply } from "./google";
 import { createChatModel } from "./registry";
-import type { LlmSettings } from "./types";
+import type { LlmSettings } from "../../settings/retrieval_config";
 
 const VERTEX_URL =
    "https://us-central1-aiplatform.googleapis.com/v1/projects/secret-project-42/locations/us-central1/publishers/google/models/m:predict";

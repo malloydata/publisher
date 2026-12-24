@@ -18,8 +18,8 @@
  * (`ExtractNotice`), never a finding, unless the column is declared exact.
  */
 
-import { identifier } from "../malloy_text";
-import { quoteIdentifier } from "../quoting";
+import { identifier } from "../core/malloy_text";
+import { quoteIdentifier } from "../core/quoting";
 import {
    castAndCompareFix,
    castFix,
@@ -155,7 +155,7 @@ export interface ExtractDescription {
 }
 
 /** Where the extract is declared, and what it acknowledges. */
-export interface ExtractContext {
+interface ExtractContext {
    /** The origin connection's name, for messages. */
    readonly connectionName: string;
    readonly file?: string;

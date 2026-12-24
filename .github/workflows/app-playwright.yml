@@ -3,13 +3,25 @@
 
 name: App Playwright E2E
 
-# Every pull request, whatever its base, as build.yml does: a PR stacked on
-# another PR's branch changes the Console as much as one into main.
+# Every pull request but one into a release branch, as build.yml does: a PR
+# stacked on another PR's branch changes the Console as much as one into main.
+# A PR into release/<minor> runs no CI; each push to the branch (one per
+# merge) runs the suite instead, never cancelled (docs/release-process.md,
+# "What runs where").
+# A draft runs no shard: the gate passes, and `ready_for_review` starts the
+# full run (build.yml, "The draft tier").
 on:
+  push:
+    branches: ["release/**"]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    branches-ignore: ["release/**"]
   # The merge queue: `Playwright (packages/app)` is a required check, so it
   # runs on the queue's commit too.
   merge_group:
+  # The branch watcher's bisect: a run on one merge a red coalesced run covers
+  # (scripts/release/branch-watch.mjs).
+  workflow_dispatch:
 
 env:
   BUN_VERSION: 1.4.4
@@ -25,14 +37,28 @@ permissions:
   contents: read
 
 # One run per pull request: a new push to a PR cancels that PR's run still in
-# flight, since only its newest commit can merge. Every other event (a push to
+# flight, since only its newest commit can merge. A push to a release/** branch
+# is coalesced: one group per branch, never cancelled, so a running run
+# finishes and only the newest push waits; every merge is covered by a run,
+# and the branch watcher bisects the merges a red run covers. Every other event (a push to
 # main, workflow_run, schedule, workflow_dispatch) gets a group of its own
 # keyed on the run id, so it is never cancelled and never replaced while it
 # waits: every merged commit is tested. (Keying those on github.ref with
 # cancel-in-progress off would still drop runs, because a group holds only one
 # pending run and a newer one cancels it.)
+#
+# A draft's runs and a ready PR's runs are separate groups. Marking a draft
+# ready starts the full run on the same commit; in one group it cancelled the
+# draft run, whose shard job, cancelled before its matrix expanded, stayed on
+# the head as a failed `Playwright shard (${{ matrix.shard }}/3)` check that
+# no later run replaces. Apart, the draft run finishes (a test gate and
+# skipped shards, under a minute).
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: >-
+    ${{ github.workflow }}-${{ github.event.pull_request.number
+      && format('{0}-{1}', github.event.pull_request.number, github.event.pull_request.draft && 'draft' || 'ready')
+      || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/') && github.ref)
+      || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -98,7 +124,7 @@ jobs:
   playwright_shard:
     name: "Playwright shard (${{ matrix.shard }}/3)"
     needs: test_gate
-    if: ${{ !cancelled() && needs.test_gate.outputs.skip != 'true' }}
+    if: ${{ !cancelled() && needs.test_gate.outputs.skip != 'true' && !github.event.pull_request.draft }}
     strategy:
       fail-fast: false
       matrix:
@@ -259,9 +285,14 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
           SKIP: ${{ needs.test_gate.outputs.skip }}
           REASON: ${{ needs.test_gate.outputs.reason }}
+          DRAFT: ${{ github.event.pull_request.draft == true }}
         run: |
           if [ "$SKIP" = "true" ]; then
             echo "Skipped by the test gate: $REASON"
+            exit 0
+          fi
+          if [ "$DRAFT" = "true" ]; then
+            echo "A draft pull request runs no Playwright shard."
             exit 0
           fi
           echo "$NEEDS" | jq -r 'to_entries[] | select(.key != "test_gate") | "\(.key): \(.value.result)"'
