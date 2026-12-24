@@ -237,11 +237,11 @@ def decision_items(questions: list[dict], items: list[dict], names: dict) -> lis
 
 
 class NoVerdicts(SystemExit):
-    """A Scorecard or a Comparison whose row is here and whose questions are not."""
+    """A Scorecard or a Comparison whose row is here and whose questions are not, or not all: a question left out
+    could be one that was lost."""
 
-    def __init__(self, what: str, n: int, where: list[pathlib.Path]):
-        self.why = (f"{what} is of {n} question(s), and none of them is in "
-                    f"{' or '.join(map(str, where))}.")
+    def __init__(self, what: str, n: int, here: int, where: list[pathlib.Path]):
+        self.why = f"{what} is of {n} question(s), and {here} of {n} are here ({' or '.join(map(str, where))})."
         super().__init__(f"Refused: {self.why}\n"
                          f"Fix: fetch the workflow run's verdicts into the last of these folders "
                          f"(pull_set.py --answers <workflow run> --rows-out <folder>)")
@@ -825,10 +825,10 @@ class Store:
                   **inst.detail_in(json.loads(v["detail_json"])),
                   **({"item_sha": v["item_sha"], "golden_sha": v["golden_sha"]} if v.get("item_sha") else {})}
                  for v in self.rows("verdict", scorecard_id=sid)]
-        if not items and r.get("items"):
-            # A resume's rows hold no verdict (record.RESUME_TABLES). Read as a Scorecard of no item, it would say
-            # that nothing failed.
-            raise NoVerdicts(f"scorecard {sid}", r["items"], [self.out, *self.also])
+        if len(items) != int(r.get("items") or 0):
+            # A resume's rows hold no verdict (record.RESUME_TABLES), and a fetch may have stopped part way. Read as
+            # a Scorecard of the items here, it would say that nothing else failed.
+            raise NoVerdicts(f"scorecard {sid}", int(r.get("items") or 0), len(items), [self.out, *self.also])
         # Read by its id, it keeps it (values.read_as): a converted record's fields are today's, and its
         # verdicts, findings and comparisons name the id it was stored under.
         return values.read_as(values.Scorecard(
@@ -862,8 +862,8 @@ class Store:
                       for k in POOLED_FIELDS} if i.get("base_tries") is not None else {})}
                  for i in self.rows("comparison_item", comparison_id=cid)]
         n = sum(int(r.get(k) or 0) for k in ("gained", "lost", "same", "undecided", "set_aside"))
-        if n and not items:
-            raise NoVerdicts(f"comparison {cid}", n, [self.out, *self.also])
+        if n != len(items):
+            raise NoVerdicts(f"comparison {cid}", n, len(items), [self.out, *self.also])
         return values.read_as(values.Comparison(
             instrument=r["instrument"], workload_version=r["workload_version"], search_mode=r["search_mode"],
             base_scorecard_id=r["base_scorecard_id"], candidate_scorecard_id=r["candidate_scorecard_id"],

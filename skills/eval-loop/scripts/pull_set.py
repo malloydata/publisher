@@ -415,11 +415,15 @@ def write_answers(run: Callable[[str], list[dict]], target: str, workflow: str, 
     for table, rows in got.items():
         if not rows:
             continue
-        with (rows_out / f"{PREFIX}{table}__{slug(workflow)}.csv").open("w", newline="") as f:
+        path = rows_out / f"{PREFIX}{table}__{slug(workflow)}.csv"
+        # Written beside it, then renamed: a fetch stopped part way leaves no file that reads as the whole table.
+        part = path.with_name(f".{path.name}.part")
+        with part.open("w", newline="") as f:
             w = csv.DictWriter(f, fieldnames=record_schema.table_columns(table), extrasaction="ignore")
             w.writeheader()
             for r in rows:
                 w.writerow({k: cell(v) for k, v in r.items()})
+        part.replace(path)
     return sum(1 for r in got["verdict"] if r.get("instrument") == "answer")
 
 

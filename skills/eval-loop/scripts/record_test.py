@@ -12517,6 +12517,28 @@ class ResumeOnAnotherMachineTest(ModelRepoBase, SearchFirstBase):
         self.assertEqual(self.R("decide")[0], 0)
         self.assertEqual(self.state()["candidates"]["2"]["last"], "kept", self.err)
 
+    def test_a_lost_question_whose_verdicts_are_missing_refuses_and_is_never_kept(self):
+        """q3 was right before and is wrong after. Without its rows the edit read as kept, with nothing lost."""
+        self.R("measure", "--search")
+        self.R("candidate", "--targets", "q2", "--title", "a definition", "--skip-search", "a definition",
+               "--why", "the city is in no table")
+        self.file.write_text(self.EDIT)
+        self.served = "best"
+        self.answers_as("2a", "2b", sha="hash-best", misses={"q3": "no_match"})
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.another_machine(answers=True)
+        whole = {f: f.read_text() for f in self.fetched.glob("opt_verdict__*.csv")}
+        for after_only in (True, False):
+            for f, text in whole.items():
+                rows = list(csv.DictReader(io.StringIO(text)))
+                lost = any(r["qid"] == "q3" and r["status"] == "fail" for r in rows)
+                with f.open("w", newline="") as h:
+                    w = csv.DictWriter(h, fieldnames=list(rows[0]))
+                    w.writeheader()
+                    w.writerows(r for r in rows if r["qid"] != "q3" or after_only and not lost)
+            self.assertRegex(self.refused("decide"), r"is of 10 question\(s\), and 9 of 10 are here")
+            self.assertNotEqual(self.state()["candidates"]["2"]["last"], "kept")
+
     def test_a_question_whose_golden_changed_since_a_stored_run_was_judged_is_set_aside(self):
         self.to_the_answer_check()
         self.another_machine(answers=True)
