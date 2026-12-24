@@ -183,6 +183,7 @@ import {
 } from "../duckdb/ducklake_catalog_unavailable";
 import { installDuckDBSpillMarking } from "../duckdb/duckdb_spill";
 import { installDuckDBStatementGate } from "../duckdb/duckdb_statement_gate";
+import { installDuckDBTypeNames } from "../duckdb/duckdb_schema_names";
 import {
    duckDBKillerOf,
    duckDBErrorLogFields,
@@ -233,6 +234,8 @@ installDuckDBStatementLockdown();
 // write with the same words (duckdb_spill.ts). Last, so it sees what the
 // caller gets.
 installDuckDBSpillMarking();
+// Column types DuckDB 2.0 names otherwise, read as 1.x named them (duckdb_schema_names.ts).
+installDuckDBTypeNames();
 
 type AttachedDatabase = components["schemas"]["AttachedDatabase"];
 type ApiConnection = components["schemas"]["Connection"];

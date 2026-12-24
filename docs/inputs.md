@@ -980,8 +980,8 @@ the dialect, or a reading in another type with no native type read on one side t
 did not change (a member's included). A widening across a synonym (`int4` to `int8`) is still `load-type-field-widened`.
 
 A test in the repository holds this release's reader to contracts from earlier releases
-(`packages/server/src/service/inputs/testdata/release_skew`). DuckDB's contract was captured by a
-real load of v0.25.0 over the fixture's data. Each other dialect's is modelled, not captured: built
+(`packages/server/src/service/inputs/testdata/release_skew`). DuckDB's contracts were captured by
+real loads of v0.25.0 and v0.29.6 over the fixtures' data. Each other dialect's is modelled, not captured: built
 by v0.25.0's capture code over v0.25.0's Malloy type mapping of a hand-written catalog, with no
 warehouse behind it. The DuckDB load gates a later Malloy, driver or catalog-reader change that
 would refuse one of its inputs; the modelled contracts gate only Malloy's type mapping and this
@@ -1348,8 +1348,12 @@ Decided 2026-12-12, for the enforcing release (0.25.0):
     0.30.0 a version compiles from its contract under either.
 37. **Past its bound, a warehouse-backed source over a broken upstream is refused,** never
     answered live.
-38. **DuckDB 2.0's `"NULL"` type reads as 1.x's `INTEGER`** in the native-type comparison, so a
-    contract captured on 1.x holds on 2.0.
+38. **A DuckDB column is compared by the name DuckDB 1.x gave its type**, at any depth, so a contract
+    captured on 1.x or on 2.0 holds on the other: `"NULL"` is `INTEGER`, or `JSON` from a JSON file;
+    `TIMESTAMPTZ_NS` is `TIMESTAMP WITH TIME ZONE`; and, outside a table, `TIME_NS` is `TIME`. A
+    column that was null in every row and later holds values of another type is refused, as before. So is
+    a JSON file's time with a zone, a `TIMESTAMP` in 1.x and a `TIMESTAMP WITH TIME ZONE` in 2.0: its
+    text and its comparisons differ, so an old version's filter over it could let more rows through.
 
 Pending elsewhere: freshness and schedule keys on providers, and which checks subscribe to "new
 data arrived", wait for the annotation pass ([freshness](freshness.md)). A host's sweep cadence and caps are the host's.

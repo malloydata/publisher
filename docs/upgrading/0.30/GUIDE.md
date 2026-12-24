@@ -28,6 +28,11 @@ Package authors:
   transaction.
 - A DuckDB `.sql()` source with an unaliased expression, such as `trim(name)` or `cast(d as date)`, can
   be refused in a version published before the upgrade, because DuckDB 2.0.1 names the column another way.
+- A DuckDB source with a column that DuckDB 2.0.1 reads as another type, such as `x'00'`, `row(1, 2)`, a
+  42-digit integer literal or a JSON file's time with a zone, is refused in a version published before the
+  upgrade. Check filters and access rules over such a time before you publish again.
+- DuckDB 2.0.1 keeps the digits past the microsecond of a nanosecond UTC timestamp or time in a Parquet
+  file, so a filter or an access rule over one can let more rows through.
 - Malloy's own `%` on a DuckDB source fails when the right side is zero. It gave null.
 - Raw SQL on a DuckDB, DuckLake or MotherDuck connection can no longer call an attached database's own
   functions, such as `bigquery_query`. 0.29.6 refuses them too.
@@ -147,7 +152,7 @@ models on 0.27.4, before you upgrade.
 | Raw SQL on a DuckDB, DuckLake or MotherDuck connection that calls an attached database's own functions, such as `bigquery_query`, or `json_serialize_plan` or `try_bind` | loads | `invalid-sql-source` in `.sql()`, no code in a raw SQL expression; the message names the file and the function | 0.29.6 | query the attached database's tables | [row below](#1-package-authors-models) |
 | `enable_peg_parser` or `disable_peg_parser` in SQL on a DuckDB connection | loads | `invalid-sql-source` | 0.29.6 | remove the call | [row below](#1-package-authors-models) |
 | A lambda written `x -> x + 1` in `duckdb.sql()` | loads | `invalid-sql-source` | 0.30.0 | write `lambda x: x + 1` | [row below](#1-package-authors-models) |
-| A model that computes over a column that is an untyped `NULL` in `duckdb.sql()` | loads | `sql-native-not-allowed-in-expression` | 0.30.0 | cast it, such as `NULL::INTEGER` | [row below](#1-package-authors-models) |
+| A version that is already published, with a DuckDB column that DuckDB 2.0.1 reads as another type, such as `x'00'`, `row(1, 2)` or a 42-digit integer literal in `duckdb.sql()`, or a JSON file's time with a zone | answers | 409 `SOURCE_REFUSED` with `load-type-field-mismatch`, for that source only | 0.30.0 | write the type you want, check the filters over a JSON file's times, and publish a new version | [which ones](#duckdb-columns-that-change-type) |
 | An environment with a stored connection or storage destination whose secret is missing | loads | no code; `loadErrors` names the row | 0.30.0 | send the environment again with the secret | [row below](#3-operators) |
 
 ### What loads but answers differently
@@ -181,8 +186,16 @@ Models and packages:
 - DuckDB 2.0.1 names some expressions with no alias, such as `trim(name)`, another way. A version already
   published that has one in `duckdb.sql()` can load with that source refused: 409 `SOURCE_REFUSED`. Add an
   alias and publish a new version ([below](#1-package-authors-models)).
-- A column that is an untyped `NULL` has its own `NULL` type in a query's result, not `INTEGER`. A stored
-  table keeps `INTEGER` ([below](#1-package-authors-models)).
+- A column that is an untyped `NULL` has its own `NULL` type in a raw query's result, not `INTEGER`. A
+  model and a stored table keep `INTEGER` ([below](#1-package-authors-models)).
+- DuckDB 2.0.1 reads a few columns as another type, such as `x'00'`, `row(1, 2)`, a 42-digit integer
+  literal and a JSON file's time with a zone. A version already published that has one loads with that
+  source refused: 409 `SOURCE_REFUSED`. Write the type you want and publish a new version
+  ([which ones](#duckdb-columns-that-change-type)), after you check the filters and access rules over
+  such a time ([how](#filters-over-a-json-files-times-with-a-zone)).
+- A nanosecond UTC timestamp or time in a Parquet file keeps its digits past the microsecond. Where a file
+  has them, `t > …`, `t != …` and a comparison as text can let more rows through a filter or an access
+  rule, and `count(t)` and `t = …` can answer something else ([below](#1-package-authors-models)).
 - A minus directly before an argument in raw SQL in a query, such as `sql_number("${a}-${b}")`, gives the
   warning `raw-sql-minus-before-argument`. On a `managed` DuckLake connection the package does not load.
   Put a space after the minus ([0.29](../../upgrading-to-0.29.md#1-package-authors-models), 0.29.4).
