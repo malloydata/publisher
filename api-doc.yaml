@@ -5374,7 +5374,7 @@ paths:
             copy, or another schema's table a search path finds first, is
             treated as unmarked, as is a mark written before 0.16.0 (it names
             no place). Drop such a table passing the id of the run
-            that records it, before deleting that run's record.
+            that built it, before deleting that run's record.
           * 404 `TABLE_NOT_FOUND`: no table holds the name and no run record
             of this package names it on this connection, so nothing proves it
             was ever this package's.

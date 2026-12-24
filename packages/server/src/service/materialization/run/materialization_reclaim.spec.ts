@@ -31,6 +31,7 @@ import {
    type RunCollaboratorOverrides,
    type RunCollaborators,
 } from "./materialization_service";
+import { stagingSuffix } from "./build_table_names";
 import { SWEPT_DROP_TIMED_OUT_CODE } from "./reclaimer";
 import { writeTargetsIn } from "../domain/serving_line";
 import { runStoreBindingResolverFor } from "./run_history";
@@ -1569,19 +1570,18 @@ describe("reclaiming an archived version's tables", () => {
             });
          }
 
-         /** A version whose `summary` reads a stored `first`, so builds after it. */
-         async function publishTwoSteps(version: string): Promise<void> {
-            const dir = path.join(sourcesPath, `two-steps-${version}`);
+         /** A version whose tables are `sources`. */
+         async function publishSources(
+            version: string,
+            sources: string[],
+         ): Promise<void> {
+            const dir = path.join(sourcesPath, `sources-${version}`);
             writePackageFiles(
                dir,
                {
                   "model.malloy": [
                      "##! experimental.persistence",
-                     'source: base is warehouse.sql("SELECT 5 AS answer")',
-                     '#(materialize) name="first"',
-                     "source: first is base -> { group_by: answer }",
-                     '#(materialize) name="summary"',
-                     "source: summary is first -> { group_by: answer }",
+                     ...sources,
                      "",
                   ].join("\n"),
                },
@@ -1600,6 +1600,35 @@ describe("reclaiming an archived version's tables", () => {
                },
                { sourceLocation: dir, promotion: "on-publish" },
             );
+         }
+
+         /** A version whose `summary` reads a stored `first`, so builds after it. */
+         const publishTwoSteps = (version: string) =>
+            publishSources(version, [
+               'source: base is warehouse.sql("SELECT 5 AS answer")',
+               '#(materialize) name="first"',
+               "source: first is base -> { group_by: answer }",
+               '#(materialize) name="summary"',
+               "source: summary is first -> { group_by: answer }",
+            ]);
+
+         /** A run whose `summary` the warehouse fails to build, at a free name. */
+         async function failedRun(): Promise<Materialization> {
+            await publishSources("1.0.0", [
+               `source: base is warehouse.sql("SELECT CAST(w AS INTEGER) AS answer FROM (SELECT 'x' AS w)")`,
+               '#(materialize) name="summary"',
+               "source: summary is base -> { group_by: answer }",
+            ]);
+            const run = await build();
+            expect(run.status).toBe("FAILED");
+            expect(
+               (await repo.listMaterializationTargets(run.id)).map((t) => [
+                  t.physicalTableName,
+                  t.phase,
+               ]),
+            ).toEqual([["summary", "failed"]]);
+            expect(await tablesIn(env)).toEqual([]);
+            return run;
          }
 
          /** A run stopped while it builds `first`: `summary` never begins. */
@@ -1637,6 +1666,37 @@ describe("reclaiming an archived version's tables", () => {
             await stoppedRun();
             await deletePackage();
             expect(await tablesIn(env)).toEqual(["summary"]);
+         });
+
+         it("a package delete keeps an unmarked table made after a run failed to build at its name", async () => {
+            wireReclaim();
+            await failedRun();
+            await plant();
+            await deletePackage();
+            expect(await tablesIn(env)).toEqual(["summary"]);
+         });
+
+         it("a caller's drop naming a run that failed to build keeps an unmarked table made since", async () => {
+            const run = await failedRun();
+            await plant();
+            await expect(
+               service.dropMaterializedTable(ENV, PKG, "warehouse", "summary", {
+                  materializationId: run.id,
+               }),
+            ).rejects.toMatchObject({ reason: "TABLE_OWNERSHIP_UNVERIFIED" });
+            expect(await tablesIn(env)).toEqual(["summary"]);
+         });
+
+         it("a package delete drops the staging table a failed build left, its name free", async () => {
+            wireReclaim();
+            const run = await failedRun();
+            const [target] = writeTargetsIn(run.metadata ?? null);
+            const warehouse = await env.getMalloyConnection("warehouse");
+            await warehouse.runSQL(
+               `CREATE TABLE "summary${stagingSuffix(target.sourceEntityId)}" AS SELECT 1 AS answer`,
+            );
+            await deletePackage();
+            expect(await tablesIn(env)).toEqual([]);
          });
 
          it("a package delete keeps an unmarked table a run stopped before it recorded its plan", async () => {

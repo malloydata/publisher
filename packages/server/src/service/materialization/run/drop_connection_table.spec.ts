@@ -334,7 +334,7 @@ describe("ownership", () => {
       ]);
    });
 
-   it("drops an unmarked table at an author's name= only for a named run that began to build it on this connection", async () => {
+   it("drops an unmarked table at an author's name= only for a named run that wrote it on this connection", async () => {
       const { sourceEntityId } = entry(TABLE);
       const target = (connectionName: string, phase: string) =>
          ({
@@ -342,6 +342,7 @@ describe("ownership", () => {
             physicalTableName: TABLE,
             phase,
             statementHandles: { connectionName },
+            deltaRange: null,
          }) as Partial<MaterializationTarget>;
       const h = (targets: Partial<MaterializationTarget>[]) =>
          harness(table(null), {
@@ -363,6 +364,9 @@ describe("ownership", () => {
       for (const targets of [
          [],
          [target(CONN, "planned")],
+         [target(CONN, "building")],
+         [target(CONN, "built")],
+         [target(CONN, "failed")],
          [target(CONN, "planned"), target("elsewhere", "swapped")],
       ]) {
          const refused = h(targets);
@@ -372,10 +376,15 @@ describe("ownership", () => {
          );
          expect(refused.statements).toEqual([]);
       }
-      for (const phase of ["building", "failed", "swapped"]) {
-         expect(
-            await h([target(CONN, phase)]).drop({ materializationId: "r1" }),
-         ).toBe("dropped");
+      for (const wrote of [
+         target(CONN, "swapping"),
+         target(CONN, "swapped"),
+         target(CONN, "parked"),
+         { ...target(CONN, "building"), deltaRange: {} },
+      ]) {
+         expect(await h([wrote]).drop({ materializationId: "r1" })).toBe(
+            "dropped",
+         );
       }
    });
 
