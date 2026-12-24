@@ -67,7 +67,7 @@ Rows can still be missed where the API leaves out or gets wrong what would show 
 
 - Every request sends a start, since an API may answer one that has none with its newest rows only. With no boundary the first start is 1970-01-01, so rows dated before 1970, or at its first instant under `unix` and `unix_ms`, are left out, in either form, and an API that refuses so old a start fails the pull.
 - A short page does not end the pull. A page that brings nothing new does, once one more request, from the next unit, proves that no row follows; that request is left out where it can show nothing.
-- A row with no cursor value has no place in the list, and fails the pull `type-mismatch` if a page holds it. An API usually leaves such rows out once a start is sent, and nothing shows that. To land them on a first pull, use another paginator with `cursor_param`, which sends no start then.
+- A row with no cursor value has no place in the list, and fails the pull `type-mismatch` if a page holds it. An API usually leaves such rows out once a start is sent, and nothing shows that. To land them on a first pull, use another paginator with `cursor_param`, which sends no start then, and no end bound.
 - A cursor that the API shows only to the minute does not suit `keyset`: use another paginator.
 
 These fail the pull `source-error`:
@@ -75,11 +75,11 @@ These fail the pull `source-error`:
 | The pull says | What to do |
 |---|---|
 | the list is not sorted by the cursor, oldest first | ask the API for that sort, in `params` or `json` |
-| the API ignores the start of the range | check where the start goes, and `cursor_format` |
+| the API ignores the start of the range | check where the start goes, and `cursor_format`. For a `date` cursor, use `cursor_format: date`: under another format this also fails an API whose days start later than UTC's |
 | a page holds no row of the page before | run again, since the row may have changed between the two requests. If it repeats, the API's start is exclusive, or its `date` starts later than UTC's, so use another paginator |
 | a unit holds at least a full page of rows | raise `paginator.limit` to the API's maximum, or use a finer `cursor_format`. `date`, or a `date` cursor in any format, makes a whole day one unit, so a day must hold fewer rows than `limit` |
 
-**Set `paginator.limit` to the API's documented maximum.** Two losses under `keyset` show nothing. Where the last page falls in one unit, the API caps it below `limit`, and nothing in the range follows that unit, the rows past the cap are missed. Where an API cuts pages by size, any page can be that one, not only the first. Under `date` and `unix_ms`, if the API ignores the start as well, so are the rows of later units. An API that filters after it pages can hide a full page the same way.
+**Set `paginator.limit` to the API's documented maximum.** Two losses under `keyset` show nothing. Where the last page falls in one unit, the API caps it below `limit`, and nothing in the range follows that unit, the rows past the cap are missed. Where an API cuts pages by size, any page can be that one, not only the first. Under `date` and `unix_ms`, if the API ignores the start as well, so are the rows of later units; and under `date`, or a `date` cursor, rows of later days can be missed the same way where the API's days are not UTC's. An API that filters after it pages can hide a full page the same way.
 
 **A cursor from the last row.** For an API that takes the last row's id as its cursor and sends no next one, set `paginator.cursor_path="data[-1].id"` and `paginator.has_more_path`, since the last page has a last row too.
 

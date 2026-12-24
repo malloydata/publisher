@@ -44,7 +44,8 @@ with no boundary, so rows dated before that, or at its first instant under `unix
 API may leave out rows with no cursor value. Set its `limit` to the API's maximum too: where the last page falls in one
 unit of `cursor_format` (a day for a `date` cursor), the API caps it below `limit`, and nothing in the range follows
 that unit, nothing shows the rows past the cap. Where an API cuts pages by size, any page can be that one. Under `date`
-and `unix_ms` it holds for later units too if the API ignores the start.
+and `unix_ms` it holds for later units too if the API ignores the start, and for later days, under `date` or for a
+`date` cursor, if its days are not UTC's.
 """
 
 from __future__ import annotations

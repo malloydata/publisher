@@ -1073,15 +1073,16 @@ it:
 So a short page never ends a range by itself, and a range takes at most one request more than its pages. All four
 failures are `source-error`, and each message says what to change. A row with no cursor value has no place in the list,
 and is `type-mismatch` where a page holds one. An API usually leaves such rows out once a start is sent, as it is on
-every request here, and nothing shows that. Another paginator with `cursor_param` sends no start on a first pull, and
-lands them. Under `date` a day with `limit` rows or more fails, and so does an API whose day starts later than UTC's. A
+every request here, and nothing shows that. Another paginator with `cursor_param` and no end bound sends no start on a first pull,
+and lands them. Under `date` a day with `limit` rows or more fails, and so does an API whose day starts later than UTC's. A
 cursor that the API shows only to the minute does not suit `keyset`.
 
 Two losses show nothing, so set `limit` to the API's documented maximum. Where the last page falls in one unit, the API
 caps it below `limit`, and nothing in the range follows that unit, the rows past the cap are missed. Where an API
 cuts pages by size, any page can be that one, not only the first. Under `date` and `unix_ms`, if the API ignores the
-start as well, so are the rows of later units, since the slack in 2 hides it. An API that filters after it pages can
-hide a full page the same way.
+start as well, so are the rows of later units, since the slack in 2 hides it. Under `date`, or a `date` cursor, rows of
+later days can be missed the same way where the API's days are not UTC's. An API that filters after it pages can hide a
+full page the same way.
 
 **Under `offset`,** a first `offset` of 1 means that the API counts from 1, and a larger one skips rows, so it does not
 go with a `cursor`. An API that counts from 1 and reads 0 as 1, as SCIM does, needs `offset: 1`: from 0, each later page
