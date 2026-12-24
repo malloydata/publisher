@@ -1401,6 +1401,18 @@ class Replay(ReplayBase):
 
 
 
+class DescribedDraft(ReplayBase):
+    def test_a_replay_records_the_files_whose_descriptions_alone_differed(self):
+        from boxes import measure_replay, pin_replay
+        for label, extra, want in (("perf-d", ("--only-described", "m.malloy"), ["m.malloy"]), ("perf-n", (), None)):
+            self.assertEqual(self.replay(label, *extra)[0], 0)
+            d = self.root / "w" / "runs" / label
+            meta = json.loads((d / "run.json").read_text())
+            self.assertEqual(meta.get("onlyDescribed"), want)
+            m = measure_replay.measure_run(d, pin_replay.workload_of_run(d), pin_replay.subject_of_run(meta))
+            self.assertEqual(m.settings.get("only_described"), want)
+
+
 class StoppedReplay(ReplayBase):
     """A replay a host's time limit or a person kills: each finished timing is kept, the same command goes on
     from it, and what is there until then is no run."""

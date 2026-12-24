@@ -11200,6 +11200,72 @@ class ServedGuardTest(Base):
         self.assertIn("not its published version: m.malloy differ", msg)
         self.assertIn("open a candidate", msg)
 
+    DRAFT = "#(doc) One row a sale.\nsource: s is d.table('x')"
+
+    def replays(self):
+        return [c for c in self.fake.calls if c[:2] == ["EVAL", "query-replay"]]
+
+    def test_a_replay_of_a_draft_that_differs_only_in_descriptions_goes_on_and_records_it(self):
+        """Any difference was refused, so a run whose draft held a new description took [published] out of
+        eval.toml, and with it the check that finds someone else's edit."""
+        self.on_published()
+        self.served[TARGET]["m.malloy"] = self.DRAFT
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        self.assertEqual(self.R("measure")[0], 0)
+        self.assertIn("differs from its published version only in descriptions", self.err)
+        words = self.replays()[-1]
+        self.assertEqual(words[words.index("--only-described") + 1], "m.malloy")
+        self.served[TARGET]["m.malloy"] = self.published[TARGET]["m.malloy"]
+        self.R("measure")
+        self.assertNotIn("--only-described", self.replays()[-1])
+
+    def test_a_replay_of_a_draft_that_differs_in_more_is_refused(self):
+        self.on_published()
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        for more in ({"m.malloy": self.DRAFT + " extend { where: a = 1 }"},
+                     {"m.malloy": "#(materialize)\n" + self.DRAFT},
+                     {"m.malloy": self.DRAFT, "new.malloy": "#(doc) New.\n"},
+                     {"m.malloy": ""}, {}):
+            with self.subTest(more):
+                self.served[TARGET] = more
+                self.assertIn("is not its published version", self.refused("measure"))
+        self.assertEqual(self.replays(), [])
+
+    def test_descriptions_change_answers_so_a_quality_run_on_them_is_refused(self):
+        self.on_published()
+        self.served[TARGET]["m.malloy"] = self.DRAFT
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.assertIn("is not its published version", self.refused("measure"))
+
+    def test_files_an_index_hides_are_compared_before_a_difference_is_called_a_description(self):
+        self.on_published()
+        index = {"index.malloy": "import 'm.malloy'"}
+        self.published[TARGET].update(index)
+        self.served[TARGET] = {"m.malloy": self.DRAFT, **index}
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        self.assertIn("PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES=true", self.refused("measure"))
+        hidden, now = {"base.malloy": "source: b is d.table('y')"}, {}
+        real = self.http
+
+        def shows_hidden(base, path, timeout=30):
+            path, _, asked = path.partition("?")
+            if "includeHidden" not in asked:
+                return real(base, path, timeout)
+            if path.endswith("/models"):
+                return [*real(base, path, timeout), {"path": "base.malloy"}]
+            if path.endswith("/base.malloy"):
+                return {"sourceText": {**hidden, **(now if base == "http://box" else {})}["base.malloy"]}
+            return real(base, path, timeout)
+        with mock.patch.object(record.publisher_rest, "get_json", shows_hidden):
+            for text in ("source: b is d.table('z')", ""):
+                now["base.malloy"] = text
+                self.assertIn("is not its published version", self.refused("measure"))
+            now["base.malloy"] = "#(doc) B.\n" + hidden["base.malloy"]
+            self.assertEqual(self.R("measure")[0], 0)
+        words = self.replays()[-1]
+        self.assertEqual([words[i + 1] for i, w in enumerate(words) if w == "--only-described"],
+                         ["base.malloy", "m.malloy"])
+
     def test_a_baseline_on_the_published_model_measures(self):
         self.on_published()
         self.R("begin", "--task", "measure-quality", "--target", TARGET)

@@ -4239,6 +4239,31 @@ def served_against_disk(base: str, env: str, target: str, repo: pathlib.Path) ->
                    if p not in shown and not domains.ARTIFACT.search(text.decode("utf-8", "replace"))))
 
 
+def only_described(base: str, env: str, data_url: str, cenv: str, target: str, models: dict[str, str],
+                   published: dict[str, str], differ: list[str]) -> list[str] | None:
+    """The files that differ between the served models and the published ones, when descriptions are all that
+    differs in them (propose_rules.only_describes), else None. A file only one side has, or whose text a server
+    withholds, is more than a description. So is a difference in a file the package's index.malloy hides: with
+    one, both servers must show every file, or this is refused."""
+    def describes(was: dict[str, str], now_: dict[str, str], paths: list[str]) -> bool:
+        return propose_rules.only_describes((p, was.get(p) or None, now_.get(p) or None) for p in paths)
+    if not describes(published, models, differ):
+        return None
+    if "index.malloy" not in {*models, *published}:
+        return differ
+    try:
+        now_ = publisher_rest.package_models(base, env, target, hidden=True)
+        was = publisher_rest.package_models(data_url, cenv, target, hidden=True)
+    except (OSError, ValueError) as exc:
+        raise Refused(f"the served {target} differs from its published version in descriptions ({', '.join(differ)}), "
+                      f"and its index.malloy hides files that may differ in more: a server does not show them ({exc}).",
+                      "start both servers with PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES=true, or publish the "
+                      "descriptions or put the published text back, then measure") from None
+    # A withheld text is "": nothing shows whether it differs, so it is taken as a difference.
+    every = sorted(p for p in {*was, *now_} if not was.get(p) or was.get(p) != now_.get(p))
+    return every if describes(was, now_, every) else None
+
+
 def served_guards(a, st: State, role: str) -> None:
     """Before every measurement, from what the model server serves:
 
@@ -4250,7 +4275,8 @@ def served_guards(a, st: State, role: str) -> None:
     3. for a baseline or confirm run, when the set's eval.toml has a
        [published] section, the served models equal the published version's.
        A host may hand a run an open draft of the package, so an unmerged
-       edit can be on the draft before this run made one.
+       edit can be on the draft before this run made one. A latency run goes on when only
+       descriptions differ (only_described), and its replay records the files.
 
     Before those, the server must serve the model's files as they are on disk,
     and hold one load of them (files_served).
@@ -4307,6 +4333,12 @@ def served_guards(a, st: State, role: str) -> None:
                       "EVAL_PUBLISHER_TOKEN if that server needs one (your host's setup says how), then measure")
     sha = lambda t: hashlib.sha256(t.encode()).hexdigest()  # noqa: E731
     differ = sorted(p for p in set(published) | set(models) if sha(published.get(p, "\0")) != sha(models.get(p, "\0")))
+    if differ and "latency" in TASK_KIND.get(st.task(), ""):
+        a.described = only_described(base, env, data_url, cenv, target, models, published, differ)
+        if a.described:
+            print(f"# the served {target} differs from its published version only in descriptions, which change no "
+                  f"query's time: {', '.join(a.described)}. The replay's run.json records it", file=sys.stderr)
+            return
     if differ:
         raise Refused(f"the served {target} is not its published version: {', '.join(differ)} differ. A chat "
                       f"takes over any open draft, so these may be someone else's unmerged edits.",
@@ -8590,6 +8622,8 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
              # noise (decision_line): the replay leaves its own out.
              *(["--no-tally"] if role == "confirm" else []),
              *(["--rewritten", a.rewritten] if getattr(a, "rewritten", None) and base else []),
+             # What served_guards compared is the target, not a candidate's own package.
+             *([] if served else [w for p in getattr(a, "described", None) or [] for w in ("--only-described", p)]),
              *extra, *served]
     st.save()
     rc, seq = replay_command(a, st, words, label, {

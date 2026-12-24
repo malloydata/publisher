@@ -1393,6 +1393,8 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         pins["slice"] = picked or {"name": "only", "qids": sorted(set(a.only))}
     if a.queries:
         pins["mode"] = "workload"
+    if getattr(a, "only_described", None):
+        pins["onlyDescribed"] = a.only_described
     if unfinished.continued:
         pins["continued"] = unfinished.continued
     # run.json last: until it is there the folder is no run, whatever else a kill left in it.
@@ -1513,6 +1515,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--allow-stale", action="store_true",
                     help="time the package even when GET /api/v0/status says it is served stale "
                          "(its last reload failed, so it answers from an older model). Default: refuse")
+    ap.add_argument("--only-described", action="append", metavar="FILE",
+                    help="a model file of the draft it times that differs from the published version in descriptions "
+                         "alone, recorded in run.json (R measure compares them and passes it)")
     ap.add_argument("--no-tally", action="store_true",
                     help="leave out which queries got faster or slower and the count (R measure --confirm "
                          "prints the keep rule's tally instead)")
