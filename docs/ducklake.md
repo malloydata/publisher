@@ -800,7 +800,9 @@ on DuckDB 1.5 made, keeps its format, and takes less than a 1.1 one:
 - **Two column types.** An untyped `NULL` (alone, in a list, a struct or a map, or as an empty list) and a
   Parquet file's nanosecond UTC timestamp have types of their own in DuckDB 2.0. Publisher's builds,
   extracts and admin loads store them as DuckDB 1.5 did, in a catalog of either format: `INTEGER`, or
-  `JSON` when the query reads a JSON file; and `TIMESTAMP WITH TIME ZONE`, cut to the microsecond.
+  `JSON` when the query reads a JSON file; and `TIMESTAMP WITH TIME ZONE`, with the digits past the
+  microsecond cut. One difference is left: a `NULL` you write yourself in a query that reads a JSON file is
+  stored as `JSON` too, where DuckDB 1.5 made it `INTEGER`; write `NULL::INTEGER` to keep that.
   SQL of your own that creates a table casts such a column itself.
 - **Compaction** does not merge files written before a column was added with files written after it, as on
   DuckDB 1.5; a 1.1 catalog merges them. The rows are the same.
