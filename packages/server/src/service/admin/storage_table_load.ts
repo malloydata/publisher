@@ -18,6 +18,7 @@ import { components } from "../../api";
 import { duckDBByteSize } from "../../config";
 import {
    BadRequestError,
+   catalogFormatRefusal,
    ConflictError,
    logInternalFailure,
 } from "../../errors";
@@ -40,12 +41,16 @@ import {
    applyLoadSessionSettings,
    CommitOutcomeUnknownError,
    createLocalDataPaths,
+   ducklakeColumnType,
+   ducklakeColumnValue,
    inTransaction,
    isCatalogDestination,
    type IsolatedSessionConnection,
    lockDownDestinationSession,
    pinSessionToUTC,
    lostCreateRace,
+   selectAsStored,
+   type UntypedAs,
    withIsolatedSession,
 } from "../materialization";
 import { quoteIdentifier } from "../core/quoting";
@@ -79,6 +84,7 @@ import {
    readObjectsByName,
    type SchemaShape,
    sourceColumns,
+   storedAsRead,
    STAGE,
    STALE,
    typeBytes,
@@ -158,8 +164,12 @@ export async function loadStorageTable(params: {
          extensions: params.format === "xlsx" ? ["excel"] : [],
       },
       (session) =>
-         writeTableAs(session, params, reader, (error) =>
-            objectUnreadable(error, [params.uri], true),
+         writeTableAs(
+            session,
+            params,
+            reader,
+            (error) => objectUnreadable(error, [params.uri], true),
+            params.format === "json" ? "JSON" : "INTEGER",
          ),
    );
 }
@@ -325,6 +335,7 @@ export async function writeTableAs(
    },
    from: string,
    refused?: (error: unknown) => Error | null,
+   untyped: UntypedAs = "INTEGER",
 ): Promise<{ rowCount: number; columns: { name: string; type: string }[] }> {
    const { destinationName, schemaName, tableName } = params;
    // Rows go to Parquet, never into the catalog database: inlining off for this
@@ -341,8 +352,9 @@ export async function writeTableAs(
          target,
          async () => {
             try {
+               const select = `SELECT * FROM ${from}`;
                await session.runSQL(
-                  `${create} ${target} AS SELECT * FROM ${from}`,
+                  `${create} ${target} AS ${selectAsStored(select, await describeColumns(session, select), untyped)}`,
                );
             } catch (error) {
                throw refused?.(error) ?? error;
@@ -570,7 +582,7 @@ async function assertObjectTypesConvert(
    const typeOf = new Map(
       described.map((r) => [
          `${r.uri}\0${r.column_name}`,
-         String(r.column_type),
+         ducklakeColumnType(String(r.column_type), "INTEGER"),
       ]),
    );
    for (const [column, objects] of variants) {
@@ -602,6 +614,8 @@ export function objectUnreadable(
    uris: readonly string[],
    byName = false,
 ): LoadRefusalError | null {
+   // The catalog's refusal, not the object's fault: inTransaction words it.
+   if (catalogFormatRefusal(error)) return null;
    if (!(error instanceof Error) || !readerFault(error, uris)) return null;
    logInternalFailure("Load could not read an object", error, "warn");
    const said = error.message.split(ECHOED_SQL)[0];
@@ -632,11 +646,11 @@ export function objectUnreadable(
 async function readObjectColumns(
    session: DuckDBConnection,
    uris: readonly string[],
-): Promise<ReturnType<typeof sourceColumns>> {
+): Promise<ReturnType<typeof sourceColumns> & { storedAsRead: boolean }> {
    const shapes = await readSchemaShapes(session, uris);
    const source = sourceColumns(shapes);
    await assertObjectTypesConvert(session, uris, typeVariants(shapes));
-   return source;
+   return { ...source, storedAsRead: storedAsRead(shapes) };
 }
 
 /**
@@ -657,6 +671,18 @@ async function createStage(
       const columns = source.columns;
       nullTyped = source.nullTyped;
       partial = source.partial;
+      // Footers again, for objects that hold a type stored as another.
+      const types = source.storedAsRead
+         ? []
+         : await describeColumns(
+              session,
+              `SELECT ${columns.map(q).join(", ")} FROM ${readObjectsByName(uris)}`,
+           );
+      const stored = (name: string) => {
+         const type = types.find((c) => c.name === name)?.type ?? "";
+         const value = ducklakeColumnValue(`__r.${q(name)}`, type, "INTEGER");
+         return value ? `${value} AS ${q(name)}` : `__r.${q(name)}`;
+      };
       const positions = uris
          .map((uri, i) => `('${escapeSQL(uri)}', ${i})`)
          .join(", ");
@@ -672,7 +698,7 @@ async function createStage(
       await session.runSQL("SET threads = 4");
       try {
          await session.runSQL(
-            `CREATE TEMP TABLE ${STAGE} AS SELECT ${columns.map((c) => `__r.${q(c)}`).join(", ")}, ` +
+            `CREATE TEMP TABLE ${STAGE} AS SELECT ${columns.map(stored).join(", ")}, ` +
                "__u.pos AS __publisher_pos, __r.file_row_number AS __publisher_row " +
                `FROM ${readObjectsByName(uris, ["filename = '__publisher_file'", "file_row_number = true"])} AS __r ` +
                `LEFT JOIN (VALUES ${positions}) AS __u(uri, pos) ON __r.__publisher_file = __u.uri`,
@@ -1222,10 +1248,12 @@ export async function createEmptyTable(
    let described: Column[];
    try {
       source = await readObjectColumns(session, objects);
-      described = await describeColumns(
-         session,
-         `SELECT ${source.columns.map(q).join(", ")} FROM ${readObjectsByName(objects)}`,
-      );
+      described = (
+         await describeColumns(
+            session,
+            `SELECT ${source.columns.map(q).join(", ")} FROM ${readObjectsByName(objects)}`,
+         )
+      ).map((c) => ({ ...c, type: ducklakeColumnType(c.type, "INTEGER") }));
    } catch (error) {
       throw objectUnreadable(error, objects) ?? error;
    }

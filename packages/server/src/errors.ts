@@ -2447,6 +2447,31 @@ export class UnsupportedCatalogFormatError extends Error {
    }
 }
 
+/**
+ * DuckLake's refusal to write something its catalog's format does not hold (a
+ * type 1.1 added, into a 1.0 catalog), as a 422 in Publisher's words, or
+ * undefined for any other error. DuckLake's own advice is to migrate the
+ * catalog at the attach, which Publisher never does: a server on an older
+ * DuckDB could no longer open it.
+ */
+export function catalogFormatRefusal(
+   error: unknown,
+): UnsupportedCatalogFormatError | undefined {
+   const said =
+      /DuckLake (\d+\.\d+) does not support (.+?) - attach with AUTOMATIC_MIGRATION/s.exec(
+         error instanceof Error ? error.message : String(error),
+      );
+   if (!said) return undefined;
+   const [, format, what] = said;
+   const type = /^the (.+) type$/.exec(what)?.[1];
+   return new UnsupportedCatalogFormatError(
+      `The DuckLake catalog is format ${format}, which does not support ${what}, so nothing was written. ` +
+         (type
+            ? `Cast the ${type} column to a type the catalog holds.`
+            : "Publisher never changes a catalog's format."),
+   );
+}
+
 export class ModelCompilationError extends Error {
    get kind(): "model_compilation" {
       return "model_compilation";

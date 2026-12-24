@@ -16,7 +16,13 @@ export type DuckdbType =
         fields: { name: string; type: DuckdbType }[];
      }
    | { kind: "list"; text: string; element: DuckdbType; size?: number }
-   | { kind: "opaque"; head: string; text: string };
+   | {
+        kind: "opaque";
+        head: string;
+        text: string;
+        /** A `MAP`'s key and value types. */
+        map?: { key: DuckdbType; value: DuckdbType };
+     };
 
 /**
  * Types an extract cannot hold: refused, with a cast to text. Malloy cannot
@@ -144,6 +150,14 @@ function readType(r: TypeReader): DuckdbType {
       }
       r.expect(")");
       t = { kind: "struct", text: r.s.slice(start, r.pos).trim(), fields };
+   } else if (upper === "MAP" && r.peek() === "(") {
+      r.expect("(");
+      const key = readType(r);
+      r.expect(",");
+      const value = readType(r);
+      r.expect(")");
+      const text = r.s.slice(start, r.pos).trim();
+      t = { kind: "opaque", head: upper, text, map: { key, value } };
    } else if (r.peek() === "(") {
       r.balanced();
       const text = r.s.slice(start, r.pos).trim();

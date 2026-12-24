@@ -43,7 +43,7 @@ import {
 } from "../materialization/domain/collation";
 import { doubledQuoteString, TablePath } from "../core/quoting";
 import { hasUrlScheme } from "../duckdb/duckdb_lockdown";
-import { catalogIO } from "../materialization";
+import { catalogIO, type UntypedAs, untypedAs } from "../materialization";
 import { assertSingleSelect, serializeSQL } from "../duckdb/single_select";
 import {
    type DescribeDeadline,
@@ -80,15 +80,18 @@ export const TO_VARCHAR = {
  * build as its stored type, a value it cannot hold failing the build
  * (duckdb_origin_read.ts): timestamps map to microseconds, and no extract
  * column is a `HUGEINT` or `UHUGEINT`, which DuckLake writes as a double.
+ * A `TIMESTAMPTZ_NS`, DuckDB 2.0's type for a Parquet file's UTC
+ * nanoseconds, is cut to the microsecond, as DuckDB 1.x's reader cut it.
  * DuckDB 2.0 types an untyped `NULL` (`SELECT NULL AS a`, `error(...)`) as
- * `"NULL"`; it holds no value, so it is stored as the `INTEGER` DuckDB 1.x
- * called it, and a reader declares a number.
+ * `"NULL"`; it holds no value, so it is stored as what DuckDB 1.x called it:
+ * `INTEGER`, which a reader declares a number, or `JSON` for a query of a
+ * JSON file (`untypedAs`).
  */
 const NARROWED_TYPES: Readonly<Record<string, string>> = {
    TIMESTAMP_NS: "TIMESTAMP",
+   TIMESTAMPTZ_NS: "TIMESTAMP WITH TIME ZONE",
    HUGEINT: "BIGINT",
    UHUGEINT: "BIGINT",
-   NULL: "INTEGER",
 };
 
 /** `t` as an {@link OriginType}, each text leaf compared as `text` says. */
@@ -96,6 +99,7 @@ export function duckdbOriginType(
    t: DuckdbType,
    text: (top: boolean) => TextComparison,
    top = true,
+   untyped: UntypedAs = "INTEGER",
 ): OriginType {
    switch (t.kind) {
       case "struct":
@@ -104,7 +108,7 @@ export function duckdbOriginType(
             origin: t.text,
             fields: t.fields.map((f) => ({
                name: f.name,
-               type: duckdbOriginType(f.type, text, false),
+               type: duckdbOriginType(f.type, text, false, untyped),
             })),
          };
       case "list":
@@ -115,7 +119,7 @@ export function duckdbOriginType(
          return {
             kind: "list",
             origin: t.text,
-            element: duckdbOriginType(t.element, text, false),
+            element: duckdbOriginType(t.element, text, false, untyped),
             ...(t.size !== undefined ? { size: t.size } : {}),
          };
       case "opaque":
@@ -124,7 +128,8 @@ export function duckdbOriginType(
          return {
             kind: "scalar",
             origin: t.text,
-            duckdb: NARROWED_TYPES[t.name] ?? t.text,
+            duckdb:
+               t.name === "NULL" ? untyped : (NARROWED_TYPES[t.name] ?? t.text),
             ...(t.name === "VARCHAR" ? { text: text(top) } : {}),
          };
    }
@@ -462,7 +467,7 @@ export async function describeDuckdbColumns(
       }
       out.push({
          name,
-         type: duckdbOriginType(parsed, () => comparison),
+         type: duckdbOriginType(parsed, () => comparison, true, untypedAs(sql)),
          ...(shape?.code !== undefined ? { code: shape.code } : {}),
       });
    }
