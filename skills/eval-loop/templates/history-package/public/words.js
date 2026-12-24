@@ -894,6 +894,8 @@ export function runOutcome(w, change = {}) {
 }
 
 // ---- A change's status in words ----
+/** A latency change that held every rule and waits for a person, because it changes the model's code. */
+export const needsApproval = (c) => c?.status === 'undecided' && c.reason === 'needs_approval'
 /**
  * The words a change's row reads, from its stored codes (R5: the model stores codes, the app says them): `status`,
  * `reason` (its newest outcome's reason, decide_rules.REASONS), `kind`, `undecided` (still open though its run
@@ -906,6 +908,7 @@ export function candidateWords(c) {
   const reason_words = c?.reason ? reasonWords(c.reason) ?? c.reason : null
   const undecided = isTrue(c?.undecided)
   const status_label = undecided ? 'stopped before it was decided'
+    : needsApproval(c) ? `waiting for a person: ${reason_words}`
     : (code === 'dropped' || code === 'undecided') && reason_words ? `${status_words}: ${reason_words}`
       : c?.kind === 'latency' && code === 'kept' && c?.confirm_run_id ? RULES?.kept_replayed ?? status_words
         : status_words
@@ -1115,6 +1118,7 @@ export function markWords(c) {
     if (droppedSlower(c)) return 'Faster tables tried, not kept: a query was slower with them'
     if (s === 'predicted' || s === 'pr_opened') return 'Faster tables proposed, not built yet'
     if (s === 'dropped') return 'Faster tables tried, not kept'
+    if (needsApproval(c)) return 'Faster tables measured, waiting for a person to approve the change'
     return 'Faster tables tried, not decided'
   }
   if (KEPT_STATUSES.includes(s)) return 'Change kept'

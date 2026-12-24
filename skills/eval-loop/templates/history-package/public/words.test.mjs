@@ -2800,6 +2800,7 @@ test("a change's status, reason, kind and stop are said from its stored codes, i
   assert.equal(dropped.stop_reason_label, null)
   assert.equal(candidateWords({ status: 'kept', kind: 'latency', confirm_run_id: 'r1', undecided: false }).status_label, RULES_FILE.kept_replayed)
   assert.equal(candidateWords({ status: 'kept', kind: 'latency', undecided: false }).status_label, RULES_FILE.status_words.kept)
+  assert.match(candidateWords({ status: 'undecided', reason: 'needs_approval', kind: 'latency', undecided: false }).status_label, /^waiting for a person: every rule held/)
   const stopped = candidateWords({ status: 'open', kind: 'quality', undecided: true, stop_reason: 'check_invalid' })
   assert.equal(stopped.status_label, 'stopped before it was decided')
   assert.equal(stopped.stop_reason_label, RULES_FILE.stop_reasons.check_invalid)

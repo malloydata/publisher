@@ -2,6 +2,7 @@
 case (Compare, then decide_rules.latency_keep over the lists decide.replay_lists
 reads back), with its result and reason code, and its rows kept when stored.
 The outcomes are the ones query_replay.compare gave before it was removed."""
+import dataclasses
 import pathlib
 import tempfile
 import unittest
@@ -145,6 +146,31 @@ class Referee(unittest.TestCase):
         c = cand(MORE["a narrowed replay"][1], expected={"a", "b"})
         self.assertEqual(([(i["qid"], i["candidate_status"]) for i in c.items], c.candidate_totals["narrowed_to"]),
                          ([("a", "same"), ("b", "same"), ("c", "undecided")], ["a", "b"]))
+
+    def test_a_rewritten_query_that_was_named_counts_as_an_aim_and_one_that_was_not_is_set_aside(self):
+        was = {**row("a", 900), "query": "run: s -> { group_by: g }"}
+        new = [{**row("a", 50, by=T), "query": "run: per_g -> { select: g }"}, *BASE[1:]]
+        for rewritten, want, moved in (({"a"}, ("kept", "latency_rule_held"), "gained"), (set(), None, "set_aside")):
+            c = self.with_shas([was, *BASE[1:]], new, rewritten)
+            self.assertEqual(next(i["moved"] for i in c.items if i["qid"] == "a"), moved)
+            d = decide.decide(c, decide.replay_rule(BAND, FLOOR), ["a"], "cd-1")
+            if want:
+                self.assertEqual((d.result, decision_reason(d)), want)
+            else:
+                self.assertNotEqual(d.result, "kept")
+
+    @staticmethod
+    def with_shas(old, new, rewritten):
+        """The Comparison of two replays whose items carry a hash of their text, as a run's do."""
+        def sha(sc, rows):
+            text = {r["qid"]: r["query"] for r in rows}
+            return dataclasses.replace(sc, items_version="v", items=[{**v, "item_sha": text[v["qid"]]} for v in sc.items])
+        w = values.Workload(set_name="t", version="v1", items=items_of(old))
+        base = measure_replay.measurement_of(w.items, old, {}, "sb-base", w.id, "t0", "t1")
+        cand = measure_replay.measurement_of(items_of(new), new, {}, "sb-cand", w.id, "t2", "t3")
+        k = score_replay.goldens(base, w.id)
+        return compare.compare(sha(score_replay.score(base, k, w), old),
+                               sha(score_replay.score(cand, k, w, rewritten=rewritten), new))
 
     def test_a_failed_or_simulated_replay_is_undecided_on_the_box_path_too(self):
         # The owner's ruling U6: as R measure --confirm decides it.
