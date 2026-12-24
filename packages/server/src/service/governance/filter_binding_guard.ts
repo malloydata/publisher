@@ -2050,18 +2050,19 @@ function isExtendCopy(original: object, copy: object): boolean {
    if (original === copy) return true;
    const a = original as Record<string, unknown>;
    const b = copy as Record<string, unknown>;
-   return [...new Set([...Object.keys(a), ...Object.keys(b)])].every((key) => {
-      const x = a[key];
-      const y = b[key];
-      if (x === y) return true;
-      return (
-         key === "fields" &&
-         Array.isArray(x) &&
-         Array.isArray(y) &&
-         x.length === y.length &&
-         x.every((field, i) => isExtendCopy(field, y[i]))
-      );
-   });
+   // `fields` last: most declarations differ in another property, and only
+   // `fields` is a walk.
+   for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
+      if (key !== "fields" && a[key] !== b[key]) return false;
+   }
+   const [x, y] = [a.fields, b.fields];
+   if (x === y) return true;
+   return (
+      Array.isArray(x) &&
+      Array.isArray(y) &&
+      x.length === y.length &&
+      x.every((field, i) => isExtendCopy(field, y[i]))
+   );
 }
 
 /** A query source's own query: where it was written, and its stages. */
