@@ -2622,7 +2622,14 @@ export class Reclaimer {
          ? await unwrittenTargets(this.repository, named, namedHere)
          : undefined;
       return {
-         namedTargetsIt: namedHere.length > 0,
+         ...(named
+            ? {
+                 namedRecord: {
+                    run: named.id,
+                    addresses: namedHere.map((e) => e.sourceEntityId),
+                 },
+              }
+            : {}),
          namedRecordsIt: namedHere.some((e) => !unwritten?.has(e)),
          ...(recorded ? { recorded } : {}),
          ...(written ? { written } : {}),
@@ -3111,7 +3118,7 @@ export class Reclaimer {
          holder = markedFor(
             await probeAt(site, ownedTableProbeSql(segments, site.dialect)),
             owner,
-            evidence.namedTargetsIt ? materializationId : undefined,
+            evidence.namedRecord,
          );
       } catch (err) {
          logger.warn("Could not read who holds a table a caller would drop", {
@@ -5527,8 +5534,8 @@ type ManifestEntryPlace = Pick<
 
 /** What the run records say about a table a caller drops. */
 interface DropEvidence {
-   /** The run `materializationId` names records it at the site, written or not. */
-   namedTargetsIt: boolean;
+   /** The sources the run `materializationId` names recorded at the site, written or not. */
+   namedRecord?: { run: string; addresses: string[] };
    /**
     * The run `materializationId` names records it at the site, and wrote it
     * ({@link unwrittenTargets}).

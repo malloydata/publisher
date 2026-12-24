@@ -1920,6 +1920,35 @@ describe("reclaiming an archived version's tables", () => {
             expect(await tablesIn(env)).toEqual([]);
          });
 
+         it("a caller's drop keeps a failed run's table renamed to a name the run did not build it at", async () => {
+            await publishTwoSteps("1.0.0");
+            service = newService(env, (real) => ({
+               buildOneSource: async (options) => {
+                  await real.buildOneSource(options);
+                  throw new Error("failed after the swap");
+               },
+            }));
+            const run = await build();
+            expect(await tablesIn(env)).toEqual(["first"]);
+            const warehouse = await env.getMalloyConnection("warehouse");
+            // `summary` is another of the run's targets; `other` is none.
+            let from = "first";
+            for (const name of ["summary", "other"]) {
+               await warehouse.runSQL(
+                  `ALTER TABLE "${from}" RENAME TO "${name}"`,
+               );
+               from = name;
+               await expect(
+                  service.dropMaterializedTable(ENV, PKG, "warehouse", name, {
+                     materializationId: run.id,
+                  }),
+               ).rejects.toMatchObject({
+                  reason: "TABLE_OWNERSHIP_UNVERIFIED",
+               });
+            }
+            expect(await tablesIn(env)).toEqual(["other"]);
+         });
+
          it("a package delete drops the table of a run that failed after its swap", async () => {
             wireReclaim();
             await failedAfterSwap();

@@ -89,6 +89,7 @@ import {
    buildStampField,
    OWNED_TABLE_MARK,
    parseBuildStampComment,
+   stampAddress,
    parseOwnedTableComment,
    parseOwnedTableMark,
 } from "./table_mark_sql";
@@ -358,21 +359,29 @@ export function tableHolderOf(
  * renamed, moved or copied table carries the mark of the table it came from,
  * which names another place; a mark an earlier release wrote names none, and
  * a row with no location (the probe could not read one) proves nothing. A
- * mark whose build stamp names `recordedBy`, a run that recorded this name, is
- * proof too: a build that failed after its swap leaves that mark alone. A
+ * mark whose build stamp names `recorded.run` and one of the sources that run
+ * recorded at this name is proof too: a build that failed after its swap
+ * leaves that mark alone. A
  * build and a reclaim read the owner alone.
  */
 export function markedFor(
    rows: Record<string, unknown>[],
    owner: string,
-   recordedBy?: string,
+   recorded?: { run: string; addresses: readonly string[] },
 ): TableHolder {
    const holder = tableHolderOf(rows, owner);
    if (holder.state !== "ours") return holder;
    for (const row of rows) {
       const location = relationLocationOf(row);
       const mark = parseOwnedTableMark(field(row, "comment"));
-      if (recordedBy !== undefined && mark?.build?.run === recordedBy) continue;
+      const build = mark?.build;
+      if (
+         recorded !== undefined &&
+         build?.run === recorded.run &&
+         recorded.addresses.some((a) => stampAddress(a) === build.address)
+      ) {
+         continue;
+      }
       if (location === undefined || mark?.table !== location) {
          return { state: "unmarked" };
       }
