@@ -2440,6 +2440,20 @@ source: from_joiner is joiner -> { select: org } extend { measure: n is count() 
         self.assertEqual(set(sim.gate_refusals(self.repo)["stored"]), {"real", "daily_a", "renamed"})
         self.assertEqual(set(sim.gated_sources(self.repo)), {"customers", "real", "daily_a", "renamed", "last"})
 
+    def test_a_listed_source_and_a_quoted_name_are_read(self):
+        (self.repo / "m.malloy").write_text("""source: a is duckdb.table('t') extend { dimension: q is 'x {' }
+  #(access_filter) tenant in $T
+  b is duckdb.table('t')
+  c is b extend { join_one: d is a on d.k = k }
+#(access_filter) tenant in $T
+source: `my base` is duckdb.table('t')
+source: `o` is `my base` extend { dimension: x is a }
+query: z is a -> { group_by: x }
+""")
+        self.assertEqual({n: d["gates"] for (_, n), d in sim.declared_sources(self.repo).items()},
+                         {"a": [], "b": ["access_filter"], "c": [], "my_base": ["access_filter"], "o": []})
+        self.assertEqual(set(sim.gate_refusals(self.repo)["stored"]), {"c", "o"})
+
     def test_none_is_proposed_and_each_is_said_once(self):
         names = ("plain", "filtered", "from_filtered", "from_locked")
         rows = [row(f"{s}{i}", ["org"], ["n"], 9000, source=s) for s in names for i in (1, 2)]

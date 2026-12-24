@@ -1975,7 +1975,10 @@ class OptionMatchTest(ModelRepoBase):
         self.assertTrue(record.awaits_approval(self.state()["candidates"]["1"]))
         self.R("pr", "--url", "https://example.com/pull/7")
         self.assertEqual(self.state()["candidates"]["1"]["last"], "pr_opened")
-
+        # Measured again after that, it is not to be proposed twice.
+        self.R("measure", "--confirm", f"{wf}_c1")
+        self.assertIn("recorded on its pull request: https://example.com/pull/7", self.err)
+        self.assertNotIn("Propose it", self.err)
 
     def test_a_confirmed_edit_that_writes_a_source_as_a_query_for_an_extract_waits_for_a_person(self):
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
@@ -12511,6 +12514,7 @@ class ResumeOnAnotherMachineTest(ModelRepoBase, SearchFirstBase):
         for verb in ("show", "decide"):
             said = self.refused(verb)
             self.assertIn(f"--answers {self.wf} --rows-out {self.fetched.resolve()}", said)
+            shlex.split(said.partition("python3 ")[2].splitlines()[0])  # one a shell reads whole
             self.assertNotIn("measure the baseline again", said)
         self.pull_answers()  # what that command writes (pull_set_test: write_answers)
         self.assertEqual(self.R("show")[0], 0)

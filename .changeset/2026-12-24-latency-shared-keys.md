@@ -4,10 +4,12 @@
 
 Eval skills: improving latency finds the source a model lacks
 
-- `simulate` names each key that two or more slow queries on one source share (one row per order, or per site and season), with the queries, their share of the slow runs, and with `--count-rows` how many keys there are. The improve-latency guide says how an agent then writes that source and the rewritten queries, checks that they return the same rows, and proposes them. An edit that adds a source, or writes an existing one as a query for an extract, is never kept by itself: when every rule holds it is undecided with `needs_approval`, and a person approves it.
+- `simulate` names each key that two or more slow queries on one source share (one row per order, or per site and season), with the queries, their share of the slow runs, and with `--count-rows` how many keys there are. The improve-latency guide says how an agent then writes that source and the rewritten queries, checks that they return the same rows, and proposes them. An edit that changes the model's code, not only its annotations, is never kept by itself: when every rule holds it is undecided with `needs_approval`, and a person approves it.
 - All extracts are scored together as one option, `all-extracts`. A source that extends an extracted source reads its copy, so its queries no longer count as failing and it gets no extract of its own.
 - The time to read a large stored table is "not known: build it and measure" until this target's speed was measured. It was a guess, and could rank an option as slower.
 - `[performance] serving` accepts `either`. The report says which value it used, what that means, and when it was assumed.
-- `simulate --gates` reads the model's text and says, before any replay, which sources no table can be built over because of an access gate, and the shape that is allowed.
+- `simulate --gates` reads the model's text and estimates, before any replay, which sources no table can be built over because of an access gate, and the shape that is allowed.
 - `simulate`, `R options` and `R end` say when a shared key covers more of the slow runs than `fastest` speeds up.
 - In improve-quality, `R candidate --why` on a search candidate with nothing to go past is refused, with the command that does end the search phase (`--skip-search` and `--why`). When edits wait for an answer run and every question still open already had a change dropped, `R show` offers that command first.
+- A run resumed on another machine decides from its stored record. `pull_set.py --answers` now fetches what that needs: the search checks', comparisons' and findings' rows too. A stored run with any verdict missing is refused, with how many are here.
+- `R measure` refuses a candidate's run while the server still serves the unedited model.

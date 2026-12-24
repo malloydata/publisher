@@ -34,10 +34,8 @@ simulated time as a table's.
    replay, set `serving` (step 2) and run `R exec -- EVAL simulate --set
    <set> --gates`. It reads the model's text and names each source no table can be built over because of
    an access gate, such as a row filter the source inherits. That holds for
-   the model as it is written now, not for good. It also prints the shape
-   that is allowed: a source that reads the database table directly and
-   declares the same gate itself (for an extract, outside the copied
-   `-> { ... }` part). Do not make that change here. Put it in the reply for
+   the model as it is written now, not for good, and it prints the shape that
+   is allowed. Do not make that change here. Put it in the reply for
    a person to approve, with the slow queries it would let a table answer.
    Then replay the unchanged model twice as in `measure-latency` (`R measure`,
    `R measure`): the second is the base, and each query's noise counts

@@ -548,9 +548,36 @@ ROLLUP_TAGS = ("#(rollup)",)
 GRAIN = re.compile(r"""grain\s*=\s*(?:\[([^\]]*)\]|"([^"]*)"|'([^']*)')""")
 
 
+# A string, a bracket, a property's keyword, a name before `is`, or a quoted name.
+_LIST_PART = re.compile(r'''(?P<str>""".*?"""|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')|(?P<open>[({\[])|(?P<close>[)}\]])'''
+                        r"|(?P<key>\b[a-z_]+)\s*:(?!:)|(?P<name>`[^`\n]+`|\b\w+)(?=\s+is\b)|(?P<quoted>`[^`\n]+`)", re.S)
+
+
+def one_per_source(code: str) -> str:
+    """Model code (rules.code_only) with `source:` before each source of a list, and no backticks round a name (a
+    character no plain name has reads `_`), so one pattern reads every source. Its lines are the text's own."""
+    depth, key, first = 0, "", True
+
+    def part(m: re.Match) -> str:
+        nonlocal depth, key, first
+        kind, text = m.lastgroup, m.group(0)
+        if kind == "open":
+            depth += 1
+        elif kind == "close":
+            depth = max(0, depth - 1)
+        elif kind == "key" and not depth:
+            key, first = m["key"], True
+        elif kind in ("name", "quoted"):
+            text = re.sub(r"\W", "_", text.strip("`"))
+            if kind == "name" and not depth:
+                text, first = (text if first or key != "source" else f"source: {text}"), False
+        return text
+    return _LIST_PART.sub(part, code)
+
+
 def source_at(text: str, line: int) -> str | None:
     """The source declared last before 1-based `line` in a model's text."""
-    found = SOURCE_DEF.findall(rules.code_only("\n".join(text.splitlines()[:line])))
+    found = SOURCE_DEF.findall(one_per_source(rules.code_only("\n".join(text.splitlines()[:line]))))
     return found[-1][0] if found else None
 
 
@@ -651,6 +678,7 @@ def model_definitions(repo: pathlib.Path | None) -> dict[str, dict[str, dict[str
 
 
 GATED_NAME = re.compile(r"\s*(?:(?:public|internal|private)\s+)?source:\s*(\w+)\s+is\b")
+GATE_HERE = "source: gate__here is x\n"     # stands where a gate is written, to read what is declared next
 JOIN_TARGET = re.compile(r"\bjoin_(?:one|many|cross):\s*(\w+)(\s+is\b\s*\(?\s*(?:(\w+)(\s*\.)?)?)?")
 IMPORT = re.compile(r"""^\s*import\s+(?:\{([^}]*)\}\s*from\s+)?["']([^"']+)["']""", re.M)
 
@@ -668,7 +696,9 @@ def own_gates(raw: str) -> dict[str, list[tuple[str, str]]]:
         if not g:
             continue
         # On the source the code after it declares, else the one it sits in.
-        hit = GATED_NAME.match(rules.code_only("\n".join(lines[i + 1:])))
+        before = rules.code_only("\n".join(lines[:i]))
+        listed = one_per_source(before + "\n" + GATE_HERE + rules.code_only("\n".join(lines[i + 1:])))
+        hit = GATED_NAME.match(listed.partition(GATE_HERE)[2])
         src = hit.group(1) if hit else source_at(raw, i + 1)
         if src:
             own.setdefault(src, []).append((g.group(1), l.strip()[g.end():].strip()))
@@ -704,7 +734,7 @@ def declared_sources(repo: pathlib.Path | None) -> dict[Declared, dict[str, Any]
     imports: dict[str, list[tuple[str, dict[str, str] | None]]] = {}
     for f in config.malloy_files(repo):
         file, raw = f.relative_to(repo).as_posix(), f.read_text()
-        text = rules.code_only(raw)
+        text = one_per_source(rules.code_only(raw))
         gates = own_gates(raw)
         imports[file] = []
         for m in IMPORT.finditer(text):
@@ -4522,6 +4552,7 @@ def main(argv: list[str] | None = None) -> int:
         lines = gate_lines(refused, sorted(refused["stored"]) if warehouse else [],
                            sorted(refused["extract"]) if lake else [])
         print("\n".join(lines) or "no access gate stops a table or an extract on any source")
+        print("this is an estimate read from the model's text: the dry run and the load are what refuse")
         return 0
     if not a.from_run:
         raise SystemExit("--from <replay label> is required")

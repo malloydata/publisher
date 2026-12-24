@@ -961,10 +961,11 @@ def answers_command(a, st: State) -> str:
         where = {"publisher": cfg.truth_publisher(), "environment": cfg.get("truth", "environment")}
     except Exception:  # noqa: BLE001 -- no eval.toml, or one that names no history package
         pass
-    return (f"python3 {pathlib.Path(__file__).with_name('pull_set.py')} --target {st.get('target')} --out {a.set_dir} "
-            f"--publisher {where.get('publisher') or '<the history package' + chr(39) + 's server>'} --environment "
-            f"{where.get('environment') or '<its environment>'} --answers {st.wf} --rows-out "
-            f"{st.get('rows_dir') or a.out}")
+    words = [pathlib.Path(__file__).with_name("pull_set.py"), "--target", st.get("target"), "--out", a.set_dir,
+             "--publisher", where.get("publisher") or "<url of the history server>",
+             "--environment", where.get("environment") or "<its environment>",
+             "--answers", st.wf, "--rows-out", st.get("rows_dir") or a.out]
+    return "python3 " + shlex.join(map(str, words))
 
 
 def runs_to_read(a, st: State, labels: list[str]) -> list[str]:
@@ -8999,9 +9000,13 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
                       f"{'it' if len(blind) == 1 else 'them'}. Replay every query it aimed at, with no --only or "
                       f"--slice that leaves one out (R measure --confirm {cid}).", file=sys.stderr)
             elif reason == "needs_approval":
+                pr = next((c.get("pr_url") for c in st.cands().values() if c.get("id") == cid), None) or next(
+                    (r["pr_url"] for r in stored_rows(a, "candidate_event")
+                     if r.get("candidate_id") == cid and r.get("pr_url")), None)
                 print(f"# candidate {cid} passed its confirm replay and is not kept: "
-                      f"{changes_code(a, st, cid)}, so a person approves it. Propose it (improve-latency.md, step 4).",
-                      file=sys.stderr)
+                      f"{changes_code(a, st, cid)}, so a person approves it"
+                      + (f". Their approval is recorded on its pull request: {pr}" if pr else
+                         ". Propose it (improve-latency.md, step 4)."), file=sys.stderr)
             elif reason == "no_measured_gain":
                 print(f"# candidate {cid} stays undecided, not dropped: its answers held and nothing got slower. "
                       f"Replay it again when the machine is quiet (R measure --confirm {cid}), or R reject it when "
