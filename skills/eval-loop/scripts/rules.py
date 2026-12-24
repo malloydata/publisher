@@ -166,7 +166,9 @@ def stored_read_evidence(replays: dict[str, list[dict[str, Any]]]) -> dict[str, 
 
 # ------------------------------------------------------- model text
 
-_NOT_CODE = re.compile(r"/\*.*?\*/|//[^\n]*|--[^\n]*|(?:(?<=^)|(?<=\s))#[^\n]*", re.S | re.M)
+# A quoted string or name first, so a `//`, `--` or `#` inside one (a file's address, SQL) is part of the code.
+_NOT_CODE = re.compile(r'''(?P<code>""".*?"""|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`[^`\n]*`)'''
+                       r"|/\*.*?\*/|//[^\n]*|--[^\n]*|(?:(?<=^)|(?<=\s))#[^\n]*", re.S | re.M)
 
 
 def code_only(text: str) -> str:
@@ -175,7 +177,7 @@ def code_only(text: str) -> str:
     removed, so a reading of the code never takes a word of doc text or a
     comment for a join, a source or a field. Each removed span keeps its
     newlines, so line structure is unchanged."""
-    return _NOT_CODE.sub(lambda m: "\n" * m.group(0).count("\n"), text)
+    return _NOT_CODE.sub(lambda m: m["code"] or "\n" * m.group(0).count("\n"), text)
 
 
 # ------------------------------------------------------- annotation routes

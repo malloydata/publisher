@@ -1990,13 +1990,67 @@ class OptionMatchTest(ModelRepoBase):
         self.R("measure", "--confirm", f"{wf}_c1")
         (d,) = self.rows("opt_decision__")
         self.assertEqual((d["result"], d["reason"]), ("undecided", "needs_approval"))
-        args = argparse.Namespace(out=self.out, set_dir=self.set, target=TARGET, workdir=self.work, model_repo=None)
-        st = record.State.load(self.out)
-        self.assertTrue(record.changes_shape(args, st, f"{wf}_c1"))
-        # An annotation alone, or a new field, is not a change of shape.
-        self.edit("-- a comment\n#(extract) into=\"lake.s\"\nsource: s is t extend { dimension: x is a }\n")
-        st.cands()["1"].pop("cand_tree", None)
-        self.assertFalse(record.changes_shape(args, st, f"{wf}_c1"))
+
+    def test_any_edit_that_is_more_than_annotations_needs_a_person(self):
+        self.edit("-- a comment\n#(access_filter) org = $ORG\nsource: s is duckdb.table('gs://a/t') extend {\n"
+                  "  measure: n is count()\n}\nquery: q is s -> { select: a }\n")
+        (self.where / "base.malloy").write_text("source: base is t\n")
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        self.R("measure"), self.R("measure")
+        self.option()
+        self.R("candidate", "--option", "o1", "--title", "t", "--targets", "w0")
+        text = (self.where / "m.malloy").read_text()
+        a = argparse.Namespace(out=self.out, set_dir=self.set, target=TARGET, workdir=self.work, model_repo=None)
+
+        def why(edited):
+            self.edit(edited)
+            return record.changes_code(a, record.State.load(self.out), f"{self.state()['workflow']}_c1")
+        s = "source: s is duckdb.table('gs://a/t') extend {"
+        self.assertEqual(why(text.replace(s, f'import "base.malloy"\n#(materialize)\n{s} // stored')
+                             .replace("  measure", "  # label=\"N\"\n  measure")), "")
+        for name, edited in {
+                "a second source in one list": text.replace("}\nquery", "}\n  #(materialize)\n  d is s -> { group_by: a }\nquery"),
+                "a query in parentheses": text.replace(s, "source: s is (t -> { select: a }) extend {"),
+                "over a named query": text.replace(s, "source: s is q extend {"),
+                "over SQL": text.replace(s, 'source: s is duckdb.sql("select a from t") extend {'),
+                "a quoted name": text + "source: `per day` is s -> { group_by: a }\n",
+                "a source with parameters": text + "source: p(x is 1) is s extend { where: a = x }\n",
+                "a new field": text.replace("  measure", "  dimension: b is a\n  measure"),
+                "another table, after // in a string": text.replace("gs://a/t", "gs://b/t"),
+                "an import that renames": 'import { b is base } from "base.malloy"\n' + text,
+                "a gate taken off": text.replace("#(access_filter) org = $ORG\n", ""),
+                "no annotation, only code taken out": text.replace("query: q is s -> { select: a }\n", "")}.items():
+            self.assertIn("changes the model's code", why("#(materialize)\n" + edited), name)
+        self.assertIn("could not be read", why(text))  # the files show no edit
+        ok = text.replace(s, f"#(materialize)\n{s}")
+        self.assertEqual(why(ok), "")
+        with mock.patch.object(record, "read_at", lambda *_: None):
+            self.assertIn("could not be read", why(ok))
+        with mock.patch.object(record, "model_repo", lambda a: None):
+            self.assertIn("could not be read", why(ok))
+
+        # Another run's candidate is read from its stored diff.
+        def stored(cid, *lines, size=0):
+            diff = "diff --git a/m.malloy b/m.malloy\n--- a/m.malloy\n+++ b/m.malloy\n@@ -1,2 +1,3 @@\n" + "\n".join(lines) + "\n"
+            if lines:
+                record_io.write(self.out, "model_edit", cid, [{"edit_id": cid, "candidate_id": cid, "diff": diff,
+                                                              "diff_bytes": size or len(diff.encode())}])
+            return record.changes_code(a, record.State.load(self.out), cid)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(stored("x_c1", "--- old note", "+#(materialize)", '+import "base.malloy"', " source: s is t"), "")
+            for n, line in enumerate(("+  d is s -> { group_by: a }", "-#(authorize) $R = 'a'", "+/*", '-import "base.malloy"')):
+                self.assertIn("changes the model's code", stored(f"y{n}_c1", line, " source: s is t"), line)
+            self.assertIn("could not be read", stored("cut_c1", "+#(materialize)", size=9999))
+            self.assertIn("could not be read", stored("other_c1"))
+
+    def test_an_edit_made_before_the_candidate_opened_is_seen(self):
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        self.R("measure"), self.R("measure")
+        self.option(source="per_day")
+        self.edit("-- a comment\nsource: s is t\n#(materialize)\nsource: per_day is s -> { group_by: day }\n")
+        self.R("candidate", "--option", "o1", "--title", "t", "--targets", "w0")
+        a = argparse.Namespace(out=self.out, set_dir=self.set, target=TARGET, workdir=self.work, model_repo=None)
+        self.assertIn("m.malloy", record.changes_code(a, record.State.load(self.out), f"{self.state()['workflow']}_c1"))
 
 
 class LatencyRetryTest(ModelRepoBase):
@@ -7991,6 +8045,15 @@ class RoleTest(Base):
 
 
 class LatencyTest(Base):
+    code = ""
+
+    def setUp(self):
+        super().setUp()
+        # No model folder here, so what an edit changed could not be read: OptionMatchTest covers that rule.
+        guard = mock.patch.object(record, "changes_code", lambda *_: self.code)
+        guard.start()
+        self.addCleanup(guard.stop)
+
     def test_a_latency_run_needs_no_quality_set(self):
         """A hosted latency run pulls no set: <set> holds no cases, goldens
         or set.json, and the workload comes from the logs."""
@@ -8703,7 +8766,7 @@ class LatencyTest(Base):
         self.assertEqual(got[last(base, "--label")[0]], ("host.example:443", "stg", "false"))
 
     def confirm(self, patch=None, status="complete", served=None, summary=None, simulated=False, base=None,
-                lose_state=False, workload=None, covers=("w0",), only=None, settings=None):
+                lose_state=False, workload=None, covers=("w0",), only=None, settings=None, code=""):
         """A candidate published, then its confirm replay, whose rows are the
         baseline's with `patch` (qid -> fields) laid over them and whose
         summary.json is `summary`; `base` is the baseline's summary.json.
@@ -8713,7 +8776,9 @@ class LatencyTest(Base):
         `only`: the confirm replay is narrowed to these queries (R measure --confirm <c> -- --only <qid>).
         `settings`: what the base replays' run.json and the confirm's say of how each was replayed
         (a pair of dicts: `cold`, `repeats`, `asOf`).
+        `code`: what record.changes_code says of the edit.
         Returns the candidate's events."""
+        self.code = code
         before, after = settings or (None, None)
         self.fake.replay_meta = before
         self.R("begin", "--task", "improve-latency", "--target", TARGET)

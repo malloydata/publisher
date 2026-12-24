@@ -104,7 +104,11 @@ def redo(st: Any, scorecard_id: str, scorer_for: Callable[..., values.Scorer],
             if t != "decision":
                 continue
             d = st.decision(did)
-            d2 = decide.decide(c2, rule or d.rule, d.aims, d.candidate_id, at=at)
+            # What the edit changed is a fact of the old Decision, which no setting of a new rule says.
+            kept = {x["name"]: x["changes_code"] for x in d.rule.get("conditions") or [] if "changes_code" in x}
+            by = {**rule, "conditions": [{**x, **({"changes_code": kept[x["name"]]} if x["name"] in kept else {})}
+                                         for x in rule["conditions"]]} if rule else d.rule
+            d2 = decide.decide(c2, by, d.aims, d.candidate_id, at=at)
             st.write_decision(d2, c2)
             steps.append(Step("decision", d2, d.id))
     return steps

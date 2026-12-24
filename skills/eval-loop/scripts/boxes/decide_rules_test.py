@@ -73,9 +73,9 @@ class LatencyKeep(unittest.TestCase):
 
     def test_an_edit_that_adds_a_source_is_never_kept_by_the_rule(self):
         k = dr.latency_keep
-        self.assertEqual(k(self.OK, answered=self.TABLE, aimed=["a"], changes_shape=True), ("undecided", "needs_approval"))
+        self.assertEqual(k(self.OK, answered=self.TABLE, aimed=["a"], changes_code=True), ("undecided", "needs_approval"))
         # A broken rule still decides first.
-        self.assertEqual(k({**self.OK, "rows_changed": ["b"]}, answered=self.TABLE, aimed=["a"], changes_shape=True),
+        self.assertEqual(k({**self.OK, "rows_changed": ["b"]}, answered=self.TABLE, aimed=["a"], changes_code=True),
                          ("dropped", "rows_changed"))
 
     def test_kept_only_with_a_measured_gain_where_it_aimed(self):

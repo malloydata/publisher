@@ -8999,8 +8999,9 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
                       f"{'it' if len(blind) == 1 else 'them'}. Replay every query it aimed at, with no --only or "
                       f"--slice that leaves one out (R measure --confirm {cid}).", file=sys.stderr)
             elif reason == "needs_approval":
-                print(f"# candidate {cid} passed its confirm replay and is not kept: it adds a source to the "
-                      f"model or writes one as a query, so a person approves it. Propose it (improve-latency.md, step 4).", file=sys.stderr)
+                print(f"# candidate {cid} passed its confirm replay and is not kept: "
+                      f"{changes_code(a, st, cid)}, so a person approves it. Propose it (improve-latency.md, step 4).",
+                      file=sys.stderr)
             elif reason == "no_measured_gain":
                 print(f"# candidate {cid} stays undecided, not dropped: its answers held and nothing got slower. "
                       f"Replay it again when the machine is quiet (R measure --confirm {cid}), or R reject it when "
@@ -9228,33 +9229,84 @@ def confirm_decision(a, st: State, run: pathlib.Path, sc, base: str | None, cid:
     rows = store.rows("measurement", run_id=base)
     kind = decide_rules.base_kind(beside, bool(rows) and rows[-1].get("workflow_run_id") == st.wf)
     c, d, lists, error = chain.confirm_replay(
-        store, run, base, sc, aimed, cid, band, floor, noise=noise, at=now(), changes_shape=changes_shape(a, st, cid),
+        store, run, base, sc, aimed, cid, band, floor, noise=noise, at=now(), changes_code=bool(changes_code(a, st, cid)),
         bookkeeping={"candidate_id": cid, "base_run_id": base, "candidate_run_id": run.name, "base_kind": kind})
     return c, lists, d.result, decide_box.reason_code(d) or None, error
 
 
-def changes_shape(a, st: State, cid: str) -> bool:
-    """Whether candidate `cid`'s edit changes the model's shape: it declares a source the model did not have, or
-    writes a source the model had as a query (which an extract of a source on a table needs). Read from the model's
-    files before and with the edit, else from the stored diff, which shows the second only where the source's own line
-    changed."""
-    repo = model_repo(a)
-    c = next((c for c in st.cands().values() if c.get("id") == cid), None)
-    if c:
-        after = c.get("cand_tree") or snapshot_tree(a)
-    else:
-        c = next((r for r in reversed(stored_rows(a, "candidate")) if r.get("candidate_id") == cid), {})
-        after = c.get("tree")
-    if repo and after:
-        for tree in {after, c.get("base_tree")} - {None, ""}:
-            model_text.revive(pathlib.Path(a.out), repo, tree)
-        was, now_ = (model_at(repo, t) if t else None for t in (c.get("base_tree") or c.get("base_commit"), after))
-        if was and now_:
-            return bool(set(now_["fields"]) - set(was["fields"])
-                        or {s for s in now_["query_shaped"] if s not in was["query_shaped"]})
-    diff = next((r.get("diff") for r in reversed(stored_rows(a, "model_edit")) if r.get("candidate_id") == cid), "") or ""
-    old, new = (dict(re.findall(rf"^{re.escape(s)}\s*source:\s*`?(\w+)`?([^\n]*)", diff, re.M)) for s in "-+")
-    return any(s not in old or ("->" in x and "->" not in old[s]) for s, x in new.items())
+def changes_code(a, st: State, cid: str) -> str:
+    """Why candidate `cid`'s edit is more than annotations, or "" when annotations are all it changed. The model's code
+    with the edit is compared with the code of the model this run kept before it; no kind of source is looked for.
+    Where the files show no edit (put back, or a run on another machine), the diff the record stored of it is read.
+    When neither can be read, that is the reason: nothing then shows the edit is only annotations."""
+    said = code_in_files(a, st, cid)
+    if said is None:
+        rows = [r for r in stored_rows(a, "model_edit") if r.get("candidate_id") == cid and r.get("diff")]
+        whole = rows and str(len(rows[-1]["diff"].encode())) == str(rows[-1].get("diff_bytes"))
+        said = code_in_diff(rows[-1]["diff"]) if whole else None
+    if said is None:
+        return "what it changed in the model's files could not be read"
+    return f"it changes the model's code, not only its annotations ({', '.join(said)})" if said else ""
+
+
+def code_in_files(a, st: State, cid: str) -> list[str] | None:
+    """The model files whose code a candidate of this run changed. None when they cannot be read, or show no edit."""
+    repo, c = model_repo(a), next((c for c in st.cands().values() if c.get("id") == cid), None)
+    if not repo or not c:
+        return None
+    kept = [x["cand_tree"] for _, x in sorted(st.cands().items(), key=lambda x: int(x[0]))
+            if x is not c and x.get("last") in KEPT_STATES and x.get("cand_tree")]
+    # What the base replay measured, so an edit made before R candidate is in the comparison.
+    before = kept[-1] if kept else st.get("start_tree") or c.get("base_tree")
+    trees = [t for t in (before, c.get("cand_tree"), snapshot_tree(a)) if t]
+    for tree in trees:
+        model_text.revive(pathlib.Path(a.out), repo, tree)
+    was, *now_ = [read_at(repo, t, model_code) for t in trees] if before else [None]
+    if was is None or None in now_ or all(x["text"] == was["text"] for x in now_):
+        return None
+    return sorted({f for x in now_ for f in {**was["code"], **x["code"]}
+                   if was["code"].get(f) != x["code"].get(f) or was["imports"].get(f, set()) - x["imports"].get(f, set())})
+
+
+def code_in_diff(diff: str) -> list[str] | None:
+    """The model files a stored diff changes more than annotations of. Read a line at a time, with nothing around it:
+    a changed line that is not by itself blank, a comment, an annotation or an added bare import is code."""
+    import rules
+    out, file, seen, hunk = set(), "", False, False
+    for line in diff.splitlines():
+        if line.startswith("diff --git "):
+            file, hunk = line.rsplit(" b/", 1)[-1], False
+        elif line.startswith("@@"):
+            hunk = True
+        elif hunk and line[:1] in ("+", "-") and file.endswith(".malloy"):
+            seen, body = True, line[1:]
+            bare = line[0] == "+" and BARE_IMPORT.fullmatch(body)
+            if ACCESS_TAG.match(body) or "/*" in body or "*/" in body or (rules.code_only(body).strip() and not bare):
+                out.add(file)
+    return sorted(out) if seen else None
+
+
+# `import "file"` alone on its line. One that picks or renames sources (`import { b is a } from`) is code.
+BARE_IMPORT = re.compile(r"""^[ \t]*import[ \t]+("[^"\n]*"|'[^'\n]*')[ \t]*;?[ \t]*$""", re.M)
+# The annotations that say who reads what: a changed one is no table annotation.
+ACCESS_TAG = re.compile(r"^\s*#+\|?\((?:access_filter|authorize|filter|secure|carries|classification)\).*", re.M)
+
+
+def model_code(d: pathlib.Path) -> dict[str, dict]:
+    """The code of each model file under `d`: its text with no comment, annotation or bare import, spaces evened out.
+    Its access annotations are kept with it, and its bare imports are given apart: adding one is allowed."""
+    import config
+    import rules
+    out: dict[str, dict] = {"text": {}, "code": {}, "imports": {}}
+    for f in config.malloy_files(d):
+        name, raw = f.relative_to(d).as_posix(), f.read_text()
+        code = rules.code_only(raw)
+        out["text"][name] = raw
+        out["imports"][name] = {m[1][1:-1] for m in BARE_IMPORT.finditer(code)}
+        words = [*BARE_IMPORT.sub("", code).split(), *(x.strip() for x in ACCESS_TAG.findall(raw))]
+        if words:
+            out["code"][name] = words
+    return out
 
 
 def noise_said(noise: dict, s: dict) -> str:
@@ -9320,7 +9372,7 @@ def undecided(a, st: State, cand: int | None, cid: str, reason: str) -> None:
 
 
 def awaits_approval(c: dict) -> bool:
-    """Whether latency candidate `c` passed its confirm and waits for a person, because it adds a source."""
+    """Whether latency candidate `c` passed its confirm and waits for a person, because its edit is more than annotations."""
     return c.get("last") == "undecided" and c.get("undecided_for") == "needs_approval"
 
 
@@ -11369,12 +11421,6 @@ def declared_at(repo: pathlib.Path, tree: str) -> dict | None:
     as simulate.declared_tables reads them. None when git cannot give it."""
     import simulate
     return read_at(repo, tree, simulate.declared_tables)
-
-
-def model_at(repo: pathlib.Path, tree: str) -> dict | None:
-    """The model's sources at `tree`, as extracts.read_model reads them. None when git cannot give it."""
-    import extracts
-    return read_at(repo, tree, extracts.read_model)
 
 
 def read_at(repo: pathlib.Path, tree: str, read) -> dict | None:

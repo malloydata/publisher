@@ -263,7 +263,7 @@ decides:
 | A query it was aimed at was not measured in both replays: a replay narrowed with `--only` or `--slice` left it out, the base did not run it, or its answer was not compared | undecided (`aim_not_measured`) |
 | The host did not say what answered (no table shown, or an aimed query unknown) | undecided (`answerer_unknown`) |
 | No query it was aimed at got faster by more than the band, the floor and its noise | undecided (`no_measured_gain`) |
-| The edit adds a source to the model, or writes one it had as a query, however good its numbers | undecided (`needs_approval`: a person approves it) |
+| The edit changes the model's code (anything but annotations, comments and an added bare `import`) or an access annotation, or what it changed could not be read, however good its numbers | undecided (`needs_approval`: a person approves it) |
 | Otherwise: a query it was aimed at got faster | kept (`latency_rule_held`) |
 
 **A change is kept only with a measured gain where it aimed**
