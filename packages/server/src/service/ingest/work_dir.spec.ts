@@ -220,6 +220,32 @@ describe("emptyStaging", () => {
       await reopenWorkDir();
    });
 
+   it("refuses the next run for a stuck entry that is neither dlt/ nor out/", async () => {
+      const dirs = await made();
+      const unstick = stick(dirs.staging);
+      await expect(emptyStaging(dirs)).rejects.toMatchObject({
+         code: "ingest-staging-unreadable",
+      });
+      await expect(reopenWorkDir()).rejects.toBeInstanceOf(WorkDirUnsafeError);
+      unstick();
+      await reopenWorkDir();
+      expect(fs.readdirSync(dirs.staging).sort()).toEqual(["dlt", "out"]);
+   });
+
+   it("still holds the second of two stuck directories once a retry failed on both and the first is freed", async () => {
+      const [a, b] = [await made(), await made()];
+      const unstickA = stick(a.staging);
+      const unstickB = stick(b.staging);
+      await removeRunDirs(a);
+      await removeRunDirs(b);
+      await expect(reopenWorkDir()).rejects.toBeInstanceOf(WorkDirUnsafeError);
+      unstickA();
+      await expect(reopenWorkDir()).rejects.toBeInstanceOf(WorkDirUnsafeError);
+      unstickB();
+      await reopenWorkDir();
+      expect(fs.existsSync(b.staging)).toBe(false);
+   });
+
    it("retries every cleanup that failed, and stays closed for the one that still does", async () => {
       const [a, b] = [await made(), await made()];
       const unstickA = stick(a.staging);

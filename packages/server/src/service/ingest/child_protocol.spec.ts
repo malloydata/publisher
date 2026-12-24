@@ -480,6 +480,7 @@ describe("parseRunEvent", () => {
          planned({ cursor: 7 }),
          planned({ key: ["id", "tenant"] }),
          planned({ key: "id" }),
+         planned({ key: Array(STREAMS[0].type.length + 1).fill("id") }),
          planned({ key: [1] }),
       ]) {
          expect(() => parseOne(bad)).toThrow(ChildProtocolViolation);

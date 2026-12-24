@@ -103,17 +103,12 @@ function through<T extends string | Buffer>(
    return process.platform === "linux" ? `/proc/self/fd/${handle.fd}` : path_;
 }
 
-/** The entries of `via`, in bytes: a child can give a file a name that is not UTF-8, which as a string names nothing. */
-async function entriesOf(
-   via: string | Buffer,
-): Promise<Array<{ name: Buffer; child: Buffer }>> {
-   const names = await fs.readdir(via, { encoding: "buffer" });
-   const prefix = Buffer.concat([
-      typeof via === "string" ? Buffer.from(via) : via,
-      Buffer.from(path.sep),
-   ]);
-   return names.map((name) => ({ name, child: Buffer.concat([prefix, name]) }));
-}
+/** The names in `via`, in bytes: a child can give a file a name that is not UTF-8, which as a string names nothing. */
+const namesIn = (via: string | Buffer): Promise<Buffer[]> =>
+   fs.readdir(via, { encoding: "buffer" });
+
+const entryOf = (via: string | Buffer, name: Buffer): Buffer =>
+   Buffer.concat([Buffer.from(via), Buffer.from(path.sep), name]);
 
 /** How many directory levels a walk holds open at once. */
 const MAX_OPEN_DEPTH = 32;
@@ -156,18 +151,17 @@ async function removeLevel(
 ): Promise<boolean> {
    let failure: unknown;
    let moved = false;
-   for (const { child } of await entriesOf(via)) {
+   for (const name of await namesIn(via)) {
+      const child = entryOf(via, name);
       try {
          if ((await fs.lstat(child)).isDirectory()) {
             if (depth >= MAX_OPEN_DEPTH) {
                await fs.rename(
                   child,
-                  Buffer.concat([
-                     Buffer.from(top),
-                     Buffer.from(
-                        path.sep + crypto.randomBytes(16).toString("hex"),
-                     ),
-                  ]),
+                  entryOf(
+                     top,
+                     Buffer.from(crypto.randomBytes(16).toString("hex")),
+                  ),
                );
                moved = true;
                continue;
@@ -649,7 +643,8 @@ async function sweepWorkDir(): Promise<void> {
          );
          try {
             const via = through(handle, path.join(root, subtree));
-            for (const { name: bytes, child } of await entriesOf(via)) {
+            for (const bytes of await namesIn(via)) {
+               const child = entryOf(via, bytes);
                const name = bytes.toString();
                // The child can write into staging, so nothing in it is the operator's.
                if (subtree !== "staging" && !RUN_LEAF.test(name)) {

@@ -385,7 +385,9 @@ function planned(fields: Fields, streams: readonly RunInputStream[]): RunEvent {
          : declaredColumn(stream, fields.cursor);
    let key: string[] | null = null;
    if (fields.key !== null && fields.key !== undefined) {
-      if (!Array.isArray(fields.key)) violation("key");
+      // Before each is looked up: a line has room for enough repeats to hold the event loop.
+      if (!Array.isArray(fields.key) || fields.key.length > stream.type.length)
+         violation("key");
       key = fields.key.map((column) => declaredColumn(stream, column));
       if (key.length === 0) key = null;
    }
@@ -609,8 +611,11 @@ const moment = (bound: Bound) =>
 
 /** What a run's child has planned and not yet completed. A range skipped is rows no later run asks for, so each stream completes its ranges in order, each once. */
 export class RunProgress {
-   /** Each stream's ranges left, in order; none once it failed. Absent until it is planned or failed. */
-   readonly #left = new Map<string, readonly PlannedRange[]>();
+   /** Each stream's ranges and the index of the next to complete; no ranges once it failed. Absent until it is planned or failed. */
+   readonly #plans = new Map<
+      string,
+      { readonly ranges: readonly PlannedRange[]; next: number }
+   >();
    readonly #boundaries: ReadonlyMap<string, Bound | null>;
    readonly #asOf: number;
 
@@ -625,35 +630,38 @@ export class RunProgress {
    take(event: RunEvent): void {
       switch (event.type) {
          case "planned":
-            if (this.#left.has(event.stream) || !this.#sound(event)) {
+            if (this.#plans.has(event.stream) || !this.#sound(event)) {
                throw new PlanViolation(
                   "The child's plan breaks the protocol",
                   event.stream,
                );
             }
-            this.#left.set(event.stream, event.ranges);
+            this.#plans.set(event.stream, { ranges: event.ranges, next: 0 });
             return;
          case "range_complete": {
-            const [next, ...rest] = this.#left.get(event.stream) ?? [];
+            const plan = this.#plans.get(event.stream);
+            const next = plan?.ranges[plan.next];
             if (
+               plan === undefined ||
                next?.range !== event.range ||
                next.from !== event.from ||
                next.to !== event.to
             ) {
                violation("completed range");
             }
-            this.#left.set(event.stream, rest);
+            plan.next += 1;
             return;
          }
          case "stream_failed":
-            this.#left.set(event.stream, []);
+            this.#plans.set(event.stream, { ranges: [], next: 0 });
             return;
          case "finished":
             if (
                event.outcome === "done" &&
-               [...this.#boundaries.keys()].some(
-                  (name) => this.#left.get(name)?.length !== 0,
-               )
+               [...this.#boundaries.keys()].some((name) => {
+                  const plan = this.#plans.get(name);
+                  return plan === undefined || plan.next < plan.ranges.length;
+               })
             ) {
                violation("done");
             }

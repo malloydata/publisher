@@ -607,6 +607,10 @@ source that makes its own. It needs no hand step: each run tries the clean-up ag
 already queued can come too early and is refused, `ingest-staging-unreadable`, which is retryable; one that starts after the supervisor
 has opened the directories clears it.
 
+**When `dlt.command` starts the child as Publisher's own user.** No supervisor opens what the child leaves. A directory in
+staging that this user cannot list or empty (mode 000 or 0300, or 0555 with something in it) refuses every later run,
+`ingest-staging-unreadable`, until someone gives it back its mode with `chmod u+rwx`.
+
 The supervisor must be PID 1, which it needs in order to reap and signal every process in the container, and
 refuses to serve otherwise. Do not run the pod with `shareProcessNamespace: true`, and do not add `--init`: either puts
 another process at PID 1 and the supervisor exits at start. Outside a container, `dlt.command` runs the child directly: a virtual
