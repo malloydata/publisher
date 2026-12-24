@@ -526,7 +526,7 @@ class KeysetContractTests(ChildCase):
         mock = self.sorted_api([0, 1, 2, 2.5], "unix")
         ids, codes, stderr = self.keyset(mock, limit=3)
         self.assertEqual((ids, codes), ([0, 1, 2, 3], []), stderr)
-        self.assertEqual(self.sinces(mock), ["0", str(T0 + 2), str(T0 + 3)])
+        self.assertEqual(self.sinces(mock), ["1", str(T0 + 2), str(T0 + 3)])
 
     def test_a_date_keyset_reads_a_day_as_one_unit(self):
         for label, step, api, limit, said in (
@@ -582,21 +582,30 @@ class KeysetContractTests(ChildCase):
 
     def test_a_keyset_sends_a_start_first_so_an_api_with_a_default_one_gives_every_row(self):
         items = [{"id": i, "at": T0 + i} for i in range(1000)]
-        for label, default in (("the newest rows", items[-100:]), ("a look back", items[900:])):
-            for settings in ({}, {"cursor_param": None, "params": {"since": "{incremental.start_value}"}}):
-                with self.subTest(label, settings=settings):
-                    mock = self.api(lambda query, *_: (200, {}, {"items": [r for r in items if r["at"] >= int(query["since"])][:100] if "since" in query else default}))
-                    ids, codes, stderr = self.keyset(mock, settings=settings)
-                    self.assertEqual((ids, codes), ([*range(1000)], []), stderr)
-                    self.assertEqual(self.sinces(mock)[:2], ["0", str(T0 + 99)])
+        for fmt, scale in (("unix", 1), ("unix_ms", 1000)):
+            for label, none, default in (("the newest rows", (None,), items[-100:]), ("a look back", (None,), items[900:]), ("0 read as no start", (None, "0"), items[-100:])):
+                for settings in ({}, {"cursor_param": None, "params": {"since": "{incremental.start_value}"}}):
+                    with self.subTest(label, fmt=fmt, settings=settings):
+                        mock = self.api(lambda query, *_: (200, {}, {"items": default if query.get("since") in none else [r for r in items if r["at"] * scale >= int(query["since"])][:100]}))
+                        ids, codes, stderr = self.keyset(mock, fmt, settings=settings)
+                        self.assertEqual((ids, codes), ([*range(1000)], []), stderr)
+                        self.assertEqual(self.sinces(mock)[:2], ["1", str((T0 + 99) * scale)])
 
-    def test_a_keyset_leaves_out_the_rows_before_1970_or_fails(self):
-        seconds = [-T0 - 5, -T0, 5]
-        ids, codes, stderr = self.keyset(self.sorted_api(seconds, "unix"))
-        self.assertEqual((ids, codes), ([1, 2], []), stderr)
-        ids, codes, stderr = self.keyset(self.sorted_api(seconds, "unix", ignored=True))
-        self.assertEqual((ids, codes), ([], ["source-error"]), stderr)
-        self.assertIn("a page asked for from 0 holds older rows", stderr)
+    def test_a_keyset_leaves_out_the_rows_up_to_1970_or_fails(self):
+        for seconds, ignored, landed in (([-T0 - 5, -T0, 5], False, [2]), ([-T0 - 5, -T0, 5], True, None), ([-T0, 5], True, None)):
+            with self.subTest(seconds=seconds, ignored=ignored):
+                ids, codes, stderr = self.keyset(self.sorted_api(seconds, "unix", ignored=ignored))
+                self.assertEqual((ids, codes), (landed or [], [] if landed else ["source-error"]), stderr)
+                self.assertEqual("ignores the start" in stderr, not landed, stderr)
+
+    def test_a_row_dated_0_that_answers_a_keysets_first_start_is_within_the_slack_of_unix_ms_only(self):
+        """An API that filters by the minute sends that row for a start of 1, and would fail a later `unix` page the same way."""
+        items = [{"id": i, "at": at} for i, at in enumerate([0, 0, *range(T0, T0 + 250 * 60, 60)])]
+        for fmt, scale, landed, codes in (("unix_ms", 1000, [*range(252)], []), ("unix", 1, [], ["source-error"])):
+            with self.subTest(fmt):
+                mock = self.api(lambda query, *_: (200, {}, {"items": [r for r in items if r["at"] >= int(query["since"]) // scale // 60 * 60][:100]}))
+                ids, failed, stderr = self.keyset(mock, fmt)
+                self.assertEqual((ids, failed), (landed, codes), stderr)
 
     def test_a_date_cursor_has_a_unit_of_a_day_in_any_format(self):
         """An API that compares by day, whatever time the start says."""
@@ -640,7 +649,7 @@ class KeysetContractTests(ChildCase):
         mock = self.api(lambda query, *_: (200, {}, {"items": [{"id": i, "at": int(at)} for i, at in enumerate(times) if at * 1000 >= int(query.get("since") or 0)]}))
         ids, codes, stderr = self.keyset(mock, "unix_ms")
         self.assertEqual((ids, codes, self.staged), ([0, 1, 2, 3], [], 4), stderr)
-        self.assertEqual(self.sinces(mock), ["0", f"{T0 + 9}000", f"{T0 + 9}001"])
+        self.assertEqual(self.sinces(mock), ["1", f"{T0 + 9}000", f"{T0 + 9}001"])
 
     def test_rows_at_or_past_as_of_neither_land_nor_fail_a_keyset(self):
         end = 10 * 86400
@@ -650,7 +659,7 @@ class KeysetContractTests(ChildCase):
         mock = self.sorted_api([5, 5, end, end + 1], "unix", cap=2)
         ids, codes, stderr = self.keyset(mock)
         self.assertEqual((ids, codes), ([0, 1], []), stderr)
-        self.assertEqual(self.sinces(mock), ["0", str(T0 + 5), str(T0 + 6)], "a row past asOf answers the last request")
+        self.assertEqual(self.sinces(mock), ["1", str(T0 + 5), str(T0 + 6)], "a row past asOf answers the last request")
 
     def test_a_keyset_bounds_each_range_and_ends_inside_the_list(self):
         for fmt, first, extra in (("rfc3339", "2000-02-28T22:59:59Z", {}), ("unix_ms", "951778799999", {}), ("date", "2000-02-26", {}), ("rfc3339", "2000-02-28T22:59:59Z", {"cursor_end_param": "until"})):

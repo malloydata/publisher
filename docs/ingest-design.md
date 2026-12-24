@@ -1046,9 +1046,11 @@ paginator.has_more_path="has_more"`.
 start. It needs `cursor`, `primary_key`, `paginator.limit` (at least 2, since one row would always be a full page; sent
 in `limit_param` or `limit_body_path`, as under `offset`) and a start, in `cursor_param` or a
 `{incremental.start_value}` placeholder; each page refills that same bound. Every request sends one. With no boundary
-the first is 1970-01-01 in either form, since an API may answer a request that has none with its newest rows only, so
-rows dated before 1970 are left out. Each range is its own keyset, and sends its end on every request where the API
-takes one. Cursors are converted to their declared type, and then, for each page as the API sent it:
+the first is 1970-01-01 in either form, since an API may answer a request that has none with its newest rows only. Under
+`unix` and `unix_ms` a first start of 0 is sent as 1, since an API may read 0 as none. So rows dated before 1970, or at
+its first instant under `unix` and `unix_ms`, are left out. Each range is its own keyset, and sends its end on every
+request where the API takes one. Cursors are converted to their declared type, and then, for each page as the API sent
+it:
 
 1. A cursor lower than the one before it fails: the list is not ascending.
 2. A row before the start sent fails: the API ignored the start. Under `date` and `unix_ms` it fails only when it is more

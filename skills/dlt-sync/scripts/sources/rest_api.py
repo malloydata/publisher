@@ -39,11 +39,11 @@ Under `offset`, set `limit` to the API's documented maximum and give `total_path
 `limit`, before any full one, fails if either says there is more, or if the next page with rows is under it too. Else
 nothing shows the rows it lacks.
 `keyset` pages a list sorted by the `cursor`, from the last row read. Every request it makes sends a start, 1970-01-01
-with no boundary, so rows dated before that are left out, and an API may leave out rows with no cursor value. Set its
-`limit` to the API's maximum too: where the last page falls in one unit of `cursor_format` (a day for a `date` cursor),
-the API caps it below `limit`, and nothing in the range follows that unit, nothing shows the rows past the cap. Where
-an API cuts pages by size, any page can be that one. Under `date` and `unix_ms` it holds for later units too if the API
-ignores the start.
+with no boundary, so rows dated before that, or at its first instant under `unix` and `unix_ms`, are left out, and an
+API may leave out rows with no cursor value. Set its `limit` to the API's maximum too: where the last page falls in one
+unit of `cursor_format` (a day for a `date` cursor), the API caps it below `limit`, and nothing in the range follows
+that unit, nothing shows the rows past the cap. Where an API cuts pages by size, any page can be that one. Under `date`
+and `unix_ms` it holds for later units too if the API ignores the start.
 """
 
 from __future__ import annotations
@@ -449,9 +449,12 @@ def _bounds(request: dlt_sync_support.PullRequest, params: dict[str, Any], start
     early = -margin - UNITS[cursor_format]
     if start_at is not None:
         low, early = start_at, timedelta()
+    keyset = settings["paginator"]["type"] == "keyset"
     start = _bound(EPOCH, cursor_format, kind) if low is None else _bound(low, cursor_format, kind, early)
+    if keyset and start_at is None:
+        start = start or 1  # an API may read 0 as no start, and answer with its newest rows only
     end = _bound(high, cursor_format, kind, margin, upper=True)
-    if "cursor_param" in settings and (low is not None or settings["paginator"]["type"] == "keyset"):
+    if "cursor_param" in settings and (low is not None or keyset):
         params[settings["cursor_param"]] = str(start)
     if request.send_end and "cursor_end_param" in settings:
         params[settings["cursor_end_param"]] = str(end)
