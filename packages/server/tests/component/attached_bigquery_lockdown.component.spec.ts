@@ -9,6 +9,7 @@ import path from "node:path";
 
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { components } from "../../src/api";
+import { runAsInternalStatement } from "../../src/service/duckdb/duckdb_lockdown";
 import { createEnvironmentConnections } from "../../src/test_helpers/environment_connections";
 
 type ApiConnection = components["schemas"]["Connection"];
@@ -90,13 +91,23 @@ describe.skipIf(!hasPublicDataBigQueryCredentials())(
          const connection = await lockedConnectionWithBigQuery();
          const project = process.env.BIGQUERY_PUBLIC_DATA_PROJECT_ID!;
 
+         // The extension's functions are Publisher's own to call: raw SQL reads
+         // the attachment through its tables.
+         await expect(
+            connection.runSQL(
+               "SELECT * FROM bigquery_query('bq_pub', 'SELECT 1 AS answer')",
+            ),
+         ).rejects.toThrow("bigquery_query");
+         const internal = (sql: string) =>
+            runAsInternalStatement(sql, () => connection.runSQL(sql));
+
          // The lockdown is in force, as the extension itself sees it: a call
          // that names the project directly, outside any approved attachment,
          // is refused for external access. Without this the read below would
          // pass on any build. The approval is the attachment's, not the
          // instance's, so this stays refused once the option ships.
          await expect(
-            connection.runSQL(
+            internal(
                `SELECT * FROM bigquery_query('${project.replaceAll("'", "''")}', 'SELECT 1 AS answer')`,
             ),
          ).rejects.toThrow("BigQuery external access is disabled");
@@ -104,7 +115,7 @@ describe.skipIf(!hasPublicDataBigQueryCredentials())(
          // The attachment answers: a query through it, streamed back over the
          // Storage Read API, billed to the key's project.
          const words = rowsOf(
-            await connection.runSQL(
+            await internal(
                "SELECT * FROM bigquery_query('bq_pub', " +
                   "'SELECT word FROM `bigquery-public-data.samples.shakespeare` " +
                   "WHERE corpus = ''hamlet'' ORDER BY word_count DESC, word LIMIT 3')",
