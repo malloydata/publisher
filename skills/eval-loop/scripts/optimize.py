@@ -648,7 +648,7 @@ def proposed_edit(run: Run, origin_tree: str | None):
         st = run.st()
         c = next((x for x in st.cands().values() if x["id"] == edit.cid), None) if edit.cid else None
         if edit.to_origin:
-            return restore_base(run, None, origin_tree)
+            return restore_base(run, edit.cid, origin_tree)
         if c is not None and c.get("last") in record_schema.KEPT_STATES:
             return True
         if c is not None and c.get("last") == "open":
@@ -681,9 +681,10 @@ def unconfirmed_edits(run: Run, due: list[str] | None, origin_tree: str | None):
         if top and not top.get("cand_tree"):
             record.record_tree(run.ns, st, top)
         if first and record.serve_command(run.ns):
-            ok = record.serve_model(run.ns, st, first, "baseline")
+            first.pop("serving", None)
+            ok = record.serve_before(run.ns, st, first)
         else:
-            ok = restore_base(run, None, first.get("base_tree") or origin_tree)
+            ok = restore_base(run, ids[0], first.get("base_tree") or origin_tree)
         if ok and run.put_back != ids:
             # Said once: the loop's own lifecycle puts the model back again after an answer check's did,
             # since nothing it can read says the model was not served again in between.
@@ -716,7 +717,9 @@ def restore_base(run: Run, cid: str | None, base_tree: str | None) -> bool:
         if record.snapshot_tree(run.ns) == base_tree:
             return True  # already the base: R decide served it, or the conductor undid its edit
         try:
-            ok = record.write_and_reload(run.ns, st, base_tree)
+            # An edit R opened is taken back out and nothing else; one it never opened is all that changed.
+            tree, mixed = record.without_edits(run.ns, st, base_tree) if c is not None else (base_tree, [])
+            ok = record.write_and_reload(run.ns, st, tree) and not mixed
         except OSError as exc:  # a file the edit made a folder, say: the caller stops the run
             run.say(f"{cid or 'the edit'}: writing the base back failed: {exc}")
             ok = False

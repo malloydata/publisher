@@ -164,6 +164,16 @@ class OnlyDescriptions(unittest.TestCase):
                 ("a is \"'''\"\nb is f'''\n-- one\n'''\n", "a is \"'''\"\nb is f'''\n-- two\n'''\n"),
                 ("#|(doc)\nwords\n", "#|(doc)\nother\n"), ("#|(doc) a |#\nx\n|#\n", "#|(doc) a |#\ny\n|#\n"), (b, b + "/* open\n")):
             self.assertFalse(self.only(after, before=before), after)
+        block = "source: s is t extend {\n  #|(doc)\n  old\n%s|#\n  where: a = 1\n  |#\n}\n"
+        self.assertTrue(self.only((block % "  ").replace("old", "new").replace("\n  where: a = 1\n  |#", ""),
+                                  before=(block % "  ").replace("\n  where: a = 1\n  |#", "")))
+        for at in ("", "    ", "\t"):   # Malloy reads on to a closing mark at the opening one's indent
+            self.assertFalse(self.only((block % at).replace("old", "new"), before=block % at), repr(at))
+        for c in ("\x0b", "\x0c", "\x1c", "\x85", "\u2028", "\u2029", "\r"):
+            self.assertFalse(self.only(b.replace("Old.", f"New.{c}where: a = 1")), repr(c))
+        self.assertTrue(self.only(b.replace("Old.", "New.").replace("\n", "\r\n"), before=b.replace("\n", "\r\n")))
+        nested = 's is d.sql("""\nselect * from %{ d.sql("""\n-- one\n""") }\n""")\n'
+        self.assertFalse(self.only(nested.replace("one", "two"), before=nested))
         for text in ('s is d.sql("""\nselect -- one\n""")\n', "b is f'''${a} x'''\n"):
             self.assertTrue(self.only(text + "#(doc) new\nsource: q is t\n", before=text + "source: q is t\n"), text)
         self.assertFalse(self.only('{"a": 2}', "publisher.json", '{"a": 1}'))

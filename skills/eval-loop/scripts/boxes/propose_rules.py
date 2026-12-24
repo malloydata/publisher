@@ -815,7 +815,9 @@ _DOC_LINE = re.compile(r'##?(?:\(doc\)|")|//|--')
 _BLOCK_LINE = re.compile(r"(##?)\|")
 _TRIPLES = ("'''", '"""')
 _TRIPLE = re.compile(r"'{3}|\"{3}")
-_UNCLEAR = re.compile(r"\\['\"]{3}|'{4}|\"{4}")   # escaped, or with a plain quote beside it
+_UNCLEAR = re.compile(r"\\['\"]{3}|'{4}|\"{4}|%\{")   # escaped, with a plain quote beside it, or Malloy inside SQL
+# A character some readers end a line at and others do not.
+_ODD_BREAK = re.compile("[\x0b\x0c\x1c-\x1e\x85\u2028\u2029]|\r(?!\n)")
 
 
 def _undescribed(text: str) -> list[str] | None:
@@ -823,8 +825,11 @@ def _undescribed(text: str) -> list[str] | None:
     source or the file, on a line or as a block) or a comment. Any other annotation stays: it can hide a field, index
     its values or say who may query it. None when a line leaves unsure where a description or a string starts or ends:
     this reads whole lines and is no parser, so what it cannot tell is never called a description."""
-    out, closes, keep = [], "", True   # inside a block, a comment or a string: what ends it, and whether it stays
-    for line in (x.strip() for x in text.splitlines()):
+    if _ODD_BREAK.search(text):
+        return None
+    out, closes, keep, indent = [], "", True, ""   # inside a block, a comment or a string: what ends it, whether it stays
+    for raw in text.splitlines():
+        line, at = raw.strip(), raw[:len(raw) - len(raw.lstrip())]
         if closes:
             if closes in _TRIPLES:
                 n = len(_TRIPLE.findall(line))
@@ -833,6 +838,8 @@ def _undescribed(text: str) -> list[str] | None:
                 ends = n == 1
             else:
                 ends = line.startswith(closes) if closes != "*/" else closes in line
+                if ends and closes != "*/" and at != indent:
+                    return None   # Malloy ends a block only at the indent it began at
                 if ends and not (line == closes or closes == "*/" and line.index(closes) == len(line) - 2):
                     return None
             if keep:
@@ -843,7 +850,7 @@ def _undescribed(text: str) -> list[str] | None:
         elif block := _BLOCK_LINE.match(line):
             if "|#" in line:
                 return None
-            closes, keep = f"|{block.group(1)}", not line[block.end():].startswith(("(doc)", '"'))
+            indent, closes, keep = at, f"|{block.group(1)}", not line[block.end():].startswith(("(doc)", '"'))
             if keep:
                 out.append(line)
         elif line.startswith("/*"):

@@ -19,6 +19,7 @@ import os
 import pathlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -2428,6 +2429,7 @@ class ModelChangeTest(ModelRepoBase):
         st = record.State.load(self.out)
         st.cands()["1"]["served_by_r"] = True  # R served its edit, so R serves the model after it
         st.save()
+        self.fake.accept_rc = 1  # dropped, so R serves the model before it
         with failing:
             self.R("decide")
         owed = self.state()["owed"]
@@ -2604,7 +2606,7 @@ class ModelChangeTest(ModelRepoBase):
             record.record_tree(a, st, c)
         model.write_text(before)  # R served the model before the kept edits (a reworded question's answers)
         with failing, contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
-            record.put_kept_back(a, st, c)
+            record.serve_or_owe(a, st, "candidate", c["id"], c.get("cand_tree"), "the model with the kept edits")
         self.resume()
         with failing:
             msg = self.refused("end", "--status", "done")
@@ -6313,6 +6315,7 @@ class SelectionTest(SelectionBase):
         from unittest import mock
         served = []
         patches = [mock.patch.object(record, "serve_as", lambda a, st, side, who, tree: served.append(side) or True),
+                   mock.patch.object(record, "serve_command", lambda a: "serve"),
                    mock.patch.object(record, "served_guards", lambda a, st, role: None),
                    mock.patch.object(record, "wait_for_index", lambda a, st: None)]
         for x in patches:
@@ -6379,13 +6382,14 @@ class SelectionTest(SelectionBase):
             if ok[0]:
                 served.append(side)
             return ok[0]
-        patch = mock.patch.object(record, "serve_as", serve_as)
-        patch.start()
-        self.addCleanup(patch.stop)
+        for patch in (mock.patch.object(record, "serve_as", serve_as),
+                      mock.patch.object(record, "serve_command", lambda a: "serve")):
+            patch.start()
+            self.addCleanup(patch.stop)
         st = record.State.load(self.out)
         with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
-            record.put_kept_back(argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None),
-                                 st, st.cands()["1"])  # the kept edits could not be served again
+            a, c = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None), st.cands()["1"]
+            record.serve_or_owe(a, st, "candidate", c["id"], c.get("cand_tree"), "the model with the kept edits")  # the kept edits could not be served again
         ok[0] = True
         self.fake.after_run = lambda: at_run.append(served[-1])
         self.R("decide")
@@ -7660,6 +7664,13 @@ class FirstRoutesTest(ConfirmBase):
 
     def outcomes(self):
         return {r["qid"]: r["search_outcome"] for r in self.rows("opt_verdict__")}
+
+    def test_a_question_with_no_golden_field_is_measured_all_the_same(self):
+        f = self.set / "cases.jsonl"
+        f.write_text(f.read_text() + json.dumps({"qid": "bare", "question": "make a chart", "split": "dev"}) + "\n")
+        self.begin()
+        self.assertEqual(self.R("measure")[0], 0)
+        self.assertEqual(self.asked, [self.want])
 
     def test_a_set_with_no_routes_has_them_before_the_baseline_is_answered(self):
         self.begin()
@@ -14982,6 +14993,26 @@ class WriteTreeLinkTest(unittest.TestCase):
         self.assertEqual(os.readlink(self.repo / "m.malloy"), "shared.malloy")
         self.assertEqual(record.snapshot_tree(self.a), base)
 
+    def test_a_full_disk_is_said_and_cuts_no_file_short(self):
+        for name in ("a.malloy", "b.malloy"):
+            (self.repo / name).write_text("old\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "base")
+        base, real, wrote = record.snapshot_tree(self.a), pathlib.Path.write_bytes, []
+        for name in ("a.malloy", "b.malloy"):
+            (self.repo / name).write_text("new\n")
+
+        def full(path, body):
+            if self.repo.resolve() in path.parents and (wrote.append(path) or len(wrote) == 2):
+                real(path, body[:1])
+                raise OSError(28, "No space left on device", str(path))
+            return real(path, body)
+        with mock.patch.object(pathlib.Path, "write_bytes", full), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertFalse(record.write_tree(self.a, base))
+        self.assertIn("No space left on device", err.getvalue())
+        self.assertEqual({f.name: f.read_text() for f in self.repo.iterdir() if f.is_file()},
+                         {"a.malloy": "new\n", "b.malloy": "new\n"})
+
     def test_a_file_an_edit_made_a_folder_is_a_file_again_and_back(self):
         (self.repo / "models").write_text("a file\n")
         self.git("add", "-A")
@@ -15293,6 +15324,204 @@ class UndoTest(ModelRepoBase, SearchFirstBase):
         self.assertIn("+source: s is t // worse", row["diff"])
 
 
+class ModelLeftAsItWasTest(ModelRepoBase, SearchFirstBase):
+    """R serves other models to rerun questions. When the command ends, or was killed, the model's folder holds what
+    it held before, a person's change among it, and each rerun is answered on the exact model its check names."""
+    BASE, FIRST, SECOND = "source: s is t\n", "// first\n", "// second\n"
+    SALES, FIXED = "source: sales is t\n", "source: sales is t extend { measure: fixed is count() }\n"
+
+    def setUp(self):
+        super().setUp()
+        self.file, self.sales = self.repo / "model" / "m.malloy", self.repo / "model" / "sales.malloy"
+        self.file.write_text(self.BASE)
+        self.sales.write_text(self.SALES)
+        self.git("add", "-A")
+        self.git("commit", "-qm", "sales")
+        self.baseline()
+
+    def edit(self, text, served="good"):
+        self.file.write_text(text)
+        self.served = served
+
+    def folder(self):
+        return self.file.read_text(), self.sales.read_text()
+
+    def checked(self):
+        self.R("measure"), self.R("measure"), self.R("check")
+
+    def too_few_tries(self):
+        """The keep rule asks for reruns, and they do not settle it."""
+        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +1"},
+                                  "no held-out question broke": {"ok": None, "detail": "undecided: too few base tries: q9"}}
+        self.fake.accept_extra = {"heldOutShort": {"q9": 1}}
+        self.fake.accept_score = {"rise": 0.1, "gained": ["q1"], "lost": [], "net": 1}
+
+    def decide(self):
+        """R decide, and the folder at each rerun."""
+        seen, call = [], record.call
+
+        def watched(words, *a, **kw):
+            if words[:2] == ["EVAL", "run"]:
+                seen.append(self.folder())
+            return call(words, *a, **kw)
+        with mock.patch.object(record, "call", watched):
+            self.R("decide")
+        return seen
+
+    def kept_at_search(self):
+        """An edit kept at its search check, a person's fix to another file after it, and the edit's answer check."""
+        self.R("measure", "--search")
+        self.R("candidate", "--targets", "q0,q1,q2", "--title", "good")
+        self.edit(self.BASE + self.FIRST)
+        self.R("measure", "--search")
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "kept", self.err)
+        self.sales.write_text(self.FIXED)
+        self.R("measure", "--why", "the search phase is over for this test"), self.R("measure"), self.R("check")
+        self.too_few_tries()
+
+    def test_reruns_for_the_next_candidate_keep_a_persons_change_to_another_file(self):
+        self.R("candidate", "--targets", "q1", "--title", "one")
+        self.edit(self.BASE + self.FIRST)
+        self.checked()
+        self.fake.accept_rc = 0
+        self.R("decide")
+        self.sales.write_text(self.FIXED)
+        self.git("add", "-A"), self.git("commit", "-qm", "a person's fix")
+        self.R("candidate", "--targets", "q2", "--title", "two")
+        self.edit(self.BASE + self.FIRST + self.SECOND)
+        self.checked()
+        self.fake.accept_rc, call = 4, record.call
+
+        def then_dropped(words, *a, **kw):
+            if words[:2] == ["EVAL", "accept"] and "--final" in words:
+                self.fake.accept_rc = 1
+            return call(words, *a, **kw)
+        with mock.patch.object(record, "call", then_dropped):
+            seen = self.decide()
+        self.assertEqual(self.state()["candidates"]["2"]["last"], "dropped")
+        # The base's runs were answered before the fix, so its reruns are too; the candidate's were after it.
+        self.assertEqual(set(seen), {(self.BASE + self.FIRST, self.SALES), (self.BASE + self.FIRST + self.SECOND, self.FIXED)})
+        self.assertEqual(self.folder(), (self.BASE + self.FIRST, self.FIXED))
+        self.assertRegex(self.err, r"opened on a model that differs from the one its base runs measured in model/sales\.malloy")
+
+    def test_reruns_for_a_confirm_check_keep_a_persons_change_to_another_file(self):
+        self.kept_at_search()
+        seen = self.decide()
+        self.assertEqual(set(seen), {(self.BASE, self.SALES)})  # a confirm check reruns its base only
+        self.assertEqual(self.folder(), (self.BASE + self.FIRST, self.FIXED))
+
+    def test_a_change_made_after_the_check_stays_and_is_said_to_be_unmeasured(self):
+        self.kept_at_search()
+        later = self.FIXED + "// later\n"
+        self.sales.write_text(later)
+        seen = self.decide()
+        self.assertEqual(set(seen), {(self.BASE, self.SALES)})  # a confirm check reruns its base only
+        self.assertEqual(self.folder(), (self.BASE + self.FIRST, later))
+        self.fake.accept_rules, self.fake.accept_extra = {"score rises": {"ok": True}}, {}
+        self.fake.accept_rc = 0
+        self.R("decide")
+        self.assertEqual(self.folder(), (self.BASE + self.FIRST, later))
+        self.assertRegex(self.err, r"the model left in place is not the one .* measured: model/sales\.malloy changed since")
+
+    def test_a_killed_rerun_puts_the_model_back_at_the_next_command(self):
+        def after_serving(real, n=[0]):   # noqa: B006 -- one count for the whole child
+            def f(*a, **kw):
+                done = real(*a, **kw)
+                os.kill(os.getpid(), signal.SIGKILL)
+                return done
+            return record, "write_and_reload", f
+
+        def between_two_files(real, n=[0]):   # noqa: B006
+            def f(src, dst):
+                n[0] += str(dst).endswith(".malloy")
+                if n[0] == 2:
+                    os.kill(os.getpid(), signal.SIGKILL)
+                return real(src, dst)
+            return record.os, "replace", f
+        for kill, real in ((after_serving, record.write_and_reload), (between_two_files, os.replace)):
+            with self.subTest(kill.__name__):
+                self.tearDown(), self.setUp()
+                self.kept_at_search()
+                was = self.folder()
+                pid = os.fork()
+                if pid == 0:
+                    try:
+                        with mock.patch.object(*kill(real)):
+                            self.R("decide")
+                    finally:
+                        os._exit(1)
+                self.assertTrue(os.WIFSIGNALED(os.waitpid(pid, 0)[1]))
+                self.assertNotEqual(self.folder(), was)
+                a = argparse.Namespace(out=self.out, set_dir=self.set, target=TARGET)
+                with contextlib.redirect_stderr(io.StringIO()) as err:
+                    record.pay_owed(a, record.State.load(self.out), "R decide")
+                self.assertEqual(self.folder(), was, err.getvalue())
+                self.assertEqual(list((self.repo / "model").glob(".*")), [])
+                self.decide()
+                self.assertEqual(self.folder(), was)
+
+    def test_a_reopened_edit_is_alone_in_the_folder_after_its_reruns(self):
+        self.R("measure", "--search")
+        wf = self.state()["workflow"]
+        for text, targets, served in ((self.FIRST, "q0,q1,q2", "good"), (self.FIRST + self.SECOND, "q3", "best")):
+            self.R("candidate", "--targets", targets, "--title", targets)
+            self.edit(self.BASE + text, served)
+            self.R("measure", "--search")
+        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +1"}, "no held-out question broke": {"ok": True}}
+        self.fake.accept_score = {"rise": 0.1, "gained": ["q1", "q2"], "lost": ["q3"], "net": 1}
+        self.checked(), self.R("decide")
+        self.edit(self.BASE + self.SECOND, "best")
+        self.R("candidate", "--reopen", f"{wf}_c2", "--why", "confirm the second edit without the first")
+        self.checked()
+        self.too_few_tries()
+        self.assertEqual(set(self.decide()), {(self.BASE, self.SALES)})
+        self.assertEqual(self.folder(), (self.BASE + self.SECOND, self.SALES))
+
+    def test_an_edit_made_early_is_not_stored_as_the_reopened_one(self):
+        self.R("measure", "--search")
+        wf = self.state()["workflow"]
+        for text, targets, served in ((self.FIRST, "q0,q1,q2", "good"), (self.FIRST + self.SECOND, "q3", "best")):
+            self.R("candidate", "--targets", targets, "--title", targets)
+            self.edit(self.BASE + text, served)
+            self.R("measure", "--search")
+        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +1"}, "no held-out question broke": {"ok": True}}
+        self.fake.accept_score = {"rise": 0.1, "gained": ["q1", "q2"], "lost": ["q3"], "net": 1}
+        self.checked(), self.R("decide")
+        self.edit(self.BASE + self.SECOND, "best")
+        self.R("candidate", "--reopen", f"{wf}_c2", "--why", "confirm the second edit without the first")
+        self.edit(self.BASE + self.SECOND + "// early\n", "best")
+        self.R("candidate", "--targets", "q3", "--title", "early", "--skip-search", "a guide", "--target-ok", "q3",
+               "--why", "a guide only, read by the answers and not by search")
+        self.assertIsNone(self.state()["candidates"]["2"].get("cand_tree"))
+        self.assertIn("R cannot tell which change is whose", self.err)
+
+    def test_a_file_an_edit_and_a_person_both_changed_is_left_and_the_unattended_run_told(self):
+        import optimize
+        self.R("measure", "--search")
+        self.R("candidate", "--targets", "q0", "--title", "worse")
+        self.edit(self.BASE + "// worse\n", "bad")
+        self.R("measure", "--search")
+        self.file.write_text(self.BASE + "// worse\n// a person's line\n")
+        self.sales.write_text(self.FIXED)
+        was, c = self.folder(), self.state()["candidates"]["1"]
+        ns = argparse.Namespace(out=self.out, set_dir=self.set, target=TARGET, env_file=None)
+        run = types.SimpleNamespace(ns=ns, st=lambda: record.State.load(self.out), say=lambda s: None)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertFalse(optimize.restore_base(run, c["id"], c["base_tree"]))
+        self.assertEqual(self.folder(), was)
+        self.assertIn("model/m.malloy holds an edit of this run that was not kept and a change somebody else made", err.getvalue())
+
+    def test_r_undo_says_where_the_text_it_replaced_is_kept(self):
+        self.R("measure", "--search")
+        self.R("candidate", "--targets", "q0", "--title", "worse")
+        self.edit(self.BASE + "// worse\n// a person's line\n", "bad")
+        self.R("measure", "--search")
+        self.R("undo")
+        self.assertEqual(self.file.read_text(), self.BASE)
+        said = re.search(r"model/m\.malloy: (\S+/model_text/files/\w+)", self.err)
+        self.assertIn("a person's line", pathlib.Path(said.group(1)).read_text())
+
+
 class HeldForAnswersTest(ModelRepoBase, SearchFirstBase):
     """An edit that changes only descriptions, and that the replay of old searches cannot settle, waits for the
     answer phase, and the questions it is found later for are asked in the answer run that decides it."""
@@ -15421,6 +15650,17 @@ class HeldForAnswersTest(ModelRepoBase, SearchFirstBase):
                     a = self.answered(text, last)
                     self.assertEqual(self.waiting(a), [one, two][-left:])
 
+    def test_a_held_edit_whose_answer_check_ended_undecided_was_measured(self):
+        for verdict, left in (("VALID", 1), ("INVALID", 2)):
+            with self.subTest(verdict):
+                self.tearDown(), self.setUp()
+                one, two = self.held()
+                a = self.answered(self.DOC, "undecided")
+                st = record.State.load(self.out)
+                st["checks"]["9"] = {"verdict": verdict}
+                st.save()
+                self.assertEqual(self.waiting(a), [one, two][-left:])
+
     def test_a_rejected_edit_no_answer_run_measured_leaves_the_held_ones_waiting(self):
         one, two = self.held()
         a = self.answered(self.DOC, "dropped")
@@ -15469,12 +15709,12 @@ class ReanswerServesKeptTest(unittest.TestCase):
             (self.work / "runs" / lab / "run.json").write_text("{}")
             (self.work / "runs" / lab / "events.jsonl").write_text("")
         self.served, self.serve_ok, self.after_answer = [], True, None
-        self._serve, self._wait, self._call = record.serve_model, record.wait_for_index, record.call
-        record.serve_model = self.serve
+        self._serve, self._wait, self._call = (record.serve_as, record.serve_command), record.wait_for_index, record.call
+        record.serve_as, record.serve_command = self.serve, lambda a: "serve"
         record.call = self.answer
 
     def tearDown(self):
-        record.serve_model, record.wait_for_index, record.call = self._serve, self._wait, self._call
+        (record.serve_as, record.serve_command), record.wait_for_index, record.call = self._serve, self._wait, self._call
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def answer(self, words, env_file, capture=False):
@@ -15486,8 +15726,8 @@ class ReanswerServesKeptTest(unittest.TestCase):
             self.after_answer(d)
         return 0, ""
 
-    def serve(self, a, st, c, side):
-        self.served.append((c["id"], side))
+    def serve(self, a, st, side, who, tree):
+        self.served.append((who, side))
         return self.serve_ok or side == "baseline"
 
     def index_refuses(self, a, st):
@@ -15560,7 +15800,7 @@ class ReanswerServesKeptTest(unittest.TestCase):
         baseline check's run was then answered on the kept edits and its copy read as that run's answer.
         Now that run is not answered again: it sets the question aside."""
         record.wait_for_index = lambda a, st: None
-        record.serve_model = lambda a, st, c, side: self.served.append((c["id"], side)) or side == "candidate"
+        record.serve_as = lambda a, st, side, who, tree: self.served.append((who, side)) or side == "candidate"
         with contextlib.redirect_stderr(io.StringIO()) as err:
             record.reanswer_base(self.a, record.State.load(self.out), "q1", 1, "reworded")
         m = record.State.load(self.out)["rejudged"]

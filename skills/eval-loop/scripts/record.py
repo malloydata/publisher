@@ -229,7 +229,7 @@ import subprocess
 import sys
 import time
 import urllib.error
-from typing import Callable, Iterable
+from typing import Callable, Iterable, Iterator
 
 sys.dont_write_bytecode = True  # a package draft refuses binary files such as __pycache__
 HERE = pathlib.Path(__file__).resolve().parent
@@ -3985,9 +3985,9 @@ def owe_model(a, st: State, side: str, who: str, tree: str | None, what: str, ah
 def pay_owed(a, st: State, then: str) -> None:
     """At the start of a command that serves or measures, before it serves the model it wants: serve the
     model R owes (owe_model), or refuse. `then` names the command the refusal says to run again. The files
-    are written only over what the failed serve left, the owed model itself, or a model this run recorded;
-    anything else is an edit made since, which no tree of this run holds. With a serve command the files
-    are not what is served. Files that hold the owed model already are not taken as served: the server is
+    are written only over what the failed serve left, the owed model itself, a model this run recorded, or files
+    of those mixed (R was stopped between two of them); anything else is an edit made since, which no tree of this
+    run holds. With a serve command the files are not what is served. Files that hold the owed model already are not taken as served: the server is
     asked to read them (unconfirmed_write)."""
     old = {k: st[k] for k in ("kept_unserved", "serve_owed") if st.get(k)}
     if old:
@@ -4004,15 +4004,12 @@ def pay_owed(a, st: State, then: str) -> None:
         return
     what, tree = owed.get("what") or f"the model of {owed['id']}", owed.get("tree")
     now_tree = snapshot_tree(a)
-    recorded = {t for x in st.cands().values() for t in (x.get("cand_tree"), x.get("base_tree")) if t}
+    recorded = recorded_trees(st)
     left = {owed.get("files"), tree, (st.get("unconfirmed_write") or {}).get("tree")} - {None}
-    if now_tree and not serve_command(a) and not any(same_model(a, now_tree, t) for t in recorded | left):
+    if now_tree and not serve_command(a) and not any(same_model(a, now_tree, t) for t in recorded | left) \
+            and not half_written(a, now_tree, recorded | left):
         again = f"then {then} again: R serves that model first"
         back = put_back_by_hand(a, now_tree, tree) if tree else ""
-        if half_written(a, now_tree, left):
-            raise Refused(f"{what} is not served. R was stopped between two files, while it wrote one model over "
-                          f"another: each of the model's files is as R left it, but they are not all of one model "
-                          f"(git tree {now_tree[:12]}).", f"{back or 'make them one model'}, {again}")
         raise Refused(f"{what} is not served, and the model's files have changed since (git tree "
                       f"{now_tree[:12]}), so R will not write it over them.",
                       f"put aside the edit made since, so the files hold what R left"
@@ -4031,6 +4028,61 @@ def pay_owed(a, st: State, then: str) -> None:
     if owed["id"] and not owed.get("ahead"):
         event(a, st, owed["id"], "owed_served", reason=owed.get("debt") or "")
     print(f"# {what} is served now", file=sys.stderr)
+
+
+def recorded_trees(st: State) -> set[str]:
+    """Every model this run recorded: what its edits started from and made, and what its checks measured."""
+    return {t for x in [*st.cands().values(), *(st.get("checks") or {}).values()]
+            for t in (x.get("cand_tree"), x.get("base_tree"), x.get("tree")) if t}
+
+
+def serve_or_owe(a, st: State, side: str, who: str, tree: str | None, what: str) -> bool:
+    """Serve the model the run goes on from (serve_as), or owe it (owe_model). Owed before the first file is
+    written too, so a kill in between leaves the debt. True when served."""
+    owe_model(a, st, side, who, tree, what, ahead=True)
+    try:
+        served = serve_as(a, st, side, who, tree)
+    except (Refused, OSError) as exc:
+        print(f"# {exc}", file=sys.stderr)
+        served = False
+    if served:
+        st.pop("owed", None)
+        st.save()
+    else:
+        owe_model(a, st, side, who, tree, what)
+    return served
+
+
+@contextlib.contextmanager
+def model_put_back(a, st: State, side: str, who: str, what: str) -> Iterator[str | None]:
+    """R serves other models while this block runs. However it is left, the model's folder then holds exactly what
+    it held when the block began, a person's change included, and the server serves that. A killed run puts it back
+    at its next command (pay_owed). `side` and `who` are what a serve command is asked for."""
+    tree = snapshot_tree(a)
+    if not tree and not serve_command(a):
+        raise Refused("git cannot read the model's files, so R could not put them back after serving another model.",
+                      "fix git in the model's repository ([model] repo), then run the command again")
+    owe_model(a, st, side, who, tree, what, ahead=True)
+    try:
+        yield tree
+    finally:
+        try:
+            left, on_disk = (st.get("owed") or {}).get("files"), snapshot_tree(a)
+            if on_disk and not serve_command(a) and not half_written(a, on_disk, recorded_trees(st) | {left or tree, tree}):
+                meant = file_changes(a, on_disk, left or tree)
+                print(f"# changed while R had another model in the folder: {some_paths(sorted(meant))}. The folder is "
+                      f"put back to what it held before; what was written is {kept_texts(a, {p: x[0] for p, x in meant.items()})}",
+                      file=sys.stderr)
+        except (Refused, OSError) as exc:
+            print(f"# {exc}", file=sys.stderr)
+        serve_or_owe(a, st, side, who, tree, what)
+
+
+def kept_texts(a, held: dict[str, tuple[str, str]]) -> str:
+    """Where the run's folder keeps the text these files held: {path: (mode, blob)}."""
+    d = pathlib.Path(a.out).resolve() / model_text.DIR / "files"
+    return "; ".join(f"{p}: {d / blob}" for p, (mode, blob) in sorted(held.items())
+                     if mode != ABSENT and model_text.hold(pathlib.Path(a.out), model_repo(a), blob)) or "not kept"
 
 
 def half_written(a, now_tree: str, trees: set[str]) -> bool:
@@ -4059,19 +4111,10 @@ def owed_guard(st: State) -> None:
     """Before a measurement: nothing is measured while R owes a model. The command paid what it owed when
     it started (pay_owed), so a debt here is a serve that failed inside this command."""
     owed = st.get("owed")
-    if owed:
+    if owed and not owed.get("ahead"):  # ahead: R serves the model it measures now, and that one after it
         raise Refused(f"{owed.get('what') or 'a model the run goes on from'} is not served (a serve failed in this "
                       f"command: the line above says why), so a measurement now would measure another model.",
                       "fix what the line above names, then run the command again: it serves that model first")
-
-
-def serve_kept_edits(a, st: State, kept: dict) -> bool:
-    """Serve the kept edits (`kept`, the newest of them) again after R served the model before them to
-    answer questions on it, or owe them (owe_model). True when served."""
-    if serve_model(a, st, kept, "candidate"):
-        return True
-    owe_model(a, st, "candidate", kept["id"], kept.get("cand_tree"), f"the model with the kept edits ({kept['id']})")
-    return False
 
 
 def files_served(a, st: State, base: str, env: str, target: str) -> None:
@@ -6034,6 +6077,13 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
         words_ = measure_label(role, cand, p["n"], side, a.slice, confirm=bool(p.get("confirm")),
                                selection=p.get("selection") or "all")
         write_step(a, st, seq, "started", task, command=True, run_id=label, label=words_)
+        if model_repo(a):
+            # The exact model this check measures: what its reruns serve, whatever the files hold by then.
+            tree = snapshot_tree(a)
+            p.setdefault("tree", tree)
+            if role == "candidate" and str(cand) in st.cands() and tree:
+                record_tree(a, st, st.cands()[str(cand)])
+            st.save()
         rc = answer_run(a, st, words, run, seq, task, label, words_, "R measure again")
         if not (run / "run.json").is_file():
             if rc in (0, 3):
@@ -6206,10 +6256,13 @@ def held_edits(a, st: State) -> list[dict]:
         return []
     store = box_store.Store(a.out, st["target"], workflow_run_id=st.wf)
     rows = {r["candidate_id"]: r for r in stored_rows(a, "candidate")}
-    # The models an answer candidate made since: kept, dropped at its answer check, or open now.
+    # The models an answer candidate made since: kept, dropped or left undecided at its answer check, or open now.
     models = [(m, x, snapshot_tree(a) if x.get("last") == "open" else x.get("cand_tree")) for m, x in tried
               if not x.get("search") and (x.get("last") in (*KEPT_STATES, "open")
-                                          or x.get("last") == "dropped" and x.get("check"))]
+                                          or x.get("last") == "dropped" and x.get("check")
+                                          # Left undecided by an answer check that could be read: measured all the same.
+                                          or x.get("last") == "undecided" and (st["checks"].get(
+                                              str(x.get("check"))) or {}).get("verdict") == "VALID")]
     return [{"id": c["id"], "targets": list(c.get("targets") or []), "title": rows.get(c["id"], {}).get("title") or "",
              "what": rows.get(c["id"], {}).get("summary") or "", "kind": c.get("edit_kind") or "",
              "later": compare_box.moves(store.comparison(c["search"]["comparison"]), "lost"),
@@ -9892,14 +9945,15 @@ def finish_check(a, st: State, p: dict, verdict: str, failed: list[str], numbers
         "workflow_run_id": st.wf, "check_n": n, "role": role, "candidate_id": p.get("cid") or ""})
     st["checks"][str(n)] = {"role": role, "cand": cand, "verdict": verdict, "failed": list(failed),
                             "a": [r["label"] for r in p["a"]], "b": [r["label"] for r in p["b"]],
-                            "sliced": any(r.get("slice") for r in p["a"] + p["b"])}
+                            "sliced": any(r.get("slice") for r in p["a"] + p["b"]),
+                            **({"tree": p["tree"]} if p.get("tree") else {})}
     if role == "baseline" and verdict == "VALID":
         st["baseline_check"] = n
         # The baseline check of every question: what focus is built from, and
         # what the confirm check compares with.
         st["origin"] = {"check": n, "a": [r["label"] for r in p["a"]], "b": [r["label"] for r in p["b"]]}
     if p.get("confirm"):
-        st["confirm"] = {"check": n, "verdict": verdict, "cids": p["confirm"],
+        st["confirm"] = {"check": n, "verdict": verdict, "cids": p["confirm"], "tree": p.get("tree"),
                          "a": [r["label"] for r in p["a"]], "b": [r["label"] for r in p["b"]], "decided": None}
     elif role == "candidate" and str(cand) in st.cands():
         st.cands()[str(cand)]["check"] = n
@@ -10172,8 +10226,13 @@ def cmd_candidate(a) -> int:
     under = kept_quality(st)[-1][1] if kind == "quality" and kept_quality(st) else {}
     if under.get("reconfirm") and not under.get("cand_tree") and starts.get("base_tree"):
         # Opened on an edit put back to be confirmed again: this one's answer check measures that one too.
-        under["cand_tree"] = starts["base_tree"]
-        candidate_update(a, under["id"], tree=starts["base_tree"])
+        if getattr(a, "base_tree", None) or same_model(a, starts["base_tree"], under.get("reopened_tree") or ""):
+            record_reopened(a, st, under, starts["base_tree"])
+        else:
+            print(f"# {under['id']} was reopened, and the model's files changed after that and before this candidate "
+                  f"was opened. R cannot tell which change is whose, so it stores no text of {under['id']} alone, and "
+                  f"R undo cannot put that model back: keep a copy of it, or run its answer check first",
+                  file=sys.stderr)
     record_io.write(a.out, "candidate", cid, [{**base_row(st), "candidate_id": cid, "kind": kind, "n": n,
                                      "base_commit": starts.get("base_commit") or None,
                                      "base_tree": starts.get("base_tree") or None,
@@ -10621,6 +10680,19 @@ def answer_checks(st: State, coming: bool = False) -> int:
             + (1 if waiting else 0))
 
 
+def record_reopened(a, st: State, c: dict, tree: str | None) -> None:
+    """Record the text of an edit put back to be confirmed again: model tree `tree`. What it started from is that
+    tree without the files the edit changed (`edit_paths`), so a person's change to any other file is no part of it."""
+    if not tree:
+        return
+    base, paths = c.get("base_tree"), set(c.get("edit_paths") or [])
+    if base and paths and model_text.revive(pathlib.Path(a.out), model_repo(a), base):
+        base = tree_with(a, tree, {p: x[1] for p, x in file_changes(a, tree, base).items() if p in paths})
+    c.update(cand_tree=tree, base_tree=base)
+    st.save()
+    candidate_update(a, c["id"], tree=tree, base_tree=base)
+
+
 def reopen_to_confirm(a, st: State, c: dict) -> int:
     """Put back an edit a confirm check of several edits dropped
     (c["confirm_dropped"]): kept at its search check and not confirmed, so the
@@ -10648,9 +10720,16 @@ def reopen_to_confirm(a, st: State, c: dict) -> int:
     # The text recorded for it was measured with the edits under it, and those may be dropped: the confirm check
     # records what it measured (decide_confirm), from the model it now starts on. On its row too, for a resume.
     base = next((x["cand_tree"] for _, x in reversed(kept_quality(st)) if x.get("cand_tree")), st.get("start_tree"))
-    if c.pop("cand_tree", None):
+    old = c.pop("cand_tree", None)
+    if old:
+        out, repo = pathlib.Path(a.out), model_repo(a)
+        if repo and all(t and model_text.revive(out, repo, t) for t in (c.get("base_tree"), old)):
+            c["edit_paths"] = sorted(file_changes(a, c["base_tree"], old))
         candidate_update(a, c["id"], tree=None, **({"base_tree": base} if base else {}))
         c["base_tree"] = base or c.get("base_tree")
+        on_disk = snapshot_tree(a) if repo else None
+        if on_disk and base and not same_model(a, on_disk, base):
+            c["reopened_tree"] = on_disk  # the edit is in the files already: what a later candidate stands on
     c.update(last="kept", reconfirm=True)
     st["confirmed"] = [x for x in st.get("confirmed") or [] if x != c["id"]]
     if (st.get("confirm") or {}).get("decided"):
@@ -10659,8 +10738,8 @@ def reopen_to_confirm(a, st: State, c: dict) -> int:
     event(a, st, c["id"], "reopened", reason=clip("candidate_event", "reason", why))
     notes(a, c["id"], f"Reopened to be confirmed again without {', '.join(cd['with'])}: {why}.")
     st.save()
-    print(f"# {c['id']} reopened: kept{' at search' if c.get('selection') == 'search' else ''}, not confirmed. Put its edit in the model's files (alone, or "
-          f"with the others of its half reopened too) and reload, then its own answer check: R measure, R measure, "
+    print(f"# {c['id']} reopened: kept{' at search' if c.get('selection') == 'search' else ''}, not confirmed. Its edit goes in the model's files (alone, or "
+          f"with the others of its half reopened too), reloaded, before another candidate is opened, then its own answer check: R measure, R measure, "
           f"R check, R decide (answer check {paid} of at most {a.max_tries}).", file=sys.stderr)
     return 0
 
@@ -11248,18 +11327,18 @@ def cmd_decide(a) -> int:
                                         f". Next: {undo_words(a, st)}"), file=sys.stderr)
     if c.get("served_by_r"):
         # The next candidate starts from the base: the kept edit, the edits kept at search it stood on, or the
-        # base again.
-        if c["last"] != "kept" and sd is not None and sd["result"] != "dropped":
-            # The edits kept at search stand (kept, or not yet confirmed): the base is still them.
-            ok = serve_tree(a, st, c, c.get("base_tree"), covered[-1]["id"])
-            model = ("candidate", covered[-1]["id"], c.get("base_tree"))
+        # base again. Each is made of the folder as it is, so a change no edit made stays in it.
+        kept = c["last"] == "kept"
+        if kept:
+            side, who, tree = "candidate", c["id"], with_edit(a, c)
         else:
-            side = "candidate" if c["last"] == "kept" else "baseline"
-            ok = serve_model(a, st, c, side)
-            model = model_of(st, c, side)
-        if not ok:
-            # The model this serve tried, exactly, so the debt is paid with it whatever c is later.
-            owe_model(a, st, *model, f"the model the run goes on from after {c['id']} was decided")
+            side, who, want = model_before(st, c)
+            tree, _ = without_edits(a, st, want)
+        c["serving"] = ("candidate" if kept else "baseline") if serve_or_owe(
+            a, st, side, who, tree, f"the model the run goes on from after {c['id']} was decided") else "unknown"
+        st.save()
+    if c["last"] == "kept":
+        say_not_measured(a, c.get("cand_tree"), f"{c['id']}'s check")
     after_decision(a, st, c, read_result(result))
     return 0
 
@@ -11333,23 +11412,73 @@ def decide_covered(a, st: State, c: dict, covered: list[dict], sd: dict, r: dict
         print(f"# {confirm_split_words(st, together, lost)}", file=sys.stderr)
 
 
-def serve_tree(a, st: State, c: dict, tree: str | None, under: str) -> bool:
-    """Serve the model candidate c started from when that is the edits kept
-    at search, `under` the newest of them: the serve command is asked for it
-    as `candidate`, by its id; otherwise the recorded tree is written back."""
-    cmd = serve_command(a)
-    if cmd:
-        rc, _ = call(["sh", "-c", cmd.format(side="candidate", candidate=under, tree=tree or "")], a.env_file)
-        ok = rc == 0
-    else:
-        ok = bool(tree) and write_and_reload(a, st, tree)
-    if ok:
-        c["serving"] = "baseline"
-        st.save()
-        print(f"# serving the base of {c['id']}: the edits kept at search, up to {under}", file=sys.stderr)
-    else:
-        serving_unknown(st, c)
-    return ok
+def without_edits(a, st: State, want: str | None) -> tuple[str | None, list[str]]:
+    """The model's folder as it is now with this run's edits taken back out, to model tree `want`: that tree, and
+    each file both an edit and someone else changed. Those, and each file no edit changed, stay as they are, said."""
+    now_tree = snapshot_tree(a)
+    if not want or not now_tree or now_tree == want:
+        return want, []
+    out, repo = pathlib.Path(a.out), model_repo(a)
+    if not model_text.revive(out, repo, want):
+        return want, []  # write_tree says it has no text of it
+    plan = undo_plan(a, st, now_tree, want)
+    if plan["back"]:
+        print(f"# the edit is taken out of {some_paths(sorted(plan['back']))}. What was there is kept: "
+              f"{kept_texts(a, {p: plan['held'][p] for p in plan['back']})}", file=sys.stderr)
+    if plan["left"]:
+        print(f"# changed by no edit of this run, so left as it is: {some_paths(sorted(plan['left']))}", file=sys.stderr)
+    mixed = sorted(p for p in plan["unsure"] if p.endswith(MODEL_FILES))
+    if mixed:
+        print(f"# {some_paths(mixed)} holds an edit of this run that was not kept and a change somebody else made, so "
+              f"it is left as it is. Take the edit out by hand before the next candidate. Its text before the edit is "
+              f"{kept_texts(a, {p: plan['to'][p] for p in mixed})}", file=sys.stderr)
+    extra = sorted(set(plan["unsure"]) - set(mixed))
+    if extra:
+        print(f"# left where it is, since it is no model file and may not be the edit's: {some_paths(extra)}",
+              file=sys.stderr)
+    return tree_with(a, now_tree, {p: plan["to"][p] for p in plan["back"]}), mixed
+
+
+def with_edit(a, c: dict) -> str | None:
+    """The model's folder as it is now with candidate c's edit in it: as it is, unless the edit was taken out before
+    it was decided again. A file changed since by someone else stays as it is (say_not_measured names it)."""
+    now_tree, base, cand = snapshot_tree(a), c.get("base_tree"), c.get("cand_tree")
+    if not now_tree or not base or not cand or \
+            not all(model_text.revive(pathlib.Path(a.out), model_repo(a), t) for t in (base, cand)):
+        return cand
+    edit, missing = file_changes(a, base, cand), file_changes(a, now_tree, cand)
+    put = {p: after for p, (before, after) in edit.items() if p in missing and missing[p][0] == before}
+    return tree_with(a, now_tree, put) if put else now_tree
+
+
+def tree_with(a, tree: str, files: dict[str, tuple[str, str]]) -> str:
+    """The model tree `tree` with these files as given ({path from the repository's root: (mode, blob)}), kept in
+    the run's folder like every tree R names."""
+    import tempfile
+    repo = model_repo(a)
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {**os.environ, "GIT_INDEX_FILE": str(pathlib.Path(tmp) / "index")}
+        lines = [f"{mode} {blob}\t{p}\0" for p, (mode, blob) in sorted(files.items(), key=lambda x: x[1][0] != ABSENT)]
+        ok = git(repo, "read-tree", tree, env=env) is not None and subprocess.run(
+            ["git", "-C", str(repo), "update-index", "-z", "--replace", "--index-info"],
+            input="".join(lines).encode("utf-8", "surrogateescape"), capture_output=True, env=env).returncode == 0
+        made = (git(repo, "write-tree", "--missing-ok", env=env) or "").strip() if ok else ""
+    if not made:
+        raise Refused(f"git cannot make the model tree with {some_paths(sorted(files))} put back.",
+                      "check git in the model's repository, then run it again")
+    model_text.keep(pathlib.Path(a.out), repo, made, model_paths(a, repo))
+    return made
+
+
+def say_not_measured(a, measured: str | None, what: str) -> None:
+    """Say which files of the model's folder are not as `what` measured them (model tree `measured`)."""
+    now_tree = snapshot_tree(a) if measured and model_repo(a) else None
+    if not now_tree or same_model(a, now_tree, measured) or \
+            not model_text.revive(pathlib.Path(a.out), model_repo(a), measured):
+        return
+    print(f"# the model left in place is not the one {what} measured: "
+          f"{some_paths(sorted(file_changes(a, measured, now_tree)))} changed since, and nothing measured that change",
+          file=sys.stderr)
 
 
 def serving_unknown(st: State, c: dict) -> None:
@@ -11362,15 +11491,31 @@ def serving_unknown(st: State, c: dict) -> None:
 
 def serve_before(a, st: State, c: dict) -> bool:
     """Serve the model candidate c's edit was made on, to undo an edit that was not kept. While the kept
-    edit c stood on is still kept, that is its model: the edits kept at search, confirmed or not. `baseline`
-    of c is not that model for such a candidate: its base runs measured the model before the edits kept at
-    search (base_candidate_of), which is what a rerun on its base needs and not what the next candidate
-    starts from. With no kept edit beneath it, it is `baseline`, and one R already serves is left."""
-    under = next((x for x in st.cands().values() if x["id"] == c.get("base_candidate")
-                  and x.get("last") in KEPT_STATES), None)
-    if under and under is not base_candidate_of(st, c):
-        return serve_tree(a, st, c, c.get("base_tree"), under["id"])
-    return c.get("serving") == "baseline" or serve_model(a, st, c, "baseline")
+    edit c stood on is still kept, that is its model (model_before). A change nobody of this run made stays in
+    the files (without_edits). False too when a file holds both the edit and such a change. One R already serves
+    is left."""
+    if c.get("serving") == "baseline":
+        return True
+    side, who, want = model_before(st, c)
+    tree, mixed = without_edits(a, st, want)
+    if not serve_as(a, st, side, who, tree):
+        serving_unknown(st, c)
+        return False
+    c["serving"] = "unknown" if mixed else "baseline"
+    st.save()
+    print(f"# serving the model before {c['id']}", file=sys.stderr)
+    return not mixed
+
+
+def model_before(st: State, c: dict) -> tuple[str, str, str | None]:
+    """The model candidate c's edit was made on, as serve_as takes it: the newest edit beneath it that is still kept,
+    confirmed or not, or the model before any edit of this run. Edits beneath it dropped with it are out too. This
+    is what the next candidate starts from, not what c's base runs measured (model_of)."""
+    by_id, x = {y["id"]: y for y in st.cands().values()}, c
+    while (under := by_id.get(x.get("base_candidate"))) and under.get("last") not in KEPT_STATES:
+        x = under
+    return ("candidate", under["id"], x.get("base_tree") or under.get("cand_tree")) if under else \
+        ("baseline", c["id"], x.get("base_tree"))
 
 
 def held_goldens(r: dict) -> list[str]:
@@ -11434,6 +11579,10 @@ def repair_held(a, cid: str) -> None:
 # the tree R recorded for that side into the repo (watch mode reloads them)
 # and asking the model server to reload. Otherwise it asks the conductor.
 
+# The end of the name of a model file R is still writing (write_tree). It is no part of the model.
+PART = ".r-part"
+
+
 def snapshot_tree(a) -> str | None:
     """The git tree of the model's files as they are now, through a scratch
     index (the repo's own index is never touched). None with no repo. Its
@@ -11446,7 +11595,7 @@ def snapshot_tree(a) -> str | None:
     with tempfile.TemporaryDirectory() as tmp:
         env = {**os.environ, "GIT_INDEX_FILE": str(pathlib.Path(tmp) / "index")}
         if git(repo, "read-tree", "HEAD", env=env) is None or \
-                git(repo, "add", "-A", "--", *model_paths(a, repo), env=env) is None:
+                git(repo, "add", "-A", "--", *model_paths(a, repo), f":(exclude,glob)**/*{PART}", env=env) is None:
             return None
         tree = (git(repo, "write-tree", env=env) or "").strip() or None
     if tree and getattr(a, "out", None):
@@ -11503,7 +11652,8 @@ def in_the_way(root: pathlib.Path, now: dict[str, tuple[str, str]], want: dict[s
 def write_tree(a, tree: str, only: Iterable[str] | None = None) -> bool:
     """Make the model's files those of `tree`: each file that differs is
     written from it, each it lacks removed; with `only`, just those paths, each
-    said as it is written or removed. The set inside the repo is left
+    said as it is written or removed. Every file is written whole beside its place first and then moved there, so a
+    full disk stops it with no file cut short. The set inside the repo is left
     alone. The text is the one kept in the run's folder (model_text.py), and
     git's for a file whose text is not kept there, which is said. Returns
     False when neither has it, or the files do not hold that text after."""
@@ -11511,6 +11661,10 @@ def write_tree(a, tree: str, only: Iterable[str] | None = None) -> bool:
     now_tree = snapshot_tree(a)
     if not repo or not now_tree:
         return False
+    # What a killed write left beside the files.
+    for left in (git(repo, "ls-files", "-o", "-z", "--", f":(glob)**/.*{PART}") or "").split("\0"):
+        if left:
+            (repo / left).unlink(missing_ok=True)
     out = pathlib.Path(a.out)
     if not model_text.revive(out, repo, tree):
         print(f"# neither the run's folder ({out / model_text.DIR}) nor git has model tree {tree[:12]}",
@@ -11554,6 +11708,36 @@ def write_tree(a, tree: str, only: Iterable[str] | None = None) -> bool:
               f"R holds no text of it. Move it, then run this again", file=sys.stderr)
         return False
 
+    parts: dict[str, pathlib.Path] = {}
+    try:
+        for mode, path in changes:
+            if path not in bodies:
+                continue
+            d = next(d for d in (root / path).parents if d.is_dir())
+            f = parts[path] = d / f".{len(parts)}.{os.getpid()}{PART}"
+            if mode == "120000":
+                f.unlink(missing_ok=True)
+                os.symlink(os.fsdecode(bodies[path]), f)
+                continue
+            f.write_bytes(bodies[path])
+            old = root / path
+            was = old.stat().st_mode if old.is_file() and not old.is_symlink() else f.stat().st_mode
+            f.chmod(was | 0o111 if mode == "100755" else was & ~0o111)
+        put_in_place(root, changes, parts, paths is not None)
+    except OSError as exc:
+        print(f"# the model's files could not be written: {exc.strerror or exc}"
+              + (f" ({exc.filename})" if exc.filename else "") + ". No file is cut short. Fix that (free space on the "
+              f"disk, say), then run this again", file=sys.stderr)
+        return False
+    finally:
+        for f in parts.values():
+            f.unlink(missing_ok=True)
+    now_tree = snapshot_tree(a)
+    return bool(now_tree) and not any(paths is None or p in paths for p in file_changes(a, now_tree, tree))
+
+
+def put_in_place(root: pathlib.Path, changes: list[tuple[str, str]], parts: dict[str, pathlib.Path], say: bool) -> None:
+    """Remove each file of `changes` ((mode, path)) with no new text in `parts`, and move the others there."""
     def prune(d: pathlib.Path) -> None:
         """Remove `d` and each parent left empty, up to the repository's root."""
         while d != root and d.is_dir() and not d.is_symlink() and not any(d.iterdir()):
@@ -11565,29 +11749,21 @@ def write_tree(a, tree: str, only: Iterable[str] | None = None) -> bool:
     for mode, path in sorted(changes, key=lambda c: -c[1].count("/")):
         f = root / path
         if f.is_symlink() or mode == "120000":
-            # Never written through: a link left in a file's place would
-            # write the file it points at, wherever that is.
             f.unlink(missing_ok=True)
-        if path not in bodies:
+        if path not in parts:
             f.unlink(missing_ok=True)
             prune(f.parent)
-            if paths is not None:
+            if say:
                 print(f"# removed {path}", file=sys.stderr)
     for mode, path in changes:
-        if path not in bodies:
+        if path not in parts:
             continue
         f = root / path
         prune(f)  # a folder the removals emptied, where this file goes
         f.parent.mkdir(parents=True, exist_ok=True)
-        if mode == "120000":
-            os.symlink(os.fsdecode(bodies[path]), f)
-        else:
-            f.write_bytes(bodies[path])
-            f.chmod(f.stat().st_mode | 0o111 if mode == "100755" else f.stat().st_mode & ~0o111)
-        if paths is not None:
+        os.replace(parts[path], f)
+        if say:
             print(f"# wrote {path}", file=sys.stderr)
-    now_tree = snapshot_tree(a)
-    return bool(now_tree) and not any(paths is None or p in paths for p in file_changes(a, now_tree, tree))
 
 
 # How long R waits for a watching server to take up files R wrote, and between two looks.
@@ -11932,10 +12108,10 @@ def serve_command(a) -> str | None:
         return None
 
 
-def record_tree(a, st: State, c: dict) -> str | None:
-    """Record candidate c's own model files as they are now, as a git tree: in the state, and on its row
-    (`tree`), so a resume still has the edit when the files hold something else. Returns the tree."""
-    c["cand_tree"] = snapshot_tree(a)
+def record_tree(a, st: State, c: dict, tree: str | None = None) -> str | None:
+    """Record candidate c's own model files as they are now (or as model tree `tree`), as a git tree: in the state,
+    and on its row (`tree`), so a resume still has the edit when the files hold something else. Returns the tree."""
+    c["cand_tree"] = tree or snapshot_tree(a)
     st.save()
     if c.get("cand_tree") and c.get("id"):
         candidate_update(a, c["id"], tree=c["cand_tree"])
@@ -11967,8 +12143,11 @@ def model_of(st: State, c: dict, side: str) -> tuple[str, str, str | None]:
     """The model serve_model serves for candidate c's `side`, as serve_as takes it: the serve command's side,
     the candidate it is asked for, and the git tree written back without one."""
     under = base_candidate_of(st, c) if side == "baseline" and c.get("id") else None
+    measured = measured_tree(st, c.get("baseline_check"))  # its base runs' own model
     if side == "candidate":
         tree = c.get("cand_tree")
+    elif measured:
+        tree = measured
     elif under:
         tree = under.get("cand_tree") or c.get("base_tree")
     else:  # the model before any edit of this workflow run: where its first candidate started
@@ -11982,6 +12161,9 @@ def serve_as(a, st: State, side: str, who: str, tree: str | None) -> bool:
     `tree`); with no command, the tree is written back to the model's files and the target reloaded.
     False when neither can."""
     cmd = serve_command(a)
+    if (st.get("owed") or {}).get("ahead"):
+        st["owed"]["files"] = tree  # what a kill from here on leaves in the files
+        st.save()
     if cmd:
         rc, _ = call(["sh", "-c", cmd.format(side=side, candidate=who, tree=tree or "")], a.env_file)
         ok = rc == 0
@@ -11994,17 +12176,20 @@ def serve_as(a, st: State, side: str, who: str, tree: str | None) -> bool:
     return ok
 
 
-def serve_for_confirm(a, st: State, side: str, top: dict) -> bool:
-    """Serve a model a confirm check's reruns need. `baseline`: the model its baseline check measured, which
-    is the model before any edit of this workflow run, or the newest edit an earlier confirm check kept
-    (origin_candidate). `candidate`: the kept edits it measured, back again (`top`, the newest of them)."""
-    if side == "candidate":
-        return serve_as(a, st, "candidate", top["id"], top.get("cand_tree"))
-    under = origin_candidate(st)
+def origin_model(st: State) -> tuple[str, str, str | None]:
+    """The model the baseline check of every question measured, as serve_as takes it: the model before any edit of
+    this workflow run, or the newest edit an earlier confirm check kept (origin_candidate). Its text is the one
+    that check recorded, whatever became of the files since."""
+    under, tree = origin_candidate(st), measured_tree(st, (st.get("origin") or {}).get("check"))
     if under:
-        return serve_as(a, st, "candidate", under["id"], under.get("cand_tree"))
+        return "candidate", under["id"], tree or under.get("cand_tree")
     first = min(st.cands().items(), key=lambda kv: int(kv[0]), default=(None, {}))[1]
-    return serve_as(a, st, "baseline", first.get("id") or "", first.get("base_tree"))
+    return "baseline", first.get("id") or "", tree or first.get("base_tree")
+
+
+def measured_tree(st: State, check: object) -> str | None:
+    """The model tree check number `check` measured, where its runs recorded one."""
+    return ((st.get("checks") or {}).get(str(check)) or {}).get("tree")
 
 
 def confirm_rerun_label(wf: str, check: int, round_: int, i: int, taken: set[str] = frozenset()) -> str:
@@ -12024,7 +12209,7 @@ def confirm_reruns(a, st: State, cf: dict, kept: list[dict], want: dict[str, int
     few tries before to call them stable passes (decide_rules.confirm_quality's `rerun`). Each is tried
     again on the base, the model the confirm check's baseline check measured, as R decide reruns a
     candidate's unsure questions (decide_rules.rerun_plan), inside the run's budget. R serves the base,
-    runs them and serves the kept edits again. Their runs are added to `cf["reruns"]`, which the next
+    runs them and puts the folder back as it was (model_put_back). Their runs are added to `cf["reruns"]`, which the next
     decide reads with the baseline check's. False when R cannot serve a model itself here; nothing is run.
 
     Only ids and counts are printed: the questions are held out, and their answers stay in the run
@@ -12036,19 +12221,14 @@ def confirm_reruns(a, st: State, cf: dict, kept: list[dict], want: dict[str, int
     top = kept[-1]
     budget_refusal(a, st, sum(len(qs) for qs in plan) * answer_cost(a),
                    f"the reruns confirm check {cf['check']} needs")
-    if not top.get("cand_tree"):
-        record_tree(a, st, top)  # the kept edits as they are now, to serve again afterwards: on its row too
-    if not serve_for_confirm(a, st, "baseline", top):
-        # R may have written the model before the edits already: the kept edits are served again, or R owes
-        # them and nothing is measured until they are.
-        if not serve_for_confirm(a, st, "candidate", top):
-            owe_model(a, st, "candidate", top["id"], top.get("cand_tree"),
-                      f"the model with the kept edits ({top['id']})")
+    if not serve_command(a) and not model_repo(a):
         return False
-    print(f"# confirm check {cf['check']}: rerunning {len(want)} held-out question(s) on the model before the "
-          f"edits, round {round_} of {MAX_RERUN_ROUNDS} ({len(plan)} run(s)); R serves each model.", file=sys.stderr)
     task = st.task()
-    try:
+    with model_put_back(a, st, "candidate", top["id"], f"the model with the kept edits ({top['id']})"):
+        if not serve_as(a, st, *origin_model(st)):
+            return False
+        print(f"# confirm check {cf['check']}: rerunning {len(want)} held-out question(s) on the model before the "
+              f"edits, round {round_} of {MAX_RERUN_ROUNDS} ({len(plan)} run(s)); R serves each model.", file=sys.stderr)
         for i, qs in enumerate(plan, 1):
             served_guards(a, st, "rerun")
             search_ready(a, st)
@@ -12080,12 +12260,6 @@ def confirm_reruns(a, st: State, cf: dict, kept: list[dict], want: dict[str, int
                               "R decide again when the cause is cleared: it runs the round again")
             cf.setdefault("reruns", []).append(label)
             st.save()
-    finally:
-        # Whatever happened, the model the run goes on from is the kept edits.
-        if not serve_for_confirm(a, st, "candidate", top):
-            # The next command that serves or measures serves them first, or refuses.
-            owe_model(a, st, "candidate", top["id"], top.get("cand_tree"),
-                      f"the model with the kept edits ({top['id']})")
     cf["rounds"] = round_
     st.save()
     return True
@@ -12099,6 +12273,36 @@ def fill_reruns(a, st: State, n: int, c: dict) -> bool:
     est = sum(len(qs) for side in ("candidate", "baseline") if plan.get(side)
               for qs in ((plan.get("tries") or {}).get(side) or [plan[side]] * RERUNS)) * answer_cost(a)
     budget_refusal(a, st, est, f"the {c['id']} reruns the keep rule asks for")
+    if not next_rerun(c):
+        return True
+    if not serve_command(a) and not model_repo(a):
+        return serve_and_rerun(a, st, c)
+    out = c.get("serving") == "baseline"  # reopened, and its edit is still out of the folder
+    side, who = model_before(st, c)[:2] if out else ("candidate", c["id"])
+    say_base_differs(a, c, model_of(st, c, "baseline")[2])
+    with model_put_back(a, st, side, who, f"the model as it was before {c['id']}'s reruns"):
+        c["serving"] = "unknown"  # each side is served for its reruns, whatever the folder holds now
+        try:
+            return serve_and_rerun(a, st, c)
+        finally:
+            c["serving"] = "baseline" if out else "candidate"
+            st.save()
+
+
+def say_base_differs(a, c: dict, measured: str | None) -> None:
+    """Say which files of the model c's edit was made on are not as its base runs measured them (`measured`): the
+    comparison counts those changes as c's."""
+    base = c.get("base_tree")
+    if not model_repo(a) or not base or same_model(a, base, measured) or \
+            not all(t and model_text.revive(pathlib.Path(a.out), model_repo(a), t) for t in (base, measured)):
+        return
+    print(f"# {c['id']} was opened on a model that differs from the one its base runs measured in "
+          f"{some_paths(sorted(file_changes(a, measured, base)))}: the reruns compare with the model those runs "
+          f"measured, so that change is judged with {c['id']}'s edit", file=sys.stderr)
+
+
+def serve_and_rerun(a, st: State, c: dict) -> bool:
+    """fill_reruns' runs, each on its own model."""
     while True:
         nxt = next_rerun(c)
         if not nxt:
@@ -12475,7 +12679,8 @@ def decide_confirm(a, st: State, cf: dict) -> int:
                       "compares with.", "R begin --resume <W> --rows <dir>")
     kept = [c for _, c in kept_quality(st) if c["id"] in cf["cids"]]
     if kept and kept[-1].get("reconfirm") and not kept[-1].get("cand_tree") and model_repo(a):
-        record_tree(a, st, kept[-1])  # what this check measured, whatever it decides (reopen_to_confirm)
+        # What this check measured, whatever it decides (reopen_to_confirm).
+        record_reopened(a, st, kept[-1], cf.get("tree") or snapshot_tree(a))
     targets = sorted({t for c in kept for t in c.get("targets") or []})
     base_dirs = [str(need_dir(run_dir(a, lab), "Run"))
                  for lab in rejudged(st, origin["a"] + origin["b"] + list(cf.get("reruns") or []))]
@@ -12547,6 +12752,7 @@ def decide_confirm(a, st: State, cf: dict) -> int:
         print(f"# confirm check {cf['check']}: the kept edits together are kept on every question against the "
               f"baseline check{': ' + why if why else ''} (gained {len(sc.get('gained') or [])}, lost "
               f"{len(sc.get('lost') or [])}, net {sc.get('net', 0):+d}). {report}", file=sys.stderr)
+        say_not_measured(a, cf.get("tree"), f"confirm check {cf['check']}")
     if cf["decided"] == "kept":  # a dropped edit is not confirmed: optimize.unconfirmed_edits puts the model back
         st["confirmed"] = sorted(set(st.get("confirmed") or []) | set(cf["cids"]))
     if st.get("search"):
@@ -12557,7 +12763,7 @@ def decide_confirm(a, st: State, cf: dict) -> int:
             # the model's files now, recorded as that edit's tree so R can serve it again.
             top = kept[-1] if kept else {}
             if top and not top.get("cand_tree"):
-                record_tree(a, st, top)
+                record_tree(a, st, top, cf.get("tree"))
             st["origin"] = {"check": cf["check"], "a": list(cf["a"]), "b": list(cf["b"]), "candidate": top.get("id", "")}
             st["baseline_check"], st["base_labels"] = cf["check"], list(cf["a"]) + list(cf["b"])
         else:
@@ -12604,6 +12810,7 @@ def confirm_undecided(a, st: State, cf: dict, kept: list[dict], d: dict) -> int:
     print(f"# confirm check {cf['check']}: undecided: {why} ({d['detail']}). The kept edits "
           f"({', '.join(ids)}) are neither confirmed nor dropped, and nothing goes in a pull request on this "
           f"check. Next: {nxt}.", file=sys.stderr)
+    say_not_measured(a, cf.get("tree"), f"confirm check {cf['check']}")
     return 0
 
 
@@ -12762,8 +12969,8 @@ def cmd_undo(a) -> int:
                       f"held-out one), and R undo would write over or remove it.",
                       "copy it elsewhere and put its old text back by hand (or remove it), then R undo again")
     if paths:
-        print(f"# what these {len(paths)} file(s) held is kept in the run's folder, as model tree {had[:12]}",
-              file=sys.stderr)
+        print(f"# what these {len(paths)} file(s) held is kept in the run's folder, as model tree {had[:12]}: "
+              f"{kept_texts(a, {p: held[p] for p in paths})}", file=sys.stderr)
     elif not plan["unsure"] and not plan["left"]:
         print(f"# the model's files hold {what} already", file=sys.stderr)
     # The files are what the next edit starts from, whoever serves the model.
@@ -12771,8 +12978,8 @@ def cmd_undo(a) -> int:
     last = next((c for _, c in sorted(st.cands().items(), key=lambda x: -int(x[0])) if c.get("last") not in KEPT_STATES),
                 None)
     if ok and serve_command(a) and last:
-        last.pop("serving", None)
-        ok = serve_before(a, st, last)
+        side, who, _ = model_before(st, last)
+        ok = serve_as(a, st, side, who, snapshot_tree(a))
     if not ok:
         raise Refused(f"the model is not back to {what} (the line above says why).",
                       "fix what the line above names, then R undo again")
@@ -13426,7 +13633,7 @@ def routes_before_baseline(a, st: State, started: float) -> bool:
     # One the model defines now, on this check or an earlier one that did not get to confirm it.
     defined = [q for q, c in golden_routes.cases_by_qid(a.set_dir).items()
                if golden_rules.status_of(c.get("golden")) == "provisional"
-               and ((c["golden"] or {}).get("repair") or {}).get("act") == "defined"] if res["model"] else []
+               and ((c.get("golden") or {}).get("repair") or {}).get("act") == "defined"] if res["model"] else []
     if defined and confirm_goldens(a, st, defined, started,
                                    reserve_usd=count_lines(a.set_dir / "cases.jsonl") * answer_cost(a)):
         print("# exit 3: too little of this turn is left to have the goldens the model now defines confirmed before "
@@ -14947,21 +15154,18 @@ def reanswer_base(a, st: State, qid: str, k: int, reason: str) -> None:
     now_ = set(rejudged(st, st.get("base_labels") or (bck.get("a") or []) + (bck.get("b") or [])))
     labels = list(dict.fromkeys(rejudged(st, base_labels_now(st))))
     labels.sort(key=lambda lab: lab not in now_)  # the served model's runs first
-    back = origin = None
+    origin, asked = None, False
     ready = False  # whether the index of the model served now was read (search_ready)
     moved: list[str] = []
-    try:
+    with contextlib.ExitStack() as put_back:  # the folder as it is now, once another model was served
         for lab in labels:
             src = run_dir(a, lab)
             if not (src / "run.json").is_file():
                 continue
-            if lab not in now_ and origin is None:
-                got = serve_origin_model(a, st)
-                origin, back = got is not False, got or None
-                # A model R served is read again; `back` is held before the read, so a refused index
-                # still serves the kept edits again below.
-                ready = ready and not back
-            if lab not in now_ and not origin:
+            if lab not in now_ and not asked:
+                asked, origin = True, serve_origin_model(a, st, put_back)
+                ready = ready and not origin  # a model R served is read again
+            if lab not in now_ and origin is False:
                 # Its answer would come from another model and be read as this run's.
                 print(f"# {lab}: {qid} not answered again: the model it measured could not be served; that run "
                       f"sets the question aside", file=sys.stderr)
@@ -15005,13 +15209,6 @@ def reanswer_base(a, st: State, qid: str, k: int, reason: str) -> None:
                 shutil.copytree(t / "artifacts" / qid, dst / "artifacts" / qid)
             m[lab] = new
             done += 1
-    finally:
-        # R repair refuses a reworded question while a candidate is open, so the model served before the
-        # answers is the kept edits.
-        if back:
-            # Every measurement from here would measure the model before the kept edits: R owes them until
-            # they are served again.
-            serve_kept_edits(a, st, back)
     map_copies(a, st, m, [qid])
     st.setdefault("repairs", []).append({"qid": qid, "changed": "question", "reason": reason, "at": now(),
                                          "base_runs": done})
@@ -15025,49 +15222,25 @@ def reanswer_base(a, st: State, qid: str, k: int, reason: str) -> None:
                       "measurement; nothing needs running again for this repair")
 
 
-def serve_origin_model(a, st: State) -> dict | bool | None:
-    """Serve the model the baseline check of every question measured: the
-    base of this run's first candidate, or, once a confirm check kept the
-    search edits, those edits (origin_candidate). Returns the kept candidate whose
-    edits to serve again afterwards; None when R cannot serve models itself
-    here, and the runs are then answered on the model served now (said);
-    False when R tried to serve it and could not, and the runs are not
-    answered (their answers would come from another model). The caller
-    waits for the index after holding what it returns."""
-    first = min(st.cands().items(), key=lambda kv: int(kv[0]), default=(None, None))[1]
+def serve_origin_model(a, st: State, put_back: contextlib.ExitStack) -> bool | None:
+    """Serve the model the baseline check of every question measured (origin_model). `put_back` puts the folder
+    back as it was when it is left (model_put_back). True when R served it; None when the runs are answered on the
+    model served now: it is that model, or R cannot serve models itself here (said); False when R tried and could
+    not, and the runs are not answered, since their answers would come from another model."""
     kept = next((c for c in st.cands().values() if c["id"] == st.get("base_candidate")), None)
     under = origin_candidate(st)
     if under and kept and under["id"] == kept["id"]:
-        return {}  # the baseline check of every question measured the kept edits served now
-    if under and kept:
-        # After a confirm check kept the search edits, the baseline check measured them.
-        if not kept.get("cand_tree"):
-            record_tree(a, st, kept)
-            st.save()
-        if not serve_model(a, st, under, "candidate"):
-            print(f"# the kept edits the baseline check measured ({under['id']}) could not be served: its runs "
-                  f"do not answer the reworded question", file=sys.stderr)
-            return put_kept_back(a, st, kept)
-        return kept
-    if not first or not kept or not first.get("base_tree"):
+        return None  # the baseline check of every question measured the kept edits served now
+    side, who, tree = origin_model(st)
+    if not kept or not (serve_command(a) or (model_repo(a) and tree)):
         print("# the baseline check measured the model before the kept edits, and R cannot serve it here: "
               "its runs answer the reworded question on the model served now", file=sys.stderr)
         return None
-    if not kept.get("cand_tree"):
-        record_tree(a, st, kept)  # the model served now: the kept edits
-        st.save()
-    if not serve_model(a, st, {"id": first["id"], "base_tree": first["base_tree"]}, "baseline"):
-        print("# the model before the kept edits could not be served: the baseline check's runs do not answer "
-              "the reworded question", file=sys.stderr)
-        return put_kept_back(a, st, kept)
-    return kept
-
-
-def put_kept_back(a, st: State, kept: dict) -> bool:
-    """After a model before the kept edits could not be served, R may have written its files already: the
-    kept edits are served again now, or, when they cannot be, R owes them (serve_kept_edits). Returns False:
-    the model asked for was not served."""
-    serve_kept_edits(a, st, kept)
+    put_back.enter_context(model_put_back(a, st, "candidate", kept["id"], f"the model with the kept edits ({kept['id']})"))
+    if serve_as(a, st, side, who, tree):
+        return True
+    print("# the model the baseline check measured could not be served: its runs do not answer the reworded question",
+          file=sys.stderr)
     return False
 
 
