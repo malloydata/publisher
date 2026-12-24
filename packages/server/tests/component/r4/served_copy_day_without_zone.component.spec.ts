@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * R4 for stored days in a package that sets no `timezone:`. Every day in it
- * is cut in UTC, so a dimension that chooses between two stored days, by an
- * expression the time zone checks read or by one they do not, is answered
- * from the table. The same package with one zone everywhere is too, where
- * they read the expression.
+ * R4 for stored days in a package that sets no `timezone:`, or one zone
+ * everywhere. Every day in it is cut in that zone, so a dimension that chooses
+ * between two stored days, by an expression the time zone checks read or by
+ * one they do not, is answered from the table. A reader in another zone is
+ * live, and so is an expression they do not read over days of two zones.
  */
 
 import { afterAll, describe, expect, it } from "bun:test";
@@ -43,7 +43,11 @@ const CHOSEN = {
    "a pick by two conditions": "pick x when id > 1 and x is not null else y",
    "a coalesce": "y ?? x",
 };
-const UNREAD = { "a function": "greatest(x, y)" };
+/** By a function, which the time zone checks do not read. */
+const UNREAD = {
+   "a function": "greatest(x, y)",
+   "a pick by a function": "pick x when upper('a') = 'A' else y",
+};
 
 describe("R4: a choice between two stored days", () => {
    const run = async (chosen: string, tz: string, zones: string[]) => {
@@ -74,10 +78,44 @@ describe("R4: a choice between two stored days", () => {
          run(chosen, "", ["", "timezone: 'UTC'"]));
    }
    for (const zone of ["UTC", "Europe/Paris"]) {
-      for (const [name, chosen] of Object.entries(CHOSEN)) {
+      for (const [name, chosen] of Object.entries({ ...CHOSEN, ...UNREAD })) {
          const tz = `timezone: '${zone}'`;
          it(`${name}, ${zone} everywhere: from the table`, () =>
             run(chosen, tz, [tz]));
       }
    }
+
+   it("a function over days of two zones, or read in another: live", async () => {
+      const fixture = await buildScenario({
+         files: {
+            "m.malloy": `source: raw is duckdb.sql("SELECT * FROM ev") extend { primary_key: id }
+source: p is raw -> { timezone: 'Europe/Paris'; group_by: id, x is a.day } extend { primary_key: id }
+source: t is raw -> { timezone: 'Asia/Tokyo'; group_by: id, x is a.day } extend { primary_key: id }
+#(materialize) name="one_t"
+source: one is p extend { dimension: z is greatest(x, x) }
+#(materialize) name="two_t" inline=["t"]
+source: two is p extend { join_one: t on id = t.id dimension: z is greatest(x, t.x) }
+`,
+         },
+         seedSql,
+         materialize: true,
+      });
+      const PARIS = "timezone: 'Europe/Paris'";
+      for (const [source, zone, via] of [
+         ["one", PARIS, "served_copy"],
+         ["one", "", undefined],
+         ["one", "timezone: 'Asia/Tokyo'", undefined],
+         ["two", PARIS, undefined],
+         ["two", "", undefined],
+         ["two", "timezone: 'Asia/Tokyo'", undefined],
+      ] as const) {
+         const malloy = `run: ${source} -> { ${zone} group_by: id, v is z }`;
+         const run = await fixture.run({ name: malloy, malloy });
+         expect([
+            malloy,
+            strictRowDifference(run.live, run.served),
+            run.servedVia,
+         ]).toEqual([malloy, undefined, via]);
+      }
+   });
 });

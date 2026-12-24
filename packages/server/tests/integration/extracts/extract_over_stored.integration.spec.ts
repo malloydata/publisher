@@ -497,6 +497,27 @@ query: e_uc_extract is chosen -> { group_by: id, order_day }
 source: e_uc is credible.table('e_uc') extend { measure: n is count() }
 `,
    },
+   ...Object.fromEntries(
+      (["UTC", "Europe/Paris"] as const).map((zone, i) => [
+         `one_zone_${i}`,
+         {
+            text: `${H}source: d is pg.table('public.orders') -> { timezone: '${zone}'; group_by: id, day_x is updated_at.day } extend { primary_key: id }
+#(materialize)
+source: chosen is d extend { timezone: '${zone}' dimension: order_day is pick day_x when lower('A') = 'a' else null }
+#(materialize)
+source: greater is d extend { dimension: order_day is greatest(day_x, day_x) }
+
+#(extract) into="credible.e_oz${i}" freshness.window="1h"
+query: e_oz${i}_extract is chosen -> { timezone: '${zone}'; group_by: id, order_day }
+#(extract) into="credible.e_og${i}" freshness.window="1h"
+query: e_og${i}_extract is greater -> { timezone: '${zone}'; group_by: id, order_day }
+
+source: e_oz${i} is credible.table('e_oz${i}') extend { measure: n is count() }
+source: e_og${i} is credible.table('e_og${i}') extend { measure: n is count() }
+`,
+         },
+      ]),
+   ),
    zoned_reader: {
       text: `${H}#(materialize)
 source: d is pg.table('public.orders') -> { timezone: 'Europe/Paris'; group_by: id, order_day is updated_at.day }
@@ -1028,6 +1049,21 @@ describe.skipIf(!url)("an extract over a stored source", () => {
             `run: ${source} -> { group_by: id, order_day; order_by: id }`,
          );
       expect((await days("e_uc")).rows).toEqual((await days("chosen")).rows);
+
+      for (const [i, zone] of ["UTC", "Europe/Paris"].entries()) {
+         const pkg = `one_zone_${i}`;
+         const ran = await run(pkg);
+         expect(ran.manifest?.failures ?? {}).toEqual({});
+         const read = (source: string, tz = "") =>
+            query(
+               pkg,
+               `run: ${source} -> { ${tz} group_by: id, order_day; order_by: id }`,
+            );
+         const live = (await read("chosen", `timezone: '${zone}'`)).rows;
+         expect(live.length).toBeGreaterThan(0);
+         expect((await read(`e_oz${i}`)).rows).toEqual(live);
+         expect((await read(`e_og${i}`)).rows).toEqual(live);
+      }
 
       const built = await run("zoned_reader");
       const copied = await query(

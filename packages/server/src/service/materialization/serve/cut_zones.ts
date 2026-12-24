@@ -11,9 +11,9 @@
  */
 
 import {
-   anyTimezone,
    dayCutZone,
    sameZone,
+   zoneInReach,
 } from "../../model/ir/compiled_model";
 import { activeName } from "../../model/ir/fields";
 import { fieldPathsIn } from "../reads/gate_paths";
@@ -68,8 +68,9 @@ const READ_WHOLE: ReadonlySet<unknown> = new Set([
  * The zones the days `path` reads were cut in, from `source`: through its
  * joins and its dimensions, to each truncation a query-shaped source outputs.
  * Empty when it reads none: a day a source cuts in a dimension of its own is
- * cut in its reader's zone. What is not recognized has no one zone, unless
- * nothing in reach sets one: then every day was cut in UTC.
+ * cut in its reader's zone. What is not recognized has the one zone of every
+ * query in reach, and no one zone where they differ: no function can bring in
+ * a day cut in another.
  *
  * `cutBy` is the source whose query cut the days found here, null when the
  * caller reads those itself.
@@ -85,7 +86,7 @@ export function cutZonesOf(
       (f) => activeName(f) === path[0],
    );
    if (field === undefined || seen.has(field)) {
-      return anyTimezone(source) ? [undefined] : [];
+      return zoneInReach(source);
    }
    const within = new Set([...seen, field]);
    if (field.join !== undefined) {
@@ -94,7 +95,7 @@ export function cutZonesOf(
       return cutZonesOf(field, path.slice(1), by, within);
    }
    if (field.e !== undefined) {
-      if (!readWhole(field.e) && anyTimezone(source)) return [undefined];
+      if (!readWhole(field.e)) return zoneInReach(source);
       return fieldPathsIn(field.e).flatMap((p) =>
          cutZonesOf(source, p, cutBy, within),
       );

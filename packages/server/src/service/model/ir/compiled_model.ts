@@ -265,6 +265,24 @@ export function dayCutZone(
    return zones.size === 1 && zone !== NO_ONE_ZONE ? { zone } : undefined;
 }
 
+/**
+ * The one zone of every query in reach of a source: those it is built on and
+ * those of its joins, at any depth. A day it reads that a query cut was cut
+ * in that zone, whatever expression reads it. Empty where no query is in
+ * reach, `[undefined]` where their zones differ. Its own `timezone:` is not
+ * one: a day it cuts itself is cut in its reader's zone.
+ */
+export function zoneInReach(
+   def: unknown,
+): ({ zone: string | undefined } | undefined)[] {
+   if (!anyTimezone(def)) return [{ zone: undefined }];
+   const zones = new Set<string>();
+   withJoinsZonesInto(zones, def, 0);
+   if (zones.size === 0) return [];
+   const [zone] = zones;
+   return [zones.size === 1 && zone !== NO_ONE_ZONE ? { zone } : undefined];
+}
+
 /** Among a source's zones: a stage that may cut a day in any. */
 const NO_ONE_ZONE = "";
 
@@ -311,14 +329,24 @@ function stageZonesInto(zones: Set<string>, def: unknown, depth = 0): void {
       input = zone;
    }
    stageZonesInto(zones, base, depth + 1);
-   const joined = (source: unknown, at: number): void => {
-      stageZonesInto(zones, source, at);
-      const { fields } = source as { fields?: unknown };
-      for (const f of Array.isArray(fields) ? fields : []) {
-         if (f?.join !== undefined && at <= MAX_WALK_DEPTH) joined(f, at + 1);
+   for (const join of reachedJoins(query)) {
+      withJoinsZonesInto(zones, join, depth + 1);
+   }
+}
+
+/** {@link stageZonesInto} for a source and everything it joins. */
+function withJoinsZonesInto(
+   zones: Set<string>,
+   def: unknown,
+   depth: number,
+): void {
+   stageZonesInto(zones, def, depth);
+   const { fields } = def as { fields?: unknown };
+   for (const f of Array.isArray(fields) ? fields : []) {
+      if (f?.join !== undefined && depth <= MAX_WALK_DEPTH) {
+         withJoinsZonesInto(zones, f, depth + 1);
       }
-   };
-   for (const join of reachedJoins(query)) joined(join, depth + 1);
+   }
 }
 
 /**
