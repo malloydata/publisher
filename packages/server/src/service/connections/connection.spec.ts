@@ -33,7 +33,7 @@ import {
 } from "./connection";
 import { buildCloudStorageSecretSQL } from "./cloud_storage_secret";
 import { storageSecretScope } from "./types/ducklake_catalog";
-import { bigQueryAttachSQL, bigQueryCaBundlePath } from "./types/bigquery";
+import { bigQueryAttachSQL } from "./types/bigquery";
 import { snowflakeAttachSQL } from "./types/snowflake";
 import { buildPgConnectionString } from "./postgres_conninfo";
 import { countStatements } from "../duckdb/single_select";
@@ -5375,38 +5375,6 @@ describe("attached database ATTACH and SECRET SQL quotes the name", () => {
       "evil AS x; DROP TABLE t; --",
       "evil\nSELECT 1",
    ];
-
-   it("finds the CA bundle the bigquery extension would: an absolute SSL_CERT_FILE, then its system bundles in order", () => {
-      const readable = (files: string[]) => (file: string) =>
-         files.includes(file);
-      expect(
-         bigQueryCaBundlePath(
-            "/opt/ca.pem",
-            readable(["/opt/ca.pem", "/etc/ssl/certs/ca-certificates.crt"]),
-         ),
-      ).toBe("/opt/ca.pem");
-      expect(
-         bigQueryCaBundlePath(
-            // Not undefined, which reads the host's own SSL_CERT_FILE.
-            "",
-            readable(["/etc/ssl/cert.pem", "/etc/pki/tls/certs/ca-bundle.crt"]),
-         ),
-      ).toBe("/etc/pki/tls/certs/ca-bundle.crt");
-      // An SSL_CERT_FILE that is missing, or relative, is passed over.
-      expect(
-         bigQueryCaBundlePath(
-            "/missing.pem",
-            readable(["/etc/ssl/certs/ca-certificates.crt"]),
-         ),
-      ).toBe("/etc/ssl/certs/ca-certificates.crt");
-      expect(
-         bigQueryCaBundlePath(
-            "relative/ca.pem",
-            readable(["relative/ca.pem", "/etc/ssl/cert.pem"]),
-         ),
-      ).toBe("/etc/ssl/cert.pem");
-      expect(bigQueryCaBundlePath(undefined, () => false)).toBeUndefined();
-   });
 
    it("keeps a valid name's BigQuery ATTACH as it was, but quoted", () => {
       expect(

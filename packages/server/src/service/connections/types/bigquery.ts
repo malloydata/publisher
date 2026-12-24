@@ -4,12 +4,12 @@
 /** The `bigquery` connection type's registry entry: Malloy's dialect for it is `standardsql`. */
 
 import { boolean, Mismatch } from "../../../settings/types";
-import { externalEnv } from "../../../settings";
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { components } from "../../../api";
 import { logger } from "../../../logger";
 import {
    allowFileForLockdown,
+   hostCaBundlePath,
    runInternalSQL,
 } from "../../duckdb/duckdb_lockdown";
 import {
@@ -20,8 +20,6 @@ import {
 import { duckdbLiteral, quoteIdentifier } from "../../core/quoting";
 import { federatedSourceAlias } from "./postgres";
 import { BigQuery } from "@google-cloud/bigquery";
-import * as fs from "fs";
-import * as path from "path";
 import type { Connection, TableSourceDef } from "@malloydata/malloy";
 import { getImpersonatedAuthClient } from "../gcp_impersonation";
 import { assertGoogleCredentialsIsNotADirectory } from "../google_credentials";
@@ -251,48 +249,6 @@ function parseBigQueryServiceAccount(
 }
 
 /**
- * The system CA bundles the bigquery extension looks for, in its order, when
- * `SSL_CERT_FILE` names none.
- */
-const SYSTEM_CA_BUNDLES = [
-   "/etc/ssl/certs/ca-certificates.crt",
-   "/etc/pki/tls/certs/ca-bundle.crt",
-   "/etc/ssl/ca-bundle.pem",
-   "/etc/ssl/cert.pem",
-   "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
-   "/etc/openssl/certs/ca-certificates.crt",
-   "/var/lib/ca-certificates/ca-bundle.pem",
-   "/usr/local/share/certs/ca-root-nss.crt",
-   "/usr/local/etc/openssl/cert.pem",
-];
-
-/** Whether `file` is a regular file this process can read. */
-function isReadableFile(file: string): boolean {
-   try {
-      if (!fs.statSync(file).isFile()) return false;
-      fs.accessSync(file, fs.constants.R_OK);
-      return true;
-   } catch {
-      return false;
-   }
-}
-
-/**
- * The host's CA bundle, found as the bigquery extension finds one: an
- * absolute `SSL_CERT_FILE`, then the system bundles it knows of; undefined
- * when none is a readable file.
- */
-export function bigQueryCaBundlePath(
-   sslCertFile: string | undefined = externalEnv("SSL_CERT_FILE"),
-   readable: (file: string) => boolean = isReadableFile,
-): string | undefined {
-   return [sslCertFile, ...SYSTEM_CA_BUNDLES].find(
-      (file): file is string =>
-         !!file && path.isAbsolute(file) && readable(file),
-   );
-}
-
-/**
  * Point the bigquery extension at the host's CA bundle before an ATTACH, and
  * allow that one file through the lockdown that follows. An attachment keeps
  * the HTTP settings it was made with, and under the lockdown the extension
@@ -305,7 +261,7 @@ export function bigQueryCaBundlePath(
 async function pinBigQueryCaBundle(
    connection: DuckDBConnection,
 ): Promise<void> {
-   const bundle = bigQueryCaBundlePath();
+   const bundle = hostCaBundlePath();
    if (bundle === undefined) {
       logger.warn(
          'No CA bundle found for the bigquery extension: its calls under the lockdown will fail with "Problem with the SSL CA cert". Set SSL_CERT_FILE to the host\'s CA bundle.',
