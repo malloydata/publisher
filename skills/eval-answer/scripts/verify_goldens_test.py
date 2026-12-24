@@ -948,6 +948,32 @@ class Promotion(PromoteBase):
         g = self.golden()
         self.assertEqual((g["status"], verify_goldens.golden_rules.rests_on(g)), ("verified", "model"))
 
+    def exits(self, *cases):
+        """What `verify --promote` exits with on these goldens, no truth package named, and what it says."""
+        (self.tmp / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+        (self.tmp / "set.json").write_text('{"name": "s"}')
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(out):
+            return verify_goldens.main(["--set", str(self.tmp), "--promote"]), out.getvalue()
+
+    def test_a_promotion_with_no_truth_package_that_did_what_was_asked_exits_0_and_says_what_it_rests_on(self):
+        rubric = {"qid": "r", "question": "x", "split": "dev", "golden": {
+            "status": "provisional", "kind": "criteria", "rubric": "by region"}}
+        rc, said = self.exits(self.case(), self.case("q2", status="verified"), rubric)
+        self.assertEqual(rc, 0, said)
+        self.assertIn("2 golden(s) promoted with no truth server: 1 rest on the published model alone", said)
+        self.assertEqual(self.exits(self.case(status="verified"))[0], 0)   # nothing waited for it
+
+    def test_a_promotion_that_left_a_golden_as_it_was_or_failed_still_fails(self):
+        attested = self.case("q2", authority="attested_value")
+        rc, said = self.exits(self.case(), attested)
+        self.assertEqual(rc, verify_goldens.CANNOT_RUN, said)
+        self.assertIn("left 1 golden(s) provisional: q2", said)
+        rc, said = self.exits(self.case(), {**attested, "qid": "sealed", "split": "holdout"})
+        self.assertEqual(rc, verify_goldens.CANNOT_RUN)
+        self.assertNotIn("sealed", said)
+        self.verdict = "wrong"
+        self.assertEqual(self.exits(self.case("q3"))[0], verify_goldens.CANNOT_RUN)
+
     def test_with_raw_data_the_label_says_both(self):
         self.raw = [{"x": 42}]
         self.assertEqual(self.promote(self.case())["promoted"], ["q1"])

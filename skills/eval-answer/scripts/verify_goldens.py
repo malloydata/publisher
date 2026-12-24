@@ -122,8 +122,8 @@ EXIT CODES
      With --definitions, a set whose every value-bearing case rests on
      validated definitions exits 0 instead: the values were not re-derived,
      but the definitions they rest on were checked, which is the other half
-     of the same rule. So does --promote when every golden with a value rests
-     on the model alone.
+     of the same rule. So does --promote when it left no golden
+     provisional; it says how many rest on the published model alone.
 
 3 is load-bearing and it is why the codes are enumerated here. A caller that
 gates an edit on this check has to tell "your edit may have invalidated a golden" from "the
@@ -1894,9 +1894,9 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
             "unvalidated": unvalidated, "tally": tally, "drifted": drifted,
             "findings": findings, "refreshed": refreshed,
             "promoted": promoted, "attested": attested, "onModelAlone": on_model,
-            # Whether every golden with a value now rests on the model alone, so a truth server has none to run.
-            "allOnModel": all(golden_rules.rests_on_model_alone(c.get("golden")) for c in chosen
-                              if needs_value_check(c)),
+            # What a --promote was asked to settle and left as it was.
+            "unsettled": [c["qid"] for c in keyed if golden_rules.status_of(c["golden"]) == "provisional"],
+            "goldens": len(keyed), "heldOut": {c["qid"] for c in chosen if ledger.is_held_out(c)},
             "confirmed": confirmed, "promotionNotes": promotion_notes,
             "figureReceipts": figure_receipts}
 
@@ -2069,8 +2069,18 @@ def main(argv: list[str] | None = None) -> int:
               f"the set is still unscorable. Each line above says what is "
               f"missing.", file=sys.stderr)
         return CANNOT_RUN
-    if r.get("skipped") and args.promote and r["onModelAlone"] and r["allOnModel"]:
-        return 0  # what was asked is done: no golden here waits for a truth server
+    if r.get("skipped") and args.promote and r["unsettled"]:
+        print(f"\n--promote left {len(r['unsettled'])} golden(s) provisional: {names(r['unsettled'], r['heldOut'])}. "
+              f"Each line above says what is missing.", file=sys.stderr)
+        return CANNOT_RUN
+    if r.get("skipped") and args.promote and r["goldens"]:
+        # What was asked is done: no golden here waits for a truth server.
+        print(f"{len(r['promoted'])} golden(s) promoted with no truth server: "
+              + ("none waited for it" if not r["promoted"] else
+                 f"{len(r['onModelAlone'])} rest on the published model alone, with no raw data check" if r["onModelAlone"]
+                 else "none of them holds a value to check on raw data")
+              + ". Goldens verified before were not derived again.", file=sys.stderr)
+        return 0
     if r.get("skipped"):
         if r.get("ledgerValidated"):
             print("No truth server, and none needed here: every value-bearing "
