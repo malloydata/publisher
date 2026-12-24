@@ -10,6 +10,7 @@
  */
 
 import "../../core/native_type_names";
+import "../../core/annotations/tag_copies";
 import {
    getDialect,
    MalloyConfig,

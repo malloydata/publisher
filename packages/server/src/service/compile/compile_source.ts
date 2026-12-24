@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import "../core/native_type_names";
+import "../core/annotations/tag_copies";
 import { notePositionKey } from "../core/annotations/annotations";
 import { compileFacts } from "../model/compile_facts";
 import { compiledSQL } from "../query/query_execution";

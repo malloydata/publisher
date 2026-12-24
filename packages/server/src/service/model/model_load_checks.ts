@@ -23,6 +23,7 @@ import {
    findLegacyStringGates,
    validateAuthorizeProbes,
 } from "../governance/authorize";
+import { assertModelTagCopies } from "../core/annotations/tag_copies";
 import { type FilterDefinition } from "../governance/filter";
 import {
    assertAuthorizeGrammarValid,
@@ -109,6 +110,7 @@ export async function extractCheckedModel(
    const rejected = recordMetrics ? recordRowLevelGateRejected : () => {};
    const admitAll = recordMetrics ? recordAuthorizeAdmitAllGate : () => {};
    const modelDef = compiled._modelDef;
+   assertModelTagCopies(modelDef, compiled.modelAnnotations);
    // Malloy's `Model.givens` already collapses import inheritance.
    const malloyGivens = Array.from(compiled.givens.values());
    const givens =
