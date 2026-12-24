@@ -12,12 +12,18 @@ import { Tag } from "@malloydata/malloy-tag";
 import type * as Malloy from "@malloydata/malloy-interfaces";
 import {
    hasEnvReference,
+   MAX_ANNOTATION_CHARS,
+   motlyAnnotations,
    motlyTag,
    parseBounded,
    tagText,
 } from "../service/core/annotations/motly";
 import type { ModelQueryResults } from "../service/query/model_serving";
 import { routeOfNote } from "../service/core/annotations/annotation_reader";
+import {
+   createEventLoopYielder,
+   type EventLoopYielder,
+} from "../service/core/event_loop_yield";
 
 /** The zone each timestamp column of a result reads in, by column name. */
 export type ColumnTimezones = NonNullable<ModelQueryResults["timezones"]>;
@@ -87,6 +93,15 @@ const lines = (annotations: Annotations): string[] =>
    (annotations ?? []).map((a) => a.value);
 
 /**
+ * Whether one column's lines together are within the parser's bound for one
+ * annotation. They are parsed in one piece, between two turns of the event
+ * loop, so many long lines on one column are refused as one long line is.
+ */
+const withinBound = (texts: string[]): boolean =>
+   texts.reduce((chars, text) => chars + text.length, 0) <=
+   MAX_ANNOTATION_CHARS;
+
+/**
  * The `#(malloy)` tag Malloy writes on a result field (`calculation`). A line
  * carrying `@env.` is dropped before the parse, as the MOTLY path drops it:
  * the parser would fill it from the server's own environment.
@@ -95,8 +110,14 @@ function malloyTag(annotations: Annotations): Tag | undefined {
    const own = lines(annotations).filter(
       (l) => routeOfNote(l) === "malloy" && !hasEnvReference(l),
    );
-   if (own.length === 0) return undefined;
+   if (own.length === 0 || !withinBound(own)) return undefined;
    return parseBounded(own).tag;
+}
+
+/** The column's display tag (`# label=`, `# currency`). */
+function displayTag(annotations: Annotations): Tag | undefined {
+   const own = motlyAnnotations(lines(annotations));
+   return withinBound(own) ? motlyTag(own) : undefined;
 }
 
 /**
@@ -120,10 +141,11 @@ function formatOf(tag: Tag | undefined): string | undefined {
    }
 }
 
-function typeOf(
+async function typeOf(
    t: Malloy.AtomicType,
    zone: ColumnTimezone | undefined,
-): Omit<ResultColumn, "name"> {
+   yielder: EventLoopYielder,
+): Promise<Omit<ResultColumn, "name">> {
    switch (t.kind) {
       case "number_type":
          return t.subtype
@@ -149,20 +171,23 @@ function typeOf(
             ...(timezone ? { timezone } : {}),
          };
       }
-      case "record_type":
-         return {
-            type: "record",
-            fields: t.fields.map((f) =>
-               columnOf(
+      case "record_type": {
+         const fields: ResultColumn[] = [];
+         for (const f of t.fields) {
+            fields.push(
+               await columnOf(
                   f.name,
                   f.type,
                   f.annotations,
                   zone?.fields?.get(f.name),
+                  yielder,
                ),
-            ),
-         };
+            );
+         }
+         return { type: "record", fields };
+      }
       case "array_type": {
-         const element = typeOf(t.element_type, zone);
+         const element = await typeOf(t.element_type, zone, yielder);
          return element.type === "record"
             ? { type: "array", fields: element.fields }
             : { type: "array", element };
@@ -172,18 +197,24 @@ function typeOf(
    }
 }
 
-function columnOf(
+async function columnOf(
    name: string,
    t: Malloy.AtomicType,
    annotations: Annotations,
    zone: ColumnTimezone | undefined,
+   yielder: EventLoopYielder,
    measure = false,
-): ResultColumn {
+): Promise<ResultColumn> {
+   await yielder.maybeYield();
    const internal = malloyTag(annotations);
-   const tag = motlyTag(lines(annotations));
+   const tag = displayTag(annotations);
    const label = tagText(tag, "label");
    const format = formatOf(tag);
-   const { fields, element, timezone, ...type } = typeOf(t, zone);
+   const { fields, element, timezone, ...type } = await typeOf(
+      t,
+      zone,
+      yielder,
+   );
    // Keys in the order the interface documents them, nested fields last.
    return {
       name,
@@ -203,11 +234,16 @@ function columnOf(
  * from `timezones`: the schema loses the zone of a nest inside a nest. A
  * column that fails to read is listed with its name and type only, rather
  * than failing the answer.
+ *
+ * Every column is read however many there are, and parsing their annotations
+ * is the cost, so the loop hands the event loop a turn between columns: a
+ * very wide result stalls no other request.
  */
-export function resultColumns(
+export async function resultColumns(
    result: Malloy.Result,
    timezones?: ColumnTimezones,
-): ResultColumn[] {
+): Promise<ResultColumn[]> {
+   const yielder = createEventLoopYielder();
    const columns: ResultColumn[] = [];
    for (const field of result.schema?.fields ?? []) {
       if (
@@ -219,11 +255,12 @@ export function resultColumns(
       }
       try {
          columns.push(
-            columnOf(
+            await columnOf(
                field.name,
                field.type,
                field.annotations,
                timezones?.get(field.name),
+               yielder,
                field.kind !== "dimension",
             ),
          );
