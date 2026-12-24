@@ -39,6 +39,7 @@ import {
    ownedTableMarkStatement,
 } from "../../../src/service/materialization/run/table_ownership";
 import type { components } from "../../../src/api";
+import { liveInlinedRows } from "./superuser";
 
 const SUPERUSER = process.env.PUBLISHER_TEST_ADMIN_SUPERUSER;
 const DB = `admin_it_${process.pid}`;
@@ -100,10 +101,7 @@ async function writtenEncrypted(
    for (const row of await superuserQuery(
       `select table_name from ${catalog}.ducklake_inlined_data_tables where table_id = ${tableId}`,
    )) {
-      const counted = await superuserQuery(
-         `select count(*)::int as n from ${catalog}."${String(row.table_name)}" where _ducklake_end_snapshot is null`,
-      );
-      inlined += Number(counted[0]?.n ?? 0);
+      inlined += await liveInlinedRows(catalog, String(row.table_name), DB);
    }
    return {
       rows: Number(files.n),

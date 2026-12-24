@@ -53,7 +53,7 @@ import {
    mergeStatements,
 } from "../../../src/service/admin/storage_table_sql";
 import { startFaultProxy, type FaultProxy } from "./fault_proxy";
-import { SUPERUSER, superuser } from "./superuser";
+import { liveInlinedRows, SUPERUSER, superuser } from "./superuser";
 
 const DB = `loads_it_${process.pid}`;
 const CATALOG = "lake";
@@ -201,11 +201,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             `on i.table_id = t.table_id where t.table_name = '${table}' and t.end_snapshot is null`,
          DB,
       )) {
-         const [row] = await superuser(
-            `select count(*)::int as n from ${catalog}."${String(table_name)}" where _ducklake_end_snapshot is null`,
-            DB,
-         );
-         rows += Number(row.n);
+         rows += await liveInlinedRows(catalog, String(table_name), DB);
       }
       return rows;
    }
