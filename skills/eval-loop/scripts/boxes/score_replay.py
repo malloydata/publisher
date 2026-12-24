@@ -429,7 +429,7 @@ def stored(v: dict[str, Any]) -> str:
 
 def keep_rule(a: Any) -> dict[str, Any]:
     from boxes import decide
-    return decide.replay_rule(a.latency_band, a.min_delta_ms)
+    return decide.replay_rule(a.latency_band, a.min_delta_ms, getattr(a, "changes_code", None))
 
 
 def with_noise(c: values.Comparison, base: values.Scorecard, others: list[values.Scorecard],

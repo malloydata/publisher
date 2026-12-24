@@ -80,7 +80,7 @@ not what decides.
 | `comparison.candidate_id` | the candidate the Comparison is of. Decide refuses to decide another candidate from it (`decide_rules.candidate_refusal`) |
 | `scorecard.totals_json` `settings` | how the replay was measured (`cold`, `repeats`, `as_of`, `rows_kept`, `rows_sha_digits`, and `narrowed` or `materialization_mode` when they apply): what Compare holds two sides to (`compare_rules.SETTING_RULES`) |
 | `comparison_item.move` | `faster`, `slower` or `within`, by the run's band, floor and its noise (`decide_rules.query_move`: slower past its noise only for a query answered live, faster past its noise whatever answered it); `within` for a query the change cannot have touched. Null: either side did not time the query |
-| `decision.result`, `reason` | kept, dropped or undecided, and the reason code (`latency_rule_held` when kept; `no_measured_gain` when every answer held, nothing got slower and nothing it aimed at got faster; `aim_not_measured` when a query it aimed at was not in both replays). `rule_json` holds the rule's version |
+| `decision.result`, `reason` | kept, dropped or undecided, and the reason code (`latency_rule_held` when kept; `no_measured_gain` when every answer held, nothing got slower and nothing it aimed at got faster; `aim_not_measured` when a query it aimed at was not in both replays; `needs_approval` when every rule held and the edit changes the model's code, not only its annotations, or its gain needs callers to change, so a person must approve it). `rule_json` holds the rule's version |
 | `decision.detail`, `regressions` | the rule's words with each query it counted, and those queries |
 | `decision.rule_version`, `conditions_json`, `aims_json`, `lost_json` | the version of the rule that decided, each condition and its outcome, the queries the candidate aimed at, and the queries it counted lost. Every confirm stores a decision, an undecided one too (aborted, simulated, or no Comparison to read) |
 
@@ -170,7 +170,7 @@ unknown. `price_basis` is `list_price` when any price came from the list, and
 | `usd_per_gb_month` | USD per 10^9 bytes stored in the warehouse a month | not set: storage is not priced |
 | `lake_usd_per_compute_hour`, `lake_usd_per_gb_month` | USD per hour the managed lake reads or writes a table it stores, per 10^9 bytes it stores a month | not set: unknown, never $0 |
 | `lake_free_compute_hours_per_month`, `lake_free_storage_gb` | the organization's monthly free allowance | none |
-| `table_read_ms`, `stored_scan_rows_per_second`, `stored_distinct_rows_per_second`, `build_factor` | ms; rows a second; a ratio: the read and build speeds a check measured | not measured: `costmodel.py`'s defaults |
+| `table_read_ms`, `stored_scan_rows_per_second`, `stored_distinct_rows_per_second`, `build_factor` | ms; rows a second; a ratio: the read and build speeds a check measured | not measured: a large stored copy has no forecast |
 | `max_query_ms`, `max_staleness_hours` | ms; hours: the limits options are judged against | no limit |
 | `price_basis`, `list_priced` | `price_card` or `list_price`; the comma-separated prices taken from the list | an older card: read it as `price_card` |
 

@@ -429,6 +429,10 @@
    "result": "undecided",
    "words": "more tries are needed before the keep rule can say"
   },
+  "needs_approval": {
+   "result": "undecided",
+   "words": "every rule held and a person must approve it: the edit changes the model's code and not only its annotations (or that could not be read) or its gain needs callers to change"
+  },
   "needs_reason": {
    "result": "undecided",
    "words": "a trigger asked for a written reason and nobody was there to write it"
