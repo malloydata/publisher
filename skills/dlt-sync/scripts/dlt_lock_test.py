@@ -44,8 +44,8 @@ class LockTest(unittest.TestCase):
             self.assertIn(name, locked, f"{name} is pinned in the header but not locked; run: {REGEN}")
             self.assertEqual(locked[name][0], version, f"{name} differs from the header; run: {REGEN}")
 
-    def test_orjson_is_not_installed(self):
-        self.assertNotIn("orjson", locked_requirements(), "the header's override drops it: CVE-2026-120506 has no fixed release")
+    def test_orjson_itself_is_not_locked(self):
+        self.assertNotIn("orjson", locked_requirements(), "the header's override leaves it out: CVE-2026-120506 has no fixed release")
 
     def test_every_locked_requirement_carries_hashes(self):
         for name, (_, hashes) in locked_requirements().items():
