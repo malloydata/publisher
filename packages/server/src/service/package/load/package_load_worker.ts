@@ -12,6 +12,7 @@
  * Bundled separately by `build.ts` as `dist/package_load_worker.mjs` so
  * `new Worker(...)` does not load the whole server module graph.
  */
+import "../../core/native_type_names";
 import {
    modelsOfTables,
    type StoredAddressPort,
@@ -1906,7 +1907,16 @@ async function compileNotebookModel(
               ),
            ]
          : undefined,
-      authorSql: modelDef ? authorSqlInventory(modelDef) : undefined,
+      authorSql: modelDef
+         ? authorSqlInventory(
+              modelDef,
+              cells.map((cell) =>
+                 cell.type === "code"
+                    ? [cell.modelDef?.queryList, cell.query?.queryDef]
+                    : [],
+              ),
+           )
+         : undefined,
       physicalTableReads: modelDef ? physicalTableReads(modelDef) : undefined,
    };
 }
