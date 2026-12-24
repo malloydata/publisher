@@ -805,6 +805,27 @@ def gate_refusals(repo: pathlib.Path | None) -> dict[str, dict[str, str]]:
     return {"extract": by_name(extract, sources), "stored": by_name(stored, sources)}
 
 
+GATE_SHAPE = {
+    "stored": "a table is allowed over a source that reads its database table directly, joins no gated source, and "
+              "declares the same gate itself",
+    "extract": "an extract is allowed on a source whose copied query reads the database table directly, and that "
+               "declares the same gate itself, on the source or in its `extend`, outside the copied `-> { ... }` part"}
+
+
+def gate_lines(refused: dict[str, dict[str, str]], stored: list[str], extract: list[str]) -> list[str]:
+    """What the access gates refuse of these sources (gate_refusals), as the model is written now, and once per
+    form the shape Publisher allows (docs/materialization.md, "Gated sources"; docs/extracts.md, "Gates on an
+    extract's source")."""
+    out = [f"as the model is written, no table on {s}: {refused['stored'][s]}, so Publisher builds none over it"
+           for s in stored if s in refused["stored"]]
+    out += [f"as the model is written, no extract of {s}: {refused['extract'][s]}, and an extract is built for no "
+            f"caller, so Publisher fails the package's load (extract-caller-dependent)"
+            for s in extract if s in refused["extract"]]
+    forms = [f for f, names in (("stored", stored), ("extract", extract)) if set(names) & set(refused[f])]
+    return out + [f"what would change it: {GATE_SHAPE[f]}. That changes the model, and a gate left out or changed "
+                  f"shows rows to the wrong people: propose it for a person to approve" for f in forms]
+
+
 def gated_sources(repo: pathlib.Path | None) -> dict[str, str]:
     """Each source Publisher never stores a view or query result over, with
     why: one with a row-level gate (`#(access_filter)`, `#(authorize)`) or a
@@ -1186,12 +1207,12 @@ def proposed_tables(rows: list[dict[str, Any]],
     out, seen = [], set()
     cut: dict[str, list[list[str]]] = {}
     refused = (obj or {}).get("gate_refusals") or {"extract": {}, "stored": {}}
-    gate_skips: list[str] = []      # each source once, for the report
+    skipped: dict[str, list[str]] = {"stored": [], "extract": []}      # each source once, for the report
     if obj is not None:
-        obj["gate_skips"] = gate_skips
+        obj["gate_skips"] = []
     for src, rs in sorted(by_source.items()):
         if src in refused["stored"]:
-            gate_skips.append(f"no table on {src}: {refused['stored'][src]}, so Publisher builds none over it")
+            skipped["stored"].append(src)
             continue
         declared = (obj or {}).get("declared") or {}
         rollups = []
@@ -1221,8 +1242,9 @@ def proposed_tables(rows: list[dict[str, Any]],
         obj["lattice_cut"] = cut
     declared = (obj or {}).get("declared") or {}
     also = {s for r in live_by_source for s in joined_sources(r, obj or {})}
-    gate_skips += [f"no table on {s}: {refused['stored'][s]}, so Publisher builds none over it"
-                   for s in sorted(also - set(by_source)) if s in refused["stored"]]
+    skipped["stored"] += sorted((also - set(by_source)) & set(refused["stored"]))
+    if obj is not None:
+        obj["gate_skips"] = gate_lines(refused, **skipped)
     for src in sorted(also - set(by_source) - set(refused["stored"]) - set(declared.get("materialized") or {})):
         out.append({"kind": "materialized", "source": src, "name": f"copy of {src}",
                     "grain": [], "measures": [], "tier": "estimate"})
@@ -1237,13 +1259,13 @@ def proposed_tables(rows: list[dict[str, Any]],
     for t in extracts.propose(live, (obj or {}).get("extract_model") or extracts.read_model(None),
                               skip=extracted_sources(obj), why=why):
         if t["source"] in refused["extract"]:
-            gate_skips.append(f"no extract of {t['source']}: {refused['extract'][t['source']]}, and an extract "
-                              f"is built for no caller, so Publisher fails the package's load "
-                              f"(extract-caller-dependent)")
+            skipped["extract"].append(t["source"])
             continue
         t["freshness_window_hours"] = window
         t["annotation"] = extracts.annotation(t, window)
         out.append(t)
+    if obj is not None:
+        obj["gate_skips"] = gate_lines(refused, **skipped)
     return out
 
 
@@ -4324,6 +4346,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--server-log", action="append", default=[], type=pathlib.Path,
                     help="the log of the Publisher the replay ran on: a source whose collation probe it "
                          "logs as failed has each query comparing its strings forecast live (repeatable)")
+    ap.add_argument("--gates", action="store_true",
+                    help="only say which sources no table or extract can be built over because of an access gate, "
+                         "and what would change it: read from the model's text, before any replay")
     ap.add_argument("--check", help="a simulation's label, to compare with --against")
     ap.add_argument("--against", help="with --check: a replay of the built candidate")
     ap.add_argument("--option", help="with --check: the option to compare (default: the first "
@@ -4446,6 +4471,18 @@ def main(argv: list[str] | None = None) -> int:
                   f"measured {'a table' if c['answered_by_table'] else 'live'}"
                   + "".join(f"\n      router: {w[:200]}" for w in c.get("router_said") or []))
         return 0 if not got["coverage_wrong"] else 1
+    if a.gates:
+        obj = objective(cfg)
+        print(serving_line(obj))
+        repo = pathlib.Path(cfg.get("model", "repo") or "")
+        if not cfg.get("model", "repo") or not repo.is_dir():
+            raise SystemExit("--gates reads the model's text, and [model] repo names no folder. Fix: set [model] repo")
+        refused = gate_refusals(repo)
+        warehouse, lake = proposes(obj)
+        lines = gate_lines(refused, sorted(refused["stored"]) if warehouse else [],
+                           sorted(refused["extract"]) if lake else [])
+        print("\n".join(lines) or "no access gate stops a table or an extract on any source")
+        return 0
     if not a.from_run:
         raise SystemExit("--from <replay label> is required")
     obj = objective(cfg)

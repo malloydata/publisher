@@ -2455,6 +2455,27 @@ source: from_joiner is joiner -> { select: org } extend { measure: n is count() 
         self.assertEqual(text.count("no table on from_filtered: it inherits the row filter of filtered"), 1)
         self.assertEqual(text.count("no extract of from_locked: its query reads locked, which has #(authorize)"), 1)
 
+    def test_the_check_runs_on_the_models_text_alone_and_names_the_shape_that_is_allowed(self):
+        home = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, home, True)
+        (home / "set.json").write_text('{"name": "s"}')
+
+        def said(serving):
+            (home / "eval.toml").write_text(f'[model]\nrepo = "{self.repo}"\n[performance]\nserving = "{serving}"\n')
+            with unittest.mock.patch("sys.stdout", new=io.StringIO()) as out:
+                self.assertEqual(sim.main(["--set", str(home), "--gates"]), 0)
+            return out.getvalue()
+        stored = said("warehouse")
+        self.assertIn("as the model is written, no table on wide_filtered: it inherits the row filter of filtered", stored)
+        self.assertIn("reads its database table directly, joins no gated source, and declares the same gate itself", stored)
+        self.assertEqual(stored.count("propose it for a person to approve"), 1)
+        self.assertNotIn("no extract of", stored)
+        self.assertIn("outside the copied `-> { ... }` part", said("lake"))
+        # The shape it names is one the check itself lets through.
+        (self.repo / "m.malloy").write_text(
+            "#(access_filter) org = $ORG\nsource: own is bq.table('p.d.f') -> { select: org } extend {}\n")
+        self.assertIn("no access gate stops a table or an extract on any source", said("either"))
+
 
 class PriceBasis(unittest.TestCase):
     """A warehouse price a set leaves unset is BigQuery's public list price,
