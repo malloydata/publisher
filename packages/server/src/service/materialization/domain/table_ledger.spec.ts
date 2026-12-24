@@ -133,10 +133,12 @@ describe("dropVerdict", () => {
 });
 
 describe("isIngestedTable", () => {
-   it("is one by a dlt object, not by a null one", () => {
+   it("is one by any dlt value but null", () => {
       const entry = (dlt: unknown) => ({ dlt }) as unknown as ManifestEntry;
       expect(isIngestedTable(entry({ digest: "sha256:0" }))).toBe(true);
+      expect(isIngestedTable(entry("unreadable"))).toBe(true);
       expect(isIngestedTable(entry(null))).toBe(false);
+      expect(isIngestedTable(entry(undefined))).toBe(false);
    });
 });
 

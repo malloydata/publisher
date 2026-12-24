@@ -293,6 +293,18 @@ describe("drop-storage-materialized-table's guards", () => {
       expect(error).toBeInstanceOf(TableNotFoundError);
    });
 
+   it("404s TABLE_NOT_FOUND when only an ingest's table of another schema has the name", async () => {
+      const ingested = entry(`shop.${TABLE}`, { dlt: {} } as object);
+      const error = await refusal(
+         // A deleted version's run, so nothing holds the table.
+         drop([
+            run("1", "MANIFEST_FILE_READY", [ingested], "0.9.0"),
+            run("2", "MANIFEST_FILE_READY", [entry(NEXT)], "2.0.0"),
+         ]),
+      );
+      expect(error).toBeInstanceOf(TableNotFoundError);
+   });
+
    it("refuses a build's staging copy, which goes with its table", async () => {
       const e = entry(TABLE);
       const error = await refusal(
