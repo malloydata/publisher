@@ -21,6 +21,12 @@ let cancelSent = false;
 let leaving = false;
 let paused = false;
 
+// The handler precedes the connection, which tells the supervisor the relay is running, so a cancel never finds the default action.
+process.on("SIGTERM", () => {
+   if (requestSent) cancel();
+   else cancelRequested = true;
+});
+
 // Never half-closes: the end of its own side would read as the relay going away.
 const socket = net.connect({ path: socketPath, allowHalfOpen: true });
 
@@ -36,12 +42,6 @@ function leave(code: number): void {
    leaving = true;
    process.stdout.end(() => process.exit(code));
 }
-
-// The handler precedes anything that can be cancelled, so a cancel never finds the default action.
-process.on("SIGTERM", () => {
-   if (requestSent) cancel();
-   else cancelRequested = true;
-});
 
 /** The supervisor's bytes go to stdout unchanged. While the reader is behind, the socket is paused, so what waits is in the kernel and not in this process. */
 socket.on("data", (chunk: Buffer) => {
