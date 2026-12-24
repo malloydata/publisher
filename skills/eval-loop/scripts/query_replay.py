@@ -1105,6 +1105,11 @@ def timed_with(a: argparse.Namespace, queries: list[dict[str, Any]], version: di
     return json.loads(json.dumps(out, default=str))
 
 
+def hours_since(then: str) -> float:
+    at = lambda t: datetime.datetime.fromisoformat(t.replace("Z", "+00:00"))  # noqa: E731
+    return (at(ledger.now()) - at(then)).total_seconds() / 3600
+
+
 def unusable(was: dict[str, Any], now: dict[str, Any], last: str | None = None) -> tuple[str | None, list[str]]:
     """Whether timings taken with `was` (timed_with) may be used for a measurement of `now`: the one rule for a
     replay stopped part way, one that ended and was not recorded, a baseline replayed beside a confirm, and a
@@ -1123,10 +1128,8 @@ def unusable(was: dict[str, Any], now: dict[str, Any], last: str | None = None) 
     if last is not None:
         if was["model"] is None:
             return "the server did not say which model it served, so another may answer now", []
-        at = lambda t: datetime.datetime.fromisoformat(t.replace("Z", "+00:00"))  # noqa: E731
-        age = (at(ledger.now()) - at(last)).total_seconds()
-        if age > USE_WITHIN_S:
-            return f"the last line there is {age / 3600:.1f} hours old, and the data or the warehouse's load may have moved", []
+        if (age := hours_since(last)) * 3600 > USE_WITHIN_S:
+            return f"the last line there is {age:.1f} hours old, and the data or the warehouse's load may have moved", []
     silent = [k for k in was if k not in ("model", "tables") and was[k] is not None and now[k] is None]
     silent += ["model"] if moved is None and was["model"] is not None else []
     return None, silent + (["tables"] if was["tables"].keys() - both else [])
@@ -1168,8 +1171,8 @@ class Timings:
     query it was on. The first line is what they were timed with (timed_with), and a line before each query says it
     is asked. One command at a time writes them: a host may end a command and leave the replay it started running."""
 
-    def __init__(self, out: pathlib.Path, beside: pathlib.Path | None = None):
-        self.out, self.path, self.beside = out, out / TIMINGS, beside
+    def __init__(self, out: pathlib.Path, beside: pathlib.Path | None = None, baseline: pathlib.Path | None = None):
+        self.out, self.path, self.beside, self.baseline = out, out / TIMINGS, beside, baseline
         self.started, self.continued, self.after = ledger.now(), [], None
         self.rebuilt: list[str] = []   # what was built again while it ran, the first time and then the last
         self.asked = 0   # queries this command has asked
@@ -1246,7 +1249,21 @@ class Timings:
             print(f"! the tables changed since they were timed ({said}). The timings are in {aside}. Every query is "
                   f"timed again, once", flush=True)
         self.header(now)
+        if again:
+            self.refuse_old_baseline()
         return again
+
+    def refuse_old_baseline(self) -> None:
+        """Every query is to be timed from here, so the baseline replayed beside this must be of now too: until this
+        one went on, its lines kept that one fresh (--beside). This folder now holds none, so the same command
+        times the baseline again first. A baseline recorded before has no timings, and is not judged here."""
+        last = max((x["at"] for x in lines_beside(self.baseline / TIMINGS) if "at" in x), default=None) \
+            if self.baseline else None
+        if last and hours_since(last) * 3600 > USE_WITHIN_S:
+            self.file.close()
+            raise SystemExit(f"stopped: every query is to be timed from the start, and the baseline beside it was "
+                             f"timed {hours_since(last):.1f} hours ago, so the two would not be of the same time. "
+                             f"Fix: run the same command again, which times the baseline again first")
 
     def refuse_silent(self, silent: list[str]) -> None:
         if silent:
@@ -1288,6 +1305,7 @@ class Timings:
         if not any("row" in x or "asked" in x for x in lines):
             self.file.truncate(0)
             self.header(now)
+            self.refuse_old_baseline()
             return {}, queries
         rows, asked, failed, ran = {}, set(), {}, {}
         for x in lines:
@@ -1415,7 +1433,7 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
                 "until it is built). Build first unless that refusal is what you mean to measure.",
               flush=True)
     now = timed_with(a, queries, version, mat, served_model.get("bootId"))
-    timings = Timings(a.out, getattr(a, "beside", None))
+    timings = Timings(a.out, getattr(a, "beside", None), a.baseline)
     if (a.out / "run.json").exists() and not a.until_recorded:
         timings.file.close()  # another command ended it since the check above
         raise SystemExit(holds_a_run(a.out, ["run.json"]))

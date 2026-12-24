@@ -11,6 +11,7 @@ import copy
 import csv
 import dataclasses
 import datetime
+import gc
 import hashlib
 import io
 import itertools
@@ -9136,16 +9137,138 @@ class KilledReplayTest(Base):
         self.assertEqual(len(self.beside(wf)), 1)
         self.assertFalse((self.work / "runs" / f"l-{wf}-3" / "timings.jsonl").exists())
 
-    def test_a_baseline_beside_it_that_was_timed_again_is_the_one_recorded_and_compared_with(self):
-        """R took the first baseline by its name: of any age, of a changed model, and with its folder gone, when
-        every later confirm failed the same way."""
-        wf, confirm = self.confirm_begun()
-        self.killed(None, "part", words=confirm)
-        shutil.rmtree(self.work / "runs")
-        self.fake.replay_meta = {"started": "2026-12-24T05:00:00Z"}  # query_replay timed every query again
-        self.assertEqual(self.R(*confirm)[0], 0)
-        self.assertEqual(self.labels()[-2:], [f"l-{wf}-3b", f"l-{wf}-3"])
-        self.assertEqual({x.replace(" ", "T") for x in self.beside(wf)}, {"2026-12-24T01:00:00", "2026-12-24T05:00:00"})
+
+class LongConfirmTest(Base):
+    """A confirm and the baseline beside it, by query_replay itself, on a clock the test sets: every query takes
+    `takes` seconds, the host ends a command after `limit`, and the next one comes ten minutes later."""
+
+    def setUp(self):
+        super().setUp()
+        import query_replay as qr
+        self.qr, self.clock, self.sha = qr, datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc), "s1"
+        self.takes, self.limit, self.left, self.ms, self.asked = 60, 600, 600, 1000, []
+        self.tables = lambda pkg: {}
+        record_io.utcnow = lambda: self.clock
+        (self.set / "eval.toml").write_text(f'[model]\npublisher = "http://stub"\nenvironment = "e"\n'
+                                            f'package = "{TARGET}"\n[performance]\nrepeats = 3\n')
+        fake = self.fake
+
+        def call(words, *args, **kw):
+            if words[:2] != ["EVAL", "query-replay"] or not self.real:
+                return fake(words, *args, **kw)
+            fake.calls.append(list(words))
+            try:
+                return qr.main(words[2:]), ""
+            except SystemExit as e:
+                print(e, file=sys.stderr)
+                return 1, ""
+        self.real, record.call = False, call
+        for where, name, does in (
+                (record, "served_guards", lambda *a: None),  # ServedGuardTest
+                (qr.ledger, "now", lambda: self.clock.strftime("%Y-%m-%dT%H:%M:%SZ")),
+                (qr, "time_one", self.time_one), (qr, "source_rows", lambda *a: {}),
+                (qr, "package_version", lambda *a, **k: {}), (qr, "served_models", lambda a: (None, set())),
+                (qr, "materialization_state", lambda base, env, pkg, *a: self.tables(pkg)),
+                (qr, "model_status", lambda *a, **k: {"read": True, "stale": False, "bootId": "b"}),
+                (qr.publisher_rest, "package_identity",
+                 lambda base, env, pkg, *a, **k: {"sourceContentSha": "s0" if pkg == "untouched" else self.sha})):
+            patch = mock.patch.object(where, name, does)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def time_one(self, q, a, version):
+        took = min(self.takes, self.left)
+        self.clock += datetime.timedelta(seconds=took)
+        self.left -= took
+        if not self.left:
+            raise KeyboardInterrupt
+        self.asked.append((a.package, q["qid"]))
+        return {"qid": q["qid"], "tags": [], "query": q["query"], "source": "s", "modelPath": "m.malloy", "count": 1,
+                "error": None, "median_ms": self.ms, "min_ms": self.ms, "max_ms": self.ms, "rows_sha": "r",
+                "n_rows": 1, "rows": [{"n": 1}], "call_log": [],
+                "served_from": ["none" if a.package == "untouched" else "storage"]}
+
+    def confirm_begun(self, queries):
+        """A candidate that gains nothing, its confirm not yet begun."""
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        self.R("measure"), self.R("measure")
+        self.options("fastest", covers=[f"w{i}" for i in range(queries)])
+        self.R("candidate", "--option", "fastest", "--title", "store the source")
+        self.R("predict", "--metric", "p95_ms", "--before", "2600", "--after", "300", "--basis", "predicted")
+        (self.set / "workload.jsonl").write_text("".join(json.dumps(
+            {"qid": f"w{i}", "query": "run: s -> v", "modelPath": "m.malloy"}) + "\n" for i in range(queries)))
+        self.real = True
+        return ("measure", "--confirm", f"{self.state()['workflow']}_c1", "--baseline-package", "untouched")
+
+    def command(self, words):
+        """One command of the host: its exit code, None when it was ended first."""
+        self.left = self.limit
+        try:
+            return self.R(*words)[0]
+        except KeyboardInterrupt:
+            gc.collect()
+            for f in (self.work / "runs").glob("*/timings.jsonl"):
+                if f.stat().st_mtime > self.clock.timestamp():
+                    os.utime(f, (self.clock.timestamp(),) * 2)
+            self.clock += datetime.timedelta(minutes=10)
+            return None
+
+    def until_decided(self, words, most):
+        for n in range(1, most + 1):
+            self.command(words)
+            if got := self.decided():
+                return n, got
+        self.fail(f"not decided after {most} commands")
+
+    def decided(self):
+        return [(r["event"], r["reason"]) for r in self.rows("opt_candidate_event__")
+                if r["event"] in ("kept", "dropped", "undecided")]
+
+    def starts_over(self, change):
+        """The machine was slower when the baseline ran, five hours before. The confirm going on beside it kept it
+        fresh, then started over, and a candidate that gained nothing was kept."""
+        confirm = self.confirm_begun(4)
+        self.ms, self.limit = 3000, 330   # the baseline's four queries, and one of the confirm's
+        self.command(confirm)
+        self.ms, self.limit = 1000, 30
+        for _ in range(3):
+            self.clock += datetime.timedelta(hours=1.4)
+            self.command(confirm)
+        self.assertEqual(len(self.asked), 5, "nothing is timed again while the confirm goes on")
+        change()
+        self.limit = 600
+        self.assertEqual(self.command(confirm), 1)
+        self.assertIn("run the same command again, which times the baseline again first", self.err)
+        self.assertEqual((self.decided(), len(self.asked)), ([], 5))
+        self.assertEqual(self.until_decided(confirm, 1), (1, [("undecided", "no_measured_gain")]))
+        self.assertEqual(len(self.asked), 5 + 2 * 4)
+
+    def test_a_confirm_of_a_changed_model_is_not_compared_with_an_old_baseline(self):
+        self.starts_over(lambda: setattr(self, "sha", "s2"))
+
+    def test_a_confirm_of_tables_built_again_is_not_compared_with_an_old_baseline(self):
+        self.starts_over(lambda: setattr(
+            self, "tables", lambda pkg: {} if pkg == "untouched" else {"boundTables": {"s": ["t", "T2"]}}))
+
+    def test_tables_built_again_while_a_long_confirm_runs_end_it_too(self):
+        """The baseline is timed again once, though the tables go on being built every hour."""
+        confirm = self.confirm_begun(20)
+        self.tables, self.takes, self.limit = lambda pkg: {"boundTables": {"s": ["t", f"{self.clock:%H}"]}}, 100, 110
+        self.until_decided(confirm, 100)
+        self.assertLessEqual(len(self.asked), 4 * 20)
+
+    def test_a_long_confirm_of_one_model_ends_and_uses_its_baseline_once(self):
+        confirm = self.confirm_begun(20)
+        self.takes, self.limit = 100, 110   # one query a command, so each side takes over three hours
+        _, got = self.until_decided(confirm, 45)
+        self.assertEqual(got, [("undecided", "no_measured_gain")])
+        self.assertEqual(len(self.asked), 2 * 20)
+
+    def test_queries_no_command_has_time_for_end_a_confirm(self):
+        confirm = self.confirm_begun(14)
+        self.takes, self.limit = 900, 110
+        self.assertIn(1, (self.command(confirm) for _ in range(14 * 6)))   # as far as the first that ends
+        self.assertIn("is no baseline; the confirm was not replayed", self.err)
 
 
 class BatchedLoadTest(Base):
