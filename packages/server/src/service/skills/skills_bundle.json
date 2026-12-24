@@ -56,8 +56,8 @@
                "size": 18381
             },
             "scripts/sources/rest_api.py": {
-               "digest": "sha256:5a5f071da0d0876828282dee6f701b0b19adb332c4a2962333c58148fd5eb0a2",
-               "size": 51830
+               "digest": "sha256:876037eea5107775adf6fa9ed65c5a93907a6760a18fe3e37c2c1a95dabe534c",
+               "size": 52012
             },
             "scripts/sources/url.py": {
                "digest": "sha256:ed70f8936902db071830925870a001d3dd0787821904eb0139eb7f59a2a97562",

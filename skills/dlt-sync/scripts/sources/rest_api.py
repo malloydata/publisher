@@ -149,6 +149,8 @@ class KeysetPaginator(BasePaginator):
 
     def __init__(self, limit: int, limit_param: str | None = None, limit_body_path: str | None = None) -> None:
         super().__init__()
+        if limit_param and limit_body_path:
+            raise ValueError("either 'limit_param' or 'limit_body_path' must be provided, not both")  # as dlt's own paginators refuse it
         self.limit, self.limit_param, self.limit_body_path = limit, limit_param, limit_body_path
         self._last: set[tuple[int, str]] | None = None  # the rows of the last page
         self._size = self._largest = 0  # the rows in the last page, and in the largest
