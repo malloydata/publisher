@@ -23,8 +23,12 @@ Each has a row below that says what to do.
 
 Package authors:
 
-- DuckDB 2.0.1 runs hand-written DuckDB SQL differently: `~`, `x -> x + 1`, `//` and `%` by zero,
-  untyped `NULL`, unnamed row values, and a Catalog Error inside a transaction.
+- DuckDB 2.0.1 runs hand-written DuckDB SQL differently: `~`, `x -> x + 1`, division by zero with `//`,
+  `%`, `mod()` and `divide()`, untyped `NULL`, unnamed row values, and a Catalog Error inside a
+  transaction.
+- A DuckDB `.sql()` source with an unaliased expression, such as `trim(name)` or `cast(d as date)`, can
+  be refused in a version published before the upgrade, because DuckDB 2.0.1 names the column another way.
+- Malloy's own `%` on a DuckDB source fails when the right side is zero. It gave null.
 - A `#(materialize)` source whose target schema does not exist, or whose BigQuery datasets are in two
   locations, is no longer refused at each load: the publish warns, and the build fails.
 
@@ -54,6 +58,8 @@ Operators:
 - With `refuseOnDrift` off, a published version no longer adopts a changed upstream table.
 - Connections and storage destinations are read from `settings` and `secrets`, and a row whose secret is
   missing is refused.
+- `SSL_CERT_FILE` also decides which certificates cloud storage is verified against, in place of the
+  system bundle.
 
 New warnings are not breaking changes, but a CI step that runs `--check` with `--check-fail-on-warnings`
 now fails on the ones this release adds: `description-deprecated`, `markdown-misplaced`,
@@ -161,7 +167,12 @@ Models and packages:
 
 - DuckDB is now 2.0.1. In hand-written DuckDB SQL, `~` matches any part of the text, so a filter can
   return more rows (`!~`, fewer). The package gets a `duckdb-regex-partial-match` warning for each use
-  that Publisher finds. `//` and `%` by zero raise an error ([below](#1-package-authors-models)).
+  that Publisher finds ([below](#1-package-authors-models)).
+- Division by zero with `%` on a DuckDB source raises an error, in Malloy too, where it gave null. In
+  hand-written SQL, so do `//`, `mod()` and `divide()`. Write `nullif(d, 0)` for the right side
+  ([below](#1-package-authors-models)).
+- `sqrt()` of a negative number and `ln(0)` on DuckDB no longer fail: they are null in the JSON result,
+  but `is null` is false for them ([below](#1-package-authors-models)).
 - A column that is an untyped `NULL` has its own `NULL` type in a query's result, not `INTEGER`. A stored
   table keeps `INTEGER` ([below](#1-package-authors-models)).
 - A minus directly before an argument in raw SQL in a query, such as `sql_number("${a}-${b}")`, gives the
