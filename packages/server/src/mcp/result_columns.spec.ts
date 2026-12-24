@@ -488,6 +488,34 @@ describe("resultColumns", () => {
          }
       });
 
+      it("leaves out a format longer than 1,000 characters", async () => {
+         const format = async (tag: string) =>
+            (await resultColumns(columnsWith(1, `# ${tag}\n`)))[0].format;
+         const list = (n: number) => `[${Array(n).fill("ab").join(", ")}]`;
+         expect(await format(`currency = ${list(100)}`)).toBe(
+            `currency = ${list(100)}`,
+         );
+         expect(await format(`currency = ${list(260)}`)).toBeUndefined();
+         expect(await format(`currency = ${list(1_500)}`)).toBeUndefined();
+         const properties = Array.from({ length: 700 }, (_, i) => `p${i}=1`);
+         expect(
+            await format(`currency { ${properties.join(" ")} }`),
+         ).toBeUndefined();
+         // The rest of the column is still read.
+         const [column] = await resultColumns(
+            columnsWith(1, `# label=x currency = ${list(1_500)}\n`),
+         );
+         expect(column).toEqual({ name: "c0", type: "string", label: "x" });
+      });
+
+      it("keeps measure on a column with many other #(malloy) lines", async () => {
+         const other = `#(malloy) drill_expression { name = "${"x".repeat(1_000)}" }\n`;
+         const [column] = await resultColumns(
+            columnsWith(1, "#(malloy) calculation\n", ...Array(9).fill(other)),
+         );
+         expect(column.measure).toBe(true);
+      });
+
       it("does not parse a column whose tag lines together pass the parser's bound", async () => {
          const line = `# label="${"x".repeat(1_000)}"\n`;
          const label = async (count: number) =>

@@ -57,7 +57,7 @@ export interface ResultColumn {
     * The display format the model or query declares, as its tag spells it:
     * `currency`, `currency = usd0k`, `percent`, `number = "#,##0.0"`,
     * `duration = minutes`. Absent when it declares none, which means show the
-    * number as it is.
+    * number as it is, or one longer than 1,000 characters.
     */
    format?: string;
    /**
@@ -104,11 +104,16 @@ const withinBound = (texts: string[]): boolean =>
 /**
  * The `#(malloy)` tag Malloy writes on a result field (`calculation`). A line
  * carrying `@env.` is dropped before the parse, as the MOTLY path drops it:
- * the parser would fill it from the server's own environment.
+ * the parser would fill it from the server's own environment. Only the lines
+ * that name `calculation` are read, so a column's other lines cannot take it
+ * past the bound: a lost `measure` would read as "not an aggregate".
  */
 function malloyTag(annotations: Annotations): Tag | undefined {
    const own = lines(annotations).filter(
-      (l) => routeOfNote(l) === "malloy" && !hasEnvReference(l),
+      (l) =>
+         l.includes("calculation") &&
+         routeOfNote(l) === "malloy" &&
+         !hasEnvReference(l),
    );
    if (own.length === 0 || !withinBound(own)) return undefined;
    return parseBounded(own).tag;
@@ -120,11 +125,34 @@ function displayTag(annotations: Annotations): Tag | undefined {
    return withinBound(own) ? motlyTag(own) : undefined;
 }
 
+/** Longest `format` a column carries. A real one is under 50 characters. */
+const MAX_FORMAT_CHARS = 1_000;
+
+/**
+ * Whether a format can serialize within {@link MAX_FORMAT_CHARS}: counts the
+ * names and values it holds, and stops at the first past the limit.
+ */
+function formatFits(property: string, format: Tag): boolean {
+   let room = MAX_FORMAT_CHARS;
+   const visit = (name: string, tag: Tag): boolean => {
+      const { eq } = tag;
+      // At least one character each, so an empty node counts too.
+      room -= name.length + (typeof eq === "string" ? eq.length : 0) + 1;
+      if (room < 0) return false;
+      if (Array.isArray(eq) && !eq.every((el) => visit("", el))) return false;
+      for (const [key, child] of tag.entries()) {
+         if (!visit(key, child)) return false;
+      }
+      return true;
+   };
+   return visit(property, format);
+}
+
 /**
  * The display format the renderer applies, re-serialized from the parsed tag
  * so it reads exactly as the renderer reads it. Only that one format property:
  * a `label=`, a chart tag, or a second format the renderer ignores is not
- * included.
+ * included. One too long to be a display format is left out.
  */
 function formatOf(tag: Tag | undefined): string | undefined {
    if (!tag) return undefined;
@@ -132,10 +160,14 @@ function formatOf(tag: Tag | undefined): string | undefined {
    if (!p) return undefined;
    const properties = { [p]: tag.dict[p] };
    try {
-      return new Tag({ properties } as ConstructorParameters<typeof Tag>[0])
+      if (!formatFits(p, tag.dict[p])) return undefined;
+      const format = new Tag({
+         properties,
+      } as ConstructorParameters<typeof Tag>[0])
          .toString()
          .replace(/^#\s*/, "")
          .trim();
+      return format.length <= MAX_FORMAT_CHARS ? format : undefined;
    } catch {
       return undefined;
    }
