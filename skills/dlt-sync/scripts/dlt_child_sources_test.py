@@ -2,6 +2,7 @@
 import base64
 import gzip
 import io
+import itertools
 import json
 import os
 import unittest
@@ -457,8 +458,8 @@ class KeysetContractTests(ChildCase):
 
     FULL = "a full page, so rows may be missing"
 
-    def sorted_api(self, seconds, fmt, *, cap=None, shift=0, edit=None, descending=False, exclusive=False, ignored=False, hides=None):
-        """An API whose row `i` is at T0 plus `seconds[i]`: it takes the start as `fmt` writes it, `shift` seconds late, and sends at most `cap` rows."""
+    def sorted_api(self, seconds, fmt, *, cap=None, shift=0, edit=None, descending=False, exclusive=False, ignored=False, hides=None, weight=None):
+        """An API whose row `i` is at T0 plus `seconds[i]`: it takes the start as `fmt` writes it, `shift` seconds late, and sends at most `cap` rows, or rows whose `weight(id)` adds up to at most 160."""
         rows = [{"id": i, "at": T0 + s} for i, s in enumerate(seconds)]
 
         def moment(text):
@@ -475,9 +476,15 @@ class KeysetContractTests(ChildCase):
             limit = int(query.get("limit") or body["page"]["size"])
             page = sorted((r for r in rows if low is None or (r["at"] > low if exclusive else r["at"] >= low)), key=lambda r: (r["at"], r["id"]), reverse=descending)
             page = [r for r in page[: min(limit, cap or limit)] if not (hides and hides(r["id"]))]
+            if weight:
+                page = [r for r, total in zip(page, itertools.accumulate(weight(r["id"]) for r in page)) if total <= 160]
             return 200, {}, {"items": [r if fmt in ("unix", "unix_ms") else {**r, "at": datetime.fromtimestamp(r["at"], UTC).isoformat()} for r in page]}
 
         return self.api(respond)
+
+    @staticmethod
+    def weight(row_id):
+        return 5 if 80 <= row_id < 200 else 2
 
     def keyset(self, mock, fmt="unix", *, limit=100, settings=None, columns=None, run=None, **stream):
         """The pull's ids and codes, its error output, and the starts it sent."""
@@ -500,7 +507,7 @@ class KeysetContractTests(ChildCase):
             ("ties across a page edge", [i // 7 for i in apart], {}, 5),
             ("sub-second rows", [i * 0.25 for i in apart], {}, 5),
             ("a row edited after page 1", apart, {"edit": 4}, 5),
-            ("a cap under the limit", apart, {"cap": 50}, 7),
+            ("a cap under the limit", apart, {"cap": 50}, 8),
             ("no row", [], {}, 1),
             ("one row", [5], {}, 3),
             ("three rows at one instant", [5, 5, 5], {}, 3),
@@ -519,7 +526,7 @@ class KeysetContractTests(ChildCase):
         mock = self.sorted_api([0, 1, 2, 2.5], "unix")
         ids, codes, stderr = self.keyset(mock, limit=3)
         self.assertEqual((ids, codes), ([0, 1, 2, 3], []), stderr)
-        self.assertEqual(self.sinces(mock), [None, str(T0 + 2), str(T0 + 3)])
+        self.assertEqual(self.sinces(mock), ["0", str(T0 + 2), str(T0 + 3)])
 
     def test_a_date_keyset_reads_a_day_as_one_unit(self):
         for label, step, api, limit, said in (
@@ -550,6 +557,7 @@ class KeysetContractTests(ChildCase):
             ("80 rows at one second, mid-list, under a cap", [*slow, *[60] * 80, *range(61, 200)], {"cap": 50}, 100, f"{T0 + 60} holds at least 50 rows, {self.FULL}"),
             ("80 rows at the first second and more after, under a cap", [*[0] * 80, *range(1, 201)], {"cap": 50}, 100, f"{T0} holds at least 50 rows, {self.FULL}"),
             ("a cap that is the first second's rows, and more after", [*[0] * 50, *range(1, 201)], {"cap": 50}, 100, f"{T0} holds at least 50 rows, {self.FULL}"),
+            ("pages cut by size, and rows after a short one", [*range(80), *[79] * 120, *range(200, 700)], {"weight": self.weight}, 100, f"{T0 + 79} holds at least 32 rows, {self.FULL}"),
             ("a filter after paging", [*slow, *late, *range(61, 251)], {"hides": lambda i: i % 3 == 0}, 100, self.FULL),
         ):
             with self.subTest(label):
@@ -559,17 +567,66 @@ class KeysetContractTests(ChildCase):
                 self.assertIn(said, stderr)
                 self.assertEqual(list(self.out.iterdir()), [])
 
-    def test_a_first_page_of_one_unit_under_a_cap_below_the_limit_is_the_keysets_known_loss(self):
+    def test_a_last_page_of_one_unit_under_a_cap_below_the_limit_is_the_keysets_known_loss(self):
         ignored = {"ignored": True}
-        for label, fmt, seconds, api in (
-            ("nothing follows that second", "unix", [5] * 80, {}),
-            ("a date start is ignored too", "date", [*[5] * 80, *range(86400, 9 * 86400, 7200)], ignored),
-            ("a millisecond start is ignored too", "unix_ms", [*[5] * 80, *range(6, 100)], ignored),
+        for label, fmt, seconds, api, landed in (
+            ("nothing follows that second", "unix", [5] * 80, {"cap": 50}, 50),
+            ("nothing follows the second of a later page, cut by size", "unix", [*range(80), *[79] * 120], {"weight": self.weight}, 111),
+            ("a date start is ignored too", "date", [*[5] * 80, *range(86400, 9 * 86400, 7200)], {"cap": 50, **ignored}, 50),
+            ("a millisecond start is ignored too", "unix_ms", [*[5] * 80, *range(6, 100)], {"cap": 50, **ignored}, 50),
         ):
             with self.subTest(label):
-                ids, codes, stderr = self.keyset(self.sorted_api(seconds, fmt, cap=50, **api), fmt)
-                self.assertEqual((ids, codes), ([*range(50)], []), stderr)
-                self.assertEqual(self.staged, 50)
+                ids, codes, stderr = self.keyset(self.sorted_api(seconds, fmt, **api), fmt)
+                self.assertEqual((ids, codes), ([*range(landed)], []), stderr)
+                self.assertEqual(self.staged, landed)
+
+    def test_a_keyset_sends_a_start_first_so_an_api_with_a_default_one_gives_every_row(self):
+        items = [{"id": i, "at": T0 + i} for i in range(1000)]
+        for label, default in (("the newest rows", items[-100:]), ("a look back", items[900:])):
+            for settings in ({}, {"cursor_param": None, "params": {"since": "{incremental.start_value}"}}):
+                with self.subTest(label, settings=settings):
+                    mock = self.api(lambda query, *_: (200, {}, {"items": [r for r in items if r["at"] >= int(query["since"])][:100] if "since" in query else default}))
+                    ids, codes, stderr = self.keyset(mock, settings=settings)
+                    self.assertEqual((ids, codes), ([*range(1000)], []), stderr)
+                    self.assertEqual(self.sinces(mock)[:2], ["0", str(T0 + 99)])
+
+    def test_a_keyset_leaves_out_the_rows_before_1970_or_fails(self):
+        seconds = [-T0 - 5, -T0, 5]
+        ids, codes, stderr = self.keyset(self.sorted_api(seconds, "unix"))
+        self.assertEqual((ids, codes), ([1, 2], []), stderr)
+        ids, codes, stderr = self.keyset(self.sorted_api(seconds, "unix", ignored=True))
+        self.assertEqual((ids, codes), ([], ["source-error"]), stderr)
+        self.assertIn("a page asked for from 0 holds older rows", stderr)
+
+    def test_a_date_cursor_has_a_unit_of_a_day_in_any_format(self):
+        """An API that compares by day, whatever time the start says."""
+        for fmt in ("date", "rfc3339", "unix", "unix_ms"):
+            for a_day, said in ((10, None), (30, f"holds at least 25 rows, {self.FULL}")):
+                with self.subTest(fmt, a_day=a_day):
+                    days = [datetime.fromtimestamp(T0 + 86400 * (i // a_day), UTC).date() for i in range(60)]
+
+                    def respond(query, *_):
+                        start = query.get("since") or ("0" if fmt.startswith("unix") else "1970-01-01")
+                        low = datetime.fromtimestamp(int(start) / (1000 if fmt == "unix_ms" else 1), UTC).date() if fmt.startswith("unix") else date.fromisoformat(start[:10])
+                        return 200, {}, {"items": [{"id": i, "at": day.isoformat()} for i, day in enumerate(days) if day >= low][: int(query["limit"])]}
+
+                    ids, codes, stderr = self.keyset(self.api(respond), fmt, limit=25, columns=[("id", "number"), ("at", "date")])
+                    self.assertEqual((ids, codes), (([], ["source-error"]) if said else ([*range(60)], [])), stderr)
+                    self.assertIn(said or "", stderr)
+
+    def test_a_keyset_page_that_shares_no_row_is_a_full_second_where_it_fills_one(self):
+        """An API with no stable order inside one second gives other rows of it to each request."""
+        for label, size, seconds, said in (
+            ("a full page of the second", 100, 0, f"{T0} holds at least 100 rows, {self.FULL}"),
+            ("a full page under a cap", 50, 0, f"{T0} holds at least 50 rows, {self.FULL}"),
+            ("a full page past the second", 100, 1, "holds no row of the page before"),
+        ):
+            with self.subTest(label):
+                mock = self.api(lambda _query, _headers, mock: (200, {}, {"items": [{"id": len(mock.lines) * 1000 + i, "at": T0 + (seconds if len(mock.lines) > 1 else 0)} for i in range(size)]}))
+                ids, codes, stderr = self.keyset(mock)
+                self.assertEqual((ids, codes), ([], ["source-error"]), stderr)
+                self.assertIn(said, stderr)
+                self.assertEqual(self.FULL in said, self.FULL in stderr, stderr)
 
     def test_a_keyset_whose_start_in_seconds_is_ignored_fails_on_a_first_page_of_one_second(self):
         for fmt in ("rfc3339", "unix"):
@@ -583,7 +640,7 @@ class KeysetContractTests(ChildCase):
         mock = self.api(lambda query, *_: (200, {}, {"items": [{"id": i, "at": int(at)} for i, at in enumerate(times) if at * 1000 >= int(query.get("since") or 0)]}))
         ids, codes, stderr = self.keyset(mock, "unix_ms")
         self.assertEqual((ids, codes, self.staged), ([0, 1, 2, 3], [], 4), stderr)
-        self.assertEqual(self.sinces(mock), [None, f"{T0 + 9}000", f"{T0 + 9}001"])
+        self.assertEqual(self.sinces(mock), ["0", f"{T0 + 9}000", f"{T0 + 9}001"])
 
     def test_rows_at_or_past_as_of_neither_land_nor_fail_a_keyset(self):
         end = 10 * 86400
@@ -593,7 +650,7 @@ class KeysetContractTests(ChildCase):
         mock = self.sorted_api([5, 5, end, end + 1], "unix", cap=2)
         ids, codes, stderr = self.keyset(mock)
         self.assertEqual((ids, codes), ([0, 1], []), stderr)
-        self.assertEqual(self.sinces(mock), [None, str(T0 + 5), str(T0 + 6)], "a row past asOf answers the last request")
+        self.assertEqual(self.sinces(mock), ["0", str(T0 + 5), str(T0 + 6)], "a row past asOf answers the last request")
 
     def test_a_keyset_bounds_each_range_and_ends_inside_the_list(self):
         for fmt, first, extra in (("rfc3339", "2000-02-28T22:59:59Z", {}), ("unix_ms", "951778799999", {}), ("date", "2000-02-26", {}), ("rfc3339", "2000-02-28T22:59:59Z", {"cursor_end_param": "until"})):
@@ -615,7 +672,7 @@ class KeysetContractTests(ChildCase):
         ids, codes, stderr = self.keyset(mock, "rfc3339", settings={"cursor_end_param": "until"})
         self.assertEqual((ids, codes), ([*range(119)], []), stderr)
         starts = [query.get("since") for query in (dict(parse_qsl(urlsplit(line).query)) for line in mock.lines)]
-        self.assertEqual(starts.count(None), 1, "only the first page of the first range sends no start")
+        self.assertEqual((starts.count(None), starts.count("1970-01-01T00:00:00Z")), (0, 1), "only the first range starts at 1970")
 
     def test_a_date_keyset_whose_first_day_is_capped_below_the_range_fails(self):
         """The first start is two days early, so the page and the request that proves the stop both hold only rows before `from`."""
@@ -646,9 +703,9 @@ class KeysetContractTests(ChildCase):
 
     def test_a_keyset_cursor_is_read_by_its_columns_path_and_typed_as_declared(self):
         for kind, values, starts in (
-            ("timestamptz", ["2000-02-20T02:00:00+02:00", "2000-02-20T00:00:01.250Z", "2000-02-20T00:00:02Z"], [None, "2000-02-20T00:00:01Z", "2000-02-20T00:00:02Z", "2000-02-20T00:00:03Z"]),
-            ("timestamp", ["2000-02-20T00:00:00", "2000-02-20T00:00:01.250", "2000-02-20T00:00:02"], [None, "2000-02-20T00:00:01", "2000-02-20T00:00:02", "2000-02-20T00:00:03"]),
-            ("date", ["2000-02-20", "2000-02-21", "2000-02-22"], [None, "2000-02-21", "2000-02-22", "2000-02-23"]),
+            ("timestamptz", ["2000-02-20T02:00:00+02:00", "2000-02-20T00:00:01.250Z", "2000-02-20T00:00:02Z"], ["1970-01-01T00:00:00Z", "2000-02-20T00:00:01Z", "2000-02-20T00:00:02Z", "2000-02-20T00:00:03Z"]),
+            ("timestamp", ["2000-02-20T00:00:00", "2000-02-20T00:00:01.250", "2000-02-20T00:00:02"], ["1970-01-01T00:00:00", "2000-02-20T00:00:01", "2000-02-20T00:00:02", "2000-02-20T00:00:03"]),
+            ("date", ["2000-02-20", "2000-02-21", "2000-02-22"], ["1970-01-01", "2000-02-21", "2000-02-22", "2000-02-23"]),
         ):
             with self.subTest(kind):
                 moments = [datetime.fromisoformat(value).replace(tzinfo=datetime.fromisoformat(value).tzinfo or UTC) for value in values]

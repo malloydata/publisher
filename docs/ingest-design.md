@@ -707,10 +707,11 @@ in `withheldFields` by reading their values, so a secret under a key this releas
 1. The boundary is the table's `max(cursor)` (§4), none on a first build or a reseed, and never past the run's clock.
 2. The interval runs from the boundary less the lag (the incremental's `lag`, days for a `date` cursor, else an hour),
    to `asOf`, half-open: 8 equal ranges when the boundary is over 7 days old, else 1. With no boundary the ranges are
-   cut from 2000-01-01, and the first has no lower bound (`from: null`, and the start parameter is not sent), so no
-   older row is dropped. The last sends no end parameter either, and the child drops rows at or past `asOf` itself, so
-   item 4 sees what the source holds. A source that can't be asked for an end is always 1 range. A bound written inside
-   a request can't be left out, so it is filled in ([Appendix L](#appendix-l-the-rest_api-source)).
+   cut from 2000-01-01, and the first has no lower bound (`from: null`, and the start parameter is not sent, except
+   under `keyset`), so no older row is dropped. The last sends no end parameter either, and the child drops rows at or
+   past `asOf` itself, so item 4 sees what the source holds. A source that can't be asked for an end is always 1 range.
+   A bound written inside a request can't be left out, so it is filled in ([Appendix
+   L](#appendix-l-the-rest_api-source)).
 3. Bounds are RFC 3339 UTC in whole seconds, or integer unix seconds, by the cursor's type; `cursor_format` changes only
    what a `rest_api` request sends. It sends the start one unit of that format early, since an API may give only what
    comes after its start.
@@ -974,9 +975,10 @@ paginator's `*_param` options, their defaults included: `pipeline-invalid`, or `
 any other `{incremental.` or `{resources.` is `pipeline-invalid`, and every other brace is text, so a GraphQL query is
 pasted as it is. A bound in a string cannot be left out as a parameter can ([Appendix
 E](#appendix-e-progress-policies)), so with no boundary the start is 1970-01-01, and the last end is `asOf`. An API
-given that start leaves out rows dated before 1970, so a source that has them sends its bounds with `cursor_param`, or
-leaves `cursor` out. A request that carries no end is always one range. A placeholder that is a `json` value's whole
-string is sent as a number under `unix` and `unix_ms`; anywhere else a bound is text.
+given that start leaves out rows dated before 1970, so a source that has them sends its bounds with `cursor_param`,
+under any paginator but `keyset`, or leaves `cursor` out. A request that carries no end is always one range. A
+placeholder that is a `json` value's whole string is sent as a number under `unix` and `unix_ms`; anywhere else a bound
+is text.
 
 An end sent this way hides rows past `asOf`, so Appendix E's check that a `number` cursor is in seconds cannot see a
 millisecond one: the first pull lands an empty table. `dlt preview` shows no rows. Milliseconds and sequential ids are
@@ -1041,35 +1043,42 @@ has one. Else sort by what never changes, such as the created time or the id, an
 paginator.has_more_path="has_more"`.
 
 **`keyset` pages by the `cursor` column,** for an API that sorts its list by it, ascending, and takes an inclusive
-start. It needs `cursor`, `primary_key`, `paginator.limit` (sent in `limit_param` or `limit_body_path`, as under
-`offset`) and a start, in `cursor_param` or a `{incremental.start_value}` placeholder; each page refills that same bound.
-Each range is its own keyset, and sends its end on every request where the API takes one. Cursors are converted to
-their declared type, and then, for each page as the API sent it:
+start. It needs `cursor`, `primary_key`, `paginator.limit` (at least 2, since one row would always be a full page; sent
+in `limit_param` or `limit_body_path`, as under `offset`) and a start, in `cursor_param` or a
+`{incremental.start_value}` placeholder; each page refills that same bound. Every request sends one. With no boundary
+the first is 1970-01-01 in either form, since an API may answer a request that has none with its newest rows only, so
+rows dated before 1970 are left out. Each range is its own keyset, and sends its end on every request where the API
+takes one. Cursors are converted to their declared type, and then, for each page as the API sent it:
 
 1. A cursor lower than the one before it fails: the list is not ascending.
 2. A row before the start sent fails: the API ignored the start. Under `date` and `unix_ms` it fails only when it is more
    than one unit before, since an API may start a day in another time zone, or filter on milliseconds and show whole
-   seconds. A unit is what `cursor_format` can say: a second, a millisecond or a day.
+   seconds. A unit is what `cursor_format` can say, a second, a millisecond or a day, and always a day for a `date`
+   cursor.
 3. After the first page, a page with no row (key and cursor) of the page before fails. An inclusive start returns the
    last row again, so the start is exclusive, or that row changed between the two requests. The rows that are on both
-   pages are staged once.
+   pages are staged once. A full page that ends in the unit it started from fails as in 6 instead: the API may have no
+   stable order inside that unit.
 4. An empty first page, or a last cursor at or past the range's end, ends the range.
 5. The next start is the last cursor, rounded down to a unit. A later start than the one sent is asked for.
 6. Otherwise the same request would bring the same page. A full page fails, because its unit may hold more rows than a
    page. Full is `limit` rows or, once new rows have followed a page under `limit`, the largest page seen.
-7. A short page may still be the API's own cap. Unless new rows have shown that cap, or the next unit is at or past the
-   range's end, one more request goes out from the next unit. A new row before the range's end means that the page was
-   full, and fails as in 6; anything else ends the range. These rows are never staged, and rule 3 does not hold them.
+7. A short page may still be one the API cut. Unless the next unit is at or past the range's end, one more request goes
+   out from the next unit. A new row before the range's end means that the page was full, and fails as in 6; anything
+   else ends the range. These rows are never staged, and rule 3 does not hold them.
 
 So a short page never ends a range by itself, and a range takes at most one request more than its pages. All four
 failures are `source-error`, and each message says what to change. A row with no cursor value has no place in the list,
-and is `type-mismatch`. Under `date` a day with `limit` rows or more fails, and so does an API whose day starts later
-than UTC's. A cursor that the API shows only to the minute does not suit `keyset`.
+and is `type-mismatch` where a page holds one. An API usually leaves such rows out once a start is sent, as it is on
+every request here, and nothing shows that. Another paginator with `cursor_param` sends no start on a first pull, and
+lands them. Under `date` a day with `limit` rows or more fails, and so does an API whose day starts later than UTC's. A
+cursor that the API shows only to the minute does not suit `keyset`.
 
-Two losses show nothing, so set `limit` to the API's documented maximum. Where the first page falls in one unit, the API
-caps it below `limit`, and nothing in the range follows that unit, the rows past the cap are missed. Under `date` and
-`unix_ms`, if the API ignores the start as well, so are the rows of later units, since the slack in 2 hides it. An API
-that filters after it pages can hide a full page the same way.
+Two losses show nothing, so set `limit` to the API's documented maximum. Where the last page falls in one unit, the API
+caps it below `limit`, and nothing in the range follows that unit, the rows past the cap are missed. Where an API
+cuts pages by size, any page can be that one, not only the first. Under `date` and `unix_ms`, if the API ignores the
+start as well, so are the rows of later units, since the slack in 2 hides it. An API that filters after it pages can
+hide a full page the same way.
 
 **Under `offset`,** a first `offset` of 1 means that the API counts from 1, and a larger one skips rows, so it does not
 go with a `cursor`. An API that counts from 1 and reads 0 as 1, as SCIM does, needs `offset: 1`: from 0, each later page

@@ -993,6 +993,15 @@ class RestApiTests(Support):
                     self.open_case(case)
                 self.assertTrue(str(refused.exception).removeprefix("settings.").startswith(case["refused"]), str(refused.exception))
 
+    def test_the_fix_for_a_start_past_the_first_page_names_the_setting_to_change(self):
+        for paginator, fix in (
+            ({"type": "page_number", "base_page": 0, "page": 1}, "set paginator.base_page to the API's first number, or leave cursor out"),
+            ({"type": "offset", "limit": 2, "offset": 2}, "remove it, or leave cursor out"),
+        ):
+            with self.subTest(paginator["type"]), self.assertRaises(dlt_sync.Refusal) as refused:
+                rest_api.plan({"cursor": "at", "primary_key": ["id"], "cursor_param": "since", "paginator": paginator})
+            self.assertEqual(refused.exception.fix, fix)
+
     def open_case(self, case) -> None:
         """A case as the child runs it: the run's input, the source's plan, and the pull up to its first request."""
         auth, credential, secrets = case.get("auth"), {}, {}

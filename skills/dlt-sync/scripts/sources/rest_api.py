@@ -38,10 +38,12 @@ that falls fails the pull, and nothing else shows it.
 Under `offset`, set `limit` to the API's documented maximum and give `total_path` or `has_more_path`: a page under
 `limit`, before any full one, fails if either says there is more, or if the next page with rows is under it too. Else
 nothing shows the rows it lacks.
-`keyset` pages a list sorted by the `cursor`, from the last row read. Set its `limit` to the API's maximum too: where
-the first page falls in one unit of `cursor_format`, the API caps it below `limit`, and nothing in the range follows that
-unit, nothing shows the rows past the cap. Under `date` and `unix_ms` that holds for later units too if the API ignores
-the start.
+`keyset` pages a list sorted by the `cursor`, from the last row read. Every request it makes sends a start, 1970-01-01
+with no boundary, so rows dated before that are left out, and an API may leave out rows with no cursor value. Set its
+`limit` to the API's maximum too: where the last page falls in one unit of `cursor_format` (a day for a `date` cursor),
+the API caps it below `limit`, and nothing in the range follows that unit, nothing shows the rows past the cap. Where
+an API cuts pages by size, any page can be that one. Under `date` and `unix_ms` it holds for later units too if the API
+ignores the start.
 """
 
 from __future__ import annotations
@@ -86,7 +88,7 @@ _STRAY = ("{incremental.", "{resources.")
 PAGE_MAX_BYTES = 128 << 20
 # The most pages in a row that may hold no rows: a source that always says there are more would else not end.
 EMPTY_PAGES_MAX = 1000
-# A bound written inside a request cannot be left out, so a pull with no boundary starts here.
+# Where a pull with no boundary starts if its request must hold one: a placeholder cannot be left out, and an API may answer `keyset` with only its newest rows.
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 MICROSECOND = timedelta(microseconds=1)
 UNITS = {"rfc3339": timedelta(seconds=1), "date": timedelta(days=1), "unix": timedelta(seconds=1), "unix_ms": timedelta(milliseconds=1)}
@@ -155,7 +157,8 @@ class KeysetPaginator(BasePaginator):
         """Gives it the range and how to read a row and write a start, as functions, which dlt's deep copy of a paginator leaves as they are."""
         self._cursor = cursor = request.settings["cursor"]
         kind, cursor_format = request.columns[cursor], _cursor_format(request)
-        self._unit, self._end = UNITS[cursor_format] // MICROSECOND, _micros(request.window[1])
+        self._unit, self._end = UNITS["date" if kind == "date" else cursor_format] // MICROSECOND, _micros(request.window[1])
+        self._finer = "" if kind == "date" else "use a finer cursor_format if the API accepts one, "
         # An API may start a day in another time zone, or filter on milliseconds and show whole seconds.
         self._slack = self._unit if cursor_format in ("date", "unix_ms") else 0
         read = dict.fromkeys([cursor, *request.settings["primary_key"]], "")
@@ -170,11 +173,9 @@ class KeysetPaginator(BasePaginator):
         self._row_of = row_of
         self._parts = lambda start: _request_parts(request, EPOCH + start * MICROSECOND)
         self._text = lambda start: _bound(EPOCH + start * MICROSECOND, cursor_format, kind)
-        self._sent: int | None = None  # the start of the page asked for; None where the request holds none
-        if request.window[0] is not None or _has_start(request.settings):
-            start = _bounds(request, {})[1][START]
-            sent = start * self._unit if isinstance(start, int) else _micros(datetime.fromisoformat(start))
-            self._sent = sent // self._unit * self._unit
+        start = _bounds(request, {})[1][START]
+        sent = start * (UNITS[cursor_format] // MICROSECOND) if isinstance(start, int) else _micros(datetime.fromisoformat(start))
+        self._sent = sent // self._unit * self._unit  # the start of the page asked for
 
     def init_request(self, request: Any) -> None:
         if self.limit_body_path:
@@ -195,7 +196,7 @@ class KeysetPaginator(BasePaginator):
         rows = [self._row_of(row) for row in data or ()]
         if any(later < earlier for (earlier, _), (later, _) in itertools.pairwise(rows)):
             raise Refusal(f"the list is not sorted by {self._cursor}, oldest first, as the keyset paginator needs", "ask the API to sort by it, ascending, or use another paginator")
-        if rows and self._sent is not None and rows[0][0] < self._sent - self._slack:
+        if rows and rows[0][0] < self._sent - self._slack:
             raise Refusal(f"the API ignores the start of the range: a page asked for from {self._text(self._sent)} holds older rows", "check where the start goes and cursor_format against what the API takes, or use another paginator")
         new = set(rows) - (self._last or set())
         if self._probing:
@@ -205,26 +206,30 @@ class KeysetPaginator(BasePaginator):
                 data.clear()  # dlt hands this list on, and the page was asked for only to prove the last one whole
             self._has_next_page = False
             return
-        if self._last is not None and len(new) == len(set(rows)):
-            raise Refusal(
-                "a page holds no row of the page before, though it starts at that page's last row: the row changed between the two requests, or the API leaves out the rows at the start",
-                "run again; if it repeats, the API's start is exclusive, so use another paginator",
-            )
+        overlaps = self._last is None or len(new) < len(set(rows))
         if data and self._last:
             data[:] = [row for row, key in zip(data, rows) if key in new]  # dlt hands this list on, and the page before held the rest
         self._capped = self._capped or bool(self._last is not None and self._size < self.limit and new)
         self._last, self._size, self._largest = set(rows), len(rows), max(self._largest, len(rows))
+        start = rows[-1][0] // self._unit * self._unit if rows else self._sent
+        full = start <= self._sent and self._size >= (self._largest if self._capped else self.limit)
+        if not overlaps:
+            if full:  # an API with no stable order inside a unit gives other rows of it each time
+                raise self._full(self._sent)
+            raise Refusal(
+                "a page holds no row of the page before, though it starts at that page's last row: the row changed between the two requests, or the API leaves out the rows at the start",
+                "run again; if it repeats, the API's start is exclusive, so use another paginator",
+            )
         if not rows or rows[-1][0] >= self._end:
             self._has_next_page = False
             return
-        start = rows[-1][0] // self._unit * self._unit
-        if self._sent is None or start > self._sent:
+        if start > self._sent:
             self._sent = start
             return
         # The same start again would bring the same page, so either it is all there is or its unit holds more than a page.
-        if self._size >= (self._largest if self._capped else self.limit):
+        if full:
             raise self._full(self._sent)
-        self._probing = not self._capped and self._sent + self._unit < self._end
+        self._probing = self._sent + self._unit < self._end
         if self._probing:
             self._sent += self._unit
         else:
@@ -233,7 +238,7 @@ class KeysetPaginator(BasePaginator):
     def _full(self, start: int) -> Exception:
         return Refusal(
             f"{self._text(start)} holds at least {self._size} rows, a full page, so rows may be missing",
-            "raise paginator.limit to the API's maximum, use a finer cursor_format if the API accepts one, or use another paginator",
+            f"raise paginator.limit to the API's maximum, {self._finer}or use another paginator",
         )
 
 
@@ -337,9 +342,13 @@ def plan(settings: Mapping[str, Any]) -> dlt_sync_support.StreamPlan:
         raise Refusal(f"paginator.{maximum} leaves rows out of a pull, and with a cursor later pulls may never read them", "remove it, or leave cursor out")
     begins = next((name for name, first in (("page", options.get("base_page")), ("offset", 1)) if options.get(name) is not None and options[name] > first), None)
     if cursor is not None and begins:
-        raise Refusal(f"paginator.{begins} starts past the first page, and with a cursor every pull leaves out the rows before it", "remove it, or leave cursor out")
-    if cursor is None and "paginator" in settings and settings["paginator"]["type"] == "keyset":
-        raise Refusal("cursor is needed by the keyset paginator", "set cursor, or use another paginator")
+        fix = "set paginator.base_page to the API's first number" if begins == "page" else "remove it"
+        raise Refusal(f"paginator.{begins} starts past the first page, and with a cursor every pull leaves out the rows before it", f"{fix}, or leave cursor out")
+    if "paginator" in settings and settings["paginator"]["type"] == "keyset":
+        if cursor is None:
+            raise Refusal("cursor is needed by the keyset paginator", "set cursor, or use another paginator")
+        if options["limit"] < 2:
+            raise Refusal("paginator.limit is under 2, and the keyset paginator would read every page of one row as full", "set it to the API's maximum")
     used: set[str] = set()
     for side in ("params", "headers", "json"):
         for text, key in _strings(settings.get(side, {})):
@@ -416,10 +425,6 @@ def _request_parts(request: dlt_sync_support.PullRequest, start: datetime | None
     return parts
 
 
-def _has_start(settings: Mapping[str, Any]) -> bool:
-    return any(START in text for side in ("params", "headers", "json") for text, _ in _strings(settings.get(side, {})))
-
-
 def _cursor_format(request: dlt_sync_support.PullRequest) -> str:
     kind = request.columns[request.settings["cursor"]]
     return request.settings.get("cursor_format") or next(case["value"] for case in _SETTINGS["cursor_format"]["defaults"] if kind in case["when"]["$cursorType"])
@@ -446,7 +451,7 @@ def _bounds(request: dlt_sync_support.PullRequest, params: dict[str, Any], start
         low, early = start_at, timedelta()
     start = _bound(EPOCH, cursor_format, kind) if low is None else _bound(low, cursor_format, kind, early)
     end = _bound(high, cursor_format, kind, margin, upper=True)
-    if low is not None and "cursor_param" in settings:
+    if "cursor_param" in settings and (low is not None or settings["paginator"]["type"] == "keyset"):
         params[settings["cursor_param"]] = str(start)
     if request.send_end and "cursor_end_param" in settings:
         params[settings["cursor_end_param"]] = str(end)
