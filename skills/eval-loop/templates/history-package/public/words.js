@@ -894,6 +894,8 @@ export function runOutcome(w, change = {}) {
 }
 
 // ---- A change's status in words ----
+/** A latency change that held every rule and waits for a person: it changes the model's code, or its gain needs callers to change. */
+export const needsApproval = (c) => c?.status === 'undecided' && c.reason === 'needs_approval'
 /**
  * The words a change's row reads, from its stored codes (R5: the model stores codes, the app says them): `status`,
  * `reason` (its newest outcome's reason, decide_rules.REASONS), `kind`, `undecided` (still open though its run
@@ -906,6 +908,7 @@ export function candidateWords(c) {
   const reason_words = c?.reason ? reasonWords(c.reason) ?? c.reason : null
   const undecided = isTrue(c?.undecided)
   const status_label = undecided ? 'stopped before it was decided'
+    : needsApproval(c) ? `waiting for a person: ${reason_words}`
     : (code === 'dropped' || code === 'undecided') && reason_words ? `${status_words}: ${reason_words}`
       : c?.kind === 'latency' && code === 'kept' && c?.confirm_run_id ? RULES?.kept_replayed ?? status_words
         : status_words
@@ -1115,6 +1118,7 @@ export function markWords(c) {
     if (droppedSlower(c)) return 'Faster tables tried, not kept: a query was slower with them'
     if (s === 'predicted' || s === 'pr_opened') return 'Faster tables proposed, not built yet'
     if (s === 'dropped') return 'Faster tables tried, not kept'
+    if (needsApproval(c)) return 'Faster tables measured, waiting for a person to approve the change'
     return 'Faster tables tried, not decided'
   }
   if (KEPT_STATUSES.includes(s)) return 'Change kept'
@@ -1789,6 +1793,17 @@ export function qualitySentence(c, what = null) {
 export function noiseAllowance(row) {
   const n = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v))
   return { band: n(row?.latency_band) ?? rule('latency_band'), minDelta: n(row?.min_delta_ms) ?? rule('min_delta_ms') }
+}
+/**
+ * Why a simulated option's forecast is no gain, or null when it is one. `o` is the option over the whole workload
+ * (`faster_queries`) or its forecast for one query (`before_ms`, `predicted_ms`). The simulator counts a query as
+ * faster by more than the band, and so does this.
+ */
+export function noForecastGain(o) {
+  const one = o.predicted_ms !== undefined
+  if ((one ? o.predicted_ms : o.faster_queries) == null) return o.covered ? 'how fast its tables are read here is not known. Build it and measure.' : null
+  const faster = one ? o.predicted_ms < o.before_ms * (1 - noiseAllowance(o).band) : o.faster_queries > 0
+  return faster ? null : `it is not predicted to make ${one ? 'this' : 'any'} query faster by more than the noise.`
 }
 /**
  * The moves a run's own band called the same though the built-in band and floor would not: said with their numbers and

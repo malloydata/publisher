@@ -457,14 +457,27 @@ class PullTest(unittest.TestCase):
         model = FakeModel({"stored_measurement": [{**base, "key": "q-w-1a", "run_id": "q-w-1a", "measurement_id": "ms-1",
                                              "kind": "quality"}],
                            "stored_scorecard": [{**base, "key": "sc-1", "scorecard_id": "sc-1", "measurement_id": "ms-1",
-                                           "statuses_json": "[]", "totals_json": "{}", "at": "2026-12-01"}],
-                           "stored_verdict": verdicts})
+                                           "statuses_json": "[]", "totals_json": "{}", "items": 3, "at": "2026-12-01"}],
+                           # A search check's verdicts, its Comparison's questions and its Findings come too: R reads
+                           # them of a resumed run, and a resume's own queries fetch none of them.
+                           "stored_verdict": [*verdicts, {**verdicts[0], "key": "sc-2|q0", "scorecard_id": "sc-2",
+                                                          "instrument": "search"}],
+                           "stored_comparison_item": [{**base, "key": "cp-1|q0", "comparison_id": "cp-1", "qid": "q0"}],
+                           "stored_finding": [record_schema.as_stored("finding", {
+                               **base, "key": "fd-1", "finding_id": "fd-1", "scorecard_id": "sc-2"})]})
         n = pull_set.write_answers(model, "t", "w", self.tmp / "rows")
         self.assertEqual(n, 3)
         with (self.tmp / "rows" / "opt_verdict__w.csv").open() as f:
             self.assertEqual(list(next(csv.DictReader(f))), record_schema.columns("verdict"))
+        got = lambda t: [r["key"] for r in record.record_io.read_rows(self.tmp / "rows", t)]  # noqa: E731
+        self.assertEqual((len(got("verdict")), got("comparison_item"), got("finding")), (4, ["cp-1|q0"], ["fd-1"]))
         q = record.stored_summary(record.stored_answers(self.tmp / "rows", "q-w-1a"))
         self.assertEqual((q["passed"], q["scored"]), (3, 3))
+        # Stopped part way through a table, it leaves the last whole one and no other.
+        with mock.patch.object(pull_set, "cell", side_effect=[*["x"] * 5, KeyboardInterrupt]):
+            with self.assertRaises(KeyboardInterrupt):
+                pull_set.write_answers(model, "t", "w", self.tmp / "cut")
+        self.assertEqual(list((self.tmp / "cut").glob("opt_*.csv")), [])
 
     def test_the_eval_toml_version_pins_every_read(self):
         out = self.tmp / "set"

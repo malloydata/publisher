@@ -857,8 +857,13 @@ def fmt_compare(c: dict[str, Any], before: str, after: str, tally: bool = True) 
         lines.append(f"  set aside, not compared or timed: their source's data moved between the two "
                      f"replays: {', '.join(held_aside[:12])}")
     if c.get("rewritten"):
-        lines.append(f"  compared across a rewrite of the caller (rows must match the old text's): "
-                     f"{', '.join(c['rewritten'])}")
+        other = {q for k in ("rows_changed", "broke", "missing", "rows_unverifiable", "rows_capped_untouched",
+                             "unstable", "set_aside", "data_moved") for q in c.get(k) or []}
+        held = [q for q in c["rewritten"] if q not in other]
+        lines.append(f"  rewritten queries: the new text returned the old text's rows for {len(held)} of "
+                     f"{len(c['rewritten'])}" + (f": {', '.join(held)}" if held else "")
+                     + (f". Not for {', '.join(q for q in c['rewritten'] if q in other)} (its line here says why)"
+                        if len(held) < len(c["rewritten"]) else ""))
     if c["query_changed"]:
         lines.append(f"  not compared, query text changed: {', '.join(c['query_changed'])}")
     if c.get("not_timed"):
