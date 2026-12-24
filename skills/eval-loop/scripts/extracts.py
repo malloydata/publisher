@@ -296,6 +296,20 @@ def copy_read(source: str | None, model: dict[str, Any], extracted: dict[str, di
     return None
 
 
+def least(copies: list[dict[str, Any]], model: dict[str, Any]) -> list[dict[str, Any]]:
+    """The extracts `copies` without each one whose source extends another of them: its queries read that copy. An
+    extract that needs one left out needs the copy read in its place."""
+    by = {t["source"]: t for t in copies}
+    parent = lambda s: copy_read((model.get("extends") or {}).get(s), model, by)  # noqa: E731
+    first = {s: s for s in by}
+    for s in by:
+        while parent(first[s]) and parent(first[s]) != s:
+            first[s] = parent(first[s])
+    name = {t["name"]: by[first[s]]["name"] for s, t in by.items() if t.get("name")}
+    return [{**t, "requires": sorted({name.get(r, r) for r in t.get("requires") or []} - {t.get("name")})}
+            for s, t in by.items() if first[s] == s]
+
+
 def propose(live: list[dict[str, Any]], model: dict[str, Any],
             skip: set[str] | None = None,
             why: list[str] | None = None) -> list[dict[str, Any]]:

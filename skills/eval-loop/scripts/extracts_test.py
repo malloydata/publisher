@@ -151,6 +151,23 @@ class ASourceThatExtendsAnExtractedOne(unittest.TestCase):
         self.assertEqual((by["all-extracts"]["queries_failing"], by["all-extracts"]["feasible"]), (0, True))
         self.assertEqual(by["extract-orders-all"]["queries_failing"], 2)
         self.assertFalse(by["all"]["feasible"])
+        # `late` reads the copy of orders, so its own extract is left out.
+        self.assertEqual([t["source"] for t in by["all-extracts"]["tables"]], ["orders", "users"])
+
+    def test_an_extending_source_keeps_its_extract_when_its_parent_s_copy_does_not_answer(self):
+        tables = extracts.propose(self.rows, self.model)
+        for t in tables:
+            if t["source"] == "orders":
+                t["columns"] = [c for c in t["columns"] if c != "shipped_days"]
+        opts, _ = sim.options(self.rows, tables, self.obj, candidate=False)
+        (o,) = [o for o in opts if "all-extracts" in (o["option"], *(o.get("also") or []))]
+        self.assertEqual((o["queries_failing"], len(o["tables"])), (0, 3))
+
+    def test_an_extract_that_joins_an_extending_source_needs_the_copy_read_in_its_place(self):
+        copies = [{"source": s, "name": f"extract of {s}", "requires": r} for s, r in (
+            ("orders", []), ("late", ["extract of orders"]), ("users", ["extract of late"]))]
+        self.assertEqual([(t["source"], t["requires"]) for t in extracts.least(copies, self.model)],
+                         [("orders", []), ("users", ["extract of orders"])])
 
 
 class InTheSimulation(Model):

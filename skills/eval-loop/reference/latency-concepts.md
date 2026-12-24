@@ -91,7 +91,8 @@ proposing one, and say which you checked and how:
   connection. So judge extracts as a set: `simulate` scores them together as
   the option `all-extracts`, and one alone usually fails the queries that
   join. A source that extends an extracted source reads its copy, so it needs
-  no extract of its own.
+  no extract of its own, and `all-extracts` leaves it out while no more
+  queries fail without it.
 - **No warehouse table reads it.** No rollup or stored copy sits on the
   source, on a source that extends it, or on one that joins it
   (`extract_reader_stored`).

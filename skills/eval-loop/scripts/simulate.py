@@ -2889,7 +2889,12 @@ def options(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         # with.
         copies = [t for t in tables if t["kind"] == extracts.KIND]
         if len(copies) > 1:
-            sets.append(("all-extracts", copies, None))
+            # A source that extends an extracted one reads its copy, so its own extract is left out when no more
+            # queries fail without it.
+            few = extracts.least(copies, obj.get("extract_model") or {})
+            fails = lambda ts: score(rows, ts, obj, "all-extracts")[0]["queries_failing"]  # noqa: E731
+            sets.append(("all-extracts", few if len(few) == len(copies) or fails(few) <= fails(copies) else copies,
+                         None))
         if len(tables) > 1:
             sets.append(("all", tables, None))
     failed: list[tuple[str, str]] = []
