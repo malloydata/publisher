@@ -3194,9 +3194,12 @@ export class Reclaimer {
       for (const entry of entries.filter((e) =>
          heldByIngest(stillReferenced, e),
       )) {
-         logger.info(
+         // A warning: the run's record goes too, so this may be the table's last trace.
+         logger.warn(
             "Skipping drop: a later release's ingest filled this table",
             {
+               environmentName,
+               packageName,
                runId: m.id,
                physicalTableName: entry.physicalTableName,
                destinationName: entryDestination(entry) ?? entry.connectionName,
