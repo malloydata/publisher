@@ -30,6 +30,7 @@ import {
    statementAnnotationsFrom,
    StringScan,
    stripMalloyCommentsAndLiterals,
+   timeZones,
    unitsAt,
 } from "./malloy_lexer_core";
 
@@ -688,6 +689,29 @@ interface Tokens {
 }
 
 /**
+ * A number or date literal that ends before a name written straight after it:
+ * `2.5j` is `2.5` and the name `j`. A bare digit run is not here, because the
+ * lexer reads `5j` as one token too, an error.
+ */
+const LITERAL =
+   /\d*\.\d+(?:[eE][+-]?\d+)?|\d+[eE][+-]\d+|@\d{4}(?:-Q[1-4]|-\d\d(?:-\d\d(?:-[wW][kK]|[ T]\d\d(?::\d\d(?::\d\d(?:[.,]\d+)?)?)?)?)?)?/y;
+
+/** The end of the literal at `at`, or `at` when none starts there. */
+function literalEnd(
+   text: string,
+   at: number,
+   timeZone: ReturnType<typeof timeZones>,
+): number {
+   const code = text.charCodeAt(at);
+   // A digit, `.` or `@`.
+   if (!((code >= 48 && code <= 57) || code === 46 || code === 64)) return at;
+   const zone = timeZone(at);
+   if (zone) return zone.to + 1;
+   LITERAL.lastIndex = at;
+   return LITERAL.test(text) ? LITERAL.lastIndex : at;
+}
+
+/**
  * Split stripped text into names and punctuation in one pass, pairing
  * brackets, so every reader below walks tokens instead of retrying a pattern.
  * A backtick span is one name token, so nothing inside it can read as syntax.
@@ -712,10 +736,13 @@ function tokenize(text: string): Tokens {
    };
    const open: number[] = [];
    const scan = new StringScan(text);
+   const timeZone = timeZones(text);
    let i = 0;
    while (i < text.length) {
       const code = text.charCodeAt(i);
-      if (isSpaceCode(code, text, i)) {
+      // A backslash or control character here is what stripping left of a
+      // comment: the lexer reads neither in code.
+      if (isSpaceCode(code, text, i) || code < 32 || code === 92) {
          i += unitsAt(text, i);
          continue;
       }
@@ -728,6 +755,13 @@ function tokenize(text: string): Tokens {
             tokens.decoded.set(index, ParseUtil.parseString(inner));
          }
          i = close + 1;
+         continue;
+      }
+      // Held as a name no source has, as a bare digit run is.
+      const literal = literalEnd(text, i, timeZone);
+      if (literal > i) {
+         push(NAME, i, literal);
+         i = literal;
          continue;
       }
       if (isNameCode(code, text, i)) {

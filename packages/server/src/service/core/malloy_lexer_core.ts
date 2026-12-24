@@ -73,6 +73,7 @@ export function unitsAt(text: string, at: number): number {
  *    `` f`…` ``, `s'…'`, `r'…'`, `/'…'`) are the lexer's filter, raw and regex
  *    strings; the body is blanked and the prefix letter kept, so it can read
  *    as a stray name. A plain `'''` is `''` followed by an ordinary string.
+ *  - A timestamp's `[time zone]` is any text on its line.
  *  - A triple-quoted `"""` SQL block runs to its own closing `"""`, and the
  *    Malloy inside a `%{ … }` in it is read as Malloy.
  *
@@ -123,12 +124,14 @@ export function stripMalloyCommentsAndLiterals(text: string): string {
    };
    const scan = new StringScan(text);
    const blockClose = blockCommentCloser(text);
+   const sqlStop = sqlStops(text);
+   const timeZone = timeZones(text);
    // Brace depths at which a `%{ … }` returns to its enclosing SQL block.
    const sqlResume: number[] = [];
    let depth = 0;
    // Blanks SQL from `from`; returns where code resumes.
    const sql = (from: number): number => {
-      const stop = sqlStop(text, from);
+      const stop = sqlStop(from);
       blank(from, stop.bodyEnd);
       if (stop.opensCode) {
          sqlResume.push(depth);
@@ -196,6 +199,12 @@ export function stripMalloyCommentsAndLiterals(text: string): string {
             sqlResume.pop();
             i = sql(i);
          }
+         continue;
+      }
+      const zone = timeZone(i);
+      if (zone) {
+         blank(zone.from, zone.to);
+         i = zone.to + 1;
          continue;
       }
       if (text.startsWith('"""', i)) {
@@ -324,8 +333,12 @@ function skipAnnotation(
    let at = nextLine(text, i);
    blank(i, at);
    while (at < text.length) {
-      const closes = closesBlock(text, at, column, closer);
-      const after = nextLine(text, at);
+      // No line of a block can end in a lone `\r`: the lexer drops it with the
+      // character after it and reads on from there, still in the block.
+      const broken = toEndOfLine(text, at) < 0;
+      const closes = !broken && closesBlock(text, at, column, closer);
+      let after = nextLine(text, at);
+      if (broken && after < text.length) after += unitsAt(text, after);
       blank(at, after);
       at = after;
       if (closes) break;
@@ -434,64 +447,98 @@ export function closesBlock(
 }
 
 /**
- * Where a SQL block's body starting at `from` stops: before its closing `"""`
- * (`end` after it) or a `%{` that opens Malloy (`end` after it), else the end
- * of text. `SQL_CHAR` is ambiguous — a backslash is read alone or with the
- * next character — so every reading is followed at once, as the lexer's ATN
- * does, and the terminator furthest along any reading wins, as the lexer's
- * longest match does. A reading continues past a terminator only through a
- * pair that swallows its first character, so the scan ends where the block
- * does.
+ * For each offset from `from`, the end of the terminator that a SQL block's
+ * body read from there reaches, or -1: the lexer's `SQL_CHAR*? terminator`.
+ * `SQL_CHAR` is ambiguous (a backslash is read with the next character or
+ * alone), and the lexer keeps the reading its grammar lists first of those
+ * that reach a terminator. That depends on the offset alone, so one pass from
+ * the end of the text answers every block in it.
  */
-function sqlStop(
+function sqlTerminatorEnds(
    text: string,
    from: number,
-): { bodyEnd: number; end: number; opensCode: boolean } {
-   // Reachable offsets; a reading advances at most three, so four slots do.
-   const reach = [false, false, false, false];
-   let furthest = from;
-   const mark = (at: number): void => {
-      reach[at & 3] = true;
-      furthest = Math.max(furthest, at);
-   };
-   mark(from);
-   let stop: { bodyEnd: number; end: number; opensCode: boolean } = {
-      bodyEnd: text.length,
-      end: text.length,
-      opensCode: false,
-   };
-   let found = false;
-   for (let j = from; j < text.length && j <= furthest; j++) {
-      if (!reach[j & 3]) continue;
-      reach[j & 3] = false;
+   terminator: '"""' | "%{",
+): Int32Array {
+   const ends = new Int32Array(text.length - from + 3).fill(-1);
+   for (let j = text.length - 1; j >= from; j--) {
       const code = text.charCodeAt(j);
-      const next = text.charCodeAt(j + 1);
-      if (code === 34 && next === 34 && text.charCodeAt(j + 2) === 34) {
-         if (!found || j + 3 > stop.end) {
-            stop = { bodyEnd: j, end: j + 3, opensCode: false };
-         }
-         found = true;
-         continue;
-      }
-      if (code === 37 && next === 123) {
-         if (!found || j + 2 > stop.end) {
-            stop = { bodyEnd: j, end: j + 2, opensCode: true };
-         }
-         found = true;
-         continue;
-      }
-      if (code === 92) {
-         mark(j + 1);
-         mark(j + 2);
+      const at = j - from;
+      if (text.startsWith(terminator, j)) {
+         ends[at] = j + terminator.length;
+      } else if (code === 92) {
+         ends[at] = ends[at + 2] >= 0 ? ends[at + 2] : ends[at + 1];
       } else if (code === 34) {
-         mark(next === 34 ? j + 3 : j + 2);
+         if (text.charCodeAt(j + 1) !== 34) ends[at] = ends[at + 2];
+         else if (text.charCodeAt(j + 2) !== 34) ends[at] = ends[at + 3];
       } else if (code === 37) {
-         mark(j + 2);
+         if (text.charCodeAt(j + 1) !== 123) ends[at] = ends[at + 2];
       } else {
-         mark(j + 1);
+         ends[at] = ends[at + 1];
       }
    }
-   return stop;
+   return ends;
+}
+
+/**
+ * Where a SQL block's body starting at an offset stops: before its closing
+ * `"""` (`end` after it) or a `%{` that opens Malloy (`end` after it), else the
+ * end of text. The lexer has a token for each, and takes the longer.
+ */
+function sqlStops(
+   text: string,
+): (from: number) => { bodyEnd: number; end: number; opensCode: boolean } {
+   // Read at the first block, for it and every later one.
+   let first = -1;
+   let closes: Int32Array;
+   let opens: Int32Array;
+   return (from) => {
+      if (first < 0) {
+         first = from;
+         closes = sqlTerminatorEnds(text, from, '"""');
+         opens = sqlTerminatorEnds(text, from, "%{");
+      }
+      const close = closes[from - first];
+      const open = opens[from - first];
+      if (close < 0 && open < 0) {
+         return { bodyEnd: text.length, end: text.length, opensCode: false };
+      }
+      return open > close
+         ? { bodyEnd: open - 2, end: open, opensCode: true }
+         : { bodyEnd: close - 3, end: close, opensCode: false };
+   };
+}
+
+/** A timestamp literal up to the `[` of its time zone. */
+const ZONED_TIMESTAMP =
+   /@\d{4}-\d\d-\d\d[ T]\d\d:\d\d(?::\d\d(?:[.,]\d+)?)?\[/y;
+
+/**
+ * The time zone of the timestamp literal at an offset: from after its `[` to
+ * its `]`. The lexer takes any text on the line for one, so what looks like a
+ * comment in it is not. Undefined when no such literal starts there. Once a
+ * line has no more `]`, no later `[` on it is searched from again.
+ */
+export function timeZones(
+   text: string,
+): (at: number) => { from: number; to: number } | undefined {
+   let noneBefore = 0;
+   return (at) => {
+      if (text.charCodeAt(at) !== 64) return undefined;
+      ZONED_TIMESTAMP.lastIndex = at;
+      if (!ZONED_TIMESTAMP.test(text)) return undefined;
+      const from = ZONED_TIMESTAMP.lastIndex;
+      if (from < noneBefore) return undefined;
+      for (let to = from; to < text.length; to++) {
+         const code = text.charCodeAt(to);
+         if (code === 93) return { from, to };
+         if (code === 10 || code === 13) {
+            noneBefore = to;
+            return undefined;
+         }
+      }
+      noneBefore = text.length;
+      return undefined;
+   };
 }
 
 /** The lexer's `SPACE_CHAR`, which may sit between a literal's prefix and its quote. */

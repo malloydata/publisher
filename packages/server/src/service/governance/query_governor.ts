@@ -138,6 +138,7 @@ import {
    type GraftScope,
    type RowLevelGraftEntry,
 } from "./gate_classification";
+import { ANCESTOR_WALK_MAX_DEPTH } from "./gate_plan";
 import {
    recordAuthorizeBypass,
    recordLockDecision,
@@ -3663,7 +3664,7 @@ export class QueryGovernor {
     *  - NO recursion into `fields` (joins), the `pipeline`, or a composite's
     *    `sources[]` (composite member snapshots fail closed).
     *
-    * Idempotent by `condition.code`. For a gated `query_source` the filter
+    * Idempotent by the condition's identity. For a gated `query_source` the filter
     * applies inside the stored query's run target, so its aggregates are
     * caller-rows, not all-rows.
     */
@@ -3714,8 +3715,8 @@ export class QueryGovernor {
          }
          if (struct.sourceID !== sourceID) continue;
          const site = siteIn(struct);
-         if (!site || site.filterList?.some((f) => f.code === condition.code))
-            continue;
+         // Identity here too: the proof looks for this very condition.
+         if (!site || site.filterList?.includes(condition)) continue;
          // Spread-assign, never `push` — same aliasing reason as the graft
          // site above.
          site.filterList = [...(site.filterList ?? []), condition];
@@ -3726,8 +3727,13 @@ export class QueryGovernor {
     * The grafted-gate half of the filter-binding guard (see
     * `./filter_binding_guard`). Each entry's `graftTarget` names its declaring
     * struct in `graftScope.modelDef.contents`; the struct it must bind against
-    * is the executed run target, or for a `callerJoinPath` entry the join
-    * re-located on THIS recompile by `locateCallerJoin`.
+    * is the one the graft landed on ({@link resolveFilterListLandingStruct}),
+    * under the executed run target, or for a `callerJoinPath` entry under the
+    * join re-located on THIS recompile by `locateCallerJoin`.
+    *
+    * A run target that derives from it with `->` must bind on its own output
+    * columns as well. That alone proves nothing about the rows filtered: the
+    * output can name any value after the field the gate reads.
     */
    private async assertGraftedGatesBind(
       recompiled: QueryMaterializer,
@@ -3764,6 +3770,8 @@ export class QueryGovernor {
                     graftScope.modelDef.contents,
                  );
          let site: SourceDef | undefined;
+         // The run target's own struct, when the graft landed below it.
+         let output: SourceDef | undefined;
          if (callerJoinPath) {
             preparedForCallerJoins ??=
                (await recompiled.getPreparedQuery()) as PreparedQueryIr;
@@ -3772,22 +3780,12 @@ export class QueryGovernor {
                callerJoinPath,
             ) as SourceDef | undefined;
             // A query-source join's own struct is its output columns; bind against the inner base the graft landed on.
-            site =
-               located && condition.code
-                  ? landing === undefined
-                     ? this.resolveFilterListLandingStruct(
-                          located,
-                          graftScope.modelDef,
-                          condition.code,
-                          0,
-                       )
-                     : derivationLevel(
-                          located,
-                          landing,
-                          preparedQueryView(preparedForCallerJoins).modelDef
-                             ?.contents,
-                       )
-                  : undefined;
+            site = this.resolveFilterListLandingStruct(
+               located,
+               preparedQueryView(preparedForCallerJoins).modelDef,
+               condition,
+               0,
+            );
             if (!site) {
                throw new Error(
                   "a caller join's row-security gate could not be re-located on the recompiled query",
@@ -3808,38 +3806,40 @@ export class QueryGovernor {
                   );
                }
             }
-            if (landing === undefined) {
-               site = executedStruct;
-            } else {
-               // The base's copy the graft landed on, inside the run target.
-               site = derivationLevel(
-                  executedStruct,
-                  landing,
-                  executedModelDef?.contents,
+            site = this.resolveFilterListLandingStruct(
+               executedStruct,
+               executedModelDef,
+               condition,
+               0,
+            );
+            if (!site) {
+               throw new Error(
+                  "a row-security gate's landing source could not be resolved",
                );
-               if (
-                  !site ||
-                  !condition.code ||
-                  !site.filterList?.some((f) => f.code === condition.code)
-               ) {
-                  throw new Error(
-                     "a row-security gate did not land on its derivation base",
-                  );
-               }
+            }
+            // A gate read on a derivation's base never had to survive to the
+            // output: the model's own derivation may drop its field.
+            if (landing === undefined && site !== executedStruct) {
+               output = executedStruct;
             }
          }
          const entryPoint =
             entryPointStruct && isSourceDef(entryPointStruct)
                ? entryPointStruct
                : undefined;
-         try {
+         const assertBindsOn = (struct: SourceDef) =>
             assertGraftedGateBindsToDeclaringSource(
                entryPoint,
-               site,
+               struct,
                condition,
                graftScope.modelDef,
                this.siblingModelDefResolver,
             );
+         let boundWhereItFilters = false;
+         try {
+            assertBindsOn(site);
+            boundWhereItFilters = true;
+            if (output) assertBindsOn(output);
          } catch (err) {
             // A gate the model's own text already rebinds (its compile of the
             // graft target fails the same proof, so no caller text did it)
@@ -3858,58 +3858,17 @@ export class QueryGovernor {
                );
             if (refusal) throw new ReboundGraft(refusal, label);
             // Refused all the same; only the message differs. It names
-            // `site`, so only one the request's own text declares.
-            const declared = (site as { as?: string }).as;
+            // `output`, so only one the request's own text declares.
+            const declared = (output as { as?: string } | undefined)?.as;
             if (
+               boundWhereItFilters &&
                declared !== undefined &&
-               site.location?.url.startsWith("internal://") &&
-               landing === undefined &&
-               this.gateBindsOnInput(
-                  entryPoint,
-                  site,
-                  condition,
-                  graftScope.modelDef,
-                  executedModelDef,
-               )
+               output?.location?.url.startsWith("internal://")
             ) {
                throw new GateFieldDroppedByOutput(errMessage(err), declared);
             }
             throw err;
          }
-      }
-   }
-
-   /**
-    * Whether `condition`, which does not bind on `site`'s own output, binds
-    * on the source `site` derives from, where the graft landed.
-    */
-   private gateBindsOnInput(
-      entryPoint: SourceDef | undefined,
-      site: SourceDef,
-      condition: FilterCondition,
-      graftModelDef: ModelDef,
-      executedModelDef: ModelDef | undefined,
-   ): boolean {
-      const input = condition.code
-         ? this.resolveFilterListLandingStruct(
-              site,
-              executedModelDef,
-              condition.code,
-              0,
-           )
-         : undefined;
-      if (!input || input === site) return false;
-      try {
-         assertGraftedGateBindsToDeclaringSource(
-            entryPoint,
-            input,
-            condition,
-            graftModelDef,
-            this.siblingModelDefResolver,
-         );
-         return true;
-      } catch {
-         return false;
       }
    }
 
@@ -4053,9 +4012,10 @@ export class QueryGovernor {
    /**
     * Prove every grafted condition landed on the recompiled query's run target
     * (or the caller join it was grafted for), turning a graft that silently
-    * failed to attach into a REFUSAL instead of a leak. Matches `code`
-    * against `filterList`, recursing into a `query_source`'s base where the
-    * graft actually sits, bounded to {@link MAX_GATE_PROOF_DEPTH}; anything
+    * failed to attach into a REFUSAL instead of a leak. Looks for the grafted
+    * condition itself in `filterList`, never one with the same text, which
+    * the caller can write, recursing into a `query_source`'s base where the
+    * graft actually sits, bounded to {@link ANCESTOR_WALK_MAX_DEPTH}; anything
     * not found is absent. Throws if any condition is absent.
     *
     * It inspects the IR, NOT the SQL: it cannot catch Malloy keeping
@@ -4066,7 +4026,6 @@ export class QueryGovernor {
       recompiled: QueryMaterializer,
       grafts: ReadonlyArray<{
          condition: FilterCondition;
-         landing?: DerivationLanding;
          callerJoinPath?: CallerJoinPath;
       }>,
    ): Promise<void> {
@@ -4078,7 +4037,7 @@ export class QueryGovernor {
       // generate SQL would let unfiltered rows pass behind a green proof.
       // A string `structRef` names a `contents` entry; an object one IS it.
       const struct = resolveStructRef(sqlTargetRef(view), modelDef);
-      for (const { condition, landing, callerJoinPath } of grafts) {
+      for (const { condition, callerJoinPath } of grafts) {
          // A caller join's graft is proven on that join, found again by the
          // path the walk recorded; the run target's on the run target.
          const site = callerJoinPath
@@ -4086,17 +4045,15 @@ export class QueryGovernor {
                  | SourceDef
                  | undefined)
             : struct;
-         // A gate read on a derivation's base must sit on exactly that base's
-         // copy, never on another level that happens to carry the same text.
+         // The condition object belongs to one gate on one source, so finding
+         // it on the chain finds that source's rows, filtered.
          const landed =
-            landing === undefined
-               ? condition.code !== undefined &&
-                 this.filterListContainsCode(site, modelDef, condition.code, 0)
-               : condition.code !== undefined &&
-                 (
-                    derivationLevel(site, landing, modelDef?.contents)
-                       ?.filterList ?? []
-                 ).some((f) => f.code === condition.code);
+            this.resolveFilterListLandingStruct(
+               site,
+               modelDef,
+               condition,
+               0,
+            ) !== undefined;
          if (!landed) {
             throw new Error(
                "a row-level gate condition did not land on the recompiled query",
@@ -4105,36 +4062,22 @@ export class QueryGovernor {
       }
    }
 
-   /** Depth bound for {@link assertGateLanded}'s query-source base recursion. */
-   private static readonly MAX_GATE_PROOF_DEPTH = 8;
-
-   private filterListContainsCode(
-      struct: SourceDef | undefined,
-      modelDef: ModelDef | undefined,
-      code: string,
-      depth: number,
-   ): boolean {
-      return (
-         this.resolveFilterListLandingStruct(struct, modelDef, code, depth) !==
-         undefined
-      );
-   }
-
    /**
     * The struct in `struct`'s query-source chain whose OWN `filterList`
-    * carries `code`: the landing site a grafted condition must bind against
+    * holds `condition`: the landing site a grafted condition must bind against
     * (a `query_source`'s visible struct is its output columns, not the inner
-    * base). `undefined` beyond {@link MAX_GATE_PROOF_DEPTH} (fail closed).
+    * base). By identity, never `code`: a caller can write a `where:` with the
+    * gate's text on a level above the one the graft filters. `undefined`
+    * beyond {@link ANCESTOR_WALK_MAX_DEPTH}, as {@link derivationLevel} is (fail closed).
     */
    private resolveFilterListLandingStruct(
       struct: SourceDef | undefined,
       modelDef: ModelDef | undefined,
-      code: string,
+      condition: FilterCondition,
       depth: number,
    ): SourceDef | undefined {
-      if (!struct || depth > QueryGovernor.MAX_GATE_PROOF_DEPTH)
-         return undefined;
-      if (struct.filterList?.some((f) => f.code === code)) return struct;
+      if (!struct || depth > ANCESTOR_WALK_MAX_DEPTH) return undefined;
+      if (struct.filterList?.includes(condition)) return struct;
       const duck = struct as unknown as {
          type: string;
          query?: {
@@ -4151,7 +4094,7 @@ export class QueryGovernor {
             return this.resolveFilterListLandingStruct(
                base,
                modelDef,
-               code,
+               condition,
                depth + 1,
             );
          }
