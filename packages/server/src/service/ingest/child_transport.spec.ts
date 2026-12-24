@@ -1339,31 +1339,42 @@ describe("one child at a time", () => {
          ).toHaveLength(1);
       });
 
-      it("starts no child when a shutdown comes while a failed cleanup is retried", async () => {
-         const trace = scratchFile("retry.trace");
-         useFixture("child_good", `--trace=${trace}`);
-         const stuck = await dirsFor();
-         const locked = path.join(stuck.out, "locked");
-         fs.mkdirSync(locked);
-         fs.writeFileSync(path.join(locked, "f"), "x");
-         fs.chmodSync(locked, 0o500);
-         await emptyStaging(stuck).catch(() => undefined);
-         fs.chmodSync(locked, 0o700);
-         const unlink = fsp.unlink;
-         const during = spyOn(fsp, "unlink").mockImplementationOnce(
-            async (target) => {
-               killChildren();
-               await unlink(target);
-            },
-         );
-         try {
-            expect((await run()).outcome).toEqual({ kind: "unavailable" });
-            expect(during).toHaveBeenCalled();
-         } finally {
-            during.mockRestore();
-         }
-         expect(fs.existsSync(trace)).toBe(false);
-      });
+      it.each(["shutdown", "cancel"])(
+         "starts no child when a %s comes while a failed cleanup is retried",
+         async (what) => {
+            const trace = scratchFile(`retry-${what}.trace`);
+            useFixture("child_good", `--trace=${trace}`);
+            const stuck = await dirsFor();
+            const locked = path.join(stuck.out, "locked");
+            fs.mkdirSync(locked);
+            fs.writeFileSync(path.join(locked, "f"), "x");
+            fs.chmodSync(locked, 0o500);
+            await emptyStaging(stuck).catch(() => undefined);
+            fs.chmodSync(locked, 0o700);
+            const cancel = new AbortController();
+            const warn = spyOn(logger, "warn");
+            const unlink = fsp.unlink;
+            const during = spyOn(fsp, "unlink").mockImplementationOnce(
+               async (target) => {
+                  if (what === "cancel") cancel.abort();
+                  else killChildren();
+                  await unlink(target);
+               },
+            );
+            try {
+               expect(
+                  (await run(inputFor(), { signal: cancel.signal })).outcome,
+               ).toEqual({ kind: "unavailable" });
+               expect(during).toHaveBeenCalled();
+               // A cancelled child dies before it can write its trace; its exit is what shows it started.
+               expect(warn).not.toHaveBeenCalled();
+            } finally {
+               warn.mockRestore();
+               during.mockRestore();
+            }
+            expect(fs.existsSync(trace)).toBe(false);
+         },
+      );
 
       it("admits runs again once reopened", async () => {
          useFixture("child_good");

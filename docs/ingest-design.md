@@ -825,7 +825,7 @@ left that Publisher cannot remove needs a new pod ([deployment](deployment.md#th
 | standalone, the run's version is not the package's latest (§3) | `ingest-version-not-latest` | false |
 | the host has not created the schema an instructed run builds into | `ingest-landing-missing` | false |
 | staging past `dlt.stagingMaxBytes` | `ingest-staging-full` | true |
-| `dlt.command` unset, naming nothing that runs, or naming a program whose first line is not `started`; or a work directory whose owner or mode is unsafe | `ingest-child-unavailable` | false |
+| `dlt.command` unset, naming nothing that runs, or naming a program whose first line is not `started`; or a work directory that cannot be made, whose owner or mode is unsafe, or whose `host/` holds a file no run made | `ingest-child-unavailable` | false |
 | the child exits without `finished`, or completes ranges that are not the ones it planned, or reports `done` with some left | `ingest-child-lost` | true |
 | a `started` that names another version than the host's | `ingest-child-protocol-mismatch` | true |
 | a later line that is not a known event | `pipeline-protocol-error` | true |

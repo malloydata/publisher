@@ -284,6 +284,7 @@ class WorkDirClosure {
       what: string;
       error: unknown;
       retry: () => Promise<unknown>;
+      codeOf: (error: unknown) => WorkDirUnsafeError["code"];
    }> = [];
    readonly #lock = new Lock("dltWorkDir");
 
@@ -292,8 +293,15 @@ class WorkDirClosure {
       return this.#lock.run(fn);
    }
 
-   close(what: string, error: unknown, retry: () => Promise<unknown>): void {
-      this.#failed.push({ what, error, retry });
+   /** `codeOf` is the code a run is refused with; what a child left is retryable whatever stopped its removal. */
+   close(
+      what: string,
+      error: unknown,
+      retry: () => Promise<unknown>,
+      codeOf: (error: unknown) => WorkDirUnsafeError["code"] = () =>
+         "ingest-staging-unreadable",
+   ): void {
+      this.#failed.push({ what, error, retry, codeOf });
       logger.warn(`${what}; no sync child runs until it can be`, {
          code: errorCodeOf(error),
       });
@@ -309,17 +317,12 @@ class WorkDirClosure {
          try {
             await failed.retry();
          } catch (error) {
-            this.close(failed.what, error, failed.retry);
+            this.close(failed.what, error, failed.retry, failed.codeOf);
          }
       }
       if (this.#failed.length > 0) {
-         const [{ what, error }] = this.#failed;
-         throw new WorkDirUnsafeError(
-            what,
-            error instanceof WorkDirUnsafeError
-               ? error.code
-               : "ingest-staging-unreadable",
-         );
+         const [{ what, error, codeOf }] = this.#failed;
+         throw new WorkDirUnsafeError(what, codeOf(error));
       }
    }
 }
@@ -624,11 +627,12 @@ async function leftToSupervisor(
    return uid !== undefined && stat !== undefined && stat.uid !== uid;
 }
 
-/** Removes what an earlier process left in the two subtrees, except the run directories of a live process: all of staging, and in host only the names a run makes (anything else is left and logged). Whether the subtrees are clean. */
-async function sweepWorkDir(): Promise<boolean> {
+/** Removes what an earlier process left in the two subtrees, except the run directories of a live process: all of staging, and in host only the names a run makes (anything else is left and logged). Throws when something is left: retryable, unless it is an entry only the operator can move. */
+async function sweepWorkDir(): Promise<void> {
    const root = path.resolve(settings.get("dlt.workDir"));
    const startedAtMs = Date.now() - process.uptime() * 1000;
    let clean = true;
+   let stray = false;
    let removed = 0;
    const failed = (error: unknown) => {
       clean = false;
@@ -649,7 +653,7 @@ async function sweepWorkDir(): Promise<boolean> {
                const name = bytes.toString();
                // The child can write into staging, so nothing in it is the operator's.
                if (subtree !== "staging" && !RUN_LEAF.test(name)) {
-                  clean = false;
+                  stray = true;
                   logger.warn(
                      "A sync work directory holds an entry that is not a run directory; it is left in place",
                      { subtree, entry: name },
@@ -692,7 +696,12 @@ async function sweepWorkDir(): Promise<boolean> {
    if (removed > 0) {
       logger.info("Removed stale sync work directory entries", { removed });
    }
-   return clean;
+   if (stray || !clean) {
+      throw new WorkDirUnsafeError(
+         "The sync work directory could not be swept",
+         stray ? "ingest-child-unavailable" : "ingest-staging-unreadable",
+      );
+   }
 }
 
 /** At startup with a transport set: creates and checks the work directory, then sweeps the run directories an earlier process left (a failed check or sweep is logged and holds every child until a retry succeeds, never the boot). */
@@ -701,18 +710,17 @@ export async function prepareWorkDir(): Promise<void> {
    closure.forget();
    const prepare = async () => {
       await ensureWorkDirs();
-      if (!(await sweepWorkDir())) {
-         throw new WorkDirUnsafeError(
-            "The sync work directory could not be swept",
-            "ingest-staging-unreadable",
-         );
-      }
+      await sweepWorkDir();
    };
    await prepare().catch((error) =>
       closure.close(
          "The sync work directory could not be prepared",
          error,
          prepare,
+         (failure) =>
+            failure instanceof WorkDirUnsafeError
+               ? failure.code
+               : "ingest-child-unavailable",
       ),
    );
 }

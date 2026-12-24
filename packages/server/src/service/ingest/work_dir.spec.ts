@@ -199,6 +199,27 @@ describe("emptyStaging", () => {
       },
    );
 
+   it("refuses with the retryable code while a child still running makes dlt/ again under each cleanup", async () => {
+      const dirs = await made();
+      const mkdir = fsp.mkdir;
+      const taken = spyOn(fsp, "mkdir").mockImplementation((async (
+         dir: string,
+         options: { mode: number },
+      ) => {
+         await mkdir(dir, options);
+         return mkdir(dir, options);
+      }) as never);
+      try {
+         await emptyStaging(dirs).catch(() => undefined);
+         await expect(reopenWorkDir()).rejects.toMatchObject({
+            code: "ingest-staging-unreadable",
+         });
+      } finally {
+         taken.mockRestore();
+      }
+      await reopenWorkDir();
+   });
+
    it("retries every cleanup that failed, and stays closed for the one that still does", async () => {
       const [a, b] = [await made(), await made()];
       const unstickA = stick(a.staging);
@@ -233,7 +254,9 @@ describe("emptyStaging", () => {
       await prepareWorkDir();
       const unstick = stick(path.join(root, "staging"));
       await prepareWorkDir();
-      await expect(reopenWorkDir()).rejects.toBeInstanceOf(WorkDirUnsafeError);
+      await expect(reopenWorkDir()).rejects.toMatchObject({
+         code: "ingest-staging-unreadable",
+      });
       const [mine] = await createRunDirs("run-1", ["stripe"]);
       unstick();
       await reopenWorkDir();
@@ -1154,9 +1177,9 @@ describe("run directories", () => {
          ).toBe("keep");
          // What is a run's own is removed all the same.
          expect(fs.existsSync(dirs.staging)).toBe(false);
-         await expect(reopenWorkDir()).rejects.toBeInstanceOf(
-            WorkDirUnsafeError,
-         );
+         await expect(reopenWorkDir()).rejects.toMatchObject({
+            code: "ingest-child-unavailable",
+         });
       });
 
       it("sweeps staging whole: what a child left there under the shared umask is removed, and startup stays clean", async () => {
@@ -1202,15 +1225,27 @@ describe("run directories", () => {
          expect(fs.existsSync(path.join(root, "staging", "left"))).toBe(true);
       });
 
+      it("refuses for good, not to be retried, a work directory that cannot be made", async () => {
+         const file = path.join(scratch, "a-file");
+         fs.writeFileSync(file, "x");
+         restore = installSettings({
+            argv: dltFlags({ command: ["uv"], workDir: path.join(file, "w") }),
+         }).restore;
+         await prepareWorkDir();
+         await expect(reopenWorkDir()).rejects.toMatchObject({
+            code: "ingest-child-unavailable",
+         });
+      });
+
       it("holds every child while the directories cannot be prepared, and none once the fault is fixed", async () => {
          const root = useWorkDir({ command: ["uv"] });
          fs.mkdirSync(path.join(root, "host"), { recursive: true });
          fs.chmodSync(root, 0o755);
          fs.chmodSync(path.join(root, "host"), 0o770);
          await prepareWorkDir();
-         await expect(reopenWorkDir()).rejects.toBeInstanceOf(
-            WorkDirUnsafeError,
-         );
+         await expect(reopenWorkDir()).rejects.toMatchObject({
+            code: "ingest-child-unavailable",
+         });
          fs.chmodSync(path.join(root, "host"), 0o700);
          await reopenWorkDir();
       });
