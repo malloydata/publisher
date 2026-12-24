@@ -136,11 +136,11 @@ import {
 import { capabilitiesOf } from "../domain/dialect";
 import { type RunLifecycle } from "./run_lifecycle";
 import {
+   ingestReferenceKey,
    leafKey,
    mayBeSameTable,
    recordedTableKey,
    referencedTableKey,
-   schemaTableKey,
 } from "../domain/physical_table";
 import { previousDestinationOf, type RenamedTable } from "./run_instructions";
 import { hasReservedTableSuffix } from "../domain/table_name";
@@ -796,11 +796,6 @@ function tablesStillReferenced(
    return stillReferenced;
 }
 
-/** The key {@link tablesIngested} holds a table under. */
-function ingestReferenceKey(physicalTableName: string): string {
-   return `\u0000ingested:${schemaTableKey(physicalTableName)}`;
-}
-
 /**
  * The key of every table any `listed` run marks as filled by a later
  * release's ingest ({@link isIngestedTable}), on a manifest entry or a
@@ -824,6 +819,16 @@ export function tablesIngested(
       }
    }
    return ingested;
+}
+
+/**
+ * `runs`, those that mark an ingest's table last: a reclaim that stops part
+ * way leaves the mark for its retry, which may still find another run naming
+ * the table.
+ */
+function ingestedLast(runs: readonly Materialization[]): Materialization[] {
+   const marks = (m: Materialization) => tablesIngested([m]).size > 0;
+   return [...runs.filter((m) => !marks(m)), ...runs.filter(marks)];
 }
 
 /** Whether `keep` holds the entry's table as an ingest's ({@link tablesIngested}). */
@@ -4912,7 +4917,7 @@ export class Reclaimer {
    ): Promise<string[]> {
       const owedTables: string[] = [];
       const droppedGenerations: ManifestEntry[] = [];
-      for (const m of runs) {
+      for (const m of ingestedLast(runs)) {
          const skipped: ManifestEntry[] = [];
          const entries = reclaimableEntries(m);
          const owed = await this.deps.dropManifestEntries(
@@ -5165,7 +5170,7 @@ export class Reclaimer {
    ): Promise<void> {
       if (runs.length === 0) return;
       const droppedGenerations: ManifestEntry[] = [];
-      for (const m of runs) {
+      for (const m of ingestedLast(runs)) {
          const skipped: ManifestEntry[] = [];
          const entries = reclaimableEntries(m);
          const owed = await this.deps.dropManifestEntries(

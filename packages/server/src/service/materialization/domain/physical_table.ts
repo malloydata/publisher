@@ -140,6 +140,11 @@ export function schemaTableKey(physicalTableName: string): string {
    return foldedSegments(physicalTableName).slice(-2).join(".");
 }
 
+/** The key a reclaim holds a table a later release's ingest filled under. */
+export function ingestReferenceKey(physicalTableName: string): string {
+   return `\u0000ingested:${schemaTableKey(physicalTableName)}`;
+}
+
 /** The table's {@link leafKey}, in its place. */
 export function placedLeafKey(t: PhysicalTable): string {
    return JSON.stringify([t.place.kind, t.place.name, leafKey(t.name)]);

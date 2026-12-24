@@ -450,6 +450,30 @@ describe("reclaiming an archived version's tables", () => {
       return [committed.id, failed.id];
    }
 
+   /**
+    * Version 1.0.0 with a run that failed after recording it writes TABLE_V1,
+    * and then a committed one whose TABLE_V1 an ingest filled.
+    */
+   async function failedRunThenIngest(): Promise<[string, string]> {
+      await publish("1.0.0", 1, "version");
+      service = newService(env, failingFirstCommit);
+      const versionId = VersionRef.parse("1.0.0");
+      const failed = await build({ versionId });
+      service = newService(env);
+      const committed = await build({ versionId, forceRefresh: true });
+      expect([failed.status, committed.status]).toEqual([
+         "FAILED",
+         "MANIFEST_FILE_READY",
+      ]);
+      expect(
+         writeTargetsIn(failed.metadata ?? null).map(
+            (t) => t.physicalTableName,
+         ),
+      ).toEqual([TABLE_V1]);
+      await recordAsIngested(committed.id, TABLE_V1);
+      return [failed.id, committed.id];
+   }
+
    const statusOf = async (id: string) =>
       (await repo.getMaterializationById(id))?.status ?? null;
 
@@ -1013,6 +1037,23 @@ describe("reclaiming an archived version's tables", () => {
       });
    }
 
+   for (const ended of ["deleted", "archived"] as const) {
+      it(`a version ${ended} deletes the run that marks an ingest's table last, so a retry still finds the mark`, async () => {
+         const ids = await failedRunThenIngest();
+         await publish("2.0.0", 2, "version");
+         const deletes = spyOn(repo, "deleteMaterialization");
+         try {
+            if (ended === "archived") await archive("1.0.0");
+            else await env.getVersionService()!.deleteVersion(PKG, "1.0.0");
+            await Promise.all(reclaims);
+            expect(deletes.mock.calls.map(([id]) => id)).toEqual(ids);
+         } finally {
+            deletes.mockRestore();
+         }
+         expect(await tablesIn(env)).toEqual([TABLE_V1]);
+      });
+   }
+
    it("deleting a version keeps a table only a failed first pull's recorded write marks, and drops the run's other table", async () => {
       await publish("1.0.0", 1, "version", { detail: true });
       await publish("2.0.0", 2, "version");
@@ -1483,6 +1524,30 @@ describe("reclaiming an archived version's tables", () => {
          await deletePackage();
          expect(await tablesIn(env)).toEqual([TABLE_V1]);
          expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
+         expect(await repo.listMaterializations(ENV_ID, PKG)).toEqual([]);
+      });
+
+      it("a table an ingest filled is left by the retry of a delete that stopped between the two runs naming it", async () => {
+         await failedRunThenIngest();
+         wireReclaim();
+         const remove = repo.deleteMaterialization.bind(repo);
+         let calls = 0;
+         const stops = spyOn(repo, "deleteMaterialization").mockImplementation(
+            async (id: string) => {
+               if (++calls > 1) throw new Error("stopped");
+               return remove(id);
+            },
+         );
+         try {
+            await expect(deletePackage()).rejects.toThrow();
+         } finally {
+            stops.mockRestore();
+         }
+         expect(calls).toBe(2);
+         expect(await repo.listMaterializations(ENV_ID, PKG)).toHaveLength(1);
+
+         await deletePackage();
+         expect(await tablesIn(env)).toEqual([TABLE_V1]);
          expect(await repo.listMaterializations(ENV_ID, PKG)).toEqual([]);
       });
 
