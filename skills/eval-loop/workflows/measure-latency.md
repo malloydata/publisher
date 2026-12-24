@@ -42,6 +42,10 @@ understate what users feel under load; say so when it matters.
 **A replay costs warehouse time.** Before replaying against a production
 warehouse, tell the person how many queries will run and ask, unless
 `eval.toml` records their yes (`[performance] replay_approved = true`).
+To make it cheaper, time fewer queries, never fewer times each: keep
+`repeats` at 3 or more. One time per query is too noisy to compare models:
+two replays of one unchanged model gave a p95 of 4,954 ms with one time per
+query and 2,681 ms with three.
 
 **Label each number by what answered it** (`servedFrom` and its path): `live`,
 the table, or `unknown` when the server sent no path report, never `live` by
