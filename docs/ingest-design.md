@@ -285,7 +285,9 @@ is a new address too, and the version waits for its own pull. A takeover with th
 keeps it. Main's bind check, `addressMoved`, then declines an entry filed under another address.
 
 **Never a partial range.** The first failed range ends its stream; a merge commits the checked ranges before it; a
-replace and a `reseed` commit whole or not at all. A cancel commits nothing further. Every load refusal maps to a code
+replace and a `reseed` commit whole or not at all. The same holds for a lost child (`ingest-child-lost`): the ranges the
+host was handed before are valid, so a merge may commit them as a partial, and a replace or a `reseed` commits only if its
+stream completed every range it planned. A cancel commits nothing further. Every load refusal maps to a code
 (Appendix G).
 The manifest entry's `dataAsOf` reports the data's as-of as a build fact: `asOf`, the run's start, when the entry fully
 committed, even when a sibling stream failed ([freshness](freshness.md#5-open-decisions), Decision 10), and its last
@@ -761,7 +763,7 @@ which needs a new pod ([deployment](deployment.md#the-dlt-child-image)).
 | `planned` | `stream`, `mode`, `cursor`, `key`, `ranges[{range, from, to}]` | the stream's plan, a pure function of the request |
 | `range_complete` | `stream`, `range`, `from`, `to`, `objects[{path, rows, bytes}]`, and in a preview `omitted[]` | the range is staged as Parquet; `omitted` names the fields left out because they hold a secret |
 | `stream_failed` | `stream`, `range`, `code` | the stream ends: `credential-rejected`, `source-error`, `stream-unknown`, `stream-too-large`, `staging-full`, `type-mismatch`, `source-address-refused`, `source-inaccessible` (a 403 or a 404 from the source, a rate-limited 403 aside, one with `Retry-After` or a `*-ratelimit-remaining` of 0, which is `source-error`), `secret-in-rows` and `credential-host-refused` (§7), each mapped to its `ingest-*` code, an unknown one to `ingest-source-error`, so an older host reads a new code as that. The child's codes are a new family under [annotation rules §2](annotation-rules.md#2-casing), so kebab-case |
-| `finished` | `outcome`, and `code` when the run can't go on | a cancel ends `{"type":"finished","outcome":"cancelled"}`; a child that exits without it is `ingest-child-lost` |
+| `finished` | `outcome`, and `code` when the run can't go on | a cancel ends `{"type":"finished","outcome":"cancelled"}`; a child that exits without it, or whose completed ranges are not the ones it planned, is `ingest-child-lost` |
 
 **Rules.**
 - Stateless and pure: nothing is held between runs, and a rerun of one request plans the same ranges.
@@ -796,7 +798,7 @@ which needs a new pod ([deployment](deployment.md#the-dlt-child-image)).
   `dlt.stagingMaxBytes`, so the peak is the budget plus one object in flight. A standalone child run as Publisher's own
   user is confined by nothing ([external pipelines §2](external-pipelines.md#2-the-child-contract), Identity), so the
   copy is no guarantee there. An object outside `staging.dir/out` fails its range, `ingest-path-outside-staging`, and one
-  that is missing or cannot be opened `ingest-staging-unreadable`.
+  that is missing or cannot be taken `ingest-staging-unreadable`.
 
 ## Appendix G. Failure edges
 
@@ -809,10 +811,10 @@ which needs a new pod ([deployment](deployment.md#the-dlt-child-image)).
 | a selected row is not an object or holds none of the declared columns, a `url` file holds none of them, a range breaks the type, a pull that changes nothing finds the table's column types are not the declared ones (§4), or a load's `LOAD_COLUMN_MISMATCH` names `type_change`, `missing_key`, `missing_cursor`, `cursor_type`, `not_null` or `no_columns` (all-NULL staged columns), or, defensively, `missing_column`, which the builder's `write_null` rules out, or `reserved_name` or `case_collision`, which the package load catches | `ingest-type-mismatch` | false |
 | a load outgrows the session's memory or spill cap (`LOAD_TOO_LARGE`) | `ingest-stream-too-large` | false |
 | a load's files are lost from storage (`LOAD_FILES_LOST`) | `ingest-files-lost`. A `reseed` recreates the table from a full pull and, since the old rows can't be read, skips the row allowance. Rows the source no longer has are not in it: export them first from the snapshot the error names, outside Publisher ([ducklake.md](ducklake.md#managing-ducklake-catalogs-the-admin-api)) | false |
-| a staged object is missing or cannot be opened when the host takes it, or is malformed at the load (`OBJECT_UNREADABLE`), the host's own staging fault, since the type check has already read every value | `ingest-staging-unreadable`; a rerun re-stages | true |
+| a staged object is missing or cannot be taken (a full disk included), or is malformed at the load (`OBJECT_UNREADABLE`), the host's own staging fault, since the type check has already read every value | `ingest-staging-unreadable`; a rerun re-stages | true |
 | a NULL key (a load's `null_key`) | `ingest-merge-key-null` | false |
 | a keyed replace past its `maxDeletedRows` (`LOAD_DELETE_LIMIT_EXCEEDED`), or a keyless one past the net-shrink check, except a reload across a digest change (§4) | `ingest-row-drop-guard`, with the counts | false |
-| a multi-range plan or a cursor stream with no key; a staged path outside staging | `ingest-plan-rejected`; `ingest-path-outside-staging` | false |
+| a multi-range plan or a cursor stream with no key, or a plan whose ranges leave a gap or pass `asOf`, or a second plan for a stream; a staged path outside staging | `ingest-plan-rejected`; `ingest-path-outside-staging` | false |
 | the source, or a setting it needs, is not in this server's manifest | `ingest-source-unavailable` | false |
 | at run start, the credential is missing or no longer allows the tag's address, method or secret; a request to a host outside its `hosts`, or off `rest_api`'s `base_url` | `ingest-credential-unusable`; `ingest-credential-host-refused` | false |
 | a row the source sent holds the credential's secret (proposed, §7) | `ingest-secret-in-rows` | false |
@@ -823,7 +825,7 @@ which needs a new pod ([deployment](deployment.md#the-dlt-child-image)).
 | the host has not created the schema an instructed run builds into | `ingest-landing-missing` | false |
 | staging past `dlt.stagingMaxBytes` | `ingest-staging-full` | true |
 | `dlt.command` unset, naming nothing that runs, or naming a program whose first line is not `started` | `ingest-child-unavailable` | false |
-| the child exits without `finished` | `ingest-child-lost` | true |
+| the child exits without `finished`, or completes ranges that are not the ones it planned, or reports `done` with some left | `ingest-child-lost` | true |
 | a `started` that names another version than the host's | `ingest-child-protocol-mismatch` | true |
 | a later line that is not a known event | `pipeline-protocol-error` | true |
 | any other API error, a rate limit included, whether the source sends it as a 429 or a 403; a response that stops before its length, its chunks or its compression says it ends; a CSV that ends inside a quoted field; any other failed answer from the token endpoint, or one over 1 MiB decoded | `ingest-source-error` | true |

@@ -41,7 +41,7 @@ export class WorkDirUnsafeError extends Error {
    readonly code = "ingest-child-unavailable";
 }
 
-/** A staged object cannot be taken, and its range fails: `ingest-path-outside-staging` when it is not a regular file of its own inside its run's staging directory, `ingest-staging-unreadable` (a rerun stages it again) when it is missing or cannot be opened. The message never holds the path, which is the child's text. */
+/** A staged object cannot be taken, and its range fails: `ingest-path-outside-staging` when it is not a regular file of its own inside its run's staging directory, `ingest-staging-unreadable` (a rerun stages it again) when it is missing or the file system refuses it. The message never holds the path, which is the child's text. */
 export class StagedObjectError extends Error {
    constructor(
       message: string,
@@ -359,16 +359,16 @@ export async function removeRunDirs(dirs: RunDirs): Promise<void> {
       failClosed("A sync run directory could not be removed", failed.reason);
 }
 
-/** A directory that is a symlink is not one the child staged in; any other error of the file system, whose message quotes the path, is an object that cannot be read. */
+/** A directory that is a symlink is not one the child staged in; any other error of the file system, whose message quotes the path, is an object that cannot be taken, a full disk included. */
 function refuseUnreachable(error: unknown): never {
    const code = (error as NodeJS.ErrnoException).code;
    if (code === "ELOOP" || code === "ENOTDIR") {
       throw new StagedObjectError("A staged object cannot be reached");
    }
    if (code === undefined) throw error;
-   logger.warn("A staged object cannot be read", { code });
+   logger.warn("A staged object cannot be taken", { code });
    throw new StagedObjectError(
-      "A staged object cannot be read",
+      "A staged object cannot be taken",
       "ingest-staging-unreadable",
    );
 }

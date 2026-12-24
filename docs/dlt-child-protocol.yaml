@@ -35,8 +35,9 @@ info:
     **What `done` means.** Every stream of the request either failed or completed exactly the ranges it planned: one `planned`
     for a stream, its ranges numbered from 0, each starting where the one before it ends, none ending before it starts or
     after `asOf`, then one `range_complete` for each, in order, with the plan's own `from` and `to`. A plan may be empty when
-    there is nothing to pull. The host loses a run at the first event that breaks this, and does not act on that event, since
-    a range skipped is rows no later run asks for.
+    there is nothing to pull. A plan that breaks this, or a second one for a stream, fails the run `ingest-plan-rejected`, as the
+    same source would repeat it. A `range_complete` that is not the next planned one, or a `done` with ranges left, loses
+    the run: a range skipped is rows no later run asks for. The host acts on no event that breaks this; the ranges before it stand.
 
     **Rules.**
     - Both sides ignore unknown fields. The host refuses a line with no known `type`, malformed JSON, a `code` outside
@@ -92,7 +93,7 @@ info:
       fails the range `ingest-path-outside-staging`; it is not refused when the line is read. The host moves each
       object out of `staging.dir` into a directory the child cannot reach (a copy, when another user owns it), and checks it there, before reading it:
       a symbolic link, or a file replaced by one, fails the range, and so does a file with other links (`st_nlink != 1`).
-      One that is missing, or that the host cannot open, fails it `ingest-staging-unreadable`, retryable.
+      One that is missing, or that the host cannot take, fails it `ingest-staging-unreadable`, retryable.
     - Stateless and pure: nothing is held between runs, and a rerun of one input plans the same ranges.
 paths: {}
 components:

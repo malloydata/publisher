@@ -598,12 +598,16 @@ export class RunProgress {
       this.#asOf = moment(asOf);
    }
 
-   /** Takes the child's next event; throws ChildProtocolViolation on one its plan does not allow, a `done` with work left included. */
+   /** Takes the child's next event; throws PlanViolation on a plan that cannot stand, and ChildProtocolViolation on an event the plan does not allow, a `done` with work left included. */
    take(event: RunEvent): void {
       switch (event.type) {
          case "planned":
-            if (this.#left.has(event.stream)) violation("second plan");
-            this.#checkRanges(event.ranges);
+            if (this.#left.has(event.stream) || !this.#sound(event.ranges)) {
+               throw new PlanViolation(
+                  "The child's plan breaks the protocol",
+                  event.stream,
+               );
+            }
             this.#left.set(event.stream, event.ranges);
             return;
          case "range_complete": {
@@ -631,16 +635,14 @@ export class RunProgress {
       }
    }
 
-   #checkRanges(ranges: readonly PlannedRange[]): void {
-      for (const [i, { range, from, to }] of ranges.entries()) {
-         if (
-            range !== i ||
-            (i > 0 && from !== ranges[i - 1].to) ||
-            (from !== null && moment(from) > moment(to)) ||
-            moment(to) > this.#asOf
-         ) {
-            violation("range");
-         }
-      }
+   /** Whether the ranges are numbered from 0, leave no gap, and none ends before it starts or after `asOf`. */
+   #sound(ranges: readonly PlannedRange[]): boolean {
+      return ranges.every(
+         ({ range, from, to }, i) =>
+            range === i &&
+            (i === 0 || from === ranges[i - 1].to) &&
+            (from === null || moment(from) <= moment(to)) &&
+            moment(to) <= this.#asOf,
+      );
    }
 }

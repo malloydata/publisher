@@ -47,8 +47,8 @@ const CHILD_ENVIRONMENT = [
 /**
  * How a run ended.
  * `done`: the child reported it, and every stream the run asked for either failed on its own (a `stream_failed` event) or completed exactly the ranges it planned.
- * `failed`: the child's own code; `ingest-child-protocol-mismatch`, its `started` line named another version; `ingest-plan-rejected`, a field of its `planned` broke the protocol; `pipeline-protocol-error`, a line was not one JSON object with a known `type`.
- * `lost`: it left without a `finished` line, an abort or a shutdown that killed it included, or broke the protocol any other way: a line over MAX_LINE_BYTES, a bad field, or ranges that are not the ones it planned.
+ * `failed`: the child's own code; `ingest-child-protocol-mismatch`, its `started` line named another version; `ingest-plan-rejected`, its `planned` broke the protocol: a field, its ranges, or a second plan for a stream; `pipeline-protocol-error`, a line was not one JSON object with a known `type`.
+ * `lost`: it left without a `finished` line, an abort or a shutdown that killed it included, or broke the protocol any other way: a line over MAX_LINE_BYTES, a bad field, completed ranges that are not the ones it planned, or a `done` with some left. The ranges `onEvent` was already given are valid: a merge may commit them as a partial, a replace or a reseed only if its stream completed every range it planned.
  * `cancelled`: it reported that it left on a cancel.
  * `unavailable`: no child ran, since no `dlt.command` is set, or the run was aborted or the server shut down while it waited; or the child sent no `started` line.
  */

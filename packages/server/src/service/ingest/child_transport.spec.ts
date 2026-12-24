@@ -760,19 +760,40 @@ describe("what a child that reports done must have done", () => {
          ["planned"],
       ],
       [
-         "a range is complete twice",
-         [plan(range(0), range(1)), complete(range(0)), complete(range(0))],
-         ["planned", "range_complete"],
+         "a range is complete from another start",
+         [plan(range(0)), complete(range(0, { from: null }))],
+         ["planned"],
       ],
       [
-         "a stream is planned twice",
-         [plan(range(0)), complete(range(0)), plan(range(0))],
+         "a range is complete under another number",
+         [plan(range(0)), complete({ ...range(0), range: 1 })],
+         ["planned"],
+      ],
+      [
+         "a range is complete twice",
+         [plan(range(0), range(1)), complete(range(0)), complete(range(0))],
          ["planned", "range_complete"],
       ],
       [
          "a stream goes on after it failed",
          [plan(range(0), range(1)), failed, complete(range(0))],
          ["planned", "stream_failed"],
+      ],
+   ] as const)(
+      "is lost, and forwards nothing from there on, when %s",
+      async (_what, events, forwarded) => {
+         useEvents([...events, done]);
+         const got = await run();
+         expect(got.outcome).toEqual({ kind: "lost" });
+         expect(got.events.map((event) => event.type)).toEqual([...forwarded]);
+      },
+   );
+
+   it.each([
+      [
+         "a stream is planned twice",
+         [plan(range(0)), complete(range(0)), plan(range(0))],
+         ["planned", "range_complete"],
       ],
       [
          "a range ends before it starts",
@@ -785,13 +806,21 @@ describe("what a child that reports done must have done", () => {
          [],
       ],
       ["a plan leaves a gap", [plan(range(0), { ...range(2), range: 1 })], []],
-      ["a plan's ranges are misnumbered", [plan(range(0), range(0))], []],
+      [
+         "a plan's ranges are misnumbered",
+         [plan(range(0), { ...range(1), range: 5 })],
+         [],
+      ],
    ] as const)(
-      "is lost, and forwards nothing from there on, when %s",
+      "is ingest-plan-rejected for its stream, and forwards nothing from there on, when %s",
       async (_what, events, forwarded) => {
          useEvents([...events, done]);
          const got = await run();
-         expect(got.outcome).toEqual({ kind: "lost" });
+         expect(got.outcome).toEqual({
+            kind: "failed",
+            code: "ingest-plan-rejected",
+            stream: "orders",
+         });
          expect(got.events.map((event) => event.type)).toEqual([...forwarded]);
       },
    );
@@ -831,7 +860,7 @@ describe("what a child that reports done must have done", () => {
       const end = Date.parse(input.asOf) / 1000;
       for (const [to, kind] of [
          [end, "done"],
-         [end + 1, "lost"],
+         [end + 1, "failed"],
       ] as const) {
          useEvents([
             plan(range(0, { from: 0, to })),
