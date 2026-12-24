@@ -219,6 +219,10 @@ type Fixture = {
   matchStatus?: number;
   /** PLATFORM_CHECK runs by commit sha: [id, status, conclusion]. */
   platform?: Record<string, ([string, string, string] | [string, string, string, string])[]>;
+  /** The macOS and Windows runs at the head: their jobs, by run id. */
+  platformRuns?: Record<number, { name: string }[]>;
+  /** Earlier gate runs, whose jobs are in platformRuns: the commit and branch each tested. */
+  earlierRuns?: { id: number; sha: string; branch: string }[];
   /** Who opened the PR, as `gh pr view` names them; default a colleague into main, and the agents' account into a release branch. */
   author?: { login: string; is_bot?: boolean };
   title?: string;
@@ -274,6 +278,20 @@ function fakeGh(fx: Fixture, headSequence?: string[]) {
     if (args[0] === "api" && args[1]?.includes("/check-runs?check_name=")) {
       const sha = args[1].split("/commits/")[1].split("/")[0];
       return tsv(fx.platform?.[sha] ?? []);
+    }
+    if (args[0] === "api" && args[2]?.includes("/check-runs?filter=all")) {
+      const prefix = JSON.parse(/startswith\((".*?")\)/.exec(args[4])![1]);
+      const at = Object.entries(fx.platformRuns ?? {})
+        .filter(([id, jobs]) => jobs.some((j) => j.name.startsWith(prefix)) && !fx.earlierRuns?.some((r) => r.id === Number(id)));
+      return tsv(at.map(([id]) => [`https://github.com/o/r/actions/runs/${id}/job/1`]));
+    }
+    if (args[0] === "api" && args[1]?.includes("/actions/workflows/")) {
+      const mine = args[1].includes("release-gates.yml") ? fx.earlierRuns ?? [] : [];
+      return tsv(mine.map((r) => [JSON.stringify({ ...r, title: "" })]));
+    }
+    if (args[0] === "api" && args[2]?.includes("/jobs?filter=all")) {
+      const id = /runs\/(\d+)\/jobs/.exec(args[2])![1];
+      return tsv((fx.platformRuns?.[Number(id)] ?? []).map((j) => [JSON.stringify(j)]));
     }
     if (args[0] === "api" && args[2]?.includes("/check-runs")) return tsv(fx.checkRuns ?? []);
     if (args[0] === "api" && args[2]?.includes("/actions/runs")) {
@@ -395,6 +413,14 @@ function fakeRepo(files: Record<string, string> = {}) {
     files: () => Object.keys(files),
   };
 }
+
+/** A macOS or Windows job of a run: it passed, unless `over` says otherwise. */
+const osJob = (prefix: string, os: string, over: object = {}) => ({
+  name: `${prefix}Platform: (${os}) server (1/3)`, status: "completed", conclusion: "success",
+  run_attempt: 1, runner_id: 7, labels: [os], steps: [{}], ...over,
+});
+const lost = { conclusion: "cancelled", runner_id: 0, steps: [] };
+const queued = { status: "queued", conclusion: null, runner_id: null, steps: [] };
 
 async function run(
   fx: Fixture,
@@ -1212,6 +1238,49 @@ describe("mergeWhenGreen landing a release branch on main", () => {
     const ok = await run({ ...landing, commits, reviews: [approve("ada")], allChecks: [...tipGreen, quarantine] });
     expect(ok.result.merged).toEqual([7]);
   });
+  describe("whose tip lacks a Mac", () => {
+    const G = "Gate (macOS, Windows) / ";
+    const MAC = `${G}Platform: (macos-latest) server (1/3)`;
+    const rest = [...pass, ...scansPass, ...gates.slice(1)];
+    const rollup = scan(gates[0].name, "fail");
+    const land = (mac: object, win: object, allChecks: unknown[], before?: { mac: object; sha: string }) =>
+      run({
+        ...landing, commits: ["kylenesbit\tweb-flow"], reviews: [approve("ada")], allChecks: allChecks as Fixture["allChecks"],
+        ...(before ? { earlierRuns: [{ id: 8, sha: before.sha, branch: "release/0.29" }], onBranch: { [OLD]: [HEAD] } } : {}),
+        platformRuns: { ...(before ? { 8: [osJob(G, "macos-latest", before.mac)] } : {}), 9: [osJob(G, "windows-latest", win), osJob(G, "macos-latest", mac)] },
+      }, { dryRun: true });
+    const says = "Macs unavailable, so not run: server (1/3)";
+
+    it("lands without a Mac that was cancelled before a runner took it, and names it", async () => {
+      const r = await land(lost, {}, [...rest, rollup, scan(MAC, "cancel")]);
+      expect(r.lines).toContain("would merge (--merge)");
+      expect(r.lines).toContain(says);
+    });
+    it("lands without a Mac still queued, whose roll-up has not reported", async () => {
+      const r = await land(queued, {}, [...rest, scan(MAC, "pending")]);
+      expect(r.lines).toContain("would merge (--merge)");
+      expect(r.lines).toContain(says);
+      const early = await land(queued, { status: "in_progress", conclusion: null }, [...rest, scan(MAC, "pending")]);
+      expect(early.lines).toContain("would wait");
+    });
+    it("stops on a Mac that ran and failed, in this run or an earlier one, of the tip or a commit before it", async () => {
+      const failed = { conclusion: "failure" };
+      const r = await land(failed, {}, [...rest, rollup, scan(MAC, "fail")]);
+      expect(r.lines).toContain("is not green");
+      const at = (mac: object, sha: string) => land(lost, {}, [...rest, rollup, scan(MAC, "cancel")], { mac, sha });
+      for (const sha of [HEAD, OLD]) expect((await at(failed, sha)).lines).toContain("is not green");
+      expect((await at({}, OLD)).lines).toContain("would merge (--merge)");
+    });
+    it("stops on a Windows job that never started", async () => {
+      const r = await land(lost, lost, [...rest, rollup, scan(MAC, "cancel")]);
+      expect(r.lines).toContain("is not green");
+    });
+    it("still stops on any other check", async () => {
+      const r = await land(lost, {}, [...rest.slice(0, -1), rollup, scan(MAC, "cancel"), scan(gates[2].name, "fail")]);
+      expect(r.lines).toContain("is not green");
+      expect(r.lines).toContain(gates[2].name);
+    });
+  });
   it("refuses an approval from someone who wrote a commit on the branch", async () => {
     const r = await run({ ...landing, commits: ["kylenesbit\tweb-flow", "ada\tada"], reviews: [approve("ada")] });
     expect(r.merges).toEqual([]);
@@ -1957,6 +2026,28 @@ describe("a PR into main labelled cross-platform", () => {
     expect(r.merges).toEqual([]);
     expect(r.dispatches).toEqual([]);
     expect(r.lines).toContain(`failed at ${HEAD.slice(0, 10)}`);
+  });
+
+  it("merges without a Mac that never ran, naming it, but not without Windows or past a Mac failure", async () => {
+    const P = "Cross Platform Tests / ";
+    const at = (mac: object, win: object, platform: Fixture["platform"], more: Fixture = {}) =>
+      run({
+        ...labelled, ...more, platform, platformRuns: { ...more.platformRuns, 9: [osJob(P, "windows-latest", win), osJob(P, "macos-latest", mac)] },
+      }, { dryRun: true });
+    const failed: Fixture["platform"] = { [HEAD]: [["3", "completed", "failure"]] };
+    // Given up by GitHub; still queued, with no roll-up yet.
+    for (const r of [await at(lost, {}, failed), await at(queued, {}, {})]) {
+      expect(r.lines).toContain("would merge");
+      expect(r.lines).toContain("Windows passed at");
+      expect(r.lines).toContain("Macs unavailable, so not run: server (1/3)");
+    }
+    expect((await at(lost, lost, failed)).lines).toContain(`failed at ${HEAD.slice(0, 10)}`);
+    expect((await at({ conclusion: "failure" }, {}, failed)).lines).toContain(`failed at ${HEAD.slice(0, 10)}`);
+    // The Mac failed at an earlier head of the PR's branch, and got no machine since.
+    const earlier = await at(lost, {}, failed, {
+      earlierRuns: [{ id: 8, sha: OLD, branch: "fix/x" }], platformRuns: { 8: [osJob(P, "macos-latest", { conclusion: "failure" })] },
+    });
+    expect(earlier.lines).toContain(`failed at ${HEAD.slice(0, 10)}`);
   });
 
   it("does not count a pass at an older head", async () => {

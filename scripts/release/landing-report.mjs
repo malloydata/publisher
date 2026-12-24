@@ -94,12 +94,20 @@ import {
   newestBatchRecord,
   newestMarker,
   newestMarkerAnywhere,
+  PLATFORM_CHECK,
   releaseMinor,
   syncBranch,
 } from "./markers.mjs";
 import { deriveChecks, gitRepo } from "./review-tier.mjs";
 import { ALL_SECURITY_PATHS } from "./security-paths.mjs";
 import { GATES } from "./statuses.mjs";
+import {
+  GATE_PREFIX,
+  macNames,
+  macsToSkip,
+  NOTE,
+  ROLLUP,
+} from "./unavailable-macs.mjs";
 
 export const MIGRATIONS_PATH = "packages/server/src/storage/migrations";
 const MIGRATION_FILE = /^\d{4}_[a-z0-9_]+\.ts$/;
@@ -856,6 +864,7 @@ export function collect(opts, io) {
       .map((r) => r.databaseId)
       .filter((id) => id !== undefined);
     ({ run: gateRun, marks: statuses } = gateRecordMarks(io, gateRuns, tip));
+    gateRun = withMacs(io, fullRepo, tip, gateRun, GATE_PREFIX);
   }
 
   // What the landing itself will meet: the open landing PR, and whether the
@@ -911,7 +920,13 @@ export function collect(opts, io) {
     upgradeRows,
     surfacePatterns: codeownersPatterns(codeowners),
     // A gate run's verdict is its marks, never CI.
-    runs: runs.filter((r) => !gateRunIds.includes(r.databaseId)),
+    runs: runs
+      .filter((r) => !gateRunIds.includes(r.databaseId))
+      .map((r) =>
+        r.workflowName === PLATFORM_WORKFLOW
+          ? withMacs(io, fullRepo, tip, r, PLATFORM_PREFIX)
+          : r,
+      ),
     gateRun,
     statuses,
     landingPr,
@@ -955,6 +970,35 @@ function mergeIntoMain(io, tip) {
     return { clean: false, conflicts: [], error: why };
   }
 }
+
+/** The workflow that runs the macOS and Windows suite on a branch's push, and its jobs' prefix. */
+const PLATFORM_WORKFLOW = "Cross Platform (macOS, Windows)";
+const PLATFORM_PREFIX = PLATFORM_CHECK.slice(0, -ROLLUP.length);
+
+/**
+ * A macOS and Windows run that did not pass, with the Macs that never ran as
+ * `macs` when they are all it lacks (macsToSkip, as the merge reads them). A run whose jobs
+ * cannot be read stays as it is.
+ */
+function withMacs(io, fullRepo, tip, run, prefix) {
+  if (!run?.databaseId || run.conclusion === "success") return run;
+  try {
+    const macs = macsToSkip({
+      run: run.databaseId,
+      sha: tip,
+      prefix,
+      gh: (args) => io.gh(args),
+      repo: fullRepo,
+    });
+    return macs.length ? { ...run, macs } : run;
+  } catch {
+    return run;
+  }
+}
+
+/** A run's result, and the Macs it went without. */
+const resultOf = (r) =>
+  `${r.conclusion || r.status}${r.macs ? ` (${NOTE}: ${macNames(r.macs)})` : ""}`;
 
 /**
  * The gate marks a release branch's tip earned, from the record of the newest
@@ -1001,8 +1045,9 @@ export function ciState(runs) {
     list.length > 0 &&
     list.every(
       (r) =>
-        r.status === "completed" &&
-        ["success", "skipped", "neutral"].includes(r.conclusion),
+        r.macs ||
+        (r.status === "completed" &&
+          ["success", "skipped", "neutral"].includes(r.conclusion)),
     );
   return { list, green };
 }
@@ -1112,7 +1157,7 @@ export function assess(data) {
       ci.list.length === 0
         ? `${short(data.tip)}: no CI run on the tip`
         : `${short(data.tip)}: the tip's latest CI is not green (${ci.list
-            .filter((r) => r.conclusion !== "success")
+            .filter((r) => r.conclusion !== "success" && !r.macs)
             .map((r) => `${r.workflowName}: ${r.conclusion || r.status}`)
             .join(", ")})`,
     );
@@ -1127,7 +1172,7 @@ export function assess(data) {
     );
   }
   const gateRun = data.gateRun;
-  if (gateRun && gateRun.conclusion !== "success") {
+  if (gateRun && gateRun.conclusion !== "success" && !gateRun.macs) {
     gaps.push(
       `${short(data.tip)}: the newest gate run on the tip concluded ${gateRun.conclusion || gateRun.status}${gateRun.url ? ` (${gateRun.url})` : ""}; it settles the marks, an older passing run does not, so re-run the gates`,
     );
@@ -1304,14 +1349,14 @@ export function renderMarkdown(r) {
     list(
       r.ci.list.map(
         (x) =>
-          `- ${x.workflowName}: ${x.conclusion || x.status}${x.url ? ` ([run](${x.url}))` : ""}`,
+          `- ${x.workflowName}: ${resultOf(x)}${x.url ? ` ([run](${x.url}))` : ""}`,
       ),
       "- No CI run on the tip.",
     ),
     "",
     ...(r.gateRun
       ? [
-          `Gate marks from the newest gate run on the tip: ${r.gateRun.conclusion || r.gateRun.status}${r.gateRun.url ? ` ([run](${r.gateRun.url}))` : ""}.`,
+          `Gate marks from the newest gate run on the tip: ${resultOf(r.gateRun)}${r.gateRun.url ? ` ([run](${r.gateRun.url}))` : ""}.`,
           "",
         ]
       : r.branch === "main"
