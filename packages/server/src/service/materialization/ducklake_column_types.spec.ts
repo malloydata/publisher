@@ -191,6 +191,18 @@ describe("the type names", () => {
       );
       expect(catalogFormatRefusal(new Error("IO Error: x"))).toBeUndefined();
    });
+
+   it("are read from a long text in time in proportion to it", () => {
+      // Quadratic, each of these takes tens of seconds.
+      const started = performance.now();
+      expect(
+         catalogFormatRefusal(
+            new Error("DuckLake 1.0 does not support x ".repeat(65_536)),
+         ),
+      ).toBeUndefined();
+      expect(untypedAs(".json?x=1".repeat(200_000))).toBe("INTEGER");
+      expect(performance.now() - started).toBeLessThan(5_000);
+   });
 });
 
 describe.each(["1.0", "1.1"])("a DuckLake catalog of format %s", (format) => {

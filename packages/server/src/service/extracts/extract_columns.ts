@@ -182,11 +182,9 @@ export const malloyTypePredictor: ExtractColumnPredictor = {
    async predict(query, declaration) {
       const columns: ExtractColumn[] = [];
       const unmapped: { name: string; type: string }[] = [];
+      const untyped = untypedAs(query.sql);
       for (const field of query.fields) {
-         const duckdbType = duckdbTypeOf(
-            field as unknown as TypeDef,
-            untypedAs(query.sql),
-         );
+         const duckdbType = duckdbTypeOf(field as unknown as TypeDef, untyped);
          // A nest: result is refused, but its stand-in keeps its record
          // type, so a reader through its rows compiles and is refused.
          if (duckdbType === undefined || isNestResult(field)) {

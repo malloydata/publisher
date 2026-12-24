@@ -2452,13 +2452,15 @@ export class UnsupportedCatalogFormatError extends Error {
  * type 1.1 added, into a 1.0 catalog), as a 422 in Publisher's words, or
  * undefined for any other error. DuckLake's own advice is to migrate the
  * catalog at the attach, which Publisher never does: a server on an older
- * DuckDB could no longer open it.
+ * DuckDB could no longer open it. Read of every failed build's message, which
+ * can quote a file's content at any length: the middle is bounded, so the
+ * match takes time in proportion to it.
  */
 export function catalogFormatRefusal(
    error: unknown,
 ): UnsupportedCatalogFormatError | undefined {
    const said =
-      /DuckLake (\d+\.\d+) does not support (.+?) - attach with AUTOMATIC_MIGRATION/s.exec(
+      /DuckLake (\d+\.\d+) does not support (.{1,1000}?) - attach with AUTOMATIC_MIGRATION/s.exec(
          error instanceof Error ? error.message : String(error),
       );
    if (!said) return undefined;

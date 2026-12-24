@@ -21,7 +21,7 @@ export type UntypedAs = "INTEGER" | "JSON";
  * (`f = 'x.json'`) reads as a file too.
  */
 const JSON_READ =
-   /\bread_(?:nd)?json(?:_auto)?\s*\(|\.(?:json|jsonl|ndjson)(?:\.\w+)?(?:\?[^'"]*)?['"]/i;
+   /\bread_(?:nd)?json(?:_auto)?\s*\(|\.(?:json|jsonl|ndjson)(?:\.\w+)?(?:\?[^'"?]*)?['"]/i;
 
 /**
  * What `sql`'s untyped columns are stored as. DuckDB does not say which part
