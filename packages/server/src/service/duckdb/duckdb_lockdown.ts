@@ -82,7 +82,12 @@ import {
 } from "./duckdb_tokens";
 // This module's public files name this one, not duckdb_tokens.ts.
 export { tokenizeDuckDBSQL };
-import type { AuthorSqlInventory } from "../model/author_sql_inventory";
+import {
+   selectOfExpression,
+   textOfExpression,
+   type AuthorSqlExpression,
+   type AuthorSqlInventory,
+} from "../model/author_sql_inventory";
 import { runSQLBounded } from "../core/bounded_sql";
 import { Lock } from "../locks";
 import type { BoundCatalogScope } from "../connections/connection_type";
@@ -1653,6 +1658,8 @@ export async function authorSqlRefusals(
       publisherSchemas?: (
          connectionName: string,
       ) => Promise<ReadonlySet<string>>;
+      /** Told of each expression {@link toleratedExpression} lets load. */
+      warn?: (warning: AuthorSqlWarning) => void;
    } = {},
 ): Promise<string[]> {
    const { sqlSources, tablePaths, expressions, byConnection } = inventory;
@@ -1710,49 +1717,69 @@ export async function authorSqlRefusals(
          }
       }
    }
-   const refuse = (what: string, sql: string) => {
+   const refuse = (what: string, sql: string, fix = "") => {
       const shown = sql.length > 120 ? `${sql.slice(0, 117)}...` : sql;
       refusals.push(
          `${modelPath}: ${what} on a DuckDB connection must read as one SELECT ` +
             `(raw SQL on a locked-down DuckDB connection runs only as a single ` +
-            `SELECT), and this one does not: ${shown}`,
+            `SELECT), and this one does not: ${shown}${fix && `.${fix}`}`,
       );
    };
-   const introspection = (what: string, name: string) => {
+   const introspection = (what: string, name: string, fix = "") => {
       refusals.push(
          `${modelPath}: ${what} on a DuckDB connection names '${name}', which ` +
             `author SQL may not use: Publisher's DuckDB connections do not ` +
             `expose catalog and settings introspection, logging, profiling, ` +
             `SQL run from text, or an attached database beyond its tables, ` +
-            `to SQL.`,
+            `to SQL.${fix}`,
       );
    };
-   const separator = (what: string) => {
+   const separator = (what: string, fix = "") => {
       refusals.push(
          `${modelPath}: ${what} on a DuckDB connection contains the DuckDB ` +
             `connector's statement separator comment, which the connector ` +
             `splits into separate statements wherever it appears (in a ` +
-            `comment or a string literal too), so author SQL may not spell it.`,
+            `comment or a string literal too), so author SQL may not spell it.${fix}`,
       );
    };
-   for (const { fragments, argCount } of expressions) {
-      const shown = fragments.join(" ? ");
+   const held = async (connection: string) =>
+      (await options.managedSchemas?.(connection)) !== undefined ||
+      (await options.extractScope?.(connection)) !== undefined;
+   for (const expression of expressions) {
+      const { fragments, argCount, given } = expression;
+      const what =
+         given === undefined
+            ? "a raw SQL expression"
+            : `the default of given '${given}'`;
+      const fix =
+         given === undefined
+            ? ""
+            : ` A given's default is read as DuckDB SQL in every file that ` +
+              `reads a DuckDB source. If it is written for another database, ` +
+              `move the given to a file that reads no DuckDB source, itself ` +
+              `or through an import.`;
+      const shown = textOfExpression(fragments, argCount, " ? ");
+      const tolerated = await toleratedExpression(expression, held);
+      if (tolerated) {
+         options.warn?.(tolerated);
+         continue;
+      }
       if (containsStatementSeparator(fragments.join(""))) {
-         separator("a raw SQL expression");
+         separator(what, fix);
          continue;
       }
       const name =
          introspectionNameIn(fragments.join(" ")) ??
          introspectionCallInParse(
-            (await serializeSQL(`SELECT ${fragments.join(" NULL ")}`))
+            (await serializeSQL(selectOfExpression(fragments, argCount)))
                .statements,
          );
       if (name) {
-         introspection("a raw SQL expression", name);
+         introspection(what, name, fix);
       } else if (
          !(await expressionReadsArgumentsAsValues(fragments, argCount))
       ) {
-         refuse("a raw SQL expression", `SELECT ${shown}`);
+         refuse(what, `SELECT ${shown}`, fix);
       }
    }
    for (const sql of sqlSources) {
@@ -1782,6 +1809,53 @@ export async function authorSqlRefusals(
    return refusals;
 }
 
+/** A raw SQL expression that loads with a warning ({@link toleratedExpression}). */
+export interface AuthorSqlWarning {
+   code: "raw-sql-minus-before-argument";
+   message: string;
+   at?: NonNullable<AuthorSqlExpression["inQuery"]>["at"];
+}
+
+/**
+ * The warning for a raw SQL expression in a model-level query that has a `-`
+ * directly before an argument, or undefined when it is judged as one in a
+ * source is. The minus must be all that is wrong with it, and no connection it
+ * runs on `held` to a managed scope. It reads as one expression because Malloy
+ * writes a negative argument in brackets, so no value makes the minus a
+ * comment (pinned in author_sql_places.spec.ts).
+ */
+async function toleratedExpression(
+   { fragments, argCount, inQuery }: AuthorSqlExpression,
+   held: (connection: string) => Promise<boolean>,
+): Promise<AuthorSqlWarning | undefined> {
+   const minus = fragments.some((f, i) => i < argCount && f.endsWith("-"));
+   if (!inQuery || !minus) return undefined;
+   if (
+      containsStatementSeparator(fragments.join("")) ||
+      introspectionNameIn(fragments.join(" ")) ||
+      introspectionCallInParse(
+         (await serializeSQL(selectOfExpression(fragments, argCount)))
+            .statements,
+      ) ||
+      !(await expressionReadsArgumentsAsValues(fragments, argCount, "read"))
+   ) {
+      return undefined;
+   }
+   for (const connection of inQuery.connections) {
+      if (await held(connection)) return undefined;
+   }
+   const text = textOfExpression(fragments, argCount, " ? ").trim();
+   const shown = text.length > 120 ? `${text.slice(0, 117)}...` : text;
+   return {
+      code: "raw-sql-minus-before-argument",
+      at: inQuery.at,
+      message:
+         `a raw SQL expression in a query has a minus directly before an ` +
+         `argument: ${shown}. In a dimension it would not load. Fix: put a ` +
+         `space after the minus, or the argument in brackets.`,
+   };
+}
+
 /** Whether DuckDB's parser reads `sql` as exactly one SELECT. */
 async function isOneSelect(sql: string): Promise<boolean> {
    const parsed = await serializeSQL(sql);
@@ -1801,6 +1875,7 @@ async function isOneSelect(sql: string): Promise<boolean> {
 async function expressionReadsArgumentsAsValues(
    fragments: string[],
    argCount: number,
+   minusBeforeArgument: "refused" | "read" = "refused",
 ): Promise<boolean> {
    const nonce = randomBytes(8).toString("hex");
    if (fragments.some((fragment) => fragment.includes(nonce))) return false;
@@ -1808,12 +1883,21 @@ async function expressionReadsArgumentsAsValues(
    let text = "";
    for (let index = 0; index < Math.max(fragments.length, argCount); index++) {
       const fragment = index < fragments.length ? fragments[index] : "";
-      if (index < argCount && /-$/.test(fragment)) return false;
+      if (
+         index < argCount &&
+         minusBeforeArgument === "refused" &&
+         /-$/.test(fragment)
+      ) {
+         return false;
+      }
       text += fragment;
       if (index < argCount) text += placeholder(index);
    }
    const parsed = await serializeSQL(`SELECT ${text}`);
    if (parsed.error || parsed.statements?.length !== 1) return false;
+   // Malloy writes more SQL after the text on its last line, another raw SQL
+   // expression's too, so the text may not end inside a comment.
+   if (!(await isOneSelect(`SELECT (${text})`))) return false;
    const counts = new Map<string, number>();
    const walk = (node: unknown): void => {
       if (node === null || typeof node !== "object") return;
