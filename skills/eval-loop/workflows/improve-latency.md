@@ -79,9 +79,10 @@ simulated time as a table's.
         source written as a query (that skill's `reference/serving.md`;
         simulate prints the line). Never write `storage=`.
       - Where a table's name needs a dataset (BigQuery), each `#(materialize)`
-        and `#(rollup)` takes `name="<dataset>.<table>"`, with a dataset that
-        exists. Without it the dry run refuses the table
-        (`needs_qualified_name`).
+        takes `name="<dataset>.<table>"`, with a dataset that exists. A
+        `#(rollup)` uses the dataset of its source's `#(materialize)` and
+        needs a `name=` of its own only when that names none. With no dataset
+        the dry run refuses the table (`needs_qualified_name`).
       - Every table annotation the edit writes (`#(materialize)`,
         `#(rollup)`, `#(extract)`) takes `freshness.window`, from
         `[performance] freshness_hours` (`"24h"`, or `"1h"`). A
