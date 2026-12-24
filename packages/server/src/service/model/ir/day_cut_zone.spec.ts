@@ -303,7 +303,7 @@ function modelGenerator(seed: number) {
 function weekZonesOf(sql: string): string[] {
    const cuts = sql.split("DATE_TRUNC('week'").slice(1);
    const zones = cuts.map((cut) => {
-      const zone = /AT TIME ZONE '([^']+)'/.exec(cut.split("\n")[0]);
+      const zone = /AT TIME ZONE '([^']+)'/.exec(cut.split(/\r?\n/)[0]);
       return zone?.[1] ?? "UTC";
    });
    return [...new Set(zones)];
