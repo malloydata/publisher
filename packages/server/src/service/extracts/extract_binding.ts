@@ -53,6 +53,7 @@
  */
 
 import "../core/native_type_names";
+import "../core/annotations/tag_copies";
 import { globRe } from "./glob_re";
 import {
    describeTurnedAwayByBroker,

@@ -126,6 +126,7 @@ import {
 } from "../governance/filter";
 import { gateGivenSource } from "../governance/given";
 import { GivenBinder } from "../governance/givens";
+import { assertResultTagCopies } from "../core/annotations/tag_copies";
 import { filterPublisherOwnedRenderLogs } from "../reports/report_manifest";
 import {
    docCommentTitleAndDescription,
@@ -3033,6 +3034,7 @@ export class Model {
          // file is: whether one is read depends on whether a grid report names
          // this view as a tile, which may be another file, so the package
          // decides once its reports are known (dropGridTileLayoutFindings).
+         assertResultTagCopies(result);
          const logs = filterPublisherOwnedRenderLogs(
             validateRenderTags(result),
             false,
