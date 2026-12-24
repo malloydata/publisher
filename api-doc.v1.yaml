@@ -379,7 +379,7 @@ paths:
       description: "With `?dryRun=true` it runs the write's checks, in the code the write runs them in, and stores,
         installs and opens nothing, and answers 200 with the environment as the write would leave it: `connections` and
         `destinations` as the write would keep them. It does not check `syncs`, so a body that carries them is a 400
-        `INVALID_REQUEST`. A server from before `dryRun` ignores it and does the real write."
+        `INVALID_REQUEST`."
       parameters:
         - $ref: "#/components/parameters/idempotencyKey"
         - $ref: "#/components/parameters/dryRun"
@@ -492,8 +492,7 @@ paths:
         `?dryRun=true` it runs the write's checks, in the code the write runs them in, and stores, installs and opens
         nothing, and answers 200 with the environment as the write would leave it: `connections`, `destinations` and
         `readme` as the write would leave them, and what the body does not carry as stored now. It does not check
-        `syncs`, so a body that carries them is a 400 `INVALID_REQUEST`. A server from before `dryRun` ignores it and
-        does the real write."
+        `syncs`, so a body that carries them is a 400 `INVALID_REQUEST`."
       parameters:
         - $ref: "#/components/parameters/ifMatch"
         - $ref: "#/components/parameters/dryRun"

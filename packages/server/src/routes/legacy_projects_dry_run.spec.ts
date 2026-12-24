@@ -71,6 +71,11 @@ describe("the legacy /projects environment writes", () => {
 describe("a write with no dry run", () => {
    it.each([
       ["delete", `${API_PREFIX}/environments/x`],
+      ["post", `${API_PREFIX}/environments/x/connections/c`],
+      ["patch", `${API_PREFIX}/environments/x/connections/c`],
+      ["delete", `${API_PREFIX}/environments/x/connections/c`],
+      ["patch", `${API_PREFIX}/environments/x/packages/p`],
+      ["delete", `${API_PREFIX}/environments/x/packages/p`],
       ["delete", `${LEGACY_API_PREFIX}/projects/x`],
       ["post", `${LEGACY_API_PREFIX}/projects/x/packages`],
       ["patch", `${LEGACY_API_PREFIX}/projects/x/packages/p`],
@@ -86,6 +91,11 @@ describe("a write with no dry run", () => {
          const app = buildRouteApp({
             environmentStore: {
                deleteEnvironment: write("delete environment"),
+            },
+            connectionController: {
+               addConnection: write("add connection"),
+               updateConnection: write("update connection"),
+               deleteConnection: write("delete connection"),
             },
             packageController: {
                addPackage: write("add"),

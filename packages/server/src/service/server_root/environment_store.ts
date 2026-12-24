@@ -117,6 +117,7 @@ import { isTransientDatabaseError } from "../../transient_database_errors";
 import { errMessage } from "../../utils";
 import {
    Environment,
+   refuseReadme,
    STAGING_DIR_NAME,
    type PackageListingOptions,
    type EnvironmentUpdate,
@@ -488,7 +489,7 @@ function refuseSyncsOnDryRun(environment: ApiEnvironment): void {
    }
 }
 
-/** What a create refuses of its packages before it installs any: none, or one with no name or no location. Answers the list. */
+/** What a create refuses of its packages before it installs any: none, or one with no name, or no location or one that is not text. Answers the list. */
 function refusePackageList(
    environmentName: string,
    packages: ApiEnvironment["packages"],
@@ -510,6 +511,11 @@ function refusePackageList(
       if (!_package.location) {
          throw new BadRequestError(
             `Package ${_package.name} has no location specified`,
+         );
+      }
+      if (typeof _package.location !== "string") {
+         throw new BadRequestError(
+            `Package ${_package.name} has a location that is not a string`,
          );
       }
    }
@@ -3873,7 +3879,7 @@ export class EnvironmentStore
     * `POST /environments?dryRun=true`: every check a create makes, and
     * nothing written: no package is installed, no row stored, no schema
     * created, no connection registered. Answers the environment as the write
-    * would leave it, in its public view ({@link previewEnvironment}).
+    * would leave it, in its public view.
     */
    public async dryRunAddEnvironment(
       environment: ApiEnvironment,
@@ -3890,7 +3896,7 @@ export class EnvironmentStore
          );
          // A create of a name already loaded is an update of it.
          if (existing) {
-            return this.previewEnvironment(
+            return this.withStoredSyncs(
                environmentName,
                await existing.previewUpdate(environment),
             );
@@ -3899,10 +3905,8 @@ export class EnvironmentStore
             ...this.environments.keys(),
             ...this.failedEnvironments.keys(),
          ]);
-         if (environment.packages?.length) {
-            refusePackageList(environmentName, environment.packages);
-         }
-         return this.previewEnvironment(
+         const packages = await this.packagesToCreate(environment);
+         return this.withStoredSyncs(
             environmentName,
             Environment.previewCreate(
                environmentName,
@@ -3914,10 +3918,32 @@ export class EnvironmentStore
                environment.connections || [],
                environment.storageDestinations || [],
                // The write stores a readme only for an environment created with no packages.
-               environment.packages?.length ? "" : (environment.readme ?? ""),
+               packages ? "" : environment.readme || "",
             ),
          );
       });
+   }
+
+   /** The packages a create installs, checked: the body's, or its name's in the config; undefined when it installs none and writes the readme instead. */
+   private async packagesToCreate(
+      environment: ApiEnvironment,
+      configuredPackagesPublished = false,
+   ): Promise<ReturnType<typeof refusePackageList> | undefined> {
+      const manifest = await EnvironmentStore.reloadEnvironmentManifest(
+         this.serverRootPath,
+      );
+      const configured = configuredPackagesPublished
+         ? undefined
+         : manifest.environments.find((e) => e.name === environment.name)
+              ?.packages;
+      if (environment.packages?.length || configured?.length) {
+         return refusePackageList(
+            environment.name as string,
+            environment.packages || configured,
+         );
+      }
+      if (environment.readme) refuseReadme(environment.readme);
+      return undefined;
    }
 
    /** {@link addEnvironment}'s body. */
@@ -4044,16 +4070,10 @@ export class EnvironmentStore
          });
          return updatedEnvironment;
       }
-      const environmentManifest =
-         await EnvironmentStore.reloadEnvironmentManifest(this.serverRootPath);
-      const environmentConfig = environmentManifest.environments.find(
-         (e) => e.name === environmentName,
+      const packagesToProcess = await this.packagesToCreate(
+         environment,
+         configuredPackagesPublished,
       );
-      const hasPackages =
-         (environment?.packages && environment.packages.length > 0) ||
-         (!configuredPackagesPublished &&
-            environmentConfig?.packages &&
-            environmentConfig.packages.length > 0);
       let absoluteEnvironmentPath: string;
       let mountErrors: ReadonlyMap<string, string> = new Map();
       let liveRoots: ReadonlyMap<string, string> = new Map();
@@ -4062,9 +4082,7 @@ export class EnvironmentStore
       // row write must not leave package folders under an environment no
       // row names, which the next boot reads as rows the store lost.
       let staged: string | null = null;
-      if (hasPackages) {
-         const packagesToProcess =
-            environment?.packages || environmentConfig?.packages || [];
+      if (packagesToProcess) {
          assertSafePackageName(environmentName);
          staged = safeJoinUnderRoot(
             this.serverRootPath,
@@ -4304,32 +4322,30 @@ export class EnvironmentStore
                `Environment ${environmentName} not found`,
             );
          }
-         return this.previewEnvironment(
+         return this.withStoredSyncs(
             environmentName,
             await existing.previewUpdate(environment),
          );
       });
    }
 
-   /** The environment a write would leave: `would`, its own part as its write checked it, with its stored `syncs`, which a dry run's body never carries. */
-   private async previewEnvironment(
+   /** `environment` with its name's stored syncs, in their public view. */
+   private async withStoredSyncs(
       environmentName: string,
-      would: ApiEnvironment,
+      environment: ApiEnvironment,
    ): Promise<ApiEnvironment> {
       const syncs = await this.syncs.list(environmentName);
-      return { ...would, syncs: syncs.map(toPublicSync) };
+      return { ...environment, syncs: syncs.map(toPublicSync) };
    }
 
    /** The environment as the routes answer it: its syncs in their public view. */
    public async serializeEnvironment(
       environment: Environment,
    ): Promise<ApiEnvironment> {
-      return {
-         ...(await environment.serialize()),
-         syncs: (await this.syncs.list(environment.getEnvironmentName())).map(
-            toPublicSync,
-         ),
-      };
+      return this.withStoredSyncs(
+         environment.getEnvironmentName(),
+         await environment.serialize(),
+      );
    }
 
    // An absent `syncs` list leaves the stored syncs as they are.

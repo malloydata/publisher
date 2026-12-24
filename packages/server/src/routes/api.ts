@@ -276,7 +276,9 @@ function registerEnvironmentRoutes(
          const dryRun = booleanParam(req, "dryRun");
          // Redacted like every body-bearing log line: the body carries
          // connection and storage-destination configs.
-         logger.info("Adding environment", { body: redactSensitive(req.body) });
+         logger.info(dryRun ? "Environment dry run" : "Adding environment", {
+            body: redactSensitive(req.body),
+         });
          // Strict here, where the author is waiting (`addEnvironment` is
          // lenient for boot and restore): a destination this body fails to
          // describe must not come back as a 200 that quietly omits it.
@@ -367,33 +369,37 @@ function registerConnectionRoutes(
    app.post(
       conn,
       apiRoute(
-         (req) =>
-            connectionController.addConnection(
+         (req) => {
+            assertNoDryRun(req);
+            return connectionController.addConnection(
                req.params.environmentName,
                req.params.connectionName,
                req.body,
-            ),
+            );
+         },
          { status: 201 },
       ),
    );
    app.patch(
       conn,
-      apiRoute((req) =>
-         connectionController.updateConnection(
+      apiRoute((req) => {
+         assertNoDryRun(req);
+         return connectionController.updateConnection(
             req.params.environmentName,
             req.params.connectionName,
             req.body,
-         ),
-      ),
+         );
+      }),
    );
    app.delete(
       conn,
-      apiRoute((req) =>
-         connectionController.deleteConnection(
+      apiRoute((req) => {
+         assertNoDryRun(req);
+         return connectionController.deleteConnection(
             req.params.environmentName,
             req.params.connectionName,
-         ),
-      ),
+         );
+      }),
    );
    app.post(
       `${apiPrefix}/connections/test`,
@@ -733,6 +739,7 @@ function registerPackageRoutes(
    app.patch(
       pkg,
       apiRoute((req, res) => {
+         assertNoDryRun(req);
          setPackagePatchDeprecationHeaders(res);
          return packageController.updatePackage(
             req.params.environmentName,
@@ -743,12 +750,13 @@ function registerPackageRoutes(
    );
    app.delete(
       pkg,
-      apiRoute((req) =>
-         packageController.deletePackage(
+      apiRoute((req) => {
+         assertNoDryRun(req);
+         return packageController.deletePackage(
             req.params.environmentName,
             req.params.packageName,
-         ),
-      ),
+         );
+      }),
    );
 
    app.get(

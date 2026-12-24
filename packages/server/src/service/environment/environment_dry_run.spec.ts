@@ -86,6 +86,7 @@ const lake = (name = "lake"): Entry => ({
       port: 5432,
       userName: "u",
       databaseName: "d",
+      password: SECRET,
    },
 });
 
@@ -159,10 +160,19 @@ describe("?dryRun=true on an environment write", () => {
    const environmentFolder = (name = "fresh_env") =>
       path.join(root, "server", "publisher_data", name);
 
+   /** Every path under the server root, but the store's own files. */
+   const serverFiles = () =>
+      fs
+         .readdirSync(path.join(root, "server"), { recursive: true })
+         .map(String)
+         .filter((file) => !path.basename(file).startsWith("publisher.db"))
+         .sort();
+
    it("answers a create with the would-be environment in its public view, and stores, installs and lands nothing", async () => {
       const current = await openStore();
       const app = routes(current);
       const spies = spyOnWrites(current);
+      const files = serverFiles();
       const res = await request(app)
          .post("/api/v0/environments?dryRun=true")
          .send({
@@ -172,6 +182,11 @@ describe("?dryRun=true on an environment write", () => {
          });
       expect(res.status).toBe(200);
       expect(res.body.name).toBe("fresh_env");
+      expect(res.body.connections[0].withheldFields).toEqual([
+         "postgresConnection.password",
+      ]);
+      expect(res.text).not.toContain(SECRET);
+      expect(serverFiles()).toEqual(files);
       expect(res.body.syncs).toEqual([]);
       expect(res.body.connections.map((c: Entry) => c.name)).toEqual(["lake"]);
       expect(wrote(spies)).toEqual([]);
@@ -402,7 +417,7 @@ describe("?dryRun=true on an environment write", () => {
          },
       });
 
-      // A body the dry run used to pass and the write refuses: each stops inside Environment.create or update.
+      // Each is refused past the route's own checks, inside the store or the environment.
       const refused: Array<[string, "post" | "patch", Entry]> = [
          [
             "an invalid storage destination on a push",
@@ -457,6 +472,17 @@ describe("?dryRun=true on an environment write", () => {
             "post",
             { name: "fresh_env", packages: [{ name: "shop" }] },
          ],
+         [
+            "a package location that is not text, on a create",
+            "post",
+            { name: "fresh_env", packages: [{ name: "shop", location: 5 }] },
+         ],
+         [
+            "a readme that is not text, on a create",
+            "post",
+            { name: "fresh_env", readme: { a: 1 } },
+         ],
+         ["a null readme, on a push", "patch", { name: ENV, readme: null }],
       ];
 
       it("answers each body the write refuses with the write's own 400, and stores, installs and registers nothing", async () => {
@@ -514,8 +540,12 @@ describe("?dryRun=true on an environment write", () => {
             storageDestinations: [ducklake("dest", {}, {})],
          };
          const before = (await request(app).get(url)).body;
+         const files = serverFiles();
          const dry = await request(app).patch(`${url}?dryRun=true`).send(body);
          expect(dry.status).toBe(200);
+         expect(serverFiles()).toEqual(files);
+         expect(dry.text).not.toContain(SECRET);
+         expect(dry.text).not.toContain("catalog-secret");
          expect(dry.body.connections.map((c: Entry) => c.name)).toEqual([
             "lake",
             "added",
@@ -535,6 +565,7 @@ describe("?dryRun=true on an environment write", () => {
          for (const field of [
             "name",
             "resource",
+            "location",
             "readme",
             "connections",
             "storageDestinations",
@@ -613,6 +644,7 @@ describe("?dryRun=true on an environment write", () => {
          for (const field of [
             "name",
             "resource",
+            "location",
             "readme",
             "connections",
             "storageDestinations",
@@ -620,6 +652,36 @@ describe("?dryRun=true on an environment write", () => {
          ]) {
             expect(dry.body[field], field).toEqual(after[field]);
          }
+      });
+
+      it("reads the config's packages for the name, as the write does", async () => {
+         fs.writeFileSync(
+            path.join(root, "server", "publisher.config.json"),
+            JSON.stringify({
+               environments: [
+                  {
+                     name: "conf_env",
+                     packages: [{ name: "shop", location: "/nowhere/shop" }],
+                  },
+               ],
+            }),
+         );
+         const current = await openStore();
+         const app = routes(current);
+         await request(app).delete("/api/v0/environments/conf_env");
+         const send = (query: string, body: Entry) =>
+            request(app)
+               .post(`/api/v0/environments${query}`)
+               .send({ name: "conf_env", ...body });
+         const dry = await send("?dryRun=true", { packages: [] });
+         const real = await send("", { packages: [] });
+         expect([dry.status, real.status]).toEqual([400, 400]);
+         expect(dry.body.message).toBe(real.body.message);
+         const preview = await send("?dryRun=true", { readme: "dropped" });
+         await send("", { readme: "dropped" });
+         const after = await request(app).get("/api/v0/environments/conf_env");
+         expect([preview.status, after.status]).toEqual([200, 200]);
+         expect(preview.body.readme).toEqual(after.body.readme);
       });
    });
 });

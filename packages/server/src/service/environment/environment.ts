@@ -577,6 +577,13 @@ interface CheckedUpdate {
    assembled?: ReturnType<typeof assembleOverDestinations>;
 }
 
+/** Refuse a readme that is not text, which the file write would fail on as a 500. */
+export function refuseReadme(readme: unknown): void {
+   if (readme !== undefined && typeof readme !== "string") {
+      throw new BadRequestError("An environment's `readme` must be a string");
+   }
+}
+
 /**
  * An environment in its public view: the one shape a read and a dry run
  * answer. Credentials stay server-side, and a destination shows its name
@@ -1519,6 +1526,7 @@ export class Environment {
       payload: ApiEnvironment,
       options: { persist?: (change: EnvironmentUpdate) => Promise<void> } = {},
    ) {
+      refuseReadme(payload.readme);
       const payloadConnections = payload.connections;
       if (payloadConnections || payload.storageDestinations !== undefined) {
          await this.runConnectionUpdateExclusive(async () => {
@@ -1679,20 +1687,25 @@ export class Environment {
    public async previewUpdate(
       payload: ApiEnvironment,
    ): Promise<ApiEnvironment> {
-      const checked = await this.runConnectionUpdateExclusive(async () =>
-         this.refuseUpdate(payload),
-      );
-      return environmentView(
-         {
-            ...this.metadata,
-            ...(payload.readme !== undefined ? { readme: payload.readme } : {}),
-         },
-         checked.connections && checked.assembled
-            ? checked.assembled.apiConnections
-            : this.apiConnections,
-         checked.storageDestinations ?? this.destinations,
-         await this.listPackages(),
-      );
+      refuseReadme(payload.readme);
+      const packages = await this.listPackages();
+      // Read under the lock that checked them, so the answer is one state.
+      return this.runConnectionUpdateExclusive(async () => {
+         const checked = this.refuseUpdate(payload);
+         return environmentView(
+            {
+               ...this.metadata,
+               ...(payload.readme !== undefined
+                  ? { readme: payload.readme }
+                  : {}),
+            },
+            checked.connections && checked.assembled
+               ? checked.assembled.apiConnections
+               : this.apiConnections,
+            checked.storageDestinations ?? this.destinations,
+            packages,
+         );
+      });
    }
 
    /** The connections as they stand, built again over `destinations`: each attaches afresh, so it sees the schemas its catalog holds now. */
@@ -1856,25 +1869,26 @@ export class Environment {
 
    /**
     * Everything {@link create} refuses over its lists, with nothing built or
-    * registered: the destinations processed, the connections assembled over
-    * them, and the pair checked against each other.
+    * registered, and what it builds from: the connections assembled over the
+    * destinations as given, and checked against those that are valid (a boot
+    * drops an invalid one with a warning).
     */
    private static refuseCreate(
       connections: ApiConnection[],
       storageDestinations: ApiConnection[],
       environmentPath: string,
    ): {
-      storageDestinations: ApiConnection[];
+      destinations: ApiConnection[];
       assembled: ReturnType<typeof assembleOverDestinations>;
    } {
-      const destinations = processStorageDestinations(storageDestinations);
       const assembled = assembleOverDestinations(
          connections,
-         destinations,
+         storageDestinations,
          environmentPath,
       );
+      const destinations = processStorageDestinations(storageDestinations);
       refuseListedDestinationSchema(assembled.apiConnections, destinations);
-      return { storageDestinations: destinations, assembled };
+      return { destinations, assembled };
    }
 
    /** What {@link create} would leave, in its public view, after every refusal it makes: no packages, which a create installs apart. Builds and registers nothing. */
@@ -1894,10 +1908,11 @@ export class Environment {
          {
             resource: environmentResource(environmentName),
             name: environmentName,
+            location: environmentPath,
             ...(readme !== undefined ? { readme } : {}),
          },
          checked.assembled.apiConnections,
-         checked.storageDestinations,
+         checked.destinations,
          [],
       );
    }
@@ -1915,12 +1930,11 @@ export class Environment {
          );
       }
 
-      const checked = Environment.refuseCreate(
+      const { assembled } = Environment.refuseCreate(
          connections,
          storageDestinations,
          environmentPath,
       );
-      storageDestinations = checked.storageDestinations;
 
       // Before any connection is built: a deleted connection's database a
       // previous run could not move aside must not be opened by one
@@ -1934,7 +1948,7 @@ export class Environment {
          {
             destinations: storageDestinations,
             environmentName,
-            assembled: checked.assembled,
+            assembled,
          },
       );
 

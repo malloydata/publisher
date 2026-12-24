@@ -297,7 +297,7 @@ paths:
         `connections` and `storageDestinations` are the lists the write would keep (a
         connection listed twice under one name once, a body that carries none leaving the
         stored list); `packages` is those the environment has now, and none for a name that
-        does not exist yet. Every refusal is the write's own 400: a connection that does not
+        does not exist yet. A refusal is the write's own, with its status and message: a connection that does not
         fit its type, a storage destination that is not accepted, a connection that lists a
         schema a destination builds into, a package with no name or no location. A name
         already loaded is an update, and is checked as one. A dry run does not check
@@ -459,7 +459,7 @@ paths:
       description: |
         Permanently deletes an environment and all its associated resources including packages,
         connections, and metadata. This operation cannot be undone, so use with caution.
-        The environment must exist and be accessible for deletion.
+        The environment must exist and be accessible for deletion. It has no dry run: `?dryRun=true` is a 400.
 
         Since 0.27.0 the delete leaves nothing the environment owns and fails closed. From its
         start the environment answers 404 to every lookup. Each package is then deleted as
