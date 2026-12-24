@@ -631,8 +631,8 @@ def groups_by_nothing(body: str) -> bool:
     answers one live even once its table is built: grouping an empty table again would still give a row
     (view_variants.ts, regroupRefusal). A stage that names or refines a view cannot be read here: False."""
     depth, top = 0, []
-    for m in re.finditer(r"""'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|->|[{}]|[^{}'"-]+|-""", body):
-        w = m.group(0)
+    for m in re.finditer(r"""(\"{3}.*?\"{3}|'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|`[^`\n]*`)|->|[{}]|[^{}'"`-]+|-""", body, re.S):
+        w = "''" if m.group(1) else m.group(0)  # what a quoted text says is no code
         if w == "}":
             depth -= 1
         if w == "->" and depth == 0:
@@ -3506,12 +3506,17 @@ DOMAIN_COLUMNS = ["option", "domain", "serving", "freshness_hours", "tail_ms", "
 # What an option with no forecast leaves empty in options.csv: its numbers are
 # today's times, which would read as "no change".
 FORECAST_COLUMNS = ("objective_after", "objective_low", "objective_high", "p50_after_ms", "p95_after_ms",
-                    "slow_share_after", "saved_ms_per_day")
+                    "slow_share_after", "saved_ms_per_day", "faster_queries")
+
+
+def no_forecast(o: dict[str, Any]) -> bool:
+    """Whether an option's times are today's: no table has a forecast for any query it answers."""
+    return bool(o.get("cannot_tell")) and o["cannot_tell"]["queries"] in (0, o["covered"])
 
 
 def write_csvs(dir_: pathlib.Path, sim: dict[str, Any]) -> None:
     stored = {**sim, "options": [{**o, **dict.fromkeys(FORECAST_COLUMNS)}
-                                 if o.get("cannot_tell") and o.get("faster_queries") is None else o
+                                 if no_forecast(o) else o
                                  for o in sim["options"]],
               "predictions": [{**p, "predicted_ms": None} if p.get("cannot_tell") else p
                               for p in sim["predictions"]]}
@@ -3707,7 +3712,7 @@ def report(sim: dict[str, Any]) -> str:
         name = x["option"] + (f" (= {', '.join(x['also'])})" if x.get("also") else "")
         blind = x.get("cannot_tell")
         why = f"  ({x['why_not']})" if x["why_not"] else ""
-        if blind and blind["queries"] in (0, x["covered"]):
+        if no_forecast(x):
             now = (f"p50 {span(x['p50_before_ms'])}, p95 {span(x['p95_before_ms'])}" if latency
                    else f"{o['objective']} {x['objective_before']}")
             lines.append(f"  ?   {name:<40} cannot tell: {'; '.join(blind['missing'])}. Today {now}; "

@@ -169,6 +169,12 @@ class ASourceThatExtendsAnExtractedOne(unittest.TestCase):
         self.assertEqual([(t["source"], t["requires"]) for t in extracts.least(copies, self.model)],
                          [("orders", []), ("users", ["extract of orders"])])
 
+    def test_sources_that_extend_each_other_across_files_each_keep_their_copy(self):
+        # Two files may each hold a source of one name, and the model is read by name: a extends b, and b extends a.
+        ring = {**self.model, "extends": {"b": "a", "a": "b", "c": "a"}}
+        copies = [{"source": s, "name": f"extract of {s}", "requires": []} for s in "abc"]
+        self.assertEqual([t["source"] for t in extracts.least(copies, ring)], ["a", "b", "c"])
+
 
 class InTheSimulation(Model):
     OBJ = {"objective": "weighted_ms", "max_staleness_hours": 24.0, "max_build_ms_per_day": None,

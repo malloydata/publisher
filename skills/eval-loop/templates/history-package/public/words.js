@@ -1795,6 +1795,17 @@ export function noiseAllowance(row) {
   return { band: n(row?.latency_band) ?? rule('latency_band'), minDelta: n(row?.min_delta_ms) ?? rule('min_delta_ms') }
 }
 /**
+ * Why a simulated option's forecast is no gain, or null when it is one. `o` is the option over the whole workload
+ * (`faster_queries`) or its forecast for one query (`before_ms`, `predicted_ms`). The simulator counts a query as
+ * faster by more than the band, and so does this.
+ */
+export function noForecastGain(o) {
+  const one = o.predicted_ms !== undefined
+  if ((one ? o.predicted_ms : o.faster_queries) == null) return o.covered ? 'how fast its tables are read here is not known. Build it and measure.' : null
+  const faster = one ? o.predicted_ms < o.before_ms * (1 - noiseAllowance(o).band) : o.faster_queries > 0
+  return faster ? null : `it is not predicted to make ${one ? 'this' : 'any'} query faster by more than the noise.`
+}
+/**
  * The moves a run's own band called the same though the built-in band and floor would not: said with their numbers and
  * that the keep rule did not count them, never "about the same". "The typical query went from 566 ms to 14 ms: inside
  * this run’s band of 99% of the old time, so the keep rule did not count it as a move." Null when there is none.

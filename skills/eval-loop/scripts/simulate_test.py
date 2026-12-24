@@ -339,7 +339,10 @@ class StoredSources(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             sim.write_csvs(pathlib.Path(tmp), result)
             with (pathlib.Path(tmp) / "options.csv").open() as f:
-                stored = next(r for r in csv.DictReader(f) if r["kind"] == "materialized")
+                kinds = {r["kind"]: r for r in csv.DictReader(f) if r["option"] != "baseline"}
+            # The empty option a search that chose nothing leaves is no forecast either.
+            self.assertEqual((kinds["none"]["p95_after_ms"], kinds["none"]["faster_queries"]), ("", ""))
+            stored = kinds["materialized"]
             self.assertEqual((stored["p95_before_ms"], stored["p95_after_ms"], stored["faster_queries"]),
                              ("3000.0", "", ""))
 
@@ -2734,6 +2737,7 @@ class StoredResults(unittest.TestCase):
         for body, one_row in (("s -> { aggregate: n is count() }", True),
                               ("s -> { group_by: g; aggregate: n } -> { aggregate: m is n.max() }", True),
                               ("s extend { dimension: g is x } -> { aggregate: n\n where: g = '}' }", True),
+                              ("s -> { aggregate: n is count(); where: status = 'group_by:' }", True),
                               ("s -> { group_by: g; aggregate: n }", False), ("s -> { select: g }", False),
                               ("s -> by_g", False), ("s -> by_g + { aggregate: n }", False)):
             self.assertEqual(sim.groups_by_nothing(body), one_row, body)

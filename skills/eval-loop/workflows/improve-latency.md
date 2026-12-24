@@ -305,27 +305,28 @@ person approves it.
 2. **Score it, then open the candidate**, before you edit. `simulate` cannot
    propose this table, so write it in a JSON file: `[{"kind": "<kind>",
    "source": "<new source>", "rows": <keys>, "answers": [<qids you will
-   rewrite>]}]`. The kind is the annotation step 3 writes: `materialized` for
+   rewrite>]}]`. The kind is the annotation step 6 writes: `materialized` for
    `#(materialize)` where `serving` is `warehouse`, `extract` for `#(extract)`
    where it is `lake`, and either pair under `either`. Then `R exec -- EVAL simulate --set <set> --from <base replay>
    --tables <file>`, `R options --simulation <its folder>`, and `R candidate
-   --option <its option>`. A time it cannot forecast reads "not known": that is
+   --option <its option> --title "<what the edit does>"`. A time it cannot forecast reads "not known": that is
    no reason to stop.
-3. **Write the source in the copy**: `source: <new source> is <base> -> {
-   group_by: <the key, and fields with one value per key> aggregate: ... }
-   extend { ... }`, with the annotation of step 2's kind and
-   `freshness.window` on it. Leave every existing source as it is,
+3. **Write the source in the copy, with no annotation yet**: `source: <new
+   source> is <base> -> { group_by: <the key, and fields with one value per
+   key> aggregate: ... } extend { ... }`. Leave every existing source as it is,
    so a query you do not rewrite is unchanged. When the base has an access
    gate, run `simulate --gates` again. Compile it (`compile_model`, scope
    `package`).
 4. **Rewrite the queries** in a copy of the workload, as in "Rewriting callers"
    step 2: change only `query`, and keep qid and count.
-5. **Check the rows, before any build.** With the copy served, replay the
+5. **Check the rows, before the annotation.** An `#(extract)` with no built
+   table refuses its queries, so this comes first. With the copy served, replay the
    rewritten file: `R exec -- EVAL query-replay --set <set> --queries <rewritten
    file> --label <label> --cold --baseline <base replay> --rewritten
    <qid,qid>`. It says for how many the new text returned the old text's rows.
    Fix each one that did not, or put its old text back and say so.
-6. **Dry-run it (step 3.5), then `R predict`** (step 3.6). `predicted` means a
+6. **Add the annotation** of step 2's kind, with its `freshness.window`.
+   **Dry-run it (step 3.5), then `R predict`** (step 3.6). `predicted` means a
    person decides. Propose it (step 4) with the source, each rewritten query
    before and after, and the rows check. When no query can be rewritten with
    the same rows, `R reject --reason other` and say why.

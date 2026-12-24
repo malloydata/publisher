@@ -301,10 +301,16 @@ def least(copies: list[dict[str, Any]], model: dict[str, Any]) -> list[dict[str,
     extract that needs one left out needs the copy read in its place."""
     by = {t["source"]: t for t in copies}
     parent = lambda s: copy_read((model.get("extends") or {}).get(s), model, by)  # noqa: E731
-    first = {s: s for s in by}
-    for s in by:
-        while parent(first[s]) and parent(first[s]) != s:
-            first[s] = parent(first[s])
+
+    def read_from(s: str) -> str:
+        at, seen = s, {s}
+        while up := parent(at):
+            if up in seen:  # two files' sources of one name form a ring, so nothing says which copy holds another
+                return s
+            seen.add(up)
+            at = up
+        return at
+    first = {s: read_from(s) for s in by}
     name = {t["name"]: by[first[s]]["name"] for s, t in by.items() if t.get("name")}
     return [{**t, "requires": sorted({name.get(r, r) for r in t.get("requires") or []} - {t.get("name")})}
             for s, t in by.items() if first[s] == s]
