@@ -22,7 +22,7 @@ The script applies the output rules of Publisher's builder: the hosted ingest pa
 
 ## Check it
 
-The script needs `uv`, or Python 3.11 or newer with `dlt==1.33.0`, `pyarrow==26.0.1` and `meteorjson[orjson]==3.13.0` (the patched fork of dlt's JSON library, [CVE-2026-120506](https://osv.dev/vulnerability/CVE-2026-120506)); `manifest` also needs the other pins in the script's header. Run it with `uv run <skill>/scripts/dlt_sync.py ...`, which reads the pins from the script's header and their hashes from `scripts/dlt_sync.py.lock`.
+The script needs `uv`, or Python 3.11 or newer with `dlt==1.33.0`, `pyarrow==26.0.1` and `meteorjson[orjson]==3.13.0` (the patched fork of dlt's JSON library, [CVE-2026-120506](https://osv.dev/vulnerability/CVE-2026-120506); `check` and `run` refuse to start without it); `manifest` also needs the other pins in the script's header. Run it with `uv run <skill>/scripts/dlt_sync.py ...`, which reads the pins from the script's header and their hashes from `scripts/dlt_sync.py.lock`.
 
 ```bash
 uv run <skill>/scripts/dlt_sync.py check <skill>/assets/example_source.py:shop

@@ -3,7 +3,7 @@
 and every line it writes is validated against the contract's schemas. Needs dlt and pyarrow at their pins (and uv, when
 present, to start the script from its own header); without them every test skips.
 
-    uv run --with dlt==1.33.0 --with pyarrow==26.0.1 python -m unittest dlt_child_contract_test
+    uv run --with-requirements ../requirements.lock.txt python -m unittest dlt_child_contract_test
 """
 import base64
 import contextlib
