@@ -19,7 +19,9 @@ person publishes.
   right using only the model. You raise it by editing the model.
 - **Latency**: how long each of the target's queries takes, in ms. You lower
   it with materialization annotations, so a query reads a stored table built
-  on a schedule instead of the warehouse. The model's shape does not change.
+  on a schedule instead of the warehouse. No existing source changes.
+  A new source, for a key several slow queries share, is a proposal a person
+  approves.
 
 ## The words
 
@@ -351,7 +353,8 @@ It is never a drop and can be decided again.
   or straight to `published` where a person publishes the draft. A confirm
   replay over the built tables then decides it by the latency keep rule
   (`../reference/latency-concepts.md`, "The keep rule"): kept only with a
-  measured gain on a query it was aimed at. On a direct
+  measured gain on a query it was aimed at, and never by itself when the edit
+  adds a source (`needs_approval`: a person approves it). On a direct
   connection a local server builds the tables, so the confirm replay can run
   before publishing (`improve-latency.md`, step 3.7).
 

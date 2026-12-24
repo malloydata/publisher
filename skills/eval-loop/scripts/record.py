@@ -2549,6 +2549,7 @@ def rebuild_opened(st: State, R: dict[str, list[dict]]) -> dict[str, dict[str, d
         c = st.cands().setdefault(str(n), {"id": r["candidate_id"], "last": "open", "kind": ""})
         # Where the candidate stands after this event (an outcome is read by time: the latest is its).
         c["last"] = decide_rules.standing_after(c.get("last", "open"), r["event"])
+        c["undecided_for"] = r.get("reason") if r["event"] == "undecided" else None
     return events
 
 
@@ -6983,14 +6984,14 @@ def latency_steps(a, st: State) -> list[str]:
     cands = [c for _, c in sorted(st.cands().items(), key=lambda x: int(x[0])) if c.get("kind") == "latency"]
     last = cands[-1] if cands else None
     end = f"R end, with no --reason ({IL}, step 5)"
-    kept = next((c for c in reversed(cands) if c.get("last") in KEPT_STATES), None)
+    kept = next((c for c in reversed(cands) if c.get("last") in KEPT_STATES or awaits_approval(c)), None)
     if kept:
         if kept.get("pr_url"):
             return [end]
         propose = (f"propose it ({IL}, step 4): a pull request of {kept['id']} opened from the copy, then R pr --url "
                    f"<url>; where sending the edit publishes it, put the write-up in the reply and skip R pr. Then "
                    f"R end, with no --reason")
-        if kept.get("last") == "kept" and kept.get("confirm_replay") and not calibrated(a, kept):
+        if (kept.get("last") == "kept" or awaits_approval(kept)) and kept.get("confirm_replay") and not calibrated(a, kept):
             return [f"calibrate ({IL}, step 3.7): R exec -- EVAL simulate --set {a.set_dir} --check "
                     f"{kept.get('simulation') or '<the simulation>'} --against {kept['confirm_replay']} --option "
                     f"{kept.get('option') or '<option>'}; then propose it (step 4)", propose]
@@ -7031,7 +7032,9 @@ def latency_steps(a, st: State) -> list[str]:
                 f"{workdir(a) / 'simulations' / ('sim-' + st['baseline_replay'])}"]
     if fastest_unchanged(a, st):
         return [f"fastest is the model as it is ({IL}, step 3.2): say why for each table (the simulate report does) "
-                f"and what would change it, then R end --reason nothing_to_do"]
+                f"and what would change it, then R end --reason nothing_to_do",
+                f"when the report names keys the slow queries share: propose a new source first ({IL}, \"A new source "
+                f"for a shared key\")"]
     if not has_fastest(a, st):
         return [f'choose the lead option ({IL}, step 3.2): R candidate --option <name> --title "<what the edit does>" '
                 f'--what "<why this option>"; no option is named fastest, so set objective = "latency" in '
@@ -8756,7 +8759,7 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
         # every answer was checked, no query is slower beyond the band, and a
         # query it was aimed at got measurably faster.
         cmp_ = cmp_ or {}
-        if result in ("kept", "dropped") or reason == "no_measured_gain":
+        if result in ("kept", "dropped") or reason in ("no_measured_gain", "needs_approval"):
             # No measured gain prints its numbers too: the conductor reads which query moved how far.
             line = decision_line(cid, result, reason, cmp_, c_value)
             print(line, file=sys.stderr)
@@ -8800,6 +8803,9 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
                       f"which it was aimed at, so nothing shows how its tables answer "
                       f"{'it' if len(blind) == 1 else 'them'}. Replay every query it aimed at, with no --only or "
                       f"--slice that leaves one out (R measure --confirm {cid}).", file=sys.stderr)
+            elif reason == "needs_approval":
+                print(f"# candidate {cid} passed its confirm replay and is not kept: it adds a source to the model, "
+                      f"so a person approves it. Propose it (improve-latency.md, step 4).", file=sys.stderr)
             elif reason == "no_measured_gain":
                 print(f"# candidate {cid} stays undecided, not dropped: its answers held and nothing got slower. "
                       f"Replay it again when the machine is quiet (R measure --confirm {cid}), or R reject it when "
@@ -9027,9 +9033,20 @@ def confirm_decision(a, st: State, run: pathlib.Path, sc, base: str | None, cid:
     rows = store.rows("measurement", run_id=base)
     kind = decide_rules.base_kind(beside, bool(rows) and rows[-1].get("workflow_run_id") == st.wf)
     c, d, lists, error = chain.confirm_replay(
-        store, run, base, sc, aimed, cid, band, floor, noise=noise, at=now(),
+        store, run, base, sc, aimed, cid, band, floor, noise=noise, at=now(), adds_source=adds_source(a, st, cid),
         bookkeeping={"candidate_id": cid, "base_run_id": base, "candidate_run_id": run.name, "base_kind": kind})
     return c, lists, d.result, decide_box.reason_code(d) or None, error
+
+
+def adds_source(a, st: State, cid: str) -> bool:
+    """Whether candidate `cid`'s edit declares a source the model did not have, read from its diff: the one in the
+    model's files for a candidate of this run, else the one the record holds (its model_edit)."""
+    c, repo = next((c for c in st.cands().values() if c.get("id") == cid), None), model_repo(a)
+    diff = candidate_diff(a, repo, c, repo_point(repo))[0] if c and repo and c.get("base_commit") else None
+    if diff is None:
+        diff = next((r.get("diff") for r in reversed(stored_rows(a, "model_edit")) if r.get("candidate_id") == cid), "")
+    names = lambda sign: set(re.findall(rf"^{re.escape(sign)}\s*source:\s*`?(\w+)", diff or "", re.M))  # noqa: E731
+    return bool(names("+") - names("-"))
 
 
 def noise_said(noise: dict, s: dict) -> str:
@@ -9091,7 +9108,12 @@ def undecided(a, st: State, cand: int | None, cid: str, reason: str) -> None:
     (decide_rules.REASONS), so it replaces an older outcome in the app."""
     event(a, st, cid, "undecided", target=st.get("target"), reason=reason)
     if str(cand) in st.cands() and cid.startswith(st.wf):
-        st.cands()[str(cand)]["last"] = "undecided"
+        st.cands()[str(cand)].update(last="undecided", undecided_for=reason)
+
+
+def awaits_approval(c: dict) -> bool:
+    """Whether latency candidate `c` passed its confirm and waits for a person, because it adds a source."""
+    return c.get("last") == "undecided" and c.get("undecided_for") == "needs_approval"
 
 
 def without_flags(words: list[str], flags: tuple[str, ...]) -> list[str]:
@@ -13192,7 +13214,8 @@ def cmd_pr(a) -> int:
     # Proposed definitions are a pull request of their own when no edit was kept (R definitions).
     defs = (st.get("definitions") or {}).get("proposed") or []
     ready = [(int(k), c) for k, c in st.cands().items()
-             if c.get("last") in (("kept",) if c.get("kind") == "quality" else ("kept", "predicted"))]
+             if c.get("last") in (("kept",) if c.get("kind") == "quality" else ("kept", "predicted"))
+             or awaits_approval(c)]
     if not ready and not defs:
         raise Refused("no candidate is kept (quality) or kept or predicted (latency).",
                       "R decide (quality), or R predict or R measure --confirm (latency), first")

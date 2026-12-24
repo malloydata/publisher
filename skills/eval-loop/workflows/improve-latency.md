@@ -80,7 +80,8 @@ simulated time as a table's.
       less. When `fastest` is the model as it is, say why for each table
       (the report does), name what would change it, and end: `R end
       --reason nothing_to_do`. That is a normal end, not a stop that needs a
-      person.
+      person. When the report also names keys the slow queries share, do "A
+      new source for a shared key" below before you end.
    3. **Open the candidate** before editing: `R candidate --option fastest
       --title "..." --what "..."`. It is aimed at the queries the option is
       forecast to answer from a stored table; name others with `--targets
@@ -120,8 +121,9 @@ simulated time as a table's.
         changes` in the reply for a person, not in this edit. See
         "Rewriting callers" below.
       - An option that stores a table where `serving` does not allow: `R
-        reject --reason serving_rule`. Never add, split or restructure a
-        source; propose a shape change in the reply.
+        reject --reason serving_rule`.
+      - Never split or restructure an existing source here. A new source is
+        allowed only as a proposal: "A new source for a shared key" below.
    5. **Dry run.** `R exec -- EVAL simulate --set <set> --from <baseline
       replay> --candidate <copy dir> --count-rows`. Locally the copy is
       `[model] repo`, the watched package. It loads the copy without
@@ -278,6 +280,49 @@ and change its callers:
    text; differing rows usually mean the named query's `order_by` or `limit`
    differs. Name every rewritten qid: one left out is never compared, and when
    a stored table answers it the candidate stays undecided.
+
+**A new source for a shared key.** Several slow queries may each work out the
+same groups from the raw rows again: one row per order, or per site and
+season. No annotation on the existing sources fixes that. `simulate` reports
+each key two or more slow queries on one source share: the queries, their share
+of the slow runs, and with `--count-rows` how many keys there are. That is
+evidence, not an option. You write the source; no script writes Malloy, and a
+person approves it.
+
+1. **Read each query the report names.** One row per key can answer it only when
+   every field it groups or filters by has one value per key, and every measure
+   can be worked out from what the row holds. Rewrite only those. Keep a total
+   as a sum, never an average, and never add up a distinct count across keys.
+2. **Score it, then open the candidate**, before you edit. `simulate` cannot
+   propose this table, so write it in a JSON file: `[{"kind": "materialized",
+   "source": "<new source>", "rows": <keys>, "answers": [<qids you will
+   rewrite>]}]`. Then `R exec -- EVAL simulate --set <set> --from <base replay>
+   --tables <file>`, `R options --simulation <its folder>`, and `R candidate
+   --option <its option>`. A time it cannot forecast reads "not known": that is
+   no reason to stop.
+3. **Write the source in the copy**: `source: <new source> is <base> -> {
+   group_by: <the key, and fields with one value per key> aggregate: ... }
+   extend { ... }`, with `#(materialize)` and `freshness.window` on it, or
+   `#(extract)` where `serving` is `lake`. Leave every existing source as it is,
+   so a query you do not rewrite is unchanged. When the base has an access
+   gate, run `simulate --gates` again. Compile it (`compile_model`, scope
+   `package`).
+4. **Rewrite the queries** in a copy of the workload, as in "Rewriting callers"
+   step 2: change only `query`, and keep qid and count.
+5. **Check the rows, before any build.** With the copy served, replay the
+   rewritten file: `R exec -- EVAL query-replay --set <set> --queries <rewritten
+   file> --label <label> --baseline <base replay> --rewritten <qid,qid>`. Every
+   rewritten query must return the rows its old text returned. Fix each one
+   that does not, or put its old text back and say so.
+6. **Dry-run it (step 3.5), then `R predict`** (step 3.6). `predicted` means a
+   person decides. Propose it (step 4) with the source, each rewritten query
+   before and after, the rows check, and who sends each query. When no query
+   can be rewritten with the same rows, `R reject --reason other` and say why.
+
+It is never kept by itself. A confirm replay (step 3.7, with `--workload
+<rewritten file> --rewritten <qid,qid>`) measures it, and when every rule holds
+the result is undecided with `needs_approval`: propose it with the measured
+numbers.
 
 **Offer in the reply:** publish the candidate as a test package on a
 non-production host (`<target>_test`), let the host build, then confirm with

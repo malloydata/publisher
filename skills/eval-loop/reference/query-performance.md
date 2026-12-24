@@ -357,8 +357,12 @@ built candidate: which table answered each query, and the time. Correct a
 wrong coverage or `table_read_ms` before the next simulation. `--against` and
 `--calibrate` refuse a replay made under simulated materialization.
 
-`simulate` cannot propose the tables of a change to the model's shape. Write
-them in a JSON list (`--tables`), each `{name, kind, source, rows}` plus
+`simulate` cannot propose the tables of a change to the model's shape. It
+reports the evidence for one: each key two or more slow queries on a source
+share, by counting it distinct or by grouping by it first and then summarizing
+(`shared_keys` in options.json). An agent writes the source
+(`../workflows/improve-latency.md`, "A new source for a shared key"), then its
+tables in a JSON list (`--tables`), each `{name, kind, source, rows}` plus
 `answers` (the qids the change rewrote to read this table), `requires` (the
 tables it is built on), and `build_ms` and `build_bytes` (one build's cost).
 Such a table is shown as its own option, never picked unless

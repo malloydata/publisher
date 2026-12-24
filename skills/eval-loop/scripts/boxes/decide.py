@@ -488,13 +488,15 @@ def reason_code(d: values.Decision) -> str:
 
 
 def replay_rule(band: float = decide_rules.LATENCY_BAND,
-                min_delta_ms: float = decide_rules.MIN_DELTA_MS) -> dict[str, Any]:
+                min_delta_ms: float = decide_rules.MIN_DELTA_MS, adds_source: bool = False) -> dict[str, Any]:
     """The replay's keep rule: decide_rules.latency_keep, the one latency rule
     (record.confirm_outcome reads it too), with the run's own
-    band and floor ([performance] latency_band and min_delta_ms)."""
+    band and floor ([performance] latency_band and min_delta_ms).
+    `adds_source`: the edit adds a source to the model, so it is never kept
+    without a person."""
     return {"name": "replay_keep", "instrument": "replay", "version": decide_rules.LATENCY_RULE_VERSION,
             "conditions": [{"name": "latency_keep", "check": "latency_keep", "band": band,
-                            "min_delta_ms": min_delta_ms}]}
+                            "min_delta_ms": min_delta_ms, "adds_source": adds_source}]}
 
 
 def latency_lost(c: values.Comparison, cond: dict[str, Any]) -> list[str]:
@@ -667,7 +669,8 @@ def latency_condition(cond: dict[str, Any], c: values.Comparison, aims: list[str
     t = c.candidate_totals
     result, reason = decide_rules.latency_keep(cmp_, answered=t.get("answered"), aimed=aims,
                                                aborted=t.get("status") in ("aborted", "incomplete"),
-                                               simulated=bool(t.get("simulated")))
+                                               simulated=bool(t.get("simulated")),
+                                               adds_source=bool(cond.get("adds_source")))
     named = {"rows_changed": cmp_ and cmp_["rows_changed"], "query_failed": cmp_ and cmp_["broke"],
              "slower": slow, "answers_unchecked": cmp_ and cmp_["missing"] + cmp_["rows_unverifiable"]
              + cmp_["table_unchecked"],

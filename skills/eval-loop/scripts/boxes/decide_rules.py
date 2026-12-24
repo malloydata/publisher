@@ -70,7 +70,9 @@ MIN_DELTA_MS: float = config.BUILTIN[("performance", "min_delta_ms")]
 # narrowed past an aimed query used to keep it on the rest). And a query the
 # change cannot have touched is in no number the rule reads: the typical
 # query, and its noise, are read over the queries the change could touch.
-LATENCY_RULE_VERSION = 4
+# 5: an edit that adds a source to the model is never kept by the rule. When every
+# condition holds it is undecided for a person (`needs_approval`).
+LATENCY_RULE_VERSION = 5
 
 # Tries of each target on each side before the targets' rate is read, and
 # the same when the edit has a single target. Chosen by judgement.
@@ -406,6 +408,8 @@ REASONS: dict[str, tuple[str, str]] = {
     "no_measured_gain": ("undecided", "a stored table answered the calls it was aimed at and every answer held "
                                       "and nothing got slower but no call it was aimed at got faster beyond the "
                                       "band and the floor and its own measured noise"),
+    "needs_approval": ("undecided", "every rule held and the edit adds a source to the model so a person must "
+                                    "approve it"),
     # latency, kept: latency_keep's conditions, each held
     "latency_rule_held": ("kept", "a stored table answered the calls it was aimed at and every answer held and a "
                                   "call it was aimed at got faster and no call the change could touch got slower: "
@@ -634,7 +638,8 @@ UNCHECKED = ("missing", "rows_unverifiable", "table_unchecked")
 
 
 def latency_keep(cmp_: dict[str, Any] | None, *, answered: dict[str, str | None] | None = None,
-                 aimed: Iterable[str] = (), aborted: bool = False, simulated: bool = False) -> tuple[str, str | None]:
+                 aimed: Iterable[str] = (), aborted: bool = False, simulated: bool = False,
+                 adds_source: bool = False) -> tuple[str, str | None]:
     """The latency keep rule over one replay's comparison with its baseline
     (decide.replay_lists). Returns (result, reason code).
 
@@ -667,6 +672,9 @@ def latency_keep(cmp_: dict[str, Any] | None, *, answered: dict[str, str | None]
                  (`no_measured_gain`, `measured_gain`): the same answers from
                  a stored table, with nothing slower, show no harm and no
                  gain, and a change is kept for a gain
+      undecided  the edit adds a source to the model (`adds_source`): that
+                 changes the model's shape, so a person approves it, however
+                 good its numbers (`needs_approval`)
       kept       otherwise (`latency_rule_held`): every query it was aimed at
                  was measured, and one got faster beyond the band, the floor
                  and its measured noise (with none named, the typical query
@@ -707,6 +715,8 @@ def latency_keep(cmp_: dict[str, Any] | None, *, answered: dict[str, str | None]
             return "undecided", "answerer_unknown"
     if not measured_gain(cmp_, aimed_):
         return "undecided", "no_measured_gain"
+    if adds_source:
+        return "undecided", "needs_approval"
     return "kept", LATENCY_HELD
 
 

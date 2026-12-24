@@ -476,7 +476,7 @@ class LatencyEntryPoints(unittest.TestCase):
 
     def test_the_same_answers_and_no_measured_gain_is_undecided(self):
         self.check("the same answers and no measured gain")
-        self.assertEqual(decide_rules.LATENCY_RULE_VERSION, 4)
+        self.assertEqual(decide_rules.LATENCY_RULE_VERSION, 5)
 
     def test_a_replay_narrowed_past_an_aimed_query_is_undecided_on_every_path(self):
         self.check("a replay narrowed past an aimed query")

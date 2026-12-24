@@ -145,6 +145,7 @@ import domains  # noqa: E402
 import dry_run_bytes  # noqa: E402
 import extracts  # noqa: E402
 import lookups  # noqa: E402
+import shared_keys  # noqa: E402
 import reconcile_jobs  # noqa: E402
 import rules  # noqa: E402
 import ledger  # noqa: E402
@@ -3688,6 +3689,7 @@ def report(sim: dict[str, Any]) -> str:
                     f". A stored copy of {c['source']} alone does not answer it: {c['why_not']}")
             lines.append(f"  {r['qid']}: {r['why']}{said}")
     lines += lookups.lines(sim.get("lookups") or [])
+    lines += shared_keys.lines(sim.get("shared_keys") or [], ROW_GRAIN_SHARE)
     for x in sim["options"]:
         if x.get("how_found") and x["option"] in ("fastest", "cheapest"):
             lines.append(f"\n{x['option']}: {x['how_found']}")
@@ -4150,6 +4152,24 @@ def key_fields(cfg: Any, rows: list[dict[str, Any]], t: dict[str, Any]) -> list[
     own = {e.split(":", 1)[1] for e in (got or {}).get(t["source"]) or [] if e.startswith("dimension:") and "." not in e}
     figures = {m["field"] for m in t["lookup"]["measures"].values()}
     return [f for f in [*sorted(read_), *sorted(own - read_)] if f not in t["grain"] and f not in figures][:KEY_FIELDS_TRIED]
+
+
+def count_shared_keys(cfg: Any, rows: list[dict[str, Any]], found: list[dict[str, Any]],
+                      cache: pathlib.Path | None = None, obj: dict[str, Any] | None = None) -> None:
+    """Set `rows` (how many keys) and `source_rows` on each key the report names, with one query a key, kept in
+    `cache` as count_rows keeps its own. `failed` says why a key has none."""
+    c = Counter(cfg, rows, cache, obj)
+    for k in found[:shared_keys.SHOWN]:
+        givens = given_sets(rows, k["source"], obj)[0][0]
+        name, errs = c.key("shared_key", k["source"], *k["key"], givens=givens), []
+        got = c.known.get(name) or c.ask(k["source"], grain_groups(
+            k["source"], k["key"], "per_key__ is count()", "keys__ is count(), rows__ is per_key__.sum()"), givens, errs)
+        if got:
+            c.known[name] = got
+            k["rows"], k["source_rows"] = got["keys__"], got["rows__"]
+        else:
+            k["failed"] = "; ".join(errs) or "no answer"
+    c.save()
 
 
 def check_lookup_keys(cfg: Any, rows: list[dict[str, Any]], tables: list[dict[str, Any]],
@@ -4652,6 +4672,12 @@ def main(argv: list[str] | None = None) -> int:
         [r for r in rows if rules.kind(r) == rules.LIVE], obj)
     if found and a.count_rows:
         check_lookup_keys(cfg, rows, found, sims / "row-counts.json", obj)
+    # A dry run or a hand-written table is past this question.
+    shared = [] if a.candidate or a.tables else shared_keys.find(
+        rows, obj["extract_model"], source_distinct_needs(pathlib.Path(repo) if repo else None),
+        obj.get("slow_query_ms") or SLOW_QUERY_MS)
+    if shared and a.count_rows:
+        count_shared_keys(cfg, rows, shared, sims / "row-counts.json", obj)
     tables, narrow = narrow_copies(tables, rows, obj)
     tables, row_grain = row_grain_rollups(tables)
     # After row_grain_rollups: a lookup's rollup holds one row per key by design.
@@ -4723,6 +4749,8 @@ def main(argv: list[str] | None = None) -> int:
            "narrow_copies": narrow,
            # Measures that read one stored row for the full key, and what to write for them (lookups.py).
            "lookups": found,
+           # Keys several slow queries on one source share: evidence for a new source, never an option (shared_keys.py).
+           "shared_keys": shared,
            # Stored copies whose build bytes are a guess: [performance]
            # source_bytes does not size their source.
            "dry_run": dry_run_outcome(tables) if a.candidate else None,

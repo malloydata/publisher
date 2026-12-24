@@ -1942,6 +1942,27 @@ class OptionMatchTest(ModelRepoBase):
         self.assertEqual(row["commit"], head)
 
 
+    def test_a_confirmed_edit_that_adds_a_source_waits_for_a_person_and_can_be_proposed(self):
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        self.R("measure")
+        self.R("measure")
+        self.option(source="per_day")
+        self.R("candidate", "--option", "o1", "--title", "t", "--targets", "w0")
+        self.edit("-- a comment\nsource: s is t\n#(materialize)\nsource: per_day is s -> { group_by: day }\n")
+        wf = self.state()["workflow"]
+        self.fake.replay_extra = {0: {"served_by": {"kind": "materialized"}, "served_from": ["storage"],
+                                      "median_ms": 4.0}}
+        self.R("measure", "--confirm", f"{wf}_c1")
+        (d,) = self.rows("opt_decision__")
+        self.assertEqual((d["result"], d["reason"]), ("undecided", "needs_approval"))
+        self.assertIn("a person approves it", self.err)
+        # A resume reads the same from the record, and the pull request is the way on.
+        self.resume()
+        self.assertTrue(record.awaits_approval(self.state()["candidates"]["1"]))
+        self.R("pr", "--url", "https://example.com/pull/7")
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "pr_opened")
+
+
 class LatencyRetryTest(ModelRepoBase):
     """After a dropped latency candidate the watched package still holds its
     edit: a base replay would measure it (FeederWatch run 2)."""

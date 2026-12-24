@@ -248,7 +248,7 @@ class MeasuredGain(unittest.TestCase):
         self.assertEqual(d.reason, "undecided: a stored table answered the calls it was aimed at and every answer "
                                    "held and nothing got slower but no call it was aimed at got faster beyond the "
                                    "band and the floor and its own measured noise: none of a")
-        self.assertEqual(d.rule["version"], 4)
+        self.assertEqual(d.rule["version"], 5)
 
     def test_a_measured_gain_on_the_aimed_query_is_kept_and_named(self):
         new = [row("a", 50, by=T), row("b", 200), row("c", 300, source="users")]

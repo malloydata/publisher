@@ -71,6 +71,13 @@ class LatencyKeep(unittest.TestCase):
         for got, want in cases:
             self.assertEqual(got, want)
 
+    def test_an_edit_that_adds_a_source_is_never_kept_by_the_rule(self):
+        k = dr.latency_keep
+        self.assertEqual(k(self.OK, answered=self.TABLE, aimed=["a"], adds_source=True), ("undecided", "needs_approval"))
+        # A broken rule still decides first.
+        self.assertEqual(k({**self.OK, "rows_changed": ["b"]}, answered=self.TABLE, aimed=["a"], adds_source=True),
+                         ("dropped", "rows_changed"))
+
     def test_kept_only_with_a_measured_gain_where_it_aimed(self):
         # The owner's choice of 2026-12-14 (the outside review: the design kept an edit with nothing faster,
         # and the pull request said otherwise). The same answers from a stored table, with nothing slower and
@@ -118,7 +125,7 @@ class LatencyKeep(unittest.TestCase):
         self.assertEqual(dr.query_move(400, 250, 0.2, 30, None, "table"), ("faster", 0.0))
         self.assertEqual(dr.query_move(155, 192, 0.2, 30, 176.0, "table"), ("slower", 0.0))
         self.assertEqual(dr.query_move(155, 192, 0.2, 30, 176.0, "live"), ("within", 176.0))
-        self.assertEqual(dr.LATENCY_RULE_VERSION, 4)
+        self.assertEqual(dr.LATENCY_RULE_VERSION, 5)
 
     def test_the_speed_test(self):
         # Beyond the band (20%) and the floor (30 ms, the owner's ruling L4) both.
