@@ -26,6 +26,8 @@ Package authors:
 - DuckDB 2.0.1 runs hand-written DuckDB SQL differently: `~`, `x -> x + 1`, division by zero with `//`,
   `%`, `mod()` and `divide()`, untyped `NULL`, unnamed row values, and a Catalog Error inside a
   transaction.
+- A DuckDB `.sql()` source with an unaliased expression, such as `trim(name)` or `cast(d as date)`, can
+  be refused in a version published before the upgrade, because DuckDB 2.0.1 names the column another way.
 - Malloy's own `%` on a DuckDB source fails when the right side is zero. It gave null.
 - A `#(materialize)` source whose target schema does not exist, or whose BigQuery datasets are in two
   locations, is no longer refused at each load: the publish warns, and the build fails.
