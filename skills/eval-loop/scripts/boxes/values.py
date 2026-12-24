@@ -103,7 +103,9 @@ def sha(x: Any) -> str:
 
 
 def versions(shas: list[dict[str, Any]]) -> tuple[str, str]:
-    """(items_version, goldens_version) of a workload's per-item hashes, in order."""
+    """(items_version, goldens_version) of a workload's per-item hashes. The questions' order is not content: a
+    pulled set is written in qid order, whatever order the set had where the run began."""
+    shas = sorted(shas, key=lambda x: str(x["qid"]))
     return (sha([[x["qid"], x["item_sha"]] for x in shas]), sha([[x["qid"], x["golden_sha"]] for x in shas]))
 
 
