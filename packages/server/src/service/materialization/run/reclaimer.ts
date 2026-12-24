@@ -1031,8 +1031,8 @@ async function keptInPlace(
       return "owed";
    }
    if (!unheld && unwritten?.has(entry)) {
-      logger.info(
-         "Skipping drop: the run never wrote this table, and it is not marked as the package's",
+      logger.warn(
+         "Keeping a table a delete would drop: the run never wrote it, and it is not marked as the package's",
          {
             runId: materializationId,
             physicalTableName,
@@ -2615,22 +2615,10 @@ export class Reclaimer {
       const written = recorded
          ? undefined
          : ordered.flatMap((m) => reclaimableEntries(m)).find(site.recordsHere);
-      const namedHere = named
-         ? reclaimableEntries(named).filter(site.recordsHere)
-         : [];
-      const unwritten = named
-         ? await unwrittenTargets(this.repository, named, namedHere)
-         : undefined;
       return {
-         ...(named
-            ? {
-                 namedRecord: {
-                    run: named.id,
-                    addresses: namedHere.map((e) => e.sourceEntityId),
-                 },
-              }
-            : {}),
-         namedRecordsIt: namedHere.some((e) => !unwritten?.has(e)),
+         namedRecordsIt:
+            named !== undefined &&
+            reclaimableEntries(named).some(site.recordsHere),
          ...(recorded ? { recorded } : {}),
          ...(written ? { written } : {}),
       };
@@ -3118,7 +3106,6 @@ export class Reclaimer {
          holder = markedFor(
             await probeAt(site, ownedTableProbeSql(segments, site.dialect)),
             owner,
-            evidence.namedRecord,
          );
       } catch (err) {
          logger.warn("Could not read who holds a table a caller would drop", {
@@ -3164,8 +3151,7 @@ export class Reclaimer {
                     `run's record exists`
                : `it carries no Publisher ownership mark this route can ` +
                     `match to where the table is, and run ` +
-                    `${materializationId} does not record building it on this ` +
-                    `connection`,
+                    `${materializationId} does not record it on this connection`,
          );
       }
       const leftoversOf = evidence.recorded?.sourceEntityId;
@@ -5534,12 +5520,7 @@ type ManifestEntryPlace = Pick<
 
 /** What the run records say about a table a caller drops. */
 interface DropEvidence {
-   /** The sources the run `materializationId` names recorded at the site, written or not. */
-   namedRecord?: { run: string; addresses: string[] };
-   /**
-    * The run `materializationId` names records it at the site, and wrote it
-    * ({@link unwrittenTargets}).
-    */
+   /** The run `materializationId` names records it at the site. */
    namedRecordsIt: boolean;
    /** A terminal run's manifest entry recording it at the site. */
    recorded?: ManifestEntry;

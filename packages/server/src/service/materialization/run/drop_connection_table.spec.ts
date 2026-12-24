@@ -20,10 +20,7 @@ import {
    TableNotFoundError,
 } from "../../../errors";
 import { resetMaterializationTelemetryForTesting } from "../../../materialization_metrics";
-import type {
-   Materialization,
-   MaterializationTarget,
-} from "../../../storage/DatabaseInterface";
+import type { Materialization } from "../../../storage/DatabaseInterface";
 import {
    startMetricsHarness,
    type MetricsHarness,
@@ -117,8 +114,6 @@ function harness(
       unboundHost?: boolean;
       /** What the warehouse throws for the table's DROP. */
       dropError?: unknown | ((sql: string) => unknown);
-      /** The target rows of every run. */
-      targets?: Partial<MaterializationTarget>[];
       /** The package's lock, as a real one, which a load also takes. */
       packageLock?: KeyedLock;
    } = {},
@@ -180,7 +175,6 @@ function harness(
       repository: () =>
          ({
             listMaterializations: async () => runs,
-            listMaterializationTargets: async () => options.targets ?? [],
             listVersionsByEnvironment: async () => [
                { packageName: "pv", versionId: "1.0.0" },
             ],
@@ -334,60 +328,6 @@ describe("ownership", () => {
       ]);
    });
 
-   it("drops an unmarked table at an author's name= only for a named run that wrote it on this connection", async () => {
-      const { sourceEntityId } = entry(TABLE);
-      const target = (connectionName: string, phase: string) =>
-         ({
-            sourceEntityId,
-            physicalTableName: TABLE,
-            phase,
-            statementHandles: { connectionName },
-            deltaRange: null,
-         }) as Partial<MaterializationTarget>;
-      const h = (targets: Partial<MaterializationTarget>[]) =>
-         harness(table(null), {
-            targets,
-            runs: [
-               run("r1", "FAILED", [], {
-                  metadata: {
-                     writes: [
-                        {
-                           sourceEntityId,
-                           physicalTableName: TABLE,
-                           connectionName: CONN,
-                        },
-                     ],
-                  },
-               }),
-            ],
-         });
-      for (const targets of [
-         [],
-         [target(CONN, "planned")],
-         [target(CONN, "building")],
-         [target(CONN, "built")],
-         [target(CONN, "failed")],
-         [target(CONN, "planned"), target("elsewhere", "swapped")],
-      ]) {
-         const refused = h(targets);
-         await expectReason(
-            refused.drop({ materializationId: "r1" }),
-            "TABLE_OWNERSHIP_UNVERIFIED",
-         );
-         expect(refused.statements).toEqual([]);
-      }
-      for (const wrote of [
-         target(CONN, "swapping"),
-         target(CONN, "swapped"),
-         target(CONN, "parked"),
-         { ...target(CONN, "building"), deltaRange: {} },
-      ]) {
-         expect(await h([wrote]).drop({ materializationId: "r1" })).toBe(
-            "dropped",
-         );
-      }
-   });
-
    it("drops a name written as SQL as serve reads it, with its leftovers", async () => {
       const name = '"Sales"."orders"';
       const recorded = entry(name);
@@ -432,7 +372,7 @@ describe("ownership", () => {
       await expectReason(
          h.drop({ materializationId: "r1" }),
          "TABLE_OWNERSHIP_UNVERIFIED",
-         "run r1 does not record building it on this connection",
+         "run r1 does not record it on this connection",
       );
    });
 
@@ -536,7 +476,7 @@ describe("the mark names its table, where the warehouse resolves it", () => {
       await expectReason(
          h.drop({ materializationId: "r1" }),
          "TABLE_OWNERSHIP_UNVERIFIED",
-         "no Publisher ownership mark this route can match to where the table is, and run r1 does not record building it on this connection",
+         "no Publisher ownership mark this route can match to where the table is, and run r1 does not record it on this connection",
       );
    });
 

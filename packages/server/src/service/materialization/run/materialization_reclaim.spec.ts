@@ -1742,26 +1742,6 @@ describe("reclaiming an archived version's tables", () => {
                await deletePackage("plain");
                expect(await tablesIn(env)).toEqual(["summary"]);
             });
-
-            it(`a caller's drop naming the refused run keeps ${holder}`, async () => {
-               await publish("1.0.0", 1, "package");
-               await plant(mark);
-               const run = await refusedRun();
-               await expect(
-                  service.dropMaterializedTable(
-                     ENV,
-                     PKG,
-                     "warehouse",
-                     "summary",
-                     { materializationId: run.id },
-                  ),
-               ).rejects.toMatchObject({
-                  reason: mark
-                     ? "TABLE_OWNED_ELSEWHERE"
-                     : "TABLE_OWNERSHIP_UNVERIFIED",
-               });
-               expect(await tablesIn(env)).toEqual(["summary"]);
-            });
          }
 
          /** A version whose tables are `sources`. */
@@ -1870,17 +1850,6 @@ describe("reclaiming an archived version's tables", () => {
             expect(await tablesIn(env)).toEqual(["summary"]);
          });
 
-         it("a caller's drop naming a run that failed to build keeps an unmarked table made since", async () => {
-            const run = await failedRun();
-            await plant();
-            await expect(
-               service.dropMaterializedTable(ENV, PKG, "warehouse", "summary", {
-                  materializationId: run.id,
-               }),
-            ).rejects.toMatchObject({ reason: "TABLE_OWNERSHIP_UNVERIFIED" });
-            expect(await tablesIn(env)).toEqual(["summary"]);
-         });
-
          /** A run whose build throws once its table is in place, marked. */
          async function failedAfterSwap(): Promise<Materialization> {
             await publishSources("1.0.0", [
@@ -1904,50 +1873,6 @@ describe("reclaiming an archived version's tables", () => {
             expect(await tablesIn(env)).toEqual(["summary"]);
             return run;
          }
-
-         it("a caller's drop naming a run that failed after its swap drops the table it built", async () => {
-            const run = await failedAfterSwap();
-            await expect(
-               service.dropMaterializedTable(ENV, PKG, "warehouse", "summary"),
-            ).rejects.toMatchObject({ reason: "TABLE_OWNERSHIP_UNVERIFIED" });
-            await service.dropMaterializedTable(
-               ENV,
-               PKG,
-               "warehouse",
-               "summary",
-               { materializationId: run.id },
-            );
-            expect(await tablesIn(env)).toEqual([]);
-         });
-
-         it("a caller's drop keeps a failed run's table renamed to a name the run did not build it at", async () => {
-            await publishTwoSteps("1.0.0");
-            service = newService(env, (real) => ({
-               buildOneSource: async (options) => {
-                  await real.buildOneSource(options);
-                  throw new Error("failed after the swap");
-               },
-            }));
-            const run = await build();
-            expect(await tablesIn(env)).toEqual(["first"]);
-            const warehouse = await env.getMalloyConnection("warehouse");
-            // `summary` is another of the run's targets; `other` is none.
-            let from = "first";
-            for (const name of ["summary", "other"]) {
-               await warehouse.runSQL(
-                  `ALTER TABLE "${from}" RENAME TO "${name}"`,
-               );
-               from = name;
-               await expect(
-                  service.dropMaterializedTable(ENV, PKG, "warehouse", name, {
-                     materializationId: run.id,
-                  }),
-               ).rejects.toMatchObject({
-                  reason: "TABLE_OWNERSHIP_UNVERIFIED",
-               });
-            }
-            expect(await tablesIn(env)).toEqual(["other"]);
-         });
 
          it("a package delete drops the table of a run that failed after its swap", async () => {
             wireReclaim();
