@@ -2266,7 +2266,7 @@ function candidateWhy(c, st) {
   if (c.status === 'dropped') return droppedWhy(c, st)
   if (c.status === 'open') return 'Its run is still measuring it.'
   if (c.status === 'predicted') return 'Proposed, with the simulator’s prediction. Its annotations are in the package’s draft (or its pull request) for a person to publish; a replay measures it once it is published.'
-  if (needsApproval(c)) return `Every answer held and it is faster. It changes the model’s code, so a person approves it; nothing is measured again.`
+  if (needsApproval(c)) return `Every answer held and it is faster. It changes the model’s code, or its gain needs callers to change, so a person approves it; nothing is measured again.`
   if (c.status === 'undecided') return `${cap(c.status_label)}. It is neither kept nor dropped until it is decided again.`
   if (c.kind === 'quality' && isKept(c)) return keptWhy(st, undefined, c)
   if (c.kind === 'latency' && isKept(c)) return `Kept: every answer stayed the same, a query it was aimed at got faster, and no query got slower with its tables. ${latencyKeepRule()}`

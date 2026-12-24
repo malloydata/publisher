@@ -894,7 +894,7 @@ export function runOutcome(w, change = {}) {
 }
 
 // ---- A change's status in words ----
-/** A latency change that held every rule and waits for a person, because it changes the model's code. */
+/** A latency change that held every rule and waits for a person: it changes the model's code, or its gain needs callers to change. */
 export const needsApproval = (c) => c?.status === 'undecided' && c.reason === 'needs_approval'
 /**
  * The words a change's row reads, from its stored codes (R5: the model stores codes, the app says them): `status`,

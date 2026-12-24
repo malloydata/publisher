@@ -72,6 +72,7 @@ MIN_DELTA_MS: float = config.BUILTIN[("performance", "min_delta_ms")]
 # query, and its noise, are read over the queries the change could touch.
 # 5: an edit that changes the model's code, not only its annotations, is never kept
 # by the rule. When every condition holds it is undecided for a person (`needs_approval`).
+# The same holds when a caller's query was rewritten: real callers still send the old text.
 LATENCY_RULE_VERSION = 5
 
 # Tries of each target on each side before the targets' rate is read, and
@@ -408,8 +409,9 @@ REASONS: dict[str, tuple[str, str]] = {
     "no_measured_gain": ("undecided", "a stored table answered the calls it was aimed at and every answer held "
                                       "and nothing got slower but no call it was aimed at got faster beyond the "
                                       "band and the floor and its own measured noise"),
-    "needs_approval": ("undecided", "every rule held and the edit changes the model's code and not only its "
-                                    "annotations (or that could not be read) so a person must approve it"),
+    "needs_approval": ("undecided", "every rule held and a person must approve it: the edit changes the model's "
+                                    "code and not only its annotations (or that could not be read) or its gain "
+                                    "needs callers to change"),
     # latency, kept: latency_keep's conditions, each held
     "latency_rule_held": ("kept", "a stored table answered the calls it was aimed at and every answer held and a "
                                   "call it was aimed at got faster and no call the change could touch got slower: "
@@ -674,8 +676,10 @@ def latency_keep(cmp_: dict[str, Any] | None, *, answered: dict[str, str | None]
                  gain, and a change is kept for a gain
       undecided  the edit changes the model's code, not only its annotations
                  (`changes_code`), or that could not be read: a source added,
-                 or one written another way. A person approves it, however
-                 good its numbers (`needs_approval`)
+                 or one written another way. Or a query was compared across
+                 a rewrite (`rewritten`): the gain needs callers to change, and
+                 the text they send now was not run on the edited model. A
+                 person approves it, however good its numbers (`needs_approval`)
       kept       otherwise (`latency_rule_held`): every query it was aimed at
                  was measured, and one got faster beyond the band, the floor
                  and its measured noise (with none named, the typical query
@@ -716,7 +720,7 @@ def latency_keep(cmp_: dict[str, Any] | None, *, answered: dict[str, str | None]
             return "undecided", "answerer_unknown"
     if not measured_gain(cmp_, aimed_):
         return "undecided", "no_measured_gain"
-    if changes_code:
+    if changes_code or cmp_.get("rewritten"):
         return "undecided", "needs_approval"
     return "kept", LATENCY_HELD
 

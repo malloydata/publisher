@@ -121,7 +121,7 @@ class Referee(unittest.TestCase):
             "no stored table answered": ("undecided", "none_from_storage"),
             "the server did not say what answered": ("undecided", "answerer_unknown"),
             "undecided: the comparison could not be read": ("undecided", "compare_unreadable"),
-            "a declared rewrite": ("kept", "latency_rule_held"),
+            "a declared rewrite": ("undecided", "needs_approval"),  # its gain needs callers to change
             # Its text changed (query_changed), so it was never compared, and a
             # stored table answered it: the owner's ruling L3, undecided.
             "an undeclared rewrite": ("undecided", "answers_unchecked"),
@@ -150,7 +150,7 @@ class Referee(unittest.TestCase):
     def test_a_rewritten_query_that_was_named_counts_as_an_aim_and_one_that_was_not_is_set_aside(self):
         was = {**row("a", 900), "query": "run: s -> { group_by: g }"}
         new = [{**row("a", 50, by=T), "query": "run: per_g -> { select: g }"}, *BASE[1:]]
-        for rewritten, want, moved in (({"a"}, ("kept", "latency_rule_held"), "gained"), (set(), None, "set_aside")):
+        for rewritten, want, moved in (({"a"}, ("undecided", "needs_approval"), "gained"), (set(), None, "set_aside")):
             c = self.with_shas([was, *BASE[1:]], new, rewritten)
             self.assertEqual(next(i["moved"] for i in c.items if i["qid"] == "a"), moved)
             d = decide.decide(c, decide.replay_rule(BAND, FLOOR), ["a"], "cd-1")

@@ -1985,6 +1985,40 @@ class OptionMatchTest(ModelRepoBase):
         self.assertIn("recorded on its pull request: https://example.com/pull/7", self.err)
         self.assertNotIn("Propose it", self.err)
 
+    def test_a_rewritten_query_needs_a_person_though_the_edit_is_only_annotations(self):
+        # Callers still send the old text, which the confirm did not run on the edited model.
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        self.R("measure")
+        self.R("measure")
+        self.option()
+        self.R("candidate", "--option", "o1", "--title", "t", "--targets", "w0")
+        self.edit("-- a comment\n#(materialize)\nsource: s is t\n")
+        wf, wl = self.state()["workflow"], self.tmp / "rewritten.jsonl"
+        wl.write_text("{}\n")
+        ran = ("--confirm", f"{wf}_c1", "--workload", str(wl), "--rewritten", "w0")
+        table = {"query": "run: s -> w", "served_by": {"kind": "materialized"}, "served_from": ["storage"]}
+        self.fake.replay_meta = {"rewritten": ["w0"]}
+        # No gain yet: undecided, and the way on repeats the rewritten workload, after a resume too.
+        self.fake.replay_extra = {0: table}
+        self.R("measure", *ran)
+        again = f"confirm it again: R measure {' '.join(ran)}"
+        self.assertIn(again, self.err)
+        self.resume()
+        self.assertIn(again, " ".join(json.loads(self.R("show", "--json")[1])["waiting_for"]))
+        self.fake.replay_extra = {0: {**table, "median_ms": 4.0}}
+        self.R("measure", *ran)
+        d = max(self.rows("opt_decision__"), key=lambda r: r["at"])
+        self.assertEqual((d["result"], d["reason"]), ("undecided", "needs_approval"))
+        self.assertIn("is not kept: its gain needs callers to change (1 rewritten query;", self.err)
+        # box.py makes it again from the record, under a new rule, and does not keep it either.
+        import box
+        from boxes.store import Store
+        store = Store(self.out, TARGET)
+        sid = store.comparison(d["comparison_id"]).candidate_scorecard_id
+        with contextlib.redirect_stdout(io.StringIO()):
+            box.main(["redo", "--record", str(self.out), "--scorecard", sid, "--min-delta-ms", "1"])
+        self.assertEqual([r["reason"] for r in Store(self.out, TARGET).rows("decision")].count("needs_approval"), 2)
+
     def test_a_confirmed_edit_that_writes_a_source_as_a_query_for_an_extract_waits_for_a_person(self):
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         self.R("measure")
@@ -2320,6 +2354,11 @@ class LatencyNextStepsTest(ModelRepoBase):
             cands = {**state["candidates"], "2": {**state["candidates"]["1"], "id": f"{wf}_c2", "last": last}}
             (self.out / "state.json").write_text(json.dumps({**state, "candidates": cands}))
             self.assertTrue(self.first_next().startswith(first), last)
+        # A later one with its pull request open leaves the kept one still to be proposed.
+        cands = {**state["candidates"], "2": {**state["candidates"]["1"], "id": f"{wf}_c2", "last": "pr_opened",
+                                              "pr_url": "https://x/pull/8"}}
+        (self.out / "state.json").write_text(json.dumps({**state, "candidates": cands}))
+        self.assertIn(f"a pull request of {cid} opened", self.first_next())
         (self.out / "state.json").write_text(json.dumps(state))
         # A kept latency candidate takes its pull request.
         self.assertEqual(self.R("pr", "--url", "https://x/pull/9")[0], 0)

@@ -286,7 +286,9 @@ and change its callers:
    <qid,qid>`. Each named qid must return the baseline's rows for its old
    text; differing rows usually mean the named query's `order_by` or `limit`
    differs. Name every rewritten qid: one left out is never compared, and when
-   a stored table answers it the candidate stays undecided.
+   a stored table answers it the candidate stays undecided. It is never kept
+   by itself: callers must change to gain from it, so when every rule holds it
+   is undecided with `needs_approval`.
 
 **A new source for a shared key.** Several slow queries may each work out the
 same groups from the raw rows again: one row per order, or per site and

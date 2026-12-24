@@ -354,8 +354,8 @@ It is never a drop and can be decided again.
   replay over the built tables then decides it by the latency keep rule
   (`../reference/latency-concepts.md`, "The keep rule"): kept only with a
   measured gain on a query it was aimed at, and never by itself when the edit
-  changes the model's code, not only its annotations (`needs_approval`: a
-  person approves it). On a direct
+  changes the model's code, not only its annotations, or when its gain needs
+  callers to change (`needs_approval`: a person approves it). On a direct
   connection a local server builds the tables, so the confirm replay can run
   before publishing (`improve-latency.md`, step 3.7).
 

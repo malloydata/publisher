@@ -7132,14 +7132,17 @@ def latency_steps(a, st: State) -> list[str]:
     cands = [c for _, c in sorted(st.cands().items(), key=lambda x: int(x[0])) if c.get("kind") == "latency"]
     last = cands[-1] if cands else None
     end = f"R end, with no --reason ({IL}, step 5)"
-    kept = next((c for c in reversed(cands) if c.get("last") in KEPT_STATES or awaits_approval(c)), None)
+    done = [c for c in reversed(cands) if c.get("last") in KEPT_STATES or awaits_approval(c)]
+    # The newest one still to be proposed; when each has its pull request, the newest.
+    kept = next((c for c in done if not c.get("pr_url") and (c.get("last") == "kept" or awaits_approval(c))),
+                done[0] if done else None)
     going = bool(last) and last.get("last") in ("open", "predicted")
     if kept and not going:
         if kept.get("pr_url"):
             return [end]
         beyond = beyond_fastest(a, st) if kept is last and not awaits_approval(kept) else ""
         after = [f"{beyond}. That new source is the one candidate that may follow this keep; then propose both"] if beyond else []
-        undo = "" if kept is last else f"R undo, if the copy still holds the edit of {last['id']}; then "
+        undo = "" if last in done else f"R undo, if the copy still holds the edit of {last['id']}; then "
         propose = (f"{undo}propose it ({IL}, step 4): a pull request of {kept['id']} opened from the copy, then R pr --url "
                    f"<url>; where sending the edit publishes it, put the write-up in the reply and skip R pr. Then "
                    f"R end, with no --reason")
@@ -7172,8 +7175,8 @@ def latency_steps(a, st: State) -> list[str]:
         return [f"build and confirm ({IL}, step 3.7): {build_words(a, st)}, then R measure --confirm "
                 f"{last['id']}{workload}", f"on a proxy to a host: {propose}"]
     if last and int(st.get("confirm_n") or 0) > int(st.get("base_n") or 0):
-        again = [f"or, once what R measure --confirm printed is fixed, confirm it again: R measure --confirm "
-                 f"{last['id']}" + (f" --workload {last['workload']}" if last.get("workload") else "")] \
+        again = [f"or, once what R measure --confirm printed is fixed, confirm it again: "
+                 f"{confirm_again(a, st, last)}"] \
             if last.get("last") == "undecided" else []
         return [f"put the model back (R measure prints the command while the edit of {last['id']} is in the watched "
                 f"package), then R measure: the unchanged model again, so the next candidate's base is beside it "
@@ -8766,6 +8769,28 @@ def replay_label(a, st: State, role: str, cid: str, workload, extra: list[str]) 
     return begun["label"]
 
 
+def confirm_words(cid: str, workload=None, rewritten: str | None = None, more: list[str] = ()) -> str:
+    """The command that confirms `cid` again as it was run."""
+    return shlex.join(["R", "measure", "--confirm", cid, *(["--workload", str(workload)] if workload else []),
+                       *(["--rewritten", rewritten] if rewritten else []), *more])
+
+
+def confirm_again(a, st: State, c: dict) -> str:
+    """The command that repeats candidate `c`'s last confirm: as this run's state holds it, else (a resume) with the
+    workload and the rewritten queries the record holds of it."""
+    if c.get("confirm_again"):
+        return c["confirm_again"]
+    run = c.get("confirm_replay")
+    m = next((r for r in record_rows(a, "measurement", st.wf) if r.get("run_id") == run), {}) if run else {}
+    sc = next((r for r in record_rows(a, "scorecard", st.wf) if r.get("measurement_id") == m.get("measurement_id")),
+              {}) if m.get("measurement_id") else {}
+    workload = m.get("workload_path") or c.get("workload")
+    rewritten = ",".join(json.loads(sc.get("totals_json") or "{}").get("rewritten") or [])
+    said = confirm_words(c["id"], workload, rewritten)
+    lost = not sc and workload != c.get("workload")
+    return said + (" --rewritten <the queries it rewrote>" if lost else "")
+
+
 def replay_command(a, st: State, words: list[str], label: str, said: str) -> tuple[int, int, bool]:
     """Run one replay; its exit code, its step, and whether it wrote its run.json. One that is there and was not
     written again is an earlier command's, which query_replay refused to use: no result of this one.
@@ -8808,6 +8833,10 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
     # A confirm replays the workload its base replayed, unless one is named. The record holds that file's
     # path on the machine that measured the base: when it is not here, R says so and names the fix.
     was = pinned.get("workload")
+    again = confirm_words(cid, a.workload or was, getattr(a, "rewritten", None), [
+        *(w for k in ("baseline_package", "baseline_version", "candidate_package", "candidate_version")
+          if getattr(a, k, None) for w in (f"--{k.replace('_', '-')}", getattr(a, k))),
+        *(["--", *extra] if extra else [])])
     if not a.workload and was and not pathlib.Path(was).is_file():
         raise Refused(f"{cid}'s base replayed the workload {was}, which is not on this machine, so its confirm "
                       f"would replay other queries than its base.",
@@ -8827,6 +8856,8 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
         if mine and mine.get("option"):
             # The finished edit: its declared tables are the option's.
             option_checks(a, st, mine["option"], mine.get("base_tree") or mine.get("base_commit"), finished=True)
+        if mine:
+            mine["confirm_again"] = again
         if mine and model_repo(a) and not getattr(a, "candidate_package", None) and not getattr(a, "candidate_version", None):
             record_tree(a, st, mine)  # the edit as it is measured: what R undo takes out when it is not kept
         base = pinned.get("baseline")
@@ -8939,7 +8970,7 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
         # `aborted`.
         print(f"# candidate {cid} is undecided: most queries in its confirm replay errored, so too few "
               f"answers were compared. Fix what the first error names (often the host is not serving the "
-              f"package yet) and run R measure --confirm {cid} again.", file=sys.stderr)
+              f"package yet) and run {again} again.", file=sys.stderr)
         undecided(a, st, cand, cid, "aborted")
         st.save()
         return rc or 1
@@ -8951,7 +8982,7 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
         print(f"# candidate {cid} is undecided: its confirm replay {label} ran on a server with "
               f"--materialize-simulate, which builds no table, so it measured nothing of the "
               f"candidate. Restart the model server without --materialize-simulate, build the "
-              f"candidate's tables, and run R measure --confirm {cid} again.", file=sys.stderr)
+              f"candidate's tables, and run {again} again.", file=sys.stderr)
         undecided(a, st, cand, cid, "simulated")
         st.save()
         return 1
@@ -8985,13 +9016,13 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
                   f"the build has not finished yet; --as-of extended a query's source, which no stored table "
                   f"can answer (summary.json as_of_extended" + (f" ({', '.join(ext[:8])})" if ext else "")
                   + f"); or the router refused the tables (each row's path in results.jsonl says why). "
-                  f"Fix the cause and run R measure --confirm {cid} again.", file=sys.stderr)
+                  f"Fix the cause and run {again} again.", file=sys.stderr)
             undecided(a, st, cand, cid, "none_from_storage")
             st.save()
             return rc or 1
         if cmp_error:
             # An error carries no evidence, so it is never read as kept.
-            print(f"# candidate {cid} is undecided: {cmp_error}. Replay it again (R measure --confirm {cid}).",
+            print(f"# candidate {cid} is undecided: {cmp_error}. Replay it again ({again}).",
                   file=sys.stderr)
             notes(a, cid, f"Undecided: {cmp_error}.")
         if result == "undecided":
@@ -9005,18 +9036,22 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
                 print(f"# candidate {cid} is undecided: its confirm replay did not measure {', '.join(blind)}, "
                       f"which it was aimed at, so nothing shows how its tables answer "
                       f"{'it' if len(blind) == 1 else 'them'}. Replay every query it aimed at, with no --only or "
-                      f"--slice that leaves one out (R measure --confirm {cid}).", file=sys.stderr)
+                      f"--slice that leaves one out "
+                      f"({confirm_words(cid, a.workload or was, getattr(a, 'rewritten', None))}).", file=sys.stderr)
             elif reason == "needs_approval":
                 pr = next((c.get("pr_url") for c in st.cands().values() if c.get("id") == cid), None) or next(
                     (r["pr_url"] for r in stored_rows(a, "candidate_event")
                      if r.get("candidate_id") == cid and r.get("pr_url")), None)
-                print(f"# candidate {cid} passed its confirm replay and is not kept: "
-                      f"{changes_code(a, st, cid)}, so a person approves it"
+                n = len((cmp_ or {}).get("rewritten") or [])
+                why = " and ".join(x for x in (changes_code(a, st, cid), n and (
+                    f"its gain needs callers to change ({n} rewritten {'query' if n == 1 else 'queries'}; the text "
+                    f"callers send now was not run on the edited model)")) if x)
+                print(f"# candidate {cid} passed its confirm replay and is not kept: {why}, so a person approves it"
                       + (f". Their approval is recorded on its pull request: {pr}" if pr else
                          ". Propose it (improve-latency.md, step 4)."), file=sys.stderr)
             elif reason == "no_measured_gain":
                 print(f"# candidate {cid} stays undecided, not dropped: its answers held and nothing got slower. "
-                      f"Replay it again when the machine is quiet (R measure --confirm {cid}), or R reject it when "
+                      f"Replay it again when the machine is quiet ({again}), or R reject it when "
                       f"its tables do not make the queries it aimed at faster.", file=sys.stderr)
             elif reason not in ("compare_unreadable", "data_moved"):
                 print(f"# candidate {cid} is undecided: {decide_rules.REASON_WORDS[reason]}.", file=sys.stderr)
@@ -9228,7 +9263,8 @@ def confirm_decision(a, st: State, run: pathlib.Path, sc, base: str | None, cid:
     which base it was compared with (BASE_KINDS): the package replayed beside
     it, a replay of this workflow run, or a baseline of another. Then the
     keep rule through Decide (decide.replay_rule, which is
-    decide_rules.latency_keep), stored as the candidate's decision. With no
+    decide_rules.latency_keep; it reads the rewritten queries from the
+    Comparison), stored as the candidate's decision. With no
     Comparison the decision is undecided, and it is stored too.
 
     Returns the Comparison (None when there is none), the Comparison as the

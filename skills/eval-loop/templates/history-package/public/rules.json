@@ -431,7 +431,7 @@
   },
   "needs_approval": {
    "result": "undecided",
-   "words": "every rule held and the edit changes the model's code and not only its annotations (or that could not be read) so a person must approve it"
+   "words": "every rule held and a person must approve it: the edit changes the model's code and not only its annotations (or that could not be read) or its gain needs callers to change"
   },
   "needs_reason": {
    "result": "undecided",
