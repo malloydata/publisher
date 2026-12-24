@@ -77,8 +77,8 @@ now fails on the ones this release adds: `description-deprecated`, `markdown-mis
 
 ### Rolling back
 
-Roll back to 0.29.x, with the exceptions below. [The 0.30.0 plan](../../plans/0.30.0-plan.md#9-risks-and-rollback)
-says why for each change.
+Roll back to the newest 0.29.x, with the exceptions below.
+[The 0.30.0 plan](../../plans/0.30.0-plan.md#9-risks-and-rollback) says why for each change.
 
 <!-- rollback -->
 
