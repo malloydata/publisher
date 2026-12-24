@@ -31,7 +31,7 @@ async function run(peer: Peer): Promise<void> {
          ranges: [
             {
                range: 0,
-               from: "2024-01-01T00:00:00Z",
+               from: null,
                to: "2024-01-02T00:00:00Z",
             },
          ],
@@ -41,7 +41,7 @@ async function run(peer: Peer): Promise<void> {
          type: "range_complete",
          stream: stream.name,
          range: 0,
-         from: "2024-01-01T00:00:00Z",
+         from: null,
          to: "2024-01-02T00:00:00Z",
          objects: [
             {

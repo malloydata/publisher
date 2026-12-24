@@ -13,9 +13,7 @@ const planned = (stream: string, extra: Record<string, unknown> = {}) => ({
    mode: "merge",
    cursor: "updated_at",
    key: ["id"],
-   ranges: [
-      { range: 0, from: "2024-01-01T00:00:00Z", to: "2024-01-02T00:00:00Z" },
-   ],
+   ranges: [{ range: 0, from: null, to: "2024-01-02T00:00:00Z" }],
    ...extra,
 });
 
@@ -119,7 +117,7 @@ const script: Record<string, () => void> = {
          type: "range_complete",
          stream,
          range: 0,
-         from: "2024-01-01T00:00:00Z",
+         from: null,
          to: "2024-01-02T00:00:00Z",
          objects: [{ path: `/s/${secret}.parquet`, rows: 1, bytes: 1 }],
       });

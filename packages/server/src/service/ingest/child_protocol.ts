@@ -264,8 +264,7 @@ function count(value: unknown, what: string): number {
    return value;
 }
 
-const INSTANT =
-   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 /** A range bound by its cursor's type, so it holds no text; with no cursor type (a full generation) any of the three shapes. */
@@ -334,23 +333,45 @@ function holdsSecret(text: string, secrets: readonly string[]): boolean {
    return secrets.some((secret) => secret !== "" && text.includes(secret));
 }
 
-/** Fields that are the host's own text or a name it already matched against the input, so a child cannot put text in them. */
+/** Fields that hold the host's own text, a value of a fixed list, or a name already matched against the input, so a child cannot put text in them. */
 const HOST_FIELDS: ReadonlySet<string> = new Set([
+   "type",
+   "mode",
+   "outcome",
+   "code",
    "message",
    "stream",
    "cursor",
    "key",
 ]);
 
+/** What no event may hold: `secrets`, looked for in a staged path only past `out`, the run's own directory that the host named. */
+export interface Hidden {
+   secrets: readonly string[];
+   out?: string;
+}
+
+/** The part of a staged path the child chose. */
+const chosen = (path: unknown, out: string | undefined): unknown =>
+   typeof path === "string" && out !== undefined && path.startsWith(`${out}/`)
+      ? path.slice(out.length)
+      : path;
+
 /** Refuses an event holding a secret in any field the host keeps (a number's digits included), rather than rewrite a field it stores. */
-function assertNoSecrets(value: unknown, secrets: readonly string[]): void {
+function assertNoSecrets(value: unknown, hidden: Hidden): void {
    if (typeof value === "string" || typeof value === "number") {
-      if (holdsSecret(String(value), secrets)) violation("field");
+      if (holdsSecret(String(value), hidden.secrets)) {
+         violation("field that holds a secret");
+      }
    } else if (Array.isArray(value)) {
-      for (const item of value) assertNoSecrets(item, secrets);
+      for (const item of value) assertNoSecrets(item, hidden);
    } else if (isFields(value)) {
       for (const [key, item] of Object.entries(value)) {
-         if (!HOST_FIELDS.has(key)) assertNoSecrets(item, secrets);
+         if (HOST_FIELDS.has(key)) continue;
+         assertNoSecrets(
+            key === "path" ? chosen(item, hidden.out) : item,
+            hidden,
+         );
       }
    }
 }
@@ -468,7 +489,7 @@ function detailOf(fields: Fields): string | undefined {
 export function parseRunEvent(
    line: string,
    streams: readonly RunInputStream[],
-   secrets: readonly string[] = [],
+   hidden: Hidden = { secrets: [] },
    onDetail?: (detail: string) => void,
 ): RunEvent {
    let fields: unknown;
@@ -483,12 +504,12 @@ export function parseRunEvent(
    ) {
       throw new FramingViolation("The child's line breaks the protocol");
    }
-   const event = eventOf(fields, streams, secrets);
-   assertNoSecrets(event, secrets);
+   const event = eventOf(fields, streams, hidden);
+   assertNoSecrets(event, hidden);
    const detail = detailOfEvent(fields, streams);
    // Only the displayed detail is masked: every other field is kept as it is or the event is refused.
    if (detail !== undefined)
-      onDetail?.(redactSecrets(maskSecrets(detail, secrets)));
+      onDetail?.(redactSecrets(maskSecrets(detail, hidden.secrets)));
    return event;
 }
 
@@ -524,7 +545,7 @@ function planViolation(
 function eventOf(
    fields: Fields,
    streams: readonly RunInputStream[],
-   secrets: readonly string[],
+   hidden: Hidden,
 ): RunEvent {
    if (fields.type !== "planned") noFreeText(fields);
    switch (fields.type) {
@@ -541,7 +562,7 @@ function eventOf(
          try {
             noFreeText(fields);
             const event = planned(fields, streams);
-            assertNoSecrets(event, secrets);
+            assertNoSecrets(event, hidden);
             return event;
          } catch (error) {
             if (error instanceof ChildProtocolViolation) {
@@ -590,11 +611,13 @@ const moment = (bound: Bound) =>
 export class RunProgress {
    /** Each stream's ranges left, in order; none once it failed. Absent until it is planned or failed. */
    readonly #left = new Map<string, readonly PlannedRange[]>();
-   readonly #streams: readonly string[];
+   readonly #boundaries: ReadonlyMap<string, Bound | null>;
    readonly #asOf: number;
 
    constructor({ streams, asOf }: Pick<RunInput, "streams" | "asOf">) {
-      this.#streams = streams.map((stream) => stream.name);
+      this.#boundaries = new Map(
+         streams.map((stream) => [stream.name, stream.boundary]),
+      );
       this.#asOf = moment(asOf);
    }
 
@@ -602,7 +625,7 @@ export class RunProgress {
    take(event: RunEvent): void {
       switch (event.type) {
          case "planned":
-            if (this.#left.has(event.stream) || !this.#sound(event.ranges)) {
+            if (this.#left.has(event.stream) || !this.#sound(event)) {
                throw new PlanViolation(
                   "The child's plan breaks the protocol",
                   event.stream,
@@ -628,15 +651,30 @@ export class RunProgress {
          case "finished":
             if (
                event.outcome === "done" &&
-               this.#streams.some((name) => this.#left.get(name)?.length !== 0)
+               [...this.#boundaries.keys()].some(
+                  (name) => this.#left.get(name)?.length !== 0,
+               )
             ) {
                violation("done");
             }
       }
    }
 
-   /** Whether the ranges are numbered from 0, leave no gap, and none ends before it starts or after `asOf`. */
-   #sound(ranges: readonly PlannedRange[]): boolean {
+   /** Whether the ranges are numbered from 0, leave no gap, none ends before it starts or after `asOf`, and a merge leaves none between the table's boundary and its first range, which no later run would ask for. */
+   #sound({
+      stream,
+      mode,
+      ranges,
+   }: Extract<RunEvent, { type: "planned" }>): boolean {
+      const from = ranges[0]?.from ?? null;
+      const boundary = this.#boundaries.get(stream) ?? null;
+      if (
+         mode === "merge" &&
+         from !== null &&
+         (boundary === null || moment(from) > moment(boundary))
+      ) {
+         return false;
+      }
       return ranges.every(
          ({ range, from, to }, i) =>
             range === i &&

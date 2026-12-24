@@ -21,6 +21,7 @@ import { installSettings, dltFlags } from "../../test_helpers/settings_env";
 import {
    chmodDirectory,
    claimStagedObject,
+   reopenWorkDir,
    createRunDirs,
    directoryBytes,
    emptyStaging,
@@ -30,6 +31,7 @@ import {
    StagingTreeTooLargeError,
    stagedBytes,
    WorkDirUnsafeError,
+   type RunDirs,
 } from "./work_dir";
 
 let scratch: string;
@@ -54,6 +56,13 @@ afterEach(async () => {
 afterAll(() => {
    fs.rmSync(scratch, { recursive: true, force: true });
 });
+
+/** A claim by a run with bytes to spare, unless the test says what is left. */
+const claim = (
+   object: string,
+   dirs: RunDirs,
+   options: { maxBytes?: number; hostUid?: number } = {},
+) => claimStagedObject(object, dirs, { maxBytes: 1 << 30, ...options });
 
 describe("emptyStaging", () => {
    function made() {
@@ -101,45 +110,78 @@ describe("emptyStaging", () => {
       await removeRunDirs(dirs);
    });
 
-   it("fails closed when staging cannot be emptied: the error is ingest-child-unavailable and no later run gets directories", async () => {
+   /** A directory whose file cannot be removed until its mode is given back. */
+   const stick = (dir: string): (() => void) => {
+      const locked = path.join(dir, "locked");
+      fs.mkdirSync(locked);
+      fs.writeFileSync(path.join(locked, "f"), "x");
+      fs.chmodSync(locked, 0o500);
+      return () => fs.chmodSync(locked, 0o700);
+   };
+
+   it("empties a tree of any depth", async () => {
       const dirs = await made();
-      nest(dirs.out, 40);
+      nest(dirs.out, 100);
+      await emptyStaging(dirs);
+      expect(fs.readdirSync(dirs.staging).sort()).toEqual(["dlt", "out"]);
+      expect(fs.readdirSync(dirs.out)).toEqual([]);
+   });
+
+   it("holds the work directory closed while staging cannot be emptied, and opens it once a retry can", async () => {
+      const dirs = await made();
+      const unstick = stick(dirs.out);
       await expect(emptyStaging(dirs)).rejects.toMatchObject({
          code: "ingest-child-unavailable",
       });
-      await expect(createRunDirs("run-2", ["stripe"])).rejects.toBeInstanceOf(
-         WorkDirUnsafeError,
-      );
+      await expect(reopenWorkDir()).rejects.toBeInstanceOf(WorkDirUnsafeError);
+      unstick();
+      await reopenWorkDir();
+      expect(fs.readdirSync(dirs.staging).sort()).toEqual(["dlt", "out"]);
+      expect(fs.readdirSync(dirs.out)).toEqual([]);
+      await reopenWorkDir();
    });
 
-   it("fails closed when a run's directories cannot be removed, and a clean sweep at the next startup lifts it", async () => {
+   it("retries every cleanup that failed, and stays closed for the one that still does", async () => {
+      const [a, b] = [await made(), await made()];
+      const unstickA = stick(a.staging);
+      const unstickB = stick(b.staging);
+      await removeRunDirs(a);
+      await removeRunDirs(b);
+      unstickA();
+      await expect(reopenWorkDir()).rejects.toBeInstanceOf(WorkDirUnsafeError);
+      expect(fs.existsSync(a.staging)).toBe(false);
+      unstickB();
+      await reopenWorkDir();
+      expect(fs.existsSync(b.staging)).toBe(false);
+   });
+
+   it("opens for a staging the run's own removal has since taken away", async () => {
       const dirs = await made();
-      nest(dirs.staging, 40);
-      await removeRunDirs(dirs);
-      await expect(createRunDirs("run-2", ["stripe"])).rejects.toBeInstanceOf(
+      const unstick = stick(dirs.out);
+      await expect(emptyStaging(dirs)).rejects.toBeInstanceOf(
          WorkDirUnsafeError,
       );
-      const root = path.dirname(path.dirname(dirs.staging));
-      fs.rmSync(root, { recursive: true, force: true });
-      restore();
-      restore = installSettings({
-         argv: dltFlags({ command: ["uv"], workDir: root }),
-      }).restore;
-      await prepareWorkDir();
-      await expect(createRunDirs("run-3", ["stripe"])).resolves.toHaveLength(1);
+      unstick();
+      await removeRunDirs(dirs);
+      await reopenWorkDir();
+      expect(fs.existsSync(dirs.staging)).toBe(false);
    });
 
-   it("fails closed when the startup sweep cannot clear a leftover", async () => {
+   it("holds closed after a startup sweep that cannot clear a leftover, and a retry sweeps again without touching this process's runs", async () => {
       const root = path.join(scratch, `sweep-${Date.now()}`);
       restore = installSettings({
          argv: dltFlags({ command: ["uv"], workDir: root }),
       }).restore;
       await prepareWorkDir();
-      nest(path.join(root, "staging"), 40);
+      const unstick = stick(path.join(root, "staging"));
       await prepareWorkDir();
-      await expect(createRunDirs("run-1", ["stripe"])).rejects.toBeInstanceOf(
-         WorkDirUnsafeError,
-      );
+      await expect(reopenWorkDir()).rejects.toBeInstanceOf(WorkDirUnsafeError);
+      const [mine] = await createRunDirs("run-1", ["stripe"]);
+      unstick();
+      await reopenWorkDir();
+      expect(fs.readdirSync(path.join(root, "staging"))).toEqual([
+         path.basename(mine.staging),
+      ]);
    });
 });
 
@@ -291,38 +333,32 @@ describe("run directories", () => {
       await removeRunDirs(a);
    });
 
-   it("removes a tree 30 levels deep, and leaves one past 32 with a logged failure", async () => {
-      useWorkDir();
+   it("removes a tree of any depth, one the startup sweep finds included, and follows no link in it", async () => {
+      const root = useWorkDir({ command: ["uv"] });
+      const outside = fs.mkdtempSync(path.join(scratch, "outside-"));
+      fs.writeFileSync(path.join(outside, "precious"), "keep");
       const nest = (dir: string, levels: number) => {
          let at = dir;
          for (let level = 0; level < levels; level += 1) {
             at = path.join(at, `d${level}`);
             fs.mkdirSync(at);
+            fs.writeFileSync(path.join(at, "leaf"), "x");
          }
-         fs.writeFileSync(path.join(at, "leaf"), "x");
+         fs.symlinkSync(outside, path.join(at, "link"));
       };
-      const shallow = await one("run-1");
-      nest(shallow.staging, 30);
-      await removeRunDirs(shallow);
-      expect(fs.existsSync(shallow.staging)).toBe(false);
-
-      const deep = await one("run-2");
-      nest(deep.staging, 40);
-      const warn = spyOn(logger, "warn");
-      try {
-         // Cleanup reports and does not throw.
-         await removeRunDirs(deep);
-         expect(
-            (warn.mock.calls as unknown[][]).some(([message, meta]) =>
-               JSON.stringify([message, meta]).includes("ETOODEEP"),
-            ),
-         ).toBe(true);
-      } finally {
-         warn.mockRestore();
-      }
-      expect(fs.existsSync(deep.staging)).toBe(true);
-      // The run's other directory is still removed.
+      const deep = await one("run-1");
+      nest(deep.staging, 100);
+      nest(deep.host, 40);
+      await removeRunDirs(deep);
+      expect(fs.existsSync(deep.staging)).toBe(false);
       expect(fs.existsSync(deep.host)).toBe(false);
+      fs.mkdirSync(path.join(root, "staging", "left"));
+      nest(path.join(root, "staging", "left"), 100);
+      await prepareWorkDir();
+      expect(fs.readdirSync(path.join(root, "staging"))).toEqual([]);
+      expect(fs.readFileSync(path.join(outside, "precious"), "utf8")).toBe(
+         "keep",
+      );
    });
 
    it("removes a symlink in staging without following it", async () => {
@@ -425,9 +461,9 @@ describe("run directories", () => {
             leaf("stripe"),
             leaf("stripe"),
          ]);
-         await expect(createRunDirs("run-2", ["stripe"])).rejects.toThrow(
-            /could not be removed/,
-         );
+         expect(fs.readdirSync(path.join(root, "staging"))).toEqual([
+            leaf("hubspot"),
+         ]);
       } finally {
          rmdir.mockRestore();
          fixed.mockRestore();
@@ -526,6 +562,23 @@ describe("run directories", () => {
    });
 
    describe("claimStagedObject", () => {
+      it("refuses an object over the bytes the run has left before it copies one, and takes one of exactly that size", async () => {
+         useWorkDir();
+         const dirs = await one("run-1");
+         const file = path.join(dirs.out, "a.parquet");
+         fs.writeFileSync(file, "x".repeat(8192));
+         const hostUid = (process.getuid?.() ?? 0) + 1;
+         const bytes = await stagedBytes([file]);
+         for (const options of [{ hostUid }, {}]) {
+            await expect(
+               claim(file, dirs, { maxBytes: bytes - 1, ...options }),
+            ).rejects.toMatchObject({ code: "ingest-staging-full" });
+         }
+         expect(fs.readdirSync(dirs.host)).toEqual([]);
+         await claim(file, dirs, { maxBytes: bytes, hostUid });
+         expect(fs.readdirSync(dirs.host)).toEqual(["a.parquet"]);
+      });
+
       async function staged(content = "parquet") {
          useWorkDir();
          const dirs = await one("run-1");
@@ -537,7 +590,7 @@ describe("run directories", () => {
 
       it("moves a regular file into the host's directory, keeping its relative path", async () => {
          const { dirs, file } = await staged();
-         const claimed = await claimStagedObject(file, dirs);
+         const claimed = await claim(file, dirs);
          expect(claimed).toBe(path.join(dirs.host, "orders", "part-0.parquet"));
          expect(fs.readFileSync(claimed, "utf8")).toBe("parquet");
          expect(fs.existsSync(file)).toBe(false);
@@ -550,7 +603,7 @@ describe("run directories", () => {
          fs.writeFileSync(real, "x");
          const link = path.join(dirs.out, "link.parquet");
          fs.symlinkSync(real, link);
-         await expect(claimStagedObject(link, dirs)).rejects.toBeInstanceOf(
+         await expect(claim(link, dirs)).rejects.toBeInstanceOf(
             StagedObjectError,
          );
          expect(fs.existsSync(real)).toBe(true);
@@ -562,7 +615,7 @@ describe("run directories", () => {
          fs.writeFileSync(secret, "SEKRET");
          fs.rmSync(file);
          fs.symlinkSync(secret, file);
-         await expect(claimStagedObject(file, dirs)).rejects.toMatchObject({
+         await expect(claim(file, dirs)).rejects.toMatchObject({
             code: "ingest-path-outside-staging",
          });
          expect(fs.existsSync(path.join(dirs.host, "orders"))).toBe(false);
@@ -574,10 +627,7 @@ describe("run directories", () => {
          fs.writeFileSync(path.join(outside, "stolen.parquet"), "x");
          fs.symlinkSync(outside, path.join(dirs.out, "linked"));
          await expect(
-            claimStagedObject(
-               path.join(dirs.out, "linked", "stolen.parquet"),
-               dirs,
-            ),
+            claim(path.join(dirs.out, "linked", "stolen.parquet"), dirs),
          ).rejects.toBeInstanceOf(StagedObjectError);
          expect(fs.existsSync(path.join(outside, "stolen.parquet"))).toBe(true);
       });
@@ -589,7 +639,7 @@ describe("run directories", () => {
             path.join(dirs.staging, "x.parquet"),
          ]) {
             fs.writeFileSync(where, "x");
-            await expect(claimStagedObject(where, dirs)).rejects.toBeInstanceOf(
+            await expect(claim(where, dirs)).rejects.toBeInstanceOf(
                StagedObjectError,
             );
             expect(fs.existsSync(where)).toBe(true);
@@ -618,9 +668,9 @@ describe("run directories", () => {
             path.join(other.out, "o.parquet"),
             `${dirs.out}-evil/x.parquet`,
          ]) {
-            await expect(
-               claimStagedObject(object, dirs),
-            ).rejects.toBeInstanceOf(StagedObjectError);
+            await expect(claim(object, dirs)).rejects.toBeInstanceOf(
+               StagedObjectError,
+            );
          }
          expect(fs.existsSync(elsewhere)).toBe(true);
          expect(fs.existsSync(path.join(other.out, "o.parquet"))).toBe(true);
@@ -630,7 +680,7 @@ describe("run directories", () => {
          const { dirs } = await staged();
          const fifo = path.join(dirs.out, "pipe.parquet");
          execFileSync("mkfifo", [fifo]);
-         await expect(claimStagedObject(fifo, dirs)).rejects.toBeInstanceOf(
+         await expect(claim(fifo, dirs)).rejects.toBeInstanceOf(
             StagedObjectError,
          );
          expect(fs.existsSync(fifo)).toBe(true);
@@ -639,7 +689,7 @@ describe("run directories", () => {
       it("refuses a hardlinked object, and clears the claim", async () => {
          const { dirs, file } = await staged();
          fs.linkSync(file, path.join(dirs.out, "alias.parquet"));
-         await expect(claimStagedObject(file, dirs)).rejects.toMatchObject({
+         await expect(claim(file, dirs)).rejects.toMatchObject({
             code: "ingest-path-outside-staging",
          });
          expect(fs.existsSync(path.join(dirs.host, "orders"))).toBe(true);
@@ -663,7 +713,7 @@ describe("run directories", () => {
             },
          );
          try {
-            await expect(claimStagedObject(file, dirs)).rejects.toMatchObject({
+            await expect(claim(file, dirs)).rejects.toMatchObject({
                code: "ingest-path-outside-staging",
             });
          } finally {
@@ -691,7 +741,7 @@ describe("run directories", () => {
                path.join(dirs.out, `CHILD-${"n".repeat(300)}.parquet`),
                path.join(dirs.out, "CHILD-gone", "part.parquet"),
             ]) {
-               const error = await claimStagedObject(object, dirs).catch(
+               const error = await claim(object, dirs).catch(
                   (thrown: unknown) => thrown,
                );
                expect(error).toBeInstanceOf(StagedObjectError);
@@ -705,7 +755,7 @@ describe("run directories", () => {
             });
             const rename = spyOn(fsp, "rename").mockRejectedValueOnce(refused);
             try {
-               const error = await claimStagedObject(file, dirs).catch(
+               const error = await claim(file, dirs).catch(
                   (thrown: unknown) => thrown,
                );
                expect(error).toMatchObject({
@@ -730,7 +780,7 @@ describe("run directories", () => {
          );
          const warn = spyOn(logger, "warn");
          try {
-            await expect(claimStagedObject(file, dirs)).rejects.toMatchObject({
+            await expect(claim(file, dirs)).rejects.toMatchObject({
                code: "ingest-child-unavailable",
             });
             expect(
@@ -752,7 +802,7 @@ describe("run directories", () => {
             const content = "x".repeat(3 * 1024 * 1024 + 5);
             const { dirs, file } = await staged(content);
             const before = fs.statSync(file);
-            const claimed = await claimStagedObject(file, dirs, other());
+            const claimed = await claim(file, dirs, other());
             const after = fs.statSync(claimed);
             expect(after.ino === before.ino && after.dev === before.dev).toBe(
                false,
@@ -784,7 +834,7 @@ describe("run directories", () => {
                },
             );
             try {
-               const claimed = await claimStagedObject(file, dirs, other());
+               const claimed = await claim(file, dirs, other());
                expect(fs.readFileSync(claimed, "utf8")).toBe(content);
             } finally {
                opened.mockRestore();
@@ -802,9 +852,9 @@ describe("run directories", () => {
                },
             );
             try {
-               await expect(
-                  claimStagedObject(file, dirs, other()),
-               ).rejects.toBeInstanceOf(StagedObjectError);
+               await expect(claim(file, dirs, other())).rejects.toBeInstanceOf(
+                  StagedObjectError,
+               );
             } finally {
                opened.mockRestore();
             }
@@ -818,7 +868,7 @@ describe("run directories", () => {
             const { dirs, file } = await staged("parquet");
             const kept = fs.openSync(file, "r+");
             try {
-               const claimed = await claimStagedObject(file, dirs, other());
+               const claimed = await claim(file, dirs, other());
                fs.writeSync(kept, "EVIL!!!", 0);
                fs.ftruncateSync(kept, 2);
                expect(fs.readFileSync(claimed, "utf8")).toBe("parquet");
@@ -831,7 +881,7 @@ describe("run directories", () => {
             const { dirs, file } = await staged();
             const alias = path.join(dirs.out, "alias.parquet");
             fs.linkSync(file, alias);
-            const claimed = await claimStagedObject(file, dirs, other());
+            const claimed = await claim(file, dirs, other());
             expect(fs.statSync(claimed).nlink).toBe(1);
             fs.writeFileSync(alias, "changed");
             expect(fs.readFileSync(claimed, "utf8")).toBe("parquet");
@@ -841,14 +891,14 @@ describe("run directories", () => {
             const { dirs, file } = await staged();
             const link = path.join(dirs.out, "link.parquet");
             fs.symlinkSync(file, link);
-            await expect(
-               claimStagedObject(link, dirs, other()),
-            ).rejects.toBeInstanceOf(StagedObjectError);
-            await claimStagedObject(file, dirs, other());
+            await expect(claim(link, dirs, other())).rejects.toBeInstanceOf(
+               StagedObjectError,
+            );
+            await claim(file, dirs, other());
             fs.writeFileSync(file, "again");
-            await expect(
-               claimStagedObject(file, dirs, other()),
-            ).rejects.toBeInstanceOf(StagedObjectError);
+            await expect(claim(file, dirs, other())).rejects.toBeInstanceOf(
+               StagedObjectError,
+            );
             expect(
                fs.readFileSync(
                   path.join(dirs.host, "orders", "part-0.parquet"),
@@ -861,7 +911,7 @@ describe("run directories", () => {
       it("moves, and makes no copy, when the child runs as the host's own user", async () => {
          const { dirs, file } = await staged();
          const before = fs.statSync(file);
-         const claimed = await claimStagedObject(file, dirs);
+         const claimed = await claim(file, dirs);
          const after = fs.statSync(claimed);
          expect(after.ino).toBe(before.ino);
          expect(after.dev).toBe(before.dev);
@@ -871,11 +921,11 @@ describe("run directories", () => {
       it("refuses a missing object, and one already claimed", async () => {
          const { dirs, file } = await staged();
          await expect(
-            claimStagedObject(path.join(dirs.out, "nope.parquet"), dirs),
+            claim(path.join(dirs.out, "nope.parquet"), dirs),
          ).rejects.toMatchObject({ code: "ingest-staging-unreadable" });
-         await claimStagedObject(file, dirs);
+         await claim(file, dirs);
          fs.writeFileSync(file, "again");
-         await expect(claimStagedObject(file, dirs)).rejects.toBeInstanceOf(
+         await expect(claim(file, dirs)).rejects.toBeInstanceOf(
             StagedObjectError,
          );
       });
@@ -985,11 +1035,11 @@ describe("run directories", () => {
          }) as never);
          try {
             await prepareWorkDir();
-            await expect(one("run-1")).resolves.toBeDefined();
+            await reopenWorkDir();
             // The same refusal on an entry Publisher owns is a fault.
             foreign.mockRestore();
             await prepareWorkDir();
-            await expect(one("run-2")).rejects.toBeInstanceOf(
+            await expect(reopenWorkDir()).rejects.toBeInstanceOf(
                WorkDirUnsafeError,
             );
          } finally {
@@ -998,7 +1048,7 @@ describe("run directories", () => {
          }
       });
 
-      it("sweeps a crashed run's deep tree with the same depth budget as cleanup", async () => {
+      it("sweeps a crashed run's deep tree", async () => {
          const root = useWorkDir({ command: ["uv"] });
          await prepareWorkDir();
          let at = path.join(root, "staging", LEAF);
@@ -1046,9 +1096,9 @@ describe("run directories", () => {
          ).toBe("keep");
          // What is a run's own is removed all the same.
          expect(fs.existsSync(dirs.staging)).toBe(false);
-         await expect(
-            createRunDirs("run-2", ["stripe"]),
-         ).rejects.toBeInstanceOf(WorkDirUnsafeError);
+         await expect(reopenWorkDir()).rejects.toBeInstanceOf(
+            WorkDirUnsafeError,
+         );
       });
 
       it("sweeps staging whole: what a child left there under the shared umask is removed, and startup stays clean", async () => {
@@ -1094,16 +1144,17 @@ describe("run directories", () => {
          expect(fs.existsSync(path.join(root, "staging", "left"))).toBe(true);
       });
 
-      it("stops every child when the directories cannot be prepared, though the fault is fixed afterwards", async () => {
+      it("holds every child while the directories cannot be prepared, and none once the fault is fixed", async () => {
          const root = useWorkDir({ command: ["uv"] });
          fs.mkdirSync(path.join(root, "host"), { recursive: true });
          fs.chmodSync(root, 0o755);
          fs.chmodSync(path.join(root, "host"), 0o770);
          await prepareWorkDir();
+         await expect(reopenWorkDir()).rejects.toBeInstanceOf(
+            WorkDirUnsafeError,
+         );
          fs.chmodSync(path.join(root, "host"), 0o700);
-         await expect(
-            createRunDirs("run-1", ["stripe"]),
-         ).rejects.toBeInstanceOf(WorkDirUnsafeError);
+         await reopenWorkDir();
       });
    });
 });

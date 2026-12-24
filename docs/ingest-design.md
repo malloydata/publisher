@@ -385,7 +385,7 @@ the child.
 **Publisher runs `dlt.command` as a [pipeline child](external-pipelines.md#2-the-child-contract),** one per group of a
 run's plan entries with equal source, settings and credential; two entries that ask for one stream are two groups.
 Unset, or naming nothing that runs, ingests fail `ingest-child-unavailable`, `retryable: false`. The settings are
-`dlt.command`, `dlt.workDir` (where a run's staging lives) and `dlt.stagingMaxBytes`, launch-only: an environment
+`dlt.command`, `dlt.workDir` (where a run's staging lives) and `dlt.stagingMaxBytes` (which arrives with the builder that enforces it), launch-only: an environment
 variable (`PUBLISHER_DLT_*`) or a flag (`--dlt-*`), never config, REST or a push. Behind a host, a build runner is that
 Publisher, started with `role: build` (`serve | build | admin`), shipped in 0.26.3 (#2583; D1).
 

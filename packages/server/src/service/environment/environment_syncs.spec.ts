@@ -2500,6 +2500,23 @@ describe("?dryRun=true on an environment write", () => {
          );
       });
 
+      it("answers no readme for a create that brings packages, as the write stores none", async () => {
+         const current = await openStore();
+         const app = routes(current);
+         const body = {
+            name: "fresh_env",
+            readme: "dropped",
+            packages: [{ name: "shop", location: "/nowhere/shop" }],
+         };
+         const dry = await request(app)
+            .post("/api/v0/environments?dryRun=true")
+            .send(body);
+         await request(app).post("/api/v0/environments").send(body);
+         const after = await request(app).get("/api/v0/environments/fresh_env");
+         expect([dry.status, after.status]).toEqual([200, 200]);
+         expect(dry.body.readme).toEqual(after.body.readme);
+      });
+
       it("answers a create as a real POST of the same body leaves the environment", async () => {
          const current = await openStore();
          const app = routes(current);

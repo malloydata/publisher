@@ -13,8 +13,6 @@ emit(peer, {
    mode: "replace",
    cursor: null,
    key: null,
-   ranges: [
-      { range: 0, from: "2024-01-01T00:00:00Z", to: "2024-01-02T00:00:00Z" },
-   ],
+   ranges: [{ range: 0, from: null, to: "2024-01-02T00:00:00Z" }],
 });
 process.exit(3);

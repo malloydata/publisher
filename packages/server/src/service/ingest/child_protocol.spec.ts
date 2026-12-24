@@ -17,6 +17,7 @@ import {
    EVENT_TYPES,
    mapChildCode,
    parseRunEvent,
+   RunProgress,
    type RunEvent,
    type RunInputStream,
 } from "./child_protocol";
@@ -102,7 +103,7 @@ describe("parseRunEvent", () => {
       // The grammar accepts this bound, so only the secret check can refuse it.
       expect(parseRunEvent(withBound(7_041_536), STREAMS)).toBeTruthy();
       expect(() =>
-         parseRunEvent(withBound(7_041_536), STREAMS, secrets),
+         parseRunEvent(withBound(7_041_536), STREAMS, { secrets }),
       ).toThrow(PlanViolation);
       expect(() =>
          parseRunEvent(
@@ -117,7 +118,7 @@ describe("parseRunEvent", () => {
                ],
             }),
             STREAMS,
-            ["hunter2-token"],
+            { secrets: ["hunter2-token"] },
          ),
       ).toThrow(ChildProtocolViolation);
    });
@@ -137,9 +138,54 @@ describe("parseRunEvent", () => {
                   ],
                }),
                STREAMS,
-               secrets,
+               { secrets },
             ),
          ).toThrow(ChildProtocolViolation);
+      }
+   });
+
+   it("looks for a secret in a staged path only past the run's own directory, and never in a field of fixed values", () => {
+      const out = "/srv/publisher/staging/run-1/out";
+      const complete = (path: string) =>
+         line({
+            type: "range_complete",
+            stream: "orders",
+            range: 0,
+            from: 0,
+            to: 1,
+            objects: [{ path, rows: 7, bytes: 7 }],
+         });
+      const hidden = {
+         secrets: ["publisher", "complete", "finished", "failed", "merge"],
+         out,
+      };
+      for (const text of [
+         complete(`${out}/a.parquet`),
+         line(planned()),
+         line({ type: "finished", outcome: "done" }),
+         line({ type: "finished", outcome: "failed", code: "source-error" }),
+      ]) {
+         expect(parseRunEvent(text, STREAMS, hidden)).toBeTruthy();
+      }
+      for (const path of [
+         `${out}/publisher.parquet`,
+         `${out}2/publisher.parquet`,
+         `/elsewhere/publisher/a.parquet`,
+      ]) {
+         expect(() => parseRunEvent(complete(path), STREAMS, hidden)).toThrow(
+            "holds a secret",
+         );
+      }
+   });
+
+   it("refuses an instant with a fraction or an offset: the wire's bounds are whole seconds in UTC", () => {
+      for (const to of [
+         "2024-01-02T00:00:00.5Z",
+         "2024-01-02T00:00:00+00:00",
+      ]) {
+         expect(() =>
+            parseOne(planned({ ranges: [{ range: 0, from: null, to }] })),
+         ).toThrow(PlanViolation);
       }
    });
 
@@ -157,9 +203,7 @@ describe("parseRunEvent", () => {
             typed(cursorType),
          );
       const instant = "2024-01-01T00:00:00Z";
-      expect(
-         plan(instant, "2024-01-02T00:00:00.5+01:00", "timestamp"),
-      ).toBeTruthy();
+      expect(plan(instant, "2024-01-02T00:00:00Z", "timestamp")).toBeTruthy();
       expect(plan(instant, instant, "timestamptz")).toBeTruthy();
       expect(plan(instant, "2024-01-02", "date")).toBeTruthy();
       expect(plan(instant, instant, "date")).toBeTruthy();
@@ -234,7 +278,7 @@ describe("parseRunEvent", () => {
             }),
          ),
          STREAMS,
-         secrets,
+         { secrets },
       );
       expect(event).toEqual(
          planned({
@@ -257,7 +301,7 @@ describe("parseRunEvent", () => {
                detail,
             }),
             STREAMS,
-            secrets,
+            { secrets },
             (d) => details.push(d),
          );
       send("a xxabcyy b", ["abc", "xxabcyy"]);
@@ -313,7 +357,7 @@ describe("parseRunEvent", () => {
             detail: "boom: hunter2-token",
          }),
          STREAMS,
-         ["hunter2-token"],
+         { secrets: ["hunter2-token"] },
          (detail) => details.push(detail),
       );
       expect(failed).not.toHaveProperty("detail");
@@ -354,12 +398,14 @@ describe("parseRunEvent", () => {
                objects: [],
             }),
             STREAMS,
-            secrets,
+            { secrets },
          ),
       ).toThrow(ChildProtocolViolation);
       // `stream`, `cursor` and `key` are names the host already matched against its input.
       expect(
-         parseRunEvent(line(planned()), STREAMS, ["orders", "updated_at"]),
+         parseRunEvent(line(planned()), STREAMS, {
+            secrets: ["orders", "updated_at"],
+         }),
       ).toMatchObject({ stream: "orders", cursor: "updated_at" });
    });
 
@@ -644,5 +690,49 @@ describe("docs/dlt-child-protocol.yaml", () => {
                .const,
       );
       expect(events.sort()).toEqual([...EVENT_TYPES].sort());
+   });
+});
+
+describe("RunProgress", () => {
+   const progress = (boundary: RunInputStream["boundary"]) =>
+      new RunProgress({
+         asOf: "2024-06-01T00:00:00Z",
+         streams: [{ ...STREAMS[0], boundary }],
+      });
+   const plan = (from: string | number | null, mode = "merge") =>
+      ({
+         type: "planned",
+         stream: "orders",
+         mode,
+         cursor: "updated_at",
+         key: ["id"],
+         ranges: [{ range: 0, from, to: "2024-06-01T00:00:00Z" }],
+      }) as RunEvent;
+
+   it("refuses a merge that starts past the table's boundary, whose rows between no later run asks for", () => {
+      for (const from of ["2024-05-20T00:00:00Z", 1_716_163_200]) {
+         expect(() =>
+            progress("2024-05-01T00:00:00Z").take(plan(from)),
+         ).toThrow(PlanViolation);
+      }
+      for (const from of [
+         null,
+         "2024-04-30T23:00:00Z",
+         "2024-05-01T00:00:00Z",
+      ]) {
+         progress("2024-05-01T00:00:00Z").take(plan(from));
+      }
+      progress("2024-05-01").take(plan("2024-05-01T00:00:00Z"));
+      progress(1_714_521_600).take(plan(1_714_518_000));
+   });
+
+   it("refuses a merge with a lower bound when the table has no boundary, and holds no replace to either", () => {
+      expect(() => progress(null).take(plan("2000-01-01T00:00:00Z"))).toThrow(
+         PlanViolation,
+      );
+      progress(null).take(plan(null));
+      progress("2024-05-01T00:00:00Z").take(
+         plan("2024-05-20T00:00:00Z", "replace"),
+      );
    });
 });

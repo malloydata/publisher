@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The legacy `/projects` alias has no dry run: `dryRun` is refused with a 400,
- * never ignored into the real write its caller believes it is not making.
+ * A write with no dry run refuses `dryRun` with a 400, never ignoring it into
+ * the real write its caller believes it is not making.
  */
 import { describe, expect, it } from "bun:test";
 import express from "express";
 import request from "supertest";
+import { API_PREFIX, buildRouteApp } from "../test_helpers/route_app";
 import { registerLegacyRoutes } from "./server-old";
 
 const LEGACY_API_PREFIX = "/api/v0";
@@ -65,4 +66,41 @@ describe("the legacy /projects environment writes", () => {
       expect([posted.status, patched.status]).toEqual([200, 200]);
       expect(wrote).toEqual(["add", "update"]);
    });
+});
+
+describe("a write with no dry run", () => {
+   it.each([
+      ["delete", `${API_PREFIX}/environments/x`],
+      ["delete", `${LEGACY_API_PREFIX}/projects/x`],
+      ["post", `${LEGACY_API_PREFIX}/projects/x/packages`],
+      ["patch", `${LEGACY_API_PREFIX}/projects/x/packages/p`],
+      ["delete", `${LEGACY_API_PREFIX}/projects/x/packages/p`],
+   ] as const)(
+      "refuses dryRun on %s %s and never reaches the write",
+      async (method, path) => {
+         const wrote: string[] = [];
+         const write = (name: string) => async () => {
+            wrote.push(name);
+            return {};
+         };
+         const app = buildRouteApp({
+            environmentStore: {
+               deleteEnvironment: write("delete environment"),
+            },
+            packageController: {
+               addPackage: write("add"),
+               updatePackage: write("update"),
+               deletePackage: write("delete"),
+            },
+         } as never);
+         const send = (query: string) =>
+            request(app)[method](`${path}${query}`).send({ name: "p" });
+         const refused = await send("?dryRun=true");
+         expect(refused.status).toBe(400);
+         expect(refused.body.message).toContain("dryRun is not supported");
+         expect(wrote).toEqual([]);
+         await send("?dryRun=false");
+         expect(wrote).toHaveLength(1);
+      },
+   );
 });

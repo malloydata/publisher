@@ -51,6 +51,7 @@ import {
    queryVersionRefOf,
    assertNoCollectionReload,
    assertNoDropTables,
+   assertNoDryRun,
    assertNoEnvironmentReload,
    limitParam,
    offsetParam,
@@ -329,6 +330,7 @@ function registerEnvironmentRoutes(
    app.delete(
       env,
       apiRoute(async (req) => {
+         assertNoDryRun(req);
          const environment = await environmentStore.deleteEnvironment(
             req.params.environmentName,
          );

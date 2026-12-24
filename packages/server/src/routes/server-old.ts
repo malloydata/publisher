@@ -173,6 +173,7 @@ export function registerLegacyRoutes(
    app.delete(
       `${LEGACY_API_PREFIX}/projects/:projectName`,
       apiRoute(async (req) => {
+         assertNoDryRun(req);
          const environment = await environmentStore.deleteEnvironment(
             req.params.projectName,
          );
@@ -406,6 +407,7 @@ export function registerLegacyRoutes(
       `${LEGACY_API_PREFIX}/projects/:projectName/packages`,
       apiRoute(
          async (req, _res, disconnect) => {
+            assertNoDryRun(req);
             // The same deadline and cancel as /environments' publish.
             const _package = await withRequestLoadDeadline(
                loadLabelOf(req.body?.name),
@@ -477,6 +479,7 @@ export function registerLegacyRoutes(
       `${LEGACY_API_PREFIX}/projects/:projectName/packages/:packageName`,
       apiRoute(async (req, res) => {
          setPackagePatchDeprecationHeaders(res);
+         assertNoDryRun(req);
          return packageController.updatePackage(
             req.params.projectName,
             req.params.packageName,
@@ -488,6 +491,7 @@ export function registerLegacyRoutes(
    app.delete(
       `${LEGACY_API_PREFIX}/projects/:projectName/packages/:packageName`,
       apiRoute(async (req) => {
+         assertNoDryRun(req);
          return packageController.deletePackage(
             req.params.projectName,
             req.params.packageName,

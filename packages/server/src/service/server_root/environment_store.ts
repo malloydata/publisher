@@ -3903,7 +3903,8 @@ export class EnvironmentStore
                ),
                environment.connections || [],
                environment.storageDestinations || [],
-               environment.readme,
+               // The write stores a readme only for an environment created with no packages.
+               environment.packages?.length ? "" : (environment.readme ?? ""),
             ),
             planned.plan,
          );

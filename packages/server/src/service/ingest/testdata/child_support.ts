@@ -96,7 +96,7 @@ export const PROTOCOL = { type: "started", version: 3 };
 export const wholeStream = (stream: string) => {
    const range = {
       range: 0,
-      from: "2024-01-01T00:00:00Z",
+      from: null,
       to: "2024-01-02T00:00:00Z",
    };
    return [

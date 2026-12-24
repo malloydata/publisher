@@ -141,14 +141,14 @@ export function assertNoEnvironmentReload(req: Pick<Request, "query">): void {
    );
 }
 
-/** Refuse `dryRun` on a legacy `/projects` write, which has no dry run: ignoring it would do the real write. `dryRun=false` asks for nothing and is accepted. */
+/** Refuse `dryRun` on a write that has no dry run: ignoring it would do the real write. `dryRun=false` asks for nothing and is accepted. */
 export function assertNoDryRun(
    req: Pick<Request, "query" | "method" | "path">,
 ): void {
    if (req.query.dryRun === undefined || req.query.dryRun === "false") return;
    throw new BadRequestError(
-      `dryRun is not supported on ${req.method} ${req.path}, which is the legacy /projects alias: ` +
-         "use POST or PATCH on /api/v0/environments.",
+      `dryRun is not supported on ${req.method} ${req.path}: only POST and PATCH on /api/v0/environments, ` +
+         "and POST on an environment's packages there, take it.",
    );
 }
 

@@ -2234,7 +2234,6 @@ and setting one logs a startup warning rather than failing.
 | _new_ | `admin.maxTempDirectorySize` | `PUBLISHER_ADMIN_MAX_TEMP_DIRECTORY_SIZE` | `--admin-max-temp-directory-size` | the spill cap of an admin load or copy session (default `6GiB`) |
 | _new_ | `dlt.command` | `PUBLISHER_DLT_COMMAND` | `--dlt-command` | the argv of the dlt child a sync runs in (a list, no shell; a repeated flag builds it), refused on Windows |
 | _new_ | `dlt.workDir` | `PUBLISHER_DLT_WORK_DIR` | `--dlt-work-dir` | where a run of a sync keeps the Parquet the child stages and the host's own copies of it |
-| _new_ | `dlt.stagingMaxBytes` | `PUBLISHER_DLT_STAGING_MAX_BYTES` | `--dlt-staging-max-bytes` | the most bytes a child may stage in one run (default 20 GiB) |
 
 Step 2 has shipped, so a new setting takes only its derived name, as `PUBLISHER_VERSION_PROMOTION`
 did from the start, and never needs an alias.

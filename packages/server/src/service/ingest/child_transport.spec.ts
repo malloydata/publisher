@@ -407,7 +407,7 @@ describe("runChild over a command", () => {
             ranges: [
                {
                   range: 0,
-                  from: "2024-01-01T00:00:00Z",
+                  from: null,
                   to: "2024-01-02T00:00:00Z",
                },
             ],
@@ -416,7 +416,7 @@ describe("runChild over a command", () => {
             type: "range_complete",
             stream: "orders",
             range: 0,
-            from: "2024-01-01T00:00:00Z",
+            from: null,
             to: "2024-01-02T00:00:00Z",
             objects: [],
          },
@@ -713,7 +713,7 @@ describe("what a child that reports done must have done", () => {
    const DAYS = [1, 2, 3, 4].map((day) => `2024-01-0${day}T00:00:00Z`);
    const range = (at: number, over: Record<string, unknown> = {}) => ({
       range: at,
-      from: DAYS[at],
+      from: at === 0 ? null : DAYS[at],
       to: DAYS[at + 1],
       ...over,
    });
@@ -761,7 +761,7 @@ describe("what a child that reports done must have done", () => {
       ],
       [
          "a range is complete from another start",
-         [plan(range(0)), complete(range(0, { from: null }))],
+         [plan(range(0)), complete(range(0, { from: DAYS[0] }))],
          ["planned"],
       ],
       [
@@ -863,8 +863,8 @@ describe("what a child that reports done must have done", () => {
          [end + 1, "failed"],
       ] as const) {
          useEvents([
-            plan(range(0, { from: 0, to })),
-            complete({ range: 0, from: 0, to }),
+            plan(range(0, { from: null, to })),
+            complete({ range: 0, from: null, to }),
             done,
          ]);
          expect((await run(input)).outcome.kind).toBe(kind);
@@ -1007,7 +1007,7 @@ describe("a child that swaps a staging path after it started", () => {
             emit(${JSON.stringify(wholeStream("orders")[0])});
             emit({
                type: "range_complete", stream: "orders", range: 0,
-               from: "2024-01-01T00:00:00Z", to: "2024-01-02T00:00:00Z",
+               from: null, to: "2024-01-02T00:00:00Z",
                objects: [{ path: out + ${JSON.stringify(inRows ? "/rows/part.parquet" : "/part.parquet")}, rows: 1, bytes: 1 }],
             });
             emit({ type: "finished", outcome: "done" });
@@ -1019,15 +1019,12 @@ describe("a child that swaps a staging path after it started", () => {
             onEvent: async (event) => {
                if (event.type !== "range_complete") return;
                claims.push(
-                  await claimStagedObject(event.objects[0].path, dirs).catch(
-                     (error: unknown) => error,
-                  ),
+                  await claimStagedObject(event.objects[0].path, dirs, {
+                     maxBytes: 1 << 30,
+                  }).catch((error: unknown) => error),
                );
             },
-            // A run whose own directory is a link cannot be emptied either, and closes the work directory.
-         }).catch((error: unknown) =>
-            expect(error).toBeInstanceOf(WorkDirUnsafeError),
-         );
+         });
          expect(claims).toHaveLength(1);
          expect(claims[0]).toBeInstanceOf(StagedObjectError);
          expect(fs.readdirSync(dirs.host)).toEqual([]);
@@ -1127,35 +1124,154 @@ describe("one child at a time", () => {
       expect(seen).toEqual([]);
    });
 
-   it("refuses a run while a failed cleanup has closed the work directory, in the gate and with no child, and frees the gate", async () => {
+   it("keeps the outcome of a run whose staging cannot be emptied, refuses the next in the gate with no child, and runs again once a retry clears it", async () => {
       const trace = scratchFile("closed.trace");
       useFixture("child_good", `--trace=${trace}`);
-      const gone = await dirsFor();
-      const next = await dirsFor(); // made while the work directory is still open
-      fs.rmSync(gone.staging, { recursive: true });
-      // Its staging cannot be emptied: the run fails and the work directory closes.
-      await expect(
-         runChild(inputFor(), gone, {
-            signal: new AbortController().signal,
-            onEvent: async () => undefined,
-         }),
-      ).rejects.toBeInstanceOf(WorkDirUnsafeError);
-      await expect(
-         runChild(inputFor(), next, {
-            signal: new AbortController().signal,
-            onEvent: async () => undefined,
-         }),
-      ).rejects.toBeInstanceOf(WorkDirUnsafeError);
-      expect(
+      const starts = () =>
          fs
             .readFileSync(trace, "utf8")
             .split(/\r?\n/)
-            .filter((l) => l.startsWith("start")),
-      ).toHaveLength(1);
-      // A startup that sweeps clean opens it again, and the gate was never held.
-      await prepareWorkDir();
+            .filter((l) => l.startsWith("start")).length;
+      const stuck = await dirsFor();
+      const locked = path.join(stuck.out, "locked");
+      fs.mkdirSync(locked);
+      fs.writeFileSync(path.join(locked, "f"), "x");
+      fs.chmodSync(locked, 0o500);
+      const send = (dirs: RunDirs) =>
+         runChild(inputFor(), dirs, {
+            signal: new AbortController().signal,
+            onEvent: async () => undefined,
+         });
+      try {
+         expect(await send(stuck)).toEqual({ kind: "done" });
+         await expect(send(await dirsFor())).rejects.toBeInstanceOf(
+            WorkDirUnsafeError,
+         );
+         expect(starts()).toBe(1);
+      } finally {
+         fs.chmodSync(locked, 0o700);
+      }
       expect((await run()).outcome).toEqual({ kind: "done" });
+      expect(starts()).toBe(2);
+      expect(fs.readdirSync(stuck.out)).toEqual([]);
    });
+
+   it("lets the server's timers run while a child writes without a pause, so a cancel stops it", async () => {
+      useScript(`
+         const fs = require("fs");
+         fs.readFileSync(0);
+         fs.writeSync(1, ${JSON.stringify(ndjson([PROTOCOL]))});
+         const flood = Buffer.from('{"type":"progress"}\\n'.repeat(3000));
+         for (;;) {
+            try { fs.writeSync(1, flood); }
+            catch (error) { if (error.code !== "EAGAIN") process.exit(0); }
+         }
+      `);
+      const cancel = new AbortController();
+      const started = Date.now();
+      setTimeout(() => cancel.abort(), 300);
+      const dirs = await dirsFor();
+      let events = 0;
+      const outcome = await runChild(inputFor(), dirs, {
+         signal: cancel.signal,
+         graceMs: 200,
+         onEvent: async () => {
+            events += 1;
+            // Ends the test, not the server, if timers never run.
+            if (Date.now() - started > 8000) throw new Error("starved");
+         },
+      });
+      expect(outcome).toEqual({ kind: "lost" });
+      expect(events).toBeGreaterThan(3000);
+   }, 20_000);
+
+   it("reports a second `started` as a broken protocol, with the reason and none of the child's text", async () => {
+      const warn = spyOn(logger, "warn");
+      try {
+         useEvents([PROTOCOL]);
+         expect((await run()).outcome).toEqual({ kind: "lost" });
+         expect(
+            warn.mock.calls.some((args) =>
+               mentions(args, "sent `started` twice"),
+            ),
+         ).toBe(true);
+      } finally {
+         warn.mockRestore();
+      }
+   });
+
+   it("empties staging when the caller's onEvent throws, and rethrows it", async () => {
+      useFixture("child_good");
+      const dirs = await dirsFor();
+      fs.writeFileSync(path.join(dirs.out, "left.parquet"), "x");
+      const boom = new Error("the caller's own");
+      await expect(
+         runChild(inputFor(), dirs, {
+            signal: new AbortController().signal,
+            onEvent: async () => {
+               throw boom;
+            },
+         }),
+      ).rejects.toBe(boom);
+      expect(fs.readdirSync(dirs.out)).toEqual([]);
+   });
+
+   it.skipIf(process.platform === "win32")(
+      "survives a spawn with no descriptors left: the run is unavailable and the server stays up",
+      async () => {
+         const script = path.join(scratch, "no-descriptors.ts");
+         fs.writeFileSync(
+            script,
+            `
+            import fs from "fs";
+            const { installSettings, dltFlags } = await import(${JSON.stringify(path.join(__dirname, "../../test_helpers/settings_env"))});
+            const { runChild } = await import(${JSON.stringify(path.join(__dirname, "child_transport"))});
+            const { createRunDirs } = await import(${JSON.stringify(path.join(__dirname, "work_dir"))});
+            installSettings({ argv: dltFlags({ command: ["/bin/true"], workDir: process.argv[2] }) });
+            const run = async () => {
+               const [dirs] = await createRunDirs("run-1", ["stripe"]);
+               return () => runChild(${JSON.stringify(inputFor())}, dirs, {
+                  signal: new AbortController().signal,
+                  onEvent: async () => undefined,
+               }).then((o) => o.kind, (e) => e.code);
+            };
+            const [first, second] = [await run(), await run()];
+            const held = [];
+            try { for (;;) held.push(fs.openSync("/dev/null", "r")); } catch {}
+            for (let i = 0; i < Number(process.argv[3]); i += 1) fs.closeSync(held.pop());
+            const starved = await first();
+            for (const fd of held) fs.closeSync(fd);
+            // A child that says nothing is \`unavailable\` too, but only if the work directory opened again.
+            fs.writeSync(1, "RESULT " + starved + " " + (await second()) + "\\n");
+            process.exit(0);
+            `,
+         );
+         for (const free of [0, 3, 4]) {
+            const child = Bun.spawnSync({
+               cmd: [
+                  "sh",
+                  "-c",
+                  'ulimit -n 256; exec "$0" "$@"',
+                  process.execPath,
+                  script,
+                  path.join(scratch, `no-descriptors-${free}`),
+                  String(free),
+               ],
+               env: { ...process.env, NODE_ENV: "test" },
+            });
+            expect([
+               child.exitCode,
+               /RESULT .*/.exec(child.stdout.toString())?.[0],
+            ]).toEqual([
+               0,
+               expect.stringMatching(
+                  /^RESULT (unavailable|ingest-child-unavailable) unavailable$/,
+               ),
+            ]);
+         }
+      },
+      60_000,
+   );
 
    it("frees the gate of a child that closes stdout and stays alive: lost, and the child is killed after the grace", async () => {
       const pids = scratchFile("closes-stdout.pids");

@@ -4,6 +4,7 @@
 // The host's transport to a sync's dlt child (child_protocol.ts): dlt.command starts a process, which gets one request on stdin, then EOF, and answers in NDJSON on stdout.
 
 import { spawn } from "child_process";
+import type { Readable, Writable } from "stream";
 import { errorCodeOf } from "../../error_code";
 import { logger } from "../../logger";
 import { externalEnv, settings, type ExternalVariable } from "../../settings";
@@ -24,7 +25,7 @@ import {
    type RunInput,
    type RunRequest,
 } from "./child_protocol";
-import { assertWorkDirOpen, emptyStaging, type RunDirs } from "./work_dir";
+import { emptyStaging, reopenWorkDir, type RunDirs } from "./work_dir";
 
 /** How long a cancelled child may take to leave before it is killed. */
 export const CANCEL_GRACE_MS = 10_000;
@@ -190,9 +191,6 @@ function startChild(
       env,
       stdio: ["pipe", "pipe", "ignore"],
    });
-   // A child that exits before reading its input breaks the pipe.
-   child.stdin.on("error", () => undefined);
-   child.stdin.end(request);
    let exited = false;
    const exitListeners: Array<() => void> = [];
    const killGroup = () => {
@@ -212,8 +210,12 @@ function startChild(
    const closed = new Promise<void>((resolve) => {
       child.once("close", () => resolve());
       // A spawn that failed has no pid and never closes.
-      child.once("error", () => {
-         if (child.pid === undefined) resolve();
+      child.once("error", (error) => {
+         if (child.pid !== undefined) return;
+         logger.warn("A sync's child could not be started", {
+            code: errorCodeOf(error),
+         });
+         resolve();
       });
       child.once("exit", (code, signal) => {
          // For operators: the outcome is the child's `finished` event, never this, and nothing of what the child printed goes in it.
@@ -226,6 +228,17 @@ function startChild(
          for (const listener of exitListeners) listener();
       });
    });
+   // Out of descriptors, spawn returns with no pipes and reports it only through `error`, so that listener comes first.
+   if (
+      !(child.stdin as Writable | null) ||
+      !(child.stdout as Readable | null)
+   ) {
+      killGroup();
+      throw new Error("The child has no pipes");
+   }
+   // A child that exits before reading its input breaks the pipe.
+   child.stdin.on("error", () => undefined);
+   child.stdin.end(request);
    return {
       output: quietly(child.stdout),
       /** The cooperative stop: SIGTERM to the child's own pid, which a child reports as `cancelled` and leaves on. */
@@ -246,7 +259,7 @@ function startChild(
    };
 }
 
-/** Runs one child per docs/dlt-child-protocol.yaml; the caller checks its own signal before acting, even on `done`. In the gate it refuses the run (no child) while a failed cleanup has closed the work directory, and once the child is gone and its last event handled it empties the run's staging, so the next child (any sync's, the same uid) reaches none of it. */
+/** Runs one child per docs/dlt-child-protocol.yaml; the caller checks its own signal before acting, even on `done`. In the gate it refuses the run (no child) while what a failed cleanup left cannot be removed, and once the child is gone and its last event handled it empties the run's staging, so the next child (any sync's, the same uid) reaches none of it. */
 export async function runChild(
    input: RunRequest,
    dirs: RunDirs,
@@ -255,7 +268,7 @@ export async function runChild(
    const release = await runs.acquire(options.signal);
    if (!release) return { kind: "unavailable" };
    try {
-      assertWorkDirOpen();
+      await reopenWorkDir();
       return await runs.holding(() => converse(input, dirs, options));
    } finally {
       release();
@@ -313,8 +326,12 @@ async function converse(
    const finish = (result: ChildOutcome) => {
       outcome ??= result;
    };
-   const breach = (error?: unknown) => {
-      logger.warn("A sync's child broke the protocol", { handshaken });
+   const breach = (error: ChildProtocolViolation) => {
+      // The message is the host's own and never quotes the child.
+      logger.warn("A sync's child broke the protocol", {
+         handshaken,
+         reason: error.message,
+      });
       finish(
          !handshaken
             ? { kind: "unavailable" }
@@ -355,12 +372,14 @@ async function converse(
          clearTimeout(idle);
          idle = undefined;
          if (next.done) break;
+         // Reads that are always ready settle as microtasks, which would hold off every timer, request and signal of the server.
+         await new Promise((resolve) => setImmediate(resolve));
          let batch: string[];
          try {
             batch = lines.push(next.value);
          } catch (error) {
             if (!(error instanceof LineTooLong)) throw error;
-            breach();
+            breach(new ChildProtocolViolation("The child's line is too long"));
             break;
          }
          for (const line of batch) {
@@ -368,8 +387,12 @@ async function converse(
             if (line.length === 0) continue;
             let event: RunEvent;
             try {
-               event = parseRunEvent(line, input.streams, hidden, (detail) =>
-                  logger.debug("A sync's child reported", { detail }),
+               event = parseRunEvent(
+                  line,
+                  input.streams,
+                  { secrets: hidden, out: dirs.out },
+                  (detail) =>
+                     logger.debug("A sync's child reported", { detail }),
                );
                if (handshaken) progress.take(event);
             } catch (error) {
@@ -396,14 +419,20 @@ async function converse(
                   break read;
                }
                if (event.type !== "started") {
-                  breach();
+                  breach(
+                     new ChildProtocolViolation(
+                        "The child's first event is not `started`",
+                     ),
+                  );
                   break read;
                }
                handshaken = true;
                continue;
             }
             if (event.type === "started") {
-               breach();
+               breach(
+                  new ChildProtocolViolation("The child sent `started` twice"),
+               );
                break read;
             }
             await onEvent(event);
@@ -432,11 +461,9 @@ async function converse(
    clearTimeout(grace);
    signal.removeEventListener("abort", stop);
    runs.live.delete(link);
-   if (thrown) {
-      await emptyStaging(dirs).catch(() => undefined);
-      throw thrown.error;
-   }
-   await emptyStaging(dirs);
+   // A failure closes the work directory to the next run; this one has ended as it ended.
+   await emptyStaging(dirs).catch(() => undefined);
+   if (thrown) throw thrown.error;
    return outcome ?? { kind: handshaken ? "lost" : "unavailable" };
 }
 

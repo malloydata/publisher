@@ -77,14 +77,10 @@ export function installSettings(input: SettingsInput = {}): {
 export function dltFlags(dlt: {
    command?: string[];
    workDir?: string;
-   stagingMaxBytes?: number;
 }): string[] {
    return [
       ...(dlt.command ?? []).map((element) => `--dlt-command=${element}`),
       ...(dlt.workDir === undefined ? [] : ["--dlt-work-dir", dlt.workDir]),
-      ...(dlt.stagingMaxBytes === undefined
-         ? []
-         : ["--dlt-staging-max-bytes", String(dlt.stagingMaxBytes)]),
    ];
 }
 

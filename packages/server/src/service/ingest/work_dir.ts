@@ -41,12 +41,13 @@ export class WorkDirUnsafeError extends Error {
    readonly code = "ingest-child-unavailable";
 }
 
-/** A staged object cannot be taken, and its range fails: `ingest-path-outside-staging` when it is not a regular file of its own inside its run's staging directory, `ingest-staging-unreadable` (a rerun stages it again) when it is missing or the file system refuses it. The message never holds the path, which is the child's text. */
+/** A staged object cannot be taken, and its range fails: `ingest-path-outside-staging` when it is not a regular file of its own inside its run's staging directory, `ingest-staging-full` when it is past the bytes the run has left, `ingest-staging-unreadable` (a rerun stages it again) when it is missing or the file system refuses it. The message never holds the path, which is the child's text. */
 export class StagedObjectError extends Error {
    constructor(
       message: string,
       readonly code:
          | "ingest-path-outside-staging"
+         | "ingest-staging-full"
          | "ingest-staging-unreadable" = "ingest-path-outside-staging",
    ) {
       super(message);
@@ -91,17 +92,18 @@ function through(handle: FileHandle, path_: string): string {
    return process.platform === "linux" ? `/proc/self/fd/${handle.fd}` : path_;
 }
 
-/** How many directory levels a removal holds open at once; anything deeper is left and reported. */
-const MAX_REMOVE_DEPTH = 32;
+/** How many directory levels a walk holds open at once. */
+const MAX_OPEN_DEPTH = 32;
 
 /**
  * Empties `dir` without following a symlink at any level, removing what it can
- * and throwing the first failure. Returns false when `missingOk` and `dir` is
- * gone; an entry that vanishes below it is a failure.
+ * and throwing the first failure. A directory below {@link MAX_OPEN_DEPTH} is
+ * moved up into `dir` and removed on another pass, so a tree of any depth goes.
+ * Returns false when `missingOk` and `dir` is gone.
  */
 async function removeContents(
    dir: string,
-   { depth = 0, missingOk = false } = {},
+   { missingOk = false } = {},
 ): Promise<boolean> {
    let handle: FileHandle;
    try {
@@ -112,36 +114,58 @@ async function removeContents(
       }
       throw error;
    }
-   let failure: unknown;
    try {
-      const via = through(handle, dir);
-      for (const entry of await fs.readdir(via, { withFileTypes: true })) {
-         const child = path.join(via, entry.name);
-         try {
-            if (entry.isDirectory()) {
-               if (depth >= MAX_REMOVE_DEPTH) {
-                  throw Object.assign(
-                     new Error("A sync work tree is deeper than it is removed"),
-                     { code: "ETOODEEP" },
-                  );
-               }
-               await removeContents(child, { depth: depth + 1 });
-               await fs.rmdir(child);
-            } else {
-               await fs.unlink(child);
-            }
-         } catch (error) {
-            // An entry that has vanished is removed.
-            if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-               failure ??= error;
-            }
-         }
+      const top = through(handle, dir);
+      while (await removeLevel(top, top, 0)) {
+         // Until a pass moves nothing up.
       }
    } finally {
       await handle.close();
    }
-   if (failure) throw failure;
    return true;
+}
+
+/** One pass of {@link removeContents} over the open directory `via`; whether it moved a directory up into `top`. */
+async function removeLevel(
+   via: string,
+   top: string,
+   depth: number,
+): Promise<boolean> {
+   let failure: unknown;
+   let moved = false;
+   for (const entry of await fs.readdir(via, { withFileTypes: true })) {
+      const child = path.join(via, entry.name);
+      try {
+         if (entry.isDirectory()) {
+            if (depth >= MAX_OPEN_DEPTH) {
+               await fs.rename(
+                  child,
+                  path.join(top, crypto.randomBytes(16).toString("hex")),
+               );
+               moved = true;
+               continue;
+            }
+            const handle = await fs.open(child, DIRECTORY_FLAGS);
+            try {
+               if (await removeLevel(through(handle, child), top, depth + 1)) {
+                  moved = true;
+               }
+            } finally {
+               await handle.close();
+            }
+            await fs.rmdir(child);
+         } else {
+            await fs.unlink(child);
+         }
+      } catch (error) {
+         // An entry that has vanished is removed.
+         if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+            failure ??= error;
+         }
+      }
+   }
+   if (failure) throw failure;
+   return moved;
 }
 
 /** Removes `dir` and everything in it; a `dir` that is already gone is not an error. */
@@ -227,31 +251,41 @@ async function ensureWorkDirs(): Promise<{
    return roots;
 }
 
-/** Whether a failed cleanup has closed the work directory: a run's directories could not be removed, so the next child could reach what is left. Reopened only by a startup that sweeps clean. */
+/** What failed cleanups left, which the next child could reach: while any of it remains, the work directory is closed and no child runs. */
 class WorkDirClosure {
-   #reason: string | undefined;
+   #failed: Array<{ what: string; retry: () => Promise<unknown> }> = [];
 
-   close(what: string, error: unknown): void {
-      this.#reason = `${what}; no sync child runs in this process until it restarts`;
-      logger.warn(this.#reason, { code: errorCodeOf(error) });
+   close(what: string, error: unknown, retry: () => Promise<unknown>): void {
+      this.#failed.push({ what, retry });
+      logger.warn(`${what}; no sync child runs until it can be`, {
+         code: errorCodeOf(error),
+      });
    }
 
-   reopen(): void {
-      this.#reason = undefined;
+   forget(): void {
+      this.#failed = [];
    }
 
-   assertOpen(): void {
-      if (this.#reason) throw new WorkDirUnsafeError(this.#reason);
+   /** Tries each failed cleanup once more; throws while one still fails. */
+   async reopen(): Promise<void> {
+      for (const failed of this.#failed.splice(0)) {
+         try {
+            await failed.retry();
+         } catch (error) {
+            this.close(failed.what, error, failed.retry);
+         }
+      }
+      if (this.#failed.length > 0) {
+         throw new WorkDirUnsafeError(this.#failed[0].what);
+      }
    }
 }
 
 const closure = new WorkDirClosure();
 
-const failClosed = (what: string, error: unknown) => closure.close(what, error);
-
-/** Throws while a failed cleanup has closed the work directory for this process. */
-export function assertWorkDirOpen(): void {
-   closure.assertOpen();
+/** Retries, once each, the cleanups that failed, and throws while one still does. Called in the transport's gate, so no child is running. */
+export async function reopenWorkDir(): Promise<void> {
+   await closure.reopen();
 }
 
 /** Makes `dir` and fails on one that exists, a link included: never adopted. `made` lists it once it exists, for the caller's rollback. */
@@ -301,7 +335,6 @@ export async function createRunDirs(
          throw new Error("A sync name must match the sync name rule");
       }
    }
-   assertWorkDirOpen();
    const roots = await ensureWorkDirs();
    const prefix = runId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 64);
    const made: string[] = [];
@@ -325,7 +358,11 @@ export async function createRunDirs(
       // Only what this call made, innermost first: an entry it found is not its to remove, and a removal that fails must not hide `error`.
       for (const dir of made.reverse()) {
          await removeTree(dir).catch((rollback) =>
-            failClosed("A sync run directory could not be removed", rollback),
+            closure.close(
+               "A sync run directory could not be removed",
+               rollback,
+               () => removeTree(dir),
+            ),
          );
       }
       throw error;
@@ -335,7 +372,7 @@ export async function createRunDirs(
 /**
  * Empties a run's staging between two children, inside the transport's gate, so
  * the next child (another sync's, the same uid) reaches nothing this one left.
- * `dlt/` and `out/` are made again; a failure stops every later child.
+ * `dlt/` and `out/` are made again; while a failure lasts, no later child runs.
  */
 export async function emptyStaging(dirs: RunDirs): Promise<void> {
    try {
@@ -343,20 +380,33 @@ export async function emptyStaging(dirs: RunDirs): Promise<void> {
       await removeContents(dirs.staging);
       await makeStagingDirs(dirs.staging);
    } catch (error) {
-      failClosed("A sync's staging directory could not be emptied", error);
+      closure.close(
+         "A sync's staging directory could not be emptied",
+         error,
+         async () => {
+            // Gone once the run's directories were removed.
+            if (await removeContents(dirs.staging, { missingOk: true })) {
+               await makeStagingDirs(dirs.staging);
+            }
+         },
+      );
       throw new WorkDirUnsafeError("A sync's staging could not be emptied");
    }
 }
 
-/** Removes the run's directories; one that cannot be removed stops every later child, not this call. */
+/** Removes the run's directories; while one cannot be removed no later child runs, and this call does not throw. */
 export async function removeRunDirs(dirs: RunDirs): Promise<void> {
-   const results = await Promise.allSettled([
-      removeTree(dirs.staging),
-      removeTree(dirs.host),
-   ]);
-   const failed = results.find((result) => result.status === "rejected");
-   if (failed)
-      failClosed("A sync run directory could not be removed", failed.reason);
+   await Promise.all(
+      [dirs.staging, dirs.host].map((dir) =>
+         removeTree(dir).catch((error) =>
+            closure.close(
+               "A sync run directory could not be removed",
+               error,
+               () => removeTree(dir),
+            ),
+         ),
+      ),
+   );
 }
 
 /** A directory that is a symlink is not one the child staged in; any other error of the file system, whose message quotes the path, is an object that cannot be taken, a full disk included. */
@@ -374,12 +424,15 @@ function refuseUnreachable(error: unknown): never {
 }
 
 /**
- * Takes a staged object into the host's directory and checks it there. A child that runs as another user (the file is not the host's own) may keep a writable descriptor on what it staged, so the host copies the bytes and removes the original; a child that runs as Publisher's user is moved by rename and not claimed to be held back. It sets no limit on bytes: the caller adds each claimed object to the run's own sum. `hostUid` is the host's own uid. Returns the new path.
+ * Takes a staged object into the host's directory and checks it there. A child that runs as another user (the file is not the host's own) may keep a writable descriptor on what it staged, so the host copies the bytes and removes the original; a child that runs as Publisher's user is moved by rename and not claimed to be held back. An object over `maxBytes`, what the run has left, is refused before a byte is copied, and a copy never passes the size measured here. `hostUid` is the host's own uid. Returns the new path.
  */
 export async function claimStagedObject(
    objectPath: string,
    dirs: RunDirs,
-   { hostUid = process.getuid?.() }: { hostUid?: number } = {},
+   {
+      maxBytes,
+      hostUid = process.getuid?.(),
+   }: { maxBytes: number; hostUid?: number },
 ): Promise<string> {
    const relative = path.relative(dirs.out, path.resolve(objectPath));
    if (
@@ -416,6 +469,12 @@ export async function claimStagedObject(
       const stat = await fs.lstat(source);
       if (!stat.isFile()) {
          throw new StagedObjectError("A staged object is not a regular file");
+      }
+      if (occupied(stat) > maxBytes) {
+         throw new StagedObjectError(
+            "A staged object is over the run's staging limit",
+            "ingest-staging-full",
+         );
       }
       await fs.mkdir(path.dirname(destination), {
          recursive: true,
@@ -531,7 +590,7 @@ async function sweepWorkDir(): Promise<boolean> {
    };
    for (const subtree of ["staging", "host"]) {
       try {
-         // Entry by entry through removeTree, so a crashed run's tree has the depth budget run cleanup has.
+         // Entry by entry through removeTree, so one that fails does not keep the others.
          const handle = await fs.open(
             path.join(root, subtree),
             DIRECTORY_FLAGS,
@@ -591,24 +650,25 @@ async function sweepWorkDir(): Promise<boolean> {
    return clean;
 }
 
-/** At startup with a transport set: creates and checks the work directory, then sweeps the run directories an earlier process left (a failed check or sweep is logged and stops every child, never the boot). */
+/** At startup with a transport set: creates and checks the work directory, then sweeps the run directories an earlier process left (a failed check or sweep is logged and holds every child until a retry succeeds, never the boot). */
 export async function prepareWorkDir(): Promise<void> {
    if ((settings.get("dlt.command") ?? []).length === 0) return;
-   closure.reopen();
-   try {
+   closure.forget();
+   const prepare = async () => {
       await ensureWorkDirs();
-   } catch (error) {
-      if (!(error instanceof WorkDirUnsafeError)) {
-         logger.warn("The sync work directory could not be prepared", {
-            code: errorCodeOf(error),
-         });
+      if (!(await sweepWorkDir())) {
+         throw new WorkDirUnsafeError(
+            "The sync work directory could not be swept",
+         );
       }
-      failClosed("The sync work directory could not be prepared", error);
-      return;
-   }
-   if (!(await sweepWorkDir())) {
-      failClosed("The sync work directory could not be swept", undefined);
-   }
+   };
+   await prepare().catch((error) =>
+      closure.close(
+         "The sync work directory could not be prepared",
+         error,
+         prepare,
+      ),
+   );
 }
 
 /** A regular file's weight: its blocks of 512 or its apparent size if larger, so a sparse file counts as its copy will; anything else (a directory, a link) weighs its blocks. */
@@ -655,7 +715,7 @@ export async function directoryBytes(
             const child = path.join(via, entry.name);
             try {
                if (entry.isDirectory()) {
-                  if (depth >= MAX_REMOVE_DEPTH) {
+                  if (depth >= MAX_OPEN_DEPTH) {
                      throw new StagingTreeTooLargeError();
                   }
                   total += await walk(child, depth + 1);

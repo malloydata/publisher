@@ -293,7 +293,8 @@ paths:
         runs them in, and writes nothing: no package is downloaded or installed, no row is
         stored, no sync schema is created, no connection is opened. It answers 200 with the
         environment as the write would leave it, in its public view: `syncs` is the list the
-        write would store, each with `withheldFields` and no secret; `readme` is the one sent;
+        write would store, each with `withheldFields` and no secret; `readme` is the one sent, and
+        none for a create that brings `packages`, which stores none;
         `connections` and `storageDestinations` are the lists the write would keep (a
         connection listed twice under one name once, a body that carries none leaving the
         stored list); `packages` is those the environment has now, and none for a name that

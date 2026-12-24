@@ -966,29 +966,6 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: value(null),
       },
    ],
-   "dlt.stagingMaxBytes": [
-      { name: "unset is 20 GiB", expect: value(21_474_836_480) },
-      {
-         name: "PUBLISHER_DLT_STAGING_MAX_BYTES",
-         env: { PUBLISHER_DLT_STAGING_MAX_BYTES: "1048576" },
-         expect: value(1_048_576),
-      },
-      {
-         name: "the flag",
-         argv: ["--dlt-staging-max-bytes", "1048576"],
-         expect: value(1_048_576),
-      },
-      {
-         name: "in the file fails",
-         file: { dlt: { stagingMaxBytes: 1048576 } },
-         expect: fails("it is a variable or a flag only"),
-      },
-      {
-         name: "not a count",
-         env: { PUBLISHER_DLT_STAGING_MAX_BYTES: "lots" },
-         expect: fails("PUBLISHER_DLT_STAGING_MAX_BYTES"),
-      },
-   ],
    "dlt.workDir": [
       {
          name: "unset is under publisher_data",
