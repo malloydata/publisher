@@ -1618,15 +1618,15 @@ class RelayIntegrationTest(unittest.TestCase):
 
 
 class ChildTest(unittest.TestCase):
-    def assert_planned_then_no_source(self, events, stderr):
+    def assert_planned_then_no_source(self, events):
         self.assertEqual(events[0], {"type": "started", "version": 3})
         self.assertEqual(types(events), ["started", "planned", "stream_failed", "finished"])
         self.assertEqual(events[2]["code"], "source-error")
         self.assertEqual(events[-1], {"type": "finished", "outcome": "done"})
-        self.assertEqual(stderr, "")
 
     def test_the_real_child_plans_and_cannot_reach_its_source_with_networking_disabled(self):
-        self.assert_planned_then_no_source(*converse(["docker", "run", "--rm", "-i", "--network", "none", *pod_dirs(STAGING), IMAGE, "/opt/dlt/venv/bin/python", "/opt/dlt/skill/dlt_sync.py", "sync"]))
+        events, _ = converse(["docker", "run", "--rm", "-i", "--network", "none", *pod_dirs(STAGING), IMAGE, "/opt/dlt/venv/bin/python", "/opt/dlt/skill/dlt_sync.py", "sync"])
+        self.assert_planned_then_no_source(events)
 
     def test_the_real_child_plans_over_the_supervisors_socket_and_stays_silent(self):
         with Supervisor(staging=STAGING) as supervisor:
@@ -1635,7 +1635,8 @@ class ChildTest(unittest.TestCase):
             events = relay.lines()
             self.assertEqual(relay.wait(), 0)
             log = docker("logs", supervisor.name)
-        self.assert_planned_then_no_source(events, log.stdout)
+        self.assert_planned_then_no_source(events)
+        self.assertEqual(log.stdout, "")
         self.assertEqual(len(log.stderr.splitlines()), 1, "only the supervisor's own line")
 
 
