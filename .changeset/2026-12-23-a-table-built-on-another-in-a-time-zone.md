@@ -12,5 +12,5 @@ A `#(materialize)` source, view or named query that reads another `#(materialize
 - **Until that build,** a query on one of them is answered live. With `freshness.fallback="refuse"` it answers 409 `SOURCE_REFUSED` (`load-table-unbuilt`) instead, so build those first.
 - **A host that names tables by address** plans the package again before it builds.
 - **Expect these builds to read more.** Each step of such a chain now reads the original data, not the step before it. That holds even when every step sets the same `timezone:`.
-- **An `#(extract)` that reads one of these tables** may hold the wrong rows, and answers from them until its next build. The same materialization builds it again from the new table.
+- **An `#(extract)` whose query reads both one of these tables and the stored table it was built on** (a join of the two, say) may hold the wrong rows, and answers from them until its next build. The same materialization builds it again from the new table.
 - **Copies made outside Publisher** (an export, a downstream load) from such a table may hold wrong days and need taking again.
