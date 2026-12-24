@@ -802,8 +802,9 @@ DuckDB sees it, any statement that creates or drops a secret, that reaches DuckD
 profiling (which DuckDB's configuration lock does not cover), that runs SQL taken from text
 (`query()`, a serialized plan, `IMPORT DATABASE`), or that introspects the instance's catalog,
 settings, secrets, variables, pragmas or its own files (its file cache, spill files and
-extensions), calls DuckLake's own functions, or reaches an attached
-database other than through its tables (an attached database's Postgres system schemas,
+extensions), calls DuckLake's own functions or those that a BigQuery, Snowflake, MySQL,
+SQL Server or MotherDuck extension adds, or `sqlite_query`, or reaches an attached database
+other than through its tables (an attached database's Postgres system schemas,
 `pg_catalog`, `information_schema`, `pg_toast` and `pg_temp_N`, included; DuckDB's own
 `information_schema` and `pg_catalog` still read, except the `pg_settings`, `pg_database` and
 `pg_prepared_statements` views over refused functions); author SQL that does any of these,
