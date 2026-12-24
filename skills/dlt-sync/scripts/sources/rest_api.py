@@ -29,8 +29,8 @@ paginator that would loop, or read more than EMPTY_PAGES_MAX pages in a row with
 pull is held to the newest `has_more_path` and `total_path` the API sent: a true, a total above the position reached, or
 one below the rows read fails it. `total_path` counts rows under `offset` and pages under `page_number`, as a whole
 number or its digits; leave it out if the API counts one page too many. `maximum_page` and `maximum_offset` truncate: a
-pull that reaches one passes, with the rows after it left out, so neither goes with a `cursor`. `references/builtin-sources.md` lists what an API can
-leave out or get wrong and not be caught.
+pull that reaches one passes, with the rows after it left out, so neither goes with a `cursor`.
+`references/builtin-sources.md` lists what an API can leave out or get wrong and not be caught.
 An `offset` of 1 means that the API counts from 1; a larger one skips rows.
 `offset` and `page_number` count from the front, so a row that moves to a page already read is missed: a `total_path`
 that falls fails the pull, and nothing else shows it.
@@ -224,8 +224,8 @@ def plan(settings: Mapping[str, Any]) -> dlt_sync_support.StreamPlan:
     if "json" in settings and method != "POST":
         raise Refusal("json is the body of a POST", "set method to POST, or remove json")
     maximum = next((name for name in ("maximum_page", "maximum_offset") if options.get(name) is not None), None)
-    if cursor is not None and maximum:  # the next pull starts from the newest row landed, so the ones left out are never read
-        raise Refusal(f"paginator.{maximum} leaves rows out of a pull, and with a cursor no later pull reads them", "remove it, or leave cursor out")
+    if cursor is not None and maximum:  # the next pull starts from the newest row landed, which may be past the ones left out
+        raise Refusal(f"paginator.{maximum} leaves rows out of a pull, and with a cursor later pulls may never read them", "remove it, or leave cursor out")
     used: set[str] = set()
     for side in ("params", "headers", "json"):
         for text, key in _strings(settings.get(side, {})):

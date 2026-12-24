@@ -1008,7 +1008,7 @@ decoded, else `stream-too-large`; parsed, that much can take about 1.3 GiB of me
 objects. A single file larger than that belongs to `url`, as a top-level array or newline-delimited JSON: it reads no
 wrapper object. A repeated next link, cursor or page, and more than 1,000 pages in a row with no rows, fail
 `source-error`. `maximum_page` and `maximum_offset` cut a pull short, and it passes without saying so. With a `cursor`
-either is `pipeline-invalid`: the next pull would start after the rows it left out.
+either is `pipeline-invalid`: the next pull can start after rows it left out.
 
 **However a pull stops, it is held to the newest `total_path` and `has_more_path` the API sent:** at a short or empty
 page, a `204`, a `has_more_path` that reads false, or no next cursor or link. It fails `source-error` when
