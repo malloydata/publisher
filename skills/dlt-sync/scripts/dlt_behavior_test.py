@@ -11,7 +11,8 @@ import sys
 import tempfile
 import unittest
 import unittest.mock
-from datetime import datetime, timedelta, timezone
+import uuid
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import dlt_sync
@@ -232,6 +233,24 @@ class DltBehaviorTests(unittest.TestCase):
         )
         self.assertEqual([kinds[c] for c in ("meta", "tags", "attrs")], ["json", "json", "json"])
         self.assertEqual((text["meta"][0], text["tags"][1], text["attrs"][2]), ('{"a":0}', "[1,2]", '{"k":2}'))
+
+    def test_a_plain_rows_values_that_json_lacks_are_staged(self):
+        import pyarrow.parquet as pq
+        from dlt.common.json import json as writer
+
+        self.assertEqual(writer._impl_name, "simplejson")
+        nan, one = float("nan"), uuid.UUID(int=1)
+
+        @self.dlt.resource(name="plain")
+        def plain():
+            yield {"id": 1, "x": 1.5, "u": one, "n": {"x": nan, "y": [float("inf"), 2], "u": one}}
+            yield [{"id": 2, "x": nan, "u": None, "n": {date(2026, 1, 2): 1}}]
+
+        files, _ = dlt_sync.extract_stream(plain(), "plain", self.work / "plain", self.work)
+        table = pq.read_table(files[0].path)
+        self.assertEqual(table["x"].to_pylist(), [1.5, None])
+        self.assertEqual(table["u"].to_pylist(), [str(one), None])
+        self.assertEqual(table["n"].to_pylist(), ['{"x":null,"y":[null,2],"u":"%s"}' % one, '{"2026-01-02":1}'])
 
     def test_nested_json_text_follows_the_runners_fallbacks(self):
         import pyarrow as pa

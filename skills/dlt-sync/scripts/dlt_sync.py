@@ -2,6 +2,9 @@
 # /// script
 # requires-python = ">=3.11"
 # dependencies = ["dlt==1.33.0", "pyarrow==26.0.1", "requests==2.34.2", "openpyxl==3.1.5", "defusedxml==0.7.1"]
+# [tool.uv]
+# # Never installed: dlt writes with simplejson instead. orjson can overrun its buffer on nested arrays, which a source's API chooses (CVE-2026-120506, no fixed release).
+# override-dependencies = ["orjson ; python_version < '0'"]
 # ///
 """Run a dlt source locally and check it as Publisher's ingest would: plan, stage and type-check each stream, load nothing.
 
@@ -93,6 +96,7 @@ DLT_ENV = {
     "LOAD__RAISE_ON_FAILED_JOBS": "true",  # env outranks the author's config.toml; false would let a refused file become a partial load
     "LOAD__DELETE_COMPLETED_JOBS": "true",
     "DLT_DISABLE_PLUGINS": "true",  # else dlt runs every installed package's dlt-group plugin, in every vendor's sync
+    "DLT_USE_JSON": "simplejson",  # else dlt writes with orjson wherever it is installed (the header says why not)
 }
 os.environ.update(DLT_ENV)  # before dlt builds its plugin context, which is lazy: the first use after `import dlt`, not the import itself
 DESTINATION = {
@@ -1573,7 +1577,9 @@ def extract_stream(
                     items = 0
                     budget.check()
             typed = json_hinted(item) if declared is None else declared_item(item, declared, normalize, partial, builtin)
-            yield typed if hold is None else hold(typed)
+            if hold is not None:
+                typed = hold(typed)
+            yield support.jsonable(typed) if isinstance(typed, (dict, list)) else typed  # dlt's simplejson writer refuses a NaN, and dlt a UUID it wrote
 
     pipeline = dlt.pipeline(
         pipeline_name=f"dlt-sync-{stream}",
