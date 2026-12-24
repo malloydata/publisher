@@ -4639,7 +4639,7 @@ export class Environment {
    /**
     * A loaded package's metadata as a response carries it. For a published
     * version that adds the package's current `latestVersion` (it moves, so it
-    * is read now, not at load) and the version's own serving status, and the
+    * is read now, not at load) and the copy's `contentHash`, and the
     * description is the package's own when a request set one (the version's
     * publisher.json description otherwise).
     */
@@ -4656,6 +4656,7 @@ export class Environment {
          ...metadata,
          ...(description !== null ? { description } : {}),
          latestVersion: await this.versionService.latestOf(packageName),
+         ...this.contentHashField(undefined, pkg),
       };
    }
 
@@ -6397,9 +6398,14 @@ export class Environment {
       loaded: Package | undefined,
    ): { contentHash?: string } {
       const contentHash = loaded
-         ? this.contentOf.get(loaded)
+         ? this.contentHashOf(loaded)
          : row?.contentHash;
       return contentHash === undefined ? {} : { contentHash };
+   }
+
+   /** The `contentHash` a loaded version's copy was loaded from; undefined for a package without versions. */
+   public contentHashOf(loaded: Package): string | undefined {
+      return this.contentOf.get(loaded);
    }
 
    /**

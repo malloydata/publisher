@@ -9005,6 +9005,17 @@ components:
             The package's `latest` version. Absent for a package that has no
             published versions, and null while none of its versions is `latest`.
             Equal to `versionId` unless the request named another one.
+        contentHash:
+          type: string
+          readOnly: true
+          description: >-
+            For a version. SHA-256 (hex) over the version's files, as
+            `PackageVersion.contentHash`, so a publish answers it and needs no
+            second read. It is of the copy this response describes. Absent for a
+            package without versions, and from a dry run, which publishes
+            nothing. Not `PackageServingState.sourceContentSha`, a different
+            value that covers only the files a load serves: never compare the
+            two.
         description:
           type: string
           description: Package description

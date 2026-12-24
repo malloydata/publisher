@@ -38,6 +38,8 @@ A consumer that reconciles versions compares `contentHash` on a version's `GET /
 `PackageVersion.contentHash`, so its meaning is contract too: for a loaded version it is the hash of
 the copy in memory, never of the version row when the two differ (`contentHashField` in
 `src/service/environment/environment.ts`, pinned by `src/service/package/status_per_version.spec.ts`).
+Every route that answers a `Package` for a version, the publish included, carries the same hash (pinned
+by `src/controller/package_content_hash.spec.ts`).
 
 ## Message texts a consumer may classify
 
