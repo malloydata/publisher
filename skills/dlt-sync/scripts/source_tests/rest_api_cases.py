@@ -1004,7 +1004,7 @@ class RestApiTests(Support):
         found = dlt_sync.open_source(dlt_sync.parse_run_input(raw, {"DLT_SECRET_0": TOKEN}), dlt_sync.snake_case())["rows"]
         if isinstance(found, BaseException):
             raise found
-        list(found.resource(None))
+        list(found.resource((None, HIGH) if found.spec.cursor else None))
 
     def test_a_cursor_means_merge_and_a_primary_key_alone_keys_the_replace(self):
         base = {"base_url": "https://api.example.com", "path": "x", "data_selector": "items", "paginator": {"type": "single_page"}}

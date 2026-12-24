@@ -39,11 +39,11 @@ The file is downloaded whole, then read in pieces. Only a `200` is the file, aft
 
 ## `rest_api`
 
-A pull lands every row the API gives for the range, or fails, except that `maximum_page` and `maximum_offset` cut it short, and except in the cases in the table below. Neither maximum goes with a `cursor`: the next pull can start after rows it left out. A page holds at most 128 MiB decoded. A page or cursor the API repeats, and more than 1,000 empty pages in a row, fail it.
+A pull lands every row the API gives for the range, or fails, except that `maximum_page` and `maximum_offset` cut it short, and except in the cases in the table below and the two under `keyset`. Neither maximum goes with a `cursor`: the next pull can start after rows it left out. A page holds at most 128 MiB decoded. A page or cursor the API repeats, and more than 1,000 empty pages in a row, fail it.
 
 **However a pull stops, it is held to the newest `total_path` and `has_more_path` the API sent.** That covers a short or empty page, a `204`, a `has_more_path` that reads false, and no next cursor or link. The pull fails `source-error` when `has_more_path` last read true, when the total is above the row or page it reached, and when the total is below the rows read. A page that leaves a value out does not clear it, and an empty page is not one reached, whatever `stop_after_empty_page` says.
 
-`total_path` counts rows under `offset`, and pages under `page_number`, over the whole range and not this page. It is a whole number of zero or more, or text of its digits: anything else fails the pull, `2.5` and a boolean included. Each page must hold it, except that an empty one that ends the pull may leave it out or send `null`. `has_more_path` is true or false, or text such as `"true"`, and never a number. If the API counts one page too many, or rows it does not send, leave `total_path` out. `paginator.offset: 1` means that the API counts rows from 1. A larger one skips the rows before it, as a `page` above `base_page` does, and with a `cursor` it does so in every range of every pull.
+`total_path` counts rows under `offset`, and pages under `page_number`, over the whole range and not this page. It is a whole number of zero or more, or text of its digits: anything else fails the pull, `2.5` and a boolean included. Each page must hold it, except that an empty one that ends the pull may leave it out or send `null`. `has_more_path` is true or false, or text such as `"true"`, and never a number. If the API counts one page too many, or rows it does not send, leave `total_path` out. `paginator.offset: 1` means that the API counts rows from 1. A larger one skips the rows before it, as a `page` above `base_page` does. With a `cursor` either is refused (`pipeline-invalid` in a tag), since every pull would skip them.
 
 Rows can still be missed where the API leaves out or gets wrong what would show it, or a setting does not match the API:
 
@@ -62,6 +62,23 @@ Rows can still be missed where the API leaves out or gets wrong what would show 
 | `missing_is_empty` | the first page is an error body with no list, or a `204`: that reads as an empty range, and can empty a `replace` table. The row allowance (`contract.md`, Commit) refuses that only for a table of over 100 rows |
 
 **`offset` and `page_number` can miss a row that moves to a page already read while they page.** A `total_path` that falls during a pull fails it, and the next run is the retry; nothing else shows it. Under `page_number` the total counts pages, so it falls only when a whole page goes. A row added while they page can move another onto the next page, and that one lands twice: set `primary_key`, and one is kept. Use the API's own cursor if it has one. Else sort by what never changes, such as the created time or the id, and never by the time of the last update.
+
+**`keyset` pages by the `cursor` column.** Use it for an API that sorts its list by that column, oldest first, and takes an inclusive start: `updated_since` with a sort by `updated_at`. Each page starts at the last row of the one before, rounded down to a unit of `cursor_format`, in the same `cursor_param` or `{incremental.start_value}` that holds the range's start. It needs `cursor`, `primary_key` and `paginator.limit`, whose parameter is `limit` unless `paginator.limit_param` or `paginator.limit_body_path` says otherwise.
+
+- A short page does not end the pull. A page that brings nothing new does, once one more request, from the next unit, proves that no row follows; that request is left out where it can show nothing.
+- Pages overlap by at least one row, so rows are staged twice and the merge by `primary_key` keeps one. A preview shows both.
+- A row with no cursor value has no place in the list, and fails the pull `type-mismatch`.
+
+These fail the pull `source-error`:
+
+| The pull says | What to do |
+|---|---|
+| the list is not sorted by the cursor, oldest first | ask the API for that sort, in `params` or `json` |
+| the API ignores the start of the range | check where the start goes, and `cursor_format` |
+| a page holds no row of the page before | run again, since the row may have changed between the two requests. If it repeats, the API's start is exclusive, or its `date` starts later than UTC's, so use another paginator |
+| a unit holds at least a full page of rows | raise `paginator.limit` to the API's maximum, or use a finer `cursor_format`. `date` makes a whole day one unit, so a day must hold fewer rows than `limit` |
+
+**Set `paginator.limit` to the API's documented maximum.** Two losses under `keyset` show nothing. Where the first page falls in one unit, the API caps it below `limit`, and nothing in the range follows that unit, the rows past the cap are missed; if the API ignores the start as well, so are the rows of later units. An API that filters after it pages can hide a full page the same way.
 
 **A cursor from the last row.** For an API that takes the last row's id as its cursor and sends no next one, set `paginator.cursor_path="data[-1].id"` and `paginator.has_more_path`, since the last page has a last row too.
 

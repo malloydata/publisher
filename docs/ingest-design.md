@@ -811,7 +811,7 @@ startup; one child runs at a time per Publisher process.
 | a `started` that names another version than the host's | `ingest-child-protocol-mismatch` | true |
 | a later line that is not a known event | `pipeline-protocol-error` | true |
 | any other API error, a rate limit included, whether the source sends it as a 429 or a 403; a response that stops before its length, its chunks or its compression says it ends; a CSV that ends inside a quoted field; any other failed answer from the token endpoint, or one over 1 MiB decoded | `ingest-source-error` | true |
-| a short `offset` page followed by more rows, or a paginator that stops while the source says there is more (Appendix L): a run can't tell a wrong setting from rows that changed mid-pull | `ingest-source-error` | true |
+| a short `offset` page followed by more rows, a paginator that stops while the source says there is more, or a `keyset` list that is not sorted, ignores or excludes its start, or fills a page within one unit (Appendix L): a run can't tell a wrong setting from rows that changed mid-pull | `ingest-source-error` | true |
 | another write changed the table (`LOAD_CONFLICT`) | `ingest-build-conflict` | true |
 | another write holds the table's lock or the load slot (`LOAD_BUSY`), or left a connection this login cannot end (Appendix D) | `ingest-table-busy` | true |
 | a cancel | the run settles cancelled and commits nothing further | n/a |
@@ -923,8 +923,8 @@ Ingest-only behavior beyond §3 to §5, each with its reason.
 
 A shipped module over dlt 1.33.0's `rest_api_resources` (proposed). One tag is one resource. Its keys are dlt's, so
 dlt's documentation describes them, but for six of Publisher's own: `cursor`, `cursor_param`, `cursor_end_param`,
-`cursor_format`, `columns` and `missing_is_empty`. It covers what dlt can say as data for one resource that reads, less
-the list at the end.
+`cursor_format`, `columns` and `missing_is_empty`, and the `keyset` paginator. It covers what dlt can say as data for
+one resource that reads, less the list at the end.
 
 ```malloy
 type: IssueT is { id :: string, title :: string, updated_at :: timestamptz }
@@ -962,7 +962,7 @@ source: issues is lake.virtual('tracker.issues')::IssueT
 | `cursor` | the column whose bounds the request carries; it means merge, and needs `primary_key`. A `number` cursor is whole unix seconds. Take the time a row last changed: under a `created` cursor, a row edited after it landed is never read again. A row that first appears more than an hour after its cursor time is never read either: for such an API leave `cursor` out, and the table is replaced whole |
 | `cursor_param`, `cursor_end_param` | the parameters the bounds go in. Or the bounds are written in the request, below. A `cursor` needs `cursor_param` or a start placeholder: an end alone is refused |
 | `cursor_format` | how a bound is sent: `rfc3339`, `date`, `unix` or `unix_ms`. The default follows the cursor's type. A `timestamp` cursor's `rfc3339` bound is sent with no offset, although strict RFC 3339 has one; an API that wants one there takes `{incremental.start_value}Z` in `params`. The start is sent one unit early, a day for `date`, a second for `rfc3339` and `unix` and a millisecond for `unix_ms`, since an API may give only what comes after it. A coarser format widens the range outward, and `date`, unless the cursor is a `date`, sends each bound one more day wider, since the API may read dates in its own zone. The child drops the rows outside the range. The format changes nothing about how a row's own value is read |
-| `paginator` | required: `single_page`, `page_number`, `offset`, `cursor`, `header_cursor`, `header_link` or `json_link`, with dlt's options as children. The manifest states every default and when it applies, and the module passes each one, so a dlt upgrade moves none. They are dlt's, but for `total_path`, which has none, since an API that sends no total would fail its first page, and for what an API must be asked: `base_page` (`page_number`), the first page's number, `limit` (`offset`), `cursor_path` (`cursor`) and `next_url_path` (`json_link`) are required, since a wrong one can read the first page and pass. `cursor_param` has a default only when `cursor_body_path` is not set. `total_path` counts rows under `offset`, and pages under `page_number`; for an API that counts one page too many, leave it out. `total_path`, `has_more_path`, `cursor_path` and `next_url_path` are paths as a `columns` one is. A `*_body_path` is keys of letters, digits, `_`, `@` and `-` joined by dots, such as `page.after`: dlt splits it on the dots to write the body |
+| `paginator` | required: `single_page`, `page_number`, `offset`, `keyset`, `cursor`, `header_cursor`, `header_link` or `json_link`, with dlt's options as children; `keyset`, below, is Publisher's own. The manifest states every default and when it applies, and the module passes each one, so a dlt upgrade moves none. They are dlt's, but for `total_path`, which has none, since an API that sends no total would fail its first page, and for what an API must be asked: `base_page` (`page_number`), the first page's number, `limit` (`offset` and `keyset`), `cursor_path` (`cursor`) and `next_url_path` (`json_link`) are required, since a wrong one can read the first page and pass. `cursor_param` has a default only when `cursor_body_path` is not set. `total_path` counts rows under `offset`, and pages under `page_number`; for an API that counts one page too many, leave it out. `total_path`, `has_more_path`, `cursor_path` and `next_url_path` are paths as a `columns` one is. A `*_body_path` is keys of letters, digits, `_`, `@` and `-` joined by dots, such as `page.after`: dlt splits it on the dots to write the body |
 | `credential` | names the environment credential, which holds how its secret is sent ([§7](#7-execution-and-security)). `auth` is `pipeline-unknown-key` |
 
 No two settings may send the same query parameter, among `params` keys, `cursor_param`, `cursor_end_param` and the
@@ -1008,7 +1008,9 @@ decoded, else `stream-too-large`; parsed, that much can take about 1.3 GiB of me
 objects. A single file larger than that belongs to `url`, as a top-level array or newline-delimited JSON: it reads no
 wrapper object. A repeated next link, cursor or page, and more than 1,000 pages in a row with no rows, fail
 `source-error`. `maximum_page` and `maximum_offset` cut a pull short, and it passes without saying so. With a `cursor`
-either is `pipeline-invalid`: the next pull can start after rows it left out.
+either is `pipeline-invalid`: the next pull can start after rows it left out. So is a `cursor` with a start past the first
+page, a `paginator.page` above `base_page` or a `paginator.offset` above 1, since every pull would leave out the rows
+before it.
 
 **However a pull stops, it is held to the newest `total_path` and `has_more_path` the API sent:** at a short or empty
 page, a `204`, a `has_more_path` that reads false, or no next cursor or link. It fails `source-error` when
@@ -1038,14 +1040,42 @@ has one. Else sort by what never changes, such as the created time or the id, an
 `paginator="cursor" paginator.cursor_path="data[-1].id" paginator.cursor_param="starting_after"
 paginator.has_more_path="has_more"`.
 
-**Under `offset`,** a first `offset` of 1 means that the API counts from 1, and a larger one skips rows. An API that
-counts from 1 and reads 0 as 1, as SCIM does, needs `offset: 1`: from 0, each later page starts a row early and the last
-row can be missed. With a start above 1 the total is read as counting from 0, so an API that counts from 1 can lose its
-last row. Set `limit` to the API's documented maximum, and give `total_path` or `has_more_path`: without them a page the
-API caps can read as the end. A page under `limit` that comes before any full one fails `source-error` where either
-says there are more rows, or where the next page with rows is under `limit` too, so `offset` can't read an API that
-filters after paging. A short page just before a full one, or anywhere after one, is taken as the end, or as rows the
-API hid.
+**`keyset` pages by the `cursor` column,** for an API that sorts its list by it, ascending, and takes an inclusive
+start. It needs `cursor`, `primary_key`, `paginator.limit` (sent in `limit_param` or `limit_body_path`, as under
+`offset`) and a start, in `cursor_param` or a `{incremental.start_value}` placeholder; each page refills that same bound.
+Each range is its own keyset, and sends its end on every request where the API takes one. Cursors are converted to
+their declared type, and then, for each page as the API sent it:
+
+1. A cursor lower than the one before it fails: the list is not ascending.
+2. A row more than one unit before the start sent fails: the API ignored the start. A unit is what `cursor_format` can
+   say, a second, or a day for `date`. The slack is for an API whose day starts in another time zone.
+3. After the first page, a page with no row (key and cursor) of the page before fails. An inclusive start returns the
+   last row again, so the start is exclusive, or that row changed between the two requests.
+4. An empty first page, or a last cursor at or past the range's end, ends the range.
+5. The next start is the last cursor, rounded down to a unit. A later start than the one sent is asked for.
+6. Otherwise the same request would bring the same page. A full page fails, because its unit may hold more rows than a
+   page. Full is `limit` rows or, once new rows have followed a page under `limit`, the largest page seen.
+7. A short page may still be the API's own cap. Unless new rows have shown that cap, or the next unit is at or past the
+   range's end, one more request goes out from the next unit. A new row before the range's end means that the page was
+   full, and fails as in 6; anything else ends the range. These rows are never staged, and rule 3 does not hold them.
+
+So a short page never ends a range by itself, and a range takes at most one request more than its pages. All four
+failures are `source-error`, and each message says what to change. A row with no cursor value has no place in the list,
+and is `type-mismatch`. Under `date` a day with `limit` rows or more fails, and so does an API whose day starts later
+than UTC's.
+
+Two losses show nothing, so set `limit` to the API's documented maximum. Where the first page falls in one unit, the API
+caps it below `limit`, and nothing in the range follows that unit, the rows past the cap are missed; if the API ignores
+the start as well, so are the rows of later units. An API that filters after it pages can hide a full page the same way.
+
+**Under `offset`,** a first `offset` of 1 means that the API counts from 1, and a larger one skips rows, so it does not
+go with a `cursor`. An API that counts from 1 and reads 0 as 1, as SCIM does, needs `offset: 1`: from 0, each later page
+starts a row early and the last row can be missed. With a start above 1 the total is read as counting from 0, so an API
+that counts from 1 can lose its last row. Set `limit` to the API's documented maximum, and give `total_path` or
+`has_more_path`: without them a page the API caps can read as the end. A page under `limit` that comes before any full
+one fails `source-error` where either says there are more rows, or where the next page with rows is under `limit` too,
+so `offset` can't read an API that filters after paging. A short page just before a full one, or anywhere after one, is
+taken as the end, or as rows the API hid.
 
 **Writing it as a tag.** A name that is not an identifier takes backticks (``headers.`Notion-Version`="…"``). The tag
 has the annotation's 8,192-character limit, a body cannot say `null` or `{}`, and a backslash inside `"""` is an escape.

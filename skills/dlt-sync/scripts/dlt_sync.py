@@ -44,7 +44,6 @@ import urllib.request
 import uuid
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, Collection, Iterable, Iterator, Mapping, Sequence, TextIO
 
@@ -74,6 +73,9 @@ def load_credentials() -> Any:
 support = _load_sibling("dlt_sync_support")
 Refusal = support.Refusal
 mismatch = support.mismatch
+check_zone = support.check_zone
+convert_value = support.convert_value
+as_instant = support.as_instant
 
 RERUN_FIX = "fix the error above in the source, or run again if it was transient"
 OS_FIX = "check the staging directory's permissions and free space, then run again"
@@ -558,86 +560,6 @@ def window_value(bound: Any, cursor_type: str, first: bool = False) -> datetime 
     if cursor_type == "date":
         return moment.date() if first or moment.time() == datetime.min.time() else moment.date() + timedelta(days=1)
     return moment
-
-
-def number_of_decimal(value: Decimal) -> float:
-    if not value.is_finite():
-        raise mismatch("a decimal that is not finite is not a number")
-    if value.adjusted() > 15:  # 1e16 and up is past 2**53, and int() of a huge exponent would be a huge number
-        raise mismatch("an integer past 2**53 has no exact double")
-    if value == value.to_integral_value():
-        return support.exact_integer(int(value))
-    return support.exact_fraction(float(value), value)
-
-
-_ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
-# Past six places of a second a datetime cuts, so only zeros may follow.
-_ISO_INSTANT = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d{1,6}0*)?)?(Z|[+-]\d{2}(:?\d{2})?)?")
-
-
-def iso_value(text: str, kind: str) -> date | datetime | str:
-    """ISO 8601 text as the date or time it names, under a type that takes one; any other text as it is."""
-    try:
-        if kind == "date" and _ISO_DATE.fullmatch(text):
-            return date.fromisoformat(text)
-        if _ISO_INSTANT.fullmatch(text):
-            return datetime.fromisoformat(text)
-    except ValueError:
-        pass  # the shape of one, and no such day
-    return text
-
-
-def check_zone(zoned: bool, kind: str, name: str) -> None:
-    """A built-in's time has an offset under `timestamptz` and none under `timestamp`, so no zone is guessed or dropped."""
-    if zoned != (kind == "timestamptz"):
-        said, declare = ("an", "timestamptz") if zoned else ("no", "timestamp")
-        raise mismatch(f"{name} holds a time with {said} offset, which is not a {kind}: declare it `{declare}`")
-
-
-def convert_value(value: Any, kind: str, builtin: bool = False, name: str = "a value") -> Any:
-    """One value as its declared Malloy type, or a type mismatch: the single rule for dict items and Arrow columns.
-
-    Narrower than dlt's own coercion, which turns 5 into True, a timestamp into a date and 2**53+1 into a rounded double.
-    With `builtin`, ISO 8601 text is read under a date or time type and a time keeps to its type's zone; an author's source is converted to UTC."""
-    if value is None:
-        return None
-    if builtin and isinstance(value, str) and kind in ("date", "timestamp", "timestamptz"):
-        value = iso_value(value, kind)
-    if kind == "string":
-        return support.text_of(value)
-    if kind == "number":
-        if isinstance(value, bool):
-            raise mismatch("a boolean is not a number")
-        if isinstance(value, int):
-            return support.exact_integer(value)
-        if isinstance(value, float):
-            return value
-        if isinstance(value, Decimal):
-            return number_of_decimal(value)
-        if isinstance(value, str):
-            return support.number_of_text(value)
-        raise mismatch(f"a {type(value).__name__} is not a number")
-    if kind == "boolean":
-        if isinstance(value, bool):
-            return value
-        raise mismatch(f"a {type(value).__name__} is not a boolean")
-    if isinstance(value, datetime):
-        if value != value:  # pandas' NaT
-            raise mismatch(f"a NaT is not a {kind}")
-        aware = value.tzinfo is not None and value.utcoffset() is not None
-        if builtin and kind != "date":
-            check_zone(aware, kind, name)
-        if kind == "timestamptz":
-            return value.astimezone(UTC) if aware else value.replace(tzinfo=UTC)
-        utc_wall = value.astimezone(UTC).replace(tzinfo=None) if aware else value
-        if kind == "timestamp":
-            return utc_wall
-        if kind == "date" and utc_wall.time() == datetime.min.time():
-            return utc_wall.date()
-        raise mismatch("a timestamp with a time of day is not a date")
-    if kind == "date" and isinstance(value, date):
-        return value
-    raise mismatch(f"a {type(value).__name__} is not a {kind}")
 
 
 def inside(path: str | os.PathLike[str], root: str | os.PathLike[str]) -> bool:
@@ -1679,13 +1601,6 @@ def select_streams(source: Any, wanted: str | None, normalize: Callable[[str], s
 
 
 # ---------------------------------------------------------------------------- the sync child
-
-
-def as_instant(value: Any) -> Any:
-    """A cursor value or window end in one comparable form: a date or time as an aware UTC datetime, a number as it is."""
-    if isinstance(value, datetime):
-        return value if value.tzinfo else value.replace(tzinfo=UTC)
-    return datetime(value.year, value.month, value.day, tzinfo=UTC) if isinstance(value, date) else value
 
 
 class CursorRows:
