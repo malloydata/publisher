@@ -28,6 +28,7 @@ import {
    type LogMessage,
 } from "@malloydata/malloy";
 import { parseAnnotation, quoteString, Tag } from "@malloydata/malloy-tag";
+import "./tag_copies";
 import { parseBounded, parseRouteTag, routeGroup, writesPath } from "./motly";
 
 export { routeGroup, writesPath };

@@ -38,6 +38,9 @@ means: gates are `service/governance/`, materialization is
   bundle (`AnnotationsDef`, `AnnotationNote`): `ownModelNotes`,
   `modelNoteTexts`, `annotationTexts`, `ownLevelNotes`, `NotePosition`.
   Used by `materialization/`, `governance/`, `reports/`, `model/`.
+- [`tag_copies.ts`](./tag_copies.ts): the bound on what a tag's `:=` copies
+  add up to. A file that parses a tag or makes a Malloy `Runtime` imports it
+  for its effect.
 - [`motly.ts`](./motly.ts): MOTLY parsing, `parseMotly`, `motlyTag`,
   `parseRouteTag`, `parseBounded`, `hasEnvReference`, `docCommentText`,
   `readStartingGivens`, `MAX_ANNOTATION_CHARS`. Used by `reports/`,

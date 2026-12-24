@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import "../core/native_type_names";
+import "../core/annotations/tag_copies";
 import {
    FixedConnectionMap,
    MalloyConfig,
