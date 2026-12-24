@@ -1073,9 +1073,9 @@ it:
 So a short page never ends a range by itself, and a range takes at most one request more than its pages. All four
 failures are `source-error`, and each message says what to change. A row with no cursor value has no place in the list,
 and is `type-mismatch` where a page holds one. An API usually leaves such rows out once a start is sent, as it is on
-every request here, and nothing shows that. Another paginator with `cursor_param` and no end bound sends no start on a first pull,
-and lands them. Under `date` a day with `limit` rows or more fails, and so does an API whose day starts later than UTC's. A
-cursor that the API shows only to the minute does not suit `keyset`.
+every request here, and nothing shows that. Another paginator with `cursor_param` and no end bound sends no start on a
+first pull, and lands them. Under `date` a day with `limit` rows or more fails, and so does an API whose day starts
+later than UTC's. A cursor that the API shows only to the minute does not suit `keyset`.
 
 Two losses show nothing, so set `limit` to the API's documented maximum. Where the last page falls in one unit, the API
 caps it below `limit`, and nothing in the range follows that unit, the rows past the cap are missed. Where an API
