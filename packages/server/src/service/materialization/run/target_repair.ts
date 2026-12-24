@@ -225,7 +225,7 @@ async function repairStoredTarget(
    if (phase === "building") {
       const stopped = await cancelOrphanedStatements(
          connection,
-         run.id,
+         run,
          handles,
          args.sleep,
       );

@@ -261,6 +261,12 @@ settle left recorded as parked is finished first, [below](#a-settle-stopped-betw
   cancel that cannot be confirmed (MySQL, Trino, Databricks or SQL Server, a BigQuery connection
   with no location, a read that fails) leaves the target owed, and the next load or run tries
   again. A cancel stops only that run's own statements, so it is done for either kind of run.
+  On BigQuery the connection's account needs `bigquery.jobs.listAll` on the project its jobs run in
+  (`roles/bigquery.resourceViewer` grants it; `roles/bigquery.user` does not), because the lookup
+  reads `INFORMATION_SCHEMA.JOBS_BY_PROJECT`. It reads the jobs created since a day before the run,
+  and at most the last 7 days, and that read counts against the connection's `maximumBytesBilled`. A
+  refused lookup is logged with BigQuery's `reason` (`accessDenied`, say), and until one succeeds
+  the run stays `FAILED` and is not resumed.
 - **A host-instructed run**: nothing else. No table is renamed, parked, restored or dropped. What
   the run left (its staging table, its backup, a table under the shared pre-0.28.0 backup name) is
   recorded in the target's `owes`, for the host's re-send to settle.
