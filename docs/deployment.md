@@ -614,7 +614,7 @@ staging that this user cannot list or empty (mode 000 or 0300, or 0555 with some
 The supervisor must be PID 1, which it needs in order to reap and signal every process in the container, and
 refuses to serve otherwise. Do not run the pod with `shareProcessNamespace: true`, and do not add `--init`: either puts
 another process at PID 1 and the supervisor exits at start. Outside a container, `dlt.command` runs the child directly: a virtual
-environment's `python <skill>/scripts/dlt_sync.py sync`, built once with `uv venv` and `uv pip install --require-hashes -r requirements.lock.txt`,
+environment's `python <skill>/scripts/dlt_sync.py sync`, built once with `uv venv` and `uv pip install --require-hashes --no-deps -r requirements.lock.txt`,
 where the lock is `skills/dlt-sync/requirements.lock.txt` in this repository: the served skill leaves it out (`.skillignore`), so take it from a
 checkout, or use the `-dlt` image's `/opt/dlt/venv`, which is that install (not `uv run`, whose `uv` stays the child's parent and outlives Publisher).
 
