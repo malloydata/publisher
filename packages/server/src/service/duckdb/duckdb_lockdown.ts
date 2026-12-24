@@ -1245,12 +1245,16 @@ export class DuckDBStatementRefusedError extends Error {
    }
 }
 
-/** One lexical token of DuckDB SQL. Comments are kept, as text the gate re-reads. */
-type Token =
-   | { kind: "word"; value: string }
+/**
+ * One lexical token of DuckDB SQL, with where it starts in the text. Comments
+ * are kept, as text the gate re-reads. A `quoted` word was written `"…"`.
+ */
+type Token = { start: number } & (
+   | { kind: "word"; value: string; quoted?: true }
    | { kind: "string"; value: string }
    | { kind: "comment"; value: string }
-   | { kind: "punct"; value: string };
+   | { kind: "punct"; value: string }
+);
 
 /**
  * Whitespace as DuckDB reads it, as the inside of a regular-expression
@@ -1385,12 +1389,13 @@ export function tokenizeDuckDBSQL(sql: string): Token[] {
    let i = 0;
    const n = sql.length;
    while (i < n) {
+      const start = i;
       const c = sql[i];
       const comment = commentAt(sql, i);
       if (DUCKDB_SPACE.test(c)) {
          i++;
       } else if (comment) {
-         tokens.push({ kind: "comment", value: comment.value });
+         tokens.push({ kind: "comment", value: comment.value, start });
          i = comment.end;
       } else if (
          c === "'" ||
@@ -1414,7 +1419,7 @@ export function tokenizeDuckDBSQL(sql: string): Token[] {
                value += sql[i++];
             }
          }
-         tokens.push({ kind: "string", value });
+         tokens.push({ kind: "string", value, start });
       } else if (c === "$" && dollarTagAt(sql, i) !== undefined) {
          const tag = dollarTagAt(sql, i)!;
          const end = sql.indexOf(tag, i + tag.length);
@@ -1422,6 +1427,7 @@ export function tokenizeDuckDBSQL(sql: string): Token[] {
          tokens.push({
             kind: "string",
             value: sql.slice(i + tag.length, stop),
+            start,
          });
          i = end < 0 ? n : end + tag.length;
       } else if (c === '"') {
@@ -1438,14 +1444,23 @@ export function tokenizeDuckDBSQL(sql: string): Token[] {
                value += sql[i++];
             }
          }
-         tokens.push({ kind: "word", value: value.toLowerCase() });
+         tokens.push({
+            kind: "word",
+            value: value.toLowerCase(),
+            start,
+            quoted: true,
+         });
       } else if (isIdentStart(c)) {
          let j = i + 1;
          while (j < n && isIdentChar(sql[j])) j++;
-         tokens.push({ kind: "word", value: sql.slice(i, j).toLowerCase() });
+         tokens.push({
+            kind: "word",
+            value: sql.slice(i, j).toLowerCase(),
+            start,
+         });
          i = j;
       } else {
-         tokens.push({ kind: "punct", value: c });
+         tokens.push({ kind: "punct", value: c, start });
          i++;
       }
    }

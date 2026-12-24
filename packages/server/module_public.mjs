@@ -73,6 +73,7 @@ export const MODULE_PUBLIC = {
    ],
    "service/duckdb": [
       "duckdb_lockdown",
+      "duckdb_regex_match",
       "duckdb_session_setup",
       "duckdb_instance_sharing",
    ],
