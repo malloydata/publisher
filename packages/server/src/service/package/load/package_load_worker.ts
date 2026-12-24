@@ -12,6 +12,7 @@
  * Bundled separately by `build.ts` as `dist/package_load_worker.mjs` so
  * `new Worker(...)` does not load the whole server module graph.
  */
+import "../../core/native_type_names";
 import {
    modelsOfTables,
    type StoredAddressPort,
