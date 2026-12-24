@@ -5,5 +5,5 @@ situation: Connection, storage destination and sync secrets, which 0.32.0 will b
 before: a secret in the store is plaintext, and an encrypted one cannot be read
 after: with `store.secretsKey` set, an encrypted secret is read; every write is still plaintext, and nothing changes while the key is unset
 action: none for 0.30.0. Before you upgrade to 0.32.0, which encrypts, set `PUBLISHER_STORE_SECRETS_KEY` on the release you upgrade from, so that a rollback to it can read what 0.32.0 wrote (see [secrets at rest](../../local-state.md#secrets-at-rest))
-rollback: 0.29.x reads every secret 0.30.0 stored, since each is plaintext. If `publisher.config.json` names `store.secretsKey` or `store.secretsKeyPrevious`, remove them first: 0.29.x does not start on a config file with a key it does not know. The environment variables can stay.
+rollback: 0.29.x reads every secret 0.30.0 stored, since each is plaintext. If `publisher.config.json` names `store.secretsKey`, `store.secretsKeyPrevious` or `ducklake.newCatalogFormat`, remove them first, and the flag `--ducklake-new-catalog-format` from the start command: 0.29.x does not start with a key or a flag it does not know. The environment variables can stay.
 ---

@@ -29,6 +29,9 @@ Package authors:
 - A DuckDB `.sql()` source with an unaliased expression, such as `trim(name)` or `cast(d as date)`, can
   be refused in a version published before the upgrade, because DuckDB 2.0.1 names the column another way.
 - Malloy's own `%` on a DuckDB source fails when the right side is zero. It gave null.
+- Raw SQL on a DuckDB, DuckLake or MotherDuck connection can no longer call an attached database's own
+  functions, such as `bigquery_query`. 0.29.6 refuses them too.
+- `enable_peg_parser` and `disable_peg_parser` do not exist in DuckDB 2.0.1. 0.29.6 refuses them too.
 - A `#(materialize)` source whose target schema does not exist, or whose BigQuery datasets are in two
   locations, is no longer refused at each load: the publish warns, and the build fails.
 
@@ -141,6 +144,8 @@ models on 0.27.4, before you upgrade.
 | Raw SQL that ends in a `--` comment with no line break after it, or that is not an expression on its own, such as `"distinct n"`, on a DuckDB or DuckLake connection | loads | no code; the message quotes the expression | 0.29.4 | remove the comment or add a line break; write a whole expression | [0.29](../../upgrading-to-0.29.md#1-package-authors-models) |
 | A given whose default is another database's SQL, in a file that reads a DuckDB source, itself or through an import | loads | no code; the message names the given | 0.29.4 | move the given to a file that reads no DuckDB source | [0.29](../../upgrading-to-0.29.md#1-package-authors-models) |
 | A cast to a native type that is not one type name, such as `x::'integer, 1'`; on BigQuery, also a cast to a record type whose field names need quotes | loads | `invalid-sql-native-type` | 0.29.4 | write one type name; rename the field in the cast | [0.29](../../upgrading-to-0.29.md#1-package-authors-models) |
+| Raw SQL on a DuckDB, DuckLake or MotherDuck connection that calls an attached database's own functions, such as `bigquery_query`, or `json_serialize_plan` or `try_bind` | loads | `invalid-sql-source` in `.sql()`, no code in a raw SQL expression; the message names the file and the function | 0.29.6 | query the attached database's tables | [row below](#1-package-authors-models) |
+| `enable_peg_parser` or `disable_peg_parser` in SQL on a DuckDB connection | loads | `invalid-sql-source` | 0.29.6 | remove the call | [row below](#1-package-authors-models) |
 | A lambda written `x -> x + 1` in `duckdb.sql()` | loads | `invalid-sql-source` | 0.30.0 | write `lambda x: x + 1` | [row below](#1-package-authors-models) |
 | A model that computes over a column that is an untyped `NULL` in `duckdb.sql()` | loads | `sql-native-not-allowed-in-expression` | 0.30.0 | cast it, such as `NULL::INTEGER` | [row below](#1-package-authors-models) |
 | An environment with a stored connection or storage destination whose secret is missing | loads | no code; `loadErrors` names the row | 0.30.0 | send the environment again with the secret | [row below](#3-operators) |
@@ -173,6 +178,9 @@ Models and packages:
   ([below](#1-package-authors-models)).
 - `sqrt()` of a negative number and `ln(0)` on DuckDB no longer fail: they are null in the JSON result,
   but `is null` is false for them ([below](#1-package-authors-models)).
+- DuckDB 2.0.1 names some expressions with no alias, such as `trim(name)`, another way. A version already
+  published that has one in `duckdb.sql()` can load with that source refused: 409 `SOURCE_REFUSED`. Add an
+  alias and publish a new version ([below](#1-package-authors-models)).
 - A column that is an untyped `NULL` has its own `NULL` type in a query's result, not `INTEGER`. A stored
   table keeps `INTEGER` ([below](#1-package-authors-models)).
 - A minus directly before an argument in raw SQL in a query, such as `sql_number("${a}-${b}")`, gives the
