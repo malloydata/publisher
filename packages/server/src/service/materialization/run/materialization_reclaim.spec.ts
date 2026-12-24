@@ -2209,6 +2209,35 @@ describe("reclaiming an archived version's tables", () => {
             });
          }
 
+         it("a package delete keeps an unwritten table when only the ownership probe finds the dataset gone", async () => {
+            wireReclaim();
+            await publish("1.0.0", 1, "package");
+            await plant();
+            await refusedRun();
+            const connection = await env.getMalloyConnection("warehouse");
+            const runSQL = connection.runSQL.bind(connection);
+            let probes = 0;
+            const failing = spyOn(connection, "runSQL").mockImplementation(
+               async (sql, options) => {
+                  if (/^\s*(DROP|COMMENT)\b/i.test(sql)) {
+                     return runSQL(sql, options);
+                  }
+                  probes++;
+                  throw new Error(
+                     "Not found: Dataset proj:analytics was not found",
+                  );
+               },
+            );
+            try {
+               await deletePackage();
+            } finally {
+               failing.mockRestore();
+            }
+            expect(probes).toBeGreaterThan(0);
+            expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
+            expect(await tablesIn(env)).toEqual(["summary"]);
+         });
+
          it("a package delete drops a table marked as the package's that only a run which never began it records", async () => {
             wireReclaim();
             await publish("1.0.0", 1, "package");

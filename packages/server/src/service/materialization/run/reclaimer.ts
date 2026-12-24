@@ -903,8 +903,8 @@ function heldByIngest(keep: Set<string>, entry: ManifestEntry): boolean {
  * the drop waits for a sweep that can read it, since the table may be
  * another package's by now. `unreachable`, for a delete only
  * (`leaveUnreachable`), when the table's connection is no longer configured:
- * left, and not owed. A dataset or schema found gone holds no table: `drop`,
- * whether or not the run wrote it. Logged each way.
+ * left, and not owed. With its dataset or schema found gone, a table the run
+ * wrote is `drop`, and one it never wrote is `kept`. Logged each way.
  */
 async function keptInPlace(
    entry: ManifestEntry,
@@ -954,12 +954,14 @@ async function keptInPlace(
    const {
       markedBy,
       unheld,
+      gone,
       unread,
       unreadCode,
       unreachable,
    }: {
       markedBy?: string;
       unheld?: true;
+      gone?: true;
       unread?: string;
       unreadCode?: string;
       unreachable?: true;
@@ -979,11 +981,11 @@ async function keptInPlace(
          // not resolve): ownership is unread too, so the drop stays owed.
          // Two exceptions: a delete whose connection is no longer configured
          // leaves the table (nothing can reach it), and a dataset or schema
-         // found gone holds no table.
+         // found gone leaves nothing owed.
          (
             err: unknown,
          ): {
-            unheld?: true;
+            gone?: true;
             unread?: string;
             unreadCode?: string;
             unreachable?: true;
@@ -994,7 +996,7 @@ async function keptInPlace(
             ) {
                return { unreachable: true };
             }
-            if (isContainerGone(err)) return { unheld: true };
+            if (isContainerGone(err)) return { gone: true };
             return { unread: errMessage(err), unreadCode: errorCodeOf(err) };
          },
       )) ?? {};
@@ -1036,6 +1038,19 @@ async function keptInPlace(
          },
       );
       return "owed";
+   }
+   if (gone && unwritten?.has(entry)) {
+      // No DROP on the strength of an error's text: if the probe is wrong, the
+      // table is someone else's.
+      logger.info(
+         "Skipping drop: the run never wrote the table, and its dataset or schema is gone",
+         {
+            runId: materializationId,
+            physicalTableName,
+            destinationName: destForKey,
+         },
+      );
+      return "kept";
    }
    if (!unheld && unwritten?.has(entry)) {
       logger.warn(

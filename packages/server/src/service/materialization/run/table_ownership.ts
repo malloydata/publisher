@@ -610,9 +610,9 @@ export async function stampStagingTable(
  * The package other than `owner` whose mark the table `physicalTableName`
  * names at `site` carries (`markedBy`), or why the probe could not tell
  * (`unread`). Neither for no such mark, no table, or a dialect that cannot be
- * asked. `unheld` when the name is free (its dataset or schema gone included)
- * or the mark is `owner`'s, so a drop there takes nobody's table. Never
- * throws.
+ * asked. `unheld` when the name is free or the mark is `owner`'s, so a drop
+ * there takes nobody's table; `gone` when the error says its dataset or schema
+ * is gone. Never throws.
  */
 export async function markedElsewhere(
    site: Pick<TableSite, "dialect" | "segments" | "run">,
@@ -621,6 +621,7 @@ export async function markedElsewhere(
 ): Promise<{
    markedBy?: string;
    unheld?: true;
+   gone?: true;
    unread?: string;
    unreadCode?: string;
 }> {
@@ -632,8 +633,7 @@ export async function markedElsewhere(
          ownedTableProbeSql(site.segments(physicalTableName), site.dialect),
       );
    } catch (err) {
-      // Its dataset or schema is gone, and any table with it.
-      if (isContainerGone(err)) return { unheld: true };
+      if (isContainerGone(err)) return { gone: true };
       return { unread: errMessage(err), unreadCode: errorCodeOf(err) };
    }
    for (const row of rows) {
