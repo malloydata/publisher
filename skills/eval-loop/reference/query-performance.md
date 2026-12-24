@@ -167,7 +167,7 @@ Three are forms of "slow", and each is read only by what its row names.
 | `freshness_hours` | 24 | How old a domain's stored data may be (`max_staleness_hours` is its older name) |
 | `max_build_ms_per_day` | 1 hour | Warehouse time a day may spend building tables. A limit, never netted against time saved |
 | `max_usd_per_day` | unset | The most an option may cost a day |
-| `serving` | `lake` | Where stored tables live: `lake` or `warehouse` (below) |
+| `serving` | `lake` | Where stored tables live: `lake`, `warehouse` or `either` (below) |
 | `objective` | `targets` | What `simulate` picks: the cheapest option that meets every target. `latency`: the lowest share of runs over `slow_query_ms`, then the p95, then the p50. Also `weighted_ms` and `p95_ms` |
 | `latency_band`, `min_delta_ms` | 0.2, 30 ms | How far a query's time must move to count as faster or slower: by more than both, and by more than its measured noise when it ran live (`latency-concepts.md`, "The keep rule"). The band is a share of the old time, at most 1. 100 ms suits a warehouse |
 | `min_table_gain` | 0.2 | How much worse the objective must be without a table for it to earn its place in `fastest`. Its own number: widening `latency_band` does not change it |
@@ -219,8 +219,9 @@ option's result per domain is in `domains.csv`, which `R options` stores as
 `domain_result` (`latency-data.md`).
 
 `serving` is the owner's rule, not a tuning knob: `lake` (the default) builds
-only `#(extract)` copies; `warehouse` keeps every table in the source's
-warehouse; the older `table_storage` also allows `either`. Setting both to
+only `#(extract)` copies, in the managed lake; `warehouse` builds only
+`#(materialize)` and `#(rollup)` tables, in the owner's warehouse; `either`
+allows both. `table_storage` is its older name, and setting the two to
 different places is refused. `simulate` prices a table read where it will
 live.
 

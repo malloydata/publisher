@@ -47,9 +47,17 @@ simulated time as a table's.
    (`freshness_hours`, `tail_ms`, `[performance.domain.<source>]`,
    `max_build_ms_per_day`; `../reference/query-performance.md`). Set
    `objective = "latency"` (only that objective names its lead option
-   `fastest`), `serving` to where your host builds tables, and
-   `source_bytes` for each source whose size the catalog reports. Say which
-   limits you used.
+   `fastest`), `serving` to where tables may live, and `source_bytes` for
+   each source whose size the catalog reports. Say which limits you used.
+   `serving` is the owner's rule:
+   - `warehouse`: `#(materialize)` and `#(rollup)` tables, in the owner's own
+     warehouse. Publisher needs permission to write there.
+   - `lake`: `#(extract)` copies, in the managed lake.
+   - `either`: both.
+
+   Say in the reply which one you used and what it means. When nobody said,
+   the default is `lake`: say that you assumed it. The report's `serving =`
+   line has the words.
 3. **Loop** until the stop rules end it (`concepts.md`, "Candidate states":
    `R candidate` refuses a fourth candidate without `--max-tries N --why
    "..."`):

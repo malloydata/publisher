@@ -311,7 +311,7 @@ def objective(cfg: Any) -> dict[str, Any]:
                          f"{', '.join(OBJECTIVES)}, got {obj!r}. Fix: objective = \"latency\"")
     # The per-domain targets (domains.py). Their package freshness is the
     # staleness every table refreshes to unless its domain says otherwise.
-    targets = domains.settings(get)
+    targets = {**domains.settings(get), "serving": config.table_storage(cfg)}
     dialects = objective_dialects(cfg)
     # A package's own DuckDB runs one query at a time, so a surface's tiles
     # load one after another: its open time is their sum (domains.load_ms).
@@ -365,6 +365,7 @@ def objective(cfg: Any) -> dict[str, Any]:
             "stored_scan_rows_per_second": get("stored_scan_rows_per_second"),
             "stored_distinct_rows_per_second": get("stored_distinct_rows_per_second"),
             "table_storage": config.table_storage(cfg),
+            "table_storage_set": config.table_storage_set(cfg),
             "max_query_ms": get("max_query_ms")})
 
 
@@ -3669,6 +3670,8 @@ def report(sim: dict[str, Any]) -> str:
         if x.get("how_found") and x["option"] in ("fastest", "cheapest"):
             lines.append(f"\n{x['option']}: {x['how_found']}")
     lines += ["", "assumptions:"] + [f"  - {a}" for a in sim["assumptions"]]
+    if serving_line(o):
+        lines.insert(1, serving_line(o))
     if calibration(o):
         # Second, after the goal: a forecast on the built-in speeds is read
         # with that in mind, not found at the end.
@@ -3788,6 +3791,25 @@ NOT_CALIBRATED = ("NOT CALIBRATED: how fast this target reads a stored table was
                   "and build times are a guess. Run --check against a replay of a built option, then "
                   "--calibrate with what it wrote, or set those speeds in [performance] from a measurement "
                   "of this target")
+
+
+SERVING_MEANS = {
+    "warehouse": "#(materialize) and #(rollup) tables in the owner's own warehouse, and no extract",
+    "lake": "#(extract) copies in the managed lake, and no table in the owner's warehouse",
+    "either": "#(materialize) and #(rollup) tables in the owner's own warehouse, and #(extract) copies in the "
+              "managed lake"}
+
+
+def serving_line(obj: dict[str, Any]) -> str | None:
+    """Which `serving` the options were built under, what it allows, and
+    whether the set says it or it is the default."""
+    if obj.get("table_storage") not in SERVING_MEANS:
+        return None
+    mode = obj["table_storage"]
+    return (f"serving = \"{mode}\"" + ("" if obj.get("table_storage_set") else " (ASSUMED: eval.toml does not say)")
+            + f": {SERVING_MEANS[mode]}"
+            + ("" if obj.get("table_storage_set") else ". Ask the owner where tables may live, and set "
+               "[performance] serving to warehouse, lake or either"))
 
 
 def calibration(obj: dict[str, Any]) -> str | None:
@@ -4472,8 +4494,8 @@ def main(argv: list[str] | None = None) -> int:
     if a.extracts and obj.get("table_storage") == "warehouse":
         raise SystemExit("Invalid --extracts: [performance] serving is \"warehouse\", which keeps "
                          "every table in the source's own warehouse, and an extract lives in the lake. "
-                         "Fix: drop --extracts, or set serving = \"lake\" (or table_storage = "
-                         "\"either\") if the owner allows tables outside the warehouse")
+                         "Fix: drop --extracts, or set serving = \"either\" (or \"lake\") "
+                         "if the owner allows tables outside the warehouse")
     obj["propose_extracts"] = a.extracts
     if a.no_answers and a.answers:
         raise SystemExit("Invalid --answers with --no-answers: one proposes a stored result for every "
@@ -4599,7 +4621,7 @@ def main(argv: list[str] | None = None) -> int:
     tables += [t for t in found if t["lookup"].get("most") == 1 and not t["lookup"]["blocked"] and proposes(obj)[0]]
     if found and not proposes(obj)[0]:
         print("note: [performance] serving keeps every table out of the warehouse, so a lookup rollup is described "
-              "and is no option. Fix: serving = \"warehouse\", or table_storage = \"either\"", file=sys.stderr)
+              "and is no option. Fix: serving = \"warehouse\" or \"either\"", file=sys.stderr)
     # Exact stored results, after the counts: a copy that serves a slow query
     # fast (by its rows) leaves no stored result to propose for it.
     added: list[dict[str, Any]] = []

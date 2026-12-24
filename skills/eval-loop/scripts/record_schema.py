@@ -692,7 +692,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
     "domain_result": (("simulation_id", "option", "domain", "recorded_from"), [
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("run_id", "varchar", V),
         ("simulation_id", "varchar", V), ("option", "varchar", V), ("domain", "varchar", V),
-        ("recorded_from", "varchar", DOMAIN_FROM), ("serving", "varchar", (rules.LAKE, rules.WAREHOUSE, "")),
+        ("recorded_from", "varchar", DOMAIN_FROM), ("serving", "varchar", (rules.LAKE, rules.WAREHOUSE, "either", "")),
         ("freshness_hours", "double", V), ("tail_ms", "double", V),
         ("staleness_hours", "double", V), ("refreshes_per_day", "double", V),
         ("p95_ms", "double", V), ("p95_basis", "varchar", ("measured", "forecast", "")),

@@ -1500,6 +1500,12 @@ class RollupMeasures(unittest.TestCase):
         self.assertFalse(sim.rollup_measure("avg_cost", ["user"], self.OBJ))
         self.assertTrue(sim.rollup_measure("anything", [], {}))   # no model text: as before
 
+    def test_the_report_says_where_tables_may_live_and_whether_that_was_assumed(self):
+        said = sim.serving_line({"table_storage": "either", "table_storage_set": True})
+        self.assertIn('serving = "either": #(materialize) and #(rollup) tables in the owner', said)
+        self.assertIn("#(extract) copies in the managed lake", said)
+        self.assertIn('serving = "lake" (ASSUMED: eval.toml does not say)', sim.serving_line({"table_storage": "lake"}))
+
     def test_rollup_distinct_counts_is_on_by_default(self):
         from unittest import mock
         base = {"objective": "latency", "table_storage": "warehouse"}
