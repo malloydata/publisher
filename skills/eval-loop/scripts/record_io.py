@@ -228,9 +228,8 @@ def host_of(url: str | None) -> str | None:
 # `R begin --resume` and a check whose run folders are gone read the run's
 # own rows, never table names: the facts are columns. A folder of rows is any
 # of: R's out folder (`opt_<table>__<batch>.csv`), a local store
-# (`<table>.parquet`, read with DuckDB), or files the conductor saved from the
-# history package, one per table (`<table>.jsonl`, or `<table>.json` holding a
-# list), which `R begin --resume <W> --print-queries` says how to fetch.
+# (`<table>.parquet`, read with DuckDB), the files `pull_set.py --answers` wrote,
+# or one file a table (`<table>.jsonl`, or `<table>.json` holding a list).
 
 class OlderRecord(SystemExit):
     """A record (a folder of batches, or a store) written by a loop of an older record shape."""

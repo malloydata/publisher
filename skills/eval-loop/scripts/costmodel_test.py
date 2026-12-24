@@ -161,17 +161,30 @@ class Forecast(unittest.TestCase):
     def test_a_large_stored_copy_is_forecast_from_its_rows_and_a_measured_read_speed(self):
         # 45 million rows at 64 million rows a second, plus one table read:
         # the 0.7 s a hosted deployment measured on such a copy.
-        f = cm.read_forecast({"kind": "materialized", "rows": 45e6}, self.ROW, self.OBJ)
+        obj = {**self.OBJ, "stored_scan_rows_per_second": 64e6, "stored_distinct_rows_per_second": 5e6}
+        f = cm.read_forecast({"kind": "materialized", "rows": 45e6}, self.ROW, obj)
         self.assertEqual(f["ms"], round(self.OBJ["table_read_ms"] + 45e6 / 64e6 * 1000, 1))
         self.assertEqual((f["low"], f["high"]), (f["ms"] / 4, f["ms"] * 4))
         # A distinct count over the same copy reads far slower: 45 million rows
         # at 5 million a second, about 9 s rather than under one.
         d = cm.read_forecast({"kind": "materialized", "rows": 45e6}, {**self.ROW, "distinct_count": True},
-                             self.OBJ)
+                             obj)
         self.assertEqual(d["ms"], round(self.OBJ["table_read_ms"] + 45e6 / 5e6 * 1000, 1))
         self.assertGreater(d["ms"], 10 * f["ms"])
-        self.assertFalse(cm.unmeasured_large({"kind": "materialized", "rows": 45e6}, [self.ROW], self.OBJ))
-        self.assertTrue(cm.unmeasured_large({"kind": "materialized"}, [self.ROW], self.OBJ))
+        self.assertFalse(cm.unmeasured_large({"kind": "materialized", "rows": 45e6}, [self.ROW], obj))
+        self.assertTrue(cm.unmeasured_large({"kind": "materialized"}, [self.ROW], obj))
+
+    def test_a_large_copy_has_no_forecast_until_a_read_speed_is_measured_here(self):
+        # The built-in distinct-count speed called this copy 9 s, and so slower than live.
+        copy, distinct = {"kind": "materialized", "name": "copy of s", "rows": 45e6}, {**self.ROW, "distinct_count": True}
+        f = cm.read_forecast(copy, distinct, self.OBJ)
+        self.assertEqual(f["cannot_tell"], "how fast this target reads copy of s (45,000,000 rows) is not known: "
+                                           "build it and measure")
+        self.assertEqual(f["ms"], 900.0)
+        # Each speed stands for itself: a measured scan says nothing about a distinct count.
+        scan = {**self.OBJ, "stored_scan_rows_per_second": 64e6}
+        self.assertTrue(cm.unmeasured_large(copy, [distinct], scan))
+        self.assertFalse(cm.unmeasured_large(copy, [distinct, self.ROW], scan))
 
 
 class Unmeasured(unittest.TestCase):
@@ -280,30 +293,6 @@ class Measurements(unittest.TestCase):
 
 
 
-
-class StoredReadDefaults(unittest.TestCase):
-    """The defaults measured on a hosted stored copy of 302,560 rows
-    (FeederWatch, 2026-12-03): a warm read of about 40 ms, and distinct
-    counts at no less than 5 million rows a second."""
-
-    def test_a_302k_row_distinct_count_is_forecast_faster_stored_than_live(self):
-        import costmodel as cm
-        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "eval-answer" / "scripts"))
-        import config
-        obj = {"table_read_ms": config.BUILTIN[("performance", "table_read_ms")]}
-        self.assertEqual(obj["table_read_ms"], 40.0)
-        self.assertEqual(cm.STORED_DISTINCT_ROWS_PER_SECOND, 5_000_000)
-        table = {"kind": "materialized", "source": "checklists", "rows": 302_560}
-        row = {"qid": "q", "median_ms": 500.0, "distinct_count": True}
-        ms, how = cm.stored_read_ms(table, row, obj)
-        self.assertLess(ms, 500.0)          # about 100 ms: 40 + 302,560 / 5,000,000 s
-        self.assertAlmostEqual(ms, 100.5, places=1)
-        self.assertIn("a distinct count", how)
-        got = cm.read_forecast(table, row, {**obj, "small_table_rows": 100_000})
-        self.assertLess(got["ms"], 500.0)
-        # The old 220,000 rows a second forecast this read slower than live.
-        old = cm.stored_read_ms(table, row, {**obj, "stored_distinct_rows_per_second": 220_000})[0]
-        self.assertGreater(old, 500.0)
 
 class ListPriceDialects(unittest.TestCase):
     def test_only_a_dialect_the_list_knows_is_list_priced(self):

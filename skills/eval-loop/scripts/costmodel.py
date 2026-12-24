@@ -346,24 +346,16 @@ def storage_usd(obj: dict[str, Any], stored_bytes: float | None, price_key: str,
 # ------------------------------------------------------------------ read forecast
 
 SMALL_TABLE_ROWS = 1_000_000
-# How fast a host reads a stored copy of a source, in rows a second, warm.
-# Scan: a stored copy of 45 million rows (FeederWatch, November 2026)
-# answered a plain aggregate in 0.2 to 0.7 s, so 45 million rows in 0.7 s,
-# rounded down; a table of 302,560 rows is too small to measure it again.
-# Distinct: on a stored copy of 302,560 rows (FeederWatch, 2026-12-03) a
-# distinct count took 42 to 69 ms warm (336 to 448 ms on its first read), so
-# 5 million rows a second is a conservative lower bound. The older figure,
-# 220,000, came from distinct counts over 4 million rows or more that took
-# 18 to 29 s. `[performance] stored_scan_rows_per_second` and
-# `stored_distinct_rows_per_second` replace these once a build is measured.
-# The first read after a build is slower (about 300 ms on that table: 134 ms
-# for a count, 504 ms for a group-by with an average). The forecast is of a
-# warm read, `table_read_ms` (40), since a table refreshed daily is read warm
-# by every query but the first; the first read is not modelled.
+# There is no built-in speed for reading a larger stored copy. Distinct
+# counts have been measured at 220,000 to over 5 million rows a second, so any
+# default ranks copies on a guess. `[performance]
+# stored_scan_rows_per_second` and `stored_distinct_rows_per_second` hold what
+# was measured on this target (simulate --calibrate writes them).
+# The forecast is of a warm read, `table_read_ms` (40), since a table refreshed
+# daily is read warm by every query but the first; the first read after a build
+# is slower (about 300 ms on a table of 302,560 rows) and is not modelled.
 # Tables that hold a whole source's rows: a stored copy, and an extract.
 STORED_KINDS = ("materialized", "extract")
-STORED_SCAN_ROWS_PER_SECOND = 64_000_000
-STORED_DISTINCT_ROWS_PER_SECOND = 5_000_000
 # A fit of a large table's read time on its size missed by this factor when
 # each measured query was held out, so the estimate's band is this wide.
 STORED_READ_ERROR = 4.0
@@ -381,13 +373,15 @@ def read_forecast(table: dict[str, Any], row: dict[str, Any],
        to about 150 ms whatever the query: `table_read_ms`, inside
        `table_read_band`.
     3. `stored copy, from its size`: a stored copy of a source (not a
-       rollup) whose rows are known. Publisher cannot simulate this read: its
+       rollup) whose rows are known, on a target whose read speed is known
+       (read_speed_known). Publisher cannot simulate this read: its
        dry run says whether the table would build and serve, and how large it
        would be, never how long a query on it takes. So the time is the
        table's rows over a measured read speed (`stored_read_ms`), with a band
        of 4 times either way, the error that estimate had when it was checked.
     4. `unmeasured large table`: anything else (a large rollup, a rollup
-       whose count failed, or a stored copy whose rows nobody counted). The forecast is the live time, no
+       whose count failed, a stored copy whose rows nobody counted, or one on
+       a target whose read speed nobody measured). The forecast is the live time, no
        gain, with a band from the small-table time to 30 times live: count
        its rows (`simulate --count-rows`), or build it and measure. An
        unknown is not "no gain": `cannot_tell` says what is missing.
@@ -416,7 +410,8 @@ def read_forecast(table: dict[str, Any], row: dict[str, Any],
     # today's time, not the uncached one.
     live = row.get("today_ms", row["median_ms"])
     name = table.get("name") or f"the {table.get('kind')} of {table.get('source')}"
-    missing = (f"no replay has timed {name}, which holds {rows:,.0f} rows: build it and replay it" if rows is not None
+    missing = (f"how fast this target reads {name} ({rows:,.0f} rows) is not known: build it and measure"
+               if rows is not None
                else f"the rows of {name} are not known: "
                     + ("the count failed" if table.get("rows_count_failed") else "simulate --count-rows counts them"))
     return {"cannot_tell": missing,
@@ -426,24 +421,31 @@ def read_forecast(table: dict[str, Any], row: dict[str, Any],
                          if table.get("rows_count_failed") else " (rows unknown)")}
 
 
+def speed_key(row: dict[str, Any]) -> str:
+    """The read speed that forecasts `row` on a stored copy."""
+    return "stored_distinct_rows_per_second" if row.get("distinct_count") else "stored_scan_rows_per_second"
+
+
+def read_speed_known(row: dict[str, Any], obj: dict[str, Any]) -> bool:
+    """Whether the speed that forecasts `row` on a stored copy is this
+    target's: calibrated (simulate --calibrate) or set in eval.toml."""
+    return bool(obj.get(speed_key(row)))
+
+
 def read_speed_source(obj: dict[str, Any], key: str) -> str:
     """Where a stored copy's read speed `key` comes from, in words: a
-    calibration (simulate --calibrate, which says the replay it measured),
-    eval.toml's [performance], or the built-in default. The one place the
-    simulator's label for a read speed is built."""
-    said = (obj.get("read_speed_sources") or {}).get(key)
-    if said:
-        return said
-    if obj.get(key):
-        return f"{key} in eval.toml"
-    return "the built-in default (measured once on a hosted deployment, not on this target)"
+    calibration (simulate --calibrate, which says the replay it measured) or
+    eval.toml's [performance]. The one place the simulator's label for a read
+    speed is built."""
+    return (obj.get("read_speed_sources") or {}).get(key) or f"{key} in eval.toml"
 
 
 def stored_read_ms(table: dict[str, Any], row: dict[str, Any],
                    obj: dict[str, Any]) -> tuple[float, str] | None:
     """About how long `row`'s query takes on a stored copy of its source, from
     the copy's size and a measured read speed, and how that was worked out.
-    None when the table is not a stored copy or its rows are not known.
+    None when the table is not a stored copy, or its rows or the speed this
+    target reads one at are not known.
 
     The copy holds the source's rows, so the query reads at most all of them:
     rows over `stored_scan_rows_per_second`, or over
@@ -452,11 +454,11 @@ def stored_read_ms(table: dict[str, Any], row: dict[str, Any],
     to `table_read_ms`, the time any table read takes."""
     # An extract is read like a stored copy: the source's rows in the lake
     # (provisional: no extract has been read and timed).
-    if table.get("kind") not in STORED_KINDS or table.get("rows") is None:
+    if table.get("kind") not in STORED_KINDS or table.get("rows") is None or not read_speed_known(row, obj):
         return None
     distinct = bool(row.get("distinct_count"))
-    key = "stored_distinct_rows_per_second" if distinct else "stored_scan_rows_per_second"
-    speed = obj.get(key) or (STORED_DISTINCT_ROWS_PER_SECOND if distinct else STORED_SCAN_ROWS_PER_SECOND)
+    key = speed_key(row)
+    speed = obj[key]
     ms = round(obj["table_read_ms"] + table["rows"] / speed * 1000, 1)
     return ms, (f"stored copy, from its size: {table['rows']:,.0f} rows at {speed:,.0f} rows a second"
                 + (" (a distinct count)" if distinct else "")
@@ -534,14 +536,15 @@ def within_budget(usd: float | None, obj: dict[str, Any], baseline_usd: float | 
 
 def unmeasured_large(table: dict[str, Any], rows: list[dict[str, Any]], obj: dict[str, Any]) -> bool:
     """Would every query this table answers be forecast with nothing to go
-    on: a large rollup, or a stored copy whose rows are not known, that no
-    replay measured? Such a table is shown as an option but never chosen by
+    on: a large rollup, or a stored copy whose rows or read speed here are
+    not known, that no replay measured? Such a table is shown as an option but never chosen by
     the search: its read time is a guess with a band up to 30 times live."""
     small = obj.get("small_table_rows") or SMALL_TABLE_ROWS
     if table.get("kind") == "rollup" and table.get("rows") is None and not table.get("rows_count_failed"):
         return False
     if table.get("rows") is not None and table["rows"] <= small:
         return False
-    if table.get("kind") in STORED_KINDS and table.get("rows") is not None:
-        return False    # forecast from its size and a measured read speed
+    if (table.get("kind") in STORED_KINDS and table.get("rows") is not None
+            and any(read_speed_known(r, obj) for r in rows or [{}])):
+        return False    # forecast from its size and a read speed measured here
     return not any(measured_here(m, table) for r in rows for m in measurements(obj, r))

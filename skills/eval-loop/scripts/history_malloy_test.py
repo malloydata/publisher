@@ -28,9 +28,11 @@ from unittest import mock
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import golden_audit  # noqa: E402
 import history_model  # noqa: E402
 import history_model_test  # noqa: E402
 import history_server  # noqa: E402
+import pull_set  # noqa: E402
 import read_pages  # noqa: E402
 import record  # noqa: E402
 import record_io  # noqa: E402
@@ -2772,9 +2774,16 @@ class _R(record_test.Base):
         pass
 
 
+class _Resumed(record_test.ResumeOnAnotherMachineTest):
+    """A run whose answer check waits for its decision. A fixture, not a test."""
+
+    def runTest(self):
+        pass
+
+
 class ReadersOfStoredRows(Served):
     """A reader that rebuilds state in Python reads each stored table's own source through the model, rows as
-    stored, and never a derived source. Found by running it, 2026-12-15: `R begin --resume W --print-queries`
+    stored, and never a derived source. Found by running it, 2026-12-15: a resume's queries
     named derived sources. `steps` gave one row a step with no `event` column, so the resume crashed.
     `measurements` left out the search measurements, so the resume lost the run's search phase."""
 
@@ -2782,26 +2791,22 @@ class ReadersOfStoredRows(Served):
     # and the set's own folder, which is the one the caller passed (a new temporary one here).
     VOLATILE = ("rows_dir", "audit_marks", "tag", "set_dir")
 
-    def fetched(self, name: str, wf: str) -> pathlib.Path:
-        """The rows of the queries the resume prints, run through the Publisher and saved as the docs say."""
-        r = _R()
-        r.setUp()
-        try:
-            _, out = r.R("begin", "--resume", wf, "--print-queries")
-        finally:
-            r.tearDown()
-        d = TMP / f"fetched-{name}"
-        shutil.rmtree(d, ignore_errors=True)
-        d.mkdir()
-        for line in out.splitlines():
-            q = json.loads(line)
-            rows = SERVER.rows(name, q["query"])
-            self.assertLess(len(rows), record.RESUME_ROW_LIMIT, q["table"])
-            (d / q["file"]).write_text("".join(json.dumps(x) + "\n" for x in rows))
-        return d
+    def fetching(self, r, name: str) -> None:
+        """Let `r`'s R begin --resume fetch from this Publisher, as it does from the one eval.toml names."""
+        SERVER.use(name)
+        (r.set / "eval.toml").write_text(f'[truth]\npublisher = "http://127.0.0.1:{SERVER.port}"\n'
+                                         f'environment = "default"\n')
+        meta = json.loads((r.set / "set.json").read_text()) if (r.set / "set.json").is_file() else {}
+        (r.set / "set.json").write_text(json.dumps({**meta, "truthPackage": "history"}))
 
-    def resumed(self, wf: str, rows: pathlib.Path) -> tuple[dict, set]:
-        """(the state a resume from `rows` rebuilds, the tables it read)."""
+        def pull(words):
+            with contextlib.redirect_stdout(io.StringIO()):
+                return pull_set.main(words)
+        r.fake.pull = pull
+
+    def resumed(self, wf: str, name: str, rows: pathlib.Path | None = None) -> tuple[dict, set, pathlib.Path]:
+        """(the state a resume rebuilds, the tables it read, the folder it read them from), from `rows`, or fetched
+        through the Publisher."""
         r = _R()
         r.setUp()
         read: set[str] = set()
@@ -2812,31 +2817,60 @@ class ReadersOfStoredRows(Served):
             return real(d, table, **where)
         try:
             with mock.patch.object(record_io, "read_rows", spy):
-                r.R("begin", "--resume", wf, "--rows", str(rows), "--target", record_test.TARGET)
+                if not rows:
+                    self.fetching(r, name)
+                r.R("begin", "--resume", wf, *(["--rows", str(rows)] if rows else []), "--target", record_test.TARGET)
             st = r.state()
+            if not rows:
+                rows = TMP / f"fetched-{name}"
+                shutil.rmtree(rows, ignore_errors=True)
+                shutil.copytree(st["rows_dir"], rows)
         finally:
             r.tearDown()
-        return {k: v for k, v in st.items() if k not in self.VOLATILE}, read
+        return {k: v for k, v in st.items() if k not in self.VOLATILE}, read, rows
 
-    def test_a_resume_from_the_printed_queries_is_the_resume_from_the_store(self):
+    def test_a_resume_from_the_fetched_rows_is_the_resume_from_the_store(self):
         for name, wf in (("done", WF), ("lost", LOST_WF), ("repaired", DECIDED_R.rsplit("_c", 1)[0]), ("content", WF),
                          ("probed", PROBED_WF)):
             with self.subTest(record=name):
-                folder = self.fetched(name, wf)
-                from_queries, _ = self.resumed(wf, folder)
-                from_store, read = self.resumed(wf, SERVER.rows_dir(name))
-                self.assertEqual(from_queries, from_store)
-                # Every table the resume reads is one it prints a query for: a new read cannot be forgotten.
-                # A kind of a shared table is read from its table's query (record.RESUME_KINDS).
+                from_fetched, _, _ = self.resumed(wf, name)
+                from_store, read, _ = self.resumed(wf, name, SERVER.rows_dir(name))
+                self.assertEqual(from_fetched, from_store)
+                # Every table the resume reads is one the fetch brings: a new read cannot be forgotten.
+                # A kind of a shared table comes with its table (record.RESUME_KINDS).
                 self.assertEqual(sorted(read - set(record.RESUME_TABLES) - set(record.RESUME_KINDS)), [])
                 if name == "probed":
                     # A resume after a search probe reads the subject the probe pinned, and rebuilds which
                     # run of tries the base's search check sent, how the server searched, and the next label.
                     self.assertIn("subject", read)
                     label = f"p-{wf}-1"
-                    probe = from_queries["search_probe"]
+                    probe = from_fetched["search_probe"]
                     self.assertEqual((probe["label"], probe["mode"]), (label, "lexical+model"))
-                    self.assertEqual((from_queries["search"]["runs"], from_queries["probe_n"]), ([label], 1))
+                    self.assertEqual((from_fetched["search"]["runs"], from_fetched["probe_n"]), ([label], 1))
+
+    def test_a_run_resumed_on_another_machine_decides_as_from_the_store(self):
+        """The whole way back: R begin --resume fetches the run's rows through the Publisher, and R decide decides with
+        no run folder. Every table the decision reads is one the fetch brings."""
+        r, read = _Resumed(), {}
+        r.setUp()
+        try:
+            r.to_the_answer_check()
+            SERVER.fixtures["resumed"] = package(r.out, TMP / "resumed")
+            shutil.rmtree(r.work / "runs")
+            store = r.out
+            for how, rows in (("store", ["--rows", str(store)]), ("fetched", [])):
+                r.out = r.tmp / how
+                if not rows:
+                    self.fetching(r, "resumed")
+                r.R("begin", "--resume", r.wf, *rows, "--target", record_test.TARGET)
+                self.assertEqual(r.R("decide")[0], 0)
+                self.assertEqual(r.state()["candidates"]["2"]["last"], "kept", r.err)
+                read[how] = r.decided()["items"]
+                shutil.rmtree(r.work / "runs")
+            self.assertEqual(read["fetched"], read["store"])
+        finally:
+            r.tearDown()
+            r.doCleanups()
 
     def test_the_rows_a_resume_fetches_hold_no_golden_s_content(self):
         # The fetched rows land in a folder the conductor's session reads, and a conductor never reads a
@@ -2846,7 +2880,7 @@ class ReadersOfStoredRows(Served):
         # The record holds each planted text: the test is not passing on a record with nothing to leak.
         for c, v in PLANTED.items():
             self.assertIn(json.dumps(v)[1:-1], held["verdict" if c.startswith("judge") else "golden"], c)
-        folder = self.fetched("content", WF)
+        _, _, folder = self.resumed(WF, "content")
         texts = []
 
         def strings(v):
@@ -2864,17 +2898,19 @@ class ReadersOfStoredRows(Served):
                         strings(json.loads(v))
                     except ValueError:
                         pass
+        # A verdict's judge reason quotes the golden: that file is one the golden audit counts a read of.
         for f in sorted(folder.iterdir()):
-            for line in f.read_text().splitlines():
-                strings(json.loads(line))
+            if record_io.table_of(f) != "verdict":
+                strings(list(csv.DictReader(io.StringIO(f.read_text()))))
+        self.assertTrue([w for rx, w in golden_audit.KEY_PLACES if rx.search(f"cat {folder}/opt_verdict__{WF}.csv")])
         # The marks every planted text carries: a golden's number, its queries' names, a judge's own words.
         marks = ("4477119", "planted")
         self.assertEqual(sorted({(m, t[:60]) for t in texts for m in marks if m in t}), [])
         # A golden's row is still fetched, without its content: the resume reads which question and status.
-        goldens = [json.loads(l) for l in (folder / "golden.jsonl").read_text().splitlines()]
+        goldens = record_io.read_rows(folder, "golden")
         self.assertTrue(goldens)
-        self.assertEqual({tuple(sorted(g)) for g in goldens}, {tuple(sorted(record_schema.RESUME_COLUMNS["golden"]))})
-        self.assertFalse((folder / "verdict.jsonl").exists())
+        self.assertEqual({c for g in goldens for c, v in g.items() if v not in (None, "")},
+                         set(record_schema.RESUME_COLUMNS["golden"]))
 
     def test_the_fixtures_hold_what_a_derived_source_left_out(self):
         # So the test above runs each case, and does not pass because a record has none of it.
@@ -2895,7 +2931,6 @@ class ReadersOfStoredRows(Served):
         self.assertEqual(len([m for m in stored("probed", "measurement", PROBED_WF) if m.get("instrument") == "search"]), 2)
 
     def test_a_pull_through_the_model_writes_the_set_a_pull_from_the_store_writes(self):
-        import pull_set
         import set_store
         through, direct = TMP / "pull-model", TMP / "pull-store"
         with contextlib.redirect_stdout(io.StringIO()):

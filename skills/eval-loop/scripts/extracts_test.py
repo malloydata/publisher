@@ -113,6 +113,69 @@ source: plain is duckdb.table('p.csv') extend { measure: n is count() }
         self.assertIsNone(extracts.fails(row("f", grouped=["users.state"]), self.model, keyed, set()))
 
 
+class ASourceThatExtendsAnExtractedOne(unittest.TestCase):
+    """`late is orders extend { … }` reads the copy of orders."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        repo = pathlib.Path(self.tmp.name)
+        (repo / "m.malloy").write_text(MODEL + "\nsource: late is orders extend {\n"
+                                               "  dimension: days_late is shipped_days - 3\n}\n")
+        self.model = extracts.read_model(repo)
+        self.rows = [row("a", grouped=["users.state"], measures=["revenue"]),
+                     row("b", source="late", grouped=["users.state", "days_late"])]
+        self.obj = {**InTheSimulation.OBJ, "table_storage": "lake", "extract_model": self.model,
+                    "join_aliases": {"orders": {"users": "users"}, "late": {"users": "users"}}}
+
+    def test_it_counts_as_extracted_and_its_columns_are_in_the_copy(self):
+        got = {t["source"]: t for t in extracts.propose(self.rows, self.model)}
+        self.assertIn("shipped_days", got["orders"]["columns"])
+        two = {s: got[s] for s in ("orders", "users")}
+        self.assertIsNone(extracts.fails(self.rows[1], self.model, two, {"users"}))
+        # Its columns are checked on the copy it reads; its join must still be extracted.
+        short = {**two, "orders": {"columns": ["amount", "user_id"]}}
+        self.assertIn("the extract of orders does not select shipped_days",
+                      extracts.fails(self.rows[1], self.model, short, {"users"}))
+        self.assertIn("EXTRACT_JOIN_LIVE: it reads late from an extract and users live",
+                      extracts.fails(self.rows[1], self.model, {"orders": two["orders"]}, {"users"}))
+        opt, preds = sim.score(self.rows, list(two.values()), self.obj, "x")
+        self.assertEqual((opt["queries_failing"], opt["covered"]), (0, 2))
+        self.assertEqual(preds[1]["table"], sim.table_name(two["orders"]))
+
+    def test_the_extracts_are_scored_together_as_one_option(self):
+        rollup = {"kind": "rollup", "source": "users", "grain": ["state"], "measures": [], "rows": 5}
+        tables = [*extracts.propose(self.rows, self.model), rollup]
+        opts, _ = sim.options(self.rows, tables, {**self.obj, "table_storage": "either"}, candidate=False)
+        by = {n: o for o in opts for n in [o["option"], *(o.get("also") or [])]}
+        self.assertEqual((by["all-extracts"]["queries_failing"], by["all-extracts"]["feasible"]), (0, True))
+        self.assertEqual(by["extract-orders-all"]["queries_failing"], 2)
+        self.assertFalse(by["all"]["feasible"])
+        # `late` reads the copy of orders, so its own extract is left out.
+        self.assertEqual([t["source"] for t in by["all-extracts"]["tables"]], ["orders", "users"])
+
+    def test_an_extending_source_keeps_its_extract_when_its_parent_s_copy_does_not_answer(self):
+        tables = extracts.propose(self.rows, self.model)
+        for t in tables:
+            if t["source"] == "orders":
+                t["columns"] = [c for c in t["columns"] if c != "shipped_days"]
+        opts, _ = sim.options(self.rows, tables, self.obj, candidate=False)
+        (o,) = [o for o in opts if "all-extracts" in (o["option"], *(o.get("also") or []))]
+        self.assertEqual((o["queries_failing"], len(o["tables"])), (0, 3))
+
+    def test_an_extract_that_joins_an_extending_source_needs_the_copy_read_in_its_place(self):
+        copies = [{"source": s, "name": f"extract of {s}", "requires": r} for s, r in (
+            ("orders", []), ("late", ["extract of orders"]), ("users", ["extract of late"]))]
+        self.assertEqual([(t["source"], t["requires"]) for t in extracts.least(copies, self.model)],
+                         [("orders", []), ("users", ["extract of orders"])])
+
+    def test_sources_that_extend_each_other_across_files_each_keep_their_copy(self):
+        # Two files may each hold a source of one name, and the model is read by name: a extends b, and b extends a.
+        ring = {**self.model, "extends": {"b": "a", "a": "b", "c": "a"}}
+        copies = [{"source": s, "name": f"extract of {s}", "requires": []} for s in "abc"]
+        self.assertEqual([t["source"] for t in extracts.least(copies, ring)], ["a", "b", "c"])
+
+
 class InTheSimulation(Model):
     OBJ = {"objective": "weighted_ms", "max_staleness_hours": 24.0, "max_build_ms_per_day": None,
            "max_usd_per_day": None, "usd_per_tib_scanned": 6.25, "table_read_ms": 10.0}
