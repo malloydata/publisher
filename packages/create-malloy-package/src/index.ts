@@ -1050,19 +1050,19 @@ export function formatSuccess(result: ScaffoldResult): string {
          ),
       );
    } else {
-      // The status endpoint cannot see this. A package whose model or data fails
-      // to load is dropped, quietly, while the status stays "serving": the check
-      // this tool used to print on its own went green over a server holding
-      // nothing. AGENTS.md already says so, but only an agent reads that.
+      // The status stays "serving" when a package's model or data fails to load:
+      // the check this tool used to print on its own went green over a server
+      // holding nothing. AGENTS.md already says so, but only an agent reads that.
       lines.push(`  curl -s ${packagesUrl}`);
       lines.push(
          log.dim(
             "  The second one is the check that matters: the status says\n" +
-               "  serving even when nothing loaded. A package the server could\n" +
-               "  not mount is simply missing from that list, so " +
-               (result.packageCreated
-                  ? `an empty []\n  means it could not load ${result.packageName}, and the reason is in the\n  server's own log.`
-                  : "a package\n  missing from it is one the server could not load, and the reason is\n  in the server's own log."),
+               "  serving even when nothing loaded. " +
+               (result.packageCreated ? result.packageName : "A package") +
+               " did not load if its\n" +
+               '  entry has lastCompile with the result "failed", or lastReadFailure\n' +
+               "  and no lastCompile, or if the list leaves it out. The reason is\n" +
+               "  under loadErrors in the first one's answer.",
          ),
       );
    }

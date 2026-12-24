@@ -90,8 +90,9 @@ and the second failure looks identical to the first.
 
 The full startup-signal contract is in [docs/configuration.md](docs/configuration.md#startup-signals).
 
-`serving` does not mean everything loaded. A package that fails to load is skipped, not fatal, so the
-server serves whatever did load and the package is simply absent. If data you expect is missing, check
+`serving` does not mean everything loaded. A package that fails to load is not fatal: the server
+serves whatever did load, and the package list still names the failed one, with `lastCompile.result`
+`failed`, or with `lastReadFailure` when something it reads could not be read. If data you expect is missing, check
 `curl -s http://localhost:4000/api/v0/status | jq .loadErrors`, which is absent when everything loaded
 and otherwise names each environment or package that did not load, and why.
 
