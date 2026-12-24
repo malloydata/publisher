@@ -25,6 +25,7 @@ import {
 } from "../../../errors";
 import { logger } from "../../../logger";
 import { redactSecrets } from "../../../redaction";
+import { settings } from "../../../settings";
 import { errorCodeOf } from "../../../error_code";
 import { duckDBErrorLogFields } from "../../../duckdb_fatal";
 import { attachCloudStorage } from "../cloud_storage_secret";
@@ -689,10 +690,17 @@ async function attachDuckLakeWithMode(
       metadataSecretClause +
       firstAttachClauses(options)
    ).replace(/^, /, "");
-   const attachCommand = `ATTACH OR REPLACE 'ducklake:postgres:${escapedPgConnString}' AS ${quoteIdentifier(dbName, "duckdb")} (${attachClauses});`;
-   logger.debug(
-      `Attaching DuckLake database using command: ${redactSecrets(attachCommand, "operator")}`,
-   );
+   const attachWith = async (formatClause: string): Promise<void> => {
+      const attachCommand = `ATTACH OR REPLACE 'ducklake:postgres:${escapedPgConnString}' AS ${quoteIdentifier(dbName, "duckdb")} (${attachClauses}${formatClause});`;
+      logger.debug(
+         `Attaching DuckLake database using command: ${redactSecrets(attachCommand, "operator")}`,
+      );
+      await connection.runSQL(attachCommand);
+   };
+   // Only an attach that can create the catalog names a format: a read-write
+   // one with a data path, of a catalog the preflight did not find.
+   const mayCreate =
+      !options.readOnly && dataPath !== undefined && preflight !== "present";
    // A create: the admin API's, the only caller with first-attach settings.
    // Two attaches that both create one new catalog no longer race: DuckLake
    // (duckdb/ducklake#1595, in DuckDB 2.0's) opens the catalog the first one
@@ -702,7 +710,16 @@ async function attachDuckLakeWithMode(
       options.encrypted !== undefined ||
       options.dataInliningRowLimit !== undefined;
    try {
-      await connection.runSQL(attachCommand);
+      if (mayCreate) {
+         await attachWith(newCatalogFormatClause()).catch((error: unknown) => {
+            // The catalog exists after all (another server just made it, or
+            // the preflight could not read it): attach it at its own format.
+            if (!isCatalogFormatMismatch(error)) throw error;
+            return attachWith("");
+         });
+      } else {
+         await attachWith("");
+      }
       options.onAttached?.();
       // A cap that cannot be set leaves DuckDB's own pool, as before it was
       // capped: logged, never a failed attach.
@@ -1007,6 +1024,25 @@ export function dataPathClauses(
       return `DATA_PATH '${escapeSQL(dataPath)}', OVERRIDE_DATA_PATH true`;
    }
    return readOnly ? "" : "CREATE_IF_NOT_EXISTS false";
+}
+
+/**
+ * The format a catalog this attach creates is written in
+ * (`ducklake.newCatalogFormat`). An option of the one ATTACH and not DuckLake's
+ * global `ducklake_default_version`, which would also reach an ATTACH in a
+ * connection's own SQL. On a catalog that exists it is an assertion: DuckLake
+ * refuses one of another format ({@link isCatalogFormatMismatch}) and changes
+ * nothing.
+ */
+function newCatalogFormatClause(): string {
+   return `, DUCKLAKE_VERSION '${settings.get("ducklake.newCatalogFormat")}'`;
+}
+
+/** Whether DuckLake refused an ATTACH because the catalog exists in another format than it named. */
+function isCatalogFormatMismatch(error: unknown): boolean {
+   return /DuckLake catalog version mismatch|DuckLake catalog version is '[^']*', which is newer than the requested version/.test(
+      error instanceof Error ? error.message : String(error),
+   );
 }
 
 /**

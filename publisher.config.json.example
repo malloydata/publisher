@@ -103,7 +103,8 @@
   },
   "ducklake": {
     "rowGroupSizeBytes": null,
-    "targetFileSizeBytes": null
+    "targetFileSizeBytes": null,
+    "newCatalogFormat": "1.0"
   },
   "store": {
     "onUnusable": "refuse",
