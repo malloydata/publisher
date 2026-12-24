@@ -691,6 +691,8 @@ describe("an environment's DuckDB connection whose instance died", () => {
          envPath,
          async (current) => {
             wrapper = current;
+            // Its own setup ends first: until it does, no sibling gets past its own.
+            await rawSQL(current, "SELECT 1");
             await strandInstance(activeDBOf(current));
             // The step's own statement is in flight when another statement kills the instance, and fails with a killer's text afterwards.
             handleOf(current).run = async () => {
@@ -749,6 +751,8 @@ describe("an environment's DuckDB connection whose instance died", () => {
          envPath,
          async (current) => {
             wrapper = current;
+            // Its own setup ends first: until it does, no sibling gets past its own.
+            await rawSQL(current, "SELECT 1");
             await strandInstance(activeDBOf(current));
             handleOf(current).run = async () => {
                entered();
