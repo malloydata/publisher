@@ -57,6 +57,18 @@ class SharedKeys(unittest.TestCase):
                          row("c", two, groupedBy=["shops.size"]), row("d", two, groupedBy=["shops.size"])])
         self.assertEqual([(k["key"], k["slow"]) for k in got], [(["SHOP", "YEAR"], ["a", "b"])])
 
+    def test_a_key_more_slow_runs_share_than_fastest_speeds_up_is_said_beside_it(self):
+        keys = [{"source": "lines", "key": ["LINE"], "slow": ["a"], "slow_share": 0.9, "rows": 90, "source_rows": 100},
+                {"source": "lines", "key": ["ORDER_ID"], "slow": ["a", "b"], "slow_share": 0.6}]
+        opts = [{"option": "x", "also": ["fastest"], "feasible": True}]
+        preds = [{"option": "x", "count": n, "before_ms": was, "predicted_ms": new}
+                 for n, was, new in ((1, 2000.0, 50.0), (2, 2000.0, 1900.0), (1, 2000.0, 2000.0), (9, 100.0, 5.0))]
+        said = sim.beyond_fastest(opts, preds, keys, 1000.0, 0.1)
+        self.assertIn("fastest speeds up 25% of the slow runs, and 60% of them share one key: lines by ORDER_ID "
+                      "(2 slow queries)", said)
+        self.assertIsNone(sim.beyond_fastest(opts, preds, [{**keys[1], "slow_share": 0.25}], 1000.0, 0.1))
+        self.assertIsNone(sim.beyond_fastest([{**opts[0], "feasible": False}], preds, keys, 1000.0, 0.1))
+
     def test_the_report_gives_evidence_and_never_malloy(self):
         k = {"source": "lines", "key": ["ORDER_ID"], "queries": ["a", "b", "c"], "slow": ["a", "b"],
              "slow_share": 0.5, "through": []}

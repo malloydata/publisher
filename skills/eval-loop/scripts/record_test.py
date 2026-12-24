@@ -1942,6 +1942,20 @@ class OptionMatchTest(ModelRepoBase):
         self.assertEqual(row["commit"], head)
 
 
+    def test_a_key_fastest_does_not_reach_is_said_by_options_and_by_end_and_stays_on_the_step(self):
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        self.R("measure")
+        sim = self.work / "simulations" / "sim-1"
+        sim.mkdir(parents=True)
+        (sim / "options.csv").write_text("option,kind,source,grain\nfastest,materialized,s,\n")
+        said = "68% of the slow runs share one key"
+        (sim / "options.json").write_text(json.dumps({"beyond_fastest": said}))
+        self.R("options", "--simulation", str(sim))
+        self.assertIn(said, self.err)
+        self.R("end", "--reason", "nothing_to_do")
+        self.assertIn(said, self.err)
+        self.assertIn(said, [r["why"] for r in self.rows("opt_step__") if r["event"] == "ended"])
+
     def test_a_confirmed_edit_that_adds_a_source_waits_for_a_person_and_can_be_proposed(self):
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         self.R("measure")

@@ -91,10 +91,27 @@ def find(rows: list[dict[str, Any]], model: dict[str, Any], measures: dict[str, 
     return sorted(out, key=lambda k: (-k["slow_share"], k["source"], k["key"]))
 
 
+def _fine(found: list[dict[str, Any]], row_grain: float) -> list[dict[str, Any]]:
+    """The keys with a row for `row_grain` or more of the source's rows: a row per key saves a query little."""
+    return [k for k in found if k.get("rows") and k.get("source_rows") and k["rows"] >= row_grain * k["source_rows"]]
+
+
+def beyond_fastest(found: list[dict[str, Any]], sped_up: float, row_grain: float) -> str | None:
+    """What to read beside `fastest`, which speeds up the share `sped_up` of the slow runs: the first key more of them
+    share. None when no key does."""
+    fine = _fine(found, row_grain)
+    k = next((k for k in found if k not in fine and k["slow_share"] > sped_up), None)
+    if not k:
+        return None
+    return (f"fastest speeds up {sped_up:.0%} of the slow runs, and {k['slow_share']:.0%} of them share one key: "
+            f"{k['source']} by {', '.join(k['key'])} ({len(k['slow'])} slow queries). No table on the sources as they "
+            f"are holds one row per key: a new source would, which a person approves (improve-latency.md, \"A new "
+            f"source for a shared key\")")
+
+
 def lines(found: list[dict[str, Any]], row_grain: float) -> list[str]:
-    """What the report says of the shared keys. A key with a row for `row_grain` or more of the source's rows saves
-    a query little, and is left out and named as such."""
-    fine = [k for k in found if k.get("rows") and k.get("source_rows") and k["rows"] >= row_grain * k["source_rows"]]
+    """What the report says of the shared keys. The ones that save a query little (_fine) are only named as such."""
+    fine = _fine(found, row_grain)
     kept = [k for k in found if k not in fine]
     if not found:
         return []

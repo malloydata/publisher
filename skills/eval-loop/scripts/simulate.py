@@ -3645,6 +3645,8 @@ def report(sim: dict[str, Any]) -> str:
                      f"{o['objective']} {x['objective_before']} -> {x['objective_after']}{band}, "
                      f"{x['covered']} queries answered by a table{gb}{usd}{why}")
     best = next((x for x in sim["options"] if is_option(x, "fastest") and x["feasible"]), None)
+    if sim.get("beyond_fastest"):
+        lines += ["", sim["beyond_fastest"]]
     if latency:
         if best and best.get("tables"):
             lines += ["", "fastest stores or builds: " + "; ".join(
@@ -3786,6 +3788,19 @@ def is_option(o: dict[str, Any], name: str) -> bool:
     """Whether option `o` is `name`: its own name, or one of the names it
     also goes by when two searches picked the same tables (`also`)."""
     return o.get("option") == name or name in (o.get("also") or [])
+
+
+def beyond_fastest(opts: list[dict[str, Any]], preds: list[dict[str, Any]], shared: list[dict[str, Any]],
+                   slow: float, band: float) -> str | None:
+    """The key more slow runs share than `fastest` speeds up beyond the noise band, in words (shared_keys). None when
+    there is none, or no feasible `fastest`."""
+    best = next((o for o in opts if is_option(o, "fastest") and o["feasible"]), None)
+    if not best or not shared:
+        return None
+    runs = [(p["count"], p["predicted_ms"] < p["before_ms"] * (1 - band)) for p in preds
+            if p["option"] == best["option"] and p["before_ms"] > slow]
+    return shared_keys.beyond_fastest(shared, sum(n for n, faster in runs if faster) / (sum(n for n, _ in runs) or 1),
+                                      ROW_GRAIN_SHARE)
 
 
 def per_query(sim: dict[str, Any], option: str) -> list[str]:
@@ -4751,6 +4766,9 @@ def main(argv: list[str] | None = None) -> int:
            "lookups": found,
            # Keys several slow queries on one source share: evidence for a new source, never an option (shared_keys.py).
            "shared_keys": shared,
+           # The one that covers more of the slow runs than `fastest` speeds up, in words: R options and R end say it.
+           "beyond_fastest": beyond_fastest(opts, preds, shared, obj.get("slow_query_ms") or SLOW_QUERY_MS,
+                                            obj.get("latency_band") or 0.0),
            # Stored copies whose build bytes are a guess: [performance]
            # source_bytes does not size their source.
            "dry_run": dry_run_outcome(tables) if a.candidate else None,

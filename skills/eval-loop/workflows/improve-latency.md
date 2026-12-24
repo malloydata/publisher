@@ -81,7 +81,9 @@ simulated time as a table's.
       (the report does), name what would change it, and end: `R end
       --reason nothing_to_do`. That is a normal end, not a stop that needs a
       person. When the report also names keys the slow queries share, do "A
-      new source for a shared key" below before you end.
+      new source for a shared key" below before you end. The report, `R
+      options` and `R end` say when one covers more of the slow runs than
+      `fastest` speeds up: then do both, or say in the reply that it is open.
    3. **Open the candidate** before editing: `R candidate --option fastest
       --title "..." --what "..."`. It is aimed at the queries the option is
       forecast to answer from a stored table; name others with `--targets

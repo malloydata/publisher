@@ -3315,6 +3315,10 @@ def cmd_end(a) -> int:
     # conductor said stopped it, or the crash no later command got past.
     why = ((st.get("void") or {}).get("found", "") if strong else
            a.why or ((st.get("crashed") or [{}])[-1].get("why", "") if status == "stopped" else ""))
+    # A shared key the run's tables do not reach stays on the record, on the step that ends it.
+    beyond = beyond_fastest(a, st) if step["task"] == "improve-latency" else ""
+    if beyond and not strong:
+        why = f"{why.rstrip('.')}. {beyond}" if why else beyond
     write_step(a, st, step["seq"], "ended", step["task"], status=status, reason=reason, why=why)
     st.pop("crashed", None)
     st["step"] = None
@@ -3338,6 +3342,8 @@ def cmd_end(a) -> int:
         store_overfit(a, st)
         store_unstable(a, st)
     print(end_words(st, step["task"], status, reason, standing_words(a, st), after_end_words(a, st)), file=sys.stderr)
+    if beyond:
+        print(f"# {beyond}. Say it in your reply.", file=sys.stderr)
     # The numbers the run is read by, at its start and at its end: right answers, and search.
     if step["task"] == "improve-quality":
         untried = held_untried_words(a, st)
@@ -7039,8 +7045,10 @@ def latency_steps(a, st: State) -> list[str]:
         return [f'choose the lead option ({IL}, step 3.2): R candidate --option <name> --title "<what the edit does>" '
                 f'--what "<why this option>"; no option is named fastest, so set objective = "latency" in '
                 f'[performance] (step 2) and simulate again']
+    beyond = beyond_fastest(a, st)
     return [f'choose fastest ({IL}, step 3.2): R candidate --option fastest --title "<what the edit does>" --what '
-            f'"<why this option>"']
+            f'"<why this option>"',
+            *([f"{beyond}. Do it as a candidate of its own, or say in the reply that it is open"] if beyond else [])]
 
 
 LATENCY_NEXT_VERBS = ("begin", "measure", "candidate", "predict", "reject", "options", "exec", "pr")
@@ -15508,6 +15516,17 @@ def miss_code(why: str | None) -> str | None:
     return m[1] if m else None
 
 
+def beyond_fastest(a, st: State, folder: pathlib.Path | None = None) -> str:
+    """What the run's simulation says to read beside `fastest`: a key more of the slow runs share than it makes faster
+    (simulate.beyond_fastest). Empty when it says nothing, or its folder is gone."""
+    try:
+        folder = folder or workdir(a) / "simulations" / str(st["simulation_id"])
+        sim = json.loads((folder / "options.json").read_text())
+        return sim.get("beyond_fastest") or ""
+    except (OSError, ValueError, KeyError, AttributeError):
+        return ""
+
+
 def cmd_options(a) -> int:
     st = State.load(a.out)
     st.wf
@@ -15575,6 +15594,8 @@ def cmd_options(a) -> int:
     names = [r.get("option") or "?" for r in rows]
     print(f"# recorded {len(rows)} option{'s' if len(rows) != 1 else ''} from {a.simulation.name} "
           f"({', '.join(names)}), against replay {replay or '(none)'}.", file=sys.stderr)
+    if beyond := beyond_fastest(a, st, a.simulation):
+        print(f"# {beyond}.", file=sys.stderr)
     return 0
 
 
