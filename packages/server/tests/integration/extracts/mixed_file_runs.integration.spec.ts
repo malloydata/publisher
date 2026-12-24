@@ -435,7 +435,7 @@ describe.skipIf(!url)("an extract and a stored source in one file", () => {
       ]);
       const table = `lake.extracts."${(await buildOnce("duck_types")).extractAddress}__g1"`;
       const cut = await withLake((w) =>
-         w.runAndReadAll(`SELECT epoch_us(at)::VARCHAR AS us FROM ${table}`),
+         w.runAndReadAll(`SELECT epoch_us("at")::VARCHAR AS us FROM ${table}`),
       );
       expect(cut.getRowObjects()).toEqual([{ us: "1704164645123456" }]);
    });

@@ -20,82 +20,24 @@
 
 import { doubledQuoteString, quoteIdentifier } from "../core/quoting";
 import { STORAGE_DIALECT } from "./domain/dialect";
-import { type DuckdbType, parseDuckdbType } from "./domain/duckdb_type";
+import type { DuckdbType } from "./domain/duckdb_type";
+import {
+   changed,
+   holds,
+   storedText,
+   type UntypedAs,
+   untypedAs,
+   ZONED,
+   ZONED_NS,
+} from "./domain/ducklake_type";
 import { fromSubselect } from "./subselect";
 
-/** What a column of no type is stored as: `JSON` when a JSON reader found it null in every row. */
-export type UntypedAs = "INTEGER" | "JSON";
-
-/** A JSON reader, or a file DuckDB reads by its JSON extension. */
-const JSON_READ =
-   /\bread_(?:nd)?json(?:_auto)?\s*\(|\.(?:json|jsonl|ndjson)(?:\.\w+)?['"]/i;
-
-/**
- * What `sql`'s untyped columns are stored as. DuckDB does not say which part
- * of a query a `"NULL"` column comes from, so a query that reads a JSON file
- * has them all as `JSON`, a literal `NULL` beside the file included.
- */
-export function untypedAs(sql: string): UntypedAs {
-   return JSON_READ.test(sql) ? "JSON" : "INTEGER";
-}
-
-const ZONED_NS = "TIMESTAMPTZ_NS";
-const ZONED = "TIMESTAMP WITH TIME ZONE";
-
 const quoted = (name: string) => quoteIdentifier(name, STORAGE_DIALECT);
-
-/** Whether `t` is, or holds, a type named `name`. */
-function holds(t: DuckdbType, name: string): boolean {
-   switch (t.kind) {
-      case "named":
-         return t.name === name;
-      case "list":
-         return holds(t.element, name);
-      case "struct":
-         return t.fields.some((f) => holds(f.type, name));
-      case "opaque":
-         return (
-            t.map !== undefined &&
-            (holds(t.map.key, name) || holds(t.map.value, name))
-         );
-   }
-}
-
-function storedText(t: DuckdbType, untyped: UntypedAs): string {
-   switch (t.kind) {
-      case "named":
-         if (t.name === "NULL") return untyped;
-         return t.name === ZONED_NS ? ZONED : t.text;
-      case "list":
-         return `${storedText(t.element, untyped)}[${t.size ?? ""}]`;
-      case "struct":
-         return `STRUCT(${t.fields
-            .map((f) => `${quoted(f.name)} ${storedText(f.type, untyped)}`)
-            .join(", ")})`;
-      case "opaque":
-         return t.map
-            ? `MAP(${storedText(t.map.key, untyped)}, ${storedText(t.map.value, untyped)})`
-            : t.text;
-   }
-}
-
-/** `type` parsed, when it holds a type that is stored as another. */
-function changed(type: string): DuckdbType | undefined {
-   // Most columns: no parse.
-   if (!type.includes('"NULL"') && !type.includes(ZONED_NS)) return undefined;
-   let t: DuckdbType;
-   try {
-      t = parseDuckdbType(type);
-   } catch {
-      return undefined;
-   }
-   return holds(t, "NULL") || holds(t, ZONED_NS) ? t : undefined;
-}
 
 /** The type a column that `DESCRIBE` calls `type` is stored as. */
 export function ducklakeColumnType(type: string, untyped: UntypedAs): string {
    const t = changed(type);
-   return t ? storedText(t, untyped) : type;
+   return t ? storedText(t, untyped, quoted) : type;
 }
 
 /**
@@ -139,7 +81,7 @@ export function ducklakeColumnValue(
 ): string | undefined {
    const t = changed(type);
    return t
-      ? `CAST(${cutToMicroseconds(e, t)} AS ${storedText(t, untyped)})`
+      ? `CAST(${cutToMicroseconds(e, t)} AS ${storedText(t, untyped, quoted)})`
       : undefined;
 }
 

@@ -20,11 +20,8 @@ import {
    writeTableAs,
 } from "../admin/storage_table_load";
 import { changedColumns, widenedColumns } from "./domain/lossless_widening";
-import {
-   ducklakeColumnType,
-   selectAsStored,
-   untypedAs,
-} from "./ducklake_column_types";
+import { ducklakeColumnType, selectAsStored } from "./ducklake_column_types";
+import { untypedAs } from "./domain/ducklake_type";
 import { DatabaseTier } from "./run/database_build_strategy";
 import { warehouseDeltaTarget } from "./run/incremental_apply";
 import {

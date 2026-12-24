@@ -50,12 +50,12 @@ import {
    pinSessionToUTC,
    lostCreateRace,
    selectAsStored,
-   type UntypedAs,
    withIsolatedSession,
 } from "../materialization";
 import { quoteIdentifier } from "../core/quoting";
 import { errMessage } from "../../utils";
 import { STORAGE_DIALECT } from "../materialization/domain/dialect";
+import type { UntypedAs } from "../materialization/domain/ducklake_type";
 import { losslessWidening } from "../materialization/domain/lossless_widening";
 import { runSQLBounded } from "../core/bounded_sql";
 import {

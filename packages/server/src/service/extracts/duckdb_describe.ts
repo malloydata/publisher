@@ -43,7 +43,11 @@ import {
 } from "../materialization/domain/collation";
 import { doubledQuoteString, TablePath } from "../core/quoting";
 import { hasUrlScheme } from "../duckdb/duckdb_lockdown";
-import { catalogIO, type UntypedAs, untypedAs } from "../materialization";
+import { catalogIO } from "../materialization";
+import {
+   type UntypedAs,
+   untypedAs,
+} from "../materialization/domain/ducklake_type";
 import { assertSingleSelect, serializeSQL } from "../duckdb/single_select";
 import {
    type DescribeDeadline,

@@ -80,8 +80,6 @@ export {
    ducklakeColumnType,
    ducklakeColumnValue,
    selectAsStored,
-   type UntypedAs,
-   untypedAs,
 } from "./ducklake_column_types";
 export {
    readUpstreamSchemas,
