@@ -1906,7 +1906,16 @@ async function compileNotebookModel(
               ),
            ]
          : undefined,
-      authorSql: modelDef ? authorSqlInventory(modelDef) : undefined,
+      authorSql: modelDef
+         ? authorSqlInventory(
+              modelDef,
+              cells.map((cell) =>
+                 cell.type === "code"
+                    ? [cell.modelDef?.queryList, cell.query?.queryDef]
+                    : [],
+              ),
+           )
+         : undefined,
       physicalTableReads: modelDef ? physicalTableReads(modelDef) : undefined,
    };
 }

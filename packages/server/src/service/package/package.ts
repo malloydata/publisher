@@ -239,6 +239,7 @@ import {
 import type { AuthorSqlInventory } from "../model/author_sql_inventory";
 import {
    authorSqlRefusals,
+   type AuthorSqlWarning,
    duckDBInstanceId,
    sandboxedDuckDBOptions,
 } from "../duckdb/duckdb_lockdown";
@@ -4524,6 +4525,7 @@ export class Package implements LoadGatedPackage {
          ...this.inputContractWarnings(),
          ...this.physicalTableReadWarnings(),
          ...this.duckDBRegexWarnings(),
+         ...this.authorSqlWarnings,
          // The 404s a broken surface causes name models that are not broken.
          ...this.brokenSurfaceWarnings(),
          ...(this.surfaceWidenedWarning !== undefined
@@ -5162,15 +5164,36 @@ export class Package implements LoadGatedPackage {
     * Author SQL in this package's models that would not run read-only on a
     * DuckDB connection, one line per refusal (duckdb_lockdown.ts).
     */
-   public formatAuthorSqlRefusals(): Promise<string> {
-      return Package.authorSqlRefusalText(
+   public async formatAuthorSqlRefusals(): Promise<string> {
+      const warnings = new Map<string, ApiPackageWarning>();
+      const byUrl = this.modelPathsByImportUrl();
+      const refusals = await Package.authorSqlRefusalText(
          (connectionName) => this.getMalloyConnection(connectionName),
          [...this.models].map(([modelPath, model]) => [
             modelPath,
             model.authorSqlInventory(),
          ]),
+         (modelPath, { at, code, message }) => {
+            // An imported query is named in its own file, once.
+            const written = (at && byUrl.get(at.url)) ?? modelPath;
+            const line = at && this.models.get(written)?.fileLine(at);
+            const where =
+               line === undefined ? written : `${written}, line ${line}`;
+            const text = `${where}: ${message}`;
+            warnings.set(text, {
+               model: written,
+               code,
+               severity: "warn",
+               message: text,
+            });
+         },
       );
+      this.authorSqlWarnings = [...warnings.values()];
+      return refusals;
    }
+
+   /** What the last {@link formatAuthorSqlRefusals} let load with a warning. */
+   private authorSqlWarnings: ApiPackageWarning[] = [];
 
    /**
     * {@link formatAuthorSqlRefusals} over each model's author SQL inventory
@@ -5179,6 +5202,7 @@ export class Package implements LoadGatedPackage {
    private static async authorSqlRefusalText(
       connectionOf: (connectionName: string) => Promise<Connection>,
       authorSql: readonly (readonly [string, AuthorSqlInventory])[],
+      warn?: (modelPath: string, warning: AuthorSqlWarning) => void,
    ): Promise<string> {
       const lines: string[] = [];
       // A connection the model compiled against resolves; one that no longer
@@ -5209,6 +5233,7 @@ export class Package implements LoadGatedPackage {
                managedSchemas: schemasOf,
                extractScope,
                publisherSchemas,
+               warn: (warning) => warn?.(modelPath, warning),
             })),
          );
       }
