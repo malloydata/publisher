@@ -12938,6 +12938,8 @@ def cmd_undo(a) -> int:
     if oc:
         raise Refused(f"{oc[1]['id']} is still open, so its edit is not decided.",
                       "R measure --search or R decide decides it; R reject drops it. Then R undo")
+    # First the folder a stopped command still has to put back: paid later, that would bring the edit back.
+    pay_owed(a, st, "R undo")
     want, what = kept_tree(st)
     waiting = [c["id"] for _, c in kept_quality(st) if c.get("reconfirm") and not c.get("cand_tree")]
     if waiting and not want:

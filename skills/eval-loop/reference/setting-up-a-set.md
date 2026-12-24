@@ -221,8 +221,9 @@ eval.py verify --set <set>                 # free: re-derives every golden
 ```
 
 `verify` exits 0 when every golden re-derives, 1 when one drifted, and 3 when
-it could not check. Read 3 as "not run", never as a pass. With `--promote` and no truth package it exits 0
-when no golden is left provisional, and says how many rest on the published model alone.
+it could not check. Read 3 as "not run", never as a pass. With `--promote` it exits 3
+when it held back a golden it tried, and says which kind. With no truth package it exits 0 when it promoted
+them all, and says how many rest on the published model alone.
 
 ## 6. Turn provisional goldens into scorable ones
 

@@ -15460,6 +15460,56 @@ class ModelLeftAsItWasTest(ModelRepoBase, SearchFirstBase):
                 self.decide()
                 self.assertEqual(self.folder(), was)
 
+    def rejected_while_the_folder_is_owed(self, stopped):
+        """Reruns stopped with the folder still to put back, then R reject, R undo and R end: the edit stays out."""
+        self.R("candidate", "--targets", "q1", "--title", "one")
+        self.edit(self.BASE + self.FIRST)
+        self.checked()
+        self.fake.accept_rc = 4
+        self.sales.write_text(self.FIXED)
+        stopped()
+        self.assertTrue(self.state().get("owed"))
+        self.R("reject", "--reason", "other")
+        self.R("undo")
+        self.assertEqual(self.folder(), (self.BASE, self.FIXED))
+        self.R("end", "--status", "stopped", "--reason", "budget")
+        self.assertEqual(self.folder(), (self.BASE, self.FIXED))
+        self.assertIsNone(self.state().get("owed"))
+
+    def test_an_edit_undone_after_a_killed_rerun_stays_out_when_the_run_ends(self):
+        def killed():
+            pid, real, n = os.fork(), record.write_and_reload, []
+            if pid == 0:
+                def serve(*a, **kw):
+                    done = real(*a, **kw)
+                    n.append(1)
+                    if len(n) == 2:
+                        os.kill(os.getpid(), signal.SIGKILL)
+                    return done
+                try:
+                    with mock.patch.object(record, "write_and_reload", serve):
+                        self.R("decide")
+                finally:
+                    os._exit(1)
+            self.assertTrue(os.WIFSIGNALED(os.waitpid(pid, 0)[1]))
+        self.rejected_while_the_folder_is_owed(killed)
+
+    def test_an_edit_undone_after_the_server_failed_stays_out_when_the_run_ends(self):
+        def server_fails():
+            call, real, runs = record.call, record.write_and_reload, []
+
+            def answer(words, *a, **kw):
+                if words[:2] == ["EVAL", "run"]:
+                    runs.append(1)
+                    if len(runs) == 4:
+                        return 3, ""
+                return call(words, *a, **kw)
+            with mock.patch.object(record, "call", answer), mock.patch.object(
+                    record, "write_and_reload", lambda *a, **kw: len(runs) < 4 and real(*a, **kw)), \
+                    self.assertRaises(SystemExit):
+                self.R("decide")
+        self.rejected_while_the_folder_is_owed(server_fails)
+
     def test_a_reopened_edit_is_alone_in_the_folder_after_its_reruns(self):
         self.R("measure", "--search")
         wf = self.state()["workflow"]

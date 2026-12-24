@@ -967,12 +967,26 @@ class Promotion(PromoteBase):
         attested = self.case("q2", authority="attested_value")
         rc, said = self.exits(self.case(), attested)
         self.assertEqual(rc, verify_goldens.CANNOT_RUN, said)
-        self.assertIn("left 1 golden(s) provisional: q2", said)
+        self.assertIn("promoted 1 golden(s) and held back 1: provisional: q2", said)
         rc, said = self.exits(self.case(), {**attested, "qid": "sealed", "split": "holdout"})
         self.assertEqual(rc, verify_goldens.CANNOT_RUN)
         self.assertNotIn("sealed", said)
         self.verdict = "wrong"
         self.assertEqual(self.exits(self.case("q3"))[0], verify_goldens.CANNOT_RUN)
+
+    def test_a_promotion_that_held_one_golden_back_fails_and_says_which_kind(self):
+        import confirm_golden
+        for verdict in ("wrong", "cannot_tell"):
+            def agent(item, *a, **kw):
+                got = self.agent(item, *a, **kw)
+                if item["question"] == "the other":
+                    got["reply"] = {**got["reply"], "verdict": verdict, "missing": "a field"}
+                return got
+            with self.subTest(verdict), unittest.mock.patch.object(confirm_golden, "ask_agent", agent):
+                rc, said = self.exits(self.case(f"a-{verdict}"), {**self.case(f"b-{verdict}"), "question": "the other"})
+                self.assertEqual(rc, verify_goldens.CANNOT_RUN, said)
+                self.assertIn(f"promoted 1 golden(s) and held back 1: {verdict}: b-{verdict}", said)
+        self.assertEqual(self.exits(self.case("c"), self.case("d"))[0], 0)
 
     def test_with_raw_data_the_label_says_both(self):
         self.raw = [{"x": 42}]

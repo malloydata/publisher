@@ -12,4 +12,4 @@ Eval skills: a better description is judged by answers, an edit can be undone on
 
 **`derive_keys.py` tells the agent that writes a golden what was sent with the question**: its `givens` and the questions asked before it. `--rewrite` also writes the first golden of a question that has none, under the id and split it has. The fields you said that question needs are kept. The agent reads a copy of the model's files and the data they name, not the rest of the package folder.
 
-**`verify_goldens.py --promote` exits 0 on a set with no truth package** when it left no golden provisional, and says how many rest on the published model alone. It exited 3. A question with no golden field no longer stops `R measure`.
+**`verify_goldens.py --promote` exits 0 on a set with no truth package** when it promoted every golden it tried, and says how many rest on the published model alone. It exited 3. It exits 3 when it held back any golden it tried, with a truth package too, and says why: judged wrong, cannot tell, and so on. A question with no golden field no longer stops `R measure`.
