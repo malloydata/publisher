@@ -34,6 +34,11 @@ Example defaults a consumer depends on: `strictPublish` is `true` (a publish who
 error is refused, with every finding), in `src/settings/registry/server.ts`. A publish that carries
 a `contractLocation` is not strict unless it says `strict=true`.
 
+A consumer that reconciles versions compares `contentHash` on a version's `GET /status` entry with
+`PackageVersion.contentHash`, so its meaning is contract too: for a loaded version it is the hash of
+the copy in memory, never of the version row when the two differ (`contentHashField` in
+`src/service/environment/environment.ts`, pinned by `src/service/package/status_per_version.spec.ts`).
+
 ## Message texts a consumer may classify
 
 Prefer `reason` over text: it is the stable discriminator. Some failures still carry no reason, and a

@@ -8360,6 +8360,18 @@ components:
         archived:
           type: boolean
           description: For a version, whether it is archived. Absent otherwise.
+        contentHash:
+          type: string
+          readOnly: true
+          description: >-
+            For a version. SHA-256 (hex) over the version's files, as
+            `PackageVersion.contentHash`. For a loaded version, of the copy in
+            memory; for one that is not loaded, of the version as published. It
+            tells two contents of one version number apart, as after a version
+            was deleted and published again. Absent for a version still being
+            published and for a package without versions. Not
+            `sourceContentSha`, a different value that covers only the files a
+            load serves: never compare the two.
         notLoadedReason:
           $ref: "#/components/schemas/VersionNotLoadedReason"
         notLoadedMessage:
@@ -8619,20 +8631,32 @@ components:
             in memory. A published version that is not loaded (an archived one, or
             one not loaded since the server started) is still held, so it is still
             listed, with `loaded: false` and only its `resource`, name, version,
-            `latestVersion`, `archived`, `status`, `notLoadedReason` and
-            `notLoadedMessage`. It loads when a request that needs its compiled
-            copy (a query, say) next names it, as `notLoadedReason` says;
+            `latestVersion`, `archived`, `contentHash`, `status`,
+            `notLoadedReason` and `notLoadedMessage`. It loads when a request
+            that needs its compiled copy (a query, say) next names it, as `notLoadedReason` says;
             reading the version's own resource does not load it. A version
             listed with `loaded: false` and `archived: false` is held, not
             lost, and needs no placement again. A new version still being
             published (one this server does not hold yet) is listed only under
             `includeLoading`, with `loaded: false`, no `archived`, no
-            `notLoadedReason`, and `status.loading`.
+            `contentHash`, no `notLoadedReason`, and `status.loading`.
         archived:
           type: boolean
           description: >-
             Set only on a version's entry, except one still being published:
             whether the version is archived.
+        contentHash:
+          type: string
+          readOnly: true
+          description: >-
+            Set only on a version's entry. SHA-256 (hex) over the version's files, as
+            `PackageVersion.contentHash`. For a loaded version, of the copy in
+            memory; for one that is not loaded, of the version as published. It
+            tells two contents of one version number apart, as after a version
+            was deleted and published again. Absent for a version still being
+            published and for a package without versions. Not
+            `sourceContentSha`, a different value that covers only the files a
+            load serves: never compare the two.
         notLoadedReason:
           $ref: "#/components/schemas/VersionNotLoadedReason"
         notLoadedMessage:
@@ -8647,7 +8671,7 @@ components:
             Present only when building this entry threw: the error. The entry
             then carries its name, `resource` and `status`, and, for a
             version, what its row gives (`versionId`, `latestVersion`,
-            `archived`, `loaded`, `notLoadedReason`), but none of its
+            `archived`, `contentHash`, `loaded`, `notLoadedReason`), but none of its
             binding fields, so a host reads the package or version as
             present, with its binding unknown, rather than as gone. The
             server log has the detail.
