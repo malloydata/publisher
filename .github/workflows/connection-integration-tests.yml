@@ -449,6 +449,16 @@ jobs:
           cd packages/server
           bun test --timeout 120000 ./src/service/connections/ducklake_init_race.spec.ts
 
+      # The format of a DuckLake catalog Publisher creates, and of one that
+      # exists, on this job's Postgres. Skipped everywhere this variable is not
+      # set.
+      - name: Run DuckLake catalog-format test
+        env:
+          PUBLISHER_TEST_POSTGRES_URL: "postgresql://postgres:postgres@localhost:5432/malloy_test"
+        run: |
+          cd packages/server
+          bun test --timeout 120000 ./src/service/connections/ducklake_catalog_format_postgres.spec.ts
+
       # Overlapping first lookups of one DuckLake storage destination with an
       # S3 secret, on this job's Postgres: the catalog stays attached, and a
       # locked instance that lost it reopens. Skipped everywhere this variable

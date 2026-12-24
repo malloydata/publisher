@@ -187,7 +187,7 @@ describe("the type names", () => {
       );
       expect(refusal).toBeInstanceOf(UnsupportedCatalogFormatError);
       expect(refusal!.message).toBe(
-         "The DuckLake catalog is format 1.0, which does not support the TIMESTAMPTZ_NS type, so nothing was written. Cast the TIMESTAMPTZ_NS column to a type the catalog holds.",
+         "The DuckLake catalog is format 1.0, which does not support the TIMESTAMPTZ_NS type, so nothing was written. Cast the TIMESTAMPTZ_NS column to a type the catalog holds. An existing catalog keeps its format: `ducklake.newCatalogFormat` sets that of a new one only.",
       );
       expect(catalogFormatRefusal(new Error("IO Error: x"))).toBeUndefined();
    });

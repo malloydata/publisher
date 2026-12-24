@@ -238,6 +238,7 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       assertDuckDBResourceConfig();
       return getDuckLakeTargetFileSizeBytes();
    },
+   "ducklake.newCatalogFormat": () => settings.get("ducklake.newCatalogFormat"),
    "duckdb.storageReadStats": () => settings.get("duckdb.storageReadStats"),
    "duckdb.streamStallTimeoutMs": () =>
       settings.get("duckdb.streamStallTimeoutMs"),

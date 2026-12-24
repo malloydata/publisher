@@ -792,10 +792,23 @@ supported range, and a migration pointer — instead of an opaque engine failure
 written at an older format, migrate it to a supported format with the DuckLake tooling first (see the
 [DuckLake docs](https://ducklake.select/docs)); Publisher will not migrate it for you.
 
+### The format of a catalog Publisher creates
+
+DuckDB 2.0's DuckLake creates format 1.1, which a server on DuckDB 1.5 (0.29.x and older) cannot attach, so
+Publisher creates its catalogs in format **1.0**, which both read and write.
+`PUBLISHER_DUCKLAKE_NEW_CATALOG_FORMAT=1.1` (`ducklake.newCatalogFormat`) chooses 1.1: set it only once you
+will not roll back to 0.29.x.
+
+It holds for each catalog Publisher creates: at the first read-write attach of a storage destination or a
+`readOnly: false` connection that has a `bucketUrl`, and at the admin API's `POST /catalogs`. A catalog that
+exists keeps its format, whatever the setting says. It is passed on that one `ATTACH` (`DUCKLAKE_VERSION`),
+so an `ATTACH` in SQL of your own keeps DuckLake's default, 1.1; add `DUCKLAKE_VERSION '1.0'` to it if a
+server on 0.29.x must read that catalog.
+
 ### What a 1.0 catalog does not hold
 
-DuckDB 2.0's DuckLake writes formats 1.0 and 1.1. A catalog of format 1.0, which is every catalog a server
-on DuckDB 1.5 made, keeps its format, and takes less than a 1.1 one:
+A format 1.0 catalog, which is what a server on DuckDB 1.5 made and what Publisher makes by default, takes
+less than a 1.1 one:
 
 - **Two column types.** An untyped `NULL` (alone, in a list, a struct or a map, or as an empty list) and a
   Parquet file's nanosecond UTC timestamp have types of their own in DuckDB 2.0. Publisher's builds,
@@ -810,7 +823,8 @@ on DuckDB 1.5 made, keeps its format, and takes less than a 1.1 one:
   are refused, where DuckDB 1.5 took both.
 
 A write the format refuses anyway fails with `The DuckLake catalog is format 1.0, which does not support …`
-and writes nothing: cast the column to a type the catalog holds.
+and writes nothing: cast the column to a type the catalog holds. `PUBLISHER_DUCKLAKE_NEW_CATALOG_FORMAT`
+does not help there, since it sets the format of new catalogs only.
 
 ## DuckDB extension provisioning
 

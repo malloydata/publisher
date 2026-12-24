@@ -2646,6 +2646,24 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_DUCKLAKE_TARGET_FILE_SIZE_BYTES"),
       },
    ],
+   "ducklake.newCatalogFormat": [
+      { name: "unset", expect: value("1.0") },
+      {
+         name: "PUBLISHER_DUCKLAKE_NEW_CATALOG_FORMAT",
+         env: { PUBLISHER_DUCKLAKE_NEW_CATALOG_FORMAT: "1.1" },
+         expect: value("1.1"),
+      },
+      {
+         name: "blank",
+         env: { PUBLISHER_DUCKLAKE_NEW_CATALOG_FORMAT: "" },
+         expect: value("1.0"),
+      },
+      {
+         name: "an unknown format",
+         env: { PUBLISHER_DUCKLAKE_NEW_CATALOG_FORMAT: "2.0" },
+         expect: fails("PUBLISHER_DUCKLAKE_NEW_CATALOG_FORMAT"),
+      },
+   ],
    "duckdb.storageReadStats": [
       { name: "unset", expect: value(true) },
       {

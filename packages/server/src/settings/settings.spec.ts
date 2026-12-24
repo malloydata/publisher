@@ -140,6 +140,7 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "store.secretsKeyPrevious": "PUBLISHER_STORE_SECRETS_KEY_PREVIOUS",
    "ducklake.rowGroupSizeBytes": "PUBLISHER_DUCKLAKE_ROW_GROUP_SIZE_BYTES",
    "ducklake.targetFileSizeBytes": "PUBLISHER_DUCKLAKE_TARGET_FILE_SIZE_BYTES",
+   "ducklake.newCatalogFormat": "PUBLISHER_DUCKLAKE_NEW_CATALOG_FORMAT",
    "duckdb.storageReadStats": "PUBLISHER_DUCKDB_STORAGE_READ_STATS",
    "duckdb.streamStallTimeoutMs": "PUBLISHER_DUCKDB_STREAM_STALL_TIMEOUT_MS",
    "materialize.simulate": "PUBLISHER_MATERIALIZE_SIMULATE",

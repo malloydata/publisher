@@ -2468,9 +2468,8 @@ export function catalogFormatRefusal(
    const type = /^the (.+) type$/.exec(what)?.[1];
    return new UnsupportedCatalogFormatError(
       `The DuckLake catalog is format ${format}, which does not support ${what}, so nothing was written. ` +
-         (type
-            ? `Cast the ${type} column to a type the catalog holds.`
-            : "Publisher never changes a catalog's format."),
+         (type ? `Cast the ${type} column to a type the catalog holds. ` : "") +
+         "An existing catalog keeps its format: `ducklake.newCatalogFormat` sets that of a new one only.",
    );
 }
 

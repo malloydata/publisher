@@ -227,6 +227,14 @@ export const storage = [
       aliases: { env: ["PUBLISHER_DUCKLAKE_TARGET_FILE_SIZE_BYTES"] },
    }),
    setting({
+      key: "ducklake.newCatalogFormat",
+      type: oneOf(["1.0", "1.1"]),
+      default: "1.0",
+      description:
+         "The DuckLake format of a catalog Publisher creates: 1.0 or 1.1. An existing catalog keeps its own.",
+      notes: "The format of a DuckLake catalog that Publisher **creates**: at a storage destination's or a read-write `ducklake` connection's first attach, and at the admin API's `POST /catalogs`. A server on 0.29.x or older cannot attach a `1.1` catalog, so choose `1.1` only once you will not roll back past 0.30.0. A `1.0` catalog takes fewer column types: see [ducklake.md](ducklake.md#what-a-10-catalog-does-not-hold). An existing catalog keeps its format whatever this says, and an `ATTACH` in SQL of your own is not affected. Any other value fails startup.",
+   }),
+   setting({
       key: "store.onUnusable",
       type: oneOf(["refuse", "recreate"]),
       default: "refuse",
