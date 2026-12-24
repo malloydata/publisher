@@ -38,6 +38,7 @@ import { governanceRouteOf } from "../../core/annotations/annotation_reader";
 import { noteSource } from "../text/field_notes";
 import type { MaterializeReadTimeTerm } from "../domain/read_time_terms";
 import { storedMalloyType } from "../stored_column_types";
+import type { CutZone } from "./cut_zones";
 
 export { storedMalloyType };
 import {
@@ -263,6 +264,10 @@ export interface PairReroot {
     * at build (so a query that sets a timezone over them is answered live).
     */
    childStoredDimensions: readonly string[];
+   /** The child fields left out of the records: only a query reading one answers live. */
+   leftOut?: string[];
+   /** The child fields cut in the joined source's own query. */
+   joinedTruncations?: JoinedTruncations[];
    /**
     * For a path of more than one hop (`items.options`): each join past the
     * first, in order, with its joined source's stored fields, each a record
@@ -356,6 +361,17 @@ export interface PairBlockReroot {
  * child columns.
  */
 export type JoinedColumn = ServedColumn & { column: string };
+
+/**
+ * Stored timestamp truncations a joined source's own query cut, by name, and
+ * the one zone it cut them in; `cutIn` undefined when no one zone is known.
+ * Each is restated over its stored value, so a query reads one only where it
+ * is truncated again in that zone.
+ */
+export interface JoinedTruncations {
+   names: readonly string[];
+   cutIn: CutZone;
+}
 
 /**
  * An inlined join_one in the served copy. Its definition is taken out of the
