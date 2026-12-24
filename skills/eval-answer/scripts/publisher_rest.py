@@ -493,6 +493,14 @@ def materialization_state(base: str, environment: str, package: str,
             ssb = st.get("storageServeBindings")
             if isinstance(ssb, list):
                 out["storageServeBindings"] = len(ssb)
+            if st.get("boundManifestDigest"):
+                out["boundManifestDigest"] = st["boundManifestDigest"]
+            bound = [i for i in (st.get("materializationSummary") or {}).get("items") or [] if i.get("state") == "bound"]
+            if bound:
+                # Each bound table with when it was built, so a table built again in place is told from the one before.
+                out["boundTables"] = {str(i.get("sourceID") or i.get("name")): [
+                    next((f.get("value") for f in i.get("facts") or [] if f.get("fact") == k), None)
+                    for k in ("table", "builtAt")] for i in bound}
             digest = st.get("materializationDigest")
             if isinstance(digest, dict) and digest.get("mode"):
                 # `simulated` on a server simulating materialization.
@@ -703,6 +711,30 @@ def model_paths(base: str, environment: str, package: str,
             f"{urllib.parse.quote(package)}/models")
     return [m["path"] for m in get_json(base, root + _model_query(version, hidden)) or []
             if isinstance(m, dict) and m.get("path")]
+
+
+def report_paths(base: str, environment: str, package: str, version: str | None = None) -> list[str] | None:
+    """The path of every report a Publisher serves for a package. A report with layout="linear" answers queries
+    at its own path, and model_paths leaves it out. None on a server without the route (HTTP 404, 405
+    or 501). Any other failure raises: it says nothing about which reports there are."""
+    try:
+        got = get_json(base, f"api/v0/environments/{urllib.parse.quote(environment)}/packages/"
+                             f"{urllib.parse.quote(package)}/reports{version_query(version)}")
+    except urllib.error.HTTPError as e:
+        if e.code in (404, 405, 501):
+            return None
+        raise
+    return [r["path"] for r in got or [] if isinstance(r, dict) and r.get("path")]
+
+
+def skill_sets(base: str, environment: str, package: str) -> dict[str, str] | None:
+    """Each skill set a Publisher serves of a package, with the hash of its files. None when it does not say."""
+    try:
+        return {x["name"]: str(x.get("digest")) for x in get_json(
+            base, f"api/v0/environments/{urllib.parse.quote(environment)}/packages/"
+                  f"{urllib.parse.quote(package)}/skill-sets") or []}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def package_models(base: str, environment: str, package: str,

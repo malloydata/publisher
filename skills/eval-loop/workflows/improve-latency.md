@@ -34,9 +34,9 @@ simulated time as a table's.
    replay the unchanged model twice as in `measure-latency` (`R measure`,
    `R measure`): the second is the base, and each query's noise counts
    every such replay (`../reference/latency-concepts.md`, "The band, the
-   floor and the noise"). Whether to ask before replaying is
-   `measure-latency.md`'s rule ("A replay costs warehouse time"); count the
-   `--count-rows` queries with the replays. When the
+   floor and the noise"). Whether to ask before replaying, and how to make a
+   replay cheaper, is `measure-latency.md`'s rule ("A replay costs warehouse
+   time"); count the `--count-rows` queries with the replays. When the
    workload is too costly to replay twice again, two replays of the same
    model from an earlier workflow run can stand in: `R candidate ...
    --baseline-replay <first>,<second>` (oldest first, the last is the
@@ -78,6 +78,11 @@ simulated time as a table's.
         extract is `#(extract) into="<managed connection>.<name>"` on a
         source written as a query (that skill's `reference/serving.md`;
         simulate prints the line). Never write `storage=`.
+      - Where a table's name needs a dataset (BigQuery), each `#(materialize)`
+        takes `name="<dataset>.<table>"`, with a dataset that exists. A
+        `#(rollup)` uses the dataset of its source's `#(materialize)` and
+        needs a `name=` of its own only when that names none. With no dataset
+        the dry run refuses the table (`needs_qualified_name`).
       - Every table annotation the edit writes (`#(materialize)`,
         `#(rollup)`, `#(extract)`) takes `freshness.window`, from
         `[performance] freshness_hours` (`"24h"`, or `"1h"`). A

@@ -42,6 +42,10 @@ understate what users feel under load; say so when it matters.
 **A replay costs warehouse time.** Before replaying against a production
 warehouse, tell the person how many queries will run and ask, unless
 `eval.toml` records their yes (`[performance] replay_approved = true`).
+To make it cheaper, time fewer queries, never fewer times each: keep
+`repeats` at 3 or more. One time per query is too noisy to compare models:
+two replays of one unchanged model gave a p95 of 4,954 ms with one time per
+query and 2,681 ms with three.
 
 **Label each number by what answered it** (`servedFrom` and its path): `live`,
 the table, or `unknown` when the server sent no path report, never `live` by
@@ -58,6 +62,10 @@ can build and confirm a candidate here (`../reference/optimizing-locally.md`,
 3. `R measure [--workload <file>]`. To confirm a published candidate, `R
    measure --confirm <candidate>`: it compares with the candidate's baseline
    and decides by the latency keep rule (`../reference/latency-concepts.md`).
+   - Stopped by a time limit: run the same command again, as often as it
+     takes. It goes on from the queries already timed, and a query that needs
+     longer than one command gets is recorded as not measured, never as
+     failed.
    - A query whose source's row count moved between the replays is set
      aside. To settle it, replay the baseline and the candidate together,
      right after a refresh.

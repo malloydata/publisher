@@ -646,6 +646,15 @@ def batch_names_run(f: pathlib.Path, run_id: str) -> bool:
         return any(r.get("run_id") == run_id for r in csv.DictReader(fh))
 
 
+def end_interrupted(a, st: State, steps: list[dict], at: str | None) -> None:
+    """End each step of `steps` (one run's) that was killed before it could: stopped, at `at`."""
+    ended = {r["seq"] for r in steps if r["event"] != "started"}
+    for r in steps:
+        if r["seq"] not in ended:
+            write_step(a, st, int(r["seq"]), "ended", r["task"], command=True, status="stopped",
+                       reason="interrupted", run_id=r["run_id"], label=r["label"], at=at)
+
+
 def set_aside_unfinished(a, st: State, run: pathlib.Path, asked: int = 0) -> None:
     """Move a run that ended incomplete or aborted out of runs/, so the next
     R measure runs it again under the same label instead of re-reading it.
@@ -692,7 +701,6 @@ def set_aside_unfinished(a, st: State, run: pathlib.Path, asked: int = 0) -> Non
                       "new run does not write again would read as the new run's.",
                       "R check --abandon drops this check; the next R measure measures under new labels")
     steps = record_io.read_rows(out, "step", workflow_run_id=st.wf, run_id=run.name)
-    ended = {r["seq"] for r in steps if r["event"] != "started"}
     last = datetime.datetime.fromtimestamp(max(f.stat().st_mtime for f in run.rglob("*") if f.is_file()),
                                            datetime.timezone.utc).isoformat(timespec="seconds")
     aside = workdir(a) / "set-aside"
@@ -701,10 +709,7 @@ def set_aside_unfinished(a, st: State, run: pathlib.Path, asked: int = 0) -> Non
     while (aside / f"{run.name}-{k}").exists():
         k += 1
     run.rename(aside / f"{run.name}-{k}")
-    for r in steps:
-        if r["seq"] not in ended:
-            write_step(a, st, int(r["seq"]), "ended", r["task"], command=True, status="stopped",
-                       reason="interrupted", run_id=run.name, label=r["label"], at=last)
+    end_interrupted(a, st, steps, last)
     print(f"# {run.name} was {status!r}: moved to {aside / f'{run.name}-{k}'} and run again.",
           file=sys.stderr)
 
@@ -4234,6 +4239,68 @@ def served_against_disk(base: str, env: str, target: str, repo: pathlib.Path) ->
                    if p not in shown and not domains.ARTIFACT.search(text.decode("utf-8", "replace"))))
 
 
+def package_texts(base: str, env: str, target: str, reports: list[str], models: dict[str, str] | None = None,
+                  hidden: bool = False) -> dict[str, str]:
+    """The text of every file a server answers queries at: its models (`models`, when read already) and its
+    `reports`, which the model list leaves out. "" for one it withholds or does not give (a legacy notebook)."""
+    if models is None:
+        models = publisher_rest.package_models(base, env, target, hidden=hidden)
+    out = dict(models)
+    for path in reports:
+        if path not in out:
+            try:
+                out.update(publisher_rest.package_models(base, env, target, [path], hidden=hidden))
+            except urllib.error.HTTPError as exc:
+                if exc.code >= 500:
+                    raise
+                out[path] = ""
+    return out
+
+
+def only_described(sides: list[tuple[str, str]], target: str, reports: list[list[str] | None],
+                   texts: list[dict[str, str]], differ: list[str], own: Callable[[str], bool]) -> list[str] | None:
+    """The files that differ between the served package and the published one, when descriptions are all that differs
+    in them (propose_rules.only_describes). None when more differs. `sides` are the two servers with their
+    environments, the served one first, and `reports` and `texts` (package_texts) are what each gave. `differ` are the
+    files seen to differ so far: none when only the two content hashes do. `own` says whether a file is the model's:
+    the hash covers skills and .malloy files under evals/ too, and neither changes a query's time. Refused when it
+    cannot be told, because a server does not show every file."""
+    def describes(now_: dict[str, str], was: dict[str, str], paths: list[str]) -> bool:
+        return propose_rules.only_describes((p, was.get(p) or None, now_.get(p) or None) for p in paths)
+
+    def cannot_tell(why: str, show: str = "") -> Refused:
+        seen = (f"whether only descriptions differ ({', '.join(differ)})" if differ else
+                "what differs, a hidden model file, a skill or a file under evals/,")
+        return Refused(f"the served {target} is not its published version, and {seen} cannot be told: {why}.",
+                       "publish the draft, so both servers serve the same files, or put the published files back, then "
+                       "measure" + show)
+    shown = [p for p in differ if all(x.get(p) != "" for x in texts)]
+    if shown and not describes(*texts, shown):
+        return None
+    if None in reports and reports != [None, None]:
+        raise cannot_tell(f"{sides[reports.index(None)][0]} does not list a package's reports, as the other server "
+                          f"does, so a report that differs cannot be seen", ". Or run the same release on both servers")
+    try:
+        surfaces = [publisher_rest.get_json(b, f"api/v0/environments/{urllib.parse.quote(e)}/packages/"
+                                               f"{urllib.parse.quote(target)}").get("explores") or [] for b, e in sides]
+    except (OSError, ValueError, AttributeError) as exc:
+        raise cannot_tell(f"a server does not say which files the package hides ({exc})") from None
+    if any(x != ["index.malloy"] for x in surfaces if x):
+        raise cannot_tell("its publisher.json has `explores`, which hides files that may differ in more")
+    if any(surfaces) or any("index.malloy" in x for x in texts):
+        try:
+            texts = [package_texts(b, e, target, r or [], hidden=True) for (b, e), r in zip(sides, reports)]
+        except (OSError, ValueError) as exc:
+            raise cannot_tell(f"its index.malloy hides files that may differ in more, and a server does not show "
+                              f"them ({exc})", ". Where you start both servers yourself, "
+                              "PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES=true shows them") from None
+    every = sorted(p for p in {*texts[0], *texts[1]} if own(p) and texts[0].get(p) != texts[1].get(p))
+    withheld = sorted(p for p in {*texts[0], *texts[1]} if own(p) and "" in (texts[0].get(p), texts[1].get(p)))
+    if withheld:
+        raise cannot_tell(f"a server does not show the text of {some_paths(withheld)}")
+    return every if not every or describes(*texts, every) else None
+
+
 def served_guards(a, st: State, role: str) -> None:
     """Before every measurement, from what the model server serves:
 
@@ -4245,7 +4312,9 @@ def served_guards(a, st: State, role: str) -> None:
     3. for a baseline or confirm run, when the set's eval.toml has a
        [published] section, the served models equal the published version's.
        A host may hand a run an open draft of the package, so an unmerged
-       edit can be on the draft before this run made one.
+       edit can be on the draft before this run made one. The same content hash settles it.
+       A latency run goes on when only descriptions differ (only_described), or a skill or a
+       file under evals/, and its replay records them.
 
     Before those, the server must serve the model's files as they are on disk,
     and hold one load of them (files_served).
@@ -4294,20 +4363,54 @@ def served_guards(a, st: State, role: str) -> None:
               file=sys.stderr)
         return
     cenv = cfg.get("published", "environment") or env
+    sides = [(base, env), (data_url, cenv)]
+    hashes = [(identity_or_none(*side, target) or {}).get("sourceContentSha") for side in sides]
+    matches = f"# the served {target} matches its published version"
+    if None not in hashes and hashes[0] == hashes[1]:  # one package, whatever each server lists of it
+        print(matches, file=sys.stderr)
+        return
+    # A replay times the queries of reports too, so for one their text is compared as well. Not a file that is not the
+    # model's own: no query of the app reads it.
+    latency = "latency" in TASK_KIND.get(st.task(), "")
+    root, reports = model_repo(a) or a.set_dir, [None, None]
+    own = lambda p: not latency or config.is_model_file(root, p)  # noqa: E731
     try:
-        published = publisher_rest.package_models(data_url, cenv, target)
+        texts = [models, publisher_rest.package_models(data_url, cenv, target)]
+        if latency:
+            reports = [publisher_rest.report_paths(*side, target) for side in sides]
+            if None not in reports:
+                texts = [package_texts(*side, target, r, x) for side, r, x in zip(sides, reports, texts)]
     except (OSError, ValueError) as exc:
-        raise Refused(f"cannot read {target}'s published models from {data_url} ({exc}).",
+        raise Refused(f"cannot compare {target} with its published version at {data_url} ({exc}).",
                       "check [published] publisher and environment in eval.toml, and export "
                       "EVAL_PUBLISHER_TOKEN if that server needs one (your host's setup says how), then measure")
-    sha = lambda t: hashlib.sha256(t.encode()).hexdigest()  # noqa: E731
-    differ = sorted(p for p in set(published) | set(models) if sha(published.get(p, "\0")) != sha(models.get(p, "\0")))
+    differ = sorted(p for p in {*texts[0], *texts[1]} if own(p) and texts[0].get(p) != texts[1].get(p))
+    if latency and (differ or None not in hashes):
+        try:
+            a.described = only_described(sides, target, reports, texts, differ, own)
+        except Refused:
+            # Nothing seen of the model differs, and a skill set does: that is why the hashes do.
+            skills = [publisher_rest.skill_sets(*side, target) for side in sides]
+            if differ or None in skills or skills[0] == skills[1]:
+                raise
+            a.described = sorted(f"skill set {n}" for n in {*skills[0], *skills[1]} if skills[0].get(n) != skills[1].get(n))
+            print(f"# the served {target} differs from its published version in {', '.join(a.described)}, which "
+                  f"changes no query's time. A server also hides model files, and those were not compared. The "
+                  f"replay's run.json records both", file=sys.stderr)
+            a.described.append("hidden model files, not compared")
+            return
+        if a.described:
+            print(f"# the served {target} differs from its published version only in descriptions, which change no "
+                  f"query's time: {', '.join(a.described)}. The replay's run.json records it", file=sys.stderr)
+            return
+        differ = differ or (["files its published surface hides"] if a.described is None else [])
     if differ:
         raise Refused(f"the served {target} is not its published version: {', '.join(differ)} differ. A chat "
                       f"takes over any open draft, so these may be someone else's unmerged edits.",
                       "put back the published text of those files and reload; or, if they are this run's "
                       "edit, open a candidate for them (R candidate) and measure it as one")
-    print(f"# the served {target} matches its published version", file=sys.stderr)
+    print(matches + (" in every model file: a skill or a file under evals/ differs, which changes no query's time"
+                     if latency and None not in hashes else ""), file=sys.stderr)
 
 
 # ---------------------------------------------------------------- measure
@@ -6863,6 +6966,10 @@ def latency_steps(a, st: State) -> list[str]:
     candidate ends the loop: calibrate, propose it (step 4), then R end with
     no reason. `R end --reason nothing_to_do` is for a run whose fastest
     option is the model as it is."""
+    begun = (st.get("replaying") or {}).get("label")
+    if begun and (run_part_done(run_dir(a, begun)) or run_part_done(run_dir(a, f"{begun}b"))):
+        return [f"{begun} has not ended: when nothing is running it, the same R measure command again goes on from the "
+                f"timings it kept"]
     # The newest replay did not finish: it is no base and no number to report.
     undone = (st.get("incomplete_replays") or [None])[-1]
     undone = undone if undone and undone == latency_label(st.wf, int(st.get("replay_n") or 0)) else None
@@ -8454,6 +8561,44 @@ def stored_pin(a, cid: str) -> dict:
     return candidate_pin(c, target)
 
 
+def replay_label(a, st: State, role: str, cid: str, workload, extra: list[str]) -> str:
+    """The name of the replay this command makes. The one an earlier command began and never recorded (a host's time
+    limit killed it), when this command asks for the same: query_replay then goes on from the timings it kept, or
+    says why it cannot. Otherwise a new one."""
+    asked = json.loads(json.dumps([role, cid, str(workload), extra, *(getattr(a, k, None) for k in (
+        "rewritten", "candidate_package", "candidate_version", "baseline_package", "baseline_version"))], default=str))
+    begun = st.get("replaying") or {}
+    if begun.get("asked") != asked:
+        begun = st["replaying"] = {"label": latency_label(st.wf, st.take("replay_n")), "asked": asked}
+    return begun["label"]
+
+
+def replay_command(a, st: State, words: list[str], label: str, said: str) -> tuple[int, int, bool]:
+    """Run one replay; its exit code, its step, and whether it wrote its run.json. One that is there and was not
+    written again is an earlier command's, which query_replay refused to use: no result of this one.
+    query_replay finds what an earlier command left under the label, a replay stopped part way or one that ended, and uses its timings or times every query again (its `unusable`).
+    R asks for it each time and judges nothing itself. replay_recorded ends that."""
+    run = run_dir(a, label)
+    files = [f for f in run.iterdir() if f.is_file()] if run.is_dir() else []
+    end_interrupted(a, st, record_io.read_rows(pathlib.Path(a.out), "step", workflow_run_id=st.wf, run_id=label),
+                    file_time(max(files, key=lambda f: f.stat().st_mtime)) if files else None)
+
+    def written() -> int | None:
+        return (run / "run.json").stat().st_mtime_ns if (run / "run.json").is_file() else None
+
+    was = written()
+    rc, _, seq = command_step(a, st, [*words, "--until-recorded"], run_id=label, label=said)
+    return rc, seq, written() not in (None, was)
+
+
+def replay_recorded(a, st: State, *labels: str) -> None:
+    """The replay the last command began is recorded: the next command makes one of its own."""
+    st.pop("replaying", None)
+    st.save()
+    for label in labels:
+        (run_dir(a, label) / "timings.jsonl").unlink(missing_ok=True)
+
+
 def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: list[str]) -> int:
     if a.quick or a.slice:
         raise Refused("--quick and --slice are for quality runs.", "drop them")
@@ -8483,7 +8628,7 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
                       '--workload <file>')
     if role == "baseline" and st.task() == "improve-latency":
         kept_model_guard(a, st)
-    label = latency_label(st.wf, st.take("replay_n"))
+    label = replay_label(a, st, role, cid, workload, extra)
     base = None
     if role == "confirm":
         if mine and mine.get("option"):
@@ -8532,14 +8677,16 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
              # noise (decision_line): the replay leaves its own out.
              *(["--no-tally"] if role == "confirm" else []),
              *(["--rewritten", a.rewritten] if getattr(a, "rewritten", None) and base else []),
+             # What served_guards compared is the target, not a candidate's own package.
+             *([] if served else [w for p in getattr(a, "described", None) or [] for w in ("--only-described", p)]),
              *extra, *served]
     st.save()
-    rc, _, seq = command_step(a, st, words, run_id=label, label={
+    rc, seq, written = replay_command(a, st, words, label, {
         "baseline": "Baseline replay", "confirm": f"After: candidate {cand} built and replayed"}.get(role, "Replay"))
     run = run_dir(a, label)
     if rc == 3:
         return 3
-    if not (run / "run.json").is_file():
+    if not written:
         st.save()
         return rc or 1
     base_name = pathlib.Path(base).name if base else None
@@ -8554,6 +8701,8 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
     c_value, cmp_, result, reason, cmp_error = confirm_decision(
         a, st, run, sc, base_name, cid, beside_pkg, None if beside_pkg else pinned.get("noise_runs"),
         pinned.get("targets") or []) if role == "confirm" else (None, None, None, None, None)
+    # Only now, with the confirm decided: a command killed before this uses the replay again, and asks no query.
+    replay_recorded(a, st, label, f"{label}b")
     if role == "confirm":
         st["confirm_n"] = st["replay_n"]
         if mine is not None:
@@ -8721,7 +8870,7 @@ def refusal_message(cid: str, run: pathlib.Path, cmp_: dict) -> str:
     """Why a confirm replay refused the candidate, one line per cause
     (decide.replay_lists sets `blocked` for each): rows that changed (a wrong
     answer), queries that failed (each Publisher refusal named by its class),
-    queries the baseline ran and this replay did not, answers that could not
+    queries the baseline ran and this replay did not run or measure, answers that could not
     be checked, and nothing compared at all. Only rows that changed are a
     wrong answer; the rest leave the answers unchecked."""
     changed = list(cmp_.get("rows_changed") or [])
@@ -8730,9 +8879,12 @@ def refusal_message(cid: str, run: pathlib.Path, cmp_: dict) -> str:
     capped = set(cmp_.get("rows_capped") or [])
     unverifiable = list(cmp_.get("rows_unverifiable") or [])
     errors: dict[str, str] = {}
+    cut = []
     try:
         for line in (run / "results.jsonl").read_text().splitlines():
             r = json.loads(line)
+            if r.get("qid") in missing and r.get("not_measured"):
+                cut.append(r["qid"])
             if r.get("qid") in broke:
                 errors[r["qid"]] = r.get("error") or ""
     except (OSError, ValueError):
@@ -8766,6 +8918,11 @@ def refusal_message(cid: str, run: pathlib.Path, cmp_: dict) -> str:
     if other:
         parts.append(f"# {len(other)} failed ({_qids(other)}): read each error in results.jsonl before "
                      f"deciding whether the edit or Publisher owns it.")
+    if cut:
+        parts.append(f"# {len(cut)} were not measured ({_qids(cut)}): each time, the command that ran them was ended "
+                     f"before they finished. Nothing shows that they fail with the candidate's tables. Confirm again "
+                     f"where a command may run longer.")
+        missing = [q for q in missing if q not in cut]
     if missing:
         parts.append(f"# {len(missing)} the baseline ran were not run in the confirm replay ({_qids(missing)}), "
                      f"so their answers were never checked. Confirm again over the same workload as the "
@@ -8970,24 +9127,30 @@ def side_by_side_baseline(a, st: State, label: str, workload: pathlib.Path, extr
     # The flags after `--` name the candidate's package or version when it is
     # served apart; the baseline is never replayed there.
     words = ["EVAL", "query-replay", "--set", str(a.set_dir), "--queries", str(workload), "--label", blabel,
-             "--out", str(run_dir(a, blabel)),
+             "--out", str(run_dir(a, blabel)), "--beside", str(run_dir(a, label)),
              "--cold", *without_flags(extra, ("--package", "--target-version")),
              *(["--package", a.baseline_package] if a.baseline_package else []),
              *(["--target-version", a.baseline_version] if a.baseline_version else [])]
     what = " ".join(x for x in (a.baseline_package, a.baseline_version and f"version {a.baseline_version}") if x)
-    rc, _, seq = command_step(a, st, words, run_id=blabel, label=f"Baseline replay of {what}, beside the confirm")
+    rc, seq, written = replay_command(a, st, words, blabel, f"Baseline replay of {what}, beside the confirm")
     run = run_dir(a, blabel)
-    if not (run / "run.json").is_file():
+    if not written:
         print(f"# the baseline replay of {what} did not complete (exit {rc}); the confirm was not replayed",
               file=sys.stderr)
         return None
+    started = json.loads((run / "run.json").read_text()).get("started")
+    if started and (st.get("replaying") or {}).get("base") == started:
+        return blabel  # the command that was killed after it recorded it
     record_measurement(a, st, run, seq, "latency", "baseline", None, "")
     if replay_status(run) != "complete":
         st["incomplete_replays"] = [*(st.get("incomplete_replays") or []), blabel]
         print(f"# the baseline replay {blabel} of {what} is {replay_status(run)}: it is kept as a run and is no "
               f"baseline; the confirm was not replayed. Fix what its first error names, then run the command "
               f"again.", file=sys.stderr)
+        replay_recorded(a, st, blabel)
         return None
+    st["replaying"]["base"] = started
+    st.save()
     return blabel
 
 
