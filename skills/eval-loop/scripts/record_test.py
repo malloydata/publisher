@@ -12496,8 +12496,13 @@ class ResumeOnAnotherMachineTest(ModelRepoBase, SearchFirstBase):
             self.fake.run_meta[f"q-{self.wf}-{lab}"] = {"modelSha": sha}
 
     def another_machine(self) -> None:
-        """Another machine: no run folder, an empty out folder, and the rows R begin --resume fetches."""
+        """Another machine: no run folder, an empty out folder, the set pulled in another order, and the rows
+        R begin --resume fetches."""
         shutil.rmtree(self.work / "runs")
+        cases = self.set / "cases.jsonl"
+        lines = cases.read_text().splitlines(keepends=True)
+        self.assertGreater(len(lines), 1)
+        cases.write_text("".join(reversed(lines)))
         old, self.out, self.fetched = self.out, self.tmp / "resumed", self.tmp / "resumed-rows"
         (self.set / "eval.toml").write_text('[truth]\npublisher = "http://box"\nenvironment = "e"\n')
 
@@ -12534,17 +12539,8 @@ class ResumeOnAnotherMachineTest(ModelRepoBase, SearchFirstBase):
                 shutil.copytree(self.work / "runs" / f"q-{self.wf}-{x}", copy / "runs" / f"q-{self.wf}-{x}")
             again = accept_py.check(here, runs("1a", "1b", "c2r1b1", "c2r1b2", "c2r1b3"),
                                  runs("2a", "2b", "c2r1c1", "c2r1c2", "c2r1c3"), ["q2"], None)["comparison"]
-        self.assertEqual(read["items"], again["items"])
-
-    def test_a_set_pulled_in_another_order_is_the_same_set(self):
-        self.to_the_answer_check()
-        self.another_machine()
-        f = self.set / "cases.jsonl"
-        lines = f.read_text().splitlines(keepends=True)
-        self.assertGreater(len(lines), 1)
-        f.write_text("".join(reversed(lines)))
-        self.assertEqual(self.R("decide")[0], 0, self.err)
-        self.assertEqual(self.state()["candidates"]["2"]["last"], "kept", self.err)
+        by_qid = lambda c: sorted(c["items"], key=lambda x: x["qid"])  # noqa: E731
+        self.assertEqual(by_qid(read), by_qid(again))
 
     def test_a_lost_question_whose_verdicts_are_missing_refuses_and_is_never_kept(self):
         """q3 was right before and is wrong after. Without its rows the edit read as kept, with nothing lost."""
