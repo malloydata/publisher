@@ -547,7 +547,9 @@ marks `[breaking]` (see its release notes). Releases are cut from `main`, so a f
 always ships from `main`.
 
 **Only the current line is supported.** A breaking release can follow any day, so the fix for an
-older line is to upgrade, and there are no backports.
+older line is to upgrade, and there are no backports. For a user who cannot move yet, the maintainer
+can make a one-time exception for one release, dated and
+[on file](docs/process-decisions/older-lines/README.md).
 
 ## Release notes
 

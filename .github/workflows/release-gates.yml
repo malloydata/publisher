@@ -19,7 +19,9 @@
 #
 # `commit` names the commit to test; empty means the head of --ref. It must be
 # a full sha on --ref's history, and off main it must be --ref's head. The gates check it out and test it with the
-# gate workflows of --ref's head. Only a run dispatched with --ref main posts
+# gate workflows of --ref's head. The one commit off main a run from main tests is
+# an older line's that main holds an entry for (scripts/release/older-line.mjs);
+# its upgrade gate starts from that line's previous release. Only a run dispatched with --ref main posts
 # marks (the evidence App's environment admits main alone); every run records
 # what it found (the gate-marks artifact).
 #
@@ -67,6 +69,8 @@ jobs:
       actions: read
     outputs:
       sha: ${{ steps.commit.outputs.sha }}
+      # Set only for an older line's commit: the release its upgrade starts from.
+      upgrade_from: ${{ steps.commit.outputs.upgrade_from }}
       reused: ${{ steps.find.outputs.reused }}
     steps:
       # Every commit and tree, no blobs but the head's: the tested commit's
@@ -80,11 +84,13 @@ jobs:
         with:
           node-version: "24"
       # The commit the gates test and `mark` marks. Fails the run, so nothing
-      # runs or is marked, unless it is a full sha on --ref's history.
+      # runs or is marked, unless it is a full sha on --ref's history, or on main
+      # an older line's commit that main holds an entry for.
       - name: The commit to gate
         id: commit
         env:
           COMMIT: ${{ inputs.commit }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           sha="${COMMIT:-$GITHUB_SHA}"
@@ -92,7 +98,9 @@ jobs:
             echo "::error::commit must be a full 40-character sha, not \"$sha\""
             exit 1
           fi
-          if ! git merge-base --is-ancestor "$sha" "$GITHUB_SHA" 2>/dev/null; then
+          if ! git merge-base --is-ancestor "$sha" "$GITHUB_SHA" 2>/dev/null &&
+            { [ "$GITHUB_REF" != refs/heads/main ] ||
+              ! node scripts/release/older-line.mjs gate --commit "$sha"; }; then
             echo "::error::$sha is not on $GITHUB_REF_NAME's history (head $GITHUB_SHA)"
             exit 1
           fi
@@ -128,6 +136,7 @@ jobs:
       macos_windows: true
       restore_cache: false
       ref: ${{ needs.reuse.outputs.sha }}
+      older_line: ${{ needs.reuse.outputs.upgrade_from != '' }}
 
   main-thread:
     name: Gate (main thread)
@@ -148,6 +157,7 @@ jobs:
     uses: ./.github/workflows/upgrade-test.yml
     with:
       ref: ${{ needs.reuse.outputs.sha }}
+      from: ${{ needs.reuse.outputs.upgrade_from }}
 
   mark:
     name: Mark the gates

@@ -309,6 +309,24 @@ describe("release-gates.yml runs on release candidates", () => {
     expect(resolve(a, "release/0.29")).toBe("exit 1");
   }, 30_000);
 
+  it("tests a commit off main only when older-line.mjs allows it, from its line's last release", () => {
+    const run =
+      gates.jobs.reuse.steps?.find((s) => s.id === "commit")?.run ?? "";
+    expect(run).toContain(
+      '! node scripts/release/older-line.mjs gate --commit "$sha"',
+    );
+    expect(gates.jobs.reuse.outputs?.upgrade_from).toBe(
+      "${{ steps.commit.outputs.upgrade_from }}",
+    );
+    expect(gates.jobs.upgrade.with?.from).toBe(
+      "${{ needs.reuse.outputs.upgrade_from }}",
+    );
+    // Only such a commit drops the quarantine and the report its tree lacks.
+    expect(gates.jobs["cross-platform"].with?.older_line).toBe(
+      "${{ needs.reuse.outputs.upgrade_from != '' }}",
+    );
+  });
+
   it("has every gate check out that commit", () => {
     for (const id of gateIds) {
       const job = gates.jobs[id];

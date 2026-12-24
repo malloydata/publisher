@@ -27,6 +27,7 @@ import {
   changesetsBetween,
   commitOf,
   commitsBetween,
+  isAncestor,
   lastRelease,
   releaseTags,
 } from "./git.mjs";
@@ -65,6 +66,10 @@ function touches(entry, line) {
  *                         first). The other lines keep their own rules, and
  *                         the notes are unchanged: a breaking change is still
  *                         listed as one.
+ * @param olderLine        an older line's one-time release (older-line.mjs) of
+ *                         exactly this Publisher version. Only tags in `ref`'s
+ *                         history count, only the Publisher line is released,
+ *                         and anything but that line's next patch is refused.
  */
 export function nextRelease({
   ref = "HEAD",
@@ -74,22 +79,26 @@ export function nextRelease({
   },
   finished = () => true,
   version: chosen = null,
+  olderLine = null,
 } = {}) {
   const { sha, committedAt } = commitOf(ref, cwd);
-  const anchor = lastRelease(PUBLISHER_LINE, { ref, accept: finished, cwd });
+  // From an older line, a newer line's tag is no release of this history.
+  const seen = (tag) => !olderLine || isAncestor(tag, ref, cwd);
+  const accept = (tag) => finished(tag) && seen(tag);
+  const anchor = lastRelease(PUBLISHER_LINE, { ref, accept, cwd });
   if (!anchor) throw new Error("no Publisher release to count from");
 
   const lines = LINES.map((line) => {
     const last = (line === PUBLISHER_LINE
       ? anchor
-      : lastRelease(line, { ref, accept: finished, cwd })) ?? {
+      : lastRelease(line, { ref, accept, cwd })) ?? {
       tag: null,
       version: fallbackVersion(line.packages[0]),
       sha: null,
       base: anchor.base,
     };
     // The newest tag, finished or not: the version goes past it.
-    const newest = lastRelease(line, { ref, cwd });
+    const newest = lastRelease(line, { ref, accept: seen, cwd });
     const abandoned =
       newest &&
       newest.tag !== last.tag &&
@@ -113,7 +122,21 @@ export function nextRelease({
 
   const publisher = lines.find((l) => l.line === PUBLISHER_LINE);
   const scaffolder = lines.find((l) => l.line.id === "scaffolder");
-  if (publisher.level && scaffolder && !scaffolder.level) {
+  if (olderLine) {
+    // The skills and the scaffolder have one line each, whose newest release
+    // is the current one's: an older line publishes neither.
+    const others = lines.filter((l) => l !== publisher && l.level);
+    if (others.length) {
+      throw new Error(
+        `an older line releases the Publisher packages alone, and this one changes ${others.map((l) => l.line.id).join(", ")}`,
+      );
+    }
+    if (publisher.level !== "patch") {
+      throw new Error(
+        `an older line releases a patch, and this one is ${publisher.level ? `a ${publisher.level}` : "empty"}`,
+      );
+    }
+  } else if (publisher.level && scaffolder && !scaffolder.level) {
     scaffolder.level = "patch";
   }
   for (const l of lines) {
@@ -131,6 +154,11 @@ export function nextRelease({
       version = bumpVersion(version, "patch");
     }
     l.version = version;
+  }
+  if (olderLine && publisher.version !== olderLine) {
+    throw new Error(
+      `this commit's next patch is ${publisher.version}, not ${olderLine}`,
+    );
   }
   let override = null;
   if (chosen) {
