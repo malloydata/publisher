@@ -49,6 +49,7 @@ import {
    untypedAs,
 } from "../materialization/domain/ducklake_type";
 import { assertSingleSelect, serializeSQL } from "../duckdb/single_select";
+import { ServiceUnavailableError } from "../../errors";
 import {
    type DescribeDeadline,
    DescribeTimeoutError,
@@ -214,6 +215,8 @@ async function assertDuckdbOneSelect(
          "locked-down DuckDB connection",
       );
    } catch (err) {
+      // It could not be checked, which says nothing of the query.
+      if (err instanceof ServiceUnavailableError) throw err;
       throw new Error(
          `the extract query is not one SELECT: ${err instanceof Error ? err.message : String(err)}`,
       );

@@ -94,7 +94,8 @@ import {
    containsStatementSeparator,
    countStatements,
    DUCKDB_STATEMENT_SEPARATOR,
-   serializeSQL,
+   judgeSQL,
+   type ParsedSQL,
 } from "./single_select";
 import { sqlString } from "../core/quoting";
 import {
@@ -1684,9 +1685,7 @@ export function refusedOnLockedInstance(
  * parse is refused (DuckDB would refuse it too); other statement kinds are
  * left to {@link refusedOnLockedInstance}, which reads every statement.
  */
-function refusedByParser(
-   parsed: Awaited<ReturnType<typeof serializeSQL>>,
-): string | undefined {
+function refusedByParser(parsed: ParsedSQL): string | undefined {
    if (parsed.error) {
       return /^parser/i.test(parsed.errorType ?? "")
          ? "SQL DuckDB's parser rejects"
@@ -1893,7 +1892,9 @@ const admitted = new AdmittedStatements();
  * session) runs only Publisher's SQL and is not gated. Author SQL inside a
  * model is held to one SELECT when the package loads
  * ({@link authorSqlRefusals}), and a caller's raw SQL at its route, so a
- * statement here may be several (Publisher's own build scripts are).
+ * statement here may be several (Publisher's own build scripts are). Rejects
+ * with a 503 when the parser has no memory left to judge `sql`; a statement
+ * Publisher marked its own is not parsed, so never for one.
  */
 export async function assertStatementAllowed(
    connection: unknown,
@@ -1902,17 +1903,17 @@ export async function assertStatementAllowed(
    if (!isConfigurationFrozen(connection)) return;
    const digest = AdmittedStatements.digest(sql);
    if (admitted.has(digest)) return;
-   const internal = isInternalStatement(sql);
-   const parsed = await serializeSQL(sql);
+   if (isInternalStatement(sql)) return;
+   const parsed = await judgeSQL(sql);
    const reason =
       refusedOnLockedInstance(sql, parsed.statements !== undefined) ??
       refusedByParser(parsed);
-   if (reason && !internal) throw new DuckDBStatementRefusedError(reason);
+   if (reason) throw new DuckDBStatementRefusedError(reason);
    // One statement per call for anything not Publisher's own (its setup, or a
    // script it marked by exact text): SQL a caller or an author shaped, a
    // build's CTAS of the author's query included, cannot end the statement
    // it is in and start another.
-   if (!internal && !operatorSetup.getStore()) {
+   if (!operatorSetup.getStore()) {
       // The parse above already read one SELECT. Only a NUL can make the count
       // differ from it, since the count reads the text up to the NUL.
       const count =
@@ -1945,7 +1946,8 @@ export async function assertStatementAllowed(
  * paths that name an introspection function, a DuckLake metadata catalog or
  * an attached database's Postgres system schema (duckdb_introspection.ts) are
  * refused here too, at load, because a build session runs author SQL before
- * any lock would refuse it.
+ * any lock would refuse it. Rejects with a 503 when the parser has no memory
+ * left to judge one ({@link judgeSQL}).
  */
 export async function authorSqlRefusals(
    modelPath: string,
@@ -2092,8 +2094,7 @@ export async function authorSqlRefusals(
       }
       const name = introspectionIn(
          fragments.join(" "),
-         (await serializeSQL(selectOfExpression(fragments, argCount)))
-            .statements,
+         (await judgeSQL(selectOfExpression(fragments, argCount))).statements,
       );
       if (name) {
          introspection(what, name, fix);
@@ -2108,7 +2109,7 @@ export async function authorSqlRefusals(
          separator("a .sql() source");
          continue;
       }
-      const name = introspectionIn(sql, (await serializeSQL(sql)).statements);
+      const name = introspectionIn(sql, (await judgeSQL(sql)).statements);
       if (name) introspection("a .sql() source", name);
       else if (!(await isOneSelect(sql))) refuse("a .sql() source", sql);
    }
@@ -2120,7 +2121,7 @@ export async function authorSqlRefusals(
       // Malloy reads a DuckDB table path as written, after FROM.
       const name = introspectionIn(
          tablePath,
-         (await serializeSQL(`SELECT * FROM ${tablePath}`)).statements,
+         (await judgeSQL(`SELECT * FROM ${tablePath}`)).statements,
       );
       if (name) introspection("a .table() source", name);
    }
@@ -2152,8 +2153,7 @@ async function toleratedExpression(
       containsStatementSeparator(fragments.join("")) ||
       introspectionIn(
          fragments.join(" "),
-         (await serializeSQL(selectOfExpression(fragments, argCount)))
-            .statements,
+         (await judgeSQL(selectOfExpression(fragments, argCount))).statements,
       ) ||
       !(await expressionReadsArgumentsAsValues(fragments, argCount, "read"))
    ) {
@@ -2176,7 +2176,7 @@ async function toleratedExpression(
 
 /** Whether DuckDB's parser reads `sql` as exactly one SELECT. */
 async function isOneSelect(sql: string): Promise<boolean> {
-   const parsed = await serializeSQL(sql);
+   const parsed = await judgeSQL(sql);
    return !parsed.error && parsed.statements?.length === 1;
 }
 
@@ -2211,7 +2211,7 @@ async function expressionReadsArgumentsAsValues(
       text += fragment;
       if (index < argCount) text += placeholder(index);
    }
-   const parsed = await serializeSQL(`SELECT ${text}`);
+   const parsed = await judgeSQL(`SELECT ${text}`);
    if (parsed.error || parsed.statements?.length !== 1) return false;
    // Malloy writes more SQL after the text on its last line, another raw SQL
    // expression's too, so the text may not end inside a comment.

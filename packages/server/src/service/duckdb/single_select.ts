@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { DuckDBInstance } from "@duckdb/node-api";
-import { BadRequestError } from "../../errors";
+import { BadRequestError, ServiceUnavailableError } from "../../errors";
 import { logger } from "../../logger";
 import { DUCKDB_FATAL_ERROR, fatalErrorType } from "../../duckdb_fatal";
 import { registerHeldDuckDBInstance } from "./duckdb_instance_caps";
@@ -163,7 +163,8 @@ export async function serializeSQL(sql: string): Promise<{
 
 /**
  * How many statements DuckDB's own parser reads in `sql` (of any kind), or
- * undefined when it does not parse.
+ * undefined when it does not parse. Rejects with a 503 when the parser ran out
+ * of memory, which says nothing of `sql`.
  */
 export async function countStatements(
    sql: string,
@@ -174,17 +175,52 @@ export async function countStatements(
       return (await connection.extractStatements(sql)).count;
    } catch (error) {
       resetParserOnFatal(error, instance);
+      if (isOutOfMemory(error)) throw parserOutOfMemory(error);
       return undefined;
    } finally {
       connection.closeSync();
    }
 }
 
+/** What {@link serializeSQL} reads in a text. */
+export type ParsedSQL = Awaited<ReturnType<typeof serializeSQL>>;
+
+/**
+ * {@link serializeSQL} for a check whose answer is the parse: a parse that ran
+ * out of the parser instance's memory says nothing of `sql`, so it is a 503 to
+ * retry. DuckDB reports it as the parse's error or throws it.
+ */
+export async function judgeSQL(sql: string): Promise<ParsedSQL> {
+   let cause: unknown;
+   try {
+      const parsed = await serializeSQL(sql);
+      if (parsed.errorType !== "out of memory") return parsed;
+   } catch (error) {
+      if (!isOutOfMemory(error)) throw error;
+      cause = error;
+   }
+   throw parserOutOfMemory(cause);
+}
+
+function isOutOfMemory(error: unknown): boolean {
+   return /^Out of Memory Error/.test((error as Error)?.message);
+}
+
+/** The 503 of a check whose parse ran out of the parser instance's memory. */
+function parserOutOfMemory(cause: unknown): ServiceUnavailableError {
+   return new ServiceUnavailableError(
+      "The server could not check a SQL statement: its SQL parser had no " +
+         "memory left for it. Retry shortly; if it keeps failing, the " +
+         "statement is too large to check.",
+      { cause },
+   );
+}
+
 /** How many SELECT statements `sql` holds, or why it is not only SELECTs. */
 export async function classifySelect(
    sql: string,
 ): Promise<{ selects: number } | { refused: string }> {
-   const parsed = await serializeSQL(sql);
+   const parsed = await judgeSQL(sql);
    if (parsed.error) {
       return { refused: parsed.errorMessage ?? "it could not be parsed" };
    }
@@ -192,7 +228,8 @@ export async function classifySelect(
 }
 
 /**
- * Throws a 400 unless `sql` is exactly one SELECT that names no refused name
+ * Throws a 400 (a 503 when it could not be parsed for lack of memory,
+ * {@link judgeSQL}) unless `sql` is exactly one SELECT that names no refused name
  * (duckdb_introspection.ts): an introspection function or view, a DuckLake
  * metadata catalog, a name the lockdown gate refuses, or an attached
  * database's Postgres system schema.
@@ -219,7 +256,7 @@ export async function assertSingleSelect(
    }
    const verdict = await classifySelect(sql);
    if ("selects" in verdict && verdict.selects === 1) {
-      const name = introspectionIn(sql, (await serializeSQL(sql)).statements);
+      const name = introspectionIn(sql, (await judgeSQL(sql)).statements);
       if (name === undefined) return;
       throw new BadRequestError(
          `'${connectionName}' is a ${kind}: raw SQL on it may not name '${name}', ` +
