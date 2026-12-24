@@ -103,7 +103,7 @@ above is written: run.json comes last, and a folder without it is no run. Each
 finished query's row is in timings.jsonl, and the same command with the same
 --label goes on from there. It goes on only when the server, the model, its
 tables, the queries and the settings are the ones those rows were timed with and
-the last is under two hours old (unusable). Otherwise the rows are put aside
+the last thing written there is under two hours old (unusable). Otherwise the rows are put aside
 and every query is timed again. run.json's `continued` says when it was taken up
 again. The queries not asked yet come first. One that failed is asked once more
 after them. One its command was ended on is asked again until it has run for
@@ -1052,7 +1052,7 @@ def unlike_baseline(a: argparse.Namespace) -> str | None:
 
 # The timings of a replay, in its folder until the run ends (or, --until-recorded, until it is recorded).
 TIMINGS = "timings.jsonl"
-# Timings are used only this soon after the last of them: later, the data and the load on the warehouse may
+# Timings are used only this soon after the last line written beside them: later, the data and the load on the warehouse may
 # have moved, and the first timings are no longer beside the last.
 USE_WITHIN_S = 2 * 3600
 # A query is given up as not measured once commands that asked it first were ended with it running for this long in all:
@@ -1109,8 +1109,8 @@ def unusable(was: dict[str, Any], now: dict[str, Any], last: str | None = None) 
     """Whether timings taken with `was` (timed_with) may be used for a measurement of `now`: the one rule for a
     replay stopped part way, one that ended and was not recorded, a baseline replayed beside a confirm, and a
     replay's own first and last timing. (why not or None, what the server said then and does not say now). The
-    second is no reason to drop them: the server may only be busy. `last` is when the last of them was taken, None
-    for a moment ago."""
+    second is no reason to drop them: the server may only be busy. `last` is when their replay last wrote a line,
+    None for a moment ago."""
     differ = [k for k in was if k not in ("model", "tables") and None not in (was[k], now[k]) and was[k] != now[k]]
     moved = another_model(was["model"], now["model"])
     if moved:
@@ -1123,10 +1123,10 @@ def unusable(was: dict[str, Any], now: dict[str, Any], last: str | None = None) 
     if last is not None:
         if was["model"] is None:
             return "the server did not say which model it served, so another may answer now", []
-        age = (datetime.datetime.now(datetime.timezone.utc)
-               - datetime.datetime.fromisoformat(last.replace("Z", "+00:00"))).total_seconds()
+        at = lambda t: datetime.datetime.fromisoformat(t.replace("Z", "+00:00"))  # noqa: E731
+        age = (at(ledger.now()) - at(last)).total_seconds()
         if age > USE_WITHIN_S:
-            return f"the last is {age / 3600:.1f} hours old, and the data or the warehouse's load may have moved", []
+            return f"the last line there is {age / 3600:.1f} hours old, and the data or the warehouse's load may have moved", []
     silent = [k for k in was if k not in ("model", "tables") and was[k] is not None and now[k] is None]
     silent += ["model"] if moved is None and was["model"] is not None else []
     return None, silent + (["tables"] if was["tables"].keys() - both else [])
@@ -1157,13 +1157,19 @@ def keep_alive(file: Any) -> None:
         time.sleep(ALIVE_EVERY_S)
 
 
+def lines_beside(path: pathlib.Path) -> list[dict[str, Any]]:
+    """The whole lines of another replay's timings.jsonl, none when it has none. A kill may have cut the last short."""
+    raw = path.read_bytes().splitlines(keepends=True) if path.is_file() else []
+    return [json.loads(x) for x in raw if x.endswith(b"\n")]
+
+
 class Timings:
     """The timings of a replay, one line each as its query finishes, so a command that is killed loses only the
     query it was on. The first line is what they were timed with (timed_with), and a line before each query says it
     is asked. One command at a time writes them: a host may end a command and leave the replay it started running."""
 
-    def __init__(self, out: pathlib.Path):
-        self.out, self.path = out, out / TIMINGS
+    def __init__(self, out: pathlib.Path, beside: pathlib.Path | None = None):
+        self.out, self.path, self.beside = out, out / TIMINGS, beside
         self.started, self.continued, self.after = ledger.now(), [], None
         self.rebuilt: list[str] = []   # what was built again while it ran, the first time and then the last
         self.asked = 0   # queries this command has asked
@@ -1260,7 +1266,10 @@ class Timings:
         timed, headers = ([x for x in lines if k in x] for k in ("row", "timed_with"))
         self.rebuilt = headers[-1].get("rebuilt") or [] if headers else []
         if timed or any("asked" in x for x in lines):
-            was, last = headers[-1]["timed_with"], max((x["at"] for x in timed), default=ledger.now())
+            # From the last line written, a query asked as well: commands that finish none still go on. A finished
+            # baseline is as fresh as the confirm still going on beside it (--beside).
+            with_confirm = [*lines, *lines_beside(self.beside / TIMINGS)] if self.beside else lines
+            was, last = headers[-1]["timed_with"], max(x["at"] for x in with_confirm if "at" in x)
             self.started = headers[0]["started"]
             why, silent = unusable(was, now, last)
             if not why:
@@ -1406,7 +1415,7 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
                 "until it is built). Build first unless that refusal is what you mean to measure.",
               flush=True)
     now = timed_with(a, queries, version, mat, served_model.get("bootId"))
-    timings = Timings(a.out)
+    timings = Timings(a.out, getattr(a, "beside", None))
     if (a.out / "run.json").exists() and not a.until_recorded:
         timings.file.close()  # another command ended it since the check above
         raise SystemExit(holds_a_run(a.out, ["run.json"]))
@@ -1589,6 +1598,10 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
           + (f"   runs over {s['slow_query_ms'] / 1000:g} s {s['share_over_slow']:.0%}"
              if s.get("share_over_slow") is not None else "")
           + (f"   over {a.budget_ms} ms: {len(s['slow'])}" if a.budget_ms else ""))
+    if pins.get("onlyDescribed"):
+        print(f"  the draft timed is not the published version: {', '.join(pins['onlyDescribed'])}")
+    if pins.get("rebuilt"):
+        print(f"  some timings are of tables since replaced: {pins['rebuilt']}")
     for l in fmt_floor(s["floor"], goal_ms(cfg)) + fmt_noise(s["too_noisy"], a.repeats):
         print(l)
     for src, v in list(s["by_source"].items())[:8]:
@@ -1693,9 +1706,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--until-recorded", action="store_true",
                     help="keep timings.jsonl when the run ends, and use a run that ended in this folder when it may "
                          "stand for this measurement (R measure, which deletes the file once it recorded the run)")
+    ap.add_argument("--beside", type=pathlib.Path, metavar="DIR",
+                    help="the folder of the confirm replay this baseline is for: while that one goes on, a finished "
+                         "baseline does not get too old (R measure --confirm passes it)")
     ap.add_argument("--only-described", action="append", metavar="FILE",
-                    help="a model file of the draft it times that differs from the published version in descriptions "
-                         "alone, recorded in run.json (R measure compares them and passes it)")
+                    help="what of the draft it times differs from the published version, or could not be compared, and "
+                         "does not stop it: recorded in run.json (R measure compares them and passes it)")
     ap.add_argument("--no-tally", action="store_true",
                     help="leave out which queries got faster or slower and the count (R measure --confirm "
                          "prints the keep rule's tally instead)")

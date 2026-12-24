@@ -369,7 +369,8 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 "rebuilt",
                 # The model files whose descriptions, and nothing else, differed
                 # from the published version when a replay timed a draft, or
-                # the skill sets when nothing else was seen to.
+                # the skill sets when nothing else was seen to, with "hidden
+                # model files, not compared".
                 "onlyDescribed",
                 # The questions with no usable route on the served model
                 # version, from the answer run's routes lint. `staleEntityNames`

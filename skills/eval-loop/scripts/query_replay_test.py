@@ -3,6 +3,7 @@
 comparison rule, and a whole replay against a stub server."""
 import argparse
 import contextlib
+import datetime
 import gc
 import http.server
 import io
@@ -1414,8 +1415,8 @@ class DescribedDraft(ReplayBase):
     def test_a_replay_records_the_files_whose_descriptions_alone_differed(self):
         from boxes import measure_replay, pin_replay
         for label, extra, want in (("perf-d", ("--only-described", "m.malloy"), ["m.malloy"]), ("perf-n", (), None)):
-            self.assertEqual(self.replay(label, *extra)[0], 0)
-            d = self.root / "w" / "runs" / label
+            code, out, d = self.replay(label, *extra)
+            self.assertEqual((code, "the draft timed is not the published version: m.malloy" in out), (0, bool(want)))
             meta = json.loads((d / "run.json").read_text())
             self.assertEqual(meta.get("onlyDescribed"), want)
             m = measure_replay.measure_run(d, pin_replay.workload_of_run(d), pin_replay.subject_of_run(meta))
@@ -1536,6 +1537,44 @@ class StoppedReplay(ReplayBase):
         rows = [json.loads(x) for x in (d / "results.jsonl").read_text().splitlines()]
         self.assertEqual([(r["qid"], r["error"]) for r in rows], [("q1", None), ("q2", None)])
 
+    def clock(self, hours):
+        """The replay's clock, set `hours` after a start."""
+        at = f"2026-01-01T{int(hours):02d}:{round(hours % 1 * 60):02d}:00Z"
+        return unittest.mock.patch.object(qr.ledger, "now", lambda: at)
+
+    def test_commands_that_finish_no_query_still_go_on_hours_after_the_last_one_that_did(self):
+        with self.clock(0):
+            d = self.stopped("perf-h")
+
+        def killed(*a):
+            raise KeyboardInterrupt
+        for hours in (1.5, 3, 4.5):
+            with self.clock(hours), unittest.mock.patch.object(qr, "time_one", killed), \
+                    self.assertRaises(KeyboardInterrupt):
+                self.replay("perf-h")
+            gc.collect()
+            ended = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc).timestamp() + hours * 3600 + 110
+            os.utime(d / qr.TIMINGS, (ended, ended))   # each command had 110 s
+        with self.clock(6):
+            _, out, _ = self.replay("perf-h")
+        self.assertIn("going on: 1 of 2", out)
+        self.assertEqual(self.lines_aside(d), [])
+
+    def test_a_finished_baseline_is_as_fresh_as_the_confirm_going_on_beside_it(self):
+        with self.clock(0):
+            _, _, d = self.replay("perf-xb", "--until-recorded")
+        confirm = self.root / "w" / "runs" / "perf-x"
+        with self.clock(1.5):
+            self.stopped("perf-x")
+        with (confirm / qr.TIMINGS).open("a") as f:
+            f.write('{"at": "2026')   # the kill cut this one short
+        words = ("--until-recorded", "--beside", str(confirm))
+        with self.clock(3):
+            self.assertIn("every query is timed already", self.replay("perf-xb", *words)[1])
+            self.assertIn("the model changed", self.replay("perf-xb", *words, sha="s2")[1])
+        with self.clock(6):   # neither has gone on for over two hours
+            self.assertIn("the last line there is 3.0 hours old", self.replay("perf-xb", *words, sha="s2")[1])
+
     def test_a_replay_still_running_is_never_joined_by_a_second(self):
         d = self.stopped("perf-two")
         first = qr.Timings(d)
@@ -1599,6 +1638,11 @@ class StoppedReplay(ReplayBase):
         self.assertEqual((code, self.lines_aside(d)), (0, ["timings-1.jsonl"]))
         self.assertEqual(json.loads((d / "run.json").read_text())["rebuilt"], "big@m.malloy was built again at T3")
         self.assertIn("run.json's `rebuilt` says so", out)
+        self.assertIn("some timings are of tables since replaced: big@m.malloy was built again at T3", out)
+        from boxes import measure_replay, pin_replay
+        m = measure_replay.measure_run(d, pin_replay.workload_of_run(d),
+                                       pin_replay.subject_of_run(json.loads((d / "run.json").read_text())))
+        self.assertEqual(m.settings["rebuilt"], "big@m.malloy was built again at T3")
 
     def test_tables_built_again_between_two_commands_start_it_over_once(self):
         d = self.stopped("perf-c", mat=self.built("T1"))

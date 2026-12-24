@@ -9076,6 +9076,8 @@ class KilledReplayTest(Base):
         self.assertEqual(len(self.beside(wf)), 1)
         self.R(*confirm)
         self.assertEqual(self.labels()[2:], [f"l-{wf}-3b", f"l-{wf}-3"] * 2)
+        base = [c for c in self.fake.calls if f"l-{wf}-3b" in c][-1]
+        self.assertEqual(base[base.index("--beside") + 1], str(self.work / "runs" / f"l-{wf}-3"))
         self.assertEqual(len(self.beside(wf)), 1)
         for x in ("3", "3b"):
             self.assertFalse((self.work / "runs" / f"l-{wf}-{x}" / "timings.jsonl").exists())
@@ -11416,7 +11418,8 @@ class ServedGuardTest(Base):
             self.assertIn("differs from its published version in skill set default", self.err)
             self.assertIn("A server also hides model files, and those were not compared", self.err)
             words = self.replays()[-1]
-            self.assertEqual(words[words.index("--only-described") + 1], "skill set default")
+            self.assertEqual([b for a, b in zip(words, words[1:]) if a == "--only-described"],
+                             ["skill set default", "hidden model files, not compared"])
             self.served[TARGET]["index.malloy"] = "// Hi.\n" + index["index.malloy"]
             self.assertIn("whether only descriptions differ (index.malloy)", self.refused("measure"))
 

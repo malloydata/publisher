@@ -4396,7 +4396,8 @@ def served_guards(a, st: State, role: str) -> None:
             a.described = sorted(f"skill set {n}" for n in {*skills[0], *skills[1]} if skills[0].get(n) != skills[1].get(n))
             print(f"# the served {target} differs from its published version in {', '.join(a.described)}, which "
                   f"changes no query's time. A server also hides model files, and those were not compared. The "
-                  f"replay's run.json records it", file=sys.stderr)
+                  f"replay's run.json records both", file=sys.stderr)
+            a.described.append("hidden model files, not compared")
             return
         if a.described:
             print(f"# the served {target} differs from its published version only in descriptions, which change no "
@@ -9126,7 +9127,7 @@ def side_by_side_baseline(a, st: State, label: str, workload: pathlib.Path, extr
     # The flags after `--` name the candidate's package or version when it is
     # served apart; the baseline is never replayed there.
     words = ["EVAL", "query-replay", "--set", str(a.set_dir), "--queries", str(workload), "--label", blabel,
-             "--out", str(run_dir(a, blabel)),
+             "--out", str(run_dir(a, blabel)), "--beside", str(run_dir(a, label)),
              "--cold", *without_flags(extra, ("--package", "--target-version")),
              *(["--package", a.baseline_package] if a.baseline_package else []),
              *(["--target-version", a.baseline_version] if a.baseline_version else [])]

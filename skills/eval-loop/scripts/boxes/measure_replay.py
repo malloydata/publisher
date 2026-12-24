@@ -677,8 +677,10 @@ def measure_run(run_dir: Any, w: values.Workload, subject: values.Subject) -> va
                            # `slice`): Score then reads a keyed query it did not run as left out, not missing
                            # (score_replay.expected_of), whoever scores it.
                            **({NARROWED: True} if meta.get("slice") else {}),
-                           # The files of the draft it timed whose descriptions, alone, were not the published ones.
+                           # What of the draft it timed was not the published version's, or was not compared; and the
+                           # tables built again while it ran.
                            **({"only_described": meta["onlyDescribed"]} if meta.get("onlyDescribed") else {}),
+                           **({"rebuilt": meta["rebuilt"]} if meta.get("rebuilt") else {}),
                            # The time its sources were cut off at (--as-of), None for no cut-off, when the run
                            # says: two replays cut off at different times read different rows.
                            **({"as_of": meta["asOf"]} if "asOf" in meta else {})})

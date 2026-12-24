@@ -54,8 +54,8 @@ failed is asked once more after them. One the command was ended on is asked
 again until it has run for eight minutes in all as the first query of a command.
 Then it is not measured: it did not fail, and a candidate stays undecided on it.
 So the replay always ends. It starts over instead, and says why, when the model,
-its tables, the server, the queries or a setting changed, or the last time is
-over two hours old. A replay whose model changes before it ends records nothing.
+its tables, the server, the queries or a setting changed, or no
+command went on with it for over two hours. A replay whose model changes before it ends records nothing.
 Until every query is timed the folder has no `run.json`, so nothing reads it as
 a replay. `run.json`'s `continued` says when it went on.
 
