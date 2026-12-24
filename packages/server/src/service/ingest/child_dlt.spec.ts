@@ -60,61 +60,71 @@ function childAvailable(): boolean {
    return started;
 }
 
-const SHOP = `
-from datetime import datetime, timedelta, timezone
+const PRODUCTS = "sku,price\nsku_0,1.5\nsku_1,2.5\nsku_2,3.5\n";
+const BASE = Date.UTC(2000, 0, 2);
+const DAY = 86_400_000;
+/** Twelve orders, one every five days. */
+const ORDERS = Array.from({ length: 12 }, (_, i) => ({
+   id: i + 1,
+   updated_at: new Date(BASE + i * 5 * DAY).toISOString(),
+}));
 
-import dlt
-
-BASE = datetime(2000, 1, 2, tzinfo=timezone.utc)
-
-
-@dlt.source(name="shop")
-def shop(count: int = 12):
-    @dlt.resource(name="orders", write_disposition="merge", primary_key="id")
-    def orders(updated_at=dlt.sources.incremental("updated_at", initial_value=BASE)):
-        for i in range(count):
-            yield {"id": i + 1, "updated_at": BASE + timedelta(days=i * 5)}
-
-    @dlt.resource(name="products", write_disposition="replace")
-    def products():
-        for i in range(3):
-            yield {"sku": f"sku_{i}", "price": 1.5 + i}
-
-    return orders, products
-`;
-
-/** `shop` as an operator's installed package, laid out as an installer leaves it, by the builder the child's own tests use. */
-function installShop(site: string): void {
-   const done = spawnSync(
-      "python3",
-      [
-         "-c",
-         "import sys\nfrom pathlib import Path\nfrom source_mocks.installed import install\ninstall(Path(sys.argv[1]), 'shop_dlt', '1', {'shop': sys.argv[2]}, {'shop_mod': sys.stdin.read()})",
-         site,
-         "shop_mod:shop",
-      ],
-      { cwd: path.dirname(SCRIPT), input: SHOP, encoding: "utf8" },
-   );
-   if (done.status !== 0) throw new Error(`install failed: ${done.stderr}`);
+/** An https server on loopback, since the built-in sources take no other scheme; the child trusts its certificate through `REQUESTS_CA_BUNDLE`. */
+function serve(cert: string, key: string): ReturnType<typeof Bun.serve> {
+   return Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      tls: { cert: Bun.file(cert), key: Bun.file(key) },
+      fetch(request) {
+         const { pathname, searchParams } = new URL(request.url);
+         if (pathname === "/products.csv") {
+            return new Response(PRODUCTS, {
+               headers: { "Content-Type": "text/csv" },
+            });
+         }
+         if (pathname !== "/api/orders")
+            return new Response("", { status: 404 });
+         if (request.headers.get("Authorization") !== `Bearer ${TOKEN}`) {
+            return new Response("", { status: 401 });
+         }
+         const at = (name: string, absent: number) =>
+            searchParams.has(name)
+               ? Date.parse(searchParams.get(name)!)
+               : absent;
+         const [since, until] = [at("since", -Infinity), at("until", Infinity)];
+         return Response.json({
+            data: ORDERS.filter((order) => {
+               const time = Date.parse(order.updated_at);
+               return time >= since && time < until;
+            }),
+         });
+      },
+   });
 }
 
+const TOKEN = "SEKRET-TOKEN-VALUE";
+
 let scratch: string;
+let cert: string;
+let server: ReturnType<typeof Bun.serve>;
 let restore: () => void = () => undefined;
 
-beforeAll(() => {
+function startServer(): void {
    scratch = fs.mkdtempSync(path.join(os.tmpdir(), "ingest-dlt-"));
-   installShop(path.join(scratch, "site"));
-});
-// Shutdown in another spec file latches the process-wide gate closed.
-beforeEach(() => reopenChildRunsForTests());
-afterEach(() => {
-   restore();
-   restore = () => undefined;
-});
-afterAll(() => {
-   fs.rmSync(scratch, { recursive: true, force: true });
-});
-
+   cert = path.join(scratch, "cert.pem");
+   const key = path.join(scratch, "key.pem");
+   const made = spawnSync(
+      "openssl",
+      [
+         ...["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1"],
+         ...["-keyout", key, "-out", cert, "-subj", "/CN=127.0.0.1"],
+         ...["-addext", "subjectAltName=IP:127.0.0.1"],
+      ],
+      { encoding: "utf8" },
+   );
+   if (made.status !== 0) throw new Error(`openssl failed: ${made.stderr}`);
+   server = serve(cert, key);
+}
 const stream = (name: string, fields: Array<[string, string]>) => ({
    name,
    type: fields.map(([field, type]) => ({
@@ -125,31 +135,52 @@ const stream = (name: string, fields: Array<[string, string]>) => ({
    boundary: null,
 });
 
-const orders = (over: object = {}) => ({
-   ...stream("orders", [
-      ["id", "number"],
-      ["updated_at", "timestamptz"],
-   ]),
-   ...over,
+const products = (): Partial<RunRequest> => ({
+   source: "builtin:url",
+   settings: { url: `https://127.0.0.1:${server.port}/products.csv` },
+   streams: [
+      stream("file", [
+         ["sku", "string"],
+         ["price", "number"],
+      ]),
+   ],
 });
-const products = () =>
-   stream("products", [
-      ["sku", "string"],
-      ["price", "number"],
-   ]);
+const orders = (token = TOKEN): Partial<RunRequest> => ({
+   source: "builtin:rest_api",
+   settings: {
+      base_url: `https://127.0.0.1:${server.port}/api`,
+      path: "orders",
+      data_selector: "data",
+      paginator: { type: "single_page" },
+      primary_key: ["id"],
+      cursor: "updated_at",
+      cursor_param: "since",
+      cursor_end_param: "until",
+   },
+   credential: {
+      hosts: [`127.0.0.1:${server.port}`],
+      auth: { type: "bearer" },
+   },
+   secrets: { token },
+   streams: [
+      stream("rows", [
+         ["id", "number"],
+         ["updated_at", "timestamptz"],
+      ]),
+   ],
+});
 
-function inputFor(overrides: Partial<RunRequest> = {}): RunRequest {
+function inputFor(overrides: Partial<RunRequest>): RunRequest {
    return {
       runId: "run-1",
       asOf: "2000-03-01T00:00:00Z",
       protocol: CHILD_PROTOCOL,
       network: "any",
-      planOnly: false,
-      source: "builtin:shop",
+      source: "builtin:url",
       settings: {},
       secrets: {},
       staging: { maxBytes: 1 << 30 },
-      streams: [orders(), products()],
+      streams: [],
       ...overrides,
    };
 }
@@ -165,11 +196,10 @@ async function run(
    input: RunRequest,
 ): Promise<{ outcome: ChildOutcome; events: RunEvent[]; staged: Staged[] }> {
    restore = installSettings({
-      // The child finds the source through its own `PYTHONPATH`, which Publisher's environment allowlist never carries.
       argv: dltFlags({
          command: [
             "env",
-            `PYTHONPATH=${path.join(scratch, "site")}`,
+            `REQUESTS_CA_BUNDLE=${cert}`,
             "uv",
             "run",
             SCRIPT,
@@ -179,7 +209,7 @@ async function run(
       }),
    }).restore;
    // The host makes the run's directories, as it does for a real run.
-   const [dirs] = await createRunDirs("run-1", ["shop"]);
+   const [dirs] = await createRunDirs("run-1", ["orders"]);
    const events: RunEvent[] = [];
    const staged: Staged[] = [];
    const outcome = await runChild(input, dirs, {
@@ -200,41 +230,47 @@ async function run(
 }
 
 describe.skipIf(!childAvailable())("the host against the dlt child", () => {
-   it("agrees on a plan-only run: planned for each stream, done, nothing staged", async () => {
-      const { outcome, events } = await run(inputFor({ planOnly: true }));
+   beforeAll(startServer);
+   // Shutdown in another spec file latches the process-wide gate closed.
+   beforeEach(() => reopenChildRunsForTests());
+   afterEach(() => {
+      restore();
+      restore = () => undefined;
+   });
+   afterAll(async () => {
+      await server.stop(true);
+      fs.rmSync(scratch, { recursive: true, force: true });
+   });
+
+   const completesOf = (events: RunEvent[]) =>
+      events.filter(
+         (event): event is Extract<RunEvent, { type: "range_complete" }> =>
+            event.type === "range_complete",
+      );
+   const rowsOf = (events: RunEvent[]) =>
+      completesOf(events)
+         .flatMap((complete) => complete.objects)
+         .reduce((sum, object) => sum + object.rows, 0);
+
+   it("agrees on a pull with a cursor: ranges from no lower bound, each one's objects absolute files in staging/out with the bytes the child reported", async () => {
+      const { outcome, events, staged } = await run(inputFor(orders()));
       expect(outcome).toEqual({ kind: "done" });
-      expect(events.map((event) => event.type)).toEqual([
-         "planned",
-         "planned",
-         "finished",
-      ]);
-      const [first, second] = events;
-      expect(first).toMatchObject({
-         stream: "orders",
+      const [plan] = events;
+      expect(plan).toMatchObject({
+         type: "planned",
+         stream: "rows",
          mode: "merge",
          cursor: "updated_at",
          key: ["id"],
       });
-      expect(first.type === "planned" && first.ranges).toHaveLength(8);
-      expect(first.type === "planned" && first.codeVersion).toMatch(
-         /^[0-9a-f]{64}$/,
-      );
-      expect(second).toMatchObject({
-         stream: "products",
-         mode: "replace",
-         cursor: null,
-         key: null,
-      });
-   });
-
-   it("agrees on a pull: each range's objects are absolute files in staging/out with the bytes the child reported", async () => {
-      const { outcome, events, staged } = await run(inputFor());
-      expect(outcome).toEqual({ kind: "done" });
-      const completes = events.filter(
-         (event): event is Extract<RunEvent, { type: "range_complete" }> =>
-            event.type === "range_complete",
-      );
-      expect(completes.filter((c) => c.stream === "orders")).toHaveLength(8);
+      const ranges = plan.type === "planned" ? plan.ranges : [];
+      expect(ranges).toHaveLength(8);
+      expect(ranges[0].from).toBeNull();
+      expect(ranges[7].to).toBe("2000-03-01T00:00:00Z");
+      const completes = completesOf(events);
+      expect(
+         completes.map(({ range, from, to }) => ({ range, from, to })),
+      ).toEqual(ranges);
       const objects = completes.flatMap((complete) => complete.objects);
       expect(objects.length).toBeGreaterThan(0);
       expect(staged.map((seen) => seen.path)).toEqual(
@@ -245,13 +281,7 @@ describe.skipIf(!childAvailable())("the host against the dlt child", () => {
          expect(path.dirname(object.path)).toBe(staged[index].dir);
          expect(staged[index].bytes).toBe(object.bytes);
       }
-      const rows = (name: string) =>
-         completes
-            .filter((c) => c.stream === name)
-            .flatMap((c) => c.objects)
-            .reduce((sum, object) => sum + object.rows, 0);
-      expect(rows("orders")).toBe(12);
-      expect(rows("products")).toBe(3);
+      expect(rowsOf(events)).toBe(12);
       // The run is over: its staging is emptied for the next child.
       expect(fs.readdirSync(path.dirname(staged[0].dir)).sort()).toEqual([
          "dlt",
@@ -260,9 +290,26 @@ describe.skipIf(!childAvailable())("the host against the dlt child", () => {
       expect(fs.readdirSync(staged[0].dir)).toEqual([]);
    });
 
-   it("maps the child's codes to the host's: an unknown stream, a source the runner lacks, and a source that is not a built-in", async () => {
+   it("agrees on a replace: one range with no lower bound", async () => {
+      const { outcome, events } = await run(inputFor(products()));
+      expect(outcome).toEqual({ kind: "done" });
+      expect(events[0]).toMatchObject({
+         type: "planned",
+         stream: "file",
+         mode: "replace",
+         cursor: null,
+         key: null,
+         ranges: [{ range: 0, from: null }],
+      });
+      expect(rowsOf(events)).toBe(3);
+   });
+
+   it("maps the child's codes to the host's: an unknown stream, a refused credential, and a source that is not a built-in", async () => {
       const unknown = await run(
-         inputFor({ streams: [stream("ghost", [["id", "number"]])] }),
+         inputFor({
+            ...products(),
+            streams: [stream("ghost", [["id", "number"]])],
+         }),
       );
       expect(unknown.outcome).toEqual({ kind: "done" });
       expect(unknown.events[0]).toEqual({
@@ -273,16 +320,19 @@ describe.skipIf(!childAvailable())("the host against the dlt child", () => {
          message: "The source has no such stream.",
       });
       restore();
-      const lacking = await run(inputFor({ source: "builtin:ghost" }));
-      expect(lacking.outcome).toEqual({
-         kind: "failed",
-         code: "ingest-source-unavailable",
+      const refused = await run(inputFor(orders("ANOTHER-TOKEN-VALUE")));
+      expect(refused.outcome).toEqual({ kind: "done" });
+      expect(refused.events.at(-2)).toMatchObject({
+         type: "stream_failed",
+         code: "ingest-credential-rejected",
       });
       restore();
-      const file = await run(inputFor({ source: "shop.py:shop" }));
-      expect(file.outcome).toEqual({
+      const lacking = await run(
+         inputFor({ ...products(), source: "builtin:ghost" }),
+      );
+      expect(lacking.outcome).toEqual({
          kind: "failed",
-         code: "ingest-config-rejected",
+         code: "ingest-source-error",
       });
    });
 });

@@ -179,6 +179,9 @@ export const UNIMPORTED_EXPORTS = {
 
 const SPEC_ONLY = "imported only by test code, and unused in its own file";
 
+/** The host side of the dlt child lands before the run that calls it. */
+const NO_RUN_YET = "no ingest run calls it yet: docs/ingest-design.md §9";
+
 /**
  * "<path under src/>#<name>": why. An export only test code imports and its
  * own file does not use: production code kept alive by its specs. Move it to
@@ -248,6 +251,12 @@ export const SPEC_ONLY_EXPORTS = {
    "service/governance/filter_binding_guard.ts#ownCompileProofCount": SPEC_ONLY,
    "service/governance/gate_dimension.ts#containsNegatedMembership": SPEC_ONLY,
    "service/governance/given_type.ts#givenTypeIsList": SPEC_ONLY,
+   "service/ingest/child_protocol.ts#HOST_MESSAGES": NO_RUN_YET,
+   "service/ingest/work_dir.ts#claimStagedObject": NO_RUN_YET,
+   "service/ingest/work_dir.ts#createRunDirs": NO_RUN_YET,
+   "service/ingest/work_dir.ts#directoryBytes": NO_RUN_YET,
+   "service/ingest/work_dir.ts#removeRunDirs": NO_RUN_YET,
+   "service/ingest/work_dir.ts#stagedBytes": NO_RUN_YET,
    "service/inputs/refusal.ts#BindingReason": SPEC_ONLY,
    "service/locks/index.ts#checkLockOrder": SPEC_ONLY,
    "service/locks/index.ts#heldLocks": SPEC_ONLY,

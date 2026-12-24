@@ -3,5 +3,5 @@
 
 export const SYNC_NAME = /^[a-z][a-z0-9_]{0,62}$/;
 
-// A sync's `source`: a source the dlt child's environment provides.
+// A sync's `source`: one the dlt child ships.
 export const SYNC_SOURCE_BUILTIN = /^builtin:[a-z][a-z0-9_]*$/;

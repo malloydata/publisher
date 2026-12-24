@@ -73,7 +73,6 @@ import {
    MaterializedTableDropRefusedError,
    TableOwnershipError,
    BuildInstructionsInvalidError,
-   SyncInvalidError,
    ContractLocationUnreadableError,
    ContractLocationNotAllowedError,
    ExtractCatalogUnreadableError,
@@ -638,19 +637,6 @@ const CASES: Array<[string, () => unknown]> = [
          new BuildInstructionsInvalidError(
             "Instruction references unknown sourceEntityId 'e9'",
          ),
-   ],
-   [
-      "SyncInvalidError",
-      () =>
-         new SyncInvalidError(
-            'Sync "twilio": a sync secret must be at least 8 characters; use the source\'s API token or a longer secret.',
-            { name: "twilio", field: "secrets" },
-         ),
-   ],
-   [
-      "SyncInvalidError names no sync",
-      () =>
-         new SyncInvalidError("The `syncs` of an environment must be a list."),
    ],
    [
       "ContractLocationUnreadableError",

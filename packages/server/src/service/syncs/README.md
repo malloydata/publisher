@@ -20,7 +20,7 @@ Nothing here runs a sync. It does not own the store's sync table
 
 ## Interface
 
-**Public files:** `sync_schemas.ts` and `sync_service.ts`.
+**Public files:** `sync_names.ts`, `sync_schemas.ts` and `sync_service.ts`.
 
 - [`sync_service.ts`](./sync_service.ts):
    - `SyncService` (`get`, `list`, `names`, `plan`, `apply`): built once by

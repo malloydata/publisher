@@ -16,8 +16,9 @@ when a run starts: nothing outside this directory calls `runChild` yet.
 
 ## Interface
 
-Declared public files (`MODULE_PUBLIC` in `packages/server/module_public.mjs`):
-[`child_transport.ts`](./child_transport.ts) and [`work_dir.ts`](./work_dir.ts). The callers:
+**Public files:** `child_transport.ts` and `work_dir.ts`.
+
+Who calls them:
 
 - `boot/main_server.ts`: `assertSyncConfig` and `prepareWorkDir` at startup.
 - `service/server_root/health.ts`: `killChildren` at shutdown.
@@ -28,7 +29,7 @@ What the files export:
   `RunRequest`, `RunEvent`, `parseRunEvent`, `secretVariables`, the message
   tables, and the `ChildProtocolViolation` errors.
 - [`child_transport.ts`](./child_transport.ts): `runChild(input, dirs,
-  options)`, `ChildOutcome`, `RunChildOptions`, `ChildRuns`, `killChildren`,
+options)`, `ChildOutcome`, `RunChildOptions`, `ChildRuns`, `killChildren`,
   `reopenChildRunsForTests`, `assertSyncConfig`, `CANCEL_GRACE_MS`.
 - [`work_dir.ts`](./work_dir.ts): `prepareWorkDir`, `createRunDirs`,
   `emptyStaging`, `removeRunDirs`, `claimStagedObject`, `stagedBytes`,

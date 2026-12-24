@@ -4,7 +4,6 @@
 // A well-behaved child: protocol, then planned and range_complete per stream, then done.
 //   bun child_good.ts [--trace=file] [--delay=ms]
 import {
-   CODE_VERSION,
    emit,
    parseArgs,
    PROTOCOL,
@@ -26,7 +25,6 @@ async function run(peer: Peer): Promise<void> {
       emit(peer, {
          type: "planned",
          stream: stream.name,
-         codeVersion: CODE_VERSION,
          mode: "merge",
          cursor: stream.type[0].name,
          key: [stream.type[0].name],

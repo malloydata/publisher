@@ -23,7 +23,6 @@ import {
    type RunEvent,
    type RunRequest,
 } from "./child_protocol";
-import { CODE_VERSION } from "./testdata/child_support";
 import {
    assertSyncConfig,
    ChildRuns,
@@ -34,7 +33,9 @@ import {
 } from "./child_transport";
 import {
    createRunDirs,
+   claimStagedObject,
    prepareWorkDir,
+   StagedObjectError,
    WorkDirUnsafeError,
    type RunDirs,
 } from "./work_dir";
@@ -96,7 +97,6 @@ function inputFor(overrides: Partial<RunRequest> = {}): RunRequest {
       asOf: "2024-06-01T00:00:00Z",
       protocol: CHILD_PROTOCOL,
       network: "any",
-      planOnly: false,
       source: "builtin:charges",
       settings: {},
       secrets: { api_key: "SEKRET-VALUE" },
@@ -190,12 +190,9 @@ describe("runChild over a command", () => {
       expect(events[0]).not.toHaveProperty("future_field");
    });
 
-   it("fails ingest-child-not-configured when no dlt.command is set", async () => {
+   it("is unavailable when no dlt.command is set", async () => {
       useNoCommand();
-      expect((await run()).outcome).toEqual({
-         kind: "failed",
-         code: "ingest-child-not-configured",
-      });
+      expect((await run()).outcome).toEqual({ kind: "unavailable" });
    });
 
    it("is unavailable for a missing executable, and no log line carries its argv", async () => {
@@ -390,7 +387,6 @@ describe("runChild over a command", () => {
          {
             type: "planned",
             stream: "orders",
-            codeVersion: CODE_VERSION,
             mode: "merge",
             cursor: "updated_at",
             key: ["id"],
@@ -739,6 +735,70 @@ describe("cancel", () => {
    });
 });
 
+// The host resolved the run's directories before the child started, and claims only under those.
+describe("a child that swaps a staging path after it started", () => {
+   for (const [what, swap] of [
+      ["out/ for a link", "fs.renameSync(out, out + '-old'); link(out);"],
+      [
+         "the run's own directory for a link",
+         "fs.renameSync(dir, dir + '-old'); fs.symlinkSync(elsewhere, dir);",
+      ],
+      [
+         "a directory in out/ for a link",
+         "fs.mkdirSync(out + '/rows'); fs.rmdirSync(out + '/rows'); link(out + '/rows');",
+      ],
+      [
+         "the staged file for a link",
+         "fs.writeFileSync(out + '/part.parquet', 'x'); fs.unlinkSync(out + '/part.parquet'); fs.symlinkSync(elsewhere + '/out/part.parquet', out + '/part.parquet');",
+      ],
+   ]) {
+      it(`has its file refused: ${what}`, async () => {
+         const elsewhere = fs.mkdtempSync(path.join(scratch, "elsewhere-"));
+         const target = path.join(elsewhere, "out", "part.parquet");
+         fs.mkdirSync(path.dirname(target));
+         fs.writeFileSync(target, "not the child's");
+         const inRows = what.startsWith("a directory");
+         useScript(`
+            const fs = require("fs");
+            const emit = (event) => fs.writeSync(1, JSON.stringify(event) + "\\n");
+            emit({ type: "started", version: ${CHILD_PROTOCOL} });
+            const dir = JSON.parse(fs.readFileSync(0, "utf8")).staging.dir;
+            const elsewhere = ${JSON.stringify(elsewhere)};
+            const out = dir + "/out";
+            const link = (at) => fs.symlinkSync(elsewhere + "/out", at);
+            ${swap}
+            emit({
+               type: "range_complete", stream: "orders", range: 0,
+               from: "2024-01-01T00:00:00Z", to: "2024-01-02T00:00:00Z",
+               objects: [{ path: out + ${JSON.stringify(inRows ? "/rows/part.parquet" : "/part.parquet")}, rows: 1, bytes: 1 }],
+            });
+            emit({ type: "finished", outcome: "done" });
+         `);
+         const dirs = await dirsFor();
+         const claims: unknown[] = [];
+         await runChild(inputFor(), dirs, {
+            signal: new AbortController().signal,
+            onEvent: async (event) => {
+               if (event.type !== "range_complete") return;
+               claims.push(
+                  await claimStagedObject(event.objects[0].path, dirs).catch(
+                     (error: unknown) => error,
+                  ),
+               );
+            },
+            // A run whose own directory is a link cannot be emptied either, and closes the work directory.
+         }).catch((error: unknown) =>
+            expect(error).toBeInstanceOf(WorkDirUnsafeError),
+         );
+         expect(claims).toHaveLength(1);
+         expect(claims[0]).toBeInstanceOf(StagedObjectError);
+         expect(fs.readdirSync(dirs.host)).toEqual([]);
+         expect(fs.readFileSync(target, "utf8")).toBe("not the child's");
+         await prepareWorkDir();
+      });
+   }
+});
+
 describe("one child at a time", () => {
    it("makes a second runChild wait for the first", async () => {
       const trace = scratchFile("gate.trace");
@@ -885,7 +945,9 @@ describe("one child at a time", () => {
       };
       useNoCommand();
       const none = await emptied();
-      expect((await runChild(inputFor(), none, options)).kind).toBe("failed");
+      expect((await runChild(inputFor(), none, options)).kind).toBe(
+         "unavailable",
+      );
       expect(fs.readdirSync(none.out)).toEqual([]);
       restore();
       useCommand(path.join(scratch, "no-such-program"));

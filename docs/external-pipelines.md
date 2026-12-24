@@ -156,8 +156,8 @@ variant's adapters are in [dbt §2](dbt.md#2-the-dbt-child).
 
   **Threat model.** The pod is the isolation boundary between builds, and so between tenants, when the host runs each
   build in its own pod (`build-runner.md` Decision 4); a `-dlt` pod shared by builds has no boundary between them. Within a build, isolation
-  between syncs is best-effort defense in depth against a compromised source library, since a configured sync runs only
-  built-in or operator-installed sources. The full fix is per-run namespaces, at the user-namespaces revisit trigger above,
+  between syncs is best-effort defense in depth against a compromised source library, since a run uses only
+  Publisher's own sources. The full fix is per-run namespaces, at the user-namespaces revisit trigger above,
   or one pod per sync; it is not more supervisor code.
 
   **The relay's wire, version 1.** The relay is `bun /publisher/packages/server/dist/dlt_relay.mjs <socket>`, where a

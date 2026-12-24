@@ -7,7 +7,6 @@
 import fs from "fs";
 import path from "path";
 import {
-   CODE_VERSION,
    emit,
    parseArgs,
    PROTOCOL,
@@ -120,11 +119,9 @@ async function run(peer: Peer): Promise<void> {
       emit(peer, {
          type: "planned",
          stream: plan.plannedAs ?? stream.name,
-         codeVersion: CODE_VERSION,
          ...plan.planned,
          ranges,
       });
-      if (input.planOnly) continue;
       for (const [index, range] of (plan.ranges ?? []).entries()) {
          if (range.delayMs) {
             await new Promise((resolve) => setTimeout(resolve, range.delayMs));

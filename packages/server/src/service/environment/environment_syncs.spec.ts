@@ -7,7 +7,7 @@ import * as os from "os";
 import * as path from "path";
 import request from "supertest";
 import { ConnectionController } from "../../controller/connection.controller";
-import { ConnectionSaveError, SyncInvalidError } from "../../errors";
+import { BadRequestError, ConnectionSaveError } from "../../errors";
 import { logger } from "../../logger";
 import type { ResourceRepository } from "../../storage/DatabaseInterface";
 import { installSettings } from "../../test_helpers/settings_env";
@@ -1824,111 +1824,58 @@ describe("a sync's secret never reaches a log or a response", () => {
    });
 });
 
-// One refusal of each family, and where it points. A refusal that names no sync has no `sync` slot.
-const SYNC_INVALID: Array<
-   [string, unknown, { name: string; field: string } | undefined]
-> = [
-   ["not a list", { twilio: {} }, undefined],
-   ["an entry that is not an object", ["twilio"], undefined],
-   [
-      "a name that breaks the rule",
-      [{ ...twilio(), name: "Twilio-1" }],
-      { name: "Twilio-1", field: "name" },
-   ],
-   ["a name that is not a string", [{ ...twilio(), name: 7 }], undefined],
-   [
-      "a reserved name",
-      [{ ...twilio(), name: "main" }],
-      { name: "main", field: "name" },
-   ],
-   [
-      "a name listed twice",
-      [twilio(), twilio()],
-      { name: "twilio", field: "name" },
-   ],
+// One refusal of each family.
+const REFUSED_SYNCS: Array<[string, unknown]> = [
+   ["not a list", { twilio: {} }],
+   ["an entry that is not an object", ["twilio"]],
+   ["a name that breaks the rule", [{ ...twilio(), name: "Twilio-1" }]],
+   ["a name that is not a string", [{ ...twilio(), name: 7 }]],
+   ["a reserved name", [{ ...twilio(), name: "main" }]],
+   ["a name listed twice", [twilio(), twilio()]],
    [
       "a field it does not define",
       [twilio({ account_sid: SECRET }, { surprise: 1 })],
-      { name: "twilio", field: "surprise" },
    ],
-   [
-      "a package that is not a string",
-      [twilio(undefined, { package: 3 })],
-      { name: "twilio", field: "package" },
-   ],
-   [
-      "a package name that is unsafe",
-      [twilio(undefined, { package: "../x" })],
-      { name: "twilio", field: "package" },
-   ],
-   [
-      "a source that is not a string",
-      [twilio(undefined, { source: "" })],
-      { name: "twilio", field: "source" },
-   ],
+   ["a package that is not a string", [twilio(undefined, { package: 3 })]],
+   ["a package name that is unsafe", [twilio(undefined, { package: "../x" })]],
+   ["a source that is not a string", [twilio(undefined, { source: "" })]],
    [
       "a source with a path",
       [twilio(undefined, { source: "sub/orders.py:source" })],
-      { name: "twilio", field: "source" },
    ],
-   [
-      "settings that are not an object",
-      [twilio(undefined, { settings: "x" })],
-      { name: "twilio", field: "settings" },
-   ],
+   ["settings that are not an object", [twilio(undefined, { settings: "x" })]],
    [
       "a credential's key in settings",
       [twilio(undefined, { settings: { nested: { api_key: "x" } } })],
-      { name: "twilio", field: "settings.nested.api_key" },
    ],
    [
       "a URL with a query in settings",
       [twilio(undefined, { settings: { endpoint: "https://h/p?a=1" } })],
-      { name: "twilio", field: "settings.endpoint" },
    ],
    [
       "a credential-shaped settings value",
       [twilio(undefined, { settings: { note: "Bearer abc123def456" } })],
-      { name: "twilio", field: "settings.note" },
    ],
-   [
-      "secrets that are not strings",
-      [twilio({ [SECRET]: { nested: SECRET } })],
-      { name: "twilio", field: "secrets" },
-   ],
+   ["secrets that are not strings", [twilio({ [SECRET]: { nested: SECRET } })]],
    [
       "a secret under a prototype's name",
       [twilio(JSON.parse(`{"__proto__": "${SECRET}"}`))],
-      { name: "twilio", field: "secrets" },
    ],
-   [
-      "a secret that is too short",
-      [twilio({ [SECRET]: "short" })],
-      { name: "twilio", field: "secrets" },
-   ],
+   ["a secret that is too short", [twilio({ [SECRET]: "short" })]],
    [
       "a secret a child's environment cannot carry",
       [twilio({ [SECRET]: `${SECRET}\0` })],
-      { name: "twilio", field: "secrets" },
    ],
-   [
-      "a new sync with no source",
-      [{ name: "orders", package: "shop" }],
-      { name: "orders", field: "source" },
-   ],
-   [
-      "a new sync with no package",
-      [{ name: "orders", source: "builtin:url" }],
-      { name: "orders", field: "package" },
-   ],
+   ["a new sync with no source", [{ name: "orders", package: "shop" }]],
+   ["a new sync with no package", [{ name: "orders", source: "builtin:url" }]],
 ];
 
-describe("a sync's 400 names the sync and the field", () => {
-   it("answers 400 SYNC_INVALID with sync, for each refusal family, on a create and on a push", async () => {
+describe("a refused sync is a plain 400", () => {
+   it("answers each refusal family with no reason and no secret, on a create and on a push", async () => {
       const current = await openStore();
       const app = routes(current);
       await add(current);
-      for (const [label, syncs, expected] of SYNC_INVALID) {
+      for (const [label, syncs] of REFUSED_SYNCS) {
          for (const res of [
             await request(app)
                .post("/api/v0/environments")
@@ -1938,8 +1885,7 @@ describe("a sync's 400 names the sync and the field", () => {
                .send({ name: ENV, syncs }),
          ]) {
             expect(res.status, label).toBe(400);
-            expect(res.body.reason, label).toBe("SYNC_INVALID");
-            expect(res.body.sync, label).toEqual(expected);
+            expect(res.body.reason, label).toBeUndefined();
             expect(res.body.details, label).toBeUndefined();
             expect(res.body.retry, label).toBe("none");
             expect(JSON.stringify(res.body), label).not.toContain(SECRET);
@@ -1948,7 +1894,7 @@ describe("a sync's 400 names the sync and the field", () => {
       expect(await syncNames(current)).toEqual([]);
    });
 
-   it("names the sync and `secrets` for secrets that are over 1 MiB together, which the body limit hides over HTTP", async () => {
+   it("refuses secrets that are over 1 MiB together, which the body limit hides over HTTP", async () => {
       const current = await openStore();
       const secrets = Object.fromEntries(
          Array.from({ length: 12 }, (_, i) => [`k${i}`, "x".repeat(100_000)]),
@@ -1956,11 +1902,8 @@ describe("a sync's 400 names the sync and the field", () => {
       const error = await current.syncs
          .plan(ENV, [twilio(secrets)])
          .catch((e: unknown) => e);
-      expect(error).toBeInstanceOf(SyncInvalidError);
-      expect((error as SyncInvalidError).at).toEqual({
-         name: "twilio",
-         field: "secrets",
-      });
+      expect(error).toBeInstanceOf(BadRequestError);
+      expect((error as Error).message).toContain('Sync "twilio"');
    });
 
    it("keeps a connection's refusal of a nested syncs list as it was: a plain 400", async () => {
@@ -2065,8 +2008,7 @@ describe("?dryRun=true on an environment write", () => {
       expect(ok.body.syncs[0].source).toBe("builtin:url");
       const bad = await send("orders.py:source");
       expect(bad.status).toBe(400);
-      expect(bad.body.reason).toBe("SYNC_INVALID");
-      expect(bad.body.sync).toEqual({ name: "orders", field: "source" });
+      expect(bad.body.message).toContain("`source`");
       expect(await current.syncs.get(ENV, "orders")).toBeNull();
    });
 
@@ -2131,7 +2073,7 @@ describe("?dryRun=true on an environment write", () => {
       ).toBe(false);
    });
 
-   it("refuses what the write refuses, as the write's own 400, and stores nothing", async () => {
+   it("refuses what the write refuses, with the write's own status, and stores nothing", async () => {
       const current = await openStore();
       await add(current, [twilio()]);
       const app = routes(current);
@@ -2161,7 +2103,7 @@ describe("?dryRun=true on an environment write", () => {
             "POST",
             "/api/v0/environments",
             { name: ENV.toUpperCase() },
-            400,
+            409,
             /letter case/,
          ],
          [
@@ -2443,7 +2385,7 @@ describe("?dryRun=true on an environment write", () => {
          const app = routes(current);
          const rows: Array<[string, "post" | "patch", Entry]> = [
             ...refused,
-            ...SYNC_INVALID.flatMap(
+            ...REFUSED_SYNCS.flatMap(
                ([label, syncs]): Array<[string, "post" | "patch", Entry]> => [
                   [
                      `${label}, on a create`,

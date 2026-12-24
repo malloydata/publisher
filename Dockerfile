@@ -283,9 +283,9 @@ RUN echo "apt refresh: ${APT_REFRESH:-not set}" && \
 COPY --from=dlt-venv /opt/dlt/venv /opt/dlt/venv
 # pip and the wheel ensurepip carries are removed: nothing in this image installs anything,
 # and the child sets UV_OFFLINE and PIP_NO_INDEX for itself (dlt_sync.py). The image sets no ENV.
-# Root-owned and not writable, so an operator's source cannot change what runs; the venv is
+# Root-owned and not writable, so nothing a child does can change what runs; the venv is
 # locked down in its own stage so this one adds no second copy of it.
-COPY --chmod=0555 skills/dlt-sync/scripts/dlt_sync.py skills/dlt-sync/scripts/dlt_sync_support.py /opt/dlt/skill/
+COPY --chmod=0555 skills/dlt-sync/scripts/dlt_sync.py skills/dlt-sync/scripts/dlt_sync_support.py skills/dlt-sync/scripts/dlt_sync_credentials.py /opt/dlt/skill/
 COPY --chmod=0555 skills/dlt-sync/scripts/sources /opt/dlt/skill/sources
 COPY --chmod=0444 skills/dlt-sync/requirements.lock.txt /opt/dlt/requirements.lock.txt
 COPY --chmod=0755 docker/dlt/publisher-dlt-entrypoint docker/dlt/publisher-dlt-supervisor /usr/local/bin/

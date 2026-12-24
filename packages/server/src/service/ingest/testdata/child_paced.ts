@@ -3,13 +3,7 @@
 
 // Plans a stream, sends done a moment later, and exits at once.
 //   bun child_paced.ts [--gap=ms]
-import {
-   CODE_VERSION,
-   emit,
-   parseArgs,
-   PROTOCOL,
-   stdioPeer,
-} from "./child_support";
+import { emit, parseArgs, PROTOCOL, stdioPeer } from "./child_support";
 
 const args = parseArgs(process.argv.slice(2));
 const peer = stdioPeer();
@@ -18,7 +12,6 @@ const input = JSON.parse(await peer.readLine());
 emit(peer, {
    type: "planned",
    stream: input.streams[0].name,
-   codeVersion: CODE_VERSION,
    mode: "replace",
    cursor: null,
    key: null,

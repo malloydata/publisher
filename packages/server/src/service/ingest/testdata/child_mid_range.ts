@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // Plans a stream, then exits before its range completes and without done.
-import { CODE_VERSION, emit, PROTOCOL, stdioPeer } from "./child_support";
+import { emit, PROTOCOL, stdioPeer } from "./child_support";
 
 const peer = stdioPeer();
 emit(peer, PROTOCOL);
@@ -10,7 +10,6 @@ const input = JSON.parse(await peer.readLine());
 emit(peer, {
    type: "planned",
    stream: input.streams[0].name,
-   codeVersion: CODE_VERSION,
    mode: "replace",
    cursor: null,
    key: null,

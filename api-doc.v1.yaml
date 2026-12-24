@@ -379,8 +379,7 @@ paths:
       description: "With `?dryRun=true` it runs the write's checks, in the code the write runs them in, and stores,
         installs, lands and opens nothing, and answers 200 with the environment as the write would leave it: `syncs` as it
         would store them, each with `withheldFields` and no secret, and `connections` and `destinations` as the write
-        would keep them. A server older than 0.30.0 ignores `dryRun` and does the real write: a host reads `version` from
-        `GET /status` and sends it only to 0.30.0 or later."
+        would keep them. A server from before `dryRun` ignores it and does the real write."
       parameters:
         - $ref: "#/components/parameters/idempotencyKey"
         - $ref: "#/components/parameters/dryRun"
@@ -495,8 +494,8 @@ paths:
         opens nothing, and answers 200 with the environment as the write would leave it: `syncs` as it would store them,
         each with `withheldFields` and no secret, and `connections`, `destinations` and `readme` as the write would
         leave them, a list the body does not carry as stored now. A sync sent without `secrets` passes, so a dry run
-        does not validate secret values it was not sent. A server older than 0.30.0 ignores `dryRun` and does the real
-        write: a host reads `version` from `GET /status` and sends it only to 0.30.0 or later."
+        does not validate secret values it was not sent. A server from before `dryRun` ignores it and does the real
+        write."
       parameters:
         - $ref: "#/components/parameters/ifMatch"
         - $ref: "#/components/parameters/dryRun"
@@ -6285,8 +6284,7 @@ components:
           pattern: "^builtin:[a-z][a-z0-9_]*$"
           description: >
             The dlt source the sync reads: `builtin:<name>`, a source the dlt
-            child's environment provides (one it ships, or one an installed
-            package registers). Any other form, a file or a path included, is
+            child ships. Any other form, a file or a path included, is
             refused with 400 `INVALID_REQUEST`; whether the runner provides
             the name is checked when a run reads it, never at the write. A write may change it, and the stored sync takes the new one,
             with none of the stored secrets unless the entry sends them again.

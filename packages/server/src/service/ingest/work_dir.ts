@@ -352,6 +352,15 @@ export async function removeRunDirs(dirs: RunDirs): Promise<void> {
       failClosed("A sync run directory could not be removed", failed.reason);
 }
 
+/** A directory that is a symlink, or an object that is gone, is not a file the child staged; any other error is thrown as it is. */
+function refuseUnreachable(error: unknown): never {
+   const code = (error as NodeJS.ErrnoException).code;
+   if (code === "ELOOP" || code === "ENOTDIR" || code === "ENOENT") {
+      throw new StagedObjectError("A staged object cannot be reached");
+   }
+   throw error;
+}
+
 /**
  * Takes a staged object into the host's directory and checks it there. A child that runs as another user (the file is not the host's own) may keep a writable descriptor on what it staged, so the host copies the bytes and removes the original; a child that runs as Publisher's user is moved by rename and not claimed to be held back. `hostUid` is the host's own uid. Returns the new path.
  */
@@ -374,12 +383,15 @@ export async function claimStagedObject(
    const segments = relative.split(path.sep);
    const name = segments.pop()!;
    const destination = path.join(dirs.host, relative);
-   let directory = await fs.open(dirs.out, DIRECTORY_FLAGS);
+   // From the run's own directory, not `out/`: `O_NOFOLLOW` covers only a path's last name.
+   let directory = await fs
+      .open(dirs.staging, DIRECTORY_FLAGS)
+      .catch(refuseUnreachable);
    let copied = false;
    try {
       // One descriptor at a time, so a directory swapped for a symlink mid-walk is not followed.
-      let at = dirs.out;
-      for (const segment of segments) {
+      let at = dirs.staging;
+      for (const segment of [path.basename(dirs.out), ...segments]) {
          const next = await fs.open(
             path.join(through(directory, at), segment),
             DIRECTORY_FLAGS,
@@ -422,11 +434,7 @@ export async function claimStagedObject(
             "The staging and host directories are on different filesystems",
          );
       }
-      // A directory that is a symlink, or an object that is gone: not a file the child staged.
-      if (code === "ELOOP" || code === "ENOTDIR" || code === "ENOENT") {
-         throw new StagedObjectError("A staged object cannot be reached");
-      }
-      throw error;
+      refuseUnreachable(error);
    } finally {
       await directory.close();
    }

@@ -49,15 +49,16 @@ CLIENT_USER = f"{PARENT_UID}:2000"
 CHILD_USER = "10003:2000"
 FORBIDDEN_ENV = ("PUBLISHER_", "AWS_", "CLOUDSDK_", "GOOGLE_APPLICATION_CREDENTIALS")
 RUN_INPUT = {
+    "runId": "smoke",
     "asOf": "2026-01-01T00:00:00Z",
     "protocol": 3,
     "network": "public",
-    "planOnly": True,
     "source": "builtin:url",
     "settings": {"url": "https://example.com/data.csv", "format": "csv"},
     "secrets": {},
     "staging": {"dir": "/work/staging", "maxBytes": 1 << 30},
-    "streams": [{"name": "file", "type": [{"name": "sku", "type": "string"}, {"name": "price", "type": "number"}]}],
+    "streams": [{"name": "file", "type": [{"name": "sku", "type": "string"}, {"name": "price", "type": "number"}],
+                 "cursorType": None, "boundary": None}],
 }
 
 
@@ -1617,17 +1618,15 @@ class RelayIntegrationTest(unittest.TestCase):
 
 
 class ChildTest(unittest.TestCase):
-    def assert_plan_only(self, events, stderr):
+    def assert_planned_then_no_source(self, events, stderr):
         self.assertEqual(events[0], {"type": "started", "version": 3})
-        self.assertIn("planned", types(events))
-        for event in events:
-            if event["type"] == "planned":
-                self.assertRegex(event["codeVersion"], r"^[0-9a-f]{64}$")
+        self.assertEqual(types(events), ["started", "planned", "stream_failed", "finished"])
+        self.assertEqual(events[2]["code"], "source-error")
         self.assertEqual(events[-1], {"type": "finished", "outcome": "done"})
         self.assertEqual(stderr, "")
 
-    def test_the_real_child_plans_with_networking_disabled(self):
-        self.assert_plan_only(*converse(["docker", "run", "--rm", "-i", "--network", "none", *pod_dirs(STAGING), IMAGE, "/opt/dlt/venv/bin/python", "/opt/dlt/skill/dlt_sync.py", "sync"]))
+    def test_the_real_child_plans_and_cannot_reach_its_source_with_networking_disabled(self):
+        self.assert_planned_then_no_source(*converse(["docker", "run", "--rm", "-i", "--network", "none", *pod_dirs(STAGING), IMAGE, "/opt/dlt/venv/bin/python", "/opt/dlt/skill/dlt_sync.py", "sync"]))
 
     def test_the_real_child_plans_over_the_supervisors_socket_and_stays_silent(self):
         with Supervisor(staging=STAGING) as supervisor:
@@ -1636,7 +1635,7 @@ class ChildTest(unittest.TestCase):
             events = relay.lines()
             self.assertEqual(relay.wait(), 0)
             log = docker("logs", supervisor.name)
-        self.assert_plan_only(events, log.stdout)
+        self.assert_planned_then_no_source(events, log.stdout)
         self.assertEqual(len(log.stderr.splitlines()), 1, "only the supervisor's own line")
 
 

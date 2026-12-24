@@ -9,7 +9,8 @@ SPDX-License-Identifier: MIT
 > contract, `docs/dlt-child-protocol.yaml`; its scripts go once Publisher pulls by itself ([Appendix
 > B](#appendix-b-retiring-the-skills-loader)). The admin fixes it needs (#2459, 0.25.0) and the `role` setting (#2583,
 > 0.26.3) ship. The environment's `syncs` field, shipped in 0.27.3 (#2687), goes ([Appendix
-> M](#appendix-m-removing-syncs)). dlt ingest itself is planned for 0.30.0 and is proposed here: routes, fields and
+> M](#appendix-m-removing-syncs)). Publisher's side of the child ships too, and no run uses it: the `dlt.*` settings,
+> the transport, the relay and the `-dlt` image. dlt ingest itself is planned for 0.30.0 and is proposed here: routes, fields and
 > codes of the proposed part are sketches until they are built, and a name in [Names](#names) is unconfirmed. This page
 > owns what an ingest adds: the `#(pipeline) dlt=` declaration, its sources and credentials, who owns a landing schema,
 > a stream's table and its commit, progress, the stop signal, what is dlt's own in the child, and what the `dlt-sync`
@@ -437,7 +438,7 @@ The socket guard is not that check: it sees an address and a port, not a host (A
 
 **Behind a host,** the child's isolation is the build runner's
 ([build runner Decision 4](build-runner.md#9-open-decisions)). The hosted realization, a relay and a supervisor,
-is a proposal in [external pipelines §5](external-pipelines.md#5-where-a-child-runs).
+is built and no run uses it yet ([external pipelines §5](external-pipelines.md#5-where-a-child-runs)).
 
 ## 8. API and status
 
@@ -452,11 +453,11 @@ is a proposal in [external pipelines §5](external-pipelines.md#5-where-a-child-
 
 | Step | A user can | Proved by |
 |---|---|---|
-| The child | nothing yet: the child reads `url` and `rest_api`, with a credential and in preview, and nothing starts it | the child's suite (Appendix I) |
+| The child | nothing yet: the child reads `url` and `rest_api`, with a credential and in preview, and Publisher's transport can start it, but no run does | the child's suite and the transport's (Appendix I) |
 | The declaration and the skill | paste `dlt preview`'s output into a model; publish `#(pipeline) dlt=` and `credentials`, and hear a wrong setting or credential at publish, and another owner as a warning | the load tier; Appendix M's migration, and a 0.28 start against the migrated store |
 | The builder | have Publisher build it, test the model, and look a failure up; the skill's `run` goes, and the child moves to `packages/server/dlt/` | Appendix H; unit, load and Postgres integration tiers; before any host runs it, a commit from a `role: build` process on a local stack, with a login of the destination's own, then an admin compaction of that table and another commit |
 | Readers and status | read the bound snapshot, see the row, keep bound snapshots through cleanup | the retention test (Appendix I) |
-| The relay, the supervisor and the host's expiry list | run the child in its own container behind a host; hosted ingest needs expiry lists first (§5), since a replace keeps a full table copy per run | the `-dlt` image smoke test; the retention test |
+| The host's expiry list | run the child in its own container behind a host, by the relay and the supervisor, both built; hosted ingest needs expiry lists first (§5), since a replace keeps a full table copy per run | the `-dlt` image smoke test; the retention test |
 
 ### What a host does
 
@@ -729,8 +730,19 @@ child ends it, `type-mismatch`, before any source call, and a host sent such a p
 **What every pipeline child shares is [external pipelines](external-pipelines.md#2-the-child-contract)':** transport,
 framing, secrets, identity, cancel, no free text, exit, redaction and where a child runs. This appendix holds only what
 is dlt's own, protocol 3, whose contract, codes included, is [`dlt-child-protocol.yaml`](dlt-child-protocol.yaml). The
-skill's `dlt_sync.py sync` speaks it, and nothing starts that child yet (§9). `dlt.command` set on Windows refuses
-startup; one child runs at a time per Publisher process.
+skill's `dlt_sync.py sync` speaks it, and no run starts that child yet (§9). `dlt.command` set on Windows refuses
+startup.
+
+**One child runs at a time per Publisher process,** by a gate in `runChild`. The host finishes with each event, a staged
+object's claim included, and empties the run's staging before the next child starts, so no child reaches another run's
+staged objects. The cost: a source that never returns holds the gate until its run is cancelled, since a run has no time
+limit.
+
+**The work directory** holds `staging/`, which the child writes, and `host/`, which it cannot reach. The startup sweep
+empties both of what a dead process left, and leaves a live one's by the pid in its directory's name, so servers that
+share a work directory must share a PID namespace. A cleanup that fails refuses every later child in the process,
+`ingest-child-unavailable`. A restart clears it unless the child's own user left a directory Publisher cannot remove,
+which needs a new pod ([deployment](deployment.md#the-dlt-child-image)).
 
 | Request field | Meaning |
 |---|---|
@@ -773,14 +785,16 @@ startup; one child runs at a time per Publisher process.
   link-local and cloud metadata addresses. A refusal ends the stream `source-address-refused`: the author reads that the
   source's address is not public, and only the operator's `detail` names the host. It covers Python sockets, not a
   native driver's own.
-- The host moves each completed object out of `staging.dir` into a directory the child cannot reach, by a rename, and
+- The host collects only from `staging.dir/out`, which it made before the child started, and follows no symlink below
+  the staging root, so a child that swaps a directory for a link has its range refused. It moves each completed object
+  into a directory the child cannot reach, by a rename, and
   both the type check and the commit read only the moved file. It then refuses an object that is not a regular file or
   has other links (`st_nlink != 1`), failing its range `ingest-path-outside-staging`, so a child cannot hard-link a
   Publisher-owned file into staging. An object whose owner is not Publisher's user is copied instead and the original
   removed, since that child can keep a writable descriptor to a renamed file. The copy counts against
   `dlt.stagingMaxBytes`, so the peak is the budget plus one object in flight. A standalone child run as Publisher's own
   user is confined by nothing ([external pipelines §2](external-pipelines.md#2-the-child-contract), Identity), so the
-  copy is no guarantee there. An object outside `staging.dir` fails its range, `ingest-path-outside-staging`.
+  copy is no guarantee there. An object outside `staging.dir/out` fails its range, `ingest-path-outside-staging`.
 
 ## Appendix G. Failure edges
 

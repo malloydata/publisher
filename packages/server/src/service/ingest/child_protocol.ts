@@ -5,14 +5,11 @@ import { redactSecrets } from "../../redaction";
 
 // The dlt child's wire contract, protocol 3 (docs/dlt-child-protocol.yaml): one RunInput line to the child, RunEvent lines back, each a JSON object with a `type` (docs/external-pipelines.md §2: `started`, `progress`, `node` and `finished` are shared; `planned`, `range_complete` and `stream_failed` are dlt's own).
 
-/** Bumped when a child that speaks the last version would misread a request: secrets by name made a protocol 1 child take a name for a value, and a request without `sources` leaves a protocol 2 child no directory to resolve a file source in. */
+/** Bumped when a child that speaks the last version would misread a request. */
 export const CHILD_PROTOCOL = 3;
 
-/** The grammar of a `planned`'s `codeVersion`: a sha256 digest, so it holds no text. */
-export const CODE_VERSION = /^[0-9a-f]{64}$/;
-
 /** The environment variables the host sets a run's secrets in, numbered: the one place a child reads a secret's value from. */
-export const SECRET_ENV_PREFIX = "DLT_SECRET_";
+const SECRET_ENV_PREFIX = "DLT_SECRET_";
 
 /** The longest `detail` the host reads from a child, in characters. */
 export const MAX_DETAIL_CHARS = 1024;
@@ -21,7 +18,7 @@ export const MAX_DETAIL_CHARS = 1024;
 export const MAX_LINE_BYTES = 1024 * 1024;
 
 /** A column's type, in Malloy's names. */
-export type ColumnType =
+type ColumnType =
    | "number"
    | "string"
    | "boolean"
@@ -30,10 +27,10 @@ export type ColumnType =
    | "timestamptz";
 
 /** What fixes the form of a cursor's bounds. */
-export type CursorType = "number" | "date" | "timestamp" | "timestamptz";
+type CursorType = "number" | "date" | "timestamp" | "timestamptz";
 
 /** A range bound: RFC 3339 UTC in whole seconds, or integer unix seconds, by the cursor's type. */
-export type Bound = string | number;
+type Bound = string | number;
 
 export interface RunInputStream {
    name: string;
@@ -44,6 +41,25 @@ export interface RunInputStream {
    boundary: Bound | null;
 }
 
+/** Which hosts a run's secrets may go to, and how they are sent. */
+interface RunCredential {
+   /** Exact hosts, as `api.example.com` (port 443) or `api.example.com:8443`. */
+   hosts: string[];
+   auth?: {
+      /** `bearer` when absent. */
+      type?:
+         | "bearer"
+         | "api_key"
+         | "http_basic"
+         | "oauth2_client_credentials"
+         | "url";
+      name?: string;
+      location?: "header" | "query";
+      accessTokenUrl?: string;
+      accessTokenRequestData?: Record<string, string>;
+   };
+}
+
 export interface RunInput {
    runId: string;
    /** The host's clock at run start; no interval ends after it. */
@@ -51,14 +67,14 @@ export interface RunInput {
    protocol: typeof CHILD_PROTOCOL;
    /** `public` where the child must refuse non-public addresses, else `any`; a runner's host sends `public`. */
    network: "public" | "any";
-   /** Plan only: emit `planned` per stream and `done`, pull nothing. */
-   planOnly: boolean;
-   /** `builtin:<name>`, a source the child's environment provides; opaque to the host. */
+   /** `builtin:<name>`, one of the child's own sources; opaque to the host. */
    source: string;
    settings: Record<string, unknown>;
+   /** Absent when the run has no secrets: the child refuses a secret with no credential. */
+   credential?: RunCredential;
    /** Each secret's name and the environment variable of the child that holds its value, `DLT_SECRET_<n>`: never a value. */
    secrets: Record<string, string>;
-   /** Absolute; one per (run, sync). `maxBytes` is the most the child may stage before it fails the stream `staging-full`. */
+   /** Absolute; one per (run, group). `maxBytes` is the most the child may stage before it fails the stream `staging-full`. */
    staging: { dir: string; maxBytes: number };
    streams: RunInputStream[];
 }
@@ -85,22 +101,25 @@ export function secretVariables(secrets: Readonly<Record<string, string>>): {
 
 /** The `ingest-*` build-failure codes a child's own codes map onto. */
 export type MappedChildCode =
-   | "ingest-config-rejected"
+   | "ingest-credential-host-refused"
    | "ingest-credential-rejected"
+   | "ingest-secret-in-rows"
+   | "ingest-source-address-refused"
    | "ingest-source-error"
-   | "ingest-source-unavailable"
+   | "ingest-source-inaccessible"
    | "ingest-staging-full"
    | "ingest-stream-too-large"
    | "ingest-stream-unknown"
    | "ingest-type-mismatch";
 
-export interface PlannedRange {
+interface PlannedRange {
    range: number;
-   from: Bound;
+   /** Null is no lower bound. */
+   from: Bound | null;
    to: Bound;
 }
 
-export interface StagedObject {
+interface StagedObject {
    path: string;
    rows: number;
    bytes: number;
@@ -116,8 +135,6 @@ export type RunEvent =
    | {
         type: "planned";
         stream: string;
-        /** The running source's code digest, which the build records with its commit. */
-        codeVersion: string;
         mode: "merge" | "replace";
         cursor: string | null;
         key: string[] | null;
@@ -127,7 +144,7 @@ export type RunEvent =
         type: "range_complete";
         stream: string;
         range: number;
-        from: Bound;
+        from: Bound | null;
         to: Bound;
         objects: StagedObject[];
      }
@@ -160,10 +177,14 @@ export const EVENT_TYPES = [
 
 /** What the host says for each code, never the child's own text, which can quote a row or a secret. */
 export const CHILD_MESSAGES: Record<MappedChildCode, string> = {
-   "ingest-config-rejected": "The sync's settings are missing or malformed.",
-   "ingest-credential-rejected": "The source rejected the sync's credentials.",
+   "ingest-credential-host-refused":
+      "The source asked for a request the credential's hosts do not allow.",
+   "ingest-credential-rejected": "The source rejected the credential.",
+   "ingest-secret-in-rows": "A row the source sent holds the secret.",
+   "ingest-source-address-refused": "The source's address is not public.",
    "ingest-source-error": "The source could not be read.",
-   "ingest-source-unavailable": "The runner cannot provide the source.",
+   "ingest-source-inaccessible":
+      "The source refused access to the data, or it does not exist.",
    "ingest-staging-full": "The run's staging directory is full.",
    "ingest-stream-too-large": "The stream is too large for one run.",
    "ingest-stream-unknown": "The source has no such stream.",
@@ -180,10 +201,12 @@ export const HOST_MESSAGES = {
 
 // A Map, so a code like `constructor` is not found on the prototype.
 const CODE_MAP = new Map<string, MappedChildCode>([
-   ["config-rejected", "ingest-config-rejected"],
+   ["credential-host-refused", "ingest-credential-host-refused"],
    ["credential-rejected", "ingest-credential-rejected"],
+   ["secret-in-rows", "ingest-secret-in-rows"],
+   ["source-address-refused", "ingest-source-address-refused"],
    ["source-error", "ingest-source-error"],
-   ["source-unavailable", "ingest-source-unavailable"],
+   ["source-inaccessible", "ingest-source-inaccessible"],
    ["staging-full", "ingest-staging-full"],
    ["stream-too-large", "ingest-stream-too-large"],
    ["stream-unknown", "ingest-stream-unknown"],
@@ -259,6 +282,14 @@ function bound(
    return value as Bound;
 }
 
+/** A range's lower bound: null is none. */
+function lowerBound(
+   value: unknown,
+   cursorType: CursorType | null,
+): Bound | null {
+   return value === null ? null : bound(value, "range bound", cursorType);
+}
+
 function text(value: unknown, what: string): string {
    if (typeof value !== "string" || value.length === 0) violation(what);
    return value;
@@ -316,12 +347,6 @@ function assertNoSecrets(value: unknown, secrets: readonly string[]): void {
 
 function planned(fields: Fields, streams: readonly RunInputStream[]): RunEvent {
    const stream = declaredStream(streams, fields.stream);
-   if (
-      typeof fields.codeVersion !== "string" ||
-      !CODE_VERSION.test(fields.codeVersion)
-   ) {
-      violation("codeVersion");
-   }
    if (fields.mode !== "merge" && fields.mode !== "replace") violation("mode");
    const cursor =
       fields.cursor === null || fields.cursor === undefined
@@ -338,11 +363,11 @@ function planned(fields: Fields, streams: readonly RunInputStream[]): RunEvent {
       if (!isFields(entry)) violation("range");
       return {
          range: count(entry.range, "range index"),
-         from: bound(entry.from, "range bound", stream.cursorType),
+         from: lowerBound(entry.from, stream.cursorType),
          to: bound(entry.to, "range bound", stream.cursorType),
       };
    });
-   // A merge is keyed and has a cursor; a replace is one range. The host's partial-range rule rests on it.
+   // A merge is keyed and has a cursor; a replace is one range. So a plan of several ranges is keyed, which the host's partial-range rule rests on.
    if (fields.mode === "merge" && (key === null || cursor === null)) {
       violation("plan");
    }
@@ -350,7 +375,6 @@ function planned(fields: Fields, streams: readonly RunInputStream[]): RunEvent {
    return {
       type: "planned",
       stream: stream.name,
-      codeVersion: fields.codeVersion,
       mode: fields.mode,
       cursor,
       key,
@@ -376,7 +400,7 @@ function rangeComplete(
       type: "range_complete",
       stream: stream.name,
       range: count(fields.range, "range index"),
-      from: bound(fields.from, "range bound", stream.cursorType),
+      from: lowerBound(fields.from, stream.cursorType),
       to: bound(fields.to, "range bound", stream.cursorType),
       objects,
    };

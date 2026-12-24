@@ -42,7 +42,7 @@ const CHILD_ENVIRONMENT = [
    "REQUESTS_CA_BUNDLE",
 ] as const satisfies readonly ExternalVariable[];
 
-/** `unavailable`: no `started` line arrived; `failed` with `ingest-child-protocol-mismatch`: the `started` line named another version, with `ingest-child-not-configured`: no `dlt.command` is set (both a fault of the process); `lost`: the child went without a `finished` line, or broke the protocol; `failed` with `ingest-plan-rejected`: its `planned` broke it, with `pipeline-protocol-error`: a line was not one JSON object with a known `type`; `cancelled`: the child reported it left on a cancel. */
+/** `unavailable`: no `dlt.command` is set, or no `started` line arrived; `failed` with `ingest-child-protocol-mismatch`: the `started` line named another version (a fault of the process); `lost`: the child went without a `finished` line, or broke the protocol; `failed` with `ingest-plan-rejected`: its `planned` broke it, with `pipeline-protocol-error`: a line was not one JSON object with a known `type`; `cancelled`: the child reported it left on a cancel. */
 export type ChildOutcome =
    | { kind: "done" }
    | {
@@ -51,8 +51,7 @@ export type ChildOutcome =
            | MappedChildCode
            | "ingest-plan-rejected"
            | "pipeline-protocol-error"
-           | "ingest-child-protocol-mismatch"
-           | "ingest-child-not-configured";
+           | "ingest-child-protocol-mismatch";
         /** With `ingest-plan-rejected`: the declared stream whose `planned` broke the protocol; absent when it named none, which fails every stream the child ran. */
         stream?: string;
      }
@@ -270,7 +269,7 @@ async function converse(
    if (command.length === 0) {
       logger.warn("A sync ran with no dlt.command set");
       await emptyStaging(dirs);
-      return { kind: "failed", code: "ingest-child-not-configured" };
+      return { kind: "unavailable" };
    }
    let link: Child;
    try {
