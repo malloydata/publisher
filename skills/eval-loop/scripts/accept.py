@@ -140,23 +140,17 @@ def stored_run(folders: list[pathlib.Path], label: str) -> StoredRun:
         raise CannotCheck(str(e).removeprefix("Refused: ")) from e
 
 
-def stored_card(r: StoredRun, w: Any, k: Any, s: Any) -> tuple[Any, dict[str, str]]:
-    """(its Scorecard, read against the set as it is now; each question whose golden changed since it was judged, with
-    the hash of the golden it was judged by).
-    A folder's answers are scored again on every check, so each of its verdicts carries today's hashes. A stored
-    verdict cannot be scored again: where the golden it was judged by is not today's, it says nothing about
-    today's, and the question is set aside."""
-    now = {x["qid"]: x for x in w.shas}
-    moved = {v["qid"]: v["golden_sha"] for v in r.card.items if v["qid"] in now and v.get("golden_sha")
-             and v["golden_sha"] != now[v["qid"]]["golden_sha"]}
-    asked = {it["qid"] for it in w.items}
-    want = {"workload_id": w.id, "workload_version": w.version, "items_version": w.items_version,
-            "goldens_version": w.goldens_version, "golden_id": k.id, "subject_id": s.id,
-            "items": values.stamp([v for v in r.card.items if v["qid"] in asked], w)}
-    # Unchanged, it is the stored value and keeps its id.
-    if all(getattr(r.card, f) == v for f, v in want.items()):
-        return r.card, moved
-    return dataclasses.replace(r.card, **want), moved
+def stored_card(r: StoredRun, w: Any) -> Any:
+    """Its Scorecard, when the set asks today what it asked then. A folder's answers are scored again on every check;
+    a stored verdict cannot be, so after any change to a question, its split or its golden the run is refused."""
+    changed = [what for what, was, now in (
+        ("a question or its dev/test split", r.card.items_version, w.items_version),
+        ("a golden", r.card.goldens_version, w.goldens_version)) if not was or was != now]
+    if changed:
+        raise CannotCheck(f"{r.name} is read from the record, and {' and '.join(changed)} changed since it was judged. "
+                          f"Fix: measure the base and the edit again on the set as it is now (R reject the candidate, "
+                          f"then begin a new workflow run)")
+    return r.card
 
 
 def identity(run: pathlib.Path | StoredRun) -> tuple:
@@ -266,7 +260,7 @@ def find_aa(cfg: config.Config, baseline: pathlib.Path,
 # boxes' Decide run one copy; its numbers are Decide's (boxes/decide_rules.py).
 # The pairing is Compare's (boxes/compare.pool): each run is Measured and
 # Scored (boxes/chain.run_scorecard), and the two sides' Scorecards pooled.
-from boxes import chain, compare, decide, decide_rules, keep_answer, pin, score_answer, score_rules, values  # noqa: E402
+from boxes import chain, compare, decide, decide_rules, keep_answer, pin, score_answer, score_rules  # noqa: E402
 from boxes.keep_answer import CRITICAL_TAG, KEEP_RULE_VERSION  # noqa: E402,F401
 
 
@@ -337,24 +331,14 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
                 if (r.subject.package, r.subject.model_path) != (s.package, s.model_path):
                     raise CannotCheck(f"{r.name} measured {r.subject.package}/{r.subject.model_path}, and another run "
                                       f"of its side {s.package}/{s.model_path}. Fix: name runs of one model")
-                sc, moved = stored_card(r, w, k, s)
-                judged_by_another.update(moved)
-                if st is not None and not st.rows("scorecard", scorecard_id=sc.id):
-                    if not any(x.get("goldens_version") == w.goldens_version
-                               for x in st.rows("workload", workload_id=w.id)):
-                        st.write_workload(w)
-                    st.write_scorecard(sc)
-                out.append(sc)
+                out.append(stored_card(r, w))
                 continue
             m, sc, by = chain.run_scorecard(cfg.set_dir, r, w, k, s, st)
             if st is not None:
                 chain.keep_scorecard(st, m, sc, by, s, w, r.name)
             out.append(sc)
         return out
-    judged_by_another: dict[str, str] = {}
     B, C = cards(bases), cards(candidates)
-    # Read as a golden changed since the run's first pin: set aside until it is signed off.
-    first_pin = {**(first_pin or {}), **judged_by_another}
     try:
         c = compare.pool(B, C, first_pin)
     except compare.CompareRefused as e:
@@ -484,6 +468,10 @@ def main(argv: list[str] | None = None) -> int:
             raise CannotCheck(f"{aa.name} is not a second run of {bases[0].name}: their pins "
                               f"differ, so a case that differs between them is not noise. "
                               f"Fix: name a run made with nothing changed, or --aa none")
+        targets = a.targets.split(",") if a.targets else None
+        first = json.loads(a.first_pin.read_text()) if a.first_pin and a.first_pin.is_file() else None
+        r = check(cfg, bases, candidates, targets, replay, aa, final=a.final, first_pin=first, record=a.record,
+                  record_names=(a.record_target or "", a.record_run or ""), rows=a.rows)
     except CannotCheck as e:
         print(f"could not check: {e}", file=sys.stderr)
         # The reason goes to --result too, so a caller that ran this check
@@ -493,10 +481,6 @@ def main(argv: list[str] | None = None) -> int:
             a.result.write_text(json.dumps({"result": "undecided", "reason": "cannot_check",
                                             "detail": str(e)}, indent=1) + "\n")
         return 3
-    targets = a.targets.split(",") if a.targets else None
-    first = json.loads(a.first_pin.read_text()) if a.first_pin and a.first_pin.is_file() else None
-    r = check(cfg, bases, candidates, targets, replay, aa, final=a.final, first_pin=first, record=a.record,
-              record_names=(a.record_target or "", a.record_run or ""), rows=a.rows)
     # What this prints is read by whoever conducts the run: a held-out question is counted, never named.
     # The result's lists keep the ids, for the record and for --rerun.
     hidden = keep_answer.held_out_of(r["comparison"])

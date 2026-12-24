@@ -12569,6 +12569,19 @@ class ResumeOnAnotherMachineTest(ModelRepoBase, SearchFirstBase):
         self.assertRegex(self.refused("begin", "--resume", self.wf, "--target", TARGET), r"and \d+ of \d+ are here")
         self.assertFalse((self.out / "state.json").exists())
 
+    def test_a_stored_run_is_refused_when_the_set_changed_since_it_was_judged(self):
+        self.to_the_answer_check()
+        self.another_machine()
+        whole = (self.set / "cases.jsonl").read_text()
+        for what, edit in (("a golden", lambda c: c["golden"].update(rubric="another reading")),
+                           ("a question or its dev/test split", lambda c: c.update(split="test"))):
+            cases = [json.loads(x) for x in whole.splitlines()]
+            edit(cases[4])  # no target of the edit, which R would refuse itself
+            (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+            self.refused("decide")
+            self.assertIn(f"{what} changed since it was judged. Fix: measure the base and the edit again", self.err)
+            self.assertNotEqual(self.state()["candidates"]["2"]["last"], "kept")
+
     def test_a_candidate_is_not_measured_while_the_unedited_model_is_served(self):
         self.to_the_answer_check()
         self.served = "base"
