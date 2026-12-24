@@ -12,7 +12,7 @@
  * so across a restart.
  *
  * The catalog is format 1.0, as every one a DuckDB 1.5 server made is, and
- * `blanks` selects untyped NULLs, a type of its own in DuckDB 2.0 which that
+ * `blanks` groups by untyped nulls, a type of its own in DuckDB 2.0 which that
  * format refuses: it builds with the INTEGER columns DuckDB 1.5 gave it.
  *
  * Opt-in: set PUBLISHER_TEST_POSTGRES_URL to a Postgres server the test may
@@ -56,7 +56,10 @@ source: amounts is credible.table('amounts') -> { select: id, amount } extend {
 }
 
 #(materialize)
-source: blanks is credible.sql("""SELECT id, NULL AS note, [] AS tags, {'x': NULL} AS rec FROM orders""")
+source: blanks is credible.table('orders') -> {
+  group_by: id, note is null
+  nest: tags is { group_by: y is null }
+}
 
 source: live_orders is credible.table('orders') extend { measure: n is count() }
 source: live_amounts is credible.table('amounts') extend { measure: n is count() }
@@ -377,8 +380,7 @@ describe.skipIf(!url)(
          expect(blanks.map((c) => [c.column_name, c.column_type])).toEqual([
             ["id", "BIGINT"],
             ["note", "INTEGER"],
-            ["tags", "INTEGER[]"],
-            ["rec", "STRUCT(x INTEGER)"],
+            ["tags", "STRUCT(y INTEGER)[]"],
          ]);
       });
 
