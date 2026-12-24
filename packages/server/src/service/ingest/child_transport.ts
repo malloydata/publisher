@@ -15,7 +15,9 @@ import {
    FramingViolation,
    MAX_LINE_BYTES,
    PlanViolation,
+   RunProgress,
    parseRunEvent,
+   secretValues,
    secretVariables,
    type MappedChildCode,
    type RunEvent,
@@ -42,7 +44,14 @@ const CHILD_ENVIRONMENT = [
    "REQUESTS_CA_BUNDLE",
 ] as const satisfies readonly ExternalVariable[];
 
-/** `unavailable`: no `dlt.command` is set, or no `started` line arrived; `failed` with `ingest-child-protocol-mismatch`: the `started` line named another version (a fault of the process); `lost`: the child went without a `finished` line, or broke the protocol; `failed` with `ingest-plan-rejected`: its `planned` broke it, with `pipeline-protocol-error`: a line was not one JSON object with a known `type`; `cancelled`: the child reported it left on a cancel. */
+/**
+ * How a run ended.
+ * `done`: the child reported it, and every stream the run asked for either failed on its own (a `stream_failed` event) or completed exactly the ranges it planned.
+ * `failed`: the child's own code; `ingest-child-protocol-mismatch`, its `started` line named another version; `ingest-plan-rejected`, a field of its `planned` broke the protocol; `pipeline-protocol-error`, a line was not one JSON object with a known `type`.
+ * `lost`: it left without a `finished` line, an abort or a shutdown that killed it included, or broke the protocol any other way: a line over MAX_LINE_BYTES, a bad field, or ranges that are not the ones it planned.
+ * `cancelled`: it reported that it left on a cancel.
+ * `unavailable`: no child ran, since no `dlt.command` is set, or the run was aborted or the server shut down while it waited; or the child sent no `started` line.
+ */
 export type ChildOutcome =
    | { kind: "done" }
    | {
@@ -259,7 +268,7 @@ async function converse(
    { signal, onEvent, graceMs = CANCEL_GRACE_MS }: RunChildOptions,
 ): Promise<ChildOutcome> {
    const { env, names } = secretVariables(secrets);
-   const secretValues = Object.values(secrets).filter((v) => v !== "");
+   const hidden = secretValues({ ...request, secrets });
    const input: RunInput = {
       ...request,
       secrets: names,
@@ -300,6 +309,7 @@ async function converse(
    let outcome: ChildOutcome | undefined;
    let thrown: { error: unknown } | undefined;
    const lines = new LineReader();
+   const progress = new RunProgress(input);
    const finish = (result: ChildOutcome) => {
       outcome ??= result;
    };
@@ -358,13 +368,10 @@ async function converse(
             if (line.length === 0) continue;
             let event: RunEvent;
             try {
-               event = parseRunEvent(
-                  line,
-                  input.streams,
-                  secretValues,
-                  (detail) =>
-                     logger.debug("A sync's child reported", { detail }),
+               event = parseRunEvent(line, input.streams, hidden, (detail) =>
+                  logger.debug("A sync's child reported", { detail }),
                );
+               if (handshaken) progress.take(event);
             } catch (error) {
                if (!(error instanceof ChildProtocolViolation)) throw error;
                breach(error);

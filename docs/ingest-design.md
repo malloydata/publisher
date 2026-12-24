@@ -741,7 +741,8 @@ limit.
 **The work directory** holds `staging/`, which the child writes, and `host/`, which it cannot reach. The startup sweep
 empties both of what a dead process left, and leaves a live one's by the pid in its directory's name, so servers that
 share a work directory must share a PID namespace. A cleanup that fails refuses every later child in the process,
-`ingest-child-unavailable`. A restart clears it unless the child's own user left a directory Publisher cannot remove,
+`ingest-child-unavailable`. One way there is a child stopped for breaking the protocol, whose directories the supervisor
+had not opened yet. A restart clears it unless the child's own user left a directory Publisher cannot remove,
 which needs a new pod ([deployment](deployment.md#the-dlt-child-image)).
 
 | Request field | Meaning |
@@ -794,7 +795,8 @@ which needs a new pod ([deployment](deployment.md#the-dlt-child-image)).
   removed, since that child can keep a writable descriptor to a renamed file. The copy counts against
   `dlt.stagingMaxBytes`, so the peak is the budget plus one object in flight. A standalone child run as Publisher's own
   user is confined by nothing ([external pipelines §2](external-pipelines.md#2-the-child-contract), Identity), so the
-  copy is no guarantee there. An object outside `staging.dir/out` fails its range, `ingest-path-outside-staging`.
+  copy is no guarantee there. An object outside `staging.dir/out` fails its range, `ingest-path-outside-staging`, and one
+  that is missing or cannot be opened `ingest-staging-unreadable`.
 
 ## Appendix G. Failure edges
 
@@ -807,7 +809,7 @@ which needs a new pod ([deployment](deployment.md#the-dlt-child-image)).
 | a selected row is not an object or holds none of the declared columns, a `url` file holds none of them, a range breaks the type, a pull that changes nothing finds the table's column types are not the declared ones (§4), or a load's `LOAD_COLUMN_MISMATCH` names `type_change`, `missing_key`, `missing_cursor`, `cursor_type`, `not_null` or `no_columns` (all-NULL staged columns), or, defensively, `missing_column`, which the builder's `write_null` rules out, or `reserved_name` or `case_collision`, which the package load catches | `ingest-type-mismatch` | false |
 | a load outgrows the session's memory or spill cap (`LOAD_TOO_LARGE`) | `ingest-stream-too-large` | false |
 | a load's files are lost from storage (`LOAD_FILES_LOST`) | `ingest-files-lost`. A `reseed` recreates the table from a full pull and, since the old rows can't be read, skips the row allowance. Rows the source no longer has are not in it: export them first from the snapshot the error names, outside Publisher ([ducklake.md](ducklake.md#managing-ducklake-catalogs-the-admin-api)) | false |
-| a staged object is missing or malformed (`OBJECT_UNREADABLE`), the host's own staging fault, since the type check has already read every value | `ingest-staging-unreadable`; a rerun re-stages | true |
+| a staged object is missing or cannot be opened when the host takes it, or is malformed at the load (`OBJECT_UNREADABLE`), the host's own staging fault, since the type check has already read every value | `ingest-staging-unreadable`; a rerun re-stages | true |
 | a NULL key (a load's `null_key`) | `ingest-merge-key-null` | false |
 | a keyed replace past its `maxDeletedRows` (`LOAD_DELETE_LIMIT_EXCEEDED`), or a keyless one past the net-shrink check, except a reload across a digest change (§4) | `ingest-row-drop-guard`, with the counts | false |
 | a multi-range plan or a cursor stream with no key; a staged path outside staging | `ingest-plan-rejected`; `ingest-path-outside-staging` | false |

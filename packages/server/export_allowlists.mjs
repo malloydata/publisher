@@ -251,7 +251,6 @@ export const SPEC_ONLY_EXPORTS = {
    "service/governance/filter_binding_guard.ts#ownCompileProofCount": SPEC_ONLY,
    "service/governance/gate_dimension.ts#containsNegatedMembership": SPEC_ONLY,
    "service/governance/given_type.ts#givenTypeIsList": SPEC_ONLY,
-   "service/ingest/child_protocol.ts#HOST_MESSAGES": NO_RUN_YET,
    "service/ingest/work_dir.ts#claimStagedObject": NO_RUN_YET,
    "service/ingest/work_dir.ts#createRunDirs": NO_RUN_YET,
    "service/ingest/work_dir.ts#directoryBytes": NO_RUN_YET,

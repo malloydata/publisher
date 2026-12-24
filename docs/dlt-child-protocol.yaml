@@ -26,9 +26,17 @@ info:
     child has none. A `started` that names another version than the host's fails the run
     `ingest-child-protocol-mismatch`, retryable (the two images come from different releases; fixing that is no event a stop rule sees).
 
+    Any other line that breaks the protocol, one over 1 MiB or a field with a value this contract refuses, loses the run (a `planned`'s field: below), and the host reads nothing after it.
+
     **Order.** The child's first line is `started`; the host ends a child whose first line is anything else, or
     another version. A stream's ranges run in index order and its first failure ends the stream. The last line is
     `finished`, with an `outcome` of `done`, `failed` (with a `code`) or `cancelled`; a child that exits without one is lost.
+
+    **What `done` means.** Every stream of the request either failed or completed exactly the ranges it planned: one `planned`
+    for a stream, its ranges numbered from 0, each starting where the one before it ends, none ending before it starts or
+    after `asOf`, then one `range_complete` for each, in order, with the plan's own `from` and `to`. A plan may be empty when
+    there is nothing to pull. The host loses a run at the first event that breaks this, and does not act on that event, since
+    a range skipped is rows no later run asks for.
 
     **Rules.**
     - Both sides ignore unknown fields. The host refuses a line with no known `type`, malformed JSON, a `code` outside
@@ -41,9 +49,9 @@ info:
       writes it only to its debug log, and never puts it in an event it forwards. `stream_failed.code` and
       `finished.code` are an open set; the host maps each code `ChildCode` lists to its `ingest-*` build-failure code and
       any other to `ingest-source-error`. The host's own verdicts (`ingest-plan-rejected`,
-      `ingest-path-outside-staging`) are never read from a child.
+      `ingest-path-outside-staging`, `ingest-staging-unreadable`) are never read from a child.
     - The host never rewrites a field it keeps. An event whose bound or path holds
-      a secret value it set in the child's environment (at any length: a secret is at least 8 characters) is refused, a `planned` as a plan that breaks the protocol (`ingest-plan-rejected`). A `detail` has every secret masked, longest first and
+      a secret value it set in the child's environment (at any length: a secret is at least 8 characters; a `clientId`, and a `username` beside a `password`, are names and not secrets) is refused, a `planned` as a plan that breaks the protocol (`ingest-plan-rejected`). A `detail` has every secret masked, longest first and
       across overlaps. The host keeps none of the child's stderr. That catches a secret printed as it is, not one the
       package encodes first.
     - A range bound is validated by its stream's `cursorType`, so it holds no text: an integer for `number`, an RFC 3339
@@ -84,6 +92,7 @@ info:
       fails the range `ingest-path-outside-staging`; it is not refused when the line is read. The host moves each
       object out of `staging.dir` into a directory the child cannot reach (a copy, when another user owns it), and checks it there, before reading it:
       a symbolic link, or a file replaced by one, fails the range, and so does a file with other links (`st_nlink != 1`).
+      One that is missing, or that the host cannot open, fails it `ingest-staging-unreadable`, retryable.
     - Stateless and pure: nothing is held between runs, and a rerun of one input plans the same ranges.
 paths: {}
 components:
@@ -393,7 +402,8 @@ components:
         `type-mismatch`. Retryable: `source-error` (anything else about the source or the request: a setting the manifest
         refuses, and a 401 on an issued access token once a request with that token got a 2xx in the same pull,
         since the next pull asks for a new token) and `staging-full`. Any other code is `ingest-source-error`. Codes
-        the host decides itself (ingest-plan-rejected, ingest-path-outside-staging) are never read from a child.
+        the host decides itself (ingest-plan-rejected, ingest-path-outside-staging, ingest-staging-unreadable) are never
+        read from a child.
       type: string
       pattern: "^[a-z][a-z0-9-]{0,63}$"
     RunEvent:

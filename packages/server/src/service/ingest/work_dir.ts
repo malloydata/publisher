@@ -41,9 +41,16 @@ export class WorkDirUnsafeError extends Error {
    readonly code = "ingest-child-unavailable";
 }
 
-/** A staged object is not a regular file inside its run's staging directory; the range fails `ingest-path-outside-staging`. */
+/** A staged object cannot be taken, and its range fails: `ingest-path-outside-staging` when it is not a regular file of its own inside its run's staging directory, `ingest-staging-unreadable` (a rerun stages it again) when it is missing or cannot be opened. The message never holds the path, which is the child's text. */
 export class StagedObjectError extends Error {
-   readonly code = "ingest-path-outside-staging";
+   constructor(
+      message: string,
+      readonly code:
+         | "ingest-path-outside-staging"
+         | "ingest-staging-unreadable" = "ingest-path-outside-staging",
+   ) {
+      super(message);
+   }
 }
 
 /** chmod through a handle opened without following a symlink, so a swapped path cannot redirect it. */
@@ -352,17 +359,22 @@ export async function removeRunDirs(dirs: RunDirs): Promise<void> {
       failClosed("A sync run directory could not be removed", failed.reason);
 }
 
-/** A directory that is a symlink, or an object that is gone, is not a file the child staged; any other error is thrown as it is. */
+/** A directory that is a symlink is not one the child staged in; any other error of the file system, whose message quotes the path, is an object that cannot be read. */
 function refuseUnreachable(error: unknown): never {
    const code = (error as NodeJS.ErrnoException).code;
-   if (code === "ELOOP" || code === "ENOTDIR" || code === "ENOENT") {
+   if (code === "ELOOP" || code === "ENOTDIR") {
       throw new StagedObjectError("A staged object cannot be reached");
    }
-   throw error;
+   if (code === undefined) throw error;
+   logger.warn("A staged object cannot be read", { code });
+   throw new StagedObjectError(
+      "A staged object cannot be read",
+      "ingest-staging-unreadable",
+   );
 }
 
 /**
- * Takes a staged object into the host's directory and checks it there. A child that runs as another user (the file is not the host's own) may keep a writable descriptor on what it staged, so the host copies the bytes and removes the original; a child that runs as Publisher's user is moved by rename and not claimed to be held back. `hostUid` is the host's own uid. Returns the new path.
+ * Takes a staged object into the host's directory and checks it there. A child that runs as another user (the file is not the host's own) may keep a writable descriptor on what it staged, so the host copies the bytes and removes the original; a child that runs as Publisher's user is moved by rename and not claimed to be held back. It sets no limit on bytes: the caller adds each claimed object to the run's own sum. `hostUid` is the host's own uid. Returns the new path.
  */
 export async function claimStagedObject(
    objectPath: string,
@@ -451,7 +463,7 @@ export async function claimStagedObject(
    } catch (error) {
       await fs.unlink(destination).catch(() => undefined);
       if (error instanceof StagedObjectError) throw error;
-      throw new StagedObjectError("A staged object is not a regular file");
+      refuseUnreachable(error);
    }
    return destination;
 }

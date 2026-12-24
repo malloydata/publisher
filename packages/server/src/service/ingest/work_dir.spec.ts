@@ -675,6 +675,54 @@ describe("run directories", () => {
          expect(fs.readFileSync(outside, "utf8")).toBe("secret");
       });
 
+      it("fails a path it cannot open ingest-staging-unreadable, with the host's own text", async () => {
+         const { dirs, file } = await staged();
+         const closed = path.join(dirs.out, "CHILD-closed");
+         fs.mkdirSync(closed);
+         fs.writeFileSync(path.join(closed, "part.parquet"), "x");
+         fs.chmodSync(closed, 0);
+         const unreadable = path.join(dirs.out, "CHILD-unreadable.parquet");
+         fs.writeFileSync(unreadable, "x", { mode: 0 });
+         try {
+            for (const object of [
+               path.join(closed, "part.parquet"),
+               unreadable,
+               path.join(dirs.out, "CHILD-nul\0.parquet"),
+               path.join(dirs.out, `CHILD-${"n".repeat(300)}.parquet`),
+               path.join(dirs.out, "CHILD-gone", "part.parquet"),
+            ]) {
+               const error = await claimStagedObject(object, dirs).catch(
+                  (thrown: unknown) => thrown,
+               );
+               expect(error).toBeInstanceOf(StagedObjectError);
+               expect(error).toMatchObject({
+                  code: "ingest-staging-unreadable",
+               });
+               expect(String(error)).not.toContain("CHILD");
+            }
+            const refused = Object.assign(new Error(`EPERM: ${file}`), {
+               code: "EPERM",
+            });
+            const rename = spyOn(fsp, "rename").mockRejectedValueOnce(refused);
+            try {
+               const error = await claimStagedObject(file, dirs).catch(
+                  (thrown: unknown) => thrown,
+               );
+               expect(error).toMatchObject({
+                  code: "ingest-staging-unreadable",
+               });
+               expect(String(error)).not.toContain(file);
+            } finally {
+               rename.mockRestore();
+            }
+         } finally {
+            fs.chmodSync(closed, 0o700);
+         }
+         expect(fs.readdirSync(dirs.host)).not.toContain(
+            "CHILD-unreadable.parquet",
+         );
+      });
+
       it("maps a rename across filesystems to ingest-child-unavailable and logs the cause", async () => {
          const { dirs, file } = await staged();
          const rename = spyOn(fsp, "rename").mockRejectedValueOnce(
@@ -824,7 +872,7 @@ describe("run directories", () => {
          const { dirs, file } = await staged();
          await expect(
             claimStagedObject(path.join(dirs.out, "nope.parquet"), dirs),
-         ).rejects.toBeInstanceOf(StagedObjectError);
+         ).rejects.toMatchObject({ code: "ingest-staging-unreadable" });
          await claimStagedObject(file, dirs);
          fs.writeFileSync(file, "again");
          await expect(claimStagedObject(file, dirs)).rejects.toBeInstanceOf(

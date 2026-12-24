@@ -99,6 +99,23 @@ export function secretVariables(secrets: Readonly<Record<string, string>>): {
    return { env, names };
 }
 
+/** The values of a run's secrets, which no event may hold. An OAuth2 `clientId`, and a `username` beside a `password`, are names that rows and paths may hold, as the child's `secret_forms` has it; a `username` alone is the key. */
+export function secretValues({
+   credential,
+   secrets,
+}: Pick<RunRequest, "credential" | "secrets">): string[] {
+   const type = credential?.auth?.type;
+   const name =
+      type === "oauth2_client_credentials"
+         ? "clientId"
+         : type === "http_basic" && secrets.password
+           ? "username"
+           : undefined;
+   return Object.entries(secrets)
+      .filter(([key, value]) => key !== name && value !== "")
+      .map(([, value]) => value);
+}
+
 /** The `ingest-*` build-failure codes a child's own codes map onto. */
 export type MappedChildCode =
    | "ingest-credential-host-refused"
@@ -191,14 +208,6 @@ export const CHILD_MESSAGES: Record<MappedChildCode, string> = {
    "ingest-stream-unknown": "The source has no such stream.",
    "ingest-type-mismatch": "The staged data does not match the declared type.",
 };
-
-/** The host's own verdicts, which a child can never send: its codes are not in the map below. */
-export const HOST_MESSAGES = {
-   "ingest-plan-rejected":
-      "The child's plan for a stream breaks the protocol. A fixed source needs a run that names the source, or a change to the sync, to run again.",
-   "ingest-path-outside-staging":
-      "A staged file lies outside the run's staging directory.",
-} as const;
 
 // A Map, so a code like `constructor` is not found on the prototype.
 const CODE_MAP = new Map<string, MappedChildCode>([
@@ -570,5 +579,68 @@ function eventOf(
       }
       default:
          throw new FramingViolation("The child's line breaks the protocol");
+   }
+}
+
+/** A bound as milliseconds, to compare two; a number is unix seconds. */
+const moment = (bound: Bound) =>
+   typeof bound === "number" ? bound * 1000 : Date.parse(bound);
+
+/** What a run's child has planned and not yet completed. A range skipped is rows no later run asks for, so each stream completes its ranges in order, each once. */
+export class RunProgress {
+   /** Each stream's ranges left, in order; none once it failed. Absent until it is planned or failed. */
+   readonly #left = new Map<string, readonly PlannedRange[]>();
+   readonly #streams: readonly string[];
+   readonly #asOf: number;
+
+   constructor({ streams, asOf }: Pick<RunInput, "streams" | "asOf">) {
+      this.#streams = streams.map((stream) => stream.name);
+      this.#asOf = moment(asOf);
+   }
+
+   /** Takes the child's next event; throws ChildProtocolViolation on one its plan does not allow, a `done` with work left included. */
+   take(event: RunEvent): void {
+      switch (event.type) {
+         case "planned":
+            if (this.#left.has(event.stream)) violation("second plan");
+            this.#checkRanges(event.ranges);
+            this.#left.set(event.stream, event.ranges);
+            return;
+         case "range_complete": {
+            const [next, ...rest] = this.#left.get(event.stream) ?? [];
+            if (
+               next?.range !== event.range ||
+               next.from !== event.from ||
+               next.to !== event.to
+            ) {
+               violation("completed range");
+            }
+            this.#left.set(event.stream, rest);
+            return;
+         }
+         case "stream_failed":
+            this.#left.set(event.stream, []);
+            return;
+         case "finished":
+            if (
+               event.outcome === "done" &&
+               this.#streams.some((name) => this.#left.get(name)?.length !== 0)
+            ) {
+               violation("done");
+            }
+      }
+   }
+
+   #checkRanges(ranges: readonly PlannedRange[]): void {
+      for (const [i, { range, from, to }] of ranges.entries()) {
+         if (
+            range !== i ||
+            (i > 0 && from !== ranges[i - 1].to) ||
+            (from !== null && moment(from) > moment(to)) ||
+            moment(to) > this.#asOf
+         ) {
+            violation("range");
+         }
+      }
    }
 }

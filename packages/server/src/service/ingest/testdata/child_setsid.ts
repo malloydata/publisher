@@ -3,9 +3,9 @@
 
 // Starts a helper in a new session that keeps the child's stdout open, which no group kill reaches.
 //   bun child_setsid.ts --pids=file --mode=done|idle
-// done: sends protocol and done, then exits. idle: sends protocol, then never exits.
+// done: sends protocol, a whole stream and done, then exits. idle: sends protocol, then never exits.
 import { spawn } from "child_process";
-import { parseArgs, PROTOCOL, recordPids } from "./child_support";
+import { parseArgs, PROTOCOL, recordPids, wholeStream } from "./child_support";
 
 const args = parseArgs(process.argv.slice(2));
 const helper = spawn("sleep", ["300"], {
@@ -13,9 +13,9 @@ const helper = spawn("sleep", ["300"], {
    stdio: ["ignore", "inherit", "ignore"],
 });
 recordPids(args, helper.pid!);
-const lines = [PROTOCOL];
+const lines: unknown[] = [PROTOCOL];
 if (args.flags.get("mode") === "done")
-   lines.push({ type: "finished", outcome: "done" } as never);
+   lines.push(...wholeStream("orders"), { type: "finished", outcome: "done" });
 process.stdout.write(
    lines.map((line) => `${JSON.stringify(line)}\n`).join(""),
    () => {

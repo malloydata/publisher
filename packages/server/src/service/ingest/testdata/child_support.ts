@@ -91,3 +91,23 @@ export const emit = (peer: Peer, event: Record<string, unknown>) =>
    peer.write(`${JSON.stringify(event)}\n`);
 
 export const PROTOCOL = { type: "started", version: 3 };
+
+/** The events of a stream pulled whole in one range, as `done` needs of every stream the run asked for. */
+export const wholeStream = (stream: string) => {
+   const range = {
+      range: 0,
+      from: "2024-01-01T00:00:00Z",
+      to: "2024-01-02T00:00:00Z",
+   };
+   return [
+      {
+         type: "planned",
+         stream,
+         mode: "merge",
+         cursor: "updated_at",
+         key: ["id"],
+         ranges: [range],
+      },
+      { type: "range_complete", stream, ...range, objects: [] },
+   ];
+};

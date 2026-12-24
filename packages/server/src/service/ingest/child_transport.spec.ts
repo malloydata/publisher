@@ -31,6 +31,7 @@ import {
    runChild,
    type ChildOutcome,
 } from "./child_transport";
+import { PROTOCOL, wholeStream } from "./testdata/child_support";
 import {
    createRunDirs,
    claimStagedObject,
@@ -88,6 +89,19 @@ function useScript(source: string): void {
    fs.writeFileSync(file, source);
    useCommand(process.execPath, file);
 }
+/** A run that did what it was asked: its one stream planned and complete. */
+const WHOLE_RUN = [
+   PROTOCOL,
+   ...wholeStream("orders"),
+   { type: "finished", outcome: "done" },
+];
+const ndjson = (events: readonly unknown[]) =>
+   events.map((event) => `${JSON.stringify(event)}\n`).join("");
+/** A child that reads its request, writes `events` after its first line, and exits. */
+const useEvents = (events: readonly unknown[]) =>
+   useScript(
+      `require("fs").readFileSync(0); process.stdout.write(${JSON.stringify(ndjson([PROTOCOL, ...events]))});`,
+   );
 const useFixture = (name: string, ...args: string[]) =>
    useCommand(process.execPath, fixture(name), ...args);
 
@@ -398,6 +412,14 @@ describe("runChild over a command", () => {
                },
             ],
          },
+         {
+            type: "range_complete",
+            stream: "orders",
+            range: 0,
+            from: "2024-01-01T00:00:00Z",
+            to: "2024-01-02T00:00:00Z",
+            objects: [],
+         },
          { type: "finished", outcome: "done" },
       ]);
    });
@@ -447,20 +469,24 @@ describe("runChild over a command", () => {
          },
       });
       expect(outcome).toEqual({ kind: "done" });
-      expect(events).toEqual(["planned", "finished"]);
+      expect(events).toEqual(["planned", "range_complete", "finished"]);
    });
 
    it("stops reading at the terminal event", async () => {
       useFixture("child_liar", "after-done");
       const { outcome, events } = await run();
       expect(outcome).toEqual({ kind: "done" });
-      expect(events.map((event) => event.type)).toEqual(["finished"]);
+      expect(events.map((event) => event.type)).toEqual([
+         "planned",
+         "range_complete",
+         "finished",
+      ]);
    });
 
    it("hands the child only the allowlisted environment, and its input on one line", async () => {
       const out = scratchFile("env.json");
       useScript(
-         `const l=require("fs");let b="";process.stdin.on("data",d=>{b+=d;if(b.includes("\\n")){l.writeFileSync(${JSON.stringify(out)},JSON.stringify({env:process.env,input:b}));process.stdout.write(JSON.stringify({type:"started",version:3})+"\\n"+JSON.stringify({type:"finished",outcome:"done"})+"\\n");}});`,
+         `const l=require("fs");let b="";process.stdin.on("data",d=>{b+=d;if(b.includes("\\n")){l.writeFileSync(${JSON.stringify(out)},JSON.stringify({env:process.env,input:b}));process.stdout.write(${JSON.stringify(ndjson(WHOLE_RUN))});}});`,
       );
       const previous = process.env.PUBLISHER_TEST_LEAK;
       const previousHome = process.env.HOME;
@@ -576,7 +602,7 @@ describe("runChild over a command", () => {
       async (network) => {
          const out = scratchFile(`network-${network}.json`);
          useScript(
-            `const l=require("fs");let b="";process.stdin.on("data",d=>{b+=d;if(b.includes("\\n")){l.writeFileSync(${JSON.stringify(out)},b);process.stdout.write(JSON.stringify({type:"started",version:3})+"\\n"+JSON.stringify({type:"finished",outcome:"done"})+"\\n");}});`,
+            `const l=require("fs");let b="";process.stdin.on("data",d=>{b+=d;if(b.includes("\\n")){l.writeFileSync(${JSON.stringify(out)},b);process.stdout.write(${JSON.stringify(ndjson(WHOLE_RUN))});}});`,
          );
          const { outcome } = await run(inputFor({ network }));
          expect(outcome).toEqual({ kind: "done" });
@@ -610,6 +636,53 @@ describe("runChild over a command", () => {
       expect(JSON.stringify(events)).not.toContain("SEKRET-VALUE");
    });
 
+   it.each([
+      [
+         "a username beside a password, which the staging path holds",
+         { type: "http_basic" },
+         { username: "work", password: "SEKRET-VALUE" },
+      ],
+      [
+         "a clientId that a bound's digits hold",
+         { type: "oauth2_client_credentials" },
+         { clientId: "2024", clientSecret: "SEKRET-VALUE" },
+      ],
+   ] as const)(
+      "takes a name for no secret: %s",
+      async (_what, auth, secrets) => {
+         useFixture("child_good");
+         const { outcome, events } = await run(
+            inputFor({
+               credential: { hosts: ["api.example.com"], auth },
+               secrets,
+            }),
+         );
+         const [complete] = events.filter((e) => e.type === "range_complete");
+         expect(complete.objects[0].path).toContain("/work/");
+         expect(outcome).toEqual({ kind: "done" });
+      },
+   );
+
+   it.each([
+      ["with no password", { username: "work" }],
+      ["beside an empty one", { username: "work", password: "" }],
+   ] as const)(
+      "takes a username %s for the secret it is",
+      async (_what, secrets) => {
+         useFixture("child_good");
+         const { outcome } = await run(
+            inputFor({
+               credential: {
+                  hosts: ["api.example.com"],
+                  auth: { type: "http_basic" },
+               },
+               secrets,
+            }),
+         );
+         expect(outcome).toEqual({ kind: "lost" });
+      },
+   );
+
    it("never logs a secret on any path", async () => {
       const spies = (["debug", "info", "warn", "error"] as const).map((level) =>
          spyOn(logger, level),
@@ -632,6 +705,141 @@ describe("runChild over a command", () => {
          }
       } finally {
          for (const spy of spies) spy.mockRestore();
+      }
+   });
+});
+
+describe("what a child that reports done must have done", () => {
+   const DAYS = [1, 2, 3, 4].map((day) => `2024-01-0${day}T00:00:00Z`);
+   const range = (at: number, over: Record<string, unknown> = {}) => ({
+      range: at,
+      from: DAYS[at],
+      to: DAYS[at + 1],
+      ...over,
+   });
+   const plan = (...ranges: unknown[]) => ({
+      ...wholeStream("orders")[0],
+      ranges,
+   });
+   const complete = (of: Record<string, unknown>) => ({
+      type: "range_complete",
+      stream: "orders",
+      objects: [],
+      ...of,
+   });
+   const failed = {
+      type: "stream_failed",
+      stream: "orders",
+      range: 1,
+      code: "source-error",
+   };
+   const done = { type: "finished", outcome: "done" };
+
+   it.each([
+      ["nothing was planned", [], []],
+      ["nothing was sent", [plan(range(0))], ["planned"]],
+      [
+         "the last range is missing",
+         [plan(range(0), range(1)), complete(range(0))],
+         ["planned", "range_complete"],
+      ],
+      [
+         "a range was skipped",
+         [plan(range(0), range(1)), complete(range(1)), complete(range(0))],
+         ["planned"],
+      ],
+      [
+         "a range nobody planned is complete",
+         [plan(range(0)), complete(range(0)), complete(range(1))],
+         ["planned", "range_complete"],
+      ],
+      ["a range is complete before its plan", [complete(range(0))], []],
+      [
+         "a range is complete over other bounds",
+         [plan(range(0)), complete(range(0, { to: DAYS[2] }))],
+         ["planned"],
+      ],
+      [
+         "a range is complete twice",
+         [plan(range(0), range(1)), complete(range(0)), complete(range(0))],
+         ["planned", "range_complete"],
+      ],
+      [
+         "a stream is planned twice",
+         [plan(range(0)), complete(range(0)), plan(range(0))],
+         ["planned", "range_complete"],
+      ],
+      [
+         "a stream goes on after it failed",
+         [plan(range(0), range(1)), failed, complete(range(0))],
+         ["planned", "stream_failed"],
+      ],
+      [
+         "a range ends before it starts",
+         [plan(range(0, { from: DAYS[2] }))],
+         [],
+      ],
+      [
+         "a range ends after asOf",
+         [plan(range(0, { to: "2024-06-01T00:00:01Z" }))],
+         [],
+      ],
+      ["a plan leaves a gap", [plan(range(0), { ...range(2), range: 1 })], []],
+      ["a plan's ranges are misnumbered", [plan(range(0), range(0))], []],
+   ] as const)(
+      "is lost, and forwards nothing from there on, when %s",
+      async (_what, events, forwarded) => {
+         useEvents([...events, done]);
+         const got = await run();
+         expect(got.outcome).toEqual({ kind: "lost" });
+         expect(got.events.map((event) => event.type)).toEqual([...forwarded]);
+      },
+   );
+
+   it.each([
+      [
+         "every planned range complete, in order",
+         [plan(range(0), range(1)), complete(range(0)), complete(range(1))],
+      ],
+      ["an empty plan: nothing to pull", [plan()]],
+      [
+         "a range that starts where it ends",
+         [plan(range(0, { to: DAYS[0] })), complete(range(0, { to: DAYS[0] }))],
+      ],
+      [
+         "a range that ends at asOf, with no lower bound",
+         [
+            plan(range(0, { from: null, to: "2024-06-01T00:00:00Z" })),
+            complete(range(0, { from: null, to: "2024-06-01T00:00:00Z" })),
+         ],
+      ],
+      [
+         "a stream that failed with ranges left",
+         [plan(range(0), range(1)), complete(range(0)), failed],
+      ],
+      ["a stream that failed before its plan", [{ ...failed, range: null }]],
+   ] as const)("is done with %s", async (_what, events) => {
+      useEvents([...events, done]);
+      expect((await run()).outcome).toEqual({ kind: "done" });
+   });
+
+   it("holds a number cursor's bounds, in unix seconds, to asOf", async () => {
+      const [stream] = inputFor().streams;
+      const input = inputFor({
+         streams: [{ ...stream, cursorType: "number" }],
+      });
+      const end = Date.parse(input.asOf) / 1000;
+      for (const [to, kind] of [
+         [end, "done"],
+         [end + 1, "lost"],
+      ] as const) {
+         useEvents([
+            plan(range(0, { from: 0, to })),
+            complete({ range: 0, from: 0, to }),
+            done,
+         ]);
+         expect((await run(input)).outcome.kind).toBe(kind);
+         restore();
       }
    });
 });
@@ -767,6 +975,7 @@ describe("a child that swaps a staging path after it started", () => {
             const out = dir + "/out";
             const link = (at) => fs.symlinkSync(elsewhere + "/out", at);
             ${swap}
+            emit(${JSON.stringify(wholeStream("orders")[0])});
             emit({
                type: "range_complete", stream: "orders", range: 0,
                from: "2024-01-01T00:00:00Z", to: "2024-01-02T00:00:00Z",

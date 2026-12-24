@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // Breaks the protocol in the way its first argument names, then exits.
-import { emit, PROTOCOL, stdioPeer } from "./child_support";
+import { emit, PROTOCOL, stdioPeer, wholeStream } from "./child_support";
 
 const mode = process.argv[2];
 const peer = stdioPeer();
@@ -77,6 +77,7 @@ const script: Record<string, () => void> = {
    "extra-fields": () => {
       emit(peer, { ...PROTOCOL, build: "x" });
       emit(peer, planned(stream, { surprise: 1 }));
+      emit(peer, { ...wholeStream(stream)[1], surprise: 1 });
       emit(peer, { type: "finished", outcome: "done", surprise: 2 });
    },
    "mapped-codes": () => {
@@ -113,6 +114,7 @@ const script: Record<string, () => void> = {
    "secret-in-field": () => {
       const secret = Bun.env[Object.values<string>(input.secrets)[0]]!;
       emit(peer, PROTOCOL);
+      emit(peer, planned(stream));
       emit(peer, {
          type: "range_complete",
          stream,
@@ -155,6 +157,7 @@ const script: Record<string, () => void> = {
    },
    "after-done": () => {
       emit(peer, PROTOCOL);
+      for (const event of wholeStream(stream)) emit(peer, event);
       emit(peer, { type: "finished", outcome: "done" });
       emit(peer, { type: "heartbeat" });
    },

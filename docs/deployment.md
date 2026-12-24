@@ -595,6 +595,13 @@ removed with the pod (an `emptyDir`):
   directory by its absolute path, and keep `\;`, which opens each directory before `find` reads it:
   `kubectl exec <pod> -c <dlt container> -- find /abs/workdir/staging -mindepth 1 -user 10003 -type d -exec chmod 2770 {} \;`.
 
+**When the child breaks the protocol.** Publisher kills the relay and empties the run's staging at once, while the
+supervisor is still clearing `/tmp`, before it opens the run's directories. If the child also left a 0700 directory in
+staging, and enough files in `/tmp` to make that take a while, Publisher's clean-up fails and closes the work directory as
+above, with the same log line. A child that outlives a cancel's grace can end the same way. The dlt child avoids 0700
+directories, so this takes a source that makes its own. The recovery is a restart of Publisher: the supervisor has
+opened the directories by then, and the startup sweep empties staging.
+
 The supervisor must be PID 1, which it needs in order to reap and signal every process in the container, and
 refuses to serve otherwise. Do not run the pod with `shareProcessNamespace: true`, and do not add `--init`: either puts
 another process at PID 1 and the supervisor exits at start. Outside a container, `dlt.command` runs the child directly: a virtual

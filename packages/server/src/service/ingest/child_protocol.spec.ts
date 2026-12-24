@@ -9,7 +9,6 @@ import {
    CHILD_CODE,
    CHILD_MESSAGES,
    CHILD_PROTOCOL,
-   HOST_MESSAGES,
    secretVariables,
    ChildProtocolViolation,
    FramingViolation,
@@ -553,6 +552,7 @@ describe("mapChildCode", () => {
          "ingest-staging-full",
          "ingest-type-mismatch",
          "ingest-path-outside-staging",
+         "ingest-staging-unreadable",
       ]) {
          expect(mapChildCode(hostOnly)).toBe("ingest-source-error");
       }
@@ -589,7 +589,7 @@ describe("docs/dlt-child-protocol.yaml", () => {
       expect(Object.values(names).every((n) => pattern.test(n))).toBe(true);
    });
 
-   it("lists the host's own verdicts the protocol never reads from a child, all of HOST_MESSAGES", () => {
+   it("lists the host's own verdicts the protocol never reads from a child, alike in both places", () => {
       const listed = (text: string) =>
          [...text.matchAll(/ingest-[a-z-]+/g)].map((m) => m[0]).sort();
       const raw = fs.readFileSync(
@@ -602,7 +602,11 @@ describe("docs/dlt-child-protocol.yaml", () => {
       ].map((m) => listed(m[1]));
       expect(lists).toHaveLength(2);
       for (const list of lists)
-         expect(list).toEqual(Object.keys(HOST_MESSAGES).sort());
+         expect(list).toEqual([
+            "ingest-path-outside-staging",
+            "ingest-plan-rejected",
+            "ingest-staging-unreadable",
+         ]);
    });
 
    it("states the code grammar the host accepts", () => {
