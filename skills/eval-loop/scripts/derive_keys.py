@@ -304,6 +304,9 @@ def to_case(c: dict[str, Any], got: dict[str, Any] | None, source: str,
             # A bare number names no column, so no re-run can check it.
             case["sourceNote"] = "The golden deriver gave a scalar with no column name"
             return case, "failed"
+        if g.get("kind") == "rows" and not isinstance(g.get("value"), list):
+            case["sourceNote"] = "The golden deriver gave rows with no list of them"
+            return case, "failed"
         g["status"] = "provisional"  # verify_goldens.py --promote alone marks a golden verified
         g["authority"] = authority_said(g)
         case["golden"] = g
@@ -437,12 +440,15 @@ def as_golden_names(query: str, new: list[dict[str, Any]], old: list[dict[str, A
 def first_golden(case: dict[str, Any], new: dict[str, Any] | None, server: Any) -> tuple[dict[str, Any] | None, str]:
     """(the golden of a question that has none, "first" | "failed"). A value is written only when the agent's query,
     run here, gives it. The query is on the model, so it is the golden's `modelQuery`, as every such query is."""
-    if not new or new.get("value") is None:
-        return new or None, "first" if new else "failed"
+    if not new or new.get("value") is None:   # a refusal or two readings hold none
+        return (new, "first") if new and new.get("kind") not in ("scalar", "rows") else (None, "failed")
     wrote = str(new.get("canonicalQuery"))
     got = golden_routes.send(server, golden_routes.route_path(server), wrote, case.get("givens"))
     said = new["value"] if isinstance(new["value"], list) else [new["value"]]
-    query = as_golden_names(wrote, got["rows"], said) if publisher_rest.outcome(got) in confirm_golden.USABLE else None
+    query = None
+    if publisher_rest.outcome(got) in confirm_golden.USABLE:
+        # No rows, as it said, name no column to compare.
+        query = as_golden_names(wrote, got["rows"], said) if said or got["rows"] else wrote
     if not query:
         return None, "failed"
     return {**{k: v for k, v in new.items() if k != "canonicalQuery"}, "modelQuery": query}, "first"
@@ -504,6 +510,14 @@ def same_but_when(a: dict[str, Any], b: dict[str, Any]) -> bool:
     return a == b
 
 
+def holds_first(golden: dict[str, Any] | None, new: dict[str, Any] | None) -> bool:
+    """Whether a question's golden is the one this reply gave it, read from the two texts: the data may have moved
+    since. What confirms it later (`status` and beside it) is not looked at."""
+    query = str((new or {}).get("canonicalQuery") or "").rstrip()
+    return bool(golden and new) and all(golden.get(k) == v for k, v in new.items() if k not in ("canonicalQuery", "status")) \
+        and str(golden.get("modelQuery") or "").startswith(query)
+
+
 def put_golden(set_dir: pathlib.Path, qid: str, reply: dict[str, Any], is_for: Any, server: Any) -> str:
     """Write the golden of one reply into the set as the set is now: "same" | "differs" | "first" | "failed" |
     "changed" (the question or the conventions are no longer those the reply is for, `is_for`). Run twice, it changes
@@ -513,7 +527,7 @@ def put_golden(set_dir: pathlib.Path, qid: str, reply: dict[str, Any], is_for: A
         case = golden_routes.cases_by_qid(set_dir).get(qid)
         if not case or not is_for(case):
             return "changed"
-        if reply.get("first") and case.get("golden") and case["golden"] == first_golden(case, new, server)[0]:
+        if reply.get("first") and holds_first(case.get("golden"), new):
             return "first"   # written before a stop
         golden, what = rewritten(case, new, set_dir, server)
         if what == "failed" or what != "first" and same_but_when(golden, case["golden"]):

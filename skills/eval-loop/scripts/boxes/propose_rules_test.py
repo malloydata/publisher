@@ -164,6 +164,10 @@ class OnlyDescriptions(unittest.TestCase):
                 ("a is \"'''\"\nb is f'''\n-- one\n'''\n", "a is \"'''\"\nb is f'''\n-- two\n'''\n"),
                 ("#|(doc)\nwords\n", "#|(doc)\nother\n"), ("#|(doc) a |#\nx\n|#\n", "#|(doc) a |#\ny\n|#\n"), (b, b + "/* open\n")):
             self.assertFalse(self.only(after, before=before), after)
+        sql = 's is d.sql("""select 1\n  , \'a\n b\' as label\n""")\n'
+        for was, now in (("\n b", "\n  b"), ("select 1\n", "select 1 \n"), ("label\n", "label\n "), ("\n b", "\r\n b")):
+            self.assertFalse(self.only(sql.replace(was, now), before=sql), repr(now))
+        self.assertTrue(self.only("// why\n" + sql, before=sql))
         block = "source: s is t extend {\n  #|(doc)\n  old\n%s|#\n  where: a = 1\n  |#\n}\n"
         self.assertTrue(self.only((block % "  ").replace("old", "new").replace("\n  where: a = 1\n  |#", ""),
                                   before=(block % "  ").replace("\n  where: a = 1\n  |#", "")))

@@ -41,6 +41,11 @@ def _write(f: pathlib.Path, body: bytes) -> None:
     os.replace(part, f)
 
 
+def sealed(path: str) -> bool:
+    """Whether a path is in a set's sealed folder, this run's set or any other: its text is never kept here."""
+    return ledger.SEALED in path.lower().split("/")
+
+
 def _listed(raw: bytes) -> list[tuple[str, str, str]]:
     """(mode, blob, path) of each file of a listing."""
     rows = [x.split(b"\t", 1) for x in raw.split(b"\0") if x]
@@ -62,7 +67,7 @@ def keep(out: pathlib.Path, repo: pathlib.Path, tree: str, paths: list[str]) -> 
         return
     model = {os.fsdecode(p) for p in mine.split(b"\0") if p}
     want = sorted({blob for mode, blob, path in _listed(raw) if path in model and mode != "160000"
-                   and ledger.SEALED not in path.split("/") and text(out, blob) is None})
+                   and not sealed(path) and text(out, blob) is None})
     sizes = (_git(repo, "cat-file", "--batch-check=%(objectname) %(objectsize)", stdin="\n".join(want).encode())
              or b"").decode().split("\n") if want else []
     small = [n for n, size in (x.split() for x in sizes if x) if size.isdigit() and int(size) <= MAX_FILE]
@@ -89,11 +94,17 @@ def text(out: pathlib.Path, blob: str) -> bytes | None:
     return body if said == blob else None
 
 
-def hold(out: pathlib.Path, repo: pathlib.Path, blob: str) -> bool:
-    """Whether this text is kept here, kept now from git when it was not. A file over MAX_FILE is not."""
+def hold(out: pathlib.Path, repo: pathlib.Path, path: str, blob: str) -> bool:
+    """Whether the text of the file at `path` is kept here, kept now from git when it was not. One over MAX_FILE is
+    not (its size is asked for before it is read), nor one in a sealed folder."""
+    if sealed(path):
+        return False
     if text(out, blob) is None:
+        size = (_git(repo, "cat-file", "-s", blob) or b"").strip()
+        if not size.isdigit() or int(size) > MAX_FILE:
+            return False
         body = _git(repo, "cat-file", "blob", blob)
-        if body is None or len(body) > MAX_FILE:
+        if body is None:
             return False
         _write(out / DIR / "files" / blob, body)
     return text(out, blob) is not None

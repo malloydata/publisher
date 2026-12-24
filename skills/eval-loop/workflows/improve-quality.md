@@ -367,8 +367,8 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       the sealed folder, whose text git is told never to print, so `git
       diff` says only that the file differs). To undo an edit that was
       not kept, `R undo`: files the run's edits changed go back to the last
-      kept text; any it is unsure of it lists. Not `git restore`: a
-      host that commits the draft has committed it. Never ask git
+      kept text. One it is unsure of stops it, nothing undone:
+      `--others leave` or `replace`. Not `git restore`. Never ask git
       for the sealed folder's text (`--text`, or the file by name): the golden
       audit counts it as a read.
       Then, free and before any answer is paid for, `R measure` sends that

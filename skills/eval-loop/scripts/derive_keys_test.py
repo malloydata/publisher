@@ -913,6 +913,32 @@ class Rewrite(unittest.TestCase):
         rc, said = self.rewrite("--qid", "q-01")
         self.assertEqual((rc, self.cases()["q-01"], len(self.calls)), (0, before, 0), said)
 
+    def test_a_first_golden_written_before_a_stop_is_left_as_it_is_when_the_data_moved(self):
+        self.with_cases({"qid": "q-01", "question": "which wrens?", "split": "dev"})
+        self.replies["which wrens?"] = self.key([{"bird": "Wren"}], "run: wrens")
+        self.rows["run: wrens"] = [{"name": "Wren"}]
+        self.killed("--qid", "q-01", at={(ledger, "seal_set"): 1})
+        before = self.cases()["q-01"]
+        self.assertTrue(before["golden"])
+        self.rows["run: wrens"] = [{"name": "Junco"}]
+        rc, said = self.rewrite("--qid", "q-01")
+        self.assertEqual((rc, self.cases()["q-01"]), (0, before), said)
+
+    def test_rows_with_no_value_are_no_golden_and_no_rows_that_match_are_one(self):
+        self.with_cases({"qid": "bare", "question": "which wrens?", "split": "dev"},
+                        {"qid": "empty", "question": "which owls?", "split": "dev"},
+                        {"qid": "some", "question": "which hawks?", "split": "dev"})
+        self.replies["which wrens?"] = self.key([], "run: wrens")
+        self.replies["which wrens?"]["golden"]["value"] = None
+        self.replies["which wrens?"]["golden"]["kind"] = "rows"
+        self.replies["which owls?"] = self.key([], "run: owls")
+        self.replies["which hawks?"] = self.key([], "run: hawks")
+        self.rows.update({"run: wrens": [], "run: owls": [], "run: hawks": [{"name": "Hawk"}]})
+        self.rewrite("--qid", "bare", "--qid", "empty", "--qid", "some")
+        got = self.cases()
+        self.assertEqual([q for q in ("bare", "empty", "some") if got[q].get("golden")], ["empty"])
+        self.assertEqual((got["empty"]["golden"]["value"], got["empty"]["golden"]["modelQuery"]), ([], "run: owls"))
+
     def test_a_first_golden_that_is_a_refusal_or_two_readings_is_written_as_it_was_given(self):
         self.with_cases({"qid": "none", "question": "how many in 1950?", "split": "dev"},
                         {"qid": "two", "question": "who is best?", "split": "dev"})

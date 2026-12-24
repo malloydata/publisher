@@ -15013,6 +15013,21 @@ class WriteTreeLinkTest(unittest.TestCase):
         self.assertEqual({f.name: f.read_text() for f in self.repo.iterdir() if f.is_file()},
                          {"a.malloy": "new\n", "b.malloy": "new\n"})
 
+    def test_a_folder_a_link_stands_for_is_a_folder_again_and_nothing_is_left_behind_the_link(self):
+        (self.repo / "nested").mkdir()
+        (self.repo / "nested" / "m.malloy").write_text("base\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "base")
+        base = record.snapshot_tree(self.a)
+        away = self.tmp / "away"
+        away.mkdir()
+        shutil.rmtree(self.repo / "nested")
+        (self.repo / "nested").symlink_to(away)
+        self.assertTrue(record.write_tree(self.a, base))
+        self.assertFalse((self.repo / "nested").is_symlink())
+        self.assertEqual((self.repo / "nested" / "m.malloy").read_text(), "base\n")
+        self.assertEqual(list(away.iterdir()), [])
+
     def test_a_file_an_edit_made_a_folder_is_a_file_again_and_back(self):
         (self.repo / "models").write_text("a file\n")
         self.git("add", "-A")
@@ -15209,6 +15224,38 @@ class UndoTest(ModelRepoBase, SearchFirstBase):
         self.assertEqual((self.file.read_text(), (self.repo / "model" / "big.csv").read_text()), (before, big))
         self.assertEqual(self.R("undo", "--others", "leave")[0], 0)
         self.assertEqual((self.file.read_text(), (self.repo / "model" / "big.csv").read_text()), (self.BASE, big))
+
+    def test_another_sets_sealed_folder_in_the_model_s_repository_is_never_kept_in_the_open(self):
+        f = self.repo / "model" / "evals" / "other" / "held-out" / "cases.jsonl"
+        f.parent.mkdir(parents=True)
+        f.write_text('{"question": "SEALED-ONE"}\n')
+        self.git("add", "-A"), self.git("commit", "-qm", "another set")
+        self.R("candidate", "--targets", "q0", "--title", "worse")
+        f.write_text('{"question": "SEALED-TWO"}\n')
+        self.edit("source: s is t // worse\n", "bad")
+        self.R("measure", "--search")
+        self.R("undo", "--others", "replace")
+        self.assertEqual([x for x in self.out.rglob("*") if x.is_file() and b"SEALED-" in x.read_bytes()], [])
+        self.assertEqual(self.file.read_text(), self.BASE)
+        self.assertIn("SEALED-TWO", f.read_text())   # no part of the model, so not undone either
+
+    def test_a_text_is_kept_only_from_outside_a_sealed_folder_and_its_size_is_asked_first(self):
+        big = "x" * (model_text.MAX_FILE + 1)
+        for name, body in (("small.csv", "n\n"), ("big.csv", big)):
+            (self.repo / name).write_text(body)
+        small, large = (self.git("hash-object", "-w", str(self.repo / n)) for n in ("small.csv", "big.csv"))
+        asked, real = [], model_text._git
+
+        def git(repo, *args, **kw):
+            asked.append(args)
+            return real(repo, *args, **kw)
+        with mock.patch.object(model_text, "_git", git):
+            self.assertFalse(model_text.hold(self.out, self.repo, "evals/x/held-out/gold/q.json", small))
+            self.assertFalse(model_text.hold(self.out, self.repo, "evals/x/Held-Out/cases.jsonl", small))
+            self.assertIsNone(model_text.text(self.out, small))
+            self.assertFalse(model_text.hold(self.out, self.repo, "big.csv", large))
+            self.assertNotIn(("cat-file", "blob", large), asked)
+            self.assertTrue(model_text.hold(self.out, self.repo, "small.csv", small))
 
     def test_nothing_is_written_when_one_file_cannot_be(self):
         """git ignores a file that stands where a file the edit removed goes: R holds no text of it."""
@@ -15460,6 +15507,25 @@ class ModelLeftAsItWasTest(ModelRepoBase, SearchFirstBase):
                 self.decide()
                 self.assertEqual(self.folder(), was)
 
+    def test_a_file_a_person_removed_after_a_kill_is_not_made_again(self):
+        self.kept_at_search()
+        pid, real = os.fork(), record.write_and_reload
+        if pid == 0:
+            def serve(*a, **kw):
+                real(*a, **kw)
+                os.kill(os.getpid(), signal.SIGKILL)
+            try:
+                with mock.patch.object(record, "write_and_reload", serve):
+                    self.R("decide")
+            finally:
+                os._exit(1)
+        self.assertTrue(os.WIFSIGNALED(os.waitpid(pid, 0)[1]))
+        self.sales.unlink()
+        said = self.refused("decide")
+        self.assertIn("have changed since", said)
+        self.assertIn("model/sales.malloy", said)
+        self.assertFalse(self.sales.exists())
+
     def rejected_while_the_folder_is_owed(self, stopped):
         """Reruns stopped with the folder still to put back, then R reject, R undo and R end: the edit stays out."""
         self.R("candidate", "--targets", "q1", "--title", "one")
@@ -15710,6 +15776,21 @@ class HeldForAnswersTest(ModelRepoBase, SearchFirstBase):
                 st["checks"]["9"] = {"verdict": verdict}
                 st.save()
                 self.assertEqual(self.waiting(a), [one, two][-left:])
+
+    def test_the_model_without_the_edit_never_reads_as_holding_it(self):
+        a = argparse.Namespace(out=self.out, set_dir=self.set, target=TARGET)
+
+        def tree(text):
+            self.file.write_text(text)
+            return record.snapshot_tree(a)
+        doc = lambda *said: "".join(f"#(doc) {x}\nmeasure: m{i} is n\n" for i, x in enumerate(said))  # noqa: E731
+        for was, made in ((doc("A", "A", "B"), doc("A", "B", "B")), (doc("A", "B"), doc("B", "A")),
+                          (doc("A", "A"), doc("A", "A").replace("#(doc) A\n", "", 1))):
+            c = {"id": "c", "base_tree": tree(was), "cand_tree": tree(made)}
+            self.assertFalse(record.holds_edit(a, c, {}, c["base_tree"]), made)
+            self.assertTrue(record.holds_edit(a, c, {}, c["cand_tree"]), made)
+        c = {"id": "c", "base_tree": tree(doc("A", "A", "B")), "cand_tree": tree(doc("A", "B", "B"))}
+        self.assertTrue(record.holds_edit(a, c, {}, tree(doc("other", "B", "B") + "// more\n")))
 
     def test_a_rejected_edit_no_answer_run_measured_leaves_the_held_ones_waiting(self):
         one, two = self.held()

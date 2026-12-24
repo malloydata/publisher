@@ -160,8 +160,8 @@ reads the same measure off its own agent's calls (`score_search.reading`), and r
 own final query's fields too (`score_answer.own_route`).
 
 The keep rule is `decide.SEARCH_RULE`, written as data, version 5: every item is judged on both sides or
-neither (else undecided), at least one got a better search outcome, and none a worse one. An edit
-to descriptions alone is dropped only when a found item is now `never`; else it is held (`answers_decide`).
+neither (else undecided), at least one got a better search outcome, and none a worse one. If not, an edit
+to descriptions alone is dropped if a found item is now `never`, else held (`answers_decide`).
 An item changed when its status did, or its score on the same status. An item with no route on one side and
 `never` on the other did not change. Compare refuses two Scorecards whose searches were
 ranked differently (lexical against embeddings).

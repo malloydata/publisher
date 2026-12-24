@@ -212,6 +212,7 @@ measurement then waits while the server builds the target's retrieval index
 from __future__ import annotations
 
 import argparse
+import collections
 import contextlib
 import csv
 import io
@@ -4007,11 +4008,11 @@ def pay_owed(a, st: State, then: str) -> None:
     recorded = recorded_trees(st)
     left = {owed.get("files"), tree, (st.get("unconfirmed_write") or {}).get("tree")} - {None}
     if now_tree and not serve_command(a) and not any(same_model(a, now_tree, t) for t in recorded | left) \
-            and not half_written(a, now_tree, recorded | left):
+            and (theirs := not_r_s(a, now_tree, recorded | left)):
         again = f"then {then} again: R serves that model first"
         back = put_back_by_hand(a, now_tree, tree) if tree else ""
         raise Refused(f"{what} is not served, and the model's files have changed since (git tree "
-                      f"{now_tree[:12]}), so R will not write it over them.",
+                      f"{now_tree[:12]}): {some_paths(theirs)}. R will not write it over them.",
                       f"put aside the edit made since, so the files hold what R left"
                       + (f" (keep a copy of it, then {back})" if back else "") + f", {again}")
     if now_tree and tree and now_tree == tree:
@@ -4068,7 +4069,7 @@ def model_put_back(a, st: State, side: str, who: str, what: str) -> Iterator[str
     finally:
         try:
             left, on_disk = (st.get("owed") or {}).get("files"), snapshot_tree(a)
-            if on_disk and not serve_command(a) and not half_written(a, on_disk, recorded_trees(st) | {left or tree, tree}):
+            if on_disk and not serve_command(a) and not_r_s(a, on_disk, recorded_trees(st) | {left or tree, tree}):
                 meant = file_changes(a, on_disk, left or tree)
                 print(f"# changed while R had another model in the folder: {some_paths(sorted(meant))}. The folder is "
                       f"put back to what it held before; what was written is {kept_texts(a, {p: x[0] for p, x in meant.items()})}",
@@ -4082,16 +4083,14 @@ def kept_texts(a, held: dict[str, tuple[str, str]]) -> str:
     """Where the run's folder keeps the text these files held: {path: (mode, blob)}."""
     d = pathlib.Path(a.out).resolve() / model_text.DIR / "files"
     return "; ".join(f"{p}: {d / blob}" for p, (mode, blob) in sorted(held.items())
-                     if mode != ABSENT and model_text.hold(pathlib.Path(a.out), model_repo(a), blob)) or "not kept"
+                     if mode != ABSENT and model_text.hold(pathlib.Path(a.out), model_repo(a), p, blob)) or "not kept"
 
 
-def half_written(a, now_tree: str, trees: set[str]) -> bool:
-    """Whether every file of `now_tree` is as one of `trees` has it, so a write of R's own that stopped between
-    two files left it, and nobody's edit is in it."""
-    for t in trees:
-        model_text.revive(pathlib.Path(a.out), model_repo(a), t)
-    files = lambda t: set((git(model_repo(a), "ls-tree", "-r", "-z", "--full-tree", t) or "").split("\0"))  # noqa: E731
-    return files(now_tree) <= set().union(*map(files, trees))
+def not_r_s(a, now_tree: str, trees: set[str]) -> list[str]:
+    """The model's files that are in `now_tree` as none of `trees` has them, one that is gone and that they all have
+    among them. With none, a write of R's own that stopped between two files left it, and nobody's edit is in it."""
+    known = [t for t in trees if model_text.revive(pathlib.Path(a.out), model_repo(a), t)]
+    return sorted(set.intersection(*(set(file_changes(a, now_tree, t)) for t in known))) if known else ["the model"]
 
 
 def put_back_by_hand(a, now_tree: str, tree: str) -> str:
@@ -6272,20 +6271,24 @@ def held_edits(a, st: State) -> list[dict]:
 
 
 def holds_edit(a, c: dict, later: dict, tree: str | None) -> bool:
-    """Whether the model `tree` of a later candidate holds candidate c's edit: each line it added is in that file, or,
-    for an edit that only took lines out, none of them is. Read by lines, so an edit made again by hand among others is
-    still found. With no text of the model (no [model] repo), whether the later one aims at each question c aims at."""
+    """Whether the model `tree` of a later candidate holds candidate c's edit: that file has each line it added as many
+    times as the edit left it, or, for an edit that only took lines out, no more of them than it left. Read by lines,
+    so an edit made again by hand among others is still found. One that only moved lines is held where they are in its
+    order. With no text of the model (no [model] repo), whether the later one aims at each question c aims at."""
     repo, trees = model_repo(a), (c.get("base_tree"), c.get("cand_tree"), tree)
     if not repo:
         return set(c.get("targets") or []) <= set(later.get("targets") or [])
     if not all(t and model_text.revive(pathlib.Path(a.out), repo, t) for t in trees):
         return False
 
-    def lines(t: str, path: str) -> set[str]:
-        return {x.strip() for x in (git(repo, "show", f"{t}:{path}") or "").splitlines() if x.strip()}
+    def lines(t: str, path: str) -> list[str]:
+        return [x.strip() for x in (git(repo, "show", f"{t}:{path}") or "").splitlines() if x.strip()]
     for path in file_changes(a, *trees[:2]):
-        before, after, now_ = (lines(t, path) for t in trees)
-        if after - before - now_ or not after - before and (before - after) & now_:
+        texts = [lines(t, path) for t in trees]
+        before, after, now_ = map(collections.Counter, texts)
+        added, gone = after - before, before - after
+        if any(now_[x] < after[x] for x in added) or not added and any(now_[x] > after[x] for x in gone) \
+                or not added and not gone and texts[2] != texts[1]:
             return False
     return True
 
@@ -11713,7 +11716,8 @@ def write_tree(a, tree: str, only: Iterable[str] | None = None) -> bool:
         for mode, path in changes:
             if path not in bodies:
                 continue
-            d = next(d for d in (root / path).parents if d.is_dir())
+            # The nearest folder there is, and none a link leads to: the link may be what is replaced.
+            d = next(d for d in (root / path).parents if d.is_dir() and d.resolve() == root.resolve() / d.relative_to(root))
             f = parts[path] = d / f".{len(parts)}.{os.getpid()}{PART}"
             if mode == "120000":
                 f.unlink(missing_ok=True)
@@ -12965,7 +12969,7 @@ def cmd_undo(a) -> int:
                       "too)")
     paths = [*plan["back"], *(plan["unsure"] if others == "replace" else [])]
     lost = [p for p in paths if held[p][0] != ABSENT
-            and not model_text.hold(pathlib.Path(a.out), model_repo(a), held[p][1])]
+            and not model_text.hold(pathlib.Path(a.out), model_repo(a), p, held[p][1])]
     if lost:
         raise Refused(f"nothing is undone: R holds no copy of what {some_paths(lost)} holds now (a file over 1 MB, or a "
                       f"held-out one), and R undo would write over or remove it.",
@@ -13088,8 +13092,10 @@ def repo_point(repo: pathlib.Path) -> dict:
 
 def model_paths(a, repo: pathlib.Path) -> list[str]:
     """The pathspec of the model's files: the repo folder, without the set
-    when the set sits inside it (its cases and keys are not the model)."""
-    paths = ["."]
+    when the set sits inside it (its cases and goldens are not the model), nor
+    the sealed folder of any other set in it."""
+    import ledger
+    paths = [".", f":(exclude,glob,icase)**/{ledger.SEALED}/**"]
     try:
         rel = pathlib.Path(a.set_dir).resolve().relative_to(repo.resolve())
         if str(rel) != ".":

@@ -828,7 +828,7 @@ def _undescribed(text: str) -> list[str] | None:
     if _ODD_BREAK.search(text):
         return None
     out, closes, keep, indent = [], "", True, ""   # inside a block, a comment or a string: what ends it, whether it stays
-    for raw in text.splitlines():
+    for raw in text.splitlines(keepends=True):
         line, at = raw.strip(), raw[:len(raw) - len(raw.lstrip())]
         if closes:
             if closes in _TRIPLES:
@@ -843,7 +843,7 @@ def _undescribed(text: str) -> list[str] | None:
                 if ends and not (line == closes or closes == "*/" and line.index(closes) == len(line) - 2):
                     return None
             if keep:
-                out.append(line)
+                out.append(raw)   # as it is written: a space in a string is part of it
             closes = "" if ends else closes
         elif not line or _DOC_LINE.match(line):
             continue
@@ -866,7 +866,7 @@ def _undescribed(text: str) -> list[str] | None:
             if (re.search(r"/\*|#\||\|#|\\`", line) or line.count("`") % 2 or len(marks) > 2 or len(set(marks)) > 1 or _UNCLEAR.search(line)
                     or re.search(r"['\"`#\\]|//|--", before)):
                 return None
-            out.append(line)
+            out.append(raw.lstrip() if len(marks) == 1 else line)
             if len(marks) == 1:
                 closes, keep = marks[0], True
     return None if closes else out
