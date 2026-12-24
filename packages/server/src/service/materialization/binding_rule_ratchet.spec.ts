@@ -27,7 +27,13 @@
  * the warnings, summaries and on-request answers that may read the plan.
  *
  * What this cannot see, and review must:
- * - a new judge, until it is added to `JUDGES`;
+ * - a new judge, until it is added to `JUDGES`, or one taken from a module
+ *   object (`b["addressMoved"]`, `await import(…)`);
+ * - a call of a method that answers from the plan, until it is added to
+ *   `PLAN_ACCESSORS`: only the read inside the method counts, and none does
+ *   in `plan/` or `run/`;
+ * - a plan taken whole (`{ ...plan }`, `Object.values(plan)`), or an options
+ *   object that already holds a manifest, passed on whole;
  * - a site moved to another method of the same file;
  * - a judgement written by hand: two addresses or column lists compared, or
  *   a `dataAsOf` compared with the clock, with none of the known functions;
@@ -416,7 +422,11 @@ function judgements(checker: ts.TypeChecker, sf: ts.SourceFile): Sites {
       ) {
          return;
       }
-      const symbol = resolved(checker, checker.getSymbolAtLocation(node));
+      // In `{ judge }` the name's own symbol is the property, not the judge.
+      const named = ts.isShorthandPropertyAssignment(node.parent)
+         ? checker.getShorthandAssignmentValueSymbol(node.parent)
+         : checker.getSymbolAtLocation(node);
+      const symbol = resolved(checker, named);
       const declared = symbol?.valueDeclaration;
       const judges =
          declared && ts.isFunctionDeclaration(declared)
@@ -433,7 +443,8 @@ const UNBINDS: Ratchet = {
    site: "use(s) of a member that unbinds a table or marks its plan stale",
    rule:
       "Only materialization unbinds a table. When a read finds that a table changed, call " +
-      "`reportIncompatible` on the model's host and let materialization decide.",
+      "`reportIncompatible` on the model's host and let materialization decide; that call is counted here too, " +
+      "so allow it, with why.",
    allowed: {
       "service/environment/environment.ts": [
          2,
@@ -512,7 +523,9 @@ function manifestsHandedToCompiles(
       // options.buildManifest = …
       if (
          ts.isBinaryExpression(node) &&
-         node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+         (node.operatorToken.kind === ts.SyntaxKind.EqualsToken ||
+            node.operatorToken.kind ===
+               ts.SyntaxKind.QuestionQuestionEqualsToken) &&
          holdsTables(node.right) &&
          ((ts.isPropertyAccessExpression(node.left) &&
             node.left.name.text === "buildManifest") ||
@@ -708,10 +721,11 @@ describe("binding rule: only materialization judges a match", () => {
             'import { addressMoved } from "../materialization/domain/binding";',
             'import { freshnessOf as age } from "../materialization/domain/freshness";',
             "export function judge() { return [addressMoved, age]; }",
+            "export function handed() { return { addressMoved }; }",
             "function expiresAt() { return 1; }",
             "export function own() { return expiresAt(); }",
          ]),
-      ).toEqual({ judge: 2 });
+      ).toEqual({ judge: 2, handed: 1 });
    });
 });
 
@@ -731,6 +745,7 @@ describe("binding rule: a compile is not given bound tables", () => {
             'export function positional(m: object) { hydrate("a", m); }',
             "export function kept(m: object) { return { buildManifest: m }; }",
             "export function assigned(o: { buildManifest?: object }, m: object) { o.buildManifest = m; }",
+            "export function defaulted(o: { buildManifest?: object }, m: object) { o.buildManifest ??= m; }",
             "export function quoted(m: object) { return { 'buildManifest': m }; }",
             "export function empty() { new Runtime({ buildManifest: EMPTY_BUILD_MANIFEST }); }",
             "export function sql() { preparedSQL({ buildManifest }); }",
@@ -741,6 +756,7 @@ describe("binding rule: a compile is not given bound tables", () => {
          positional: 1,
          kept: 1,
          assigned: 1,
+         defaulted: 1,
          quoted: 1,
       });
    });
