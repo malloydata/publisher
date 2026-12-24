@@ -9,6 +9,7 @@ import { errorCodeOf } from "../../error_code";
 import { logger } from "../../logger";
 import { externalEnv, settings, type ExternalVariable } from "../../settings";
 import { assertTestSeam } from "../../test_seam";
+import { yieldToEventLoop } from "../core/event_loop_yield";
 import { Lock, releaseUnlessAborted, type Release } from "../locks";
 import {
    CHILD_PROTOCOL,
@@ -110,9 +111,14 @@ export class ChildRuns {
    readonly #waiters = new Set<AbortController>();
    #closed = false;
 
+   /** Whether a run may start a child: neither cancelled nor shut out. */
+   admits(signal: AbortSignal): boolean {
+      return !signal.aborted && !this.#closed;
+   }
+
    /** The gate's release, or undefined when `signal` aborts or the gate closes first. */
    async acquire(signal: AbortSignal): Promise<Release | undefined> {
-      if (signal.aborted || this.#closed) return undefined;
+      if (!this.admits(signal)) return undefined;
       const closing = new AbortController();
       this.#waiters.add(closing);
       try {
@@ -269,6 +275,8 @@ export async function runChild(
    if (!release) return { kind: "unavailable" };
    try {
       await reopenWorkDir();
+      // A cancel or a shutdown during the retry found no child to stop.
+      if (!runs.admits(options.signal)) return { kind: "unavailable" };
       return await runs.holding(() => converse(input, dirs, options));
    } finally {
       release();
@@ -373,7 +381,7 @@ async function converse(
          idle = undefined;
          if (next.done) break;
          // Reads that are always ready settle as microtasks, which would hold off every timer, request and signal of the server.
-         await new Promise((resolve) => setImmediate(resolve));
+         await yieldToEventLoop();
          let batch: string[];
          try {
             batch = lines.push(next.value);

@@ -16,6 +16,7 @@ import {
    type MeasuredFile,
 } from "../core/bounded_file_copy";
 import { ownerAlive } from "../core/pid_owner";
+import { Lock } from "../locks";
 import { SYNC_NAME } from "../syncs/sync_names";
 
 // Sticky, so a group member cannot rename or delete a run directory the host owns.
@@ -36,9 +37,16 @@ export interface RunDirs {
    host: string;
 }
 
-/** The work directory is not safe to run a child in; the build fails `ingest-child-unavailable`. */
+/** The work directory is not safe to run a child in; the build fails `ingest-child-unavailable`, or `ingest-staging-unreadable` (retryable) while what an earlier child left cannot be removed, which a later try can clear. */
 export class WorkDirUnsafeError extends Error {
-   readonly code = "ingest-child-unavailable";
+   constructor(
+      message: string,
+      readonly code:
+         | "ingest-child-unavailable"
+         | "ingest-staging-unreadable" = "ingest-child-unavailable",
+   ) {
+      super(message);
+   }
 }
 
 /** A staged object cannot be taken, and its range fails: `ingest-path-outside-staging` when it is not a regular file of its own inside its run's staging directory, `ingest-staging-full` when it is past the bytes the run has left, `ingest-staging-unreadable` (a rerun stages it again) when it is missing or the file system refuses it. The message never holds the path, which is the child's text. */
@@ -88,8 +96,23 @@ async function openRegularFile(file: string): Promise<FileHandle> {
 }
 
 /** Where to read a directory held open: its descriptor on Linux, so a path swapped afterwards is not followed; elsewhere only dlt.command runs (assertDltConfig), as Publisher's own user, so the path is safe. */
-function through(handle: FileHandle, path_: string): string {
+function through<T extends string | Buffer>(
+   handle: FileHandle,
+   path_: T,
+): T | string {
    return process.platform === "linux" ? `/proc/self/fd/${handle.fd}` : path_;
+}
+
+/** The entries of `via`, in bytes: a child can give a file a name that is not UTF-8, which as a string names nothing. */
+async function entriesOf(
+   via: string | Buffer,
+): Promise<Array<{ name: Buffer; child: Buffer }>> {
+   const names = await fs.readdir(via, { encoding: "buffer" });
+   const prefix = Buffer.concat([
+      typeof via === "string" ? Buffer.from(via) : via,
+      Buffer.from(path.sep),
+   ]);
+   return names.map((name) => ({ name, child: Buffer.concat([prefix, name]) }));
 }
 
 /** How many directory levels a walk holds open at once. */
@@ -102,7 +125,7 @@ const MAX_OPEN_DEPTH = 32;
  * Returns false when `missingOk` and `dir` is gone.
  */
 async function removeContents(
-   dir: string,
+   dir: string | Buffer,
    { missingOk = false } = {},
 ): Promise<boolean> {
    let handle: FileHandle;
@@ -127,20 +150,24 @@ async function removeContents(
 
 /** One pass of {@link removeContents} over the open directory `via`; whether it moved a directory up into `top`. */
 async function removeLevel(
-   via: string,
-   top: string,
+   via: string | Buffer,
+   top: string | Buffer,
    depth: number,
 ): Promise<boolean> {
    let failure: unknown;
    let moved = false;
-   for (const entry of await fs.readdir(via, { withFileTypes: true })) {
-      const child = path.join(via, entry.name);
+   for (const { child } of await entriesOf(via)) {
       try {
-         if (entry.isDirectory()) {
+         if ((await fs.lstat(child)).isDirectory()) {
             if (depth >= MAX_OPEN_DEPTH) {
                await fs.rename(
                   child,
-                  path.join(top, crypto.randomBytes(16).toString("hex")),
+                  Buffer.concat([
+                     Buffer.from(top),
+                     Buffer.from(
+                        path.sep + crypto.randomBytes(16).toString("hex"),
+                     ),
+                  ]),
                );
                moved = true;
                continue;
@@ -169,7 +196,7 @@ async function removeLevel(
 }
 
 /** Removes `dir` and everything in it; a `dir` that is already gone is not an error. */
-async function removeTree(dir: string): Promise<void> {
+async function removeTree(dir: string | Buffer): Promise<void> {
    if (await removeContents(dir, { missingOk: true })) await fs.rmdir(dir);
 }
 
@@ -253,10 +280,20 @@ async function ensureWorkDirs(): Promise<{
 
 /** What failed cleanups left, which the next child could reach: while any of it remains, the work directory is closed and no child runs. */
 class WorkDirClosure {
-   #failed: Array<{ what: string; retry: () => Promise<unknown> }> = [];
+   #failed: Array<{
+      what: string;
+      error: unknown;
+      retry: () => Promise<unknown>;
+   }> = [];
+   readonly #lock = new Lock("dltWorkDir");
+
+   /** Runs `fn` alone: a retry and a run's own removal of one tree would each fail on what the other took. */
+   alone<T>(fn: () => Promise<T>): Promise<T> {
+      return this.#lock.run(fn);
+   }
 
    close(what: string, error: unknown, retry: () => Promise<unknown>): void {
-      this.#failed.push({ what, retry });
+      this.#failed.push({ what, error, retry });
       logger.warn(`${what}; no sync child runs until it can be`, {
          code: errorCodeOf(error),
       });
@@ -276,7 +313,13 @@ class WorkDirClosure {
          }
       }
       if (this.#failed.length > 0) {
-         throw new WorkDirUnsafeError(this.#failed[0].what);
+         const [{ what, error }] = this.#failed;
+         throw new WorkDirUnsafeError(
+            what,
+            error instanceof WorkDirUnsafeError
+               ? error.code
+               : "ingest-staging-unreadable",
+         );
       }
    }
 }
@@ -285,7 +328,7 @@ const closure = new WorkDirClosure();
 
 /** Retries, once each, the cleanups that failed, and throws while one still does. Called in the transport's gate, so no child is running. */
 export async function reopenWorkDir(): Promise<void> {
-   await closure.reopen();
+   await closure.alone(() => closure.reopen());
 }
 
 /** Makes `dir` and fails on one that exists, a link included: never adopted. `made` lists it once it exists, for the caller's rollback. */
@@ -390,19 +433,24 @@ export async function emptyStaging(dirs: RunDirs): Promise<void> {
             }
          },
       );
-      throw new WorkDirUnsafeError("A sync's staging could not be emptied");
+      throw new WorkDirUnsafeError(
+         "A sync's staging could not be emptied",
+         "ingest-staging-unreadable",
+      );
    }
 }
 
 /** Removes the run's directories; while one cannot be removed no later child runs, and this call does not throw. */
 export async function removeRunDirs(dirs: RunDirs): Promise<void> {
-   await Promise.all(
-      [dirs.staging, dirs.host].map((dir) =>
-         removeTree(dir).catch((error) =>
-            closure.close(
-               "A sync run directory could not be removed",
-               error,
-               () => removeTree(dir),
+   await closure.alone(() =>
+      Promise.all(
+         [dirs.staging, dirs.host].map((dir) =>
+            removeTree(dir).catch((error) =>
+               closure.close(
+                  "A sync run directory could not be removed",
+                  error,
+                  () => removeTree(dir),
+               ),
             ),
          ),
       ),
@@ -554,7 +602,7 @@ async function copyStagedObject(
 /** Whether another running server is using the run directory `child`: Publisher's own, named for a process {@link ownerAlive} says still holds it. */
 async function inUseByLiveProcess(
    name: string,
-   child: string,
+   child: string | Buffer,
    startedAtMs: number,
 ): Promise<boolean> {
    const owner = RUN_LEAF.exec(name)?.[1];
@@ -567,7 +615,7 @@ async function inUseByLiveProcess(
 /** Whether `child` in the sticky staging root belongs to another user, whose removal Publisher cannot do: the supervisor wipes what the child made there before the next one runs. */
 async function leftToSupervisor(
    error: unknown,
-   child: string,
+   child: string | Buffer,
 ): Promise<boolean> {
    const code = (error as NodeJS.ErrnoException).code;
    if (code !== "EPERM" && code !== "EACCES") return false;
@@ -597,30 +645,27 @@ async function sweepWorkDir(): Promise<boolean> {
          );
          try {
             const via = through(handle, path.join(root, subtree));
-            for (const entry of await fs.readdir(via, {
-               withFileTypes: true,
-            })) {
+            for (const { name: bytes, child } of await entriesOf(via)) {
+               const name = bytes.toString();
                // The child can write into staging, so nothing in it is the operator's.
-               if (subtree !== "staging" && !RUN_LEAF.test(entry.name)) {
+               if (subtree !== "staging" && !RUN_LEAF.test(name)) {
                   clean = false;
                   logger.warn(
                      "A sync work directory holds an entry that is not a run directory; it is left in place",
-                     { subtree, entry: entry.name },
+                     { subtree, entry: name },
                   );
                   continue;
                }
-               const child = path.join(via, entry.name);
                try {
-                  if (
-                     await inUseByLiveProcess(entry.name, child, startedAtMs)
-                  ) {
+                  if (await inUseByLiveProcess(name, child, startedAtMs)) {
                      logger.info(
                         "A sync run directory belongs to a running process; it is left in place",
                         { subtree },
                      );
                      continue;
                   }
-                  if (entry.isDirectory()) await removeTree(child);
+                  if ((await fs.lstat(child)).isDirectory())
+                     await removeTree(child);
                   else await fs.unlink(child);
                   removed += 1;
                } catch (error) {
@@ -659,6 +704,7 @@ export async function prepareWorkDir(): Promise<void> {
       if (!(await sweepWorkDir())) {
          throw new WorkDirUnsafeError(
             "The sync work directory could not be swept",
+            "ingest-staging-unreadable",
          );
       }
    };
@@ -692,7 +738,7 @@ export async function stagedBytes(files: readonly string[]): Promise<number> {
    return sizes.reduce((total, size) => total + size, 0);
 }
 
-/** A staging tree too deep or with too many entries to sum; its caller fails closed, as for a byte overflow. */
+/** A staging tree too deep, with too many entries, or with a name that is not UTF-8, to sum; its caller fails closed, as for a byte overflow. */
 export class StagingTreeTooLargeError extends Error {}
 
 /** The most entries a staging walk accepts: empty files weigh no blocks but each takes an inode, and a walk must not be made to list millions. */
@@ -711,6 +757,9 @@ export async function directoryBytes(
          const via = through(handle, at);
          for await (const entry of await fs.opendir(via)) {
             if (++seen.entries > maxEntries)
+               throw new StagingTreeTooLargeError();
+            // The decoder's stand-in for bytes that are not UTF-8: the entry cannot be reached by this name.
+            if (entry.name.includes("\ufffd"))
                throw new StagingTreeTooLargeError();
             const child = path.join(via, entry.name);
             try {

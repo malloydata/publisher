@@ -34,6 +34,8 @@ export const LOCK_RANKS = {
    packagePlacement: 47,
    /** A sync's dlt child: held across the child and the handling of its events, which take `tableSet` and below. */
    dltChild: 48,
+   /** The dlt work directory's removals: a retry of a failed cleanup, and a run's own. */
+   dltWorkDir: 49,
    /** SD-L4: a package's table claims and run metadata. */
    tableSet: 50,
    /** SD-L5: builds at one author-chosen table name, by `leafKey`. */

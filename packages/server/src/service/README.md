@@ -120,6 +120,7 @@ what it guards, taken with `run(fn)` or `acquire()`, nesting by hand in rank ord
 | `versionSlotFiles` |   45 | `VersionSlot`                                                |
 | `packagePlacement` |   47 | `PackageNode`                                                |
 | `dltChild`         |   48 | `ChildRuns` (`ingest/child_transport.ts`)                    |
+| `dltWorkDir`       |   49 | `WorkDirClosure` (`ingest/work_dir.ts`)                      |
 | `tableSet`         |   50 | `TableClaims` (`materialization/run/table_claims.ts`), keyed |
 | `tableName`        |   60 | `materialization/run/table_ownership.ts`, keyed              |
 | `themeStore`       |   85 | `server_root/theme_store.ts`                                 |

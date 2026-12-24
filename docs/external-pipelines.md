@@ -134,7 +134,7 @@ variant's adapters are in [dbt §2](dbt.md#2-the-dbt-child).
     made 0700 in its staging stays until the pod is replaced ([deployment.md](deployment.md#the-dlt-child-image)). The step can
     also come too late: when Publisher kills the relay (the child broke the protocol, or outlived a cancel's grace), it
     empties the staging at once, while the supervisor may still be clearing `/tmp`. If the child left a 0700 directory, that
-    clean-up fails, and the next run tries it again before it starts a child, refused, `ingest-child-unavailable`, while it still fails. One child runs at a time per Publisher process, by the gate in `runChild`, so no relay is queued while a child runs.
+    clean-up fails, and the next run tries it again before it starts a child, refused, `ingest-staging-unreadable` (retryable), while it still fails. One child runs at a time per Publisher process, by the gate in `runChild`, so no relay is queued while a child runs.
     Its claims of staged objects finish before the gate is released, and its run's staging is emptied before then too; a
     run directory made early is emptied of the child uid's entries at its own start (the supervisor's start wipe, which
     takes only the request's own staging directory and what a child made directly in the staging root, never the run

@@ -12,6 +12,7 @@ import {
    spyOn,
 } from "bun:test";
 import fs from "fs";
+import fsp from "fs/promises";
 import os from "os";
 import path from "path";
 import { logger } from "../../logger";
@@ -35,9 +36,9 @@ import { PROTOCOL, wholeStream } from "./testdata/child_support";
 import {
    createRunDirs,
    claimStagedObject,
+   emptyStaging,
    prepareWorkDir,
    StagedObjectError,
-   WorkDirUnsafeError,
    type RunDirs,
 } from "./work_dir";
 
@@ -1144,9 +1145,9 @@ describe("one child at a time", () => {
          });
       try {
          expect(await send(stuck)).toEqual({ kind: "done" });
-         await expect(send(await dirsFor())).rejects.toBeInstanceOf(
-            WorkDirUnsafeError,
-         );
+         await expect(send(await dirsFor())).rejects.toMatchObject({
+            code: "ingest-staging-unreadable",
+         });
          expect(starts()).toBe(1);
       } finally {
          fs.chmodSync(locked, 0o700);
@@ -1227,6 +1228,8 @@ describe("one child at a time", () => {
             const { installSettings, dltFlags } = await import(${JSON.stringify(path.join(__dirname, "../../test_helpers/settings_env"))});
             const { runChild } = await import(${JSON.stringify(path.join(__dirname, "child_transport"))});
             const { createRunDirs } = await import(${JSON.stringify(path.join(__dirname, "work_dir"))});
+            // Not at the top level, where Bun prints an uncaught error and carries on.
+            async function main() {
             installSettings({ argv: dltFlags({ command: ["/bin/true"], workDir: process.argv[2] }) });
             const run = async () => {
                const [dirs] = await createRunDirs("run-1", ["stripe"]);
@@ -1244,6 +1247,8 @@ describe("one child at a time", () => {
             // A child that says nothing is \`unavailable\` too, but only if the work directory opened again.
             fs.writeSync(1, "RESULT " + starved + " " + (await second()) + "\\n");
             process.exit(0);
+            }
+            void main();
             `,
          );
          for (const free of [0, 3, 4]) {
@@ -1265,7 +1270,7 @@ describe("one child at a time", () => {
             ]).toEqual([
                0,
                expect.stringMatching(
-                  /^RESULT (unavailable|ingest-child-unavailable) unavailable$/,
+                  /^RESULT (unavailable|ingest-staging-unreadable) unavailable$/,
                ),
             ]);
          }
@@ -1332,6 +1337,32 @@ describe("one child at a time", () => {
                .split(/\r?\n/)
                .filter((l) => l.startsWith("start")),
          ).toHaveLength(1);
+      });
+
+      it("starts no child when a shutdown comes while a failed cleanup is retried", async () => {
+         const trace = scratchFile("retry.trace");
+         useFixture("child_good", `--trace=${trace}`);
+         const stuck = await dirsFor();
+         const locked = path.join(stuck.out, "locked");
+         fs.mkdirSync(locked);
+         fs.writeFileSync(path.join(locked, "f"), "x");
+         fs.chmodSync(locked, 0o500);
+         await emptyStaging(stuck).catch(() => undefined);
+         fs.chmodSync(locked, 0o700);
+         const unlink = fsp.unlink;
+         const during = spyOn(fsp, "unlink").mockImplementationOnce(
+            async (target) => {
+               killChildren();
+               await unlink(target);
+            },
+         );
+         try {
+            expect((await run()).outcome).toEqual({ kind: "unavailable" });
+            expect(during).toHaveBeenCalled();
+         } finally {
+            during.mockRestore();
+         }
+         expect(fs.existsSync(trace)).toBe(false);
       });
 
       it("admits runs again once reopened", async () => {

@@ -77,6 +77,7 @@ owner lives, so there is no lock map to prune.
 | `versionSlotFiles` (45) | a `VersionSlot`: its folder                                                                                   |
 | `packagePlacement` (47) | a `PackageNode`: a new version's folder placement, and a package delete's move aside                          |
 | `dltChild` (48)         | `ChildRuns`: a sync's dlt child and the handling of its events (`ingest/child_transport.ts`)                  |
+| `dltWorkDir` (49)       | `WorkDirClosure`: removals in the dlt work directory (`ingest/work_dir.ts`)                                   |
 | `tableSet` (50)         | a `KeyedLock` in `materialization/run/table_claims.ts`, by `envId\|package`                                   |
 | `tableName` (60)        | a `KeyedLock` in `materialization/run/table_ownership.ts`, by `leafKey`                                       |
 | `themeStore` (85)       | `ThemeStore` (`server_root/theme_store.ts`)                                                                   |

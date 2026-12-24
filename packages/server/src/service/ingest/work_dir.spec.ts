@@ -131,15 +131,73 @@ describe("emptyStaging", () => {
       const dirs = await made();
       const unstick = stick(dirs.out);
       await expect(emptyStaging(dirs)).rejects.toMatchObject({
-         code: "ingest-child-unavailable",
+         code: "ingest-staging-unreadable",
       });
-      await expect(reopenWorkDir()).rejects.toBeInstanceOf(WorkDirUnsafeError);
+      await expect(reopenWorkDir()).rejects.toMatchObject({
+         code: "ingest-staging-unreadable",
+      });
       unstick();
       await reopenWorkDir();
       expect(fs.readdirSync(dirs.staging).sort()).toEqual(["dlt", "out"]);
       expect(fs.readdirSync(dirs.out)).toEqual([]);
       await reopenWorkDir();
    });
+
+   it("clears a failed cleanup while the run removes the same directories, refusing nothing", async () => {
+      for (let round = 0; round < 10; round += 1) {
+         const dirs = await made();
+         const unstick = stick(dirs.out);
+         await emptyStaging(dirs).catch(() => undefined);
+         unstick();
+         for (let i = 0; i < 50; i += 1)
+            fs.writeFileSync(path.join(dirs.out, `${i}`), "x");
+         await Promise.all([removeRunDirs(dirs), reopenWorkDir()]);
+         await reopenWorkDir();
+         expect(fs.existsSync(dirs.staging)).toBe(false);
+      }
+   });
+
+   // Only Linux takes a file name that is not UTF-8.
+   describe.skipIf(process.platform !== "linux")(
+      "a name that is not UTF-8",
+      () => {
+         const raw = (dir: string) =>
+            Buffer.concat([Buffer.from(`${dir}/`), Buffer.from([0xff, 0x30])]);
+
+         it("is removed at every level, a directory of one included", async () => {
+            const dirs = await made();
+            fs.writeFileSync(raw(dirs.staging), "x");
+            fs.mkdirSync(raw(dirs.out));
+            fs.writeFileSync(
+               Buffer.concat([raw(dirs.out), Buffer.from("/f")]),
+               "x",
+            );
+            await emptyStaging(dirs);
+            expect(fs.readdirSync(dirs.staging).sort()).toEqual(["dlt", "out"]);
+            expect(fs.readdirSync(dirs.out)).toEqual([]);
+         });
+
+         it("is swept from the staging root at startup", async () => {
+            const root = path.join(scratch, `raw-${Date.now()}`);
+            restore = installSettings({
+               argv: dltFlags({ command: ["uv"], workDir: root }),
+            }).restore;
+            await prepareWorkDir();
+            fs.writeFileSync(raw(path.join(root, "staging")), "x");
+            await prepareWorkDir();
+            expect(fs.readdirSync(path.join(root, "staging"))).toEqual([]);
+            await reopenWorkDir();
+         });
+
+         it("fails the measure of its tree, never counts as nothing", async () => {
+            const dirs = await made();
+            fs.writeFileSync(raw(dirs.out), "x");
+            await expect(directoryBytes(dirs.staging)).rejects.toBeInstanceOf(
+               StagingTreeTooLargeError,
+            );
+         });
+      },
+   );
 
    it("retries every cleanup that failed, and stays closed for the one that still does", async () => {
       const [a, b] = [await made(), await made()];

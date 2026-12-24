@@ -53,7 +53,8 @@ and an event field that holds one is refused.
 `dltChild` lock): a child, the handling of its events and the emptying of its
 run's staging finish before the next starts, and `runChild` first
 retries a cleanup that failed and refuses the run, with no child, while it still
-fails. `killChildren` closes the gate at shutdown.
+fails (`ingest-staging-unreadable`, retryable). A retry and a run's own removal of
+its directories take the `dltWorkDir` lock, so they never work on one tree at once. `killChildren` closes the gate at shutdown.
 
 **Directories.** Each run has a staging directory the child writes and a host
 directory it cannot reach, both under `dlt.workDir`, named
@@ -71,11 +72,12 @@ directories of a process that is still running.
 | [`dlt_relay.ts`](./dlt_relay.ts)             | The relay script; imports only `node:net`                |
 | `testdata/`                                  | Fake children the specs run                              |
 
-**Concurrency.** The `dltChild` lock (rank 48, `service/locks/`) is the only
-shared state.
+**Concurrency.** The `dltChild` (rank 48) and `dltWorkDir` (rank 49) locks
+(`service/locks/`) guard the only shared state.
 
 **Dependencies in:** `error_code`, `logger`, `redaction`, `settings`,
 `test_seam`, `service/core/bounded_file_copy.ts`,
+`service/core/event_loop_yield.ts`,
 `service/core/pid_owner.ts`, `service/locks/`,
 `service/syncs/sync_names.ts`.
 

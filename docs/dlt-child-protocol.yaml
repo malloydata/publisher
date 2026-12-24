@@ -34,7 +34,9 @@ info:
 
     **What `done` means.** Every stream of the request either failed or completed exactly the ranges it planned: one `planned`
     for a stream, its ranges numbered from 0, each starting where the one before it ends, none ending before it starts or
-    after `asOf`, then one `range_complete` for each, in order, with the plan's own `from` and `to`. A plan may be empty when
+    after `asOf`, then one `range_complete` for each, in order, with the plan's own `from` and `to`. A merge's first range
+        starts at or before the stream's `boundary`, and has a null `from` when the boundary is null: rows between the two are
+        rows no later run asks for. A plan may be empty when
     there is nothing to pull. A plan that breaks this, or a second one for a stream, fails the run `ingest-plan-rejected`, as the
     same source would repeat it. A `range_complete` that is not the next planned one, or a `done` with ranges left, loses
     the run: a range skipped is rows no later run asks for. The host acts on no event that breaks this; the ranges before it stand.
@@ -81,7 +83,7 @@ info:
       `staging.dir/dlt` (dlt's own files: `DLT_DATA_DIR`, its pipelines, `TMPDIR`) and `staging.dir/out` (the staged
       objects), and between two child calls of one process it empties `staging.dir` and makes them again. The child
       points `HOME`, dlt's project directory and its working directory at one fresh temporary directory of its own (never staging, never inherited), so no `.dlt/secrets.toml` or `config.toml` of an operator's is read, and removes it on exit.
-    - Keep the staging tree under 32 directory levels: the host removes no deeper.
+    - Keep the staging tree under 32 directory levels, and its names in UTF-8: the host does not measure a tree that breaks either, and refuses it.
     - A source's own temporary directories (under `TMPDIR`, which the child points into `staging.dir/dlt`) must be
       group-writable, or the host cannot remove them after a kill and a killed run can leave them behind; a temporary
       file made with `tempfile.mkstemp` directly in `TMPDIR` is fine, since the directory is group-writable.

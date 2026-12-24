@@ -743,8 +743,9 @@ limit.
 **The work directory** holds `staging/`, which the child writes, and `host/`, which it cannot reach. The startup sweep
 empties both of what a dead process left, and leaves a live one's by the pid in its directory's name, so servers that
 share a work directory must share a PID namespace. A cleanup that fails is tried again before the next child starts, and
-while it still fails that run is refused, `ingest-child-unavailable`. One way there is a child stopped for breaking the
-protocol, whose directories the supervisor had not opened yet: the next try clears it. A directory the child's own user
+while it still fails that run is refused, `ingest-staging-unreadable`, which is retryable. One way there is a child stopped for breaking the
+protocol, whose directories the supervisor has not opened yet: runs already queued can be refused, and one that starts after
+the supervisor has opened them clears it. A directory the child's own user
 left that Publisher cannot remove needs a new pod ([deployment](deployment.md#the-dlt-child-image)).
 
 | Request field | Meaning |
@@ -811,10 +812,10 @@ left that Publisher cannot remove needs a new pod ([deployment](deployment.md#th
 | a selected row is not an object or holds none of the declared columns, a `url` file holds none of them, a range breaks the type, a pull that changes nothing finds the table's column types are not the declared ones (§4), or a load's `LOAD_COLUMN_MISMATCH` names `type_change`, `missing_key`, `missing_cursor`, `cursor_type`, `not_null` or `no_columns` (all-NULL staged columns), or, defensively, `missing_column`, which the builder's `write_null` rules out, or `reserved_name` or `case_collision`, which the package load catches | `ingest-type-mismatch` | false |
 | a load outgrows the session's memory or spill cap (`LOAD_TOO_LARGE`) | `ingest-stream-too-large` | false |
 | a load's files are lost from storage (`LOAD_FILES_LOST`) | `ingest-files-lost`. A `reseed` recreates the table from a full pull and, since the old rows can't be read, skips the row allowance. Rows the source no longer has are not in it: export them first from the snapshot the error names, outside Publisher ([ducklake.md](ducklake.md#managing-ducklake-catalogs-the-admin-api)) | false |
-| a staged object is missing or cannot be taken (a full disk included), or is malformed at the load (`OBJECT_UNREADABLE`), the host's own staging fault, since the type check has already read every value | `ingest-staging-unreadable`; a rerun re-stages | true |
+| a staged object is missing or cannot be taken (a full disk included), or is malformed at the load (`OBJECT_UNREADABLE`), the host's own staging fault, since the type check has already read every value; or what an earlier child left in staging cannot be removed yet, so no child starts | `ingest-staging-unreadable`; a rerun re-stages | true |
 | a NULL key (a load's `null_key`) | `ingest-merge-key-null` | false |
 | a keyed replace past its `maxDeletedRows` (`LOAD_DELETE_LIMIT_EXCEEDED`), or a keyless one past the net-shrink check, except a reload across a digest change (§4) | `ingest-row-drop-guard`, with the counts | false |
-| a multi-range plan or a cursor stream with no key, or a plan whose ranges leave a gap or pass `asOf`, or a second plan for a stream; a staged path outside staging | `ingest-plan-rejected`; `ingest-path-outside-staging` | false |
+| a multi-range plan or a cursor stream with no key, or a plan whose ranges leave a gap or pass `asOf`, or a merge whose first range starts after the table's boundary (or has a start when there is no boundary), or a second plan for a stream; a staged path outside staging | `ingest-plan-rejected`; `ingest-path-outside-staging` | false |
 | the source, or a setting it needs, is not in this server's manifest | `ingest-source-unavailable` | false |
 | at run start, the credential is missing or no longer allows the tag's address, method or secret; a request to a host outside its `hosts`, or off `rest_api`'s `base_url` | `ingest-credential-unusable`; `ingest-credential-host-refused` | false |
 | a row the source sent holds the credential's secret (proposed, §7) | `ingest-secret-in-rows` | false |
@@ -824,7 +825,7 @@ left that Publisher cannot remove needs a new pod ([deployment](deployment.md#th
 | standalone, the run's version is not the package's latest (§3) | `ingest-version-not-latest` | false |
 | the host has not created the schema an instructed run builds into | `ingest-landing-missing` | false |
 | staging past `dlt.stagingMaxBytes` | `ingest-staging-full` | true |
-| `dlt.command` unset, naming nothing that runs, or naming a program whose first line is not `started` | `ingest-child-unavailable` | false |
+| `dlt.command` unset, naming nothing that runs, or naming a program whose first line is not `started`; or a work directory whose owner or mode is unsafe | `ingest-child-unavailable` | false |
 | the child exits without `finished`, or completes ranges that are not the ones it planned, or reports `done` with some left | `ingest-child-lost` | true |
 | a `started` that names another version than the host's | `ingest-child-protocol-mismatch` | true |
 | a later line that is not a known event | `pipeline-protocol-error` | true |

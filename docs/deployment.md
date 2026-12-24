@@ -587,7 +587,7 @@ which the parent shares. On a pod stop it kills and reaps the same way and exits
 whole group) skips its after-run step, so a directory the child made 0700 under its staging `dlt/` or `out/` stays, and
 nothing the supervisor does at its restart reaches it. Publisher cannot remove that directory: its cleanup of the run fails,
 the killed run keeps its own outcome, and every later run of that Publisher tries the cleanup again first and fails
-`ingest-child-unavailable` while it still cannot (the log says the staging could not be emptied). A restart of Publisher does not help. The recovery is a new pod, so put staging on a volume that is
+`ingest-staging-unreadable` while it still cannot (the log says the staging could not be emptied). A restart of Publisher does not help. The recovery is a new pod, so put staging on a volume that is
 removed with the pod (an `emptyDir`):
 
 - A deployment that runs one Publisher per run, in a pod that is never restarted in place (a Kubernetes Job with
@@ -603,8 +603,9 @@ removed with the pod (an `emptyDir`):
 supervisor is still clearing `/tmp`, before it opens the run's directories. If the child also left a 0700 directory in
 staging, and enough files in `/tmp` to make that take a while, Publisher's clean-up fails, with the same log
 line. A child that outlives a cancel's grace can end the same way. The dlt child avoids 0700 directories, so this takes a
-source that makes its own. It needs no hand step: the next run tries the clean-up again before it starts a child, and the
-supervisor has opened the directories by then.
+source that makes its own. It needs no hand step: each run tries the clean-up again before it starts a child. A run that was
+already queued can come too early and is refused, `ingest-staging-unreadable`, which is retryable; one that starts after the supervisor
+has opened the directories clears it.
 
 The supervisor must be PID 1, which it needs in order to reap and signal every process in the container, and
 refuses to serve otherwise. Do not run the pod with `shareProcessNamespace: true`, and do not add `--init`: either puts
