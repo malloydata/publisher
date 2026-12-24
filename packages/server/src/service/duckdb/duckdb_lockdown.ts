@@ -72,6 +72,7 @@ import {
    DUCKLAKE_FUNCTION_PREFIX,
    introspectionCallInParse,
    introspectionNameIn,
+   isAttachedDatabaseCall,
    isIntrospectionCall,
    isIntrospectionName,
 } from "./duckdb_introspection";
@@ -1325,6 +1326,7 @@ function afterDotSegment(value: string, i: number): number | undefined {
 
 export function refusedOnLockedInstance(
    sql: string,
+   callsParsed = false,
    depth = 0,
 ): string | undefined {
    const words = rawWords(sql);
@@ -1370,7 +1372,11 @@ export function refusedOnLockedInstance(
       }
       if (token.kind === "string" || token.kind === "comment") {
          if (depth < 8) {
-            const inner = refusedOnLockedInstance(token.value, depth + 1);
+            const inner = refusedOnLockedInstance(
+               token.value,
+               callsParsed,
+               depth + 1,
+            );
             if (inner) return inner;
          } else {
             return "SQL nested too deeply to read";
@@ -1381,7 +1387,8 @@ export function refusedOnLockedInstance(
       codeWords.push(token.value);
       if (
          CALL_ONLY_NAMES.has(token.value) ||
-         token.value.startsWith(DUCKLAKE_FUNCTION_PREFIX)
+         token.value.startsWith(DUCKLAKE_FUNCTION_PREFIX) ||
+         (!callsParsed && isAttachedDatabaseCall(token.value))
       ) {
          let n = t + 1;
          while (tokens[n]?.kind === "comment") n++;
@@ -1413,8 +1420,9 @@ export function refusedOnLockedInstance(
  * parse is refused (DuckDB would refuse it too); other statement kinds are
  * left to {@link refusedOnLockedInstance}, which reads every statement.
  */
-async function refusedByParser(sql: string): Promise<string | undefined> {
-   const parsed = await serializeSQL(sql);
+function refusedByParser(
+   parsed: Awaited<ReturnType<typeof serializeSQL>>,
+): string | undefined {
    if (parsed.error) {
       return /^parser/i.test(parsed.errorType ?? "")
          ? "SQL DuckDB's parser rejects"
@@ -1596,7 +1604,10 @@ export async function assertStatementAllowed(
 ): Promise<void> {
    if (!isConfigurationFrozen(connection)) return;
    const internal = isInternalStatement(sql);
-   const reason = refusedOnLockedInstance(sql) ?? (await refusedByParser(sql));
+   const parsed = await serializeSQL(sql);
+   const reason =
+      refusedOnLockedInstance(sql, parsed.statements !== undefined) ??
+      refusedByParser(parsed);
    if (reason && !internal) throw new DuckDBStatementRefusedError(reason);
    // One statement per call for anything not Publisher's own (its setup, or a
    // script it marked by exact text): SQL a caller or an author shaped, a

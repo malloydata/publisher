@@ -95,6 +95,7 @@ export const DUCKLAKE_FUNCTION_PREFIX = "ducklake_";
  * other callers' query text and the signed request headers of the instance's
  * own reads, and read them back), or that run SQL taken from text the gate
  * cannot see through (`query`, `query_table`, `json_execute_serialized_sql`,
+ * `json_serialize_plan` and MotherDuck's `try_bind`, which plan or bind it,
  * `import_database`). Checked against `duckdb_functions()` on 1.5.5 with
  * json, icu, excel, ducklake and httpfs loaded.
  *
@@ -124,6 +125,8 @@ const STATEMENT_REFUSED_NAMES: ReadonlySet<string> = new Set([
    "duckdb_profiling_settings",
    "query_table",
    "json_execute_serialized_sql",
+   "json_serialize_plan",
+   "try_bind",
    "import_database",
 ]);
 
@@ -236,11 +239,44 @@ export function isIntrospectionName(word: string): boolean {
    );
 }
 
+/**
+ * The functions the extensions of attached databases register: raw SQL reads
+ * an attached database through its tables only. Refused as a call, by prefix, so a function a
+ * later version of an extension adds is refused too; a catalog, table or
+ * column may well be named `bigquery_…` or `md_…`. The names are from
+ * `duckdb_functions()` on 1.5.5 with each extension loaded
+ * (duckdb_extension_functions.spec.ts), and from the extensions' own docs.
+ */
+const ATTACHED_DATABASE_CALL_PREFIXES: readonly string[] = [
+   "bigquery_",
+   "snowflake_",
+   "mysql_",
+   "mssql_",
+   "md_",
+   "__md_",
+   "motherduck_",
+];
+const ATTACHED_DATABASE_CALLS: ReadonlySet<string> = new Set([
+   "get_md_token",
+   "print_md_token",
+   // Not `sqlite_scan`, which reads a table of a SQLite file.
+   "sqlite_query",
+]);
+
+/** Whether `word` (lowercased) names a function of an attached database's extension. */
+export function isAttachedDatabaseCall(word: string): boolean {
+   return (
+      ATTACHED_DATABASE_CALLS.has(word) ||
+      ATTACHED_DATABASE_CALL_PREFIXES.some((prefix) => word.startsWith(prefix))
+   );
+}
+
 /** Whether calling `name` (lowercased) is refused. */
 export function isIntrospectionCall(name: string): boolean {
    return (
       isIntrospectionName(name) ||
       CALL_ONLY_NAMES.has(name) ||
+      isAttachedDatabaseCall(name) ||
       name.startsWith(DUCKLAKE_FUNCTION_PREFIX)
    );
 }
