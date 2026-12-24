@@ -647,9 +647,9 @@ def groups_by_nothing(body: str) -> bool:
     return bool(re.search(r"\baggregate\s*:", last)) and not re.search(r"\b(?:group_by|nest)\s*:", last)
 
 
-ONE_ROW_WHY = ("it aggregates with no group_by, so Publisher builds its table and never reads it. Write it as a source "
-               "of one row and store that: `#(materialize)` over `source: <name> is <base> -> { aggregate: ... }`, and "
-               "have the caller select from <name>")
+ONE_ROW_FIX = ("write it as a source of one row and store that: `#(materialize)` over `source: <name> is <base> -> { "
+               "aggregate: ... }`, and have the caller select from <name>")
+ONE_ROW_WHY = f"it aggregates with no group_by, so Publisher builds its table and never reads it. Fix: {ONE_ROW_FIX}"
 
 
 def statement_end(text: str, at: int) -> int:
@@ -4401,13 +4401,12 @@ def hand_tables(given: list[dict[str, Any]]) -> list[dict[str, Any]]:
             for t in given]
 
 
-def refuse_one_row(results: list[str], defs: dict[str, dict[str, dict[str, Any]]], flag: str) -> None:
-    """Stop before a build when one of these stored results (`view:<source>.<name>`, `query:<name>`) groups by
-    nothing: its table would be built and never read."""
-    bad = [k for k in results for kind, _, name in [k.partition(":")]
+def one_row_results(results: list[str], defs: dict[str, dict[str, dict[str, Any]]]) -> str:
+    """Those of these stored results (`view:<source>.<name>`, `query:<name>`) that group by nothing, and why no
+    table of one is ever read; empty when there is none."""
+    bad = [k.replace(":", " ", 1) for k in results for kind, _, name in [k.partition(":")]
            if (defs["views" if kind == "view" else "queries"].get(name) or {}).get("one_row")]
-    if bad:
-        raise SystemExit(f"Invalid {flag}: {', '.join(k.replace(':', ' ', 1) for k in bad)}: {ONE_ROW_WHY}")
+    return f"{', '.join(bad)}: {ONE_ROW_WHY}" if bad else ""
 
 
 def classify_rows(rows: list[dict[str, Any]], repo: pathlib.Path | None, obj: dict[str, Any]) -> None:
@@ -4700,8 +4699,8 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(f"Invalid --candidate {a.candidate}: " + " ".join(checked["refused"])
                              + " (an annotation is added when [model] repo does not hold it)")
         legacy = checked["legacy"]
-        refuse_one_row([k for k in declared_tables(a.candidate)["results"] if k not in obj["declared"]["results"]],
-                       model_definitions(a.candidate), f"--candidate {a.candidate}")
+        # Said, not refused: the model may have had it before the edit. R refuses one the edit adds (option_checks).
+        never_read = one_row_results(declared_tables(a.candidate)["results"], model_definitions(a.candidate))
     if a.candidate and not local_server(cfg.model_publisher()):
         raise SystemExit(
             f"--candidate dry-runs a publish of the directory by its path, which only a server on "
@@ -4717,12 +4716,13 @@ def main(argv: list[str] | None = None) -> int:
     elif a.tables:
         tables = hand_tables(json.loads(a.tables.read_text()))
         answers = [t for t in tables if t.get("kind") == "answer"]
-        refuse_one_row([f"{t.get('form')}:{str(t.get('name') or '').split(' ')[-1]}" for t in answers],
-                       obj["model_definitions"], f"--tables {a.tables}")
+        if bad := one_row_results([f"{t.get('form')}:{str(t.get('name') or '').split(' ')[-1]}" for t in answers],
+                                  obj["model_definitions"]):
+            raise SystemExit(f"Invalid --tables {a.tables}: {bad}")
         for t in answers:
             if t.get("rows") == 1:
-                print(f"note: {table_name(t)} holds one row. Check its query: if {ONE_ROW_WHY}. Its kind here is then "
-                      f"`materialized`", file=sys.stderr)
+                print(f"note: {table_name(t)} holds one row. When its query aggregates with no group_by, Publisher never "
+                      f"reads its table: {ONE_ROW_FIX}. Its kind here is then `materialized`", file=sys.stderr)
     else:
         tables = proposed_tables(rows, obj)
     if a.extracts and (a.candidate or a.tables):
@@ -4901,6 +4901,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\noptions app: {write_package(sims / label, sim)}")
     for e in errors:
         print(f"  ! the candidate package reports: {e}")
+    if a.candidate and never_read:
+        print(f"  ! never read, though the dry run says it would serve: {never_read}")
     print(f"\n{sims / label / 'options.json'}")
     return 0
 

@@ -11475,6 +11475,11 @@ def option_checks(a, st: State, option: str, base: str | None, finished: bool) -
     before, after = declared_at(repo, base), simulate.declared_tables(repo)
     if before is None or (not finished and after == before):
         return
+    never_read = simulate.one_row_results([k for k in after["results"] if k not in before["results"]],
+                                          simulate.model_definitions(repo))
+    if never_read:
+        why, fix = never_read.split(" Fix: ", 1)
+        raise Refused(f"the edit stores a result no query would read: {why}", fix)
     wrong = propose_rules.option_mismatch(row, before, after)
     if wrong:
         raise Refused(f"the edit's declared tables do not match the option it writes: {'; '.join(wrong)}.",

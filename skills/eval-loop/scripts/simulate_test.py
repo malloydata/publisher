@@ -2742,9 +2742,9 @@ class StoredResults(unittest.TestCase):
         self.assertEqual(sim.stored_results([distinct("a", [], 3000, 5, query="run: totals")], [],
                                             obj := {**self.obj, "model_definitions": defs}), [])
         self.assertIn("a: it aggregates with no group_by", obj["result_skips"][0])
-        with self.assertRaisesRegex(SystemExit, r"Invalid --tables t: query totals: .*source: <name> is <base> -> "):
-            sim.refuse_one_row(["query:totals", "view:observations.by_season"], defs, "--tables t")
-        sim.refuse_one_row(["view:observations.by_season", "query:not_written_yet"], defs, "--tables t")
+        self.assertRegex(sim.one_row_results(["query:totals", "view:observations.by_season"], defs),
+                         r"^query totals: .*source: <name> is <base> -> ")
+        self.assertEqual(sim.one_row_results(["view:observations.by_season", "query:not_written_yet"], defs), "")
 
     def test_an_ad_hoc_query_is_not_stored_by_default(self):
         # The answer form serves only the new `run: stored_x`; a confirm

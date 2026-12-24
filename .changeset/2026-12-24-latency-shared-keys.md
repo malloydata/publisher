@@ -14,6 +14,6 @@ Eval skills: improving latency finds the source a model lacks
 - A run resumed on another machine decides from its stored record. `pull_set.py --answers` now fetches what that needs: the search checks', comparisons' and findings' rows too. A stored run with any verdict missing is refused, with how many are here.
 - `R measure` refuses a candidate's run while the server still serves the unedited model.
 - A query rewritten for a candidate counts as one it was aimed at, so a faster rewrite with the same rows ends as `needs_approval`, and the history app shows it as waiting for a person.
-- `simulate` never proposes a stored view or query that aggregates with no `group_by`, and refuses one written by hand: Publisher would build its table and never read it. A source of one row works.
+- `simulate` never proposes a stored view or query that aggregates with no `group_by`, and an edit that adds one is refused before the build: Publisher would build its table and never read it. A source of one row works.
 - `R undo` after a dropped latency candidate takes out every file its edit changed.
 - `R predict --dry-run serves` refuses a table the option did not cost, before the build.

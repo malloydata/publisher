@@ -1885,6 +1885,9 @@ class OptionMatchTest(ModelRepoBase):
         self.assertIn("make its `kind` the annotation's", self.refused(
             "predict", "--metric", "p95_ms", "--before", "9", "--after", "1", "--basis", "predicted", "--dry-run", "serves"))
         self.assertIn("the edit declares a stored copy of other", self.refused("measure", "--confirm", f"{wf}_c1"))
+        self.edit("-- a comment\n#(materialize)\nsource: s is t\n#(materialize)\nquery: q is s -> { aggregate: n is count() }\n")
+        self.assertIn("the edit stores a result no query would read: query q", self.refused(
+            "predict", "--metric", "p95_ms", "--before", "9", "--after", "1", "--basis", "predicted", "--dry-run", "serves"))
         self.edit("-- a comment\n#(materialize)\nsource: s is t\n")
         self.assertEqual(record.propose_rules.option_mismatch(
             {"option": "o1", "kind": "materialized", "source": "s", "grain": ""},
