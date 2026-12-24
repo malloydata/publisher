@@ -323,7 +323,7 @@ def table_tag(route: str | None, payload: str) -> str | None:
 
 _KEYWORDS = "source|view|query|measure|dimension"
 _BLOCK = re.compile(rf"^({_KEYWORDS})\s*:\s*$")
-_DEF = re.compile(rf"^(?:({_KEYWORDS})\s*:\s*)?(\w+)\s+is\b")
+_DEF = re.compile(rf"^(?:({_KEYWORDS})\s*:\s*)?`?(\w+)`?\s+is\b")
 _COMMENT = re.compile(r"(//|--).*")
 
 

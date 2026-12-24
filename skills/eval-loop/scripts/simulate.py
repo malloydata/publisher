@@ -119,6 +119,7 @@ from __future__ import annotations
 import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
 
 import argparse
+import collections
 import csv
 import datetime
 import itertools
@@ -577,7 +578,7 @@ def one_per_source(code: str) -> str:
 
 def source_at(text: str, line: int) -> str | None:
     """The source declared last before 1-based `line` in a model's text."""
-    found = SOURCE_DEF.findall(one_per_source(rules.code_only("\n".join(text.splitlines()[:line]))))
+    found = SOURCE_DEF.findall(plain_names(one_per_source(rules.code_only("\n".join(text.splitlines()[:line])))))
     return found[-1][0] if found else None
 
 
@@ -625,6 +626,32 @@ READS_GIVEN = re.compile(r"\$[A-Za-z_]")
 GATE_TAG = re.compile(r"#\((access_filter|authorize)\)")
 
 
+def groups_by_nothing(body: str) -> bool:
+    """Whether this query or view aggregates and has no `group_by:` in its last stage, read from its code. Publisher
+    answers one live even once its table is built: grouping an empty table again would still give a row
+    (view_variants.ts, regroupRefusal). A stage that names or refines a view cannot be read here: False."""
+    depth, top = 0, []
+    for m in re.finditer(r"""'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|->|[{}]|[^{}'"-]+|-""", body):
+        w = m.group(0)
+        if w == "}":
+            depth -= 1
+        if w == "->" and depth == 0:
+            top = []
+        elif depth == 0 and "+" in w:
+            return False
+        elif depth == 1:
+            top.append(w)
+        if w == "{":
+            depth += 1
+    last = " ".join(top)
+    return bool(re.search(r"\baggregate\s*:", last)) and not re.search(r"\b(?:group_by|nest)\s*:", last)
+
+
+ONE_ROW_WHY = ("it aggregates with no group_by, so Publisher builds its table and never reads it. Write it as a source "
+               "of one row and store that: `#(materialize)` over `source: <name> is <base> -> { aggregate: ... }`, and "
+               "have the caller select from <name>")
+
+
 def statement_end(text: str, at: int) -> int:
     """Where the Malloy statement that starts at `at` ends: past its last
     closing brace, following `->` and `+` onto the next stage."""
@@ -661,12 +688,13 @@ def model_definitions(repo: pathlib.Path | None) -> dict[str, dict[str, dict[str
         return out
     for f in config.malloy_files(repo):
         raw = f.read_text()
-        text = rules.code_only(raw)
+        text = plain_names(rules.code_only(raw))
         for m in NAMED_DEF.finditer(text):
             body = text[m.end():statement_end(text, m.end())]
             line = text.count("\n", 0, m.start()) + 1
             d = {"file": f.relative_to(repo).as_posix(), "line": line, "name": m.group(2),
-                 "nests": bool(NESTS.search(body)), "reads_given": bool(READS_GIVEN.search(body))}
+                 "nests": bool(NESTS.search(body)), "reads_given": bool(READS_GIVEN.search(body)),
+                 "one_row": groups_by_nothing(body)}
             if m.group(1) == "view":
                 src = source_at(raw, line)
                 if src:
@@ -1034,8 +1062,28 @@ def predicted_refusals(tables: list[dict[str, Any]], obj: dict[str, Any]) -> Non
             notes.append(("cross_connection_join",
                           f"a query on {t['source']} that joins {', '.join(live_joins)} runs live while "
                           f"{'it is' if len(live_joins) == 1 else 'they are'} not stored"))
+        over = sorted(readers_of(t["source"], tables, obj))
+        if over:
+            notes.append(("upstream_table_unusable",
+                          f"storing {t['source']} may stop {', '.join(over)}: Publisher then builds "
+                          f"{'it' if len(over) == 1 else 'each'} over the table of {t['source']}, and refuses it when "
+                          f"it reads something that table does not hold, such as a measure of {t['source']}. The dry "
+                          f"run says which"))
         if notes:
             t["predicted_refusals"] = [{"code": c, "why": w} for c, w in notes]
+
+
+def readers_of(source: str, tables: list[dict[str, Any]], obj: dict[str, Any]) -> set[str]:
+    """The stored results and rollups, the model's own and these tables', over a source that joins `source`."""
+    joins, declared = obj.get("joins") or {}, obj.get("declared") or {}
+    queries = (obj.get("model_definitions") or {}).get("queries") or {}
+    over = [(table_name(t), t.get("source")) for t in tables if t.get("kind") in ("rollup", "answer")]
+    for key in declared.get("results") or []:
+        kind, _, name = key.partition(":")
+        over.append((f"the stored {kind} {name}", name.partition(".")[0] if kind == "view"
+                     else (queries.get(name) or {}).get("source")))
+    over += [(f"the rollup of {s} by {', '.join(cols)}", s) for s, cols in declared.get("rollups") or []]
+    return {name for name, s in over if source in joins.get(s, set())}
 
 
 def stored_upstream(source: str, tables: list[dict[str, Any]], obj: dict[str, Any]) -> str | None:
@@ -1511,6 +1559,11 @@ def answer_tables(rows: list[dict[str, Any]], obj: dict[str, Any] | None = None)
     return stored_results(rows, [], {**(obj or {}), "stored_results": True}, every=True)
 
 
+def plain_names(code: str) -> str:
+    """Code with no backticks round a name that needs none: `` `orders` `` is `orders`."""
+    return re.sub(r"`([A-Za-z_]\w*)`", r"\1", code)
+
+
 VIEW_CALL = re.compile(r"^\s*run\s*:\s*([A-Za-z_]\w*)\s*->\s*([A-Za-z_]\w*)\s*$")
 QUERY_CALL = re.compile(r"^\s*run\s*:\s*([A-Za-z_]\w*)\s*$")
 
@@ -1582,7 +1635,7 @@ def stored_results(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
             skips.append(f"{r['qid']}: {served}")
             continue
         text = r.get("query") or ""
-        code = rules.code_only(text).strip()
+        code = plain_names(rules.code_only(text)).strip()
         src = r["shape"].get("sourceName")
         view, query = VIEW_CALL.match(code), QUERY_CALL.match(code)
         d: dict[str, Any] | None = None
@@ -1607,6 +1660,8 @@ def stored_results(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
             why = f"the model already stores {key.split(':', 1)[1]}"
         elif (d["nests"] if d else bool(NESTS.search(code))):
             why = "its result nests (nested_result)"
+        elif d["one_row"] if d else groups_by_nothing(code):
+            why = ONE_ROW_WHY
         elif r.get("givens") or (d["reads_given"] if d else bool(READS_GIVEN.search(code))):
             why = "it reads a given (reads_given)"
         elif src in gated:
@@ -1833,7 +1888,7 @@ def stored_view_answers(tables: list[dict[str, Any]], rows: list[dict[str, Any]]
         if t.get("kind") != "answer" or t.get("tier") != "dry-run":
             continue
         for r in rows:
-            code = rules.code_only(rewritten.get(r["qid"], r.get("query") or "")).strip()
+            code = plain_names(rules.code_only(rewritten.get(r["qid"], r.get("query") or ""))).strip()
             v, q = VIEW_CALL.match(code), QUERY_CALL.match(code)
             hit = ((t["form"] == "view" and v and (v.group(1), v.group(2)) == (t["source"], t["view"]))
                    or (t["form"] == "query" and q and q.group(1) == t["view"]))
@@ -4076,6 +4131,9 @@ class Counter:
         for r in rows:
             for src in joined_sources(r, obj or {}):
                 self.model_of.setdefault(src, r.get("modelPath"))
+        # Any other source is asked through the model most queries use: a package may have no index.malloy.
+        used = collections.Counter(r["modelPath"] for r in rows if r.get("modelPath"))
+        self.model = used.most_common(1)[0][0] if used else "index.malloy"
 
     def ask(self, source: str, tries: list[str], givens: dict[str, Any] | None,
             errs: list[str]) -> dict[str, Any] | None:
@@ -4086,7 +4144,7 @@ class Counter:
             try:
                 got = publisher_rest.query(self.cfg.model_publisher(), self.cfg.get("model", "environment"),
                                            self.cfg.get("model", "package"),
-                                           self.model_of.get(source) or "index.malloy", q, givens=givens)
+                                           self.model_of.get(source) or self.model, q, givens=givens)
             except Exception as e:  # noqa: BLE001 - one failed count leaves that table unknown
                 body = e.read().decode(errors="replace")[:300] if hasattr(e, "read") else ""
                 errs.append(f"{str(e)[:200]} {body}".strip())
@@ -4341,6 +4399,15 @@ def hand_tables(given: list[dict[str, Any]]) -> list[dict[str, Any]]:
     `model_change` set in the file wins either way."""
     return [{"tier": "hand", "grain": [], "measures": [], "model_change": t.get("answers") is not None, **t}
             for t in given]
+
+
+def refuse_one_row(results: list[str], defs: dict[str, dict[str, dict[str, Any]]], flag: str) -> None:
+    """Stop before a build when one of these stored results (`view:<source>.<name>`, `query:<name>`) groups by
+    nothing: its table would be built and never read."""
+    bad = [k for k in results for kind, _, name in [k.partition(":")]
+           if (defs["views" if kind == "view" else "queries"].get(name) or {}).get("one_row")]
+    if bad:
+        raise SystemExit(f"Invalid {flag}: {', '.join(k.replace(':', ' ', 1) for k in bad)}: {ONE_ROW_WHY}")
 
 
 def classify_rows(rows: list[dict[str, Any]], repo: pathlib.Path | None, obj: dict[str, Any]) -> None:
@@ -4633,6 +4700,8 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(f"Invalid --candidate {a.candidate}: " + " ".join(checked["refused"])
                              + " (an annotation is added when [model] repo does not hold it)")
         legacy = checked["legacy"]
+        refuse_one_row([k for k in declared_tables(a.candidate)["results"] if k not in obj["declared"]["results"]],
+                       model_definitions(a.candidate), f"--candidate {a.candidate}")
     if a.candidate and not local_server(cfg.model_publisher()):
         raise SystemExit(
             f"--candidate dry-runs a publish of the directory by its path, which only a server on "
@@ -4647,6 +4716,13 @@ def main(argv: list[str] | None = None) -> int:
         stored_view_answers(tables, rows, rewritten_text(a.rewritten_workload))
     elif a.tables:
         tables = hand_tables(json.loads(a.tables.read_text()))
+        answers = [t for t in tables if t.get("kind") == "answer"]
+        refuse_one_row([f"{t.get('form')}:{str(t.get('name') or '').split(' ')[-1]}" for t in answers],
+                       obj["model_definitions"], f"--tables {a.tables}")
+        for t in answers:
+            if t.get("rows") == 1:
+                print(f"note: {table_name(t)} holds one row. Check its query: if {ONE_ROW_WHY}. Its kind here is then "
+                      f"`materialized`", file=sys.stderr)
     else:
         tables = proposed_tables(rows, obj)
     if a.extracts and (a.candidate or a.tables):

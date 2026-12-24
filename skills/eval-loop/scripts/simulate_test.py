@@ -3,6 +3,7 @@ import csv
 import io
 import json
 import pathlib
+import re
 import shutil
 import sys
 import tempfile
@@ -504,6 +505,11 @@ class CountRows(unittest.TestCase):
         with unittest.mock.patch("publisher_rest.query", fake):
             failed = sim.count_rows(cfg, [{**ROWS[0], "modelPath": "m.malloy"}], [t])
         self.assertEqual((failed, t["rows"]), ([], 42))
+        # A source no query reads yet, in a package that may have no index.malloy.
+        with unittest.mock.patch("publisher_rest.query", fake):
+            sim.count_rows(cfg, [{**ROWS[0], "modelPath": "m.malloy"}],
+                           [{"kind": "materialized", "source": "new_source", "grain": []}])
+        self.assertEqual(sent.pop()[0], "m.malloy")
         self.assertEqual(sent, [("m.malloy", "run: order_items extend { dimension: g0__ is category, "
                                              "g1__ is brand.name } -> { group_by: g0__, g1__; "
                                              "aggregate: n__ is count() } "
@@ -1588,6 +1594,11 @@ class PredictedRefusals(unittest.TestCase):
         self.assertIn("predicted refusal (upstream_table_unusable)", ext["verdict_message"])
         self.assertEqual([p["code"] for p in orders["predicted_refusals"]], ["cross_connection_join"])
         self.assertNotIn("verdict", orders)                     # it still serves its other queries
+        users = {"kind": "materialized", "source": "users", "name": "copy of users"}
+        sim.predicted_refusals([users, {"kind": "answer", "source": "orders", "name": "stored view orders.v"}], obj)
+        [note] = users["predicted_refusals"]
+        self.assertEqual(note["code"], "upstream_table_unusable")
+        self.assertIn("storing users may stop stored view orders.v", note["why"])
         text = sim.report({"options": [], "predictions": [], "objective": OBJ, "assumptions": [],
                            "unmergeable": [], "label": "x", "tier": "estimate", "from": "r",
                            "packageErrors": [], "predicted_refusals": orders["predicted_refusals"]})
@@ -2709,6 +2720,31 @@ class StoredResults(unittest.TestCase):
         opt, preds = sim.score(rows, [t], self.obj, "x")
         self.assertEqual([p["predicted_ms"] for p in preds], [10.0, 10.0])
         self.assertFalse(opt["changes_shape"])
+
+    def test_a_call_with_backticks_is_the_same_call(self):
+        self.assertEqual([t["annotation"] for t in sim.stored_results(
+            [distinct("a", ["season"], 3000, 5, query="run: `observations` -> `by_season` ")], [], self.obj)],
+            ["#(materialize)"])
+        (self.repo / "m.malloy").write_text(re.sub(r"\b(observations|by_season) is", r"`\1` is", self.MODEL)
+                                            .replace("view: `by", "#(materialize)\n  view: `by"))
+        self.assertIn("observations.by_season", sim.model_definitions(self.repo)["views"])
+        self.assertIn("view:observations.by_season", sim.declared_tables(self.repo)["results"])
+
+    def test_a_result_that_groups_by_nothing_is_never_stored(self):
+        for body, one_row in (("s -> { aggregate: n is count() }", True),
+                              ("s -> { group_by: g; aggregate: n } -> { aggregate: m is n.max() }", True),
+                              ("s extend { dimension: g is x } -> { aggregate: n\n where: g = '}' }", True),
+                              ("s -> { group_by: g; aggregate: n }", False), ("s -> { select: g }", False),
+                              ("s -> by_g", False), ("s -> by_g + { aggregate: n }", False)):
+            self.assertEqual(sim.groups_by_nothing(body), one_row, body)
+        (self.repo / "m.malloy").write_text(self.MODEL + "query: totals is observations -> { aggregate: n is count() }\n")
+        defs = sim.model_definitions(self.repo)
+        self.assertEqual(sim.stored_results([distinct("a", [], 3000, 5, query="run: totals")], [],
+                                            obj := {**self.obj, "model_definitions": defs}), [])
+        self.assertIn("a: it aggregates with no group_by", obj["result_skips"][0])
+        with self.assertRaisesRegex(SystemExit, r"Invalid --tables t: query totals: .*source: <name> is <base> -> "):
+            sim.refuse_one_row(["query:totals", "view:observations.by_season"], defs, "--tables t")
+        sim.refuse_one_row(["view:observations.by_season", "query:not_written_yet"], defs, "--tables t")
 
     def test_an_ad_hoc_query_is_not_stored_by_default(self):
         # The answer form serves only the new `run: stored_x`; a confirm
