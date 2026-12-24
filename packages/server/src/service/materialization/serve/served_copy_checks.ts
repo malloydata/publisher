@@ -20,6 +20,7 @@ import {
    queryTimezoneOf,
    sameZone,
 } from "../../model/ir/compiled_model";
+import { activeName } from "../../model/ir/fields";
 import { annotatedJoinedOutput } from "../../model/ir/joined_field_output";
 import {
    joinGrainAggregatePaths,
@@ -36,7 +37,12 @@ import type { Binding } from "../domain/binding";
 import type { ServedCopyDeclineCode } from "../domain/leg_decline";
 import { lexAll } from "../../core/malloy_lexer_core";
 import { SourceMap } from "../text/source_map";
-import { entryPointGateExprs, gateReadNames } from "../reads/gate_reads";
+import { fieldPathsIn } from "../reads/gate_paths";
+import {
+   entryPointGateExprs,
+   gateReadNames,
+   gateReads,
+} from "../reads/gate_reads";
 import type {
    AnswerAttempt,
    Compiled,
@@ -341,6 +347,27 @@ export function readersOf(
       ),
    );
    return readers.length > 0 ? readers : stages;
+}
+
+/**
+ * The tables an answer is checked against: `tablesRead`, and every re-rooted
+ * table one of its stages reaches ({@link stageReadsOf}).
+ */
+export async function tablesReached(
+   attempt: Pick<AnswerAttempt, "compiled" | "prepared">,
+   tablesRead: readonly Binding[],
+): Promise<Binding[]> {
+   const rest = attempt.compiled.rerooted.filter(
+      (b) => !tablesRead.includes(b),
+   );
+   if (rest.length === 0) return [...tablesRead];
+   const reached = new Set(
+      (await stageReadsOf(attempt))
+         .flatMap((s) => s.relations)
+         .filter((r) => r.type === "virtual")
+         .map((r) => r.name),
+   );
+   return [...tablesRead, ...rest.filter((b) => reached.has(b.virtualHandle))];
 }
 
 /**
@@ -742,9 +769,66 @@ function gateNamesOf(
       return undefined;
    }
    const exprs = entryPointGateExprs(struct, compiled.modelDef);
-   return exprs === undefined
-      ? undefined
-      : gateReadNames(struct, exprs, compiled.modelDef);
+   if (exprs === undefined) return undefined;
+   if (gateReads(struct, exprs, compiled.modelDef).unresolved) return undefined;
+   const names = gateReadNames(struct, exprs, compiled.modelDef);
+   addJoinKeys(struct, names);
+   return names;
+}
+
+/**
+ * Add to `names` every field the condition of a join it names reads, and
+ * what each is computed from: the join's rows follow them.
+ */
+function addJoinKeys(struct: unknown, names: Set<string>): void {
+   const done = new Set<unknown>();
+   const read = (from: unknown, path: readonly string[]): boolean => {
+      let at = from;
+      let added = false;
+      for (const part of path) {
+         added ||= !names.has(part);
+         names.add(part);
+         const field = fieldNamed(at, part);
+         if (field?.e !== undefined && !done.has(field)) {
+            done.add(field);
+            for (const p of fieldPathsIn(field.e)) added = read(at, p) || added;
+         }
+         at = field;
+      }
+      return added;
+   };
+   const walk = (source: unknown): boolean => {
+      let added = false;
+      for (const f of fieldsOf(source)) {
+         if (f.join === undefined || !names.has(activeName(f))) continue;
+         if (!done.has(f)) {
+            done.add(f);
+            for (const p of fieldPathsIn(f.onExpression)) {
+               added = read(source, p) || added;
+            }
+         }
+         added = walk(f) || added;
+      }
+      return added;
+   };
+   while (walk(struct));
+}
+
+interface NamedField {
+   name?: unknown;
+   as?: unknown;
+   e?: unknown;
+   join?: unknown;
+   onExpression?: unknown;
+}
+
+function fieldsOf(source: unknown): NamedField[] {
+   const fields = (source as { fields?: unknown } | undefined)?.fields;
+   return Array.isArray(fields) ? (fields as NamedField[]) : [];
+}
+
+function fieldNamed(source: unknown, name: string): NamedField | undefined {
+   return fieldsOf(source).find((f) => activeName(f) === name);
 }
 
 /**

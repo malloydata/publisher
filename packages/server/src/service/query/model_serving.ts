@@ -2856,9 +2856,10 @@ function storedTablesOf(answer: Exclude<Answer, { leg: "live" }>): string[] {
       ...new Set([
          ...(answer.answer.tablesRead ?? []).map((b) => b.virtualHandle),
          ...answer.databaseRead,
-         // A database rollup's own table, which `databaseRead` records only
-         // after a run that succeeded.
-         ...rollupTableIdsOf(answer.answer),
+         // Every other table the answer is judged to read: a database
+         // rollup's own, which `databaseRead` records only after a run that
+         // succeeded, and one the served copy reaches only through a join.
+         ...judgedTableIdsOf(answer.answer),
       ]),
    ];
 }
@@ -2888,7 +2889,13 @@ function rollupTableIdsOf(routed: {
    rollupMember?: string;
    gateTablesRead?: readonly object[];
 }): string[] {
-   if (routed.rollupMember === undefined) return [];
+   return routed.rollupMember === undefined ? [] : judgedTableIdsOf(routed);
+}
+
+/** The ids of the tables in `gateTablesRead`. */
+function judgedTableIdsOf(routed: {
+   gateTablesRead?: readonly object[];
+}): string[] {
    return (routed.gateTablesRead ?? []).flatMap((t) => {
       // The leg's table read carries the table's id as its handle.
       const id = (t as { virtualHandle?: unknown }).virtualHandle;

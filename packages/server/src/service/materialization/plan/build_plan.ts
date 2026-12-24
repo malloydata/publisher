@@ -1391,6 +1391,9 @@ async function collectGeneratedPersistedViews(
          ...(spelling ? { spelling } : {}),
          ...(overStoredBase ? { overStoredBase } : {}),
          ...(unusableUpstream ? { unusableUpstream } : {}),
+         ...(generated.overStoredOriginals.has(source.sourceID)
+            ? { readsOriginals: true as const }
+            : {}),
          gate: query
             ? await persistedQueryGate(source, query, ctx)
             : // The view's rows are its source's: its gate is the source's.

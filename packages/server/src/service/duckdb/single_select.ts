@@ -10,6 +10,7 @@ import {
    introspectionCallInParse,
    introspectionNameIn,
 } from "./duckdb_introspection";
+import { assertOperatorRunsParse } from "./duckdb_tokens";
 
 /**
  * Raw SQL on a managed DuckLake connection (`Connection.managed`) runs only when
@@ -94,6 +95,7 @@ export async function serializeSQL(sql: string): Promise<{
    errorMessage?: string;
    statements?: unknown[];
 }> {
+   assertOperatorRunsParse(sql);
    const instance = parserInstance();
    const connection = await (await instance).connect();
    try {
@@ -129,6 +131,7 @@ export async function serializeSQL(sql: string): Promise<{
 export async function countStatements(
    sql: string,
 ): Promise<number | undefined> {
+   assertOperatorRunsParse(sql);
    const instance = parserInstance();
    const connection = await (await instance).connect();
    try {
@@ -145,6 +148,7 @@ export async function countStatements(
 export async function classifySelect(
    sql: string,
 ): Promise<{ selects: number } | { refused: string }> {
+   assertOperatorRunsParse(sql);
    const instance = parserInstance();
    const connection = await (await instance).connect();
    try {
