@@ -2190,9 +2190,8 @@ export class Reclaimer {
       return this.dropRecordedTable(request, {
          where,
          names: sameTable,
-         // An ingest's table, in a schema of its own, says nothing about this bare name.
-         place: (e) =>
-            !isIngestedTable(e) && entryDestination(e) === destinationName,
+         place: (e) => entryDestination(e) === destinationName,
+         // An ingest's table, in a schema of its own, does not prove this bare name the package's.
          recordsHere: (e) =>
             !isIngestedTable(e) &&
             entryDestination(e) === destinationName &&

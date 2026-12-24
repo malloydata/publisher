@@ -155,7 +155,7 @@ export function isExtractGeneration(
  * says so, a field this release never writes and keeps as stored.
  * No reclaim drops one, since its rows may exist nowhere else.
  */
-export function isIngestedTable(entry: object): boolean {
+export function isIngestedTable(entry: ManifestEntry): boolean {
    return ((entry as { dlt?: unknown }).dlt ?? null) !== null;
 }
 
