@@ -365,8 +365,11 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 # A replay that was stopped and gone on with: each time it was
                 # taken up again, and how many queries were timed by then.
                 "continued",
+                # The stored tables built again while it ran, a second time: some of its timings are of the older ones.
+                "rebuilt",
                 # The model files whose descriptions, and nothing else, differed
-                # from the published version when a replay timed a draft.
+                # from the published version when a replay timed a draft, or
+                # the skill sets when nothing else was seen to.
                 "onlyDescribed",
                 # The questions with no usable route on the served model
                 # version, from the answer run's routes lint. `staleEntityNames`

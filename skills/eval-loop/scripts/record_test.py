@@ -9084,6 +9084,56 @@ class KilledReplayTest(Base):
         self.R(*confirm), self.R(*confirm)
         self.assertEqual(self.labels()[-2:], [f"l-{wf}-4b", f"l-{wf}-5b"])
 
+    def refusing(self, label):
+        """query_replay refuses to use what an earlier command left under `label`, and leaves it there."""
+        fake = record.call
+
+        def call(words, *args, **kw):
+            if words[:2] == ["EVAL", "query-replay"] and words[words.index("--label") + 1] == label:
+                self.fake.calls.append(list(words))
+                return 1, ""
+            return fake(words, *args, **kw)
+        return mock.patch.object(record, "call", call)
+
+    def test_a_run_the_replay_refused_to_use_is_not_recorded(self):
+        """The server did not say what it serves on the retry, and R recorded the run.json of before all the same."""
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.killed("whole")
+        with self.refusing(f"l-{wf}-1"):
+            self.assertEqual(self.R("measure")[0], 1)
+        self.assertEqual(self.rows("opt_measurement__"), [])
+        self.assertTrue((self.work / "runs" / f"l-{wf}-1" / "timings.jsonl").exists())
+        self.assertEqual(self.R("measure")[0], 0)
+        self.assertEqual([r["run_id"] for r in self.rows("opt_measurement__")], [f"l-{wf}-1"])
+
+    def test_a_baseline_beside_a_confirm_that_the_replay_refused_to_use_is_not_compared_with(self):
+        wf, confirm = self.confirm_begun()
+        self.killed("whole", words=confirm)
+        with self.refusing(f"l-{wf}-3b"):
+            self.assertEqual(self.R(*confirm)[0], 1)
+        self.assertIn("the confirm was not replayed", self.err)
+        self.assertEqual((self.beside(wf), f"l-{wf}-3" in self.labels()), ([], False))
+
+    def test_a_confirm_killed_before_it_was_decided_uses_its_replay_again(self):
+        """The replay was called recorded, and its timings deleted, before its confirm was decided."""
+        wf, confirm = self.confirm_begun()
+        real, dies = record.confirm_decision, [True]
+
+        def decision(*args):
+            if dies.pop() if dies else False:
+                raise KeyboardInterrupt
+            return real(*args)
+        with mock.patch.object(record, "confirm_decision", decision):
+            self.killed(words=confirm)
+            for x in ("3", "3b"):
+                self.assertTrue((self.work / "runs" / f"l-{wf}-{x}" / "timings.jsonl").exists())
+            self.R(*confirm)
+        self.assertEqual(self.labels()[2:], [f"l-{wf}-3b", f"l-{wf}-3"] * 2)
+        self.assertEqual([r["run_id"] for r in self.rows("opt_measurement__")].count(f"l-{wf}-3"), 1)
+        self.assertEqual(len(self.beside(wf)), 1)
+        self.assertFalse((self.work / "runs" / f"l-{wf}-3" / "timings.jsonl").exists())
+
     def test_a_baseline_beside_it_that_was_timed_again_is_the_one_recorded_and_compared_with(self):
         """R took the first baseline by its name: of any age, of a changed model, and with its folder gone, when
         every later confirm failed the same way."""
@@ -10102,7 +10152,9 @@ class ServedGuardTest(Base):
     loads: list = []  # what the package's status answers (its served load), one per read; the last repeats
 
     explores = None  # publisher.json's, on both sides; an index.malloy makes a server say ["index.malloy"]
-    reports: tuple = ({}, {})  # (the published reports, the served ones): path -> text, None for a 404
+    # (the published reports, the served ones): path -> text, None for a 404; None on a server without the route.
+    reports: tuple = ({}, {})
+    skills: tuple = ("d1", "d1")  # the digest of the one skill set each serves, in the same order; None without the route
 
     old_server = False  # a server older than 0.27.0: no watchedEnvironment, and the watch-mode route
 
@@ -10132,7 +10184,13 @@ class ServedGuardTest(Base):
         if path.endswith("/packages"):
             return [{"name": n} for n in pkgs]
         pkg = parts[5]
+        digest = self.skills[base == "http://box"]
         reports = self.reports[base == "http://box"]
+        if parts[-1] == "skill-sets" and digest:
+            return [{"name": "default", "digest": digest}]
+        if parts[-1] == "skill-sets" or parts[-1] == "reports" and reports is None:
+            raise urllib.error.HTTPError("u", 404, "Not Found", {}, None)
+        reports = reports or {}
         if parts[-1] == "reports":
             return [{"path": p} for p in reports]
         if len(parts) == 6 and not asked:
@@ -11294,7 +11352,7 @@ class ServedGuardTest(Base):
                 self.explores, self.reports = explores, reports
                 msg = self.refused("measure")
                 self.assertIn(why, msg)
-                self.assertIn("Fix: publish the descriptions, or put the published text back", msg)
+                self.assertIn("Fix: publish the draft, so both servers serve the same files, or put the published files back", msg)
         self.explores, self.reports = None, ({}, {})
         self.served[TARGET]["w.malloy"] = self.published[TARGET]["w.malloy"] = ""
         self.assertIn("does not show the text of w.malloy", self.refused("measure"))
@@ -11309,11 +11367,69 @@ class ServedGuardTest(Base):
                 mock.patch.object(record, "files_served", lambda *a: None):
             self.assertEqual(self.R("measure")[0], 0)  # nothing is hidden: the texts are the whole model
             self.explores = ["m.malloy"]
-            self.assertIn("what differs cannot be told: its publisher.json has `explores`", self.refused("measure"))
+            self.assertIn("a hidden model file, a skill or a file under evals/, cannot be told: its publisher.json has `explores`", self.refused("measure"))
             sha["http://box"] = "h2"
             self.assertEqual(self.R("measure")[0], 0)
             sha.clear()  # a server that says no hash
             self.assertEqual(self.R("measure")[0], 0)
+
+    @contextlib.contextmanager
+    def hashes(self, **sha):
+        """What each server says its content hash is: `box` serves the draft, `data` the published version."""
+        with mock.patch.object(record, "identity_or_none",
+                               lambda b, e, t: {"sourceContentSha": sha[b.removeprefix("http://").removeprefix("https://")]}), \
+                mock.patch.object(record, "files_served", lambda *a: None):
+            yield
+
+    def test_one_content_hash_is_one_package_whatever_each_server_lists_of_it(self):
+        """An unchanged package with a report was refused when one of the two servers had no /reports."""
+        self.on_published()
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        story = {"story.malloy": '## artifact { layout="linear" }'}
+        for self.reports in ((None, story), (story, None)):
+            with self.subTest(self.reports), self.hashes(box="h1", data="h1"):
+                self.assertEqual(self.R("measure")[0], 0)
+                self.assertIn("matches its published version", self.err)
+            with self.subTest(self.reports), self.hashes(box="h1", data="h2"):
+                self.assertIn(f"{'http://box' if self.reports[1] is None else 'https://data'} does not list a "
+                              f"package's reports, as the other server does", self.refused("measure"))
+        # Neither lists them, or no hash is said: the models are what can be compared.
+        self.reports = (None, None)
+        with self.hashes(box="h1", data="h2"):
+            self.assertEqual(self.R("measure")[0], 0)
+        self.reports = (None, story)
+        self.assertEqual(self.R("measure")[0], 0)
+
+    def test_a_draft_that_differs_in_a_skill_is_timed_and_says_what_was_not_compared(self):
+        self.on_published()
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        index = {"index.malloy": "import 'm.malloy'"}
+        self.published[TARGET].update(index)
+        self.served[TARGET].update(index)
+        with self.hashes(box="h1", data="h2"):
+            for self.skills in (("d1", "d1"), ("d1", None)):
+                msg = self.refused("measure")
+                self.assertIn("a hidden model file, a skill or a file under evals/, cannot be told", msg)
+                self.assertIn("publish the draft, so both servers serve the same files", msg)
+            self.skills = ("d1", "d2")
+            self.assertEqual(self.R("measure")[0], 0)
+            self.assertIn("differs from its published version in skill set default", self.err)
+            self.assertIn("A server also hides model files, and those were not compared", self.err)
+            words = self.replays()[-1]
+            self.assertEqual(words[words.index("--only-described") + 1], "skill set default")
+            self.served[TARGET]["index.malloy"] = "// Hi.\n" + index["index.malloy"]
+            self.assertIn("whether only descriptions differ (index.malloy)", self.refused("measure"))
+
+    def test_a_file_under_evals_is_not_the_model_a_replay_times(self):
+        self.on_published()
+        self.served[TARGET]["evals/s/truth.malloy"] = "source: t is d.table('y')"
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        self.assertEqual(self.R("measure")[0], 0)
+        with self.hashes(box="h1", data="h2"):
+            self.assertEqual(self.R("measure")[0], 0)
+            self.assertIn("a skill or a file under evals/ differs, which changes no query's time", self.err)
+        self.served[TARGET]["new.malloy"] = "source: t is d.table('y')"
+        self.assertIn("new.malloy differ", self.refused("measure"))
 
     def test_descriptions_change_answers_so_a_quality_run_on_them_is_refused(self):
         self.on_published()
@@ -11328,7 +11444,7 @@ class ServedGuardTest(Base):
         self.served[TARGET] = {"m.malloy": self.DRAFT, **index}
         self.R("begin", "--task", "measure-latency", "--target", TARGET)
         msg = self.refused("measure")
-        self.assertIn("Fix: publish the descriptions, or put the published text back", msg)
+        self.assertIn("Fix: publish the draft, so both servers serve the same files, or put the published files back", msg)
         self.assertIn("PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES=true", msg)
         hidden, now = {"base.malloy": "source: b is d.table('y')"}, {}
         real = self.http
@@ -14998,6 +15114,11 @@ class RefusalMessageTest(unittest.TestCase):
 
     def test_a_missing_only_block_names_its_cause(self):
         run = self.run_dir([{"qid": "a", "error": None}])
+        cut = self.run_dir([{"qid": "q7", "error": None, "not_measured": "it ran for 590 s"}])
+        msg = record.refusal_message("c1", cut, {"blocked": True, "missing": ["q7", "q8"], "compared": 4})
+        self.assertIn("# 1 were not measured (q7)", msg)
+        self.assertIn("Nothing shows that they fail with the candidate's tables", msg)
+        self.assertIn("# 1 the baseline ran were not run in the confirm replay (q8)", msg)
         msg = record.refusal_message("c1", run, {"blocked": True, "missing": ["q7", "q8"], "compared": 4})
         self.assertIn("2 the baseline ran were not run in the confirm replay (q7, q8)", msg)
         self.assertNotIn("0 quer", msg)

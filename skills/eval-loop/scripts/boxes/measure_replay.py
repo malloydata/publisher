@@ -255,7 +255,7 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None,
         was = (q["as_of_form"], q["sent"])
         q["as_of_form"], q["sent"] = form_, text
         retry = call(0, False)
-        if retry["error"]:
+        if retry["error"] and not timed_out(retry):
             q["as_of_form"], q["sent"] = was
             break
         q["as_of_reason"] = f"{was[0]} did not run: {calls[0]['error'][:160]}"
