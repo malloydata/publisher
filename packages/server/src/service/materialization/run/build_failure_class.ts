@@ -100,6 +100,9 @@ const TRANSIENT_MARKERS: readonly string[] = [
    // share its memory, so a build that ran out beside others can fit alone,
    // and the consumer's retry cap bounds one that never fits.
    "out of memory error",
+   // The check of a statement ran out of the SQL parser's memory instead
+   // (single_select.ts `judgeSQL`), which its statements at once share.
+   "sql parser had no memory left",
    "could not allocate block",
    "failed to pin block",
    // DuckDB's read-only crypto refusal is deliberately absent: a sandbox's

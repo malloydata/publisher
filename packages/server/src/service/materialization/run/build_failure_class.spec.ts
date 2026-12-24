@@ -63,6 +63,10 @@ describe("classifyBuildError", () => {
          "Failed to materialize chained source 'pairs' into storage destination 'lake': Out of Memory Error: could not allocate block of size 256.0 KiB (732.4 MiB/732.4 MiB used)",
       ],
       [
+         "a check short of the SQL parser's memory",
+         "Failed to materialize 's': The server could not check a SQL statement: its SQL parser had no memory left for it. Retry shortly; if it keeps failing, the statement is too large to check.",
+      ],
+      [
          "a partitioned write that cannot pin a block",
          "Out of Memory Error: failed to pin block of size 256.0 KiB",
       ],

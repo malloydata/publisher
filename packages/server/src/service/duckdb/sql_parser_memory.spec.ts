@@ -15,6 +15,7 @@ import {
    modelTextOutOfScope,
    moveTableReferences,
 } from "../connections/managed_catalog_scope";
+import { classifyBuildError } from "../materialization/run/build_failure_class";
 import type { AuthorSqlInventory } from "../model/author_sql_inventory";
 import {
    assertStatementAllowed,
@@ -150,6 +151,8 @@ describe("a check whose parse runs out of memory", () => {
                status: 503,
                json: { reason: "UNAVAILABLE" },
             });
+            // A build that meets it is reported as one to retry.
+            expect(classifyBuildError(error)).toBe(true);
             // The next one, with memory again, is judged as before.
             expect(await check()).toEqual(verdict);
          }
