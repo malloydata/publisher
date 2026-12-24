@@ -596,6 +596,7 @@ paths:
       description: |
         Creates a new database connection in the specified environment, named as the path names
         it: a body whose `name` names another connection is refused with a 400.
+        It has no dry run: `?dryRun=true` is a 400.
       parameters:
         - name: environmentName
           in: path
@@ -652,6 +653,7 @@ paths:
       summary: Update an existing database connection
       description: |
         Updates the configuration of an existing database connection.
+        It has no dry run: `?dryRun=true` is a 400.
       parameters:
         - name: environmentName
           in: path
@@ -766,6 +768,7 @@ paths:
       summary: Delete a database connection
       description: |
         Permanently deletes a database connection from the environment.
+        It has no dry run: `?dryRun=true` is a 400.
       parameters:
         - name: environmentName
           in: path
@@ -2476,6 +2479,7 @@ paths:
         `description` is the package's. The `location` the version was published from may be sent
         back unchanged. Any other change is refused with 409 (`reason` `PACKAGE_IS_VERSIONED`), as
         is a package with no `latest` yet: publish a new version to change content.
+        It has no dry run: `?dryRun=true` is a 400.
 
         A PATCH never renames a package, versioned or not: `name`, when sent, must equal
         `{packageName}`, and any other `name` is refused with 400 before anything is applied. To
@@ -2616,6 +2620,7 @@ paths:
         Permanently deletes a package and all its associated resources including models,
         notebooks, databases, and metadata. This operation cannot be undone, so use with caution.
         The package must exist and be accessible for deletion.
+        It has no dry run: `?dryRun=true` is a 400.
 
         Since 0.27.0 the delete is synchronous with the warehouse and fails closed. Its running
         builds are stopped first; then, before anything of the package is removed, the tables
@@ -2743,6 +2748,7 @@ paths:
         Changes a version's lifecycle state. Content is never edited here: a published version
         is immutable. The body is `{"archived": true}` or `{"archived": false}`; any other
         body answers 400.
+        It has no dry run: `?dryRun=true` is a 400.
 
         - `archived: true` takes the version out of service: reads and queries that name it answer 410
           with `reason` `VERSION_ARCHIVED`, and it is unloaded from memory. The tables its own
@@ -2826,6 +2832,7 @@ paths:
         before the delete commits, so a refused delete changes nothing. It cannot be undone, and
         it frees the version id: a later publish of the same version is a new version, with
         whatever content it carries.
+        It has no dry run: `?dryRun=true` is a 400.
 
         An archived version can be deleted too; that is how its files are reclaimed. Deleting the
         package's only version deletes the package with it (its row, run records and ledger), so
@@ -2940,6 +2947,7 @@ paths:
         carries, and a healed one's answer again. Handles the push does not name keep their
         verdict. Under observe mode (`refuseOnDrift=false`) the generation is applied and
         nothing is refused.
+        It has no dry run: `?dryRun=true` is a 400.
 
         A push whose `generation` is not newer than the one applied answers 409
         `INPUTS_GENERATION_STALE` with `appliedGeneration`, and applies nothing, except the
@@ -3104,6 +3112,7 @@ paths:
         Sets the version's `manifestLocation`, the externally computed build manifest its persist
         references resolve through, and rebinds that version's models to it right away. Only this
         version is affected.
+        It has no dry run: `?dryRun=true` is a 400.
 
         A version is owned by the host from then on once a manifest it named, by this route or by
         a publish, has bound (one whose fetch fails marks nothing), or once a run it instructed
@@ -3267,6 +3276,7 @@ paths:
         names no `versionId`. Nothing is rebuilt or re-fetched; the pointer moves. Pointing it at
         an earlier version is a rollback, and the next publish still moves `latest` under
         `versionPromotion: "on-publish"`.
+        It has no dry run: `?dryRun=true` is a 400.
 
         This is the only way `latest` moves when the server runs with
         `versionPromotion: "explicit"`, the mode for an orchestrator that decides when a

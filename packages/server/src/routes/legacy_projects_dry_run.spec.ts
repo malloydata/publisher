@@ -76,6 +76,19 @@ describe("a write with no dry run", () => {
       ["delete", `${API_PREFIX}/environments/x/connections/c`],
       ["patch", `${API_PREFIX}/environments/x/packages/p`],
       ["delete", `${API_PREFIX}/environments/x/packages/p`],
+      ["patch", `${API_PREFIX}/environments/x/packages/p/versions/1.0.0`],
+      ["delete", `${API_PREFIX}/environments/x/packages/p/versions/1.0.0`],
+      ["put", `${API_PREFIX}/environments/x/packages/p/versions/1.0.0/inputs`],
+      [
+         "put",
+         `${API_PREFIX}/environments/x/packages/p/versions/1.0.0/manifest`,
+      ],
+      ["put", `${API_PREFIX}/environments/x/packages/p/latest`],
+      // A combined name is rewritten to its version's route.
+      ["patch", `${API_PREFIX}/environments/x/packages/p___1.0.0`],
+      ["delete", `${API_PREFIX}/environments/x/packages/p___1.0.0`],
+      ["patch", `${LEGACY_API_PREFIX}/projects/x/packages/p___1.0.0`],
+      ["delete", `${LEGACY_API_PREFIX}/projects/x/packages/p___1.0.0`],
       ["delete", `${LEGACY_API_PREFIX}/projects/x`],
       ["post", `${LEGACY_API_PREFIX}/projects/x/packages`],
       ["patch", `${LEGACY_API_PREFIX}/projects/x/packages/p`],
@@ -101,6 +114,13 @@ describe("a write with no dry run", () => {
                addPackage: write("add"),
                updatePackage: write("update"),
                deletePackage: write("delete"),
+            },
+            versionController: {
+               updateVersion: write("update version"),
+               deleteVersion: write("delete version"),
+               putInputs: write("put inputs"),
+               setManifest: write("set manifest"),
+               setLatest: write("set latest"),
             },
          } as never);
          const send = (query: string) =>

@@ -1930,7 +1930,7 @@ export class Environment {
          );
       }
 
-      const { assembled } = Environment.refuseCreate(
+      const { assembled, destinations } = Environment.refuseCreate(
          connections,
          storageDestinations,
          environmentPath,
@@ -1969,7 +1969,7 @@ export class Environment {
             environmentPath,
             malloyConfig,
             malloyConfig.apiConnections,
-            storageDestinations,
+            destinations,
          );
       } catch (error) {
          // Nobody else holds the config: its connections' broker members
