@@ -45,7 +45,7 @@ import record_io  # noqa: E402
 import record_text  # noqa: E402
 import golden_routes  # noqa: E402
 import model_text  # noqa: E402
-from boxes import golden_rules  # noqa: E402
+from boxes import fixtures, golden_rules  # noqa: E402,F401  (fixtures: quiet_git)
 import history_model_test  # noqa: E402
 from history_model_test import write_answers, write_checks, write_timings  # noqa: E402
 

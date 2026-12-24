@@ -33,6 +33,7 @@ import read_model  # noqa: E402
 import record  # noqa: E402
 import record_io  # noqa: E402
 import refusals  # noqa: E402
+from boxes import fixtures  # noqa: E402,F401  (quiet_git)
 
 GOLD = {"authority": "data", "kind": "scalar", "status": "verified", "value": {"n": 1}, "canonicalQuery": "run: t -> n"}
 
