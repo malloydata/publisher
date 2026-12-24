@@ -31,7 +31,7 @@ import {
    __setPackageLoadPoolForTests,
 } from "../../src/service/package/load/package_load_pool";
 
-const FLAG = "##! experimental { access_modifiers givens }\n";
+const FLAG = "##! experimental { access_modifiers givens composite_sources }\n";
 
 const FILES = {
    "publisher.json": JSON.stringify({ name: "copied-join" }),
@@ -80,6 +80,12 @@ source: mv is look_ref extend { rename: tier_id is tier } extend {
 source: look_bad is duckdb.table('sales.csv') extend {
    join_one: look is mv on store_id = look.t0
 }
+// Malloy reads the first member that has every field a query names, so
+// \`only_bad\` picks the second, whose \`look\` is rebound.
+source: look_either is compose(
+   look_good extend { dimension: only_good is 1 },
+   look_bad extend { dimension: only_bad is 1 }
+)
 query: names_q is sales_open extend { dimension: d is item_id + 2 } -> {
    group_by: store_id, name is store_ref.store_name
    order_by: store_id
@@ -87,9 +93,9 @@ query: names_q is sales_open extend { dimension: d is item_id + 2 } -> {
 `,
    "index.malloy": `${FLAG}
 import { STORE_ID } from "ids.malloy"
-import { sales_open, sales_gated, sales_rebound, look_good, look_bad, names_q } from "metrics.malloy"
+import { sales_open, sales_gated, sales_rebound, look_good, look_bad, look_either, names_q } from "metrics.malloy"
 source: sales_ext is sales_open extend { dimension: d is item_id + 2 }
-export { sales_open, sales_gated, sales_rebound, look_good, look_bad, sales_ext, names_q }
+export { sales_open, sales_gated, sales_rebound, look_good, look_bad, look_either, sales_ext, names_q }
 `,
 };
 
@@ -293,6 +299,8 @@ describe("an extend of a source whose join's where: is declared in a file the mo
    // The text changes the joined source, so its copy is no longer the
    // published source's own join.
    for (const [name, include] of [
+      // Malloy marks the join even when nothing is hidden, so any include is.
+      ["changes nothing", "include { public: * }"],
       [
          "drops the field its where: reads",
          "include { public: *, store_ref.*; except: store_ref.store_id }",
@@ -348,6 +356,34 @@ describe("an extend of a source whose join's where: is declared in a file the mo
          `source: s is look_bad extend { dimension: d is 1 }\nrun: s -> ${read}`,
       ]) {
          expect(await refusal(query, { STORE_ID: 1 })).toBe("redefined_field");
+      }
+   });
+
+   it("proves the where: on the composite member the query reads", async () => {
+      const read = (only: string) =>
+         `{ group_by: k is store_id, o is ${only}, n is look.store_name; order_by: k }`;
+      const extended = "look_either extend { dimension: d is 1 }";
+      for (const source of [
+         (only: string) => `run: ${extended} -> ${read(only)}`,
+         (only: string) => `source: s is ${extended}\nrun: s -> ${read(only)}`,
+      ]) {
+         expect(await run(source("only_good"), { STORE_ID: 1 })).toEqual([
+            { k: 1, o: 1, n: "North" },
+            { k: 2, o: 1, n: null },
+         ]);
+         expect(await run(source("only_good"), { STORE_ID: 2 })).toEqual([
+            { k: 1, o: 1, n: null },
+            { k: 2, o: 1, n: "South" },
+         ]);
+         expect(await refusal(source("only_bad"), { STORE_ID: 1 })).toBe(
+            "redefined_field",
+         );
+      }
+      // Not extended, the check cannot follow the join on either member.
+      for (const only of ["only_good", "only_bad"]) {
+         expect(
+            await refusal(`run: look_either -> ${read(only)}`, { STORE_ID: 1 }),
+         ).toBe("unresolved_declaration");
       }
    });
 
