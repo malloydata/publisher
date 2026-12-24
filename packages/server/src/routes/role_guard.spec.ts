@@ -217,49 +217,6 @@ describe("build role guard", () => {
       }
    });
 
-   it("answers the environment PATCH and POST a host drives with ?dryRun=true, through the dry run and never the write", async () => {
-      const dry: unknown[][] = [];
-      const wrote: string[] = [];
-      const app = buildRouteApp(
-         {
-            environmentStore: {
-               dryRunUpdateEnvironment: async (...args: unknown[]) => {
-                  dry.push(["PATCH", ...args]);
-                  return { name: "x", syncs: [] };
-               },
-               dryRunAddEnvironment: async (...args: unknown[]) => {
-                  dry.push(["POST", ...args]);
-                  return { name: "x", syncs: [] };
-               },
-               updateEnvironment: async () => {
-                  wrote.push("update");
-               },
-               addEnvironment: async () => {
-                  wrote.push("add");
-               },
-            },
-         } as never,
-         { role: "build" },
-      );
-      const body = { name: "x", syncs: [] };
-      const patched = await request(app).patch(`${ENV}?dryRun=true`).send(body);
-      const posted = await request(app)
-         .post(`${API_PREFIX}/environments?dryRun=true`)
-         .send(body);
-      expect([patched.status, posted.status]).toEqual([200, 200]);
-      expect(dry).toEqual([
-         ["PATCH", "x", body],
-         ["POST", body],
-      ]);
-      expect(wrote).toEqual([]);
-      const bad = await request(app).patch(`${ENV}?dryRun=1`).send(body);
-      const badPost = await request(app)
-         .post(`${API_PREFIX}/environments?dryRun=1`)
-         .send(body);
-      expect([bad.status, badPost.status]).toEqual([400, 400]);
-      expect(wrote).toEqual([]);
-   });
-
    it("refuses a legacy /projects route, the stop of a materialization included", async () => {
       const quiet = spyOn(logger, "warn").mockImplementation(() => logger);
       try {

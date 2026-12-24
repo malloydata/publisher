@@ -14,7 +14,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { changesetsBetween, commitsBetween, hasDltImage } from "./git.mjs";
+import { changesetsBetween, commitsBetween } from "./git.mjs";
 import { planRelease } from "./plan.mjs";
 import { prNumberOf } from "./titles.mjs";
 
@@ -414,22 +414,5 @@ describe("an ordinary squash on main", () => {
       },
     ]);
     expect(changesets(start)).toEqual([["h", 131]]);
-  });
-});
-
-describe("hasDltImage", () => {
-  it("is false for a commit without the supervisor and true for one with it", () => {
-    const before = land("chore: before the -dlt image", { "a.txt": "1" });
-    const after = land("feat: the -dlt image", {
-      "docker/dlt/publisher-dlt-supervisor": "#!/bin/sh\n",
-    });
-    expect(hasDltImage(before, dir)).toBe(false);
-    expect(hasDltImage(after, dir)).toBe(true);
-    // A path given to ls-tree is read from the working directory unless the whole tree is listed.
-    expect(hasDltImage(after, path.join(dir, "packages"))).toBe(true);
-  });
-
-  it("throws for a sha that is not a commit here, so it cannot read as no image", () => {
-    expect(() => hasDltImage("0".repeat(40), dir)).toThrow(/not a commit/);
   });
 });

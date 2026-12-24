@@ -106,7 +106,7 @@ class LineReader {
 /** The process-wide one-at-a-time gate: a child, the handling of its events (a staged object is claimed in `onEvent`) and the emptying of its run's staging all finish before the next starts, whichever run or package asks. A source that never returns holds it until the run is cancelled; no run has a time limit. It also holds the children that are alive, and once closed (shutdown) admits no run. */
 export class ChildRuns {
    readonly live = new Set<Child>();
-   readonly #lock = new Lock("syncChild");
+   readonly #lock = new Lock("dltChild");
    readonly #waiters = new Set<AbortController>();
    #closed = false;
 
@@ -468,7 +468,7 @@ async function converse(
 }
 
 /** Refuses `dlt.command` at startup where a child cannot run: win32 has no process groups. */
-export function assertSyncConfig(
+export function assertDltConfig(
    platform: NodeJS.Platform = process.platform,
 ): void {
    if ((settings.get("dlt.command") ?? []).length > 0 && platform === "win32") {

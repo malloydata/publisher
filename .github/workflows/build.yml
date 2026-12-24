@@ -464,7 +464,7 @@ jobs:
             git show "$base:$manifest" | python3 -c 'import json, sys, dlt_sync_support; changed = dlt_sync_support.changed_defaults(json.load(sys.stdin), json.load(open("sources/manifest.json"))); sys.exit(f"settings or their defaults changed: {changed}" if changed else 0)'
           fi
   # The -dlt image (Dockerfile target `dlt`) against its contract: the entrypoint, the
-  # read-only hashed venv, and the supervisor and its child over a socket. The release publishes it as `<version>-dlt`.
+  # read-only hashed venv, and the supervisor and its child over a socket. No release publishes it.
   dlt_image:
     name: dlt image
     needs: test_gate

@@ -20,7 +20,7 @@ when a run starts: nothing outside this directory calls `runChild` yet.
 
 Who calls them:
 
-- `boot/main_server.ts`: `assertSyncConfig` and `prepareWorkDir` at startup.
+- `boot/main_server.ts`: `assertDltConfig` and `prepareWorkDir` at startup.
 - `service/server_root/health.ts`: `killChildren` at shutdown.
 
 What the files export:
@@ -30,10 +30,10 @@ What the files export:
   tables, and the `ChildProtocolViolation` errors.
 - [`child_transport.ts`](./child_transport.ts): `runChild(input, dirs,
 options)`, `ChildOutcome`, `RunChildOptions`, `ChildRuns`, `killChildren`,
-  `reopenChildRunsForTests`, `assertSyncConfig`, `CANCEL_GRACE_MS`.
+  `reopenChildRunsForTests`, `assertDltConfig`, `CANCEL_GRACE_MS`.
 - [`work_dir.ts`](./work_dir.ts): `prepareWorkDir`, `createRunDirs`,
   `emptyStaging`, `removeRunDirs`, `claimStagedObject`, `stagedBytes`,
-  `directoryBytes`, `assertWorkDirOpen`, `chmodDirectory`, `RunDirs`,
+  `directoryBytes`, `reopenWorkDir`, `chmodDirectory`, `RunDirs`,
   `WorkDirUnsafeError`, `StagedObjectError`, `StagingTreeTooLargeError`.
 - [`dlt_relay.ts`](./dlt_relay.ts): a standalone script, built to
   `dist/dlt_relay.mjs`, never imported.
@@ -50,10 +50,10 @@ protocol version, fails the run.
 and an event field that holds one is refused.
 
 **One child at a time.** `ChildRuns` holds the process-wide gate (the
-`syncChild` lock): a child, the handling of its events and the emptying of its
-run's staging finish before the next starts, and `runChild` refuses a run, with
-no child, while a failed cleanup has closed the work directory. `killChildren`
-closes it at shutdown.
+`dltChild` lock): a child, the handling of its events and the emptying of its
+run's staging finish before the next starts, and `runChild` first
+retries a cleanup that failed and refuses the run, with no child, while it still
+fails. `killChildren` closes the gate at shutdown.
 
 **Directories.** Each run has a staging directory the child writes and a host
 directory it cannot reach, both under `dlt.workDir`, named
@@ -71,7 +71,7 @@ directories of a process that is still running.
 | [`dlt_relay.ts`](./dlt_relay.ts)             | The relay script; imports only `node:net`                |
 | `testdata/`                                  | Fake children the specs run                              |
 
-**Concurrency.** The `syncChild` lock (rank 48, `service/locks/`) is the only
+**Concurrency.** The `dltChild` lock (rank 48, `service/locks/`) is the only
 shared state.
 
 **Dependencies in:** `error_code`, `logger`, `redaction`, `settings`,

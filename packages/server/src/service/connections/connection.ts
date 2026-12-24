@@ -1994,20 +1994,6 @@ function proxyRemoteType(
       : {};
 }
 
-/** `connections` as an environment holds them over `destinations`: each checked and cloned, the refusals a write makes; builds and registers nothing. */
-export function assembleOverDestinations(
-   connections: ApiConnection[],
-   destinations: readonly ApiConnection[],
-   environmentPath: string,
-   origin: ConnectionOrigin = "connection",
-): ReturnType<typeof assembleEnvironmentConnections> {
-   return assembleEnvironmentConnections(
-      withExtractSchemas(connections, destinations),
-      environmentPath,
-      origin,
-   );
-}
-
 /**
  * @param isUpdateConnectionRequest Forces a DuckLake re-ATTACH even when the
  *   catalog is already attached, so a generation replacing one after a config
@@ -2033,7 +2019,6 @@ export function buildEnvironmentMalloyConfig(
       destinations = [],
       probe = false,
       environmentName,
-      assembled: checked,
    }: {
       origin?: ConnectionOrigin;
       openProxy?: typeof openProxy;
@@ -2055,22 +2040,17 @@ export function buildEnvironmentMalloyConfig(
       probe?: boolean;
       /** The environment the connections belong to, as /status names them. */
       environmentName?: string;
-      /** `connections` already assembled over `destinations` ({@link assembleOverDestinations}), by a caller that refused first. */
-      assembled?: ReturnType<typeof assembleEnvironmentConnections>;
    } = {},
 ): EnvironmentMalloyConfig {
    const poolSize =
       origin === "storage-destination"
          ? (sessionsPerDestination ?? destinationSessionsPerDestination())
          : 1;
-   const assembled =
-      checked ??
-      assembleOverDestinations(
-         connections,
-         destinations,
-         environmentPath,
-         origin,
-      );
+   const assembled = assembleEnvironmentConnections(
+      withExtractSchemas(connections, destinations),
+      environmentPath,
+      origin,
+   );
    for (const metadata of assembled.metadata.values()) {
       if (probe) metadata.probe = true;
       if (environmentName !== undefined) {

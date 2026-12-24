@@ -87,7 +87,7 @@ async function openRegularFile(file: string): Promise<FileHandle> {
    return handle;
 }
 
-/** Where to read a directory held open: its descriptor on Linux, so a path swapped afterwards is not followed; elsewhere only dlt.command runs (assertSyncConfig), as Publisher's own user, so the path is safe. */
+/** Where to read a directory held open: its descriptor on Linux, so a path swapped afterwards is not followed; elsewhere only dlt.command runs (assertDltConfig), as Publisher's own user, so the path is safe. */
 function through(handle: FileHandle, path_: string): string {
    return process.platform === "linux" ? `/proc/self/fd/${handle.fd}` : path_;
 }

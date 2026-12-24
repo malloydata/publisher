@@ -47,7 +47,6 @@ import {
    booleanParam,
    queryVersionRefOf,
    assertNoCollectionReload,
-   assertNoDryRun,
    assertNoEnvironmentReload,
    assertNoDropTables,
    limitParam,
@@ -132,7 +131,6 @@ export function registerLegacyRoutes(
    app.post(
       `${LEGACY_API_PREFIX}/projects`,
       apiRoute(async (req) => {
-         assertNoDryRun(req);
          // Redacted for the same reason as the `POST /environments` twin: the
          // body can carry connection and storage-destination configs.
          logger.info("Adding project", { body: redactSensitive(req.body) });
@@ -160,7 +158,6 @@ export function registerLegacyRoutes(
    app.patch(
       `${LEGACY_API_PREFIX}/projects/:projectName`,
       apiRoute(async (req) => {
-         assertNoDryRun(req);
          // As /api/v0: only the environment the URL names.
          const environment = await environmentStore.updateEnvironment(
             req.params.projectName,
@@ -173,7 +170,6 @@ export function registerLegacyRoutes(
    app.delete(
       `${LEGACY_API_PREFIX}/projects/:projectName`,
       apiRoute(async (req) => {
-         assertNoDryRun(req);
          const environment = await environmentStore.deleteEnvironment(
             req.params.projectName,
          );
@@ -407,7 +403,6 @@ export function registerLegacyRoutes(
       `${LEGACY_API_PREFIX}/projects/:projectName/packages`,
       apiRoute(
          async (req, _res, disconnect) => {
-            assertNoDryRun(req);
             // The same deadline and cancel as /environments' publish.
             const _package = await withRequestLoadDeadline(
                loadLabelOf(req.body?.name),
@@ -479,7 +474,6 @@ export function registerLegacyRoutes(
       `${LEGACY_API_PREFIX}/projects/:projectName/packages/:packageName`,
       apiRoute(async (req, res) => {
          setPackagePatchDeprecationHeaders(res);
-         assertNoDryRun(req);
          return packageController.updatePackage(
             req.params.projectName,
             req.params.packageName,
@@ -491,7 +485,6 @@ export function registerLegacyRoutes(
    app.delete(
       `${LEGACY_API_PREFIX}/projects/:projectName/packages/:packageName`,
       apiRoute(async (req) => {
-         assertNoDryRun(req);
          return packageController.deletePackage(
             req.params.projectName,
             req.params.packageName,

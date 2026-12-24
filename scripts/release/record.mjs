@@ -6,8 +6,7 @@
 // annotated tags when the release is tagged.
 //
 //   node scripts/release/record.mjs tag --sha <commit> --tags <tag,...> \
-//        [--digest <image digest>] [--dlt-digest <-dlt image digest>]
-//        [--dlt-image <true|false>] [--computed <version>] <tarball>...
+//        [--digest <image digest>] [--computed <version>] <tarball>...
 //        creates each tag, annotated with the record (GH_TOKEN: the release
 //        App's); a tag that already exists with the same record is fine.
 //        --computed names the version an admin's override replaced
@@ -18,15 +17,14 @@
 //        it lists that exists carries the same record on the same commit,
 //        which is on <head>'s history (a listed tag that does not exist yet is
 //        one a failed run did not get to; resuming creates it); prints sha=,
-//        digest=, dlt_digest= and tags= (GitHub outputs)
+//        digest= and tags= (GitHub outputs)
 //
 // Only the release App creates release tags, and the tag ruleset lets nobody
 // move or delete one, so the record is the one account of a staged release
 // that only the release path can write. A draft GitHub Release can be edited by
 // anyone with push access, so a resumed release checks everything it takes
 // from its draft against the record: the commit, each tarball's integrity, and
-// the digests of the image and of its -dlt variant, which it takes from the
-// record alone. A record from before the -dlt image has no `image-dlt` line.
+// the image's digest, which it takes from the record alone.
 
 import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
@@ -48,7 +46,6 @@ export function formatRecord({
   tags,
   tarballs,
   digest = "",
-  dltDigest = "",
   override = null,
 }) {
   return [
@@ -58,23 +55,9 @@ export function formatRecord({
     ...tags.map((tag) => `tag ${tag}`),
     ...tarballs.map(({ file, integrity }) => `npm ${file} ${integrity}`),
     ...(digest ? [`image ${digest}`] : []),
-    ...(dltDigest ? [`image-dlt ${dltDigest}`] : []),
     ...(override ? [`override ${override.computed} ${override.version}`] : []),
     "",
   ].join("\n");
-}
-
-/**
- * The refusal, before any tag exists, of a release that staged an image but not
- * its -dlt image. Only a commit that predates the -dlt image (`dltImage` is
- * "false") may have none; anything else, an absent flag included, may not.
- */
-export function checkDltDigest({ digest, dltDigest, dltImage }) {
-  if (digest && !dltDigest && dltImage !== "false") {
-    throw new Error(
-      "the release staged an image but no -dlt image, and the plan did not say its commit predates the -dlt image: nothing is tagged",
-    );
-  }
 }
 
 /** The override a release's tags carry, given the version it replaced. */
@@ -96,7 +79,6 @@ export function parseRecord(message) {
     tags: [],
     tarballs: [],
     digest: "",
-    dltDigest: "",
     override: null,
   };
   for (const line of lines.slice(1)) {
@@ -106,7 +88,6 @@ export function parseRecord(message) {
     else if (kind === "npm") {
       record.tarballs.push({ file: rest[0], integrity: rest[1] });
     } else if (kind === "image") record.digest = rest[0];
-    else if (kind === "image-dlt") record.dltDigest = rest[0];
     else if (kind === "override") {
       record.override = { computed: rest[0], version: rest[1] };
     }
@@ -343,28 +324,15 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     await createTags(record);
   } else if (command === "tag") {
     const args = process.argv.slice(3);
-    const valued = new Set([
-      "--sha",
-      "--tags",
-      "--digest",
-      "--dlt-digest",
-      "--dlt-image",
-      "--computed",
-    ]);
+    const valued = new Set(["--sha", "--tags", "--digest", "--computed"]);
     const tarballs = args.filter(
       (arg, i) => !arg.startsWith("--") && !valued.has(args[i - 1]),
     );
     const tags = option("tags").split(",");
-    checkDltDigest({
-      digest: option("digest") ?? "",
-      dltDigest: option("dlt-digest") ?? "",
-      dltImage: option("dlt-image"),
-    });
     await createTags({
       sha: option("sha"),
       tags,
       digest: option("digest") ?? "",
-      dltDigest: option("dlt-digest") ?? "",
       override: overrideOf(tags, option("computed")),
       tarballs: tarballs.map((file) => ({
         file: path.basename(file),
@@ -382,7 +350,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     output({
       sha: record.sha,
       digest: record.digest,
-      dlt_digest: record.dltDigest,
       tags: record.tags.join(","),
     });
   } else {

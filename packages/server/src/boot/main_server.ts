@@ -101,7 +101,7 @@ import {
    removeRetiredSharedSecretDirectory,
 } from "../service/duckdb/duckdb_lockdown";
 import { EnvironmentStore } from "../service/server_root/environment_store";
-import { assertSyncConfig } from "../service/ingest/child_transport";
+import { assertDltConfig } from "../service/ingest/child_transport";
 import { prepareWorkDir } from "../service/ingest/work_dir";
 import { removeStaleBuildDirs } from "../service/materialization";
 import { MaterializationScheduler } from "../service/materialization/run/materialization_scheduler";
@@ -358,7 +358,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    // reporting ready while every query failed. `SET temp_directory` accepts a
    // missing directory and fails only at the first spill.
    assertDuckDBResourceConfig();
-   assertSyncConfig();
+   assertDltConfig();
    removeRetiredSharedSecretDirectory();
    removeAbandonedInstanceDirectories();
    const duckDBMemoryLimit = getDuckDBMemoryLimit();

@@ -33,7 +33,7 @@ export const LOCK_RANKS = {
     */
    packagePlacement: 47,
    /** A sync's dlt child: held across the child and the handling of its events, which take `tableSet` and below. */
-   syncChild: 48,
+   dltChild: 48,
    /** SD-L4: a package's table claims and run metadata. */
    tableSet: 50,
    /** SD-L5: builds at one author-chosen table name, by `leafKey`. */

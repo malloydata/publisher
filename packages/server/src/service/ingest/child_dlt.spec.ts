@@ -37,7 +37,7 @@ const SCRIPT = path.resolve(
 
 // An empty input makes the child say `protocol` and leave, which it does only once uv has made the script's environment (dlt and pyarrow at their pins).
 function childAvailable(): boolean {
-   // The host's child needs process groups, which win32 lacks (assertSyncConfig refuses it too).
+   // The host's child needs process groups, which win32 lacks (assertDltConfig refuses it too).
    if (process.platform === "win32") return false;
    const probe = spawnSync("uv", ["run", SCRIPT, "sync"], {
       input: "",

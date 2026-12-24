@@ -6,11 +6,10 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { RELEASE_BOT } from "./draft.mjs";
-import { hasDltImage } from "./git.mjs";
 import { formatRecord, verifyRecord } from "./record.mjs";
 import {
   destinations,
@@ -340,17 +339,5 @@ describe("resuming a release whose version was overridden", () => {
     expect(
       versionSummary({ action: "release", primary: "v0.19.1", override: null }),
     ).not.toContain("overridden");
-  });
-});
-
-describe("the -dlt image's gate", () => {
-  it("is on for this tree: the supervisor is committed at HEAD and the Dockerfile has the dlt target", () => {
-    // A rename of either would turn the -dlt release off without a failing check.
-    expect(hasDltImage("HEAD")).toBe(true);
-    const dockerfile = readFileSync(
-      new URL("../../Dockerfile", import.meta.url),
-      "utf8",
-    );
-    expect(dockerfile).toMatch(/^FROM .* AS dlt$/m);
   });
 });

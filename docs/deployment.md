@@ -538,9 +538,8 @@ but don't use them for new deployments.
 
 ### The dlt child image
 
-The Dockerfile's `dlt` target builds the `-dlt` image. CI builds, scans and smoke-tests it from source on each change, and each
-release publishes it as `ms2data/malloy-publisher:<version>-dlt`, signed and verified like the plain image, with no floating
-tag. The weekly scan of published images covers only `:latest`. Publisher's transport to it is built, and no run of a sync starts a child through it yet. It is not Publisher: the plain image stays the parent, and the `-dlt`
+The Dockerfile's `dlt` target builds the `-dlt` image. CI builds, scans and smoke-tests it from source on a change, and scans it weekly. No
+release publishes it, since no run of a sync starts a child through it yet; to try it, build it (`docker build --target dlt .`). It is not Publisher: the plain image stays the parent, and the `-dlt`
 image is the child an [ingest](ingest-design.md) runs in. It holds Python, the pinned `dlt` and `pyarrow` and the
 dependencies of the [`dlt-sync` skill](../skills/dlt-sync/SKILL.md)'s `dlt_sync.py` (a hashed lock in a read-only virtual
 environment, so nothing installs at run time), and that script with its built-in sources (`sources/`, `dlt_sync_support.py`, `dlt_sync_credentials.py`)
@@ -563,10 +562,15 @@ event, and a child that ends without one fails its own run as `ingest-child-lost
 - A read-only root filesystem and an emptyDir at `/tmp`. Nothing writes into the image at run time.
 - `/dev/termination-log` is a channel the child can write and the pod's status shows. The supervisor truncates it at start and after every run, so it carries nothing from one run to the next, and never writes content there.
 - `seccompProfile: RuntimeDefault`: unconfined, a uid's kernel keyring would outlive a run, and a child could add a key to it.
-- `dlt.workDir`'s `staging`, mounted at the same path as in the `publisher` container. The child writes
+- `dlt.workDir`'s `staging`, mounted at the same path as in the `publisher` container. The template prepares it: Publisher
+  refuses a `staging` that its group cannot write, that others can, or that is not sticky, and an `emptyDir` is made 0777 (2777
+  with an `fsGroup`), so an init container running as root makes it `chown 1000:2000` and `chmod 3770`. The child writes
   `staging.dir` there, with its own files in `dlt/` and its staged objects in `out/`, which Publisher makes; Publisher copies each staged file from `out/` into `host/` on its own mount, because the child's files belong to another uid. `host/` and the rest of the
   work directory belong to the parent alone and are not mounted in the child container. The child's group is 2000, and
   the `publisher` container's user must also be in group 2000, so it can read and remove what the child stages.
+- No proxy or CA settings: the relay forwards only the secrets' variables, and the supervisor gives the child a fixed
+  `PATH` and `LANG`, so `HTTPS_PROXY`, `SSL_CERT_FILE` or `REQUESTS_CA_BUNDLE` set on either container does not reach it. The
+  child needs a direct route to its source. (A child `dlt.command` starts without the relay does get Publisher's.)
 
 **What the supervisor does.** It binds the name before any child exists and exits if it cannot, and serves only a peer whose
 `SO_PEERCRED` uid is `DLT_PARENT_UID`. The child runs as the supervisor's own uid, so it cannot take the name or be served,
@@ -582,8 +586,8 @@ which the parent shares. On a pod stop it kills and reaps the same way and exits
 **When PID 1 dies with the child.** An abrupt end of the supervisor (an OOM kill under cgroup v2 kills the container's
 whole group) skips its after-run step, so a directory the child made 0700 under its staging `dlt/` or `out/` stays, and
 nothing the supervisor does at its restart reaches it. Publisher cannot remove that directory: its cleanup of the run fails,
-the work directory closes (the killed run and every later sync of that Publisher fail `ingest-child-unavailable`, and the log says the staging could not be emptied),
-and the startup sweep closes it again after a restart. The recovery is a new pod, so put staging on a volume that is
+the killed run keeps its own outcome, and every later run of that Publisher tries the cleanup again first and fails
+`ingest-child-unavailable` while it still cannot (the log says the staging could not be emptied). A restart of Publisher does not help. The recovery is a new pod, so put staging on a volume that is
 removed with the pod (an `emptyDir`):
 
 - A deployment that runs one Publisher per run, in a pod that is never restarted in place (a Kubernetes Job with
@@ -591,16 +595,16 @@ removed with the pod (an `emptyDir`):
 - A deployment that keeps a Publisher across runs replaces the pod after a supervisor death. Delete the pod: restarting
   its containers keeps an `emptyDir`.
 - Staging on a volume that outlives the pod needs a hand step: open what the child's uid owns in staging from the
-  `-dlt` container, which runs as that uid, then restart Publisher, whose startup sweep empties staging. Name the work
+  `-dlt` container, which runs as that uid; the next run's cleanup then empties it. Name the work
   directory by its absolute path, and keep `\;`, which opens each directory before `find` reads it:
   `kubectl exec <pod> -c <dlt container> -- find /abs/workdir/staging -mindepth 1 -user 10003 -type d -exec chmod 2770 {} \;`.
 
 **When the child breaks the protocol.** Publisher kills the relay and empties the run's staging at once, while the
 supervisor is still clearing `/tmp`, before it opens the run's directories. If the child also left a 0700 directory in
-staging, and enough files in `/tmp` to make that take a while, Publisher's clean-up fails and closes the work directory as
-above, with the same log line. A child that outlives a cancel's grace can end the same way. The dlt child avoids 0700
-directories, so this takes a source that makes its own. The recovery is a restart of Publisher: the supervisor has
-opened the directories by then, and the startup sweep empties staging.
+staging, and enough files in `/tmp` to make that take a while, Publisher's clean-up fails, with the same log
+line. A child that outlives a cancel's grace can end the same way. The dlt child avoids 0700 directories, so this takes a
+source that makes its own. It needs no hand step: the next run tries the clean-up again before it starts a child, and the
+supervisor has opened the directories by then.
 
 The supervisor must be PID 1, which it needs in order to reap and signal every process in the container, and
 refuses to serve otherwise. Do not run the pod with `shareProcessNamespace: true`, and do not add `--init`: either puts

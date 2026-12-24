@@ -24,7 +24,7 @@ import {
    type RunRequest,
 } from "./child_protocol";
 import {
-   assertSyncConfig,
+   assertDltConfig,
    ChildRuns,
    killChildren,
    reopenChildRunsForTests,
@@ -1381,19 +1381,19 @@ describe("one child at a time", () => {
    });
 });
 
-describe("assertSyncConfig", () => {
+describe("assertDltConfig", () => {
    it("accepts no command, and a command anywhere with process groups", () => {
       restore = installSettings({}).restore;
-      expect(() => assertSyncConfig("win32")).not.toThrow();
+      expect(() => assertDltConfig("win32")).not.toThrow();
       restore();
       useCommand("uv", "run");
-      expect(() => assertSyncConfig("linux")).not.toThrow();
-      expect(() => assertSyncConfig("darwin")).not.toThrow();
+      expect(() => assertDltConfig("linux")).not.toThrow();
+      expect(() => assertDltConfig("darwin")).not.toThrow();
    });
 
    it("fails startup on win32 when a command is set, naming the platform", () => {
       useCommand("uv", "run");
-      expect(() => assertSyncConfig("win32")).toThrow(/win32/);
+      expect(() => assertDltConfig("win32")).toThrow(/win32/);
    });
 
    it("defaults dlt.workDir under the server root's publisher_data, as main_server resolves root", () => {

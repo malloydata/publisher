@@ -346,7 +346,7 @@ const HOST_FIELDS: ReadonlySet<string> = new Set([
 ]);
 
 /** What no event may hold: `secrets`, looked for in a staged path only past `out`, the run's own directory that the host named. */
-export interface Hidden {
+interface Hidden {
    secrets: readonly string[];
    out?: string;
 }

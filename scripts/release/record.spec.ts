@@ -8,7 +8,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { integrityOf } from "./publish-npm.mjs";
 import {
-  checkDltDigest,
   checkTarballs,
   finishedTags,
   formatRecord,
@@ -38,7 +37,6 @@ const record = {
     },
   ],
   digest: `sha256:${"a".repeat(64)}`,
-  dltDigest: "",
   override: null,
 };
 
@@ -60,20 +58,6 @@ describe("the release record", () => {
     expect(parseRecord(formatRecord(overridden))).toEqual(overridden);
     expect(parseRecord(formatRecord(record))?.override).toBeNull();
     expect(overrideOf(record.tags, "")).toBeNull();
-  });
-
-  it("carries the -dlt image's digest on its own line, and reads it back", () => {
-    const dlt = { ...record, dltDigest: `sha256:${"b".repeat(64)}` };
-    expect(formatRecord(dlt)).toContain(`\nimage-dlt ${dlt.dltDigest}\n`);
-    expect(parseRecord(formatRecord(dlt))).toEqual(dlt);
-    expect(parseRecord(formatRecord(dlt))?.digest).toBe(record.digest);
-  });
-
-  it("reads a record from before the -dlt image as having none", () => {
-    expect(formatRecord(record)).not.toContain("image-dlt");
-    const old = `Publisher release record\n\ncommit ${SHA}\ntag v0.19.5\nimage ${record.digest}\n`;
-    expect(parseRecord(old)?.dltDigest).toBe("");
-    expect(parseRecord(old)?.digest).toBe(record.digest);
   });
 
   it("is not read from a message that is not one", () => {
@@ -255,37 +239,5 @@ describe("verifyRecord", () => {
       "v0.19.8",
       "v0.19.7",
     ]);
-  });
-});
-
-describe("checkDltDigest", () => {
-  const digest = `sha256:${"a".repeat(64)}`;
-  const dltDigest = `sha256:${"b".repeat(64)}`;
-
-  it("passes a release that staged both images", () => {
-    expect(() =>
-      checkDltDigest({ digest, dltDigest, dltImage: "true" }),
-    ).not.toThrow();
-  });
-
-  it("refuses an empty -dlt digest when the commit has the -dlt image, or the plan does not say", () => {
-    expect(() =>
-      checkDltDigest({ digest, dltDigest: "", dltImage: "true" }),
-    ).toThrow(/no -dlt image/);
-    expect(() =>
-      checkDltDigest({ digest, dltDigest: "", dltImage: undefined }),
-    ).toThrow(/no -dlt image/);
-  });
-
-  it("accepts an empty -dlt digest only for a commit that predates the image", () => {
-    expect(() =>
-      checkDltDigest({ digest, dltDigest: "", dltImage: "false" }),
-    ).not.toThrow();
-  });
-
-  it("has nothing to say about a release with no image at all", () => {
-    expect(() =>
-      checkDltDigest({ digest: "", dltDigest: "", dltImage: undefined }),
-    ).not.toThrow();
   });
 });

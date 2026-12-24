@@ -742,10 +742,10 @@ limit.
 
 **The work directory** holds `staging/`, which the child writes, and `host/`, which it cannot reach. The startup sweep
 empties both of what a dead process left, and leaves a live one's by the pid in its directory's name, so servers that
-share a work directory must share a PID namespace. A cleanup that fails refuses every later child in the process,
-`ingest-child-unavailable`. One way there is a child stopped for breaking the protocol, whose directories the supervisor
-had not opened yet. A restart clears it unless the child's own user left a directory Publisher cannot remove,
-which needs a new pod ([deployment](deployment.md#the-dlt-child-image)).
+share a work directory must share a PID namespace. A cleanup that fails is tried again before the next child starts, and
+while it still fails that run is refused, `ingest-child-unavailable`. One way there is a child stopped for breaking the
+protocol, whose directories the supervisor had not opened yet: the next try clears it. A directory the child's own user
+left that Publisher cannot remove needs a new pod ([deployment](deployment.md#the-dlt-child-image)).
 
 | Request field | Meaning |
 |---|---|

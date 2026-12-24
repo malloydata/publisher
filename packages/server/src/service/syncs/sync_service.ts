@@ -19,7 +19,6 @@ import type {
 import {
    isBareEntry,
    mergeSyncs,
-   toPublicSync,
    UNSAFE_KEYS,
 } from "../connections/connection_public_view";
 import { RESERVED_DUCKDB_CATALOG_NAMES } from "../core/reserved_catalog_names";
@@ -534,7 +533,7 @@ export class SyncPlan {
    constructor(readonly incoming: ApiSync[]) {}
 
    /** The list every sync the environment has: what it leaves out is removed, with its secrets. */
-   readonly decide = (current: readonly (SyncRecord | Sync)[]): SyncInput[] => {
+   readonly decide = (current: SyncRecord[]): SyncInput[] => {
       this.before = new Set(current.map((sync) => sync.name));
       this.next = mergeEntries(current, this.incoming);
       return this.next;
@@ -581,11 +580,6 @@ export class SyncService {
       // Before anything is written: what apply() would store must fit, so it is the same computation.
       mergeEntries(stored, incoming);
       return new SyncPlan(incoming);
-   }
-
-   /** The syncs a plan would store, in their public view, merged against what is stored now. Stores nothing. */
-   async preview(environment: string, plan: SyncPlan): Promise<ApiSync[]> {
-      return plan.decide(await this.list(environment)).map(toPublicSync);
    }
 
    /** Writes a plan's syncs on their own, as a create does (an update's go in its environment change); the environment's row is bound before. Answers the names it added. */
