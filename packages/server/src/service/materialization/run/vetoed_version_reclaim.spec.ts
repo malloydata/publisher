@@ -376,6 +376,32 @@ describe("a table a later release's ingest filled, whichever run names it", () =
       expect(runs.has("r1")).toBe(false);
    });
 
+   for (const order of [
+      ["1.0.0", "2.0.0"],
+      ["2.0.0", "1.0.0"],
+   ]) {
+      it(`is kept as the versions that filled it go one after the other (${order.join(", ")})`, async () => {
+         const runs = new Map([
+            ["r1", run("r1", [landed("orders")])],
+            ["r2", failedRun("r2", ["orders"])],
+            [
+               "r3",
+               failedRun("r3", ["shop.orders"], {
+                  version: "2.0.0",
+                  extra: { dlt: { digest: "sha256:0" } },
+               }),
+            ],
+         ]);
+         const reclaimer = harness(runs, unbound());
+         for (const version of order) {
+            await reclaimer.reclaimVersionTables("e1", "pkg", version);
+            expect(await placed()).toContain("shop.orders");
+         }
+         expect(await placed()).toEqual(["shop.orders"]);
+         expect(runs.size).toBe(0);
+      });
+   }
+
    it("is kept by a rename away from it, while the package's own renamed table is dropped", async () => {
       const [ingested, own] = ["orders__p0123abcd", "events__p0123abcd"];
       await lake.query(
