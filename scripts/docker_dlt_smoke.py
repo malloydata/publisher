@@ -138,7 +138,15 @@ class ImageTest(unittest.TestCase):
         result = run("sh", "-c", script, flags=["--user", "0", "-v", f"{LOCK.parent}:/l:ro", "--entrypoint", ""], image=VENV_IMAGE)
         self.assertEqual(result.returncode, 0, result.stderr)
         check = run("sh", "-c", "uv pip check --python /opt/dlt/venv/bin/python", flags=["--user", "0", "--entrypoint", ""], image=VENV_IMAGE)
-        self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+        # dlt asks for orjson, which the lock leaves out for its patched fork (CVE-2026-120506).
+        missing = [line for line in (check.stdout + check.stderr).splitlines() if line.startswith("The package")]
+        self.assertTrue(all(line.startswith("The package `dlt` requires `orjson") for line in missing), missing)
+        self.assertEqual(check.returncode, 1 if missing else 0, check.stdout + check.stderr)
+
+    def test_dlt_writes_on_the_patched_orjson_fork(self):
+        check = "from dlt.common.json import json; import orjson; print(json._impl_name, orjson.__name__)"
+        found = run("/opt/dlt/venv/bin/python", "-I", "-c", check)
+        self.assertEqual(found.stdout.split(), ["orjson", "meteorjson"], found.stderr)
 
     def test_a_hash_that_does_not_match_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
