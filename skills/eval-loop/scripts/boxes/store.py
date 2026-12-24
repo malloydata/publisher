@@ -19,7 +19,7 @@ import dataclasses
 import io
 import json
 import pathlib
-from typing import Any
+from typing import Any, Iterable
 
 from boxes import (compare_rules, instruments, keep_answer, measure_replay, measure_rules, measure_search, pin_rules,
                    propose_rules, score_rules, search_loop, values)
@@ -236,9 +236,23 @@ def decision_items(questions: list[dict], items: list[dict], names: dict) -> lis
             for q in questions]
 
 
+class NoVerdicts(SystemExit):
+    """A Scorecard or a Comparison whose row is here and whose questions are not."""
+
+    def __init__(self, what: str, n: int, where: list[pathlib.Path]):
+        self.why = (f"{what} is of {n} question(s), and none of them is in "
+                    f"{' or '.join(map(str, where))}.")
+        super().__init__(f"Refused: {self.why}\n"
+                         f"Fix: fetch the workflow run's verdicts into the last of these folders "
+                         f"(pull_set.py --answers <workflow run> --rows-out <folder>)")
+
+
 class Store:
-    def __init__(self, out: pathlib.Path, target: str, quiet: bool = True, workflow_run_id: str = ""):
+    def __init__(self, out: pathlib.Path, target: str, quiet: bool = True, workflow_run_id: str = "",
+                 also: Iterable[pathlib.Path] = ()):
         self.out = pathlib.Path(out)
+        # Folders of rows read beside `out` and never written: the stored rows a resumed run was rebuilt from.
+        self.also = [pathlib.Path(d) for d in also]
         self.target = target
         # The workflow run that wrote these values, when R writes them; box.py writes none.
         self.workflow_run_id = workflow_run_id
@@ -258,15 +272,22 @@ class Store:
             record_io.write(self.out, table, batch, rows, strict=False)
 
     def rows(self, table: str, **where: str) -> list[dict[str, Any]]:
-        got = [typed(table, r) for r in record_io.read_rows(self.out, table, **where)] \
-            if self.out.is_dir() else []
+        # One row per key, the one in `out` before one of another folder.
+        by_key: dict[Any, dict[str, str]] = {}
+        for d in [*self.also, self.out]:
+            for r in record_io.read_rows(d, table, **where) if d.is_dir() else []:
+                k = (r["key"], r.get("revision")) if r.get("key") else (str(d), len(by_key))
+                by_key.pop(k, None)
+                by_key[k] = r
+        got = [typed(table, r) for r in by_key.values()]
         return sorted(got, key=lambda r: r.get("seq") or 0) if got and "seq" in got[0] else got
 
     def one(self, table: str, what: str, **where: str) -> dict[str, Any]:
         got = self.rows(table, **where)
         if not got:
             k, v = next(iter(where.items()))
-            raise SystemExit(f"Refused: no {what} {v} in {self.out} (table {table}).\n"
+            raise SystemExit(f"Refused: no {what} {v} in {' or '.join(map(str, [self.out, *self.also]))} "
+                             f"(table {table}).\n"
                              f"Fix: pass an id an earlier step printed, with the same --record.")
         return got[-1]
 
@@ -804,6 +825,10 @@ class Store:
                   **inst.detail_in(json.loads(v["detail_json"])),
                   **({"item_sha": v["item_sha"], "golden_sha": v["golden_sha"]} if v.get("item_sha") else {})}
                  for v in self.rows("verdict", scorecard_id=sid)]
+        if not items and r.get("items"):
+            # A resume's rows hold no verdict (record.RESUME_TABLES). Read as a Scorecard of no item, it would say
+            # that nothing failed.
+            raise NoVerdicts(f"scorecard {sid}", r["items"], [self.out, *self.also])
         # Read by its id, it keeps it (values.read_as): a converted record's fields are today's, and its
         # verdicts, findings and comparisons name the id it was stored under.
         return values.read_as(values.Scorecard(
@@ -836,6 +861,9 @@ class Store:
                   **({k: json.loads(i[k]) if k == "tags" else (i[k] if i[k] != "" else None)
                       for k in POOLED_FIELDS} if i.get("base_tries") is not None else {})}
                  for i in self.rows("comparison_item", comparison_id=cid)]
+        n = sum(int(r.get(k) or 0) for k in ("gained", "lost", "same", "undecided", "set_aside"))
+        if n and not items:
+            raise NoVerdicts(f"comparison {cid}", n, [self.out, *self.also])
         return values.read_as(values.Comparison(
             instrument=r["instrument"], workload_version=r["workload_version"], search_mode=r["search_mode"],
             base_scorecard_id=r["base_scorecard_id"], candidate_scorecard_id=r["candidate_scorecard_id"],

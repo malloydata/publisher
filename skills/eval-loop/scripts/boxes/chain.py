@@ -131,7 +131,9 @@ def replay_base(st: box_store.Store, run_dir: pathlib.Path, base: str | None) ->
     rows = st.rows("measurement", run_id=base)
     mid = rows[-1].get("measurement_id") if rows else None
     if mid and rows[-1].get("instrument") == score_replay.INSTRUMENT:
-        return st.measurement(mid)
+        m = st.measurement(mid)
+        if m.items:  # a resume's rows hold the Measurement without its queries: then the folder, when it is here
+            return m
     folder = run_dir.parent / base
     if not (folder / "results.jsonl").is_file():
         return None
@@ -330,8 +332,19 @@ def replay_run(st: box_store.Store, run_dir: pathlib.Path, base: str | None = No
 FROM_RUN, FROM_SET, FROM_NONE = "run", "set", "none"
 
 
-def searched_workload(set_dir: pathlib.Path, runs: list[pathlib.Path]
-                      ) -> tuple[values.Workload, values.Golden, dict[str, str]]:
+def stored_tries(st: box_store.Store, runs: list[str]) -> dict[str, dict[str, list[dict[str, Any]]]]:
+    """The get_context calls of each of these answer runs that a stored Workload holds (run -> qid -> calls): the
+    search checks that sent them again kept them whole, so the same searches can be sent with no run folder here."""
+    out: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    for r in st.rows("workload_item"):
+        for t in json.loads(r["item_json"]).get("tries") or []:
+            if t.get("run") in runs:
+                out.setdefault(t["run"], {})[r["qid"]] = t["calls"]
+    return out
+
+
+def searched_workload(set_dir: pathlib.Path, runs: list[pathlib.Path],
+                      stored: dict[str, dict[str, list[dict[str, Any]]]] | None = None) -> tuple[values.Workload, values.Golden, dict[str, str]]:
     """The set's questions with the calls answerers really made, for the
     search check. Each question gets one TRY per run of `runs` that searched
     for it: every get_context call of that run's first attempt, in order,
@@ -348,7 +361,9 @@ def searched_workload(set_dir: pathlib.Path, runs: list[pathlib.Path]
     neither has none, and Measure skips it. Returns the Workload (its own
     id: its items differ from the set's), its goldens (one entry per
     question: Score reads the routes) and qid -> FROM_RUN, FROM_SET or
-    FROM_NONE. Reads files only: no model and no server."""
+    FROM_NONE. `stored` holds the calls of a run whose folder is gone, by its
+    name and question, as an earlier check's Workload kept them (stored_tries).
+    Reads files only: no model and no server."""
     import sys
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "eval-import" / "scripts"))
     from targets_from_run import sent_calls  # noqa: E402
@@ -360,7 +375,8 @@ def searched_workload(set_dir: pathlib.Path, runs: list[pathlib.Path]
     items, parts, gold, where = [], [], [], {}
     for case in cases:
         qid = case.get("qid")
-        tries = [{"run": name, "calls": calls} for name, ev in events for calls in [sent_calls(ev, qid)] if calls]
+        tries = [{"run": name, "calls": calls} for name, ev in events
+                 for calls in [sent_calls(ev, qid) or ((stored or {}).get(name) or {}).get(qid)] if calls]
         item, part, key = pin.item_of(case), pin.fixed_part_of(set_dir, case), dict(keys.get(qid) or {"qid": qid})
         if tries:
             # As the answerers sent them. The item's own targets and scope, when the set gave it any, no longer apply.

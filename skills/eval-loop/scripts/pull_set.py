@@ -400,24 +400,27 @@ def cell(v: Any) -> Any:
 
 
 def write_answers(run: Callable[[str], list[dict]], target: str, workflow: str, rows_out: pathlib.Path) -> int:
-    """A workflow run's stored answers, as record.py's CSVs: its answer runs'
-    measurement rows, the Scorecards it made of them and their verdicts,
-    which is what record.stored_answers reads. Returns the verdicts read."""
+    """What the questions of a workflow run's stored measurements came to, as
+    record.py's CSVs: its measurement and Scorecard rows with their verdicts
+    (answer runs and search checks both), its Comparisons' questions and its
+    Findings. It is what R reads of a run on a machine that does not hold its
+    run folders, and what a resume's own queries leave out
+    (record.RESUME_TABLES). Returns the answer runs' verdicts read."""
     where = f"target = {literal(target)} and workflow_run_id = {literal(workflow)}"
     # Each table's own source, rows as stored (record_schema.stored_source), never a derived one.
-    got = {"measurement": paged(run, record_schema.stored_source("measurement"), where + " and instrument = 'answer'", "run_id"),
-           "scorecard": paged(run, record_schema.stored_source("scorecard"), where + " and instrument = 'answer'", "scorecard_id"),
-           "verdict": paged(run, record_schema.stored_source("verdict"), where + " and instrument = 'answer'", "key")}
+    got = {t: paged(run, record_schema.stored_source(t), where, by) for t, by in (
+        ("measurement", "run_id"), ("scorecard", "scorecard_id"), ("verdict", "key"), ("comparison_item", "key"),
+        ("finding", "key"), ("finding_item", "key"))}
     rows_out.mkdir(parents=True, exist_ok=True)
     for table, rows in got.items():
         if not rows:
             continue
         with (rows_out / f"{PREFIX}{table}__{slug(workflow)}.csv").open("w", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=columns(table), extrasaction="ignore")
+            w = csv.DictWriter(f, fieldnames=record_schema.table_columns(table), extrasaction="ignore")
             w.writeheader()
             for r in rows:
                 w.writerow({k: cell(v) for k, v in r.items()})
-    return len(got["verdict"])
+    return sum(1 for r in got["verdict"] if r.get("instrument") == "answer")
 
 
 def eval_toml_version(set_dir: pathlib.Path) -> str | None:

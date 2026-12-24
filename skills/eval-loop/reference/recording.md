@@ -308,10 +308,30 @@ person. It reads no verdict: a verdict holds the judge's reason, which quotes
 the golden. A verb that needs a run's verdicts on another machine gets them
 from `pull_set.py --answers <W>`, a script, into files the golden audit
 counts. The model's `stored_golden` and `stored_verdict` sources are places
-the audit counts too: a query that names one is a read. A check is compared from its runs' stored
-Scorecards, so its run folders may be gone; only a judged copy (`R repair`),
-which is never stored, is read from its folder. One that cannot be finished is
-dropped with `R check --abandon`.
+the audit counts too: a query that names one is a read.
+
+Run that script right after the resume: `R show`, `R check` and `R decide`
+read verdicts. The resume prints the whole command when its rows hold none,
+and a command that needs one refuses with it. It writes beside the rows the
+resume read, so nothing is resumed again.
+
+With those rows, a check is compared and a candidate is decided (`R decide`,
+the confirm check too) from the runs' stored Scorecards, so the run folders
+may be gone. The runs keep what makes a comparison fair: the runs of one side
+must have measured one content of the model, both sides the same questions
+with the same settings, and a question whose golden is not the one a stored
+run was judged by is set aside. A judged copy (`R repair`) is never stored: with
+its folder gone, `R decide` refuses, and never falls back to the run as first
+judged. `R measure --search`
+sends the searches the base's stored check sent. What needs a run's own files
+says so, with what to do instead: answering a voided answer again
+(`R check --recover`), judging a stored answer under a new rubric, clearing a
+doubt, and diagnosing a run. A check that cannot be finished is dropped with
+`R check --abandon`.
+
+`R measure` refuses a candidate while the model server serves the content its
+base's runs measured: that check would be recorded as the edit's. A resume
+that finds such a check reads it as a check of the base.
 
 What a decision reads of a candidate comes back from its rows: the runs it
 is compared with (its `workflow_event` rows of kind `candidate_run`), the round its next decision is,

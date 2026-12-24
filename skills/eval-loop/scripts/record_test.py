@@ -46,7 +46,7 @@ import record_io  # noqa: E402
 import record_text  # noqa: E402
 import golden_routes  # noqa: E402
 import model_text  # noqa: E402
-from boxes import fixtures, golden_rules  # noqa: E402,F401  (fixtures: quiet_git)
+from boxes import fixtures, golden_rules, pin  # noqa: E402,F401  (fixtures: quiet_git)
 import history_model_test  # noqa: E402
 from history_model_test import write_answers, write_checks, write_timings  # noqa: E402
 
@@ -5212,6 +5212,7 @@ class SearchFirstTest(SearchFirstBase):
         # q3 was a search edit's target and the base now gets it right: aimed at again only with a reason.
         self.R("candidate", "--targets", "q3", "--title", "a definition", "--target-ok", "q3",
                "--why", "search found it, but the answer still reads the wrong total")
+        self.served = "good"
         self.assertEqual(self.R("measure")[0], 0)
 
     def test_past_the_bar_with_a_question_to_fix_the_way_on_is_diagnose_then_one_answer_candidate(self):
@@ -5722,6 +5723,7 @@ class SearchFirstTest(SearchFirstBase):
         self.assertIn("is not decided by the search check: the agent never asked", self.err)
         self.assertEqual(self.phase(), {**self.phase(), "phase": "answer",
                                         "why": "both findings are one wording the docs already hold"})
+        self.served = "good"
         self.assertEqual(self.R("measure")[0], 0)
         # Resumed, the phase is read back from the stored gate.
         (self.out / "state.json").unlink()
@@ -5812,6 +5814,7 @@ class SearchFirstTest(SearchFirstBase):
         # Nothing was kept, so there is no answer check of search edits: an answer candidate measures at once.
         self.served = "base"
         self.R("candidate", "--targets", "q0", "--title", "a definition")
+        self.served = "good"
         self.assertEqual(self.R("measure")[0], 0)
 
     def test_r_show_lists_each_question_the_first_search_did_not_find_with_its_outcome_cause_and_state(self):
@@ -9681,7 +9684,9 @@ class ResumeTest(Base):
         self.R("candidate", "--targets", "q1", "--title", "t")
         self.R("measure"), self.R("measure"), self.R("check")
         shutil.rmtree(self.work / "runs" / f"q-{self.state()['workflow']}-1a")
-        self.assertIn("measure the baseline again", self.refused("decide"))
+        for f in self.out.glob("opt_scorecard__*.csv"):
+            f.unlink()  # nor in the record: a run the record holds is read from it (ResumeOnAnotherMachineTest)
+        self.assertIn("R begin --resume", self.refused("decide"))
 
     def test_a_check_survives_a_new_machine_from_stored_rows(self):
         """Run a was measured on a machine that is gone: its folder and state
@@ -12346,6 +12351,173 @@ class ResumeKeepsACandidatesBaseTest(ReopenTest):
         labels = [x[x.index("--label") + 1] for x in self.fake.calls if x[:2] == ["EVAL", "run"]][n:]
         self.assertEqual(labels, [f"q-{wf}-c1r1c3"] + [f"q-{wf}-c1r1b{i}" for i in (1, 2, 3)])
         self.assertIn("no reruns are asked for", self.refused("measure", "--rerun"))
+
+
+class ResumeOnAnotherMachineTest(ModelRepoBase, SearchFirstBase):
+    """A run resumed from its stored rows on a machine that never held its run folders goes on to a decision: the
+    base's runs are read from their stored Scorecards (accept.py --rows). accept.py itself decides here."""
+    BASE_MISSES = {"q0": "no_match", "q1": "no_match", "q2": "no_match"}
+    EDIT = "source: s is t // region, then a definition\n"
+
+    def setUp(self):
+        super().setUp()
+        t0, ticks = datetime.datetime(2026, 12, 10, 4, 0, tzinfo=datetime.timezone.utc), itertools.count()
+        record_io.utcnow = lambda: t0 + datetime.timedelta(seconds=next(ticks))
+        self.file = self.repo / "model" / "m.malloy"
+        self.fake.real_accept = True
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        self.wf = self.state()["workflow"]
+        self.answers_as("1a", "1b", misses=self.BASE_MISSES)
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.R("measure", "--search")
+        self.R("candidate", "--targets", "q0,q1", "--title", "region")
+        self.file.write_text("source: s is t // region\n")
+        self.served = "good"
+
+    def to_the_answer_check(self) -> None:
+        """c1 is kept at search, and c2, an edit whose answers were measured, is open and not decided."""
+        self.R("measure", "--search")
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "kept", self.err)
+        self.R("candidate", "--targets", "q2", "--title", "a definition", "--skip-search", "a definition",
+               "--why", "the city is in no table")
+        self.file.write_text(self.EDIT)
+        self.served = "best"
+        self.answers_as("2a", "2b", sha="hash-best")
+        # The round of reruns R decide asks for before it decides: measured on the new machine, read beside the
+        # stored runs.
+        self.answers_as(*(f"c2r1c{i}" for i in (1, 2, 3)), sha="hash-best")
+        self.answers_as(*(f"c2r1b{i}" for i in (1, 2, 3)), misses=self.BASE_MISSES)
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.assertEqual(self.state()["checks"]["2"]["verdict"], "VALID", self.err)
+
+    def answers_as(self, *labels, misses=None, sha="c0ffee"):
+        for lab in labels:
+            self.fake.verdicts[f"q-{self.wf}-{lab}"] = {**self.fake.default, **(misses or {})}
+            self.fake.run_meta[f"q-{self.wf}-{lab}"] = {"modelSha": sha}
+
+    def another_machine(self, answers: bool) -> None:
+        """Another machine: no run folder, an empty out folder, and the rows R begin --print-queries fetches; with
+        `answers`, the ones pull_set.py --answers fetches too."""
+        shutil.rmtree(self.work / "runs")
+        old, self.out, self.fetched = self.out, self.tmp / "resumed", self.tmp / "rows"
+        self.fetched.mkdir()
+        self.old = old
+        for f in old.glob(f"{record_schema.PREFIX}*.csv"):
+            if record_io.table_of(f) in {*record.RESUME_TABLES, "workflow_event"}:
+                shutil.copy(f, self.fetched / f.name)
+        if answers:
+            self.pull_answers()
+        self.R("begin", "--resume", self.wf, "--rows", str(self.fetched), "--target", TARGET)
+
+    def pull_answers(self) -> None:
+        for t in ("verdict", "comparison_item", "finding", "finding_item"):
+            for f in self.old.glob(f"{record_schema.PREFIX}{t}__*.csv"):
+                shutil.copy(f, self.fetched / f.name)
+
+    def decided(self) -> dict:
+        """The Comparison the last decision read, from its result file."""
+        f = max((self.out / "accept").glob(f"{self.wf}_c2_*.json"), key=lambda f: f.name)
+        return json.loads(f.read_text())["comparison"]
+
+    def test_a_resumed_run_decides_as_it_would_have_with_its_run_folders(self):
+        self.to_the_answer_check()
+        copy = self.tmp / "with_folders"
+        shutil.copytree(self.work, copy)
+        self.another_machine(answers=True)
+        self.assertEqual(self.R("show")[0], 0)
+        self.assertEqual(self.R("decide")[0], 0)
+        self.assertEqual(self.state()["candidates"]["2"]["last"], "kept", self.err)
+        self.assertIn("read from the record, with no run folder here", self.err)
+        read = self.decided()
+        # The same runs, each scored again from its folder, make the same Comparison.
+        here = accept_py.config.load(self.set)
+        with mock.patch.object(accept_py.config.Config, "workdir", lambda _: copy):
+            runs = lambda *labels: [copy / "runs" / f"q-{self.wf}-{x}" for x in labels]  # noqa: E731
+            for x in (f"c2r1{s}{i}" for s in "cb" for i in (1, 2, 3)):
+                shutil.copytree(self.work / "runs" / f"q-{self.wf}-{x}", copy / "runs" / f"q-{self.wf}-{x}")
+            again = accept_py.check(here, runs("1a", "1b", "c2r1b1", "c2r1b2", "c2r1b3"),
+                                 runs("2a", "2b", "c2r1c1", "c2r1c2", "c2r1c3"), ["q2"], None)["comparison"]
+        self.assertEqual(read["items"], again["items"])
+
+    def test_the_refusal_before_the_verdicts_are_fetched_names_a_fix_that_works(self):
+        self.to_the_answer_check()
+        self.another_machine(answers=False)
+        self.assertIn("these rows hold no verdict", self.err)
+        for verb in ("show", "decide"):
+            said = self.refused(verb)
+            self.assertIn(f"--answers {self.wf} --rows-out {self.fetched.resolve()}", said)
+            self.assertNotIn("measure the baseline again", said)
+        self.pull_answers()  # what that command writes (pull_set_test: write_answers)
+        self.assertEqual(self.R("show")[0], 0)
+        self.assertEqual(self.R("decide")[0], 0)
+        self.assertEqual(self.state()["candidates"]["2"]["last"], "kept", self.err)
+
+    def test_a_question_whose_golden_changed_since_a_stored_run_was_judged_is_set_aside(self):
+        self.to_the_answer_check()
+        self.another_machine(answers=True)
+        cases = [json.loads(x) for x in (self.set / "cases.jsonl").read_text().splitlines()]
+        cases[2]["golden"]["rubric"] = "another reading"
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+        # The change is signed off, so the run's own pin is today's golden: only the stored verdicts are of the old one.
+        st = record.State.load(self.out)
+        st["first_pin"]["q2"] = next(x["golden_sha"] for x in pin.workload(self.set).shas if x["qid"] == "q2")
+        st.save()
+        with contextlib.suppress(SystemExit):
+            self.R("decide")
+        q2 = next(i for i in self.decided()["items"] if i["qid"] == "q2")
+        self.assertEqual(q2["moved"], "set_aside")
+
+    def test_a_check_of_the_unedited_model_is_the_bases_after_a_resume(self):
+        """A paid run: with its candidate open, the base was put back and measured. The check was recorded as the
+        candidate's and would have replaced the check of its edit."""
+        self.to_the_answer_check()
+        self.answers_as("3a", "3b", misses=self.BASE_MISSES)
+        with mock.patch.object(record, "edit_served_gate", lambda *_: None):
+            self.R("measure"), self.R("measure"), self.R("check")
+        self.another_machine(answers=True)
+        self.assertIn("check 3 was recorded as c2's", self.err)
+        st = self.state()
+        self.assertEqual((st["checks"]["3"]["cand"], st["candidates"]["2"]["check"]), (None, 2))
+        self.assertEqual(self.R("decide")[0], 0)
+        self.assertEqual(self.state()["candidates"]["2"]["last"], "kept", self.err)
+
+    def test_a_candidate_is_not_measured_while_the_unedited_model_is_served(self):
+        self.to_the_answer_check()
+        self.served = "base"
+        n = len(self.fake.calls)
+        self.assertIn("would measure the base and be recorded as the edit", self.refused("measure"))
+        self.assertEqual(len(self.fake.calls), n)
+
+    def test_a_search_candidate_is_decided_after_a_resume(self):
+        """The base's searches come from the Workload its search check stored, not from the runs' folders."""
+        self.another_machine(answers=True)
+        self.R("measure", "--search")
+        c = self.state()["candidates"]["1"]
+        self.assertEqual((c["last"], c["selection"]), ("kept", "search"), self.err)
+
+    def test_the_confirm_check_is_decided_after_a_resume(self):
+        self.R("measure", "--search")
+        self.answers_as("2a-k", "2b-k", sha="hash-good")
+        for side in "ab":  # its runs began after c1 was kept: a resume tells the two decisions apart by it
+            self.fake.run_meta[f"q-{self.wf}-2{side}-k"]["started"] = record.now()
+        self.answers_as(*(f"k2r1b{i}" for i in (1, 2, 3)), misses=self.BASE_MISSES)
+        self.R("measure", "--why", "q3 is of no field"), self.R("measure"), self.R("check")
+        self.assertEqual(self.state()["confirm"]["check"], 2, self.err)
+        self.another_machine(answers=True)
+        self.assertEqual(self.R("decide")[0], 0)
+        self.assertEqual(self.state()["confirm"]["decided"], "kept", self.err)
+
+    def test_a_judge_check_made_before_the_resume_is_still_relied_on(self):
+        st = record.State.load(self.out)
+        meta = json.loads((self.work / "runs" / f"q-{self.wf}-1a" / "run.json").read_text())
+        record_io.write(self.out, "judge_check", "jc", [{
+            "workflow_run_id": self.wf, "target": TARGET, "run_id": f"q-{self.wf}-1a", "at": record.now(),
+            "set_sha": meta["datasetSha"], "judge_version": record.judge_version_of(meta), "sampled": 5, "unstable": 0}])
+        a = types.SimpleNamespace(out=self.out, set_dir=self.set, workdir=self.work)
+        self.assertEqual(len(record.judge_checks(a, st)), 1)
+        self.another_machine(answers=False)
+        a.out = self.out
+        self.assertEqual(len(record.judge_checks(a, record.State.load(self.out))), 1)
 
 
 class DecideDoesNotRepair(unittest.TestCase):
