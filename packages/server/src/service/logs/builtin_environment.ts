@@ -73,8 +73,9 @@ export const LOGS_ENVIRONMENT = "logs";
  * Whether `name` is the built-in environment's name, ignoring case: `Logs`
  * and `logs` share one directory on a case-insensitive file system.
  */
-export function takesBuiltinName(name: string | undefined): boolean {
-   return name?.toLowerCase() === LOGS_ENVIRONMENT;
+export function takesBuiltinName(name: unknown): boolean {
+   // A request body's name is unchecked here, so a non-string reaches the name check after this one.
+   return typeof name === "string" && name.toLowerCase() === LOGS_ENVIRONMENT;
 }
 
 /**
