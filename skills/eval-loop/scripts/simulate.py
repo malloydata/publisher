@@ -2318,6 +2318,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                  if obj.get("targets") else [])
     if obj["objective"] == "targets":
         why_not += domains.misses(by_domain)
+    blind = sum(bool(p["cannot_tell"]) for p in preds)
     option = {
         "option": label,
         "kind": ",".join(sorted({t["kind"] for t in tables})) or "none",
@@ -2350,8 +2351,10 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         # Each surface the workload names: its p95, slow share and open time.
         "surfaces": surface_rows(rows, preds, obj),
         "mean_after_ms": round(sum(ms * c for ms, c in after) / runs, 1),
-        # Queries forecast faster by more than the noise band.
-        "faster_queries": sum(1 for p in preds if p["predicted_ms"] < p["before_ms"] * (1 - band)),
+        # Queries forecast faster by more than the noise band; None when no
+        # query a table answers has a forecast, which is not "0 faster".
+        "faster_queries": (None if blind and blind == sum(1 for p in preds if p["covered"]) else
+                           sum(1 for p in preds if p["predicted_ms"] < p["before_ms"] * (1 - band))),
         "saved_ms_per_day": round(saved, 1),
         # Building is a limit (max_build_ms_per_day), never subtracted from
         # the time saved: one build a day serves every run of every query.
@@ -2416,9 +2419,9 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         "domains": by_domain,
         # What is missing to forecast the queries whose table has no forecast: their time above is today's, which is
         # not a gain of nothing. `queries` of them, of `covered`.
-        "cannot_tell": ({"queries": sum(bool(p["cannot_tell"]) for p in preds),
+        "cannot_tell": ({"queries": blind,
                          "missing": sorted({p["cannot_tell"] for p in preds if p["cannot_tell"]})}
-                        if any(p["cannot_tell"] for p in preds) else None),
+                        if blind else None),
     }
     option.update(tradeoff(option, serving, preds, obj))
     return option, preds
@@ -3386,9 +3389,20 @@ DOMAIN_COLUMNS = ["option", "domain", "serving", "freshness_hours", "tail_ms", "
                   "option_usd_per_day", "price_basis", "meets", "why_not", "closest", "chosen"]
 
 
+# What an option with no forecast leaves empty in options.csv: its numbers are
+# today's times, which would read as "no change".
+FORECAST_COLUMNS = ("objective_after", "objective_low", "objective_high", "p50_after_ms", "p95_after_ms",
+                    "slow_share_after", "saved_ms_per_day")
+
+
 def write_csvs(dir_: pathlib.Path, sim: dict[str, Any]) -> None:
-    for name, cols, rows in (("options.csv", OPTION_COLUMNS, sim["options"]),
-                             ("predictions.csv", PREDICTION_COLUMNS, sim["predictions"]),
+    stored = {**sim, "options": [{**o, **dict.fromkeys(FORECAST_COLUMNS)}
+                                 if o.get("cannot_tell") and o.get("faster_queries") is None else o
+                                 for o in sim["options"]],
+              "predictions": [{**p, "predicted_ms": None} if p.get("cannot_tell") else p
+                              for p in sim["predictions"]]}
+    for name, cols, rows in (("options.csv", OPTION_COLUMNS, stored["options"]),
+                             ("predictions.csv", PREDICTION_COLUMNS, stored["predictions"]),
                              ("domains.csv", DOMAIN_COLUMNS, domain_rows(sim))):
         with (dir_ / name).open("w", newline="") as f:
             w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
@@ -3586,7 +3600,8 @@ def report(sim: dict[str, Any]) -> str:
                          f"{x['covered']} queries would be answered by a table{why}")
             continue
         if blind:
-            why = f"; cannot tell for {blind['queries']} of them: {'; '.join(blind['missing'])}{why}"
+            why = (f"; cannot tell for {blind['queries']} of them, counted above at today's time: "
+                   f"{'; '.join(blind['missing'])}{why}")
         if latency:
             size = f", stores {x['stored_bytes'] / 1e9:.3g} GB" if x.get("stored_bytes") else ""
             build = ("" if not x.get("tables") else
@@ -3768,9 +3783,9 @@ def per_query(sim: dict[str, Any], option: str) -> list[str]:
 # a stored copy is read. Their built-in values were measured on one data set
 # (costmodel.py says which), so a forecast on them is not calibrated.
 SPEED_KEYS = ("table_read_ms", "stored_scan_rows_per_second", "stored_distinct_rows_per_second")
-NOT_CALIBRATED = ("NOT CALIBRATED: the forecast reads tables at the built-in speeds (table_read_ms, "
-                  "stored_scan_rows_per_second, stored_distinct_rows_per_second), measured on one data set, "
-                  "and its build times are a guess. Run --check against a replay of a built option, then "
+NOT_CALIBRATED = ("NOT CALIBRATED: how fast this target reads a stored table was never measured. A small table is "
+                  "forecast at the built-in table_read_ms, measured on one data set; a large one is not forecast; "
+                  "and build times are a guess. Run --check against a replay of a built option, then "
                   "--calibrate with what it wrote, or set those speeds in [performance] from a measurement "
                   "of this target")
 
@@ -3790,15 +3805,12 @@ def assumptions(obj: dict[str, Any], tier: str) -> list[str]:
          "(--measured); a table of at most "
          f"{obj.get('small_table_rows') or costmodel.SMALL_TABLE_ROWS:,.0f} rows in "
          f"table_read_ms = {obj['table_read_ms']:g} ms; a larger stored copy of a source from its rows "
-         "(--count-rows) at "
-         f"{obj.get('stored_scan_rows_per_second') or costmodel.STORED_SCAN_ROWS_PER_SECOND:,.0f} rows a "
-         "second, or "
-         f"{obj.get('stored_distinct_rows_per_second') or costmodel.STORED_DISTINCT_ROWS_PER_SECOND:,.0f} "
-         "for a distinct count, within 4 times either way (rows a second: "
-         f"{costmodel.read_speed_source(obj, 'stored_scan_rows_per_second')}; for a distinct count: "
-         f"{costmodel.read_speed_source(obj, 'stored_distinct_rows_per_second')}; set "
-         "stored_scan_rows_per_second and stored_distinct_rows_per_second once this target's copy is "
-         "measured); any other large table, unmeasured, at its live time (no gain)"),
+         "(--count-rows), within 4 times either way, only at a speed measured on this target ("
+         + "; ".join(f"{what}: {obj[k]:,.0f} rows a second, {costmodel.read_speed_source(obj, k)}" if obj.get(k)
+                     else f"{what}: not known, set {k} once a copy is measured"
+                     for what, k in (("a scan", "stored_scan_rows_per_second"),
+                                     ("a distinct count", "stored_distinct_rows_per_second")))
+         + "). Any other large table has no forecast: build it and measure"),
         ("Publisher cannot simulate a read of a stored source: its dry run says whether the table "
          "would build and serve and how large it would be, not how long a query on it takes or how "
          "long its build runs. Both are measured over the built table: locally on a direct "

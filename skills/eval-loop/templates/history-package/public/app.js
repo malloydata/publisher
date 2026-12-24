@@ -3056,6 +3056,7 @@ function optionOutcome(o, beside = null) {
   if (o.infeasible_because) return `Not chosen: ${plainReason(o.infeasible_because).replace(/^./, (c) => c.toLowerCase())}.`
   if (o.feasible === 'false' || o.feasible === 'no') return 'Not chosen: it could not be built.'
   if (o.option === 'baseline') return 'The model as it is, with no table: what every set of tables is compared with.'
+  if (o.faster_queries == null && o.covered) return 'Not chosen: how fast its tables are read here is not known. Build it and measure.'
   if (o.faster_queries === 0) return 'Not chosen: it is not predicted to make any query faster by more than the noise.'
   if (beside && !beside.some((x) => isTrue(x.chosen))) return 'No change has written it.'
   return 'Not chosen: another set of tables was predicted faster, or as fast with fewer tables.'

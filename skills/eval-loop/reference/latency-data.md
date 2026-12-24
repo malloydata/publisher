@@ -170,7 +170,7 @@ unknown. `price_basis` is `list_price` when any price came from the list, and
 | `usd_per_gb_month` | USD per 10^9 bytes stored in the warehouse a month | not set: storage is not priced |
 | `lake_usd_per_compute_hour`, `lake_usd_per_gb_month` | USD per hour the managed lake reads or writes a table it stores, per 10^9 bytes it stores a month | not set: unknown, never $0 |
 | `lake_free_compute_hours_per_month`, `lake_free_storage_gb` | the organization's monthly free allowance | none |
-| `table_read_ms`, `stored_scan_rows_per_second`, `stored_distinct_rows_per_second`, `build_factor` | ms; rows a second; a ratio: the read and build speeds a check measured | not measured: `costmodel.py`'s defaults |
+| `table_read_ms`, `stored_scan_rows_per_second`, `stored_distinct_rows_per_second`, `build_factor` | ms; rows a second; a ratio: the read and build speeds a check measured | not measured: a large stored copy has no forecast |
 | `max_query_ms`, `max_staleness_hours` | ms; hours: the limits options are judged against | no limit |
 | `price_basis`, `list_priced` | `price_card` or `list_price`; the comma-separated prices taken from the list | an older card: read it as `price_card` |
 

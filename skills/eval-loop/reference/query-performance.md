@@ -339,10 +339,9 @@ Read-time defaults (`costmodel.py` gives the basis of each):
 | Default | Value |
 |---|---|
 | `table_read_ms` | 40 ms, a warm read (the first read after a build, about 300 ms, is not modelled) |
-| `stored_distinct_rows_per_second` | 5,000,000, a conservative lower bound |
-| `stored_scan_rows_per_second` | 64,000,000 |
+| `stored_scan_rows_per_second`, `stored_distinct_rows_per_second` | none: a copy over `small_table_rows` has no forecast until this target's speed is measured |
 
-Replace them with what this target's own confirm replay measures: Publisher
+Set them from what this target's own confirm replay measures: Publisher
 records each build's bytes (`queryCostBytes`) and time (`buildDurationMs`),
 and `--check` then `--calibrate` feeds them back.
 

@@ -168,11 +168,13 @@ smallest that is fast enough.
 **A stored copy's time is estimated until a build measures it.** Publisher's
 dry run says whether a table would build and how large it would be, never how
 long a read or a build takes. A copy of at most a million rows answers in
-`table_read_ms`; a larger one in its rows over `stored_scan_rows_per_second`
-(`stored_distinct_rows_per_second` for a distinct count), within 4 times
-either way. A build is forecast to take about as long as the slowest live
+`table_read_ms`. A larger one answers in its rows over
+`stored_scan_rows_per_second` (`stored_distinct_rows_per_second` for a distinct
+count), within 4 times either way, once that speed is measured on this target.
+Until then the report marks the option `?`: its read time is not known, so
+build it and measure. It is not slower, and never "0 faster". A build is forecast to take about as long as the slowest live
 query on its source until `--calibrate` measures `build_factor`. Until
-`simulate --check` and `--calibrate` (or eval.toml) replace the defaults with
+`simulate --check` and `--calibrate` (or eval.toml) give the speeds of
 this target's own confirm replay, the report says NOT CALIBRATED. Count each
 source's rows first (`simulate --count-rows`): a copy whose rows are not known
 is never chosen.

@@ -1,4 +1,5 @@
 """simulate.py: options from a replay, a dry-run candidate, and the check against a replay."""
+import csv
 import io
 import json
 import pathlib
@@ -298,30 +299,48 @@ class StoredSources(unittest.TestCase):
             "16,000,000 rows a second, measured in replay l-3 (the calibration check-l-3.json)"))
         # The report's assumptions say the same for each speed.
         said = " ".join(sim.assumptions(cal, "warehouse"))
-        self.assertIn("rows a second: measured in replay l-3 (the calibration check-l-3.json); for a distinct "
-                      "count: the built-in default (measured once on a hosted deployment, not on this target)", said)
-        self.assertNotIn("speeds measured on a hosted deployment", said)
+        self.assertIn("a scan: 16,000,000 rows a second, measured in replay l-3 (the calibration check-l-3.json); "
+                      "a distinct count: not known, set stored_distinct_rows_per_second once a copy is measured", said)
 
     def test_a_large_copy_is_forecast_from_its_rows_and_a_measured_read_speed(self):
         plain = row("sum", ["category"], ["total_sales"], 3000)
         copy = copy_of("order_items", 64_000_000)
-        f = sim.costmodel.read_forecast(copy, plain, LATENCY)
+        here = {**LATENCY, "stored_scan_rows_per_second": 64e6, "stored_distinct_rows_per_second": 5e6}
+        f = sim.costmodel.read_forecast(copy, plain, here)
         # 64 million rows at 64 million rows a second, plus a table read.
         self.assertEqual((f["ms"], f["low"], f["high"]), (1010.0, 252.5, 4040.0))
         self.assertEqual(f["method"], "stored copy, from its size: 64,000,000 rows at 64,000,000 rows a "
-                                      "second, the built-in default (measured once on a hosted deployment, "
-                                      "not on this target)")
-        self.assertEqual(sim.choose([plain], [copy], LATENCY)[0], [copy])
+                                      "second, stored_scan_rows_per_second in eval.toml")
+        self.assertEqual(sim.choose([plain], [copy], here)[0], [copy])
         # A distinct count reads far slower: forecast slower than live, so not chosen.
         d = self.distinct("d", 3000)
-        slow = sim.costmodel.read_forecast(copy, d, LATENCY)
+        slow = sim.costmodel.read_forecast(copy, d, here)
         self.assertGreater(slow["ms"], 3000)
         self.assertIn("(a distinct count)", slow["method"])
-        self.assertEqual(sim.choose([d], [copy], LATENCY)[0], [])
-        # A speed measured on this target replaces the default.
+        self.assertEqual(sim.choose([d], [copy], here)[0], [])
         fast = {**LATENCY, "stored_distinct_rows_per_second": 640_000_000.0}
         self.assertEqual(sim.costmodel.read_forecast(copy, d, fast)["ms"], 110.0)
         self.assertEqual(sim.choose([d], [copy], fast)[0], [copy])
+
+    def test_a_guessed_read_is_reported_as_not_known_never_as_slower_or_0_faster(self):
+        d = self.distinct("d", 3000)
+        copy = {**copy_of("order_items", 64_000_000), "name": "copy of order_items"}
+        opts, preds = sim.options([d], [copy], LATENCY, candidate=False)
+        opt = next(o for o in opts if o["kind"] == "materialized")
+        self.assertIsNone(opt["faster_queries"])
+        result = {"options": opts, "predictions": preds, "objective": LATENCY, "assumptions": [], "unmergeable": [],
+                  "label": "x", "tier": "estimate", "from": "r", "packageErrors": []}
+        line = next(x for x in sim.report(result).splitlines() if x.startswith("  ?   materialized"))
+        self.assertIn("how fast this target reads copy of order_items (64,000,000 rows) is not known: build it and "
+                      "measure", line)
+        self.assertNotIn("faster", line)
+        # What R options stores: no after-time, not today's time as "no change".
+        with tempfile.TemporaryDirectory() as tmp:
+            sim.write_csvs(pathlib.Path(tmp), result)
+            with (pathlib.Path(tmp) / "options.csv").open() as f:
+                stored = next(r for r in csv.DictReader(f) if r["kind"] == "materialized")
+            self.assertEqual((stored["p95_before_ms"], stored["p95_after_ms"], stored["faster_queries"]),
+                             ("3000.0", "", ""))
 
     def test_a_copy_whose_rows_nobody_counted_is_shown_but_not_chosen(self):
         plain = row("sum", ["category"], ["total_sales"], 3000)
@@ -2844,7 +2863,7 @@ class MinimumGain(unittest.TestCase):
                 row("other", ["y"], ["total"], 5000, 40, source="s")]
         copy_ = {**copy_of("s", 4_000_000), "name": "copy of s"}
         roll = {"kind": "rollup", "source": "s", "grain": ["x"], "measures": ["total"], "rows": 50}
-        obj = {**SLOWOBJ, "table_read_ms": 40.0}
+        obj = {**SLOWOBJ, "table_read_ms": 40.0, "stored_scan_rows_per_second": 64e6}
         got, how = sim.choose(rows, [copy_, roll], obj)
         self.assertEqual([t["kind"] for t in got], ["materialized"], how)
         # With the floor lowered, it earns its place again.
