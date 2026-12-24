@@ -8848,8 +8848,8 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
                       f"{'it' if len(blind) == 1 else 'them'}. Replay every query it aimed at, with no --only or "
                       f"--slice that leaves one out (R measure --confirm {cid}).", file=sys.stderr)
             elif reason == "needs_approval":
-                print(f"# candidate {cid} passed its confirm replay and is not kept: it adds a source to the model, "
-                      f"so a person approves it. Propose it (improve-latency.md, step 4).", file=sys.stderr)
+                print(f"# candidate {cid} passed its confirm replay and is not kept: it adds a source to the "
+                      f"model or writes one as a query, so a person approves it. Propose it (improve-latency.md, step 4).", file=sys.stderr)
             elif reason == "no_measured_gain":
                 print(f"# candidate {cid} stays undecided, not dropped: its answers held and nothing got slower. "
                       f"Replay it again when the machine is quiet (R measure --confirm {cid}), or R reject it when "
@@ -9077,20 +9077,33 @@ def confirm_decision(a, st: State, run: pathlib.Path, sc, base: str | None, cid:
     rows = store.rows("measurement", run_id=base)
     kind = decide_rules.base_kind(beside, bool(rows) and rows[-1].get("workflow_run_id") == st.wf)
     c, d, lists, error = chain.confirm_replay(
-        store, run, base, sc, aimed, cid, band, floor, noise=noise, at=now(), adds_source=adds_source(a, st, cid),
+        store, run, base, sc, aimed, cid, band, floor, noise=noise, at=now(), changes_shape=changes_shape(a, st, cid),
         bookkeeping={"candidate_id": cid, "base_run_id": base, "candidate_run_id": run.name, "base_kind": kind})
     return c, lists, d.result, decide_box.reason_code(d) or None, error
 
 
-def adds_source(a, st: State, cid: str) -> bool:
-    """Whether candidate `cid`'s edit declares a source the model did not have, read from its diff: the one in the
-    model's files for a candidate of this run, else the one the record holds (its model_edit)."""
-    c, repo = next((c for c in st.cands().values() if c.get("id") == cid), None), model_repo(a)
-    diff = candidate_diff(a, repo, c, repo_point(repo))[0] if c and repo and c.get("base_commit") else None
-    if diff is None:
-        diff = next((r.get("diff") for r in reversed(stored_rows(a, "model_edit")) if r.get("candidate_id") == cid), "")
-    names = lambda sign: set(re.findall(rf"^{re.escape(sign)}\s*source:\s*`?(\w+)", diff or "", re.M))  # noqa: E731
-    return bool(names("+") - names("-"))
+def changes_shape(a, st: State, cid: str) -> bool:
+    """Whether candidate `cid`'s edit changes the model's shape: it declares a source the model did not have, or
+    writes a source the model had as a query (which an extract of a source on a table needs). Read from the model's
+    files before and with the edit, else from the stored diff, which shows the second only where the source's own line
+    changed."""
+    repo = model_repo(a)
+    c = next((c for c in st.cands().values() if c.get("id") == cid), None)
+    if c:
+        after = c.get("cand_tree") or snapshot_tree(a)
+    else:
+        c = next((r for r in reversed(stored_rows(a, "candidate")) if r.get("candidate_id") == cid), {})
+        after = c.get("tree")
+    if repo and after:
+        for tree in {after, c.get("base_tree")} - {None, ""}:
+            model_text.revive(pathlib.Path(a.out), repo, tree)
+        was, now_ = (model_at(repo, t) if t else None for t in (c.get("base_tree") or c.get("base_commit"), after))
+        if was and now_:
+            return bool(set(now_["fields"]) - set(was["fields"])
+                        or {s for s in now_["query_shaped"] if s not in was["query_shaped"]})
+    diff = next((r.get("diff") for r in reversed(stored_rows(a, "model_edit")) if r.get("candidate_id") == cid), "") or ""
+    old, new = (dict(re.findall(rf"^{re.escape(s)}\s*source:\s*`?(\w+)`?([^\n]*)", diff, re.M)) for s in "-+")
+    return any(s not in old or ("->" in x and "->" not in old[s]) for s, x in new.items())
 
 
 def noise_said(noise: dict, s: dict) -> str:
@@ -11200,9 +11213,20 @@ def rejected_edits(a) -> list[dict]:
 def declared_at(repo: pathlib.Path, tree: str) -> dict | None:
     """The tables the model declared at `tree` (a commit or a tree id), read
     as simulate.declared_tables reads them. None when git cannot give it."""
+    import simulate
+    return read_at(repo, tree, simulate.declared_tables)
+
+
+def model_at(repo: pathlib.Path, tree: str) -> dict | None:
+    """The model's sources at `tree`, as extracts.read_model reads them. None when git cannot give it."""
+    import extracts
+    return read_at(repo, tree, extracts.read_model)
+
+
+def read_at(repo: pathlib.Path, tree: str, read) -> dict | None:
+    """What `read` gives for a folder that holds the model's files at `tree`. None when git cannot give it."""
     import tarfile
     import tempfile
-    import simulate
     try:
         # Run in the model's folder, git archives that folder of the tree, with paths from it. Naming the folder
         # too (`tree:folder`) looks for it inside itself, and gives an empty archive and no error.
@@ -11221,7 +11245,7 @@ def declared_at(repo: pathlib.Path, tree: str) -> dict | None:
                 if m.isfile() and not to.is_absolute() and ".." not in to.parts:
                     (d / to).parent.mkdir(parents=True, exist_ok=True)
                     (d / to).write_bytes(tar.extractfile(m).read())
-        return simulate.declared_tables(d)
+        return read(d)
 
 
 def option_checks(a, st: State, option: str, base: str | None, finished: bool) -> None:

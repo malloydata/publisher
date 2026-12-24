@@ -1977,6 +1977,28 @@ class OptionMatchTest(ModelRepoBase):
         self.assertEqual(self.state()["candidates"]["1"]["last"], "pr_opened")
 
 
+    def test_a_confirmed_edit_that_writes_a_source_as_a_query_for_an_extract_waits_for_a_person(self):
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        self.R("measure")
+        self.R("measure")
+        self.option(kind="extract")
+        self.R("candidate", "--option", "o1", "--title", "t", "--targets", "w0")
+        # The source's own line is as it was: only the model read whole shows the change.
+        self.edit("-- a comment\n#(extract) into=\"lake.s\"\nsource: s is t\n  -> { select: a, b } extend { }\n")
+        wf = self.state()["workflow"]
+        self.fake.replay_extra = {0: {"served_by": {"kind": "extract"}, "served_from": ["storage"], "median_ms": 4.0}}
+        self.R("measure", "--confirm", f"{wf}_c1")
+        (d,) = self.rows("opt_decision__")
+        self.assertEqual((d["result"], d["reason"]), ("undecided", "needs_approval"))
+        args = argparse.Namespace(out=self.out, set_dir=self.set, target=TARGET, workdir=self.work, model_repo=None)
+        st = record.State.load(self.out)
+        self.assertTrue(record.changes_shape(args, st, f"{wf}_c1"))
+        # An annotation alone, or a new field, is not a change of shape.
+        self.edit("-- a comment\n#(extract) into=\"lake.s\"\nsource: s is t extend { dimension: x is a }\n")
+        st.cands()["1"].pop("cand_tree", None)
+        self.assertFalse(record.changes_shape(args, st, f"{wf}_c1"))
+
+
 class LatencyRetryTest(ModelRepoBase):
     """After a dropped latency candidate the watched package still holds its
     edit: a base replay would measure it (FeederWatch run 2)."""
@@ -17189,10 +17211,6 @@ class OneDecisionWriterTest(Base):
         self.assertEqual({d["decision_id"], new["decision_id"]} - {i for t, i in st.lineage(f"{wf}_c1")}, set())
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class SharedTablesTest(unittest.TestCase):
     """Record shape 2: rows of several kinds share a stored table (record_schema.MERGED_INTO, the one map). A writer and a
     reader name the kind; the stored table, the history model and every document name the table."""
@@ -17263,3 +17281,7 @@ class SharedTablesTest(unittest.TestCase):
             with mock.patch.object(record_schema, "STORAGE_DOC", doc):
                 record_schema.write_storage_reference()
             self.assertEqual(doc.read_text(), page)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -431,7 +431,7 @@
   },
   "needs_approval": {
    "result": "undecided",
-   "words": "every rule held and the edit adds a source to the model so a person must approve it"
+   "words": "every rule held and the edit adds a source to the model or writes one as a query so a person must approve it"
   },
   "needs_reason": {
    "result": "undecided",

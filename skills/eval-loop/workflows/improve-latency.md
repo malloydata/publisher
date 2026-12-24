@@ -96,7 +96,9 @@ simulated time as a table's.
       - A stored copy is `#(materialize)` on the source as written. An
         extract is `#(extract) into="<managed connection>.<name>"` on a
         source written as a query (that skill's `reference/serving.md`;
-        simulate prints the line). Never write `storage=`.
+        simulate prints the line). Writing an existing source as a query for
+        it changes the model, so a confirm leaves it undecided
+        (`needs_approval`) for a person. Never write `storage=`.
       - Where a table's name needs a dataset (BigQuery), each `#(materialize)`
         takes `name="<dataset>.<table>"`, with a dataset that exists. A
         `#(rollup)` uses the dataset of its source's `#(materialize)` and
