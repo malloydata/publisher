@@ -4180,7 +4180,8 @@ class SearchFirstTest(SearchFirstBase):
         self.served = "base"
         shown = self.R("show")[1]
         self.assertIn(f"Already tried for it and dropped at the search check: {wf}_c1 (a describe edit). Its notes "
-                      f"say what it changed: try another way, or end the search phase with --why when none is left",
+                      f"say what it changed: try another way, or end the search phase "
+                      f"(R candidate {record.END_SEARCH}) when none is left",
                       shown)
         rep = json.loads(self.R("show", "--json")[1])
         self.assertIn("Already tried", rep["phase"]["next"])
@@ -4533,7 +4534,7 @@ class SearchFirstTest(SearchFirstBase):
         shown = self.R("show")[1]
         self.assertNotIn("the next to aim an edit at", shown)
         self.assertIn("no open finding is moved by describing its field: this one first, by a structure edit, or "
-                      "end the search phase with --why", shown)
+                      f"end the search phase (R candidate {record.END_SEARCH})", shown)
         self.assertIn("next: a search change for the questions the first search did not find, by cause: no_trace",
                       shown)
         self.assertIn("--edit-kind structure (what moves it: a description does not move it as the model stands",
@@ -5195,14 +5196,11 @@ class SearchFirstTest(SearchFirstBase):
         self.assertIn("R candidate --targets q3 --title", waits[0])
         self.assertIn(f"or, to end the search phase now, diagnose check 1, once: R exec -- EVAL diagnose --set "
                       f"{self.set} --run", waits[1])
-        # Paid run 7, item 1: the command no longer carries --skip-search. Only an edit that changes nothing
-        # search can see, opened while the search phase is open, says so.
+        # The whole command: without --skip-search an edit of any kind but define is another search candidate.
         self.assertEqual(f'then one answer candidate, a target per failing question, stacked on the edits kept at '
-                         f'search ({wf}_c1), whose answer check it is too: R candidate --why "<why the search phase '
-                         f'ends with questions the first search did not find>" --targets q3 --title "<what the edits do>" --edit-kind '
-                         f'<describe|structure|define|curate|index> (a define edit: --attested-by "<who or what '
-                         f'says so>") (an edit that changes only a guide or a convention: --skip-search "<why '
-                         f'search cannot see it>"), edit, R measure (an edit that changed the model\'s fields is '
+                         f'search ({wf}_c1), whose answer check it is too: R candidate --targets q3 --title '
+                         f'"<what the edits do>" --edit-kind <describe|structure|define|curate|index> '
+                         f'{record.END_SEARCH} (a define edit: --attested-by "<who or what says so>"), edit, R measure (an edit that changed the model\'s fields is '
                          f'first sent the searches already sent, with no answer run paid for), R measure, R check, R decide',
                          waits[2])
         self.assertNotIn("alone", " ".join(waits))
@@ -16242,6 +16240,64 @@ class HeldForAnswersTest(ModelRepoBase, SearchFirstBase):
             sel = record.choose_selection(a, record.State.load(self.out), "candidate", 3)
         self.assertEqual(sel["members"], ["q0", "q1", "q2", "q4", "q7", "q8", "q9"])
         self.assertEqual(record.answer_checks(record.State.load(self.out)), 1, "a held edit costs no candidate")
+
+    def test_a_why_with_no_gate_to_pass_is_refused_with_the_command_that_ends_the_phase(self):
+        said = self.refused("candidate", "--targets", "q2", "--title", "say it", "--edit-kind", "describe", "--why",
+                            "the held edits need answers")
+        self.assertIn("it does not end the search phase", said)
+        self.assertIn("R candidate --targets q2 --title 'say it' --edit-kind describe --skip-search \"<why an answer run "
+                      "decides it, not search>\" --why 'the held edits need answers'", said)
+        self.assertEqual(self.rows("opt_candidate__"), [])
+        # A reason for a gate is stored, and the line says the phase goes on.
+        with mock.patch.object(record, "judge_check_refusal", lambda a, st: ("judge_mixed", "mixed.", "repair")):
+            # The unattended loop gives it on every candidate.
+            for _ in range(2):
+                self.R("candidate", "--targets", "q2", "--title", "say it", "--why", "their rubrics are being fixed")
+                self.assertEqual(self.rows("opt_candidate__")[-1]["gates"], "judge_mixed")
+                self.assertIn("the search phase stays open", self.err)
+                self.R("reject", "--reason", "other", "--note", "n")
+        # No judge check at all is not waived by a reason meant for the phase.
+        with mock.patch.object(record, "judge_check_refusal", lambda a, st: ("no_judge_check", "none.", "R judge-check")):
+            self.refused("candidate", "--targets", "q2", "--title", "again", "--why", "x")
+
+    def test_held_edits_and_a_dropped_one_put_the_answer_candidate_first_and_it_runs_as_printed(self):
+        """A real run: one edit kept, two held, one dropped, and every question still open had its change dropped. Two
+        changes in a row with no gain never came, since held ones do not count, and nothing named the way on."""
+        import run_baseline
+        base = run_baseline.mcp_call
+
+        def finds_q3(url, tool, args, timeout=None, headers=None):
+            words = [t["search_text"] for t in args.get("search_targets") or []]
+            if self.served == "same" and any(w.endswith("q3") for w in words):
+                return search_response([self.TOTAL, self.CITY], args)
+            return base(url, tool, args, timeout, headers)
+        run_baseline.mcp_call = finds_q3
+        self.fake.default["q0"] = "no_match"
+        kept, d = self.try_edit("-- a comment\nsource: s is t extend { dimension: city is c }\n", "same",
+                                "--edit-kind", "structure", targets="q3")
+        self.assertEqual(kept["last"], "kept", self.err)
+        kept_text, doc = self.file.read_text(), "#(doc) Species on one checklist: {}.\n"
+        for n, q in (("one", "q0"), ("two", "q1")):
+            c, d = self.try_edit(doc.format(n) + kept_text, "same", targets=q)
+            self.assertEqual(d["reason"], "answers_decide")
+            self.R("undo")
+        c, d = self.try_edit(kept_text + "// x\n", "same", "--edit-kind", "structure", targets="q2")
+        self.assertEqual(c["last"], "dropped")
+        self.assertIn("then end the search phase: each question still open (q2) already had a change tried and dropped",
+                      self.err)
+        self.R("undo")
+        self.assertEqual(self.phase_now()["phase"], "search")  # offered, not ended
+        waits = json.loads(self.R("show", "--json")[1])["waiting_for"]
+        self.assertTrue(waits[0].startswith("end the search phase:"), waits)
+        self.assertTrue(waits[1].startswith("or a search change"), waits)
+        cmd = shlex.split(re.search(r": R (candidate .*?--why \"[^\"]*\"), edit", waits[0])[1])
+        self.R(*cmd)
+        self.assertEqual(self.phase_now()["phase"], "answer")
+        self.assertEqual(self.rows("opt_candidate__")[-1]["gates"], "search_first")
+
+    def phase_now(self):
+        return record.loop_phase(argparse.Namespace(out=self.out, set_dir=self.set, target=TARGET, workdir=self.work),
+                                 record.State.load(self.out))
 
     def test_a_resume_from_the_rows_alone_still_holds_them(self):
         one, two = self.held()

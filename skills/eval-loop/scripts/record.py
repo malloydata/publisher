@@ -1282,7 +1282,7 @@ def search_show(a, st: State, splits: dict[str, str], phase: dict | None = None)
                      # The kinds are the rule's (search_edit_kinds), the ones the next step names.
                      "; no open finding is moved by describing its field: this one first, by a "
                      f"{' or '.join(diagnose_rules.search_edit_kinds(f.cause, *facts(f.need)))} edit, or "
-                     "end the search phase with --why" if f.id == still[0] else "")
+                     f"end the search phase (R candidate {END_SEARCH})" if f.id == still[0] else "")
                   + f": {diagnose_rules.search_edit_words(f.cause, *facts(f.need))}")
                  if f.id in still else "not open: it names no working question")
         out.append(f"  {f.id}: {f.cause}: {f.need} "
@@ -5744,7 +5744,7 @@ def cmd_measure(a) -> int:
         raise Refused(f"{cid} has had no search check, and this run checks search first, before any "
                       f"answer run is paid for.", f"R measure --search; or, for an edit that changes only a guide or a "
                                       f"convention, which search cannot see, R reject it and open it again "
-                                      f"with --skip-search \"<why>\"")
+                                      f"with {END_SEARCH}")
     p = st.get("pending")
     if kind == "quality" and role == "candidate" and not oc and not p and confirm_due(st):
         confirm_gate(a, st, cid)
@@ -7104,6 +7104,10 @@ def next_steps(a, st: State, ph: dict) -> list[str]:
     return out + phase_steps(a, st, ph)
 
 
+# What ends the search phase on R candidate: the first makes it an answer candidate, the second is stored as why.
+END_SEARCH = ('--skip-search "<why an answer run decides it, not search>" --why "<why the search phase ends with '
+              'questions the first search did not find>"')
+
 # The kinds of edit, as a next step names the choice (propose_rules.KINDS_OF_EDIT).
 KIND_WORDS = "<" + "|".join(k["name"] for k in propose_rules.KINDS_OF_EDIT.values()) + ">"
 
@@ -7115,7 +7119,7 @@ def tried_words(tried: list[dict]) -> str:
         return ""
     named = ", ".join(f"{t['candidate']}" + (f" (a {t['kind']} edit)" if t["kind"] else "") for t in tried)
     return (f". Already tried for {'it' if len(tried) == 1 else 'them'} and dropped at the search check: {named}. "
-            f"Its notes say what it changed: try another way, or end the search phase with --why when none is left")
+            f"Its notes say what it changed: try another way, or end the search phase (R candidate {END_SEARCH}) when none is left")
 
 
 def phase_steps(a, st: State, ph: dict) -> list[str]:
@@ -7163,26 +7167,41 @@ def phase_steps(a, st: State, ph: dict) -> list[str]:
     waits = [] if right else [h for h in held_edits(a, st) if h["waits"]]
     targets = [] if right else list(dict.fromkeys([*diagnose_plan(a, st, n)["qids"],
                                                    *(q for h in waits for q in h["targets"])]))
+    # The search loop can only try again where a change was dropped, and held edits wait: the answer candidate first.
+    # The conductor ends the phase with it; nothing ends it here.
+    dropped = {q for s in (ph.get("account") or {}).get("steps") or [] if s["result"] == "dropped" for q in s["aims"]}
+    first = bool(phase == "search" and targets and held_due(a, st, waits) and ph["open"]
+                 and all(x["qid"] in dropped for x in ph["open"]))
     if targets:
         diag = undiagnosed_check(a, st)
-        if diag:
+        if diag and not first:
             out.append(f"{lead}diagnose check {diag}, once: {diagnose_words(a, st, diag)}")
             lead = "then "
-        # No --skip-search by default: the script decides whether search can see the edit, from its kind
-        # and whether the model's fields changed (propose_rules.search_reach). Only a describe, index or
-        # curate edit opened while the search phase is open has to say that search cannot see it.
+        # Only while the search phase is open does it carry --skip-search: every kind but define is a search
+        # candidate without it, whatever its --why. After, the script decides whether search can see the edit
+        # (propose_rules.search_reach).
         again = "; ".join(f"{h['id']} (aimed at {', '.join(h['targets'])})" + (
             f": git -C {shlex.quote(str(model_repo(a)))} apply {shlex.quote(str(f))}"
             if (f := held_patch(a, st, h["id"])) else "") for h in waits)
         again = again and (f". Make again in it each edit held for this phase that still looks right, by hand where "
                            f"its file no longer applies: {again}")
-        guide = (" (an edit that changes only a guide or a convention: --skip-search \"<why search cannot see "
-                 "it>\")" if phase == "search" else "")
-        out.append(f"{lead}one answer candidate, a target per failing question{stacked_words(ph.get('waiting') or [])}"
-                   f": R candidate{ended if searched else ''} --targets {','.join(targets)} --title \"<what the "
-                   f"edits do>\" --edit-kind {KIND_WORDS} (a define edit: --attested-by \"<who or what says "
-                   f"so>\"){guide}, edit, R measure (an edit that changed the model's fields is first sent the "
-                   f"searches already sent, with no answer run paid for), R measure, R check, R decide{again}")
+        kinds = {h["kind"] for h in waits}
+        kind = kinds.pop() if first and len(kinds) == 1 and "" not in kinds else KIND_WORDS
+        if first:
+            lead = (f"end the search phase: each question still open ({', '.join(x['qid'] for x in ph['open'])}) already "
+                    f"had a change tried and dropped, and {', '.join(h['id'] for h in waits)} wait for an answer run. ")
+        end_words = f" {END_SEARCH}" if ended else ""
+        attest = ' (a define edit: --attested-by "<who or what says so>")' if kind == KIND_WORDS else ""
+        step = (f"{lead}one answer candidate, a target per failing question{stacked_words(ph.get('waiting') or [])}"
+                f": R candidate --targets {','.join(targets)} --title \"<what the edits do>\" --edit-kind {kind}"
+                f"{end_words}{attest}, edit, R measure (an edit that changed the model's fields is first sent the "
+                f"searches already sent, with no answer run paid for), R measure, R check, R decide{again}")
+        if first and diag:
+            step += f". Diagnose check {diag} before it, once: {diagnose_words(a, st, diag)}"
+        if first:
+            out = [step, *(f"or {x.removeprefix('or ')}" for x in out)]
+        else:
+            out.append(step)
     elif ph.get("waiting"):
         out.append(f"{lead}no question is left to fix: the answer check of the edits kept at search alone "
                    f"({', '.join(ph['waiting'])}): R measure{ended}, R measure, R check, R decide")
@@ -7275,6 +7294,23 @@ def phase_gate(a, st: State, ph: dict) -> bool:
                                  f"for their own answer check ({ph['why']}).",
               "their answer check first: R measure, R measure, R check, R decide")
     return True
+
+
+def unused_why(a, edit_kind: str, gates: list[str]) -> None:
+    """A search candidate opened with `--why` while the search phase is open. The reason is for the gates it went
+    past. With none it would be dropped, and it was most likely meant to end the phase, which only an answer candidate
+    does: refused, with that command whole."""
+    if gates:
+        print("# the search phase stays open: your reason is stored for " + ", ".join(GATE_WORDS[g] for g in gates)
+              + f". Only an answer candidate ends the phase: {END_SEARCH}", file=sys.stderr)
+        return
+    q = shlex.quote
+    raise Refused("--why has nothing to go past: this is a search candidate, which needs no reason, and it does not "
+                  "end the search phase. Nothing is recorded.",
+                  f"to end the search phase with this edit: R candidate --targets {q(a.targets)} --title {q(a.title)}"
+                  + (f" --what {q(a.what)}" if a.what else "") + f" --edit-kind {edit_kind} --skip-search \"<why an "
+                  f"answer run decides it, not search>\" --why {q(why_given(a))}; to try it as a search change, the same "
+                  f"command with neither --skip-search nor --why")
 
 
 def confirm_gate(a, st: State, cid: str) -> None:
@@ -10336,8 +10372,11 @@ def cmd_candidate(a) -> int:
         # The judge check guards a paid answer check, so a candidate the
         # search check screens goes on without it; and it asks once a workflow
         # run: a reason stored on an earlier candidate still holds.
-        jc = None if not answers and ph["phase"] == "search" else judge_check_refusal(a, st)
-        if jc and jc[0] in gates_past(a, st):
+        # A --why given for mixed verdicts, as R show and optimize give it, is stored on each such candidate.
+        jc, screened = judge_check_refusal(a, st), not answers and ph["phase"] == "search"
+        if screened and not (jc and jc[0] == "judge_mixed" and why_given(a)):
+            jc = None
+        if jc and not screened and jc[0] in gates_past(a, st):
             print(f"# {GATE_WORDS[jc[0]]}: an earlier candidate of this workflow run went past it with a reason, "
                   f"which still holds. {jc[1]}", file=sys.stderr)
         elif jc:
@@ -10395,6 +10434,8 @@ def cmd_candidate(a) -> int:
                     raise Refused(f"a {edit_kind} edit: {r['said']}", r["fix"])
                 past_gate(a, r["check"], f"a {edit_kind} edit: {r['said']}", r["fix"])
                 gates.append(r["check"])
+        if why_given(a) and not answers and ph["phase"] == "search":
+            unused_why(a, edit_kind, gates)
     if kind == "quality" and (st.get("confirm") or (st.get("pending") or {}).get("confirm")):
         cf = st.get("confirm") or st.get("pending") or {}
         # A decided confirm check is over: nothing to say.
