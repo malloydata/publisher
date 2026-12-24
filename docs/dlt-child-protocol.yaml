@@ -57,7 +57,8 @@ info:
     - **Ranges.** With a boundary the span runs from the boundary less the lag to `asOf`: 8 equal ranges when the
       boundary is over 7 days old, else 1. With no boundary the ranges are cut from 2000-01-01, the first has `from:
       null` and the source is sent no start parameter (a start written inside a request, or sent under `rest_api`'s
-      `keyset`, reads 1970-01-01), so no older row is dropped; the source is sent no end parameter for the last either,
+      `keyset`, reads 1970-01-01), so no older row is dropped, except that a source sent that start leaves out rows
+      dated before it (under `keyset` with `unix` or `unix_ms`, its first instant too); the source is sent no end parameter for the last either,
       and the child drops rows at or past `asOf` itself. A source that can't be asked for an end is one range. A replace is one range with `from: null`. With no
       boundary, a pull of a `number` cursor whose source returned rows, every one of them more than a year after `asOf`,
       fails `type-mismatch`: the cursor is not in unix seconds. A preview of a cursor stream is one range, the 7 days up

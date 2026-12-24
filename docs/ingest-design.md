@@ -708,7 +708,8 @@ in `withheldFields` by reading their values, so a secret under a key this releas
 2. The interval runs from the boundary less the lag (the incremental's `lag`, days for a `date` cursor, else an hour),
    to `asOf`, half-open: 8 equal ranges when the boundary is over 7 days old, else 1. With no boundary the ranges are
    cut from 2000-01-01, and the first has no lower bound (`from: null`, and the start parameter is not sent, except
-   under `keyset`), so no older row is dropped. The last sends no end parameter either, and the child drops rows at or
+   under `keyset`), so no older row is dropped, except the rows an API leaves out when it is
+   sent that start ([Appendix L](#appendix-l-the-rest_api-source)). The last sends no end parameter either, and the child drops rows at or
    past `asOf` itself, so item 4 sees what the source holds. A source that can't be asked for an end is always 1 range.
    A bound written inside a request can't be left out, so it is filled in ([Appendix
    L](#appendix-l-the-rest_api-source)).
