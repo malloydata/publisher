@@ -435,6 +435,8 @@ export function canDegradeToLive(
        * warehouse, whatever the failure.
        */
       refusesLive?: boolean;
+      /** A connection edit during the run unbound a table the answer reads. */
+      unbound?: boolean;
    },
 ): answer is RoutedAnswer {
    if (
@@ -449,7 +451,7 @@ export function canDegradeToLive(
    // A stored table that no longer holds what the query reads (a column or
    // the table gone since the bind): the table is the incompatible one, and
    // live answers, on every leg.
-   if (isStoredSchemaError(error)) return true;
+   if (opts.unbound || isStoredSchemaError(error)) return true;
    if (!answer.answer.virtualMap) {
       return answer.answer.storeFailureFallback === "base";
    }

@@ -1936,6 +1936,15 @@ export class ModelServing {
          executionTime = performance.now() - ctx.startTime;
          if (answer.leg !== "live") tableSql = run.sql;
          answer = answeredWith(answer, readAddresses(routed, runRead));
+         // A connection edit while it ran unbound a table it read: the
+         // statement may have run on the connection as edited, so its rows
+         // are never the answer.
+         if (unboundSincePin(answer, args.pinned)) {
+            run.usage?.emit();
+            throw new Error(
+               "A connection edit unbound a stored table while a query read it",
+            );
+         }
       } catch (error) {
          // `freshnessFallback=live` marks the tier as an optimisation, not a
          // dependency, so a store failing UNDER a routed query degrades to
@@ -1956,23 +1965,35 @@ export class ModelServing {
          // closed, and have its package read and bind its tables again
          // (the drift handler's failed-read trigger).
          if (answer.leg !== "live" && isStoredSchemaError(error)) {
-            this.host.reportIncompatible([
-               ...new Set([
-                  ...(answer.answer.tablesRead ?? []).map(
-                     (b) => b.virtualHandle,
-                  ),
-                  ...answer.databaseRead,
-                  // A database rollup's own table, which `databaseRead`
-                  // records only after a run that succeeded.
-                  ...rollupTableIdsOf(answer.answer),
-               ]),
-            ]);
+            this.host.reportIncompatible(storedTablesOf(answer));
+         }
+         const refusesLive = this.answerRefusesLive(failed, args.pinned);
+         const unbound = unboundSincePin(failed, args.pinned);
+         if (
+            unbound &&
+            refusesLive &&
+            failed.leg !== "live" &&
+            !abortSignal?.aborted
+         ) {
+            this.throwUnserved(
+               ctx,
+               {
+                  sourceName:
+                     failed.answer.tablesRead?.[0]?.sourceName ??
+                     governed.compiledSource ??
+                     ctx.request.sourceName ??
+                     "unknown",
+                  code: "load-table-withdrawn",
+               },
+               args.pinned.asOf,
+            );
          }
          if (
             !canDegradeToLive(failed, error, {
                hasLiveRunnable: !!prepared.liveRunnable,
                aborted: !!abortSignal?.aborted,
-               refusesLive: this.answerRefusesLive(failed, args.pinned),
+               refusesLive,
+               unbound,
             })
          ) {
             this.failQuery(ctx, governed, answer, error);
@@ -1982,7 +2003,9 @@ export class ModelServing {
                ? "Storage-served query's DECIMAL arithmetic exceeded 38 digits; falling back to live"
                : isDestinationCatalogUnavailableError(error)
                  ? "Storage-served query found its destination catalog unavailable; falling back to live"
-                 : "Storage-served query failed at run time; falling back to live (freshnessFallback=live)",
+                 : unbound
+                   ? "A connection edit unbound a stored table while a query read it; falling back to live"
+                   : "Storage-served query failed at run time; falling back to live (freshnessFallback=live)",
             {
                modelPath: this.host.modelPath,
                code: isDestinationCatalogUnavailableError(error)
@@ -2842,6 +2865,35 @@ async function compiledQueryOf(
    return { query: compiled.query, modelDef: compiled.modelDef };
 }
 
+/** Every stored table a routed answer reads, by address. */
+function storedTablesOf(answer: Exclude<Answer, { leg: "live" }>): string[] {
+   return [
+      ...new Set([
+         ...(answer.answer.tablesRead ?? []).map((b) => b.virtualHandle),
+         ...answer.databaseRead,
+         // Every other table the answer is judged to read: a database
+         // rollup's own, which `databaseRead` records only after a run that
+         // succeeded, and one the served copy reaches only through a join.
+         ...judgedTableIdsOf(answer.answer),
+      ]),
+   ];
+}
+
+/** Whether a connection edit since the pin unbound a table `answer` reads. */
+function unboundSincePin(answer: Answer, pinned: Pinned): boolean {
+   if (answer.leg === "live") return false;
+   // A view's or keyed table's id is in `databaseRead` only after a run that
+   // succeeded, and this is asked of one that failed too.
+   const { viewTable, keyedTable } = answer.answer;
+   const own = [viewTable, keyedTable].flatMap((t) =>
+      t?.tableId === undefined ? [] : [t.tableId],
+   );
+   return (
+      pinned.snapshot.unboundSince?.([...storedTablesOf(answer), ...own]) ===
+      true
+   );
+}
+
 /**
  * A rollup answer's own stored table ids, as its leg names them for the
  * gate (`gateTablesRead`): its `freshness.fallback` governs a store failure
@@ -2852,7 +2904,13 @@ function rollupTableIdsOf(routed: {
    rollupMember?: string;
    gateTablesRead?: readonly object[];
 }): string[] {
-   if (routed.rollupMember === undefined) return [];
+   return routed.rollupMember === undefined ? [] : judgedTableIdsOf(routed);
+}
+
+/** The ids of the tables in `gateTablesRead`. */
+function judgedTableIdsOf(routed: {
+   gateTablesRead?: readonly object[];
+}): string[] {
    return (routed.gateTablesRead ?? []).flatMap((t) => {
       // The leg's table read carries the table's id as its handle.
       const id = (t as { virtualHandle?: unknown }).virtualHandle;

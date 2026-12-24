@@ -343,10 +343,10 @@ with `PUBLISHER_STORE_SCHEMA_MISMATCH`. Dropping one takes two releases:
    `compatibleWithPrior: true`, and take it out of `RETIRED_TABLES`.
 
 `entity_embeddings`, `entity_keyphrases` and `incremental_ledger` are at step 1: 0033 (0.28.3) empties them,
-and 0.31.0 drops them ([#2844](https://github.com/malloydata/publisher/issues/2844)). 0.28.3 is the first release
+and 0.32.0 drops them ([#2844](https://github.com/malloydata/publisher/issues/2844)). 0.28.3 is the first release
 with `RETIRED_TABLES`, so no release before it opens a store with the tables dropped.
 `catalog_nodes`, `catalog_edges` and `dimension_values` are at step 1 too: 0.29.0 stops writing them, 0035
-empties them, and 0.31.0 drops them ([#2850](https://github.com/malloydata/publisher/issues/2850)). 0.28.x
+empties them, and 0.32.0 drops them ([#2850](https://github.com/malloydata/publisher/issues/2850)). 0.28.x
 still writes them after a rollback, so 0.29.0 still deletes a package's rows from them while they exist, and
 no release before 0.29.0 opens a store with these dropped.
 
@@ -369,7 +369,7 @@ The embedded store's engine sets three limits worth knowing before writing the S
   (`retiredManifestPath` in `PackageRepository.ts`). Changing its default or nullability in N instead is
   a shape difference the release before refuses. `packages.metadata`, `packages.manifest_path`,
   `version_contracts.contracts_malloy`, `version_contracts.captured_at` and `versions.git_commit_sha` are retired in 0.29.0 and
-  dropped in 0.31.0 ([#2851](https://github.com/malloydata/publisher/issues/2851)).
+  dropped in 0.32.0 ([#2851](https://github.com/malloydata/publisher/issues/2851)).
 - On DuckDB 1.5.0 to 1.5.3 (duckdb/duckdb#23209) `ADD COLUMN IF NOT EXISTS … DEFAULT` on an existing
   fixed-width column overwrites every row with the default. Give an `IF NOT EXISTS` add no default; backfill
   with an `UPDATE` instead.

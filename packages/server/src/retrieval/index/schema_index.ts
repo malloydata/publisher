@@ -1,13 +1,14 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { noCredentialIn } from "../llm/credential_file";
+import { credentialDigest, noCredentialIn } from "../llm/credential_file";
 import type { EmbeddingModel } from "../llm/types";
 import lunr from "lunr";
 import { logger } from "../../logger";
 import { publicMessage } from "../../http_retry";
 import {
    embeddingBatchTimeoutMs,
+   embeddingCredential,
    EMBEDDING_QUERY_TIMEOUT_MS,
    MAX_BULK_EMBED_ROWS,
 } from "../llm/embedding_provider";
@@ -291,6 +292,11 @@ interface LexicalCacheEntry {
    fingerprint: string;
 }
 
+interface SchemaCooldown {
+   untilMs: number;
+   failedWith: string;
+}
+
 /**
  * search_database_schema's caches, in memory only, keyed by schema and
  * bounded by MAX_CACHED_SCHEMAS. The RetrievalRegistry holds the process's
@@ -311,8 +317,11 @@ export class SchemaIndexCaches {
     * rebuilds.
     */
    readonly lexical = new Map<string, LexicalCacheEntry>();
-   /** Until when a schema whose embedding failed ranks lexically. */
-   readonly cooldownUntilMs = new Map<string, number>();
+   /**
+    * Until when a schema whose embedding failed ranks lexically, and the
+    * credential (a digest) it failed under: under another, it is tried at once.
+    */
+   readonly cooldowns = new Map<string, SchemaCooldown>();
 }
 
 /** Read an entry and mark it most-recently-used (Map insertion order is the LRU). */
@@ -348,11 +357,11 @@ function storeCacheEntry(
  * grows this map: a persistently failing provider never reaches the success
  * path, so pruning there would let it add an entry per schema forever.
  */
-function pruneCooldowns(cooldownUntilMs: Map<string, number>): void {
-   if (cooldownUntilMs.size <= MAX_CACHED_SCHEMAS * 4) return;
+function pruneCooldowns(cooldowns: Map<string, SchemaCooldown>): void {
+   if (cooldowns.size <= MAX_CACHED_SCHEMAS * 4) return;
    const now = Date.now();
-   for (const [k, until] of cooldownUntilMs) {
-      if (until <= now) cooldownUntilMs.delete(k);
+   for (const [k, { untilMs }] of cooldowns) {
+      if (untilMs <= now) cooldowns.delete(k);
    }
 }
 
@@ -386,8 +395,17 @@ async function tryRankSemantically(args: {
       return null;
    }
 
-   const until = caches.cooldownUntilMs.get(cacheKey);
-   if (until !== undefined && Date.now() < until) return null;
+   // Read before anything is sent, so a key written while this call runs
+   // counts as a change.
+   const credential = credentialDigest(embeddingCredential());
+   const cooldown = caches.cooldowns.get(cacheKey);
+   if (
+      cooldown &&
+      Date.now() < cooldown.untilMs &&
+      cooldown.failedWith === credential
+   ) {
+      return null;
+   }
 
    const fingerprint = schemaFingerprint(tables);
    const providerKey = providerKeyFor(provider);
@@ -458,11 +476,11 @@ async function tryRankSemantically(args: {
       // No key in the credential file is not a provider failure: no request
       // was sent, and a key written next must be used at the next call.
       if (!noCredentialIn(error)) {
-         caches.cooldownUntilMs.set(
-            cacheKey,
-            Date.now() + PROVIDER_FAILURE_COOLDOWN_MS,
-         );
-         pruneCooldowns(caches.cooldownUntilMs);
+         caches.cooldowns.set(cacheKey, {
+            untilMs: Date.now() + PROVIDER_FAILURE_COOLDOWN_MS,
+            failedWith: credential,
+         });
+         pruneCooldowns(caches.cooldowns);
       }
       // The message can carry a provider body excerpt but never the API key,
       // which stays in the Authorization header.

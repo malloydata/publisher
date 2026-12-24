@@ -25,6 +25,7 @@
 import fs from "fs";
 
 import { logger } from "../../logger";
+import { canonicalJson, sha256Hex } from "../../service/address/digest";
 import { assertTestSeam } from "../../test_seam";
 
 /** What the file holds, once it parsed and has the right shape. */
@@ -268,6 +269,24 @@ export function credentialStatus(
    const key = apiKey ?? options.fallbackKey;
    if (!key && !options.keyless) return { state: "none", problem: "no-key" };
    return { state: "live", apiKey: key, baseUrl, headers };
+}
+
+/**
+ * A digest of what a call would send, for telling whether the credential
+ * changed since a call failed: a cool-down is waited out only under the
+ * credential that failed. It is of the content, not the file, so the same key
+ * written again is not a change. Keep it in memory only, never in a log. No
+ * file and no key both give the same fixed string.
+ */
+export function credentialDigest(status: CredentialStatus | undefined): string {
+   if (status?.state !== "live") return "no-credential";
+   return sha256Hex(
+      canonicalJson([
+         status.apiKey ?? null,
+         status.baseUrl ?? null,
+         status.headers,
+      ]),
+   );
 }
 
 /**

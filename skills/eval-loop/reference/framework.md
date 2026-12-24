@@ -5,8 +5,8 @@ which group the failure is in, and what kind of edit fixes it. Each role reads t
 `reference/roles.md` names for it.
 
 The tables are generated from the lists in the boxes' rules files (`scripts/framework_page.py`). Change a
-list in its rules file, then run `python3 scripts/framework_page.py --write`. `framework_page_test.py` fails
-while a table and its list differ. The text between the tables is written by hand. The history app reads
+list in its rules file, then run `python3 scripts/framework_page.py --write`; `framework_page_test.py` fails
+while the two differ. The text between the tables is written by hand. The history app reads
 the same words through its `rules.json` (`boxes/decide_rules.app_rules`).
 
 The examples use one simple store model: `orders`, `order_items` and `customers` sources, a `total_sales`
@@ -21,23 +21,23 @@ Every golden answers two questions before anything is scored.
 <!-- table: authorities -->
 | # | Authority | Example | Can raw data settle it? |
 |---|---|---|---|
-| T1 | The data | How many orders were placed in 2025? | Yes. Two independent derivations that agree are real verification. |
+| T1 | The data | How many orders were placed in 2025? | Yes. No word of the question needs a choice, so the data alone settles it. |
 | T2 | The model's definition | Revenue, where the model defines it | No. The definition is the truth. Raw data can only check the model for bugs. |
 | T3 | A business definition that is not in the model | "Summer is 4 June to 12 September". "A customer is someone we delivered to". | No. Someone has to attest it. It cannot be discovered from data. |
 | T4 | An attested value | "Sales were 100k in January" | No. The number is true and the logic behind it is unknown. An agent can guess the logic, but the guess is not verified until a person attests it or it is in the model. |
 | T5 | Nobody | "Who are our best customers?" | No. There is no single truth. |
 <!-- end table -->
 
-So a golden for "how many orders in 2025?" can be verified by two queries of the raw data that agree. A
+So a golden for "how many orders in 2025?" can be verified from the data alone. A
 golden for "summer sales" cannot: the summer dates come from a person or a document, and the golden says
 which. What verified takes, by authority (`verify_goldens.py --promote` asks `golden_rules.verified_blocker`):
 
 <!-- table: verified -->
 | Authority | Verified when |
 |---|---|
-| The data (`data`) | Two derivations on the raw data, by different routes, agree. |
-| The model's definition (`model_definition`) | A route on the model reproduces the value (golden_routes.py check), and the derivation on the raw data agrees with it. The raw data only checks the model for bugs. |
-| A business definition that is not in the model (`business_definition`) | Every definition it rests on that the model lacks is attested (a convention that names who or which document, and when), and two derivations on the raw data under that definition agree. |
+| The data (`data`) | A query gives the value, on a model a person let in or on the raw data, and an agent that did not write the golden confirms it. |
+| The model's definition (`model_definition`) | A query on a model a person let in gives the value, and an agent that did not write the golden confirms it. No raw data query is needed. |
+| A business definition that is not in the model (`business_definition`) | Every definition it rests on that the model lacks is attested (a convention that names who or which document, and when). Then as for the data. |
 | An attested value (`attested_value`) | A person attests the value: --promote --attest '<who, when, how>'. The logic behind it is not checked. |
 | Nobody (`nobody`) | Its rubric states the readings it accepts, each with its value, or leaves the answer to the policy for an unclear question. |
 <!-- end table -->
@@ -91,8 +91,8 @@ route, and no route check or search status reads it. `golden_routes.py check` ru
 
 When every route of a question runs and none gives the value, the model and the raw data disagree. The
 question needs review (`disagreed`), both values are kept, and it is not scored until someone says which is
-right and why (`golden_routes.py resolve`). After a model change, `golden_routes.py rerun` runs every
-stored route on the new version:
+right and why (`golden_routes.py resolve`). After a golden's repair or
+a model change, `golden_routes.py rerun` runs the stored routes again:
 
 <!-- table: after_change -->
 | What happens | When |
@@ -137,9 +137,8 @@ A question is unclear when nobody defines its term (T5) or the model states no d
 | `ask` | Do not answer, and ask |
 <!-- end table -->
 
-A set that states no policy gets the default, and the loop prints a note saying so. For example, under the
-default, a right answer to "who are our best customers?" picks a reading ("by total spend") and says it
-picked one. A confident list with no word on what "best" meant is wrong.
+A set that states no policy gets the default, and the loop says so. Under the default, a right answer to "who are our best customers?" picks a reading ("by total spend") and says so.
+A confident list with no word on what "best" meant is wrong.
 
 ### Who signs off
 
@@ -155,13 +154,13 @@ person who turned it on (`golden_rules.signoff`; anything else is a person). A r
 | A review agent that a person turned on | A repair of a golden; A value repair whose derivations agree, where the data or the model is the authority | Attest a business definition; Attest a value; Approve a define edit with no attested source; Change the set's policy for an unclear question; Change who signs off |
 <!-- end table -->
 
-What a change is decides who signs it. `R repair` names the change (`golden_rules.repair_act`) and
-`R review --signer` records who signed:
+What a change is (`golden_rules.repair_act`) decides who signs it, and `R review --signer` records who did:
 
 <!-- table: repair_acts -->
 | What changed in the golden | Who signs it |
 |---|---|
 | A rename the model made: the golden names the same fields by their new names | Nobody: it is applied at once |
+| A term nobody defined that the merged model now does: the value is the field's | Nobody: it is applied at once |
 | A repair of a golden | A person, or the review agent when a person turned it on |
 | A value repair whose derivations agree, where the data or the model is the authority | A person, or the review agent when a person turned it on |
 | A new value where a person or a document is the authority | A person, always |
@@ -169,15 +168,14 @@ What a change is decides who signs it. `R repair` names the change (`golden_rule
 | A change to the policy for an unclear question | A person, always |
 <!-- end table -->
 
-A rename is checked by a script before it is applied: the old field is gone from the served model and the new
-one is there. A question whose golden changed is set aside for the rest of the run whoever signs, except
-after a rename. An edit is refused once this setting differs from what the run pinned
+A script checks what nobody signs: a rename's old field is gone and its new one served; a term now defined
+has a new field, on a merged model. When it cannot tell, a person signs. Any other
+question whose golden changed is set aside for the run. An edit is refused once this setting differs from what the run pinned
 (`propose_rules.signoff_changed`).
 
 ## Where to look for a failure, cheapest first
 
-A transcript of the agent's reasoning can explain a failure, but the query log is what shows it. Read the
-log first.
+A transcript can explain a failure, but the query log shows it. Read the log first.
 
 <!-- table: evidence -->
 | # | Where | How | What it catches | Cost |
@@ -189,13 +187,13 @@ log first.
 <!-- end table -->
 
 For example: the answer to "how many customers?" is 974 and the golden is 1,000. The query log shows
-`customer_count` queried through `order_items`, not on `customers`. That settles it before any transcript
-is read: the right field from the wrong source (X15).
+`customer_count` queried through `order_items`, not on `customers`: the right field from the wrong
+source (X15).
 
 ## The failure groups
 
-Each group is a set of the cause codes the diagnosing agent already uses (the eval-diagnose skill). Being
-right on some tries and wrong on others is not a group: it is a symptom, and its cause is one of these.
+Each group is a set of the eval-diagnose skill's cause codes. Being right on some tries and wrong on others
+is a symptom, and its cause is one of these.
 
 <!-- table: groups -->
 | # | Failure | Evidence that shows it | Usual owner | Usual fix | Example |
@@ -263,7 +261,7 @@ wrong, put a rule in the source, make values searchable) is in the malloy-modeli
 |---|---|---|---|---|
 | K1 | Describe | Says what exists, in more or better words | No | The search check |
 | K2 | Structure | Builds from defined pieces: a measure over existing fields, a rule moved into a source | No, unless the rule itself is new | The package compiles. The searches already sent reach a field it added, checked before its answer run is paid for |
-| K3 | Define | Adds business meaning: a definition, or the default among similar terms | Yes. With none the edit states why it goes ahead, and is flagged to a person. | The source is recorded with the edit. The searches already sent reach a field it added, checked before its answer run is paid for |
+| K3 | Define | Adds business meaning: a definition, or the default among similar terms | Yes. With none it is flagged to a person; unattended, only a set convention on that term. | The source is recorded with the edit. The searches already sent reach a field it added, checked before its answer run is paid for |
 | K4 | Curate | Removes a wrong route from reach: a private field, a source the package does not publish | Lightly: "always wrong" is a business claim | The whole package still compiles, and the queries people really ran still work (the latency loop's workload). Every report of the package still loads its tiles, and every model file a data app queries is still queryable |
 | K5 | Index | Makes a field's values searchable | No | The search check |
 <!-- end table -->
@@ -272,8 +270,7 @@ A default goes in the field's description in the model, not only in the package'
 means `net_revenue`" goes on `net_revenue` and `total_sales`, and it is a define edit, so it names where the
 business said so (the question list, a person, a document).
 
-Every edit states its kind when its candidate is opened (`R candidate --edit-kind`, or `editKind` in an
-improver's reply), and it is kept with the candidate. An agent makes the edit. A script only checks it
+Every edit states its kind when its candidate is opened (`R candidate --edit-kind`), and it is kept with the candidate. An agent makes the edit. A script only checks it
 afterwards, before it is measured and again before it is decided (`propose_rules.edit_refusals`):
 
 <!-- table: edit_checks -->
@@ -305,7 +302,7 @@ failures.
 | O4 | Wrong | The value does not match, a forbidden field was used, or an unclear question is handled against the policy | Wrong, with a tag for how. |
 <!-- end table -->
 
-A wrong answer carries one tag for how it was wrong:
+A wrong one has one tag:
 
 <!-- table: tags -->
 | Tag on a wrong answer |
@@ -314,6 +311,7 @@ A wrong answer carries one tag for how it was wrong:
 | Another population |
 | A required statement left out |
 | Just outside the tolerance |
+| No answer was written |
 <!-- end table -->
 
 ### What search did for one try
@@ -339,8 +337,10 @@ fields (`score_rules.search_outcome`):
 The number is in questions, and it is said in one sentence: "The first search put everything a right answer
 reads on one source for N of M questions (K on the first source returned). A more needed a second search,
 B a listing, C never got it. D questions have no field to search for." M leaves out the questions with no
-route. When a try that never got a field read its name in a description or a package guide that came back,
-the sentence says how many did. The number says how much work search saves the agent, not how many answers are right.
+route. It also says how many tries that never got a field read its name in a description or a package
+guide. The number is how much work search saves, not how many answers are right.
+
+`boxes.md` has the two other counts.
 
 A question has several routes: the golden agent's, and the source and fields a right answer's final query
 read. A try the judges called right is also read by its own final query's fields, so it reads "never" only
@@ -351,13 +351,13 @@ A question that needed a listing is the signal of a search failure worth fixing.
 how the searches were ranked (lexical or embeddings), and two numbers ranked differently are never compared.
 
 The search check sends each stored try's calls again, each under its own scope, on the edited model, and
-reads the same measure. So it says, with no answer run paid for, what an answer run on that model would read if the agent
-searched the same way. It waits until the server ranks a search, and a check with a call that errored is
+reads the same measure: what an answer run on that model would read if the agent searched the same way,
+with none paid for. It waits until the server ranks a search, and a check with a call that errored is
 not compared. A change is kept there when a question's search outcome got better and no
 question's got worse, whether or not it aimed at the ones that changed.
 
-Diagnose names one cause for each field a first search lacked (`diagnose_rules.search_cause`).
-The model owns each but one:
+Diagnose names one cause for each field a first search lacked (`diagnose_rules.search_cause`), and one
+for a stored value. The model owns each but one:
 
 <!-- table: search_causes -->
 | Cause | In words | Edits |
@@ -372,6 +372,7 @@ The model owns each but one:
 | `never_asked` | No search asked for it | structure, describe |
 | `no_trace` | It was searched for and did not come back; the check holds no trace of why | describe, index |
 | `copy_gives_another_answer` | It came back only on a copy of its source that gives another answer | curate, describe |
+| `value_not_returned` | The field came back, and the stored value a right answer filters on did not | index |
 <!-- end table -->
 
 ### A question's series of tries
@@ -392,13 +393,12 @@ then right are not the same as three that came out right by another route twice 
 ### Whether a fix holds beyond its question
 
 A sibling question shares a pattern with the fixed one and sits in another family ("gross spend" and "net
-spend"). It is asked at the run's final check for the terms a define or structure edit touched. A failed
-sibling is reported as "overfit" with the change. A set with no sibling says "not checked for overfit". This is
-a note in the run's report, never a rule: no run is invalid for lacking a sibling.
+spend"). It is asked at the run's final check for the terms a define or structure edit touched. The report
+notes a failed one as "overfit", and a set with none as "not checked for overfit". It is never a rule.
 
 ## Which box owns what
 
-Each list above has one home, in the rules file of the box that owns it. References go one way: the eval
+Each list above has one home: the rules file of its box. References go one way: the eval
 skills point at the modelling skills, never the reverse.
 
 <!-- table: boxes -->

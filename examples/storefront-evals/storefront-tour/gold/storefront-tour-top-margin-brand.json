@@ -18,5 +18,314 @@
   "note": "0.5021976966213827 vs 0.5021976966213827"
  },
  "derivedAt": "2026-09-21",
- "truthPackage": "storefront-tour-truth"
+ "truthPackage": "storefront-tour-truth",
+ "confirmation": {
+  "at": "2026-12-23T07:18:53Z",
+  "goldenSha": "07127cdf7f26d455",
+  "model": "e21b3803bc01250e973bc8d626670eaec82175562051e44dff5e5218035db575",
+  "query": "run: order_items -> { group_by: brand aggregate: margin_rate order_by: margin_rate desc limit: 1 }",
+  "costUsd": 0.33767020000000003,
+  "verdict": "confirmed",
+  "why": "The query uses the model's own margin_rate (total margin over revenue) by brand, and Harbor leads at 50.2% on 1,965 lines and about $145K of revenue, ahead of Loft at 48.4%. No nulls, unmatched products, duplicate keys or brand spelling variants distort it, and Harbor still leads when returned and cancelled lines are excluded or when line-level rates are averaged.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: order_items -> { group_by: brand aggregate: margin_rate, total_sales, total_margin, n is count(), ids is count(id), prods is count(product_id), null_cost is count() {where: products.cost is null}, null_price is count() {where: sale_price is null}, no_product is count() {where: products.product_id is null}, bad_price is count() {where: sale_price <= 0 or products.cost <= 0} order_by: margin_rate desc }",
+    "shows": "All 12 brands ranked with their denominators: Harbor's 72,918.98 margin over 145,199.75 sales is 0.5022, Loft is next at 0.4843, line ids are unique, and there are no null costs or prices, unmatched products or non-positive prices.",
+    "rows": [
+     {
+      "brand": "Harbor",
+      "margin_rate": 0.5021976966213827,
+      "total_sales": 145199.7500000001,
+      "total_margin": 72918.98000000065,
+      "n": 1965,
+      "ids": 1965,
+      "prods": 16,
+      "null_cost": 0,
+      "null_price": 0,
+      "no_product": 0,
+      "bad_price": 0
+     },
+     {
+      "brand": "Loft",
+      "margin_rate": 0.48428590451562875,
+      "total_sales": 221761.72999999882,
+      "total_margin": 107396.08000000007,
+      "n": 2438,
+      "ids": 2438,
+      "prods": 19,
+      "null_cost": 0,
+      "null_price": 0,
+      "no_product": 0,
+      "bad_price": 0
+     },
+     {
+      "brand": "Meridian",
+      "margin_rate": 0.47950750471537323,
+      "total_sales": 193722.87000000017,
+      "total_margin": 92891.57000000072,
+      "n": 2418,
+      "ids": 2418,
+      "prods": 19,
+      "null_cost": 0,
+      "null_price": 0,
+      "no_product": 0,
+      "bad_price": 0
+     },
+     {
+      "brand": "Aurora",
+      "margin_rate": 0.4771551614821823,
+      "total_sales": 220019.94000000163,
+      "total_margin": 104983.65000000084,
+      "n": 2018,
+      "ids": 2018,
+      "prods": 16,
+      "null_cost": 0,
+      "null_price": 0,
+      "no_product": 0,
+      "bad_price": 0
+     },
+     {
+      "brand": "Nomad",
+      "margin_rate": 0.47685621632398,
+      "total_sales": 158094.72000000166,
+      "total_margin": 75388.44999999984,
+      "n": 1965,
+      "ids": 1965,
+      "prods": 15,
+      "null_cost": 0,
+      "null_price": 0,
+      "no_product": 0,
+      "bad_price": 0
+     },
+     {
+      "brand": "Drift",
+      "margin_rate": 0.4742069951592359,
+      "total_sales": 221372.23000000007,
+      "total_margin": 104976.2599999993,
+      "n": 3082,
+      "ids": 3082,
+      "prods": 24,
+      "null_cost": 0,
+      "null_price": 0,
+      "no_product": 0,
+      "bad_price": 0
+     },
+     {
+      "brand": "Alpine",
+      "margin_rate": 0.4700071056543718,
+      "total_sales": 148445.15999999992,
+      "total_margin": 69770.28000000009,
+      "n": 1993,
+      "ids": 1993,
+      "prods": 16,
+      "null_cost": 0,
+      "null_price": 0,
+      "no_product": 0,
+      "bad_price": 0
+     },
+     {
+      "brand": "Cobalt",
+      "margin_rate": 0.468961782369878,
+      "total_sales": 218961.50999999922,
+      "total_margin": 102684.5799999995,
+      "n": 3011,
+      "ids": 3011,
+      "prods": 24,
+      "null_cost": 0,
+      "null_price": 0,
+      "no_product": 0,
+      "bad_price": 0
+     },
+     {
+      "brand": "Vertex",
+      "margin_rate": 0.4686143046088113,
+      "total_sales": 127776.99999999935,
+      "total_margin": 59878.12999999978,
+      "n": 1883,
+      "ids": 1883,
+      "prods": 15,
+      "null_cost": 0,
+      "null_price": 0,
+      "no_product": 0,
+      "bad_price": 0
+     },
+     {
+      "brand": "Summit",
+      "margin_rate": 0.4670018351611179,
+      "total_sales": 191879.61000000013,
+      "total_margin": 89608.12999999964,
+      "n": 1533,
+      "ids": 1533,
+      "prods": 12,
+      "null_cost": 0,
+      "null_price": 0,
+      "no_product": 0,
+      "bad_price": 0
+     },
+     {
+      "brand": "Cedar",
+      "margin_rate": 0.4520366507318895,
+      "total_sales": 174919.29000000027,
+      "total_margin": 79069.93000000021,
+      "n": 2059,
+      "ids": 2059,
+      "prods": 16,
+      "null_cost": 0,
+      "null_price": 0,
+      "no_product": 0,
+      "bad_price": 0
+     },
+     {
+      "brand": "Willow",
+      "margin_rate": 0.43601428808947146,
+      "total_sales": 76024.15999999987,
+      "total_margin": 33147.62000000002,
+      "n": 991,
+      "ids": 991,
+      "prods": 8,
+      "null_cost": 0,
+      "null_price": 0,
+      "no_product": 0,
+      "bad_price": 0
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: products -> { aggregate: n is count(), row_total is sum(1), ids is count(product_id), brands is count(brand), null_brand is count() {where: brand is null}, lower_brands is count(lower(trim(brand))), min_cost is cost.min(), max_cost is cost.max() }",
+    "shows": "The products table has 200 rows and 200 distinct product ids, so the join does not repeat lines, and its 12 brands stay 12 after trimming and lowercasing, with none null.",
+    "rows": [
+     {
+      "n": 200,
+      "row_total": 200,
+      "ids": 200,
+      "brands": 12,
+      "null_brand": 0,
+      "lower_brands": 12,
+      "min_cost": 6.69,
+      "max_cost": 152.76
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: order_items -> { group_by: brand aggregate: kept_rate is margin_rate {where: status != \"Returned\" and status != \"Cancelled\"}, line_avg_rate is avg(gross_margin/nullif(sale_price,0)) order_by: kept_rate desc }",
+    "shows": "Harbor stays first with returned and cancelled lines excluded (0.5022 against Loft's 0.4842) and when per-line margin rates are averaged (0.5032 against 0.4844).",
+    "rows": [
+     {
+      "brand": "Harbor",
+      "kept_rate": 0.5021788074136786,
+      "line_avg_rate": 0.5031514143783544
+     },
+     {
+      "brand": "Loft",
+      "kept_rate": 0.48421970019793137,
+      "line_avg_rate": 0.4843882887895853
+     },
+     {
+      "brand": "Meridian",
+      "kept_rate": 0.4795203819303294,
+      "line_avg_rate": 0.4785537116473192
+     },
+     {
+      "brand": "Aurora",
+      "kept_rate": 0.4773965912416759,
+      "line_avg_rate": 0.483748736455203
+     },
+     {
+      "brand": "Nomad",
+      "kept_rate": 0.4771784437387092,
+      "line_avg_rate": 0.4826421205872077
+     },
+     {
+      "brand": "Drift",
+      "kept_rate": 0.47330953681207594,
+      "line_avg_rate": 0.47304808267320003
+     },
+     {
+      "brand": "Alpine",
+      "kept_rate": 0.4701970930381193,
+      "line_avg_rate": 0.48172774773014193
+     },
+     {
+      "brand": "Vertex",
+      "kept_rate": 0.4691754342196957,
+      "line_avg_rate": 0.4569161224736406
+     },
+     {
+      "brand": "Cobalt",
+      "kept_rate": 0.4689236190131803,
+      "line_avg_rate": 0.46798380951100343
+     },
+     {
+      "brand": "Summit",
+      "kept_rate": 0.4657443230920898,
+      "line_avg_rate": 0.4645619144534982
+     },
+     {
+      "brand": "Cedar",
+      "kept_rate": 0.4519709902560716,
+      "line_avg_rate": 0.4604069249496527
+     },
+     {
+      "brand": "Willow",
+      "kept_rate": 0.43596610154521587,
+      "line_avg_rate": 0.437816970901669
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: order_items -> { group_by: status aggregate: n is count(), total_sales, margin_rate, first_at is min(created_at), last_at is max(created_at) }",
+    "shows": "The data covers 2023-01-01 to 2025-12-31 in five statuses, and returned and cancelled lines have margin rates close to the others, so including them does not skew the result.",
+    "rows": [
+     {
+      "status": "Complete",
+      "n": 16326,
+      "total_sales": 1348889.9400000214,
+      "margin_rate": 0.47335596557268145,
+      "first_at": "2023-01-01T00:00:00.000Z",
+      "last_at": "2025-12-31T00:00:00.000Z"
+     },
+     {
+      "status": "Shipped",
+      "n": 3884,
+      "total_sales": 323029.2299999992,
+      "margin_rate": 0.4725241427842314,
+      "first_at": "2023-01-04T00:00:00.000Z",
+      "last_at": "2025-12-31T00:00:00.000Z"
+     },
+     {
+      "status": "Processing",
+      "n": 2828,
+      "total_sales": 233737.99000000005,
+      "margin_rate": 0.47181889430982127,
+      "first_at": "2023-01-05T00:00:00.000Z",
+      "last_at": "2025-12-31T00:00:00.000Z"
+     },
+     {
+      "status": "Returned",
+      "n": 1257,
+      "total_sales": 104947.3300000001,
+      "margin_rate": 0.47623317334514403,
+      "first_at": "2023-01-02T00:00:00.000Z",
+      "last_at": "2025-10-31T00:00:00.000Z"
+     },
+     {
+      "status": "Cancelled",
+      "n": 1061,
+      "total_sales": 87573.48,
+      "margin_rate": 0.4716958832742517,
+      "first_at": "2023-01-04T00:00:00.000Z",
+      "last_at": "2025-12-31T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

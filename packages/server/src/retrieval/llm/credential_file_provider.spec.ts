@@ -28,6 +28,7 @@ import {
    _clearCredentialFileCacheForTests,
    NoCredentialError,
 } from "./credential_file";
+import { ProviderCooldownError } from "./cooldown";
 import { createChatModel, createEmbeddingModel } from "./registry";
 import type {
    EmbeddingSettings,
@@ -130,6 +131,36 @@ const llmSettings = (): LlmSettings => ({
    maxCallsPerSync: 10,
    maxCallsPerRequest: 10,
    credentialFile: file,
+});
+
+describe("the chat model's cooldown over a credential file", () => {
+   const ask = (chat: ReturnType<typeof createChatModel>) =>
+      chat.complete({ prompt: "p" }).catch((e: unknown) => e);
+
+   it("holds under the credential that failed, and not under a replaced one", async () => {
+      writeCredential({ baseUrl: `${base}/v1`, apiKey: "over-quota" });
+      failWith = { status: 429, body: "{}" };
+      const chat = createChatModel(llmSettings(), { retry: NO_RETRY });
+      for (let i = 0; i < 3; i++) await ask(chat);
+      expect(seen).toHaveLength(3);
+      // The same key, written again: still refused, nothing sent.
+      writeCredential({ apiKey: "over-quota", baseUrl: `${base}/v1` });
+      expect(await ask(chat)).toBeInstanceOf(ProviderCooldownError);
+      expect(seen).toHaveLength(3);
+
+      // A new key is tried at once, and gets its own three failures.
+      writeCredential({ baseUrl: `${base}/v1`, apiKey: "key-two" });
+      for (let i = 0; i < 3; i++) {
+         expect(await ask(chat)).not.toBeInstanceOf(ProviderCooldownError);
+      }
+      expect(seen).toHaveLength(6);
+      expect(await ask(chat)).toBeInstanceOf(ProviderCooldownError);
+
+      failWith = undefined;
+      writeCredential({ baseUrl: `${base}/v1`, apiKey: "key-three" });
+      expect(await ask(chat)).toMatchObject({ text: "hello" });
+      expect(seen.at(-1)?.headers.authorization).toBe("Bearer key-three");
+   });
 });
 
 describe("an embedding model over a credential file", () => {

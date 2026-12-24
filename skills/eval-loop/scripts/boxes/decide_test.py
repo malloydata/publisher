@@ -64,6 +64,16 @@ class TheSearchRule(unittest.TestCase):
         self.assertEqual((down.result, down.lost), ("dropped", ["h2"]))
         self.assertEqual(down.reason, "dropped: 1 question(s) got a worse search outcome: 1 held out; items lost (1): 1 held out")
 
+    def test_every_condition_that_lists_items_counts_a_held_out_one(self):
+        c = comparison([("w", "found", 1.0), ("h1", "found", 1.0)], [("w", "lost", 0.0), ("h1", "lost", 0.0)])
+        one_side = dataclasses.replace(c, items=[{**i, "moved": "undecided"} for i in c.items])
+        for cond, got in (({"check": "no_move", "from": ["found"], "to": ["lost"]}, c),
+                          ({"check": "no_status", "statuses": ["lost"]}, c), ({"check": "all_judged"}, one_side)):
+            with self.subTest(cond["check"]):
+                said = decide.evaluate(cond, got, [], None, {"h1"})[1]
+                self.assertIn("w and 1 held out", said)
+                self.assertNotIn("h1", said)
+
     def test_each_better_search_outcome_is_an_improvement(self):
         worst_first = ["never", "listing", "later_search", "first_search"]
         for was, now in zip(worst_first, worst_first[1:]):
@@ -97,6 +107,17 @@ class TheSearchRule(unittest.TestCase):
         d = decided([("spend", "never", 0.0), ("net", "never", 0.0)], [("spend", "later_search", 2 / 3), ("net", "never", 0.0)],
                     ["spend", "net"])
         self.assertEqual(d.result, "kept")
+
+    def test_a_status_the_instrument_does_not_know_is_refused_never_read_as_no_change(self):
+        """A question that got worse, under a status from another version, was "the same", so the edit was kept."""
+        rule = {**decide.SEARCH_RULE, "conditions": [{"name": "aimed", "check": "aimed_scores"}]}
+        c = comparison([("a", "listing", 1 / 3), ("b", "first_search", 1.0)],
+                       [("a", "first_search", 1.0), ("b", "never", 0.0)])
+        for side in ("base_status", "candidate_status"):
+            with self.subTest(side):
+                odd = dataclasses.replace(c, items=[c.items[0], {**c.items[1], side: "found_somehow"}])
+                with self.assertRaisesRegex(ValueError, f"Refused: b has {side} 'found_somehow'.*\\nFix: "):
+                    decide.decide(odd, rule, ["a", "b"], "cd-1")
 
     def test_with_no_question_named_the_same_rule_holds(self):
         items = [("a", "listing", 1 / 3)]

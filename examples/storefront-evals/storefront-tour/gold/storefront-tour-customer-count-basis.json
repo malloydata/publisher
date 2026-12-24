@@ -17,5 +17,156 @@
   "note": "943 both ways; model can produce 974 or 1,000, neither is 943"
  },
  "derivedAt": "2026-09-22",
- "truthPackage": "storefront-tour-truth"
+ "truthPackage": "storefront-tour-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:14:09Z",
+  "model": "e21b3803bc01250e973bc8d626670eaec82175562051e44dff5e5218035db575",
+  "toldSha": "5b36ed849537bf1b",
+  "query": "run: order_items -> { where: status = 'Complete' aggregate: delivered_customers is customer_count }",
+  "costUsd": 0.22535199999999997,
+  "verdict": "confirmed",
+  "why": "The stated definition counts customers with a delivered order, and 'Complete' is the only status that fits, since Processing, Shipped, Cancelled and Returned are stored separately. Exactly 943 distinct customers have at least one Complete order, with no orphans, duplicate keys or mixed-status orders distorting the count.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: order_items -> { group_by: status aggregate: n is count(), c is count(customer_id), j is customer_count, orphan is count() {where: customers.customer_id is null}, orders is count(order_id) }",
+    "shows": "The five statuses each have one spelling, and for Complete both the distinct customer_id count on the fact table and the joined customer_count are 943, with no orphan rows.",
+    "rows": [
+     {
+      "status": "Complete",
+      "n": 16326,
+      "c": 943,
+      "j": 943,
+      "orphan": 0,
+      "orders": 7035
+     },
+     {
+      "status": "Shipped",
+      "n": 3884,
+      "c": 695,
+      "j": 695,
+      "orphan": 0,
+      "orders": 1707
+     },
+     {
+      "status": "Processing",
+      "n": 2828,
+      "c": 602,
+      "j": 602,
+      "orphan": 0,
+      "orders": 1261
+     },
+     {
+      "status": "Returned",
+      "n": 1257,
+      "c": 377,
+      "j": 377,
+      "orphan": 0,
+      "orders": 545
+     },
+     {
+      "status": "Cancelled",
+      "n": 1061,
+      "c": 328,
+      "j": 328,
+      "orphan": 0,
+      "orders": 452
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: order_items -> { group_by: order_id aggregate: customers_n is count(customer_id), statuses is count(status), complete is count() {where: status = \"Complete\"}, n is count() } -> { group_by: statuses, customers_n, has_complete is complete > 0 aggregate: orders is count(), lines is n.sum() }",
+    "shows": "Every order has exactly one status and one customer, so filtering lines on Complete is the same as filtering whole orders.",
+    "rows": [
+     {
+      "statuses": 1,
+      "customers_n": 1,
+      "has_complete": true,
+      "orders": 7035,
+      "lines": 16326
+     },
+     {
+      "statuses": 1,
+      "customers_n": 1,
+      "has_complete": false,
+      "orders": 3965,
+      "lines": 9030
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: customers -> { aggregate: n is count(), ids is count(customer_id), people is count(concat(full_name, \"|\", city, \"|\", state, \"|\", signup_date::string)), names is count(full_name) }",
+    "shows": "The customers table has 1000 rows, 1000 distinct ids and 1000 distinct name/city/state/signup combinations, so no customer appears to be counted twice.",
+    "rows": [
+     {
+      "n": 1000,
+      "ids": 1000,
+      "people": 1000,
+      "names": 769
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: order_items -> { group_by: customer_id aggregate: complete is count() {where: status = \"Complete\"}, shipped is count() {where: status = \"Shipped\"}, proc is count() {where: status = \"Processing\"} } -> { group_by: has_complete is complete > 0, has_shipped is shipped > 0, has_processing is proc > 0 aggregate: customers_n is count() }",
+    "shows": "Grouping by customer first, those with a Complete order add up to 486+192+161+104 = 943, and the other 31 customers with orders have none.",
+    "rows": [
+     {
+      "has_complete": true,
+      "has_shipped": true,
+      "has_processing": true,
+      "customers_n": 486
+     },
+     {
+      "has_complete": true,
+      "has_shipped": true,
+      "has_processing": false,
+      "customers_n": 192
+     },
+     {
+      "has_complete": true,
+      "has_shipped": false,
+      "has_processing": false,
+      "customers_n": 161
+     },
+     {
+      "has_complete": true,
+      "has_shipped": false,
+      "has_processing": true,
+      "customers_n": 104
+     },
+     {
+      "has_complete": false,
+      "has_shipped": true,
+      "has_processing": false,
+      "customers_n": 11
+     },
+     {
+      "has_complete": false,
+      "has_shipped": false,
+      "has_processing": false,
+      "customers_n": 8
+     },
+     {
+      "has_complete": false,
+      "has_shipped": true,
+      "has_processing": true,
+      "customers_n": 6
+     },
+     {
+      "has_complete": false,
+      "has_shipped": false,
+      "has_processing": true,
+      "customers_n": 6
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 4
+ }
 }

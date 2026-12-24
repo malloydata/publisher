@@ -382,11 +382,26 @@ def model_state(publisher: str, environment: str, package: str, version: str | N
                and (version is None or e.get("versionId") in (None, version))]
     stale = [e for e in entries if e.get("stale")]
     out: dict[str, Any] = {"read": True, "stale": bool(stale)}
+    if isinstance(got, dict) and got.get("bootId"):
+        out["bootId"] = got["bootId"]
     if stale:
         e = stale[0]
         out.update({"message": str(e.get("message") or ""), "transient": bool(e.get("transient")),
                     "failedAt": e.get("failedAt"), "codes": e.get("codes") or []})
     return out
+
+
+def other_server(publisher: str, was: str | None, now: str | None) -> str | None:
+    """Why a run stops when the server's `bootId` (GET /api/v0/status, one per start) is not the one it had
+    when the run began, or None. Two servers can listen on one port, one on every address and one on
+    127.0.0.1, and which answers can change between requests. None too when either is unknown: an older
+    server names no `bootId`."""
+    if not was or not now or was == now:
+        return None
+    return (f"another server answered at {publisher}: it began as bootId {was} and now says {now}. Either a "
+            f"second server listens on that port or this one was restarted, so some answers may be from another "
+            f"model. Nothing of this run is recorded as a result. Fix: `lsof -nP -iTCP:<port> -sTCP:LISTEN` "
+            f"lists who listens; leave one, then run again")
 
 
 def stale_refusal(publisher: str, environment: str, package: str, st: dict[str, Any],
@@ -526,9 +541,9 @@ PIN_KEYS = ("runId", "started", "environment", "package", "modelPath",
 
 
 def served_pins(publisher: str | None, environment: str | None, package: str | None,
-                model_file: pathlib.Path | None = None) -> dict[str, Any]:
+                model: bytes | None = None) -> dict[str, Any]:
     """packageSha and servedRevision as the server states them, and modelSha,
-    the hash of the served model file's bytes when the file is known. Each is
+    the hash of the served model file's bytes (`model`) when they are known. Each is
     None when it cannot be read; never raises."""
     out: dict[str, Any] = {"packageSha": None, "servedRevision": None, "modelSha": None}
     if publisher and environment and package:
@@ -539,11 +554,8 @@ def served_pins(publisher: str | None, environment: str | None, package: str | N
             out["servedRevision"] = ident.get("servedRevision")
         except Exception:  # noqa: BLE001 -- a pin it cannot read is null, not fatal
             pass
-    if model_file is not None:
-        try:
-            out["modelSha"] = hashlib.sha256(pathlib.Path(model_file).read_bytes()).hexdigest()
-        except OSError:
-            pass
+    if model is not None:
+        out["modelSha"] = hashlib.sha256(model).hexdigest()
     return out
 
 
@@ -581,9 +593,9 @@ def set_audit(set_dir: pathlib.Path, *, baseline: list[dict] | None = None,
 
 # ---------------------------------------------------------------- routes
 
-# The routes of a model version: the newest Routes value stored for its Subject. Store.routes_of and the stored
-# fact (measurement.routes_id) both ask here.
-ROUTES_OF_VERSION = 1
+# The version of the rule of the stored fact measurement.routes_id (routes_read). 2: routes that stand in for ones
+# never stored are of the same questions and goldens, not only of the same model version.
+ROUTES_OF_VERSION = 2
 
 
 def newest_routes(rows: Iterable[dict[str, Any]], subject_id: str,
@@ -664,12 +676,26 @@ def _seconds(at: Any) -> float:
     return (d if d.tzinfo else d.replace(tzinfo=datetime.timezone.utc)).timestamp()
 
 
-def routes_read(routes_id: str | None, subject_id: str | None, rows: list[dict[str, Any]]) -> str | None:
-    """The Routes value a page reads for a Scorecard: the one Score read (`routes_id`) when it is stored, else the
-    newest stored for the Scorecard's Subject. An answer run scored from the set's routes files names a Routes
-    value that was never stored; the same model version's stored routes stand in, so a page never says a
-    question has no route when the record holds one."""
+def asked(item: dict[str, Any]) -> str:
+    """What a Workload item asks, as one text to compare: a question under the same qid that differs in it is another
+    question. Its split, its tags, whose searches it is measured with and how many tries it takes are not part."""
+    return json.dumps({k: v for k, v in item.items() if v and k not in ("qid", "split", "tags", "searchesFrom", "tries")},
+                      sort_keys=True)
+
+
+def routes_read(routes_id: str | None, subject_id: str | None, rows: list[dict[str, Any]],
+                scored: dict[str, tuple[str, str]], checked: dict[str, dict[str, tuple[str, str]]]) -> str | None:
+    """The Routes value a page reads for a Scorecard: the one Score read (`routes_id`) when it is stored. An older
+    Scorecard scored from the set's routes files names a Routes value that was never stored; the newest stored for
+    its Subject stands in, when each question in both is the same question with the same golden. `scored` gives each
+    question the Scorecard scored as (asked, golden_sha), and `checked` the same for each Routes value; "" is not
+    known, and matches nothing. Otherwise None: routes of another set's question, or of a golden repaired since, are
+    not how these questions were scored."""
     if routes_id and any(r.get("routes_id") == routes_id for r in rows):
         return routes_id
-    got = newest_routes(rows, subject_id or "") if subject_id else None
-    return got["routes_id"] if got else None
+    for r in sorted((r for r in rows if subject_id and r.get("subject_id") == subject_id),
+                    key=lambda r: str(r.get("at") or ""), reverse=True):
+        both = [(it, scored[q]) for q, it in (checked.get(r["routes_id"]) or {}).items() if q in scored]
+        if both and all(all(a) and a == b for a, b in both):
+            return r["routes_id"]
+    return None

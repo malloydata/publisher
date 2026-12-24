@@ -17,5 +17,990 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-08",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:31:04Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "865d4559c0cd07f5",
+  "query": "run: observations -> { where: state_province = 'US-FL' and season = 2023; aggregate: species_richness }\n-> { select: `value` is `species_richness` }",
+  "costUsd": 0.2992422,
+  "verdict": "confirmed",
+  "why": "Florida in season 2023 has 124 distinct taxon codes on valid rows. Dropping one hybrid and one slash entry, and folding 11 subspecies or domestic codes into their parents, leaves 112 distinct full species, which matches the stated definitions.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: state_province = \"US-FL\" and season = 2023; group_by: species_code, species.common_name, species.species_level_code; aggregate: n is count(), birds_counted; order_by: common_name; limit: 200 }",
+    "shows": "The full list of 124 codes recorded in Florida, with names and parent species: only the Mallard x American Black Duck hybrid and the Western/Eastern Cattle Egret slash have no full species, and every subspecies or domestic type maps to the correct parent.",
+    "rows": [
+     {
+      "species_code": "amecro",
+      "common_name": "American Crow",
+      "species_level_code": "amecro",
+      "n": 1049,
+      "birds_counted": 2635
+     },
+     {
+      "species_code": "amegfi",
+      "common_name": "American Goldfinch",
+      "species_level_code": "amegfi",
+      "n": 539,
+      "birds_counted": 1878
+     },
+     {
+      "species_code": "amekes",
+      "common_name": "American Kestrel",
+      "species_level_code": "amekes",
+      "n": 30,
+      "birds_counted": 32
+     },
+     {
+      "species_code": "amered",
+      "common_name": "American Redstart",
+      "species_level_code": "amered",
+      "n": 19,
+      "birds_counted": 19
+     },
+     {
+      "species_code": "amerob",
+      "common_name": "American Robin",
+      "species_level_code": "amerob",
+      "n": 179,
+      "birds_counted": 885
+     },
+     {
+      "species_code": "anhing",
+      "common_name": "Anhinga",
+      "species_level_code": "anhing",
+      "n": 99,
+      "birds_counted": 137
+     },
+     {
+      "species_code": "baleag",
+      "common_name": "Bald Eagle",
+      "species_level_code": "baleag",
+      "n": 14,
+      "birds_counted": 15
+     },
+     {
+      "species_code": "balori",
+      "common_name": "Baltimore Oriole",
+      "species_level_code": "balori",
+      "n": 326,
+      "birds_counted": 739
+     },
+     {
+      "species_code": "brdowl",
+      "common_name": "Barred Owl",
+      "species_level_code": "brdowl",
+      "n": 38,
+      "birds_counted": 48
+     },
+     {
+      "species_code": "belkin1",
+      "common_name": "Belted Kingfisher",
+      "species_level_code": "belkin1",
+      "n": 61,
+      "birds_counted": 64
+     },
+     {
+      "species_code": "blkvul",
+      "common_name": "Black Vulture",
+      "species_level_code": "blkvul",
+      "n": 40,
+      "birds_counted": 131
+     },
+     {
+      "species_code": "bawwar",
+      "common_name": "Black-and-white Warbler",
+      "species_level_code": "bawwar",
+      "n": 171,
+      "birds_counted": 176
+     },
+     {
+      "species_code": "blujay",
+      "common_name": "Blue Jay",
+      "species_level_code": "blujay",
+      "n": 2636,
+      "birds_counted": 5352
+     },
+     {
+      "species_code": "buggna",
+      "common_name": "Blue-gray Gnatcatcher",
+      "species_level_code": "buggna",
+      "n": 410,
+      "birds_counted": 502
+     },
+     {
+      "species_code": "buhvir",
+      "common_name": "Blue-headed Vireo",
+      "species_level_code": "buhvir",
+      "n": 28,
+      "birds_counted": 29
+     },
+     {
+      "species_code": "botgra",
+      "common_name": "Boat-tailed Grackle",
+      "species_level_code": "botgra",
+      "n": 241,
+      "birds_counted": 695
+     },
+     {
+      "species_code": "brnthr",
+      "common_name": "Brown Thrasher",
+      "species_level_code": "brnthr",
+      "n": 806,
+      "birds_counted": 950
+     },
+     {
+      "species_code": "bnhcow",
+      "common_name": "Brown-headed Cowbird",
+      "species_level_code": "bnhcow",
+      "n": 500,
+      "birds_counted": 3937
+     },
+     {
+      "species_code": "bnhnut",
+      "common_name": "Brown-headed Nuthatch",
+      "species_level_code": "bnhnut",
+      "n": 26,
+      "birds_counted": 44
+     },
+     {
+      "species_code": "cangoo",
+      "common_name": "Canada Goose",
+      "species_level_code": "cangoo",
+      "n": 23,
+      "birds_counted": 101
+     },
+     {
+      "species_code": "carchi",
+      "common_name": "Carolina Chickadee",
+      "species_level_code": "carchi",
+      "n": 1729,
+      "birds_counted": 2967
+     },
+     {
+      "species_code": "carwre",
+      "common_name": "Carolina Wren",
+      "species_level_code": "carwre",
+      "n": 1935,
+      "birds_counted": 2770
+     },
+     {
+      "species_code": "cedwax",
+      "common_name": "Cedar Waxwing",
+      "species_level_code": "cedwax",
+      "n": 82,
+      "birds_counted": 832
+     },
+     {
+      "species_code": "chispa",
+      "common_name": "Chipping Sparrow",
+      "species_level_code": "chispa",
+      "n": 890,
+      "birds_counted": 5746
+     },
+     {
+      "species_code": "comgal1",
+      "common_name": "Common Gallinule",
+      "species_level_code": "comgal1",
+      "n": 37,
+      "birds_counted": 70
+     },
+     {
+      "species_code": "comgra",
+      "common_name": "Common Grackle",
+      "species_level_code": "comgra",
+      "n": 1265,
+      "birds_counted": 7898
+     },
+     {
+      "species_code": "cogdov",
+      "common_name": "Common Ground Dove",
+      "species_level_code": "cogdov",
+      "n": 859,
+      "birds_counted": 2035
+     },
+     {
+      "species_code": "comyel",
+      "common_name": "Common Yellowthroat",
+      "species_level_code": "comyel",
+      "n": 33,
+      "birds_counted": 35
+     },
+     {
+      "species_code": "coohaw",
+      "common_name": "Cooper's Hawk",
+      "species_level_code": "coohaw",
+      "n": 112,
+      "birds_counted": 113
+     },
+     {
+      "species_code": "daejun",
+      "common_name": "Dark-eyed Junco",
+      "species_level_code": "daejun",
+      "n": 4,
+      "birds_counted": 4
+     },
+     {
+      "species_code": "slcjun",
+      "common_name": "Dark-eyed Junco (Slate-colored)",
+      "species_level_code": "daejun",
+      "n": 1,
+      "birds_counted": 1
+     },
+     {
+      "species_code": "dowwoo",
+      "common_name": "Downy Woodpecker",
+      "species_level_code": "dowwoo",
+      "n": 1553,
+      "birds_counted": 2025
+     },
+     {
+      "species_code": "easblu",
+      "common_name": "Eastern Bluebird",
+      "species_level_code": "easblu",
+      "n": 948,
+      "birds_counted": 2188
+     },
+     {
+      "species_code": "easmea",
+      "common_name": "Eastern Meadowlark",
+      "species_level_code": "easmea",
+      "n": 2,
+      "birds_counted": 2
+     },
+     {
+      "species_code": "easpho",
+      "common_name": "Eastern Phoebe",
+      "species_level_code": "easpho",
+      "n": 449,
+      "birds_counted": 475
+     },
+     {
+      "species_code": "easowl1",
+      "common_name": "Eastern Screech-Owl",
+      "species_level_code": "easowl1",
+      "n": 40,
+      "birds_counted": 44
+     },
+     {
+      "species_code": "eastow",
+      "common_name": "Eastern Towhee",
+      "species_level_code": "eastow",
+      "n": 104,
+      "birds_counted": 163
+     },
+     {
+      "species_code": "eucdov",
+      "common_name": "Eurasian Collared-Dove",
+      "species_level_code": "eucdov",
+      "n": 356,
+      "birds_counted": 1527
+     },
+     {
+      "species_code": "eursta",
+      "common_name": "European Starling",
+      "species_level_code": "eursta",
+      "n": 141,
+      "birds_counted": 444
+     },
+     {
+      "species_code": "fiespa",
+      "common_name": "Field Sparrow",
+      "species_level_code": "fiespa",
+      "n": 13,
+      "birds_counted": 41
+     },
+     {
+      "species_code": "fiscro",
+      "common_name": "Fish Crow",
+      "species_level_code": "fiscro",
+      "n": 253,
+      "birds_counted": 696
+     },
+     {
+      "species_code": "gloibi",
+      "common_name": "Glossy Ibis",
+      "species_level_code": "gloibi",
+      "n": 16,
+      "birds_counted": 82
+     },
+     {
+      "species_code": "grycat",
+      "common_name": "Gray Catbird",
+      "species_level_code": "grycat",
+      "n": 1053,
+      "birds_counted": 1493
+     },
+     {
+      "species_code": "grbher3",
+      "common_name": "Great Blue Heron",
+      "species_level_code": "grbher3",
+      "n": 75,
+      "birds_counted": 78
+     },
+     {
+      "species_code": "grbher",
+      "common_name": "Great Blue Heron (Great Blue)",
+      "species_level_code": "grbher3",
+      "n": 6,
+      "birds_counted": 6
+     },
+     {
+      "species_code": "grwher",
+      "common_name": "Great Blue Heron (Great White)",
+      "species_level_code": "grbher3",
+      "n": 9,
+      "birds_counted": 16
+     },
+     {
+      "species_code": "grcfly",
+      "common_name": "Great Crested Flycatcher",
+      "species_level_code": "grcfly",
+      "n": 104,
+      "birds_counted": 128
+     },
+     {
+      "species_code": "greegr",
+      "common_name": "Great Egret",
+      "species_level_code": "greegr",
+      "n": 129,
+      "birds_counted": 137
+     },
+     {
+      "species_code": "grhowl",
+      "common_name": "Great Horned Owl",
+      "species_level_code": "grhowl",
+      "n": 2,
+      "birds_counted": 2
+     },
+     {
+      "species_code": "grnher",
+      "common_name": "Green Heron",
+      "species_level_code": "grnher",
+      "n": 9,
+      "birds_counted": 10
+     },
+     {
+      "species_code": "haiwoo",
+      "common_name": "Hairy Woodpecker",
+      "species_level_code": "haiwoo",
+      "n": 61,
+      "birds_counted": 65
+     },
+     {
+      "species_code": "herthr",
+      "common_name": "Hermit Thrush",
+      "species_level_code": "herthr",
+      "n": 105,
+      "birds_counted": 106
+     },
+     {
+      "species_code": "hoomer",
+      "common_name": "Hooded Merganser",
+      "species_level_code": "hoomer",
+      "n": 10,
+      "birds_counted": 28
+     },
+     {
+      "species_code": "houfin",
+      "common_name": "House Finch",
+      "species_level_code": "houfin",
+      "n": 1106,
+      "birds_counted": 2818
+     },
+     {
+      "species_code": "houspa",
+      "common_name": "House Sparrow",
+      "species_level_code": "houspa",
+      "n": 388,
+      "birds_counted": 3640
+     },
+     {
+      "species_code": "houwre",
+      "common_name": "House Wren",
+      "species_level_code": "houwre",
+      "n": 159,
+      "birds_counted": 178
+     },
+     {
+      "species_code": "indbun",
+      "common_name": "Indigo Bunting",
+      "species_level_code": "indbun",
+      "n": 75,
+      "birds_counted": 230
+     },
+     {
+      "species_code": "killde",
+      "common_name": "Killdeer",
+      "species_level_code": "killde",
+      "n": 19,
+      "birds_counted": 25
+     },
+     {
+      "species_code": "laugul",
+      "common_name": "Laughing Gull",
+      "species_level_code": "laugul",
+      "n": 4,
+      "birds_counted": 6
+     },
+     {
+      "species_code": "libher",
+      "common_name": "Little Blue Heron",
+      "species_level_code": "libher",
+      "n": 75,
+      "birds_counted": 79
+     },
+     {
+      "species_code": "logshr",
+      "common_name": "Loggerhead Shrike",
+      "species_level_code": "logshr",
+      "n": 36,
+      "birds_counted": 39
+     },
+     {
+      "species_code": "mallar3",
+      "common_name": "Mallard",
+      "species_level_code": "mallar3",
+      "n": 36,
+      "birds_counted": 77
+     },
+     {
+      "species_code": "mallar2",
+      "common_name": "Mallard (Domestic type)",
+      "species_level_code": "mallar3",
+      "n": 3,
+      "birds_counted": 6
+     },
+     {
+      "species_code": "x00004",
+      "common_name": "Mallard x American Black Duck (hybrid)",
+      "species_level_code": null,
+      "n": 1,
+      "birds_counted": 2
+     },
+     {
+      "species_code": "merlin",
+      "common_name": "Merlin",
+      "species_level_code": "merlin",
+      "n": 2,
+      "birds_counted": 2
+     },
+     {
+      "species_code": "monpar",
+      "common_name": "Monk Parakeet",
+      "species_level_code": "monpar",
+      "n": 17,
+      "birds_counted": 53
+     },
+     {
+      "species_code": "motduc",
+      "common_name": "Mottled Duck",
+      "species_level_code": "motduc",
+      "n": 124,
+      "birds_counted": 543
+     },
+     {
+      "species_code": "moudov",
+      "common_name": "Mourning Dove",
+      "species_level_code": "moudov",
+      "n": 3067,
+      "birds_counted": 11642
+     },
+     {
+      "species_code": "musduc",
+      "common_name": "Muscovy Duck",
+      "species_level_code": "musduc",
+      "n": 1,
+      "birds_counted": 6
+     },
+     {
+      "species_code": "musduc3",
+      "common_name": "Muscovy Duck (Domestic type)",
+      "species_level_code": "musduc",
+      "n": 105,
+      "birds_counted": 245
+     },
+     {
+      "species_code": "norbob",
+      "common_name": "Northern Bobwhite",
+      "species_level_code": "norbob",
+      "n": 10,
+      "birds_counted": 34
+     },
+     {
+      "species_code": "norcar",
+      "common_name": "Northern Cardinal",
+      "species_level_code": "norcar",
+      "n": 3593,
+      "birds_counted": 9800
+     },
+     {
+      "species_code": "norfli",
+      "common_name": "Northern Flicker",
+      "species_level_code": "norfli",
+      "n": 22,
+      "birds_counted": 24
+     },
+     {
+      "species_code": "norhar2",
+      "common_name": "Northern Harrier",
+      "species_level_code": "norhar2",
+      "n": 3,
+      "birds_counted": 3
+     },
+     {
+      "species_code": "normoc",
+      "common_name": "Northern Mockingbird",
+      "species_level_code": "normoc",
+      "n": 1553,
+      "birds_counted": 2008
+     },
+     {
+      "species_code": "norpar",
+      "common_name": "Northern Parula",
+      "species_level_code": "norpar",
+      "n": 144,
+      "birds_counted": 152
+     },
+     {
+      "species_code": "orcwar",
+      "common_name": "Orange-crowned Warbler",
+      "species_level_code": "orcwar",
+      "n": 126,
+      "birds_counted": 126
+     },
+     {
+      "species_code": "osprey",
+      "common_name": "Osprey",
+      "species_level_code": "osprey",
+      "n": 63,
+      "birds_counted": 73
+     },
+     {
+      "species_code": "ovenbi1",
+      "common_name": "Ovenbird",
+      "species_level_code": "ovenbi1",
+      "n": 54,
+      "birds_counted": 55
+     },
+     {
+      "species_code": "paibun",
+      "common_name": "Painted Bunting",
+      "species_level_code": "paibun",
+      "n": 982,
+      "birds_counted": 3459
+     },
+     {
+      "species_code": "palwar",
+      "common_name": "Palm Warbler",
+      "species_level_code": "palwar",
+      "n": 1145,
+      "birds_counted": 1939
+     },
+     {
+      "species_code": "palwar4",
+      "common_name": "Palm Warbler (Yellow)",
+      "species_level_code": "palwar",
+      "n": 7,
+      "birds_counted": 7
+     },
+     {
+      "species_code": "pibgre",
+      "common_name": "Pied-billed Grebe",
+      "species_level_code": "pibgre",
+      "n": 15,
+      "birds_counted": 15
+     },
+     {
+      "species_code": "pilwoo",
+      "common_name": "Pileated Woodpecker",
+      "species_level_code": "pilwoo",
+      "n": 249,
+      "birds_counted": 281
+     },
+     {
+      "species_code": "pinsis",
+      "common_name": "Pine Siskin",
+      "species_level_code": "pinsis",
+      "n": 15,
+      "birds_counted": 32
+     },
+     {
+      "species_code": "pinwar",
+      "common_name": "Pine Warbler",
+      "species_level_code": "pinwar",
+      "n": 963,
+      "birds_counted": 2186
+     },
+     {
+      "species_code": "prawar",
+      "common_name": "Prairie Warbler",
+      "species_level_code": "prawar",
+      "n": 49,
+      "birds_counted": 52
+     },
+     {
+      "species_code": "purfin",
+      "common_name": "Purple Finch",
+      "species_level_code": "purfin",
+      "n": 27,
+      "birds_counted": 54
+     },
+     {
+      "species_code": "rebwoo",
+      "common_name": "Red-bellied Woodpecker",
+      "species_level_code": "rebwoo",
+      "n": 2759,
+      "birds_counted": 3707
+     },
+     {
+      "species_code": "rebnut",
+      "common_name": "Red-breasted Nuthatch",
+      "species_level_code": "rebnut",
+      "n": 1,
+      "birds_counted": 1
+     },
+     {
+      "species_code": "rehwoo",
+      "common_name": "Red-headed Woodpecker",
+      "species_level_code": "rehwoo",
+      "n": 35,
+      "birds_counted": 47
+     },
+     {
+      "species_code": "reshaw",
+      "common_name": "Red-shouldered Hawk",
+      "species_level_code": "reshaw",
+      "n": 303,
+      "birds_counted": 337
+     },
+     {
+      "species_code": "reshaw2",
+      "common_name": "Red-shouldered Hawk (extimus)",
+      "species_level_code": "reshaw",
+      "n": 5,
+      "birds_counted": 5
+     },
+     {
+      "species_code": "reshaw5",
+      "common_name": "Red-shouldered Hawk (lineatus Group)",
+      "species_level_code": "reshaw",
+      "n": 5,
+      "birds_counted": 6
+     },
+     {
+      "species_code": "rethaw",
+      "common_name": "Red-tailed Hawk",
+      "species_level_code": "rethaw",
+      "n": 8,
+      "birds_counted": 9
+     },
+     {
+      "species_code": "rewbla",
+      "common_name": "Red-winged Blackbird",
+      "species_level_code": "rewbla",
+      "n": 719,
+      "birds_counted": 3685
+     },
+     {
+      "species_code": "rocpig1",
+      "common_name": "Rock Pigeon (Feral Pigeon)",
+      "species_level_code": "rocpig",
+      "n": 81,
+      "birds_counted": 513
+     },
+     {
+      "species_code": "robgro",
+      "common_name": "Rose-breasted Grosbeak",
+      "species_level_code": "robgro",
+      "n": 5,
+      "birds_counted": 6
+     },
+     {
+      "species_code": "ruckin",
+      "common_name": "Ruby-crowned Kinglet",
+      "species_level_code": "ruckin",
+      "n": 285,
+      "birds_counted": 321
+     },
+     {
+      "species_code": "rthhum",
+      "common_name": "Ruby-throated Hummingbird",
+      "species_level_code": "rthhum",
+      "n": 724,
+      "birds_counted": 905
+     },
+     {
+      "species_code": "sancra",
+      "common_name": "Sandhill Crane",
+      "species_level_code": "sancra",
+      "n": 162,
+      "birds_counted": 346
+     },
+     {
+      "species_code": "sancra5",
+      "common_name": "Sandhill Crane (pratensis)",
+      "species_level_code": "sancra",
+      "n": 1,
+      "birds_counted": 12
+     },
+     {
+      "species_code": "shshaw",
+      "common_name": "Sharp-shinned Hawk",
+      "species_level_code": "shshaw",
+      "n": 18,
+      "birds_counted": 18
+     },
+     {
+      "species_code": "snoegr",
+      "common_name": "Snowy Egret",
+      "species_level_code": "snoegr",
+      "n": 25,
+      "birds_counted": 27
+     },
+     {
+      "species_code": "sonspa",
+      "common_name": "Song Sparrow",
+      "species_level_code": "sonspa",
+      "n": 38,
+      "birds_counted": 84
+     },
+     {
+      "species_code": "spbori",
+      "common_name": "Spot-breasted Oriole",
+      "species_level_code": "spbori",
+      "n": 5,
+      "birds_counted": 5
+     },
+     {
+      "species_code": "swaspa",
+      "common_name": "Swamp Sparrow",
+      "species_level_code": "swaspa",
+      "n": 7,
+      "birds_counted": 8
+     },
+     {
+      "species_code": "triher",
+      "common_name": "Tricolored Heron",
+      "species_level_code": "triher",
+      "n": 11,
+      "birds_counted": 12
+     },
+     {
+      "species_code": "tuftit",
+      "common_name": "Tufted Titmouse",
+      "species_level_code": "tuftit",
+      "n": 2367,
+      "birds_counted": 4404
+     },
+     {
+      "species_code": "turvul",
+      "common_name": "Turkey Vulture",
+      "species_level_code": "turvul",
+      "n": 66,
+      "birds_counted": 217
+     },
+     {
+      "species_code": "categr",
+      "common_name": "Western/Eastern Cattle Egret",
+      "species_level_code": null,
+      "n": 3,
+      "birds_counted": 16
+     },
+     {
+      "species_code": "whiibi",
+      "common_name": "White Ibis",
+      "species_level_code": "whiibi",
+      "n": 269,
+      "birds_counted": 1364
+     },
+     {
+      "species_code": "whbnut",
+      "common_name": "White-breasted Nuthatch",
+      "species_level_code": "whbnut",
+      "n": 67,
+      "birds_counted": 71
+     },
+     {
+      "species_code": "whevir",
+      "common_name": "White-eyed Vireo",
+      "species_level_code": "whevir",
+      "n": 32,
+      "birds_counted": 35
+     },
+     {
+      "species_code": "whtspa",
+      "common_name": "White-throated Sparrow",
+      "species_level_code": "whtspa",
+      "n": 35,
+      "birds_counted": 42
+     },
+     {
+      "species_code": "whwdov",
+      "common_name": "White-winged Dove",
+      "species_level_code": "whwdov",
+      "n": 344,
+      "birds_counted": 1251
+     },
+     {
+      "species_code": "wiltur",
+      "common_name": "Wild Turkey",
+      "species_level_code": "wiltur",
+      "n": 62,
+      "birds_counted": 233
+     },
+     {
+      "species_code": "winwre3",
+      "common_name": "Winter Wren",
+      "species_level_code": "winwre3",
+      "n": 1,
+      "birds_counted": 2
+     },
+     {
+      "species_code": "wooduc",
+      "common_name": "Wood Duck",
+      "species_level_code": "wooduc",
+      "n": 43,
+      "birds_counted": 103
+     },
+     {
+      "species_code": "woosto",
+      "common_name": "Wood Stork",
+      "species_level_code": "woosto",
+      "n": 35,
+      "birds_counted": 46
+     },
+     {
+      "species_code": "yebsap",
+      "common_name": "Yellow-bellied Sapsucker",
+      "species_level_code": "yebsap",
+      "n": 116,
+      "birds_counted": 127
+     },
+     {
+      "species_code": "yerwar",
+      "common_name": "Yellow-rumped Warbler",
+      "species_level_code": "yerwar",
+      "n": 1303,
+      "birds_counted": 3083
+     },
+     {
+      "species_code": "myrwar",
+      "common_name": "Yellow-rumped Warbler (Myrtle)",
+      "species_level_code": "yerwar",
+      "n": 14,
+      "birds_counted": 20
+     },
+     {
+      "species_code": "yetwar",
+      "common_name": "Yellow-throated Warbler",
+      "species_level_code": "yetwar",
+      "n": 535,
+      "birds_counted": 553
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: state_province ~ \"%FL%\" or state_province ~ \"%fl%\" or state_province ~ \"%Fl%\"; where: observation_date >= @2023-10-01 and observation_date < @2024-07-01; group_by: state_province, season; aggregate: n is count(), checklist_count, d0 is min(observation_date), d1 is max(observation_date), species_richness, unmatched is count() { where: species.species_code is null }, codes is count(species_code) }",
+    "shows": "US-FL is the only Florida spelling in the period, its rows run from 2023-11-01 to 2024-04-29, all fall in season 2023, and none lacks a species match.",
+    "rows": [
+     {
+      "state_province": "US-FL",
+      "season": 2023,
+      "n": 44347,
+      "checklist_count": 4350,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z",
+      "species_richness": 112,
+      "unmatched": 0,
+      "codes": 124
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: state_province = \"US-FL\" and season = 2023; group_by: species.species_level_code, species_code, species.common_name; aggregate: n is count() } -> { aggregate: codes is count(), distinct_species is count(species_level_code), own_code_species is count() { where: species_level_code = species_code }, no_species is count() { where: species_level_code is null }, child_codes is count() { where: species_level_code != species_code and species_level_code is not null }, total_rows is n.sum() }",
+    "shows": "The parts add up: 111 species recorded under their own code, plus Rock Pigeon recorded only as Feral Pigeon, gives 112 distinct species, and the grouped rows sum to the same 44,347 rows with no join fan-out.",
+    "rows": [
+     {
+      "codes": 124,
+      "distinct_species": 112,
+      "own_code_species": 111,
+      "no_species": 2,
+      "child_codes": 11,
+      "total_rows": 44347
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: species -> { where: species_level_code is not null and (common_name ~ \"%/%\" or common_name ~ \"%hybrid%\" or common_name ~ \"%sp.%\"); group_by: species_code, common_name, species_level_code; limit: 100 }",
+    "shows": "The only slash, hybrid or sp. names given a full species are subspecies groups within one species, so no excluded kind of entry is counted as a species.",
+    "rows": [
+     {
+      "species_code": "botgra2",
+      "common_name": "Boat-tailed Grackle (torreyi/alabamensis)",
+      "species_level_code": "botgra"
+     },
+     {
+      "species_code": "cangoo4",
+      "common_name": "Canada Goose (moffitti/maxima)",
+      "species_level_code": "cangoo"
+     },
+     {
+      "species_code": "comgra1",
+      "common_name": "Common Grackle (Florida/Purple)",
+      "species_level_code": "comgra"
+     },
+     {
+      "species_code": "grnher1",
+      "common_name": "Green Heron (virescens/bahamensis)",
+      "species_level_code": "grnher"
+     },
+     {
+      "species_code": "herthr3",
+      "common_name": "Hermit Thrush (faxoni/crymophilus)",
+      "species_level_code": "herthr"
+     },
+     {
+      "species_code": "icegul",
+      "common_name": "Iceland Gull (kumlieni/glaucoides)",
+      "species_level_code": "y00478"
+     },
+     {
+      "species_code": "purmar1",
+      "common_name": "Purple Martin (subis/arboricola)",
+      "species_level_code": "purmar"
+     },
+     {
+      "species_code": "sancra2",
+      "common_name": "Sandhill Crane (tabida/rowani)",
+      "species_level_code": "sancra"
+     },
+     {
+      "species_code": "sonspa2",
+      "common_name": "Song Sparrow (melodia/atlantica)",
+      "species_level_code": "sonspa"
+     },
+     {
+      "species_code": "wrthaw1",
+      "common_name": "Red-tailed Hawk (calurus/alascensis)",
+      "species_level_code": "rethaw"
+     },
+     {
+      "species_code": "yetwar2",
+      "common_name": "Yellow-throated Warbler (dominica/stoddardi)",
+      "species_level_code": "yetwar"
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

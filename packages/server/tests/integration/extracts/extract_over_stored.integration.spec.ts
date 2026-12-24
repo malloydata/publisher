@@ -71,6 +71,25 @@ const ENV = "e";
 
 const H = "##! experimental.persistence\n";
 
+/**
+ * An extract over a stored day that two queries in one `zone` pass on, one of
+ * them through a join.
+ */
+function zonedPassed(zone: string, then = ""): string {
+   const tz = `timezone: '${zone}'`;
+   return `${H}source: v is pg.table('public.orders') -> { ${tz}; group_by: id, order_day is updated_at.day${then} }
+source: q is v -> { ${tz}; group_by: id, order_day } extend { primary_key: id }
+source: b is pg.table('public.orders') extend { ${tz} join_one: q on id = q.id }
+#(materialize)
+source: t is b -> { ${tz}; group_by: id, order_day is q.order_day }
+
+#(extract) into="credible.e_zp" freshness.window="1h"
+query: e_zp_extract is t -> { ${tz}; group_by: id, order_day }
+
+source: e_zp is credible.table('e_zp') extend { measure: n is count() }
+`;
+}
+
 /** Each package, and the reader of its extract when it builds one. */
 const PKGS: Record<
    string,
@@ -459,6 +478,75 @@ query: pq is pg.table('public.orders') -> { group_by: id; aggregate: total is am
 query: e_u_pq_refine_extract is pq + { limit: 10 }
 
 source: e_u_pq_refine is credible.table('e_u_pq_refine') extend { measure: n is count() }
+`,
+   },
+   // A stored day read on the source that stores it, in the zone it was cut
+   // in (answered from the table), and by a source in a UTC query of its own
+   // (which cuts it again, so no stored table answers).
+   zoned_match: {
+      reader: "e_zm",
+      text: `${H}#(materialize)
+source: d is pg.table('public.orders') -> { timezone: 'Europe/Paris'; group_by: id, order_day is updated_at.day }
+
+#(extract) into="credible.e_zm" freshness.window="1h"
+query: e_zm_extract is d -> { timezone: 'Europe/Paris'; group_by: id, order_day }
+
+source: e_zm is credible.table('e_zm') extend { measure: n is count() }
+`,
+   },
+   zoned_passed_utc: { text: zonedPassed("UTC") },
+   zoned_passed_paris: { text: zonedPassed("Europe/Paris") },
+   zoned_beside_nest: {
+      text: zonedPassed("Europe/Paris", "; nest: n is { group_by: amount }"),
+   },
+   zoned_two_stages: {
+      text: zonedPassed("Europe/Paris", " } -> { group_by: id, order_day"),
+   },
+   unzoned_choice: {
+      text: `${H}source: d is pg.table('public.orders') -> { group_by: id, day_x is updated_at.day, day_y is updated_at.month } extend { primary_key: id }
+#(materialize) inline=["d"]
+source: chosen is pg.table('public.orders') extend {
+  primary_key: id
+  join_one: d on id = d.id
+  dimension: order_day is pick d.day_x when id > 1 else d.day_y
+}
+
+#(extract) into="credible.e_uc" freshness.window="1h"
+query: e_uc_extract is chosen -> { group_by: id, order_day }
+
+source: e_uc is credible.table('e_uc') extend { measure: n is count() }
+`,
+   },
+   ...Object.fromEntries(
+      (["UTC", "Europe/Paris"] as const).map((zone, i) => [
+         `one_zone_${i}`,
+         {
+            text: `${H}source: d is pg.table('public.orders') -> { timezone: '${zone}'; group_by: id, day_x is updated_at.day } extend { primary_key: id }
+#(materialize)
+source: chosen is d extend { timezone: '${zone}' dimension: order_day is pick day_x when lower('A') = 'a' else null }
+#(materialize)
+source: greater is d extend { dimension: order_day is greatest(day_x, day_x) }
+
+#(extract) into="credible.e_oz${i}" freshness.window="1h"
+query: e_oz${i}_extract is chosen -> { timezone: '${zone}'; group_by: id, order_day }
+#(extract) into="credible.e_og${i}" freshness.window="1h"
+query: e_og${i}_extract is greater -> { timezone: '${zone}'; group_by: id, order_day }
+
+source: e_oz${i} is credible.table('e_oz${i}') extend { measure: n is count() }
+source: e_og${i} is credible.table('e_og${i}') extend { measure: n is count() }
+`,
+         },
+      ]),
+   ),
+   zoned_reader: {
+      text: `${H}#(materialize)
+source: d is pg.table('public.orders') -> { timezone: 'Europe/Paris'; group_by: id, order_day is updated_at.day }
+source: by_day is d -> { group_by: id, order_day }
+
+#(extract) into="credible.e_zr" freshness.window="1h"
+query: e_zr_extract is by_day -> { group_by: id, order_day }
+
+source: e_zr is credible.table('e_zr') extend { measure: n is count() }
 `,
    },
    // No stored table answers: it groups finer than the rollup's grain.
@@ -1004,6 +1092,71 @@ describe.skipIf(!url)("an extract over a stored source", () => {
       ).toBe(true);
       const entries = Object.values(built.manifest?.entries ?? {});
       expect(entries.some((e) => e.extract)).toBe(false);
+   });
+
+   it("copies a stored day only in the zone it was cut in", async () => {
+      // Order 1 is at midnight on 2026-01-01 UTC, in the Paris day that
+      // starts an hour before.
+      const matched = await run("zoned_match");
+      expect(matched.manifest?.failures ?? {}).toEqual({});
+      const held = await query(
+         "zoned_match",
+         "run: e_zm -> { where: id = 1; group_by: order_day }",
+      );
+      expect(held.rows).toEqual([
+         { order_day: "2025-12-31T23:00:00.000Z" },
+      ] as never[]);
+
+      for (const [pkg, day] of [
+         ["zoned_passed_utc", "2026-01-01T00:00:00.000Z"],
+         ["zoned_passed_paris", "2025-12-31T23:00:00.000Z"],
+         ["zoned_beside_nest", "2025-12-31T23:00:00.000Z"],
+         ["zoned_two_stages", "2025-12-31T23:00:00.000Z"],
+      ]) {
+         const passed = await run(pkg);
+         expect([pkg, passed.manifest?.failures ?? {}]).toEqual([pkg, {}]);
+         const copy = await query(
+            pkg,
+            "run: e_zp -> { where: id = 1; group_by: order_day }",
+         );
+         expect([pkg, copy.rows]).toEqual([pkg, [{ order_day: day }] as never]);
+      }
+
+      const chosen = await run("unzoned_choice");
+      expect(chosen.manifest?.failures ?? {}).toEqual({});
+      const days = (source: string) =>
+         query(
+            "unzoned_choice",
+            `run: ${source} -> { group_by: id, order_day; order_by: id }`,
+         );
+      expect((await days("e_uc")).rows).toEqual((await days("chosen")).rows);
+
+      for (const [i, zone] of ["UTC", "Europe/Paris"].entries()) {
+         const pkg = `one_zone_${i}`;
+         const ran = await run(pkg);
+         expect(ran.manifest?.failures ?? {}).toEqual({});
+         const read = (source: string, tz = "") =>
+            query(
+               pkg,
+               `run: ${source} -> { ${tz} group_by: id, order_day; order_by: id }`,
+            );
+         const live = (await read("chosen", `timezone: '${zone}'`)).rows;
+         expect(live?.length).toBeGreaterThan(0);
+         expect((await read(`e_oz${i}`)).rows).toEqual(live);
+         expect((await read(`e_og${i}`)).rows).toEqual(live);
+      }
+
+      const built = await run("zoned_reader");
+      const copied = await query(
+         "zoned_reader",
+         "run: e_zr -> { where: id = 1; group_by: order_day }",
+      );
+      expect([copied.status, copied.rows]).toEqual([409, undefined]);
+      expect(
+         Object.values(built.manifest?.failures ?? {}).some((f) =>
+            String(f.reason).includes("no stored table answers its query"),
+         ),
+      ).toBe(true);
    });
 
    it("fails a host's build of an extract whose stored upstream it names no table for", async () => {

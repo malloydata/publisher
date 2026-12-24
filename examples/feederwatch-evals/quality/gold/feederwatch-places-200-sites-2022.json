@@ -17,5 +17,710 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-09",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:34:05Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "af94ddca34e59b57",
+  "query": "run: observations -> {\n  where: season = 2022, country = 'US' | 'CA'\n  group_by: state_province\n  aggregate: site_count\n} -> {\n  where: site_count > 200\n  aggregate: states_and_provinces is count()\n}\n-> { select: `value` is `states_and_provinces` }",
+  "costUsd": 0.2627266,
+  "verdict": "confirmed",
+  "why": "Exactly 29 US and Canadian state or province codes have more than 200 distinct sites with valid rows in season 2022. The lowest of them is US-NH at 208 and the next are US-SC and US-VT at 190, and a recount by calendar date and state-site pairs gives the same 29.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: season = 2022; group_by: site_id; aggregate: states is count(state_province), locs is count(concat(latitude::string, longitude::string)) } -> { group_by: states, locs; aggregate: sites_n is count() }",
+    "shows": "All 18,273 sites in season 2022 have exactly one state and one coordinate pair, so no site is counted in two states.",
+    "rows": [
+     {
+      "states": 1,
+      "locs": 1,
+      "sites_n": 18273
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2022; group_by: state_province, country; aggregate: site_count, n is count(), first_day is observation_date.min(), last_day is observation_date.max(); order_by: site_count desc; limit: 100 }",
+    "shows": "Season 2022 covers 2022-11-01 to 2023-04-29, 29 US/CA codes are above 200 sites, and the non-US/CA codes (XX-, PM-, MN-061) have 10 sites or fewer.",
+    "rows": [
+     {
+      "state_province": "CA-ON",
+      "country": "CA",
+      "site_count": 1762,
+      "n": 229642,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-NY",
+      "country": "US",
+      "site_count": 1385,
+      "n": 234633,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-VA",
+      "country": "US",
+      "site_count": 953,
+      "n": 174693,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-PA",
+      "country": "US",
+      "site_count": 937,
+      "n": 173627,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-CA",
+      "country": "US",
+      "site_count": 783,
+      "n": 112702,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-TX",
+      "country": "US",
+      "site_count": 753,
+      "n": 99741,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-MA",
+      "country": "US",
+      "site_count": 678,
+      "n": 116462,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-OH",
+      "country": "US",
+      "site_count": 619,
+      "n": 111574,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-MI",
+      "country": "US",
+      "site_count": 564,
+      "n": 88046,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-NC",
+      "country": "US",
+      "site_count": 497,
+      "n": 94436,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-WA",
+      "country": "US",
+      "site_count": 496,
+      "n": 73083,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-MN",
+      "country": "US",
+      "site_count": 492,
+      "n": 72195,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-CO",
+      "country": "US",
+      "site_count": 490,
+      "n": 62711,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-WI",
+      "country": "US",
+      "site_count": 482,
+      "n": 73203,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-MD",
+      "country": "US",
+      "site_count": 441,
+      "n": 80757,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-IL",
+      "country": "US",
+      "site_count": 431,
+      "n": 67799,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-NJ",
+      "country": "US",
+      "site_count": 407,
+      "n": 80854,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-OR",
+      "country": "US",
+      "site_count": 403,
+      "n": 65369,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "CA-BC",
+      "country": "CA",
+      "site_count": 360,
+      "n": 47218,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-FL",
+      "country": "US",
+      "site_count": 356,
+      "n": 51449,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-CT",
+      "country": "US",
+      "site_count": 348,
+      "n": 63789,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-ME",
+      "country": "US",
+      "site_count": 339,
+      "n": 55794,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "CA-QC",
+      "country": "CA",
+      "site_count": 334,
+      "n": 45502,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-MO",
+      "country": "US",
+      "site_count": 281,
+      "n": 44970,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-IN",
+      "country": "US",
+      "site_count": 277,
+      "n": 48937,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-GA",
+      "country": "US",
+      "site_count": 261,
+      "n": 45932,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-TN",
+      "country": "US",
+      "site_count": 244,
+      "n": 39440,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "CA-AB",
+      "country": "CA",
+      "site_count": 210,
+      "n": 17200,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-NH",
+      "country": "US",
+      "site_count": 208,
+      "n": 30534,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-SC",
+      "country": "US",
+      "site_count": 190,
+      "n": 32408,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-VT",
+      "country": "US",
+      "site_count": 190,
+      "n": 24768,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-AZ",
+      "country": "US",
+      "site_count": 173,
+      "n": 25159,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-NM",
+      "country": "US",
+      "site_count": 135,
+      "n": 21537,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "CA-MB",
+      "country": "CA",
+      "site_count": 122,
+      "n": 11987,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-KY",
+      "country": "US",
+      "site_count": 116,
+      "n": 17729,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-IA",
+      "country": "US",
+      "site_count": 115,
+      "n": 17607,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-KS",
+      "country": "US",
+      "site_count": 98,
+      "n": 14566,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-MT",
+      "country": "US",
+      "site_count": 97,
+      "n": 9521,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "CA-NS",
+      "country": "CA",
+      "site_count": 93,
+      "n": 14798,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "CA-SK",
+      "country": "CA",
+      "site_count": 91,
+      "n": 6377,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-ID",
+      "country": "US",
+      "site_count": 90,
+      "n": 9187,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-AL",
+      "country": "US",
+      "site_count": 86,
+      "n": 15285,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-DE",
+      "country": "US",
+      "site_count": 75,
+      "n": 13077,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-NE",
+      "country": "US",
+      "site_count": 75,
+      "n": 10993,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-WV",
+      "country": "US",
+      "site_count": 73,
+      "n": 15523,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-UT",
+      "country": "US",
+      "site_count": 70,
+      "n": 7240,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "CA-NB",
+      "country": "CA",
+      "site_count": 70,
+      "n": 9047,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-RI",
+      "country": "US",
+      "site_count": 66,
+      "n": 9818,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-AK",
+      "country": "US",
+      "site_count": 61,
+      "n": 4839,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-OK",
+      "country": "US",
+      "site_count": 61,
+      "n": 7610,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-AR",
+      "country": "US",
+      "site_count": 60,
+      "n": 9467,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-LA",
+      "country": "US",
+      "site_count": 44,
+      "n": 5458,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-NV",
+      "country": "US",
+      "site_count": 39,
+      "n": 4742,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-SD",
+      "country": "US",
+      "site_count": 32,
+      "n": 4990,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-WY",
+      "country": "US",
+      "site_count": 31,
+      "n": 3255,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "CA-NL",
+      "country": "CA",
+      "site_count": 29,
+      "n": 1956,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-MS",
+      "country": "US",
+      "site_count": 24,
+      "n": 3788,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-ND",
+      "country": "US",
+      "site_count": 18,
+      "n": 1646,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "CA-YT",
+      "country": "CA",
+      "site_count": 15,
+      "n": 1535,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-DC",
+      "country": "US",
+      "site_count": 14,
+      "n": 2000,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-28T00:00:00.000Z"
+     },
+     {
+      "state_province": "CA-PE",
+      "country": "CA",
+      "site_count": 12,
+      "n": 1479,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "XX-",
+      "country": "XX",
+      "site_count": 10,
+      "n": 846,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-25T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-HI",
+      "country": "US",
+      "site_count": 3,
+      "n": 210,
+      "first_day": "2022-11-03T00:00:00.000Z",
+      "last_day": "2023-04-27T00:00:00.000Z"
+     },
+     {
+      "state_province": "PM-",
+      "country": "PM",
+      "site_count": 1,
+      "n": 172,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "CA-NU",
+      "country": "CA",
+      "site_count": 1,
+      "n": 1,
+      "first_day": "2023-04-29T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "MN-061",
+      "country": "MN",
+      "site_count": 1,
+      "n": 12,
+      "first_day": "2022-11-19T00:00:00.000Z",
+      "last_day": "2022-12-10T00:00:00.000Z"
+     },
+     {
+      "state_province": "CA-NT",
+      "country": "CA",
+      "site_count": 1,
+      "n": 27,
+      "first_day": "2022-11-29T00:00:00.000Z",
+      "last_day": "2023-04-08T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: observation_date >= @2022-11-01 and observation_date < @2023-05-01, country = \"US\" | \"CA\"; group_by: state_province, site_id; aggregate: n is count() } -> { group_by: state_province; aggregate: pairs is count(); having: count() > 150; order_by: pairs desc }",
+    "shows": "Selecting by date from November 2022 to April 2023 and counting state-site pairs gives the same counts: 32 codes above 150, of which 29 are above 200 and the other three are at 190, 190 and 173.",
+    "rows": [
+     {
+      "state_province": "CA-ON",
+      "pairs": 1762
+     },
+     {
+      "state_province": "US-NY",
+      "pairs": 1385
+     },
+     {
+      "state_province": "US-VA",
+      "pairs": 953
+     },
+     {
+      "state_province": "US-PA",
+      "pairs": 937
+     },
+     {
+      "state_province": "US-CA",
+      "pairs": 783
+     },
+     {
+      "state_province": "US-TX",
+      "pairs": 753
+     },
+     {
+      "state_province": "US-MA",
+      "pairs": 678
+     },
+     {
+      "state_province": "US-OH",
+      "pairs": 619
+     },
+     {
+      "state_province": "US-MI",
+      "pairs": 564
+     },
+     {
+      "state_province": "US-NC",
+      "pairs": 497
+     },
+     {
+      "state_province": "US-WA",
+      "pairs": 496
+     },
+     {
+      "state_province": "US-MN",
+      "pairs": 492
+     },
+     {
+      "state_province": "US-CO",
+      "pairs": 490
+     },
+     {
+      "state_province": "US-WI",
+      "pairs": 482
+     },
+     {
+      "state_province": "US-MD",
+      "pairs": 441
+     },
+     {
+      "state_province": "US-IL",
+      "pairs": 431
+     },
+     {
+      "state_province": "US-NJ",
+      "pairs": 407
+     },
+     {
+      "state_province": "US-OR",
+      "pairs": 403
+     },
+     {
+      "state_province": "CA-BC",
+      "pairs": 360
+     },
+     {
+      "state_province": "US-FL",
+      "pairs": 356
+     },
+     {
+      "state_province": "US-CT",
+      "pairs": 348
+     },
+     {
+      "state_province": "US-ME",
+      "pairs": 339
+     },
+     {
+      "state_province": "CA-QC",
+      "pairs": 334
+     },
+     {
+      "state_province": "US-MO",
+      "pairs": 281
+     },
+     {
+      "state_province": "US-IN",
+      "pairs": 277
+     },
+     {
+      "state_province": "US-GA",
+      "pairs": 261
+     },
+     {
+      "state_province": "US-TN",
+      "pairs": 244
+     },
+     {
+      "state_province": "CA-AB",
+      "pairs": 210
+     },
+     {
+      "state_province": "US-NH",
+      "pairs": 208
+     },
+     {
+      "state_province": "US-SC",
+      "pairs": 190
+     },
+     {
+      "state_province": "US-VT",
+      "pairs": 190
+     },
+     {
+      "state_province": "US-AZ",
+      "pairs": 173
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

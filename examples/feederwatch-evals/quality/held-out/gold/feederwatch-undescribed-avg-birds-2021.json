@@ -17,5 +17,111 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-09",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:40:30Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "e0a961f101b56a64",
+  "query": "run: observations -> { where: season = 2021 and sites.site_id is null aggregate: birds_per_checklist }\n-> { select: `value` is `birds_per_checklist` }",
+  "costUsd": 0.2888428,
+  "verdict": "confirmed",
+  "why": "Averaging per-checklist totals at 2021 site-seasons with no matching row in sites gives 38.91 (2,378,896 birds over 61,137 checklists). I found no duplicate rows, join fan-out, null counts or site-id spelling mismatches.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: season = 2021 group_by: undescribed is sites.site_id is null aggregate: r is count(), checklists is count(checklist_id), pairs is count(concat(checklist_id, species_code)), birds is bird_count.sum(), nullcounts is count() { where: bird_count is null }, zero is count() { where: bird_count = 0 }, mx is bird_count.max(), sites_n is count(site_id), d0 is observation_date.min(), d1 is observation_date.max(), birds_per_checklist order_by: undescribed }",
+    "shows": "In season 2021 the undescribed group has 656,169 rows, all distinct checklist-species pairs with no null counts, and 2,378,896 birds over 61,137 checklists, which is 38.91; its dates run from 2021-11-12 to 2022-04-29.",
+    "rows": [
+     {
+      "undescribed": false,
+      "r": 1979106,
+      "checklists": 173522,
+      "pairs": 1979106,
+      "birds": 7423561,
+      "nullcounts": 0,
+      "zero": 0,
+      "mx": 5000,
+      "sites_n": 11019,
+      "d0": "2021-11-12T00:00:00.000Z",
+      "d1": "2022-10-31T00:00:00.000Z",
+      "birds_per_checklist": 42.781670335749936
+     },
+     {
+      "undescribed": true,
+      "r": 656169,
+      "checklists": 61137,
+      "pairs": 656169,
+      "birds": 2378896,
+      "nullcounts": 0,
+      "zero": 0,
+      "mx": 3000,
+      "sites_n": 5300,
+      "d0": "2021-11-12T00:00:00.000Z",
+      "d1": "2022-04-29T00:00:00.000Z",
+      "birds_per_checklist": 38.91090501660206
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: sites -> { group_by: season aggregate: r is count(), locs is count(site_id), null_loc is count() { where: site_id is null }, all_blank is count() { where: housing_density_code is null and has_cats is null and has_squirrels is null and feeds_year_round is null and total_feeders = 0 } order_by: season }",
+    "shows": "Sites has one row per site in each season and no null site ids, with 11,709 rows for 2021, so the join cannot fan out and a null joined site_id means no description was filed.",
+    "rows": [
+     {
+      "season": 2020,
+      "r": 13462,
+      "locs": 13462,
+      "null_loc": 0,
+      "all_blank": 55
+     },
+     {
+      "season": 2021,
+      "r": 11709,
+      "locs": 11709,
+      "null_loc": 0,
+      "all_blank": 63
+     },
+     {
+      "season": 2022,
+      "r": 19347,
+      "locs": 19347,
+      "null_loc": 0,
+      "all_blank": 61
+     },
+     {
+      "season": 2023,
+      "r": 16864,
+      "locs": 16864,
+      "null_loc": 0,
+      "all_blank": 64
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "source: s21 is sites -> { where: season = 2021 group_by: k is trim(upper(site_id)) } run: observations extend { join_one: s21 on trim(upper(site_id)) = s21.k } -> { where: season = 2021 group_by: checklist_id, u is s21.k is null aggregate: b is bird_count.sum() } -> { group_by: u aggregate: n is count(), ids is count(checklist_id), a is b.avg(), mx is b.max() order_by: u }",
+    "shows": "Rebuilding the match on trimmed, upper-cased site ids from 2021 descriptions, then averaging per-checklist totals, gives the same 61,137 checklists and 38.91.",
+    "rows": [
+     {
+      "u": false,
+      "n": 173522,
+      "ids": 173522,
+      "a": 42.781670335749936,
+      "mx": 5273
+     },
+     {
+      "u": true,
+      "n": 61137,
+      "ids": 61137,
+      "a": 38.91090501660206,
+      "mx": 3155
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

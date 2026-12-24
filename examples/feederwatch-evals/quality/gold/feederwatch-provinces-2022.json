@@ -17,5 +17,404 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-09",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:31:58Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "336e7f4fd83a771b",
+  "query": "run: observations -> { where: season = 2022 and country = 'CA'; aggregate: province_count is state_count }\n-> { select: `value` is `province_count` }",
+  "costUsd": 0.24928039999999999,
+  "verdict": "confirmed",
+  "why": "The 2022-23 season has valid counts from exactly 13 distinct CA-* codes, which are Canada's 10 provinces and 3 territories. Each code's coordinates fit its region, and picking the season by date instead of the season field also gives 13.",
+  "modelFinding": {
+   "field": "observations.state_count",
+   "what": "It is documented as the number of distinct states and provinces but counts every SUBNATIONAL1_CODE, including XX- (unknown), PM- (Saint Pierre and Miquelon) and MN-061 (coordinates in Mongolia), so it overcounts unless filtered to US and CA. This answer is unaffected because it filters to CA."
+  },
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: season = 2022 and (country != 'US' or country is null); group_by: country, state_province, season_label; aggregate: observation_count, checklist_count, site_count, birds_counted, first_day is min(observation_date), last_day is max(observation_date), min_lat is min(latitude), max_lat is max(latitude), min_lon is min(longitude), max_lon is max(longitude); order_by: state_province }",
+    "shows": "In season 2022 the CA rows are AB, BC, MB, NB, NL, NS, NT, NU, ON, PE, QC, SK and YT, each with at least one valid checklist and plausible coordinates (Nunavut rests on one checklist of 6 birds); the MN-, PM- and XX- codes fall outside the CA filter.",
+    "rows": [
+     {
+      "country": "CA",
+      "state_province": "CA-AB",
+      "season_label": "2022-23",
+      "observation_count": 17200,
+      "checklist_count": 2729,
+      "site_count": 210,
+      "birds_counted": 68098,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z",
+      "min_lat": 49.0102753,
+      "max_lat": 56.7096646,
+      "min_lon": -119.4223964,
+      "max_lon": -110.2323017
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-BC",
+      "season_label": "2022-23",
+      "observation_count": 47218,
+      "checklist_count": 5284,
+      "site_count": 360,
+      "birds_counted": 196159,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z",
+      "min_lat": 48.3840332,
+      "max_lat": 58.8096845,
+      "min_lon": -129.1015005,
+      "max_lon": -114.8839731
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-MB",
+      "season_label": "2022-23",
+      "observation_count": 11987,
+      "checklist_count": 1870,
+      "site_count": 122,
+      "birds_counted": 52253,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z",
+      "min_lat": 49.0518906,
+      "max_lat": 55.7354559,
+      "min_lon": -101.4015341,
+      "max_lon": -95.3341647
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-NB",
+      "season_label": "2022-23",
+      "observation_count": 9047,
+      "checklist_count": 987,
+      "site_count": 70,
+      "birds_counted": 42323,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z",
+      "min_lat": 44.7063915,
+      "max_lat": 47.732988,
+      "min_lon": -67.9252964,
+      "max_lon": -64.3397141
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-NL",
+      "season_label": "2022-23",
+      "observation_count": 1956,
+      "checklist_count": 327,
+      "site_count": 29,
+      "birds_counted": 12049,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z",
+      "min_lat": 46.9245347,
+      "max_lat": 49.91922,
+      "min_lon": -59.2985659,
+      "max_lon": -52.6870181
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-NS",
+      "season_label": "2022-23",
+      "observation_count": 14798,
+      "checklist_count": 1507,
+      "site_count": 93,
+      "birds_counted": 69012,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z",
+      "min_lat": 43.4988769,
+      "max_lat": 46.669355,
+      "min_lon": -66.3501048,
+      "max_lon": -59.9670696
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-NT",
+      "season_label": "2022-23",
+      "observation_count": 27,
+      "checklist_count": 13,
+      "site_count": 1,
+      "birds_counted": 88,
+      "first_day": "2022-11-29T00:00:00.000Z",
+      "last_day": "2023-04-08T00:00:00.000Z",
+      "min_lat": 60.0034518,
+      "max_lat": 60.0034518,
+      "min_lon": -111.8680201,
+      "max_lon": -111.8680201
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-NU",
+      "season_label": "2022-23",
+      "observation_count": 1,
+      "checklist_count": 1,
+      "site_count": 1,
+      "birds_counted": 6,
+      "first_day": "2023-04-29T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z",
+      "min_lat": 62.8153178,
+      "max_lat": 62.8153178,
+      "min_lon": -92.0930028,
+      "max_lon": -92.0930028
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-ON",
+      "season_label": "2022-23",
+      "observation_count": 229642,
+      "checklist_count": 25511,
+      "site_count": 1762,
+      "birds_counted": 923625,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z",
+      "min_lat": 41.7627399,
+      "max_lat": 52.2177042,
+      "min_lon": -94.565377,
+      "max_lon": -74.4790745
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-PE",
+      "season_label": "2022-23",
+      "observation_count": 1479,
+      "checklist_count": 232,
+      "site_count": 12,
+      "birds_counted": 7376,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z",
+      "min_lat": 46.208,
+      "max_lat": 46.5986059,
+      "min_lon": -63.936481,
+      "max_lon": -62.1807504
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-QC",
+      "season_label": "2022-23",
+      "observation_count": 45502,
+      "checklist_count": 5569,
+      "site_count": 334,
+      "birds_counted": 176464,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z",
+      "min_lat": 45.0085191,
+      "max_lat": 49.214107,
+      "min_lon": -79.1972481,
+      "max_lon": -61.866667
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-SK",
+      "season_label": "2022-23",
+      "observation_count": 6377,
+      "checklist_count": 1103,
+      "site_count": 91,
+      "birds_counted": 36192,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z",
+      "min_lat": 49.1092481,
+      "max_lat": 56.3255974,
+      "min_lon": -109.9368808,
+      "max_lon": -102.198926
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-YT",
+      "season_label": "2022-23",
+      "observation_count": 1535,
+      "checklist_count": 282,
+      "site_count": 15,
+      "birds_counted": 7864,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z",
+      "min_lat": 60.6839388,
+      "max_lat": 64.0762606,
+      "min_lon": -139.4457815,
+      "max_lon": -135.014611
+     },
+     {
+      "country": "MN",
+      "state_province": "MN-061",
+      "season_label": "2022-23",
+      "observation_count": 12,
+      "checklist_count": 3,
+      "site_count": 1,
+      "birds_counted": 61,
+      "first_day": "2022-11-19T00:00:00.000Z",
+      "last_day": "2022-12-10T00:00:00.000Z",
+      "min_lat": 47.2100943,
+      "max_lat": 47.2100943,
+      "min_lon": 114.9468184,
+      "max_lon": 114.9468184
+     },
+     {
+      "country": "PM",
+      "state_province": "PM-",
+      "season_label": "2022-23",
+      "observation_count": 172,
+      "checklist_count": 23,
+      "site_count": 1,
+      "birds_counted": 1341,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z",
+      "min_lat": 46.7709032,
+      "max_lat": 46.7709032,
+      "min_lon": -56.1834774,
+      "max_lon": -56.1834774
+     },
+     {
+      "country": "XX",
+      "state_province": "XX-",
+      "season_label": "2022-23",
+      "observation_count": 846,
+      "checklist_count": 121,
+      "site_count": 10,
+      "birds_counted": 2123,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-25T00:00:00.000Z",
+      "min_lat": 43.6458891,
+      "max_lat": 46.7751783,
+      "min_lon": -84.5518519,
+      "max_lon": -73.5101154
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: country != 'US'; group_by: season, country; aggregate: state_count, checklist_count, first_day is min(observation_date), last_day is max(observation_date); order_by: season, country }",
+    "shows": "Season 2022 for CA covers 2022-11-01 to 2023-04-29, so it is the 2022-23 season; it has 13 codes, while the other seasons have 12.",
+    "rows": [
+     {
+      "season": 2020,
+      "country": "CA",
+      "state_count": 12,
+      "checklist_count": 45347,
+      "first_day": "2020-11-13T00:00:00.000Z",
+      "last_day": "2021-04-29T00:00:00.000Z"
+     },
+     {
+      "season": 2020,
+      "country": "PM",
+      "state_count": 1,
+      "checklist_count": 21,
+      "first_day": "2020-11-14T00:00:00.000Z",
+      "last_day": "2021-04-10T00:00:00.000Z"
+     },
+     {
+      "season": 2020,
+      "country": "XX",
+      "state_count": 1,
+      "checklist_count": 93,
+      "first_day": "2020-11-14T00:00:00.000Z",
+      "last_day": "2021-04-28T00:00:00.000Z"
+     },
+     {
+      "season": 2021,
+      "country": "CA",
+      "state_count": 12,
+      "checklist_count": 43608,
+      "first_day": "2021-11-13T00:00:00.000Z",
+      "last_day": "2022-10-31T00:00:00.000Z"
+     },
+     {
+      "season": 2021,
+      "country": "MN",
+      "state_count": 1,
+      "checklist_count": 8,
+      "first_day": "2021-11-25T00:00:00.000Z",
+      "last_day": "2022-02-05T00:00:00.000Z"
+     },
+     {
+      "season": 2021,
+      "country": "PM",
+      "state_count": 1,
+      "checklist_count": 20,
+      "first_day": "2021-11-13T00:00:00.000Z",
+      "last_day": "2022-04-23T00:00:00.000Z"
+     },
+     {
+      "season": 2021,
+      "country": "XX",
+      "state_count": 1,
+      "checklist_count": 146,
+      "first_day": "2021-11-13T00:00:00.000Z",
+      "last_day": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "season": 2022,
+      "country": "CA",
+      "state_count": 13,
+      "checklist_count": 45415,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "season": 2022,
+      "country": "MN",
+      "state_count": 1,
+      "checklist_count": 3,
+      "first_day": "2022-11-19T00:00:00.000Z",
+      "last_day": "2022-12-10T00:00:00.000Z"
+     },
+     {
+      "season": 2022,
+      "country": "PM",
+      "state_count": 1,
+      "checklist_count": 23,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "season": 2022,
+      "country": "XX",
+      "state_count": 1,
+      "checklist_count": 121,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-25T00:00:00.000Z"
+     },
+     {
+      "season": 2023,
+      "country": "CA",
+      "state_count": 12,
+      "checklist_count": 38965,
+      "first_day": "2023-11-01T00:00:00.000Z",
+      "last_day": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "season": 2023,
+      "country": "PM",
+      "state_count": 1,
+      "checklist_count": 20,
+      "first_day": "2023-11-01T00:00:00.000Z",
+      "last_day": "2024-04-28T00:00:00.000Z"
+     },
+     {
+      "season": 2023,
+      "country": "XX",
+      "state_count": 1,
+      "checklist_count": 111,
+      "first_day": "2023-11-02T00:00:00.000Z",
+      "last_day": "2024-04-27T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: observation_date >= @2022-11-01 and observation_date < @2023-05-01 and state_province ~ 'CA-%'; group_by: season; aggregate: provinces is count(state_province), distinct_trimmed is count(upper(trim(state_province))), blank_code is count() { where: length(state_province) != 5 }, observation_count }",
+    "shows": "Selecting by date (November 2022 to April 2023) and the CA- prefix gives 13 codes, all in season 2022, with no malformed or variant spellings.",
+    "rows": [
+     {
+      "season": 2022,
+      "provinces": 13,
+      "distinct_trimmed": 13,
+      "blank_code": 0,
+      "observation_count": 386769
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

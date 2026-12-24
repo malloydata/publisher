@@ -2,6 +2,7 @@
 """Tests for ledger.py, the event contract. Stdlib only: python ledger_test.py"""
 from __future__ import annotations
 
+import ast
 import json
 import os
 import shutil
@@ -230,6 +231,34 @@ class WriteContract(unittest.TestCase):
             ledger.run_config(**{k: v for k, v in RUN.items()
                                  if k != "answererModel"})
         self.assertIn("answererModel", str(cm.exception))
+
+
+class EveryWriterMatchesTheSchema(unittest.TestCase):
+    """A field a script writes and the schema lacks crashes that script after its agents were paid for. Read
+    from the source, so a write no test reaches is checked too."""
+
+    def test_every_event_and_run_field_written_is_in_the_schema(self):
+        skills = pathlib.Path(__file__).resolve().parents[2]
+        known = {k: v["required"] | v["optional"] for k, v in ledger.EVENTS.items()}
+        run = ledger.RUN_REQUIRED | ledger.RUN_OPTIONAL
+        seen, bad = 0, []
+        for f in sorted(skills.glob("eval-*/scripts/**/*.py")):
+            if f.name.endswith("_test.py"):
+                continue
+            for n in ast.walk(ast.parse(f.read_text())):
+                if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                        and getattr(n.func.value, "id", "") == "ledger"):
+                    continue
+                if n.func.attr == "event" and n.args and isinstance(n.args[0], ast.Constant):
+                    fields = known.get(n.args[0].value, set())
+                elif n.func.attr in ("update_run", "run_config"):
+                    fields = run
+                else:
+                    continue
+                seen += 1
+                bad += [f"{f.name}:{n.lineno} {k.arg}" for k in n.keywords if k.arg and k.arg not in fields]
+        self.assertGreater(seen, 10)
+        self.assertEqual(bad, [])
 
 
 if __name__ == "__main__":

@@ -353,6 +353,7 @@ function directGh(fx: Fx) {
     if (args[0] === "pr" && args[1] === "checks") return ok(JSON.stringify(fx.checks ?? []), 8);
     if (fields === "headRefOid") return ok(JSON.stringify({ headRefOid: HEAD }));
     if (fields === "labels") return ok(JSON.stringify({ labels: [] }));
+    if (fields === "title,body,author") return ok(JSON.stringify({ title: "fix: x", body: "", author: { login: "colleague" } }));
     if (fields?.startsWith("state,headRefOid,baseRefName,headRefName,isCrossRepository")) {
       return ok(JSON.stringify({ state: "OPEN", headRefOid: fx.head ?? HEAD, baseRefName: "main", headRefName: "fix/x", isCrossRepository: false, mergeable: "MERGEABLE" }));
     }
@@ -420,7 +421,7 @@ describe("merge-when-green --poller", () => {
     ]);
     expect(r.calls.filter((c) => c[2]?.includes("/check-runs"))).toHaveLength(1);
     expect(r.calls.filter((c) => c[1] === "checks")).toHaveLength(1);
-    expect(r.merges).toEqual([["pr", "merge", "7", "--squash", "--admin", "--match-head-commit", HEAD]]);
+    expect(r.merges).toEqual([["pr", "merge", "7", "--squash", "--admin", "--subject", "fix: x (#7)", "--match-head-commit", HEAD]]);
     // Unregistered once settled.
     expect(readdirSync(join(dir, "watch"))).toEqual([]);
   });

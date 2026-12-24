@@ -65,7 +65,9 @@ sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 
 from boxes import diagnose_rules, score_rules, values  # noqa: E402
 
+import config  # noqa: E402
 import ledger  # noqa: E402
+import run_state  # noqa: E402
 
 INSTRUMENT = "model_reader"
 # The one item of a model reader's Finding stands for the model, not a question.
@@ -142,13 +144,6 @@ def server_of(set_dir: pathlib.Path, publisher: str | None = None) -> Any:
     return golden_routes.Server(set_dir, publisher)
 
 
-def model_files(repo: pathlib.Path) -> list[pathlib.Path]:
-    """The package's model files, as golden_routes.request lays them down."""
-    return [f for f in sorted(repo.rglob("*.malloy"))
-            if not any(p in ("node_modules", "evals", "publisher_data") or p.startswith(".")
-                       for p in f.relative_to(repo).parts)]
-
-
 def request(set_dir: pathlib.Path, out_dir: pathlib.Path, skills_dir: str = "{skills_dir}") -> str:
     """Lay down the reader's working folder (the model text only) and return the request."""
     server = server_of(set_dir)
@@ -157,7 +152,7 @@ def request(set_dir: pathlib.Path, out_dir: pathlib.Path, skills_dir: str = "{sk
                          "Fix: set [model] repo to the package folder.")
     out_dir.mkdir(parents=True, exist_ok=True)
     files = []
-    for f in model_files(server.repo):
+    for f in config.malloy_files(server.repo):
         rel = f.relative_to(server.repo)
         (out_dir / "model" / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(f, out_dir / "model" / rel)
@@ -350,7 +345,7 @@ def lines(fs: list[values.Finding]) -> list[str]:
 
 def model_text(set_dir: pathlib.Path) -> str:
     repo = server_of(set_dir).repo
-    return "\n".join(f.read_text() for f in model_files(repo)) if repo and repo.is_dir() else ""
+    return "\n".join(f.read_text() for f in config.malloy_files(repo)) if repo and repo.is_dir() else ""
 
 
 def compiler(set_dir: pathlib.Path, publisher: str | None) -> Callable[[str], tuple]:
@@ -369,11 +364,9 @@ def runner(set_dir: pathlib.Path, publisher: str | None) -> Callable[[str], dict
 
 
 def open_workflow(record_dir: pathlib.Path) -> str | None:
-    """The workflow run open in this record folder: `workflow` in R's state.json. None when there is none."""
-    try:
-        return json.loads((pathlib.Path(record_dir) / "state.json").read_text()).get("workflow") or None
-    except (OSError, ValueError, AttributeError):
-        return None
+    """The workflow run open in this record folder: `workflow` in R's state.json. None when there is none.
+    A state that cannot be read is refused (run_state)."""
+    return run_state.read(record_dir).get("workflow") or None
 
 
 def read_in(record_dir: pathlib.Path, workflow: str | None) -> list[dict[str, Any]]:
@@ -444,13 +437,13 @@ MCP_TOOLS = ("get_context", "compile_model")
 TOOLS = (*(f"mcp__publisher__{t}" for t in MCP_TOOLS), *BUILTINS)
 
 
-def mcp_denied(mcp_url: str | None) -> tuple[str, ...]:
+def mcp_denied(mcp_url: str | None, held: tuple[str, ...] = MCP_TOOLS) -> tuple[str, ...]:
     """The Publisher tools the reader does not hold, to remove from its session: every tool this
     server is known to offer (run_baseline.PUBLISHER_MCP_TOOLS) and every one it lists now, less
-    MCP_TOOLS. The live list covers a tool the server gained since the known list was written."""
+    `held` (MCP_TOOLS for the reader). The live list covers a tool the server gained since the known list was written."""
     import agent_harness  # noqa: E402
     from run_baseline import PUBLISHER_MCP_TOOLS  # noqa: E402
-    return agent_harness.mcp_denied(MCP_TOOLS, [*PUBLISHER_MCP_TOOLS, *agent_harness.mcp_tool_names(mcp_url)])
+    return agent_harness.mcp_denied(held, [*PUBLISHER_MCP_TOOLS, *agent_harness.mcp_tool_names(mcp_url)])
 
 
 def ask(set_dir: pathlib.Path, work: pathlib.Path, model: str = "opus",
@@ -477,7 +470,7 @@ def ask(set_dir: pathlib.Path, work: pathlib.Path, model: str = "opus",
               skills_root=agent_harness.skills_roots(), model=model, mcp_url=mcp_url,
               tools=TOOLS, builtins=BUILTINS,
               blocked=(*agent_harness.NO_EDITS, *agent_harness.NO_SHELL, *mcp_denied(mcp_url)),
-              cwd=work, turns=30, timeout=900, save_transcript=keep)
+              cwd=work, turns=30, timeout=900, save_transcript=keep, estimate_usd=READ_USD)
     held = agent_harness.held_tools(getattr(r, "events", None) or [])
     call = {"cost_usd": getattr(r, "cost_usd", None), "turns": getattr(r, "num_turns", None),
             "transcript": str(keep.relative_to(record_dir)) if keep is not None and keep.is_file() else None,
@@ -497,6 +490,7 @@ def read(set_dir: pathlib.Path, record_dir: pathlib.Path, model: str = "opus", w
     """One reading: ask the agent, check its claims, store what holds and the note. Returns
     (the stored Findings, the refuted claims, what the call left). `eval.py optimize` calls this."""
     import tempfile
+    open_workflow(record_dir)  # refused before the agent is paid, not when its reading is stored
     reply, call = ask(set_dir, work or pathlib.Path(tempfile.mkdtemp(prefix="model-reader-")), model, record_dir)
     fs, refuted = store_reply(set_dir, record_dir, reply, publisher, call)
     return fs, refuted, call

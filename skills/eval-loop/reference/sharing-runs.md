@@ -7,9 +7,8 @@ KB per case, and nothing in git reads it back.
 
 - **On your machine**, a run stays in the set's workdir
   (`~/.malloy-eval/<set>-<hash>/runs/<label>/` unless `eval.toml` sets
-  `[paths] workdir`). `eval.py runs --set <set>` lists them,
-  `eval.py versions --set <set>` shows how each package version scored, and
-  `eval.py history --set <set>` builds both as a page.
+  `[paths] workdir`). `eval.py runs --set <set>` lists them, and
+  `eval.py versions --set <set>` shows how each package version scored.
 - **For a team**, a store (below).
 - **In git**, a checkpoint commit names the run's id (`eval.py accept` prints
   it), and `RESULTS.md` (`skill:eval-report`) names the runs it reports.
@@ -62,7 +61,7 @@ byte for byte.
 - **Never in the model's repository.** `check` refuses a store inside it.
 - **The store holds the golden**, so the agent under test must never read it.
   How the answerer is kept from goldens is "Who reads which golden" in
-  `workflows/concepts.md`. A run package or the history page registers on the
+  `workflows/concepts.md`. A run package registers on the
   truth server, never on the model server.
 
 ## Tables for a warehouse
@@ -82,14 +81,13 @@ row carries `run_id`.
 | `eval_transcripts` | attempt | the answerer transcript, the answer, and the judge's write-up, as text |
 | `eval_cases` | case | the set as it was run, keyed by `dataset_sha`: question, tags, split, golden |
 | `eval_query_timings` | query, in a query replay | median and max time, where it was served from, the rows' hash; empty for any other run |
-| `eval_files` | other text file of the run's record | `path` inside the run and `text`: a replay's `summary.json` and `results.jsonl`, the diagnosis and each case's write-up, the coverage report, the model snapshot, an improve cluster's patch |
-| `eval_improve_attempts` | edit an improve routine tried after the run | what the edit changed, kept, dropped, undecided or skipped and why, its effect on the target cases, the lesson, cost, the branch, the candidate runs; the routine's record and the `attempts.jsonl` line as text. Empty when no improve routine followed the run |
+| `eval_files` | other text file of the run's record | `path` inside the run and `text`: a replay's `summary.json` and `results.jsonl`, the diagnosis and each case's write-up, the coverage report, the model snapshot |
 
 `manifest.json` names each file and its table name (`eval_attempts__<run
 id>`). The export refuses a set whose `datasetSha` differs from the run's:
-check out the set's commit first. `eval_improve_attempts` is read from
-`<workdir>/routines/` and `attempts.jsonl`, so export an improve run on the
-machine that ran it; `import-run` does not read it.
+check out the set's commit first. A run recorded before the way sets are
+hashed changed cannot be exported: start a new run of the set and export that
+one.
 
 The files are CSV so a loader reads an all-null column as text, which unions
 across runs. A loader that cannot merge into a keyed table loads each run as

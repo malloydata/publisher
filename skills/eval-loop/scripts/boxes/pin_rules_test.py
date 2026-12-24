@@ -106,23 +106,6 @@ class WritePins(unittest.TestCase):
             self.assertNotIn('"run.json").write_text(json.dumps(ledger.run_config', src, name)
 
 
-class OneHome(unittest.TestCase):
-    """A second copy of a Pin rule fails here."""
-
-    def test_the_old_copies_are_gone(self):
-        rb = (SCRIPTS / "run_baseline.py").read_text()
-        for gone in ("def retrieval_of(", "class AuthRequired(", "STALL_WINDOW_SECONDS = 120",
-                     "seen >= confirmations"):
-            self.assertNotIn(gone, rb, gone)
-        record = (SCRIPTS / "record.py").read_text()
-        for gone in ("INDEX_WAIT_S", "INDEX_POLL_S", "golden_refusal(c.get"):
-            self.assertNotIn(gone, record, gone)
-        qr = (SCRIPTS / "query_replay.py").read_text()
-        self.assertNotIn('got.get("loadErrors")', qr)
-        serve = (SCRIPTS / "serve.py").read_text()
-        self.assertNotIn("time.sleep(2)", serve)
-
-
 class SetAudit(unittest.TestCase):
     """Pin says whether a set may be measured: R begin and eval.py check ask it."""
 

@@ -25,7 +25,8 @@ before measuring, and say which and why:
   local Publisher with the logs store, `workload_from_logs.py --package
   <target> --publisher http://localhost:<port>` reads its `logs` package
   instead; it keeps no query text, so for ad hoc queries read its debug log
-  with `--publisher-log`.
+  with `--publisher-log`. Logs keep no given values, so when the model's
+  sources need one, add `--given NAME=VALUE` with a value a real caller has.
 - **A written workload**: `workload.jsonl` in the history package. Read its
   `workloadNote` in `set.json`. Pass it with `R measure --workload <file>`. A
   hosted run cannot read it; there, use the logs.
