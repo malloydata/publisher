@@ -200,21 +200,17 @@ deprecation waits for the next minor's plan, as a PR row. Triage routes it there
 `scripts/upgrade-malloy.sh` updates it, and `scripts/malloy-gaps.mjs` lists our copies of Malloy code that a new
 version may replace ([how](development.md#upgrading-malloy)).
 
-- **Every week the newest Malloy is tried** against the full tests and two checks. _Output:_ it compiles the same files
-  to the same model. _Reuse:_ a model saved by the last release gives the same SQL and access decisions as a
-  fresh compile; this check starts with the first release that saves compiled models. A pass opens a pull request, a
-  failure an issue with the reason. Until a scheduled job does this, the release's agent does it by hand.
+- **Every week the newest Malloy is tried:** the full tests run, and a check compares the models it compiles from the
+  same files. A pass opens a pull request, a failure an issue with the reason. Until a scheduled job does this, the release's agent does it by hand.
 - **Until a release saves compiled models,** an update with the same output merges when ready and ships with the next
   release. Changed output, or a break for users, goes into the next minor.
-- **From then on (proposed, not agreed yet),** an update raises the saved models' format number, once per minor. Every
-  version then compiles again once, so the update goes into the next minor. It keeps the number, and ships with the next release,
-  only when both checks pass, nothing breaks for users, its author has read Malloy's change list, and the reviewer
-  confirms that old saved models are safe to use.
+- **From that release on,** every Malloy update raises the saved models' format number, with no exceptions, and goes into the
+  next minor. An urgent Malloy fix for wrong data or an access hole follows the [patch rules](#4-patch-releases) and
+  raises the number too. Either way, servers compile everything once more, which costs one full start.
 - **Every minor starts on the newest Malloy,** as its plan's first row, and never updates it after the scope closes.
   An update that also moves DuckDB is an engine upgrade: it is that minor's one big theme.
 - **Never more than a month behind,** counted from the release date of the oldest Malloy version not yet taken,
-  without an issue saying why. An urgent Malloy fix for wrong data or an access hole
-  follows the [patch rules](#4-patch-releases) instead, and raises the number unless it meets the same conditions.
+  without an issue saying why.
 
 ### The brief and the simplification review
 
