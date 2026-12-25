@@ -5707,7 +5707,7 @@ export class Package implements LoadGatedPackage {
       });
       const unread = new Set(this.uncheckedExtracts);
       const unstorable = new Map<string, InputName>();
-      for (const planned of this.getExtractPlan()) {
+      for (const planned of this.mz.extractPlanSoFar()) {
          const name = planned.sourceName ?? planned.queryName;
          const read = planned.inputs && this.uncheckedRead(planned);
          if (read === "unread") unread.add(name);
@@ -5726,6 +5726,9 @@ export class Package implements LoadGatedPackage {
                name,
                `The extract "${name}" reads "${redactSecrets(read.handle)}" on connection "${redactSecrets(read.connectionName)}", which has a column whose type an input contract cannot store. ` +
                   "Its builds run without the check of that input, so a change to its columns would go unseen. " +
+                  (this.uncheckedExtracts.includes(name)
+                     ? "Its query could not be compiled when this version was loaded, so its other inputs were not checked either. "
+                     : "") +
                   "Publishing the package again does not change this: read the table through a view or a `.sql()` source that leaves the column out or casts it to a plain type.",
             ),
          ),

@@ -21,7 +21,7 @@ import { recordManagedScope } from "../connections/types/ducklake_catalog";
 import * as lockdown from "../duckdb/duckdb_lockdown";
 import { snapshotsChangingTables } from "../materialization";
 import { unrecordedAudit } from "../governance/access_record";
-import { SourceRefusedError } from "../../errors";
+import { BuildPlanRefreshingError, SourceRefusedError } from "../../errors";
 import { Package } from "../package/package";
 import { decodeContractInputs, type VersionContract } from "./contract";
 
@@ -496,6 +496,19 @@ it("builds an extract over a table whose schema a contract cannot store, and nam
          expect(buildRefusals(pkg)).toEqual([undefined]);
       }
    });
+});
+
+it("answers the package's metadata while its extracts are still being planned", async () => {
+   const contract = withoutOrigin(await contractOf(IN_PLACE));
+   const pkg = await load(IN_PLACE, { inputs: { contract } });
+   const { plan } = (pkg as unknown as { mz: { plan: object } }).mz;
+   Object.defineProperty(plan, "extractPlan", {
+      get() {
+         throw new BuildPlanRefreshingError("being planned");
+      },
+   });
+   expect(() => pkg.getExtractPlan()).toThrow(BuildPlanRefreshingError);
+   expect(uncheckedExtracts(pkg)).toEqual(["orders_x"]);
 });
 
 it("still checks the other tables an extract reads beside one a contract cannot store", async () => {
