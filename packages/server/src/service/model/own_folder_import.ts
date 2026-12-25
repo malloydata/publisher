@@ -14,7 +14,7 @@
 import * as path from "path";
 import { compileURL, inCompileFolder } from "../core/compile_root";
 
-export const IMPORT_BY_OWN_FOLDER_CODE = "import-by-own-folder";
+const IMPORT_BY_OWN_FOLDER_CODE = "import-by-own-folder";
 
 /** One per file and file it imports so, whichever models compile it. */
 export function ownFolderImportWarnings(
