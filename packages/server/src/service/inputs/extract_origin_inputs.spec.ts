@@ -23,7 +23,7 @@ import { snapshotsChangingTables } from "../materialization";
 import { unrecordedAudit } from "../governance/access_record";
 import { SourceRefusedError } from "../../errors";
 import { Package } from "../package/package";
-import type { VersionContract } from "./contract";
+import { decodeContractInputs, type VersionContract } from "./contract";
 
 usePackageLoadPool();
 
@@ -444,6 +444,92 @@ it("warns at a publish that could not read an extract's table, and refuses its b
    const pkg = await load(IN_PLACE, { inputs: { contract } });
    expect(uncheckedExtracts(pkg)).toEqual(["orders_x"]);
    expect(buildRefusals(pkg)).toEqual(["load-extract-unchecked"]);
+});
+
+/** Runs `fn` while column `unread` of the orders file reads as a type no contract stores. */
+async function withOddColumn<T>(fn: () => Promise<T>): Promise<T> {
+   const fetch = DuckDBConnection.prototype.fetchSchemaForTables;
+   const odd = spyOn(
+      DuckDBConnection.prototype,
+      "fetchSchemaForTables",
+   ).mockImplementation(async function (
+      this: DuckDBConnection,
+      ...[tables, options]: Parameters<typeof fetch>
+   ) {
+      const answer = await fetch.call(this, tables, options);
+      for (const [key, table] of Object.entries(tables)) {
+         const schema = answer.schemas[key];
+         if (!schema || !table.startsWith("'data/orders")) continue;
+         answer.schemas[key] = {
+            ...schema,
+            fields: schema.fields.map((f) =>
+               f.name === "unread"
+                  ? { name: "unread", type: "sql native", rawType: "odd;type" }
+                  : f,
+            ),
+         };
+      }
+      return answer;
+   });
+   try {
+      return await fn();
+   } finally {
+      odd.mockRestore();
+   }
+}
+
+const messages = (pkg: Package) =>
+   (pkg.getPackageMetadata().warnings ?? [])
+      .filter((w) => w.code === "load-extract-unchecked")
+      .map((w) => w.message);
+
+it("builds an extract over a table whose schema a contract cannot store, and names the table", async () => {
+   await withOddColumn(async () => {
+      const published = await load(IN_PLACE);
+      const contract = published.getInputContract()!;
+      expect(originColumns(contract)).toEqual({});
+      const later = await load(IN_PLACE, { inputs: { contract } });
+      for (const pkg of [published, later]) {
+         expect(uncheckedExtracts(pkg)).toEqual(["orders_x"]);
+         expect(messages(pkg)[0]).toContain("data/orders.csv");
+         expect(messages(pkg)[0]).toContain("type an input contract cannot");
+         expect(buildRefusals(pkg)).toEqual([undefined]);
+      }
+   });
+});
+
+it("still checks the other tables an extract reads beside one a contract cannot store", async () => {
+   const { text } = FORMS["a named query"];
+   const pkg = await withOddColumn(async () => {
+      const contract = await contractOf(text);
+      expect(Object.keys(originColumns(contract))).toEqual([
+         "data/accounts.csv",
+      ]);
+      return load(text, {
+         inputs: { contract },
+         data: {
+            "data/accounts.csv":
+               "account_id,region,tier,active,unread\n7,west,3,true,z\n",
+         },
+      });
+   });
+   expect(buildRefusals(pkg)).toEqual(["load-type-field-mismatch"]);
+});
+
+it("refuses an extract beside one a contract cannot store, when its own table is missing for no such reason", async () => {
+   await withOddColumn(async () => {
+      const { text } = FORMS["a named query"];
+      const contract = withoutOrigin(await contractOf(text));
+      expect(contract.unstorable).toHaveLength(1);
+      const pkg = await load(text, { inputs: { contract } });
+      expect(buildRefusals(pkg)).toEqual(["load-extract-unchecked"]);
+      expect(messages(pkg)[0]).toContain("Its builds are refused");
+      // A list that names no inputs excuses none.
+      expect(
+         decodeContractInputs({ ...contract, unstorable: [{}] }).contract
+            .unstorable,
+      ).toBeUndefined();
+   });
 });
 
 // Text that no longer compiles over the table as it is now.

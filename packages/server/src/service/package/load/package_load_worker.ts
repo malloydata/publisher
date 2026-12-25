@@ -203,6 +203,7 @@ import {
    decodeContract,
    nativeTypeOf,
    readingsThroughContract,
+   type InputName,
    type VersionContract,
 } from "../../inputs/contract";
 import { getDialect } from "@malloydata/malloy";
@@ -644,7 +645,8 @@ class ProxyConnection {
       // A managed connection's tables an extract may read are its package's
       // extracts, which their binder answers for, held or not.
       const contractOnly =
-         this.inputs?.contractOnly === true && this.extractAddresses.size === 0;
+         this.answersFromContractOnly(contract) &&
+         this.extractAddresses.size === 0;
       const pastContract = !contractOnly && Object.keys(toFetch).length > 0;
       if (pastContract && this.inputs && !this.inputs.contractOnly) {
          this.inputs.readPastContract = true;
@@ -680,6 +682,13 @@ class ProxyConnection {
          } else schemas[key] = stored.schema;
       }
       return { schemas, errors };
+   }
+
+   /** Whether a read `contract` does not hold is refused; never where it could not store one. */
+   private answersFromContractOnly(contract: ContractSchemas): boolean {
+      return (
+         this.inputs?.contractOnly === true && !contract.leavesOutOn(this.name)
+      );
    }
 
    private async fetchTables(
@@ -842,8 +851,12 @@ class ProxyConnection {
    > {
       const contract = this.contract;
       if (!contract?.holdsSql(this.name, sentence.selectStr)) {
-         if (contract && this.inputs?.contractOnly) return { error: NOT_HELD };
-         if (contract && this.inputs) this.inputs.readPastContract = true;
+         if (contract && this.answersFromContractOnly(contract)) {
+            return { error: NOT_HELD };
+         }
+         if (contract && this.inputs && !this.inputs.contractOnly) {
+            this.inputs.readPastContract = true;
+         }
          const answer = await this.fetchSql(sentence, options);
          if (answer.structDef) {
             this.inputs?.recordSql(this.name, answer.structDef);
@@ -2547,6 +2560,7 @@ async function captureContract(
             ),
          );
       }
+      const unstorable: InputName[] = [];
       const built = buildContract(
          reads,
          {
@@ -2557,9 +2571,14 @@ async function captureContract(
          },
          new Date(),
          currentRelease(),
+         unstorable,
       );
       const contract: VersionContract = job.extractQueries
-         ? { ...built, holdsExtractInputs: true }
+         ? {
+              ...built,
+              holdsExtractInputs: true,
+              ...(unstorable.length > 0 ? { unstorable } : {}),
+           }
          : built;
       // The main thread decodes the contract by these rules (a handle's
       // length, a field's depth): one it would refuse is no capture, never

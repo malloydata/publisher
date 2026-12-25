@@ -74,6 +74,7 @@ import {
    type ContractForms,
    type PackageLoadInputs,
    type InferredContractWire,
+   type InputName,
    type InputRowWire,
    type VersionContract,
 } from "../inputs/contract";
@@ -4171,21 +4172,29 @@ export class Package implements LoadGatedPackage {
    }
 
    /**
-    * Whether `planned`'s own query reads a table the version's contract does
-    * not hold, or what it reads is not known: nothing checks that table. An
-    * extract it reads is its binder's to check.
+    * What `planned`'s own query reads that nothing checks: `unread` when the
+    * version's contract lacks a table for no stated reason, or what the query
+    * reads is not known; else the first input the contract could not store.
+    * An extract it reads is its binder's to check.
     */
-   private readsUnchecked({ inputs }: PlannedExtract): boolean {
-      const held = new Set(
-         this.inputs?.contract?.inputs.map((i) =>
-            inputKey(i.connectionName, i.handle),
-         ),
-      );
-      return !inputs?.every(
+   private uncheckedRead({
+      inputs,
+   }: PlannedExtract): "unread" | InputName | undefined {
+      const contract = this.inputs?.contract;
+      const keyOf = (i: InputName) => inputKey(i.connectionName, i.handle);
+      const held = new Set(contract?.inputs.map(keyOf));
+      const lacking = inputs?.filter(
          (key) =>
-            held.has(key) ||
-            namesExtractAddress((JSON.parse(key) as [string, string])[1]),
+            !held.has(key) &&
+            !namesExtractAddress((JSON.parse(key) as [string, string])[1]),
       );
+      if (!lacking) return "unread";
+      const unstorable = new Map(
+         contract?.unstorable?.map((u) => [keyOf(u), u]),
+      );
+      return lacking.every((key) => unstorable.has(key))
+         ? unstorable.get(lacking[0])
+         : "unread";
    }
 
    /** The refusals of `verdicts` no build may read past, this version's extract targets told apart. */
@@ -4226,7 +4235,10 @@ export class Package implements LoadGatedPackage {
             named.readThrough,
          );
       }
-      if (!contract.holdsExtractInputs || !this.readsUnchecked(planned)) {
+      if (
+         !contract.holdsExtractInputs ||
+         this.uncheckedRead(planned) !== "unread"
+      ) {
          return undefined;
       }
       return new SourceRefusedError(
@@ -5677,7 +5689,8 @@ export class Package implements LoadGatedPackage {
    /**
     * `load-extract-unchecked` for each extract that reads a table the
     * version's contract does not hold: a build of it stops, or, under a
-    * contract captured before 0.30.1, runs unchecked.
+    * contract captured before 0.30.1 or that could not store the table, runs
+    * unchecked.
     */
    private uncheckedExtractWarnings(): ApiPackageWarning[] {
       const contract = this.inputs?.contract;
@@ -5686,15 +5699,37 @@ export class Package implements LoadGatedPackage {
          contract.holdsExtractInputs && inputCheckMode() === "enforce"
             ? "Its builds are refused, and the copy it has keeps answering."
             : "Its builds run without that check.";
-      return this.uncheckedExtracts.map((name) => {
-         const { message, why } = findingWording(EXTRACT_UNCHECKED, name);
-         return {
-            subject: name,
-            code: EXTRACT_UNCHECKED,
-            severity: "warn",
-            message: `${message} ${outcome} ${why}`,
-         };
+      const warning = (name: string, message: string): ApiPackageWarning => ({
+         subject: name,
+         code: EXTRACT_UNCHECKED,
+         severity: "warn",
+         message,
       });
+      const unread = new Set(this.uncheckedExtracts);
+      const unstorable = new Map<string, InputName>();
+      for (const planned of this.getExtractPlan()) {
+         const name = planned.sourceName ?? planned.queryName;
+         const read = planned.inputs && this.uncheckedRead(planned);
+         if (read === "unread") unread.add(name);
+         else if (read) {
+            unread.delete(name);
+            unstorable.set(name, read);
+         }
+      }
+      return [
+         ...[...unread].map((name) => {
+            const { message, why } = findingWording(EXTRACT_UNCHECKED, name);
+            return warning(name, `${message} ${outcome} ${why}`);
+         }),
+         ...[...unstorable].map(([name, read]) =>
+            warning(
+               name,
+               `The extract "${name}" reads "${redactSecrets(read.handle)}" on connection "${redactSecrets(read.connectionName)}", which has a column whose type an input contract cannot store. ` +
+                  "Its builds run without the check of that input, so a change to its columns would go unseen. " +
+                  "Publishing the package again does not change this: read the table through a view or a `.sql()` source that leaves the column out or casts it to a plain type.",
+            ),
+         ),
+      ];
    }
 
    private gateLoadWarnings(): ApiPackageWarning[] {
