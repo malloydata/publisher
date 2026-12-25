@@ -117,7 +117,9 @@ or DuckDB reads types differently.
 | `conn.virtual('h')` written by an author         | nothing: a new publish refuses it ([limits](#13-limits))  |                                                    |
 | the same, under a sound `#(pipeline)` (proposed) | nothing: it reads a stored table ([limits](#13-limits))   |                                                    |
 
-A stored table that a source reads is not an input. The version's binding describes it. Browsing a connection, and SQL
+A stored table that a source reads is not an input. The version's binding describes it. **Proposed:** a pipeline's table
+read by its path is refused in the package that declares the pipeline, on a connection that Publisher manages, and is an
+ordinary table in any other package. Browsing a connection, and SQL
 that a client sends straight to a connection, are outside this design.
 
 ### Which columns are watched
@@ -468,7 +470,9 @@ design. Hashes are made only in `packages/server/src/service/address/`, by the r
   [malloydata/malloy#3330](https://github.com/malloydata/malloy/issues/3330)). Versions that have one still load. Its
   query gets an explanation. **Proposed, not decided:** a source with a sound `#(pipeline)` declaration
   ([ingest](../ingest-design.md#2-declaring-a-stream)) is not refused. It is rooted at a virtual source but reads a stored
-  table, which is not an input ([part 4](#4-the-contract)). Any other authored virtual source stays refused.
+  table, which is not an input ([part 4](#4-the-contract)). The missing number types do not matter there: Publisher
+  creates the table from the declared types, and refuses a pulled value that does not fit them. Any other authored
+  virtual source stays refused.
 - **The target of an extract** still compiles from a predicted schema, not from the contract.
 - **Servers share no observations.** One can have seen a break that another has not.
 
