@@ -231,9 +231,23 @@ const MATERIALIZATION_ROUTES: ReadonlySet<string> = new Set([
 /**
  * Routes a near miss must come within one edit of, because each sits two
  * edits from ordinary words another app may route on (`#(exact)`,
- * `#(extra)`, `#(retract)`, `#(volume)`), and its near miss fails the load.
+ * `#(extra)`, `#(retract)`, `#(volume)`; `#(score)`, `#(secret)`,
+ * `#(sure)`), and its near miss fails the load.
  */
-const ONE_EDIT_ROUTES: ReadonlySet<string> = new Set(["extract", "column"]);
+const ONE_EDIT_ROUTES: ReadonlySet<string> = new Set([
+   "extract",
+   "column",
+   "secure",
+]);
+
+/** Whether `a` is `b` with two neighbouring letters swapped: `secrue`. */
+function isSwapOf(a: string, b: string): boolean {
+   if (a.length !== b.length) return false;
+   const i = [...a].findIndex((letter, at) => letter !== b[at]);
+   return (
+      i >= 0 && a === b.slice(0, i) + (b[i + 1] ?? "") + b[i] + b.slice(i + 2)
+   );
+}
 
 /**
  * Routes whose near miss must be bracketed: `#column` is far likelier the
@@ -322,8 +336,8 @@ interface Intended {
 
 /**
  * The owned route `name` is a misspelling of, or `undefined`. A folded match
- * (`#(Doc)`, `#(access-filter)`), or an edit within 1 for a short name and 2
- * for a longer one (`#(clasification)`, `#(docs)`). A name with a `/` or `.`
+ * (`#(Doc)`, `#(access-filter)`), or an edit within 1 for a short name or one
+ * of {@link ONE_EDIT_ROUTES} and 2 for a longer one (`#(clasification)`, `#(docs)`). A name with a `/` or `.`
  * reads as a URL or version, another app's route, and never matches.
  */
 function misspelledOwnedRoute(name: string): Intended | undefined {
@@ -334,9 +348,11 @@ function misspelledOwnedRoute(name: string): Intended | undefined {
    for (const route of OWNED_ROUTES) {
       const target = foldRouteName(route);
       // Another inflection of the route word (`#(carry)` for
-      // `#(carries)`) is a near miss however many letters it changes.
+      // `#(carries)`) is a near miss however many letters it changes, and a
+      // swap in an access route's (`#(secrue)`) is one slip, not two edits.
       const distance =
-         inflectionStem(folded) === inflectionStem(target)
+         inflectionStem(folded) === inflectionStem(target) ||
+         (isAccessRoute(route) && isSwapOf(folded, target))
             ? Math.min(1, editDistance(folded, target))
             : editDistance(folded, target);
       const limit = target.length <= 5 || ONE_EDIT_ROUTES.has(route) ? 1 : 2;
@@ -491,9 +507,14 @@ function intendedRoute(text: string): Intended | "malformed" | undefined {
          !PUBLISHER_ROUTES[attempt[2]]?.reserved
       ) {
          const intended = misspelledOwnedRoute(attempt[2]);
+         // With no bracket, only the word itself is an attempt at
+         // `#(secure)`: `#secure`, not `#secured`.
          if (
             intended &&
-            (attempt[1] !== "" || !BRACKETED_ROUTES.has(intended.route))
+            (attempt[1] !== "" ||
+               (!BRACKETED_ROUTES.has(intended.route) &&
+                  (intended.route !== "secure" ||
+                     foldRouteName(attempt[2]) === "secure")))
          ) {
             return intended;
          }

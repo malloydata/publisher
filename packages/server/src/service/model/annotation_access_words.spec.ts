@@ -20,6 +20,7 @@ import {
    InMemoryURLReader,
    Runtime,
 } from "@malloydata/malloy";
+import { ACCESS_NOTE_TABLE } from "../../test_helpers/access_note_table";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { testFileURL } from "../../test_helpers/test_file_url";
 import {
@@ -184,6 +185,45 @@ describe("a near miss", () => {
             outcome: "unservable",
          });
          expect(findings[0].message).toContain(everyLoad(text));
+      }
+   });
+
+   it("is not another tool's ordinary word, which loads", () => {
+      for (const word of ["score", "secret", "sure", "cure", "scare"]) {
+         for (const text of [
+            `#(${word}) x`,
+            `# (${word}) x`,
+            `##(${word}) x`,
+         ]) {
+            expect({ text, found: scan(text) }).toEqual({ text, found: [] });
+         }
+      }
+      // Malloy cannot route these, whatever the word: a warning.
+      for (const text of ["#score", "#sure", "#secret", "#secured"]) {
+         expect({
+            text,
+            found: scan(text).map((f) => [f.code, f.outcome]),
+         }).toEqual({
+            text,
+            found: [["annotation-malformed-route", "unservable"]],
+         });
+      }
+   });
+
+   it("warns that 0.31.0 fails the load on exactly what 0.31.0 refuses", () => {
+      const says = (text: string) => {
+         const access = scan(text).filter((f) =>
+            f.codes?.includes(ANNOTATION_ACCESS_NEAR_MISS_CODE),
+         );
+         if (access.length === 0) return "other";
+         return access.some((f) => f.message.includes("0.31.0 fails the load"))
+            ? "refused"
+            : "classification";
+      };
+      for (const [kind, notes] of Object.entries(ACCESS_NOTE_TABLE)) {
+         for (const text of notes) {
+            expect([text, says(text)]).toEqual([text, kind]);
+         }
       }
    });
 
