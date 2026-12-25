@@ -834,6 +834,8 @@ at its time limit. When two jobs want the same machine or runners, the higher pr
 Start a job on a shared machine through
 [`scripts/dev/spec-slot.sh`](../scripts/dev/spec-slot.sh). It stops the
 processes the job leaves in its process group. Containers the job started are the owner's to stop.
+The owner sets `SPEC_SLOT_TIME_LIMIT` to the job's time limit, in seconds (three hours if unset).
+The script does not know priorities: the job with the lower one waits until its owner starts it.
 The script's header has the details.
 
 ## 3. Release
