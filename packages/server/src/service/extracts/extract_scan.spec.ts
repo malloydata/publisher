@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { pathToFileURL } from "url";
 import {
    formatExtractFindings,
    NO_EXTRACTS,
@@ -627,6 +628,45 @@ source: flat is pg.table('public.orders')
             "nested refines or nests by_name, an extract's target, so it would run by_name live: query it as run: orders -> by_name, or read the extract through its target's .table()",
          ],
       ]);
+   });
+
+   it("reads an import by the package's own folder as the plain import", async () => {
+      const scanOf = async (prefix: (root: string) => string) => {
+         const root = pkg({
+            "lib/base.malloy": `source: base is pg.table('public.orders') extend {
+  #(extract) into="credible.by_acct"
+  view: by_acct is { group_by: account_id }
+}
+#(extract) into="credible.recent"
+query: recent is base -> { select: id }
+`,
+         });
+         fs.writeFileSync(
+            path.join(root, "m.malloy"),
+            `import "${prefix(root)}lib/base.malloy"
+query: r_head is base -> by_acct
+query: r_refined is recent + { limit: 3 }
+query: r_nest is base -> { nest: by_acct }
+`,
+         );
+         const { findings, rewrites } = await scanExtracts({
+            packagePath: root,
+         });
+         return {
+            findings: findings.map((f) => [f.code, f.modelPath, f.message]),
+            rewritten: (rewrites?.get("m.malloy") ?? []).map((r) => r.text),
+         };
+      };
+      const plain = await scanOf(() => "");
+      // The call of the view target reads the copy, and the nest is refused.
+      expect(plain.rewritten).not.toEqual([]);
+      expect(plain.findings.map(([code]) => code)).toEqual(["extract-refined"]);
+      expect(await scanOf((root) => `../${path.basename(root)}/`)).toEqual(
+         plain,
+      );
+      expect(await scanOf((root) => `${pathToFileURL(root).href}/`)).toEqual(
+         plain,
+      );
    });
 
    it("re-roots a model's call of a view target at a definition's head, and refuses every other use of it", async () => {

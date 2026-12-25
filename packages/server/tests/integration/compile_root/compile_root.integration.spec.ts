@@ -162,10 +162,10 @@ interface PlannedSource {
 }
 
 /** `copy`'s build plan, as the API answers it. */
-const planOf = async (copy: Copy) =>
+const planOf = async (copy: Pick<Copy, "environment" | "version">) =>
    answered<{
       sources: Record<string, PlannedSource>;
-      refusedSources: Record<string, { sourceID: string }>;
+      refusedSources: Record<string, { name: string; sourceID: string }>;
    }>(await fetch(`${api(copy)}/build-plan?versionId=${copy.version}`));
 
 interface Run {
@@ -174,7 +174,10 @@ interface Run {
 }
 
 /** A run of `copy`'s builds, once it has built them. */
-async function runOf(copy: Copy, request: object): Promise<Run> {
+async function runOf(
+   copy: Pick<Copy, "environment" | "version">,
+   request: object,
+): Promise<Run> {
    const runs = `${api(copy)}/materializations`;
    const { id } = await answered<{ id: string }>(
       await post(runs, { ...request, versionId: copy.version }),
@@ -474,9 +477,9 @@ describe("an import", () => {
       }
    });
 
-   it("by the package's own folder leaves what is stored over it unbuilt, and answered live", async () => {
-      // A second URL for one file, so the plan takes the source for another
-      // package's: said in the plan, and never a wrong answer.
+   it("by the package's own folder is warned of, and does not find what is stored there", async () => {
+      // A second URL for one file: warned of at publish and at load, and
+      // never a wrong answer.
       const environment = ENVIRONMENTS[0];
       const version = "3.0.0";
       const location = path.join(root, environment, version);
@@ -492,41 +495,87 @@ describe("an import", () => {
          },
          { manifest: { name: PACKAGE, version } },
       );
-      await answered(
+      interface Warned {
+         warnings?: { code?: string; model?: string; message?: string }[];
+      }
+      const publish = await answered<Warned>(
          await post(
             `${env!.baseUrl}/api/v0/environments/${environment}/packages`,
             { name: PACKAGE, location },
          ),
       );
-      const plan = await answered<{
-         sources: Record<string, PlannedSource>;
-         refusedSources: Record<string, { name: string; reason: string }>;
-      }>(
-         await fetch(`${api({ environment })}/build-plan?versionId=${version}`),
+      const loaded = await answered<Warned>(
+         await fetch(`${api({ environment })}?versionId=${version}`),
       );
-      const names = (of: Record<string, { name: string }>) =>
-         Object.values(of)
-            .map((s) => s.name)
+      for (const { warnings } of [publish, loaded]) {
+         const own = (warnings ?? []).filter(
+            (w) => w.code === "import-by-own-folder",
+         );
+         expect(own.map((w) => w.model)).toEqual(["model.malloy"]);
+         expect(own[0].message).toEndWith('Write import "shared/base.malloy"');
+         // Each stored thing left unbuilt has a warning of its own too.
+         expect((warnings ?? []).map((w) => w.code)).toEqual(
+            expect.arrayContaining([
+               "materialize-view-not-built",
+               "rollup-not-built",
+            ]),
+         );
+      }
+      const copy = { environment, version };
+      const plan = await planOf(copy);
+      const plain = await planOf(copies[0]);
+      const addresses = (of: typeof plan, unbuilt: string[] = []) =>
+         Object.values(of.sources)
+            .filter((s) => !unbuilt.includes(s.name))
+            .map((s) => [s.name, s.sourceEntityId])
             .sort();
-      expect(names(plan.sources)).toEqual(["orders", "twin_a", "twin_b"]);
-      expect(names(plan.refusedSources)).toEqual([
-         "by_category",
-         "hidden",
+      const unbuilt = [
          "rolled__rollup__category__24f4f68c",
          "rolled__top__view",
-      ]);
-      const answer = await answered<{ result: string; servedFrom: unknown }>(
-         await post(`${api({ environment })}/models/model.malloy/query`, {
-            query: "run: by_category -> { select: * }",
-            compactJson: true,
-            versionId: version,
-         }),
-      );
-      expect(answer.servedFrom).toBeNull();
-      expect(JSON.parse(answer.result)).toEqual([
-         { category: "A", n: 1 },
-         { category: "B", n: 1 },
-      ]);
+      ];
+      expect(addresses(plan)).toEqual(addresses(plain, unbuilt));
+      expect(
+         Object.values(plan.refusedSources)
+            .map((s) => s.name)
+            .sort(),
+      ).toEqual(["hidden", ...unbuilt]);
+      await runOf(copy, {});
+      for (const [query, servedFrom, rows] of [
+         [
+            "run: by_category -> { select: * }",
+            "database",
+            [
+               { category: "A", n: 1 },
+               { category: "B", n: 1 },
+            ],
+         ],
+         [
+            "run: orders -> { select: * }",
+            null,
+            [
+               { category: "A", id: 1, total: 10 },
+               { category: "B", id: 2, total: 5 },
+            ],
+         ],
+         [
+            "run: rolled -> top",
+            null,
+            [
+               { category: "A", revenue: 10 },
+               { category: "B", revenue: 5 },
+            ],
+         ],
+      ] as const) {
+         const answer = await answered<{ result: string; servedFrom: unknown }>(
+            await post(`${api(copy)}/models/model.malloy/query`, {
+               query,
+               compactJson: true,
+               versionId: version,
+            }),
+         );
+         expect([query, answer.servedFrom]).toEqual([query, servedFrom]);
+         expect(JSON.parse(answer.result)).toEqual(rows);
+      }
    }, 180_000);
 
    it("is refused when it climbs out of the package, however it is spelled", async () => {

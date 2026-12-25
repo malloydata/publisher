@@ -99,7 +99,7 @@ import {
    type StorageRewriteContext,
 } from "./storage_rewrite";
 import { sha256Hex } from "../address/digest";
-import { compileURL, diskFile } from "../core/compile_root";
+import { compileURL, diskFile, inCompileFolder } from "../core/compile_root";
 
 /** The route an extract is declared on: `#(extract)`. */
 const EXTRACT_ROUTE = "extract";
@@ -820,7 +820,11 @@ function viewRefinementsOf(
    return undefined;
 }
 
-function statementsOf(file: ParsedFile): FileStatements {
+/**
+ * `file`'s statements. An import that spells the folder of the package at
+ * `root` names the file it reads, as a plain import of it does.
+ */
+function statementsOf(file: ParsedFile, root: string): FileStatements {
    const definitions: Definition[] = [];
    const imports: FileStatements["imports"] = [];
    const flags: string[] = [];
@@ -859,8 +863,9 @@ function statementsOf(file: ParsedFile): FileStatements {
          const urlText = textOf(file, call(importStatement, "importURL"));
          let resolved: string | undefined;
          try {
-            resolved = decodeURI(
-               new URL(stringValue(urlText), file.url).toString(),
+            resolved = inCompileFolder(
+               decodeURI(new URL(stringValue(urlText), file.url).toString()),
+               root,
             );
          } catch {
             resolved = undefined;
@@ -1144,11 +1149,12 @@ function statementsOfText(
    url: string,
    modelPath: string,
    text: string,
+   root: string,
 ): FileStatements | undefined {
    const file = parseFile(url, modelPath, text);
    if (!file) return undefined;
    try {
-      return statementsOf(file);
+      return statementsOf(file, root);
    } catch {
       return undefined;
    }
@@ -1223,6 +1229,7 @@ export async function scanExtracts(
                compileURL(path.relative(root, abs)).href,
                path.relative(root, abs).replace(/\\/g, "/"),
                text,
+               root,
             ) ?? null,
          );
       }
@@ -1359,7 +1366,7 @@ export async function scanExtracts(
       const file = parseFile(before.file.url, modelPath, text);
       if (!file) continue;
       originals.set(modelPath, before.file.text);
-      parsed.set(abs, statementsOf(file));
+      parsed.set(abs, statementsOf(file, root));
    }
    const scan = declarationsOf(
       [...parsed.values()].filter((s): s is FileStatements => !!s),
@@ -3728,7 +3735,10 @@ export async function storedDeclarationTexts(
       get: (url) => {
          const file = texts.get(url);
          if (file && !parsed.has(url)) {
-            parsed.set(url, statementsOfText(url, file.modelPath, file.text));
+            parsed.set(
+               url,
+               statementsOfText(url, file.modelPath, file.text, root),
+            );
          }
          return parsed.get(url);
       },

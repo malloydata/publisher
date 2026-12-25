@@ -13,9 +13,8 @@
  *
  * One file has one URL here unless an import spells the package's own folder
  * (its absolute path, or `../<its folder>/x.malloy`). That import still reads
- * the file, under a second URL, which the build plan takes for a file outside
- * the package: what is stored over a source it reaches is not built, with a
- * load warning, and is answered live.
+ * the file, under a second URL, by which its stored tables are not found, and
+ * the package is warned of it (model/own_folder_import.ts).
  *
  * Imports no driver, so the package-load worker reads it too.
  */
