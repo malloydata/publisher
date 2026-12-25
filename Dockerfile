@@ -273,7 +273,7 @@ RUN uv venv --python /usr/local/bin/python3 /opt/dlt/venv && \
 
 FROM python:3.13.18-slim AS dlt
 # Same refresh as base-deps. iptables (Debian's nft-backed one, which also ships ip6tables) is
-# for a host's init container.
+# for a pod's init container, which runs it from this image to limit egress per user.
 ARG APT_REFRESH=
 RUN echo "apt refresh: ${APT_REFRESH:-not set}" && \
     apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \

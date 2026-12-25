@@ -822,7 +822,7 @@ def child_detail(error: BaseException, forms: Collection[str]) -> str | None:
 
 
 def on_disk(path: str | os.PathLike[str]) -> int:
-    """Bytes on disk, as the host's stagedBytes counts them (blocks of 512), links not followed."""
+    """Bytes on disk, as the host counts them (blocks of 512), links not followed."""
     return os.lstat(path).st_blocks * 512
 
 

@@ -32,15 +32,15 @@ What the files export:
 options)`, `ChildOutcome`, `RunChildOptions`, `ChildRuns`, `killChildren`,
   `reopenChildRunsForTests`, `assertDltConfig`, `CANCEL_GRACE_MS`.
 - [`work_dir.ts`](./work_dir.ts): `prepareWorkDir`, `createRunDirs`,
-  `emptyStaging`, `removeRunDirs`, `claimStagedObject`, `stagedBytes`,
-  `directoryBytes`, `reopenWorkDir`, `chmodDirectory`, `RunDirs`,
+  `emptyStaging`, `removeRunDirs`, `claimStagedObject`, `directoryBytes`,
+  `reopenWorkDir`, `chmodDirectory`, `RunDirs`,
   `WorkDirUnsafeError`, `StagedObjectError`, `StagingTreeTooLargeError`.
 - [`dlt_relay.ts`](./dlt_relay.ts): a standalone script, built to
   `dist/dlt_relay.mjs`, never imported.
 
 ## Domain model
 
-**A run** is one child process for one (run, sync). The host writes a
+**A child run** is one process for one group of a pull. The host writes a
 `RunInput` line to its stdin and closes it; the child answers with `started`,
 then `planned`, `progress`, `range_complete`, `node` and `stream_failed` lines, and ends with
 `finished`. A line the protocol does not allow, or a `started` naming another
@@ -53,13 +53,16 @@ and an event field that holds one is refused.
 `dltChild` lock): a child, the handling of its events and the emptying of its
 run's staging finish before the next starts, and `runChild` first
 retries a cleanup that failed and refuses the run, with no child, while it still
-fails (`ingest-staging-unreadable`, retryable). A retry and a run's own removal of
+fails (`ingest-staging-unreadable`, retryable). Every refusal is a
+`ChildOutcome`: `unavailable` only for a setup no retry changes, `lost` for
+a child that could not start or said nothing. A retry and a run's own removal of
 its directories take the `dltWorkDir` lock, so they never work on one tree at once. `killChildren` closes the gate at shutdown.
 
 **Directories.** Each run has a staging directory the child writes and a host
 directory it cannot reach, both under `dlt.workDir`, named
-`<run>-<sync>-<pid>-<random>`. A staged object is claimed by the host before it
-is read; a claim stops at the size it measured. The startup sweep leaves the
+`<run>-<group>-<pid>-<random>`. A staged object is claimed by the host before it
+is read; a claim stops at the size it measured. The startup sweep runs
+once the server holds its store, no child runs before it, and it leaves the
 directories of a process that is still running.
 
 ## Architecture
@@ -78,8 +81,7 @@ directories of a process that is still running.
 **Dependencies in:** `error_code`, `logger`, `redaction`, `settings`,
 `test_seam`, `service/core/bounded_file_copy.ts`,
 `service/core/event_loop_yield.ts`,
-`service/core/pid_owner.ts`, `service/locks/`,
-`service/syncs/sync_names.ts`.
+`service/core/pid_owner.ts`, `service/locks/`.
 
 ## Where to start reading
 

@@ -255,7 +255,6 @@ export const SPEC_ONLY_EXPORTS = {
    "service/ingest/work_dir.ts#createRunDirs": NO_RUN_YET,
    "service/ingest/work_dir.ts#directoryBytes": NO_RUN_YET,
    "service/ingest/work_dir.ts#removeRunDirs": NO_RUN_YET,
-   "service/ingest/work_dir.ts#stagedBytes": NO_RUN_YET,
    "service/inputs/refusal.ts#BindingReason": SPEC_ONLY,
    "service/locks/index.ts#checkLockOrder": SPEC_ONLY,
    "service/locks/index.ts#heldLocks": SPEC_ONLY,

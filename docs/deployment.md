@@ -553,9 +553,12 @@ stdout, and closes the socket only after it has killed and reaped everything it 
 one child runs at a time per Publisher process (a gate in `runChild`, which holds until the child's last event is handled and its staging
 is emptied), so a relay is never queued behind a running child and no child reaches another sync's staged objects. The relay's exit code
 is for operators (0 when the supervisor closed after taking the request, 1 otherwise); Publisher reads the run's last `finished`
-event, and a child that ends without one fails its own run as `ingest-child-lost`.
+event, and a child that ends without one fails its own run as `ingest-child-lost`, which is retryable: a relay that finds no
+supervisor ends so.
 
 **What the pod template gives the child container.**
+- The `-dlt` container starts first: a native sidecar (an init container with `restartPolicy: Always`) with a startup probe
+  that passes once the supervisor listens, so the `publisher` container's first run finds it.
 - A shared network namespace (one pod), which is all the socket needs.
 - Two variables, `DLT_SOCKET_NAME` (`@publisher-dlt-child`) and `DLT_PARENT_UID` (1000, the `publisher` container's). The
   supervisor exits at start if either is missing or malformed, and keeps both out of the child's environment.
@@ -564,10 +567,16 @@ event, and a child that ends without one fails its own run as `ingest-child-lost
 - `seccompProfile: RuntimeDefault`: unconfined, a uid's kernel keyring would outlive a run, and a child could add a key to it.
 - `dlt.workDir`'s `staging`, mounted at the same path as in the `publisher` container. The template prepares it: Publisher
   refuses a `staging` that its group cannot write, that others can, or that is not sticky, and an `emptyDir` is made 0777 (2777
-  with an `fsGroup`), so an init container running as root makes it `chown 1000:2000` and `chmod 3770`. The child writes
+  with an `fsGroup`), so an init container running as root makes it `chown 1000:2000` and `chmod 3770`. The same container
+  prepares the work directory itself (owned by uid 1000, mode 755: Publisher refuses one its group or others can write) and
+  `host/` (owned by uid 1000, mode 700). The child writes
   `staging.dir` there, with its own files in `dlt/` and its staged objects in `out/`, which Publisher makes; Publisher copies each staged file from `out/` into `host/` on its own mount, because the child's files belong to another uid. `host/` and the rest of the
   work directory belong to the parent alone and are not mounted in the child container. The child's group is 2000, and
   the `publisher` container's user must also be in group 2000, so it can read and remove what the child stages.
+- `PUBLISHER_DLT_WORK_DIR` set outside `publisher_data`, where it is by default: `staging` is
+  mounted into the child container, so it must not sit in Publisher's own data volume, and what a dead supervisor leaves in
+  it goes only with a volume that is removed with the pod (below).
+- The image carries `iptables` for the pod's init container, which runs it from this image to limit egress per user.
 - No proxy or CA settings: the relay forwards only the secrets' variables, and the supervisor gives the child a fixed
   `PATH` and `LANG`, so `HTTPS_PROXY`, `SSL_CERT_FILE` or `REQUESTS_CA_BUNDLE` set on either container does not reach it. The
   child needs a direct route to its source. (A child `dlt.command` starts without the relay does get Publisher's.)
