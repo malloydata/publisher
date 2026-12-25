@@ -92,7 +92,8 @@ table compiles anything.
 **A text that Publisher writes from a file** has the same kind of key: a form, or the small model that reads a rollup, a
 stored view or a stored query. Its key covers the kind of text, the key of the file's own model, and each stored table it
 reads. It is made without writing the text, so a start or a bind works out these keys without reading a model. The model
-of a notebook cell or a report tile is keyed like a file.
+of a notebook cell or a report tile is keyed like a file, with one more part: the key of the model that its text extends.
+For a cell, that is the model of the cells before it; for a tile, the model of its report.
 
 **If one stored table makes a form fail to compile,** the maker leaves that source out and compiles again, in the same job.
 The save says which tables the form reads, which it left out, and why. One bad table never costs the file its form.
@@ -172,7 +173,7 @@ any text but a caller's query, then starts, lists, queries and binds every test 
 | Item                           | Where                                        | Written                                          | If lost                                                                     |
 | ------------------------------ | -------------------------------------------- | ------------------------------------------------ | --------------------------------------------------------------------------- |
 | Save                           | `.compiled/<key>`                            | by the maker, after the file's checks            | made again                                                                  |
-| Version file                   | `.compiled/<version key>`                    | by the maker, after the version's saves          | made again                                                                  |
+| Version file                   | `.compiled/versions/<version key>`           | by the maker, after the version's saves          | made again                                                                  |
 | Version row, with its contract | `publisher.db`                               | by a publish, last                               | there is no version                                                         |
 | Binding row                    | `publisher.db`, new table `version_bindings` | by a bind, after its saves and before the switch | the start binds from the manifest; if that cannot be read, nothing is bound |
 
@@ -180,8 +181,11 @@ The first two can be deleted at any time. The rows are the truth.
 
 **The binding row** holds the environment, package and version; the manifest's location, without a signature, and its digest;
 and the binding, with the keys of the forms made for it and the identity of the connections each table was built on. It also
-holds the version's content hash, so that a row left for other content is ignored after a server went back to 0.30.x for a
-time. The change to `publisher.db` only adds, so that 0.30.x can still open it.
+holds the version's content hash, so that a row left for other content is ignored. **A row is used only if no older release
+has opened `publisher.db` since,** with two rare exceptions (part 14). That release may have bound other tables from a
+manifest at the same location, and it does not know this row. So after a stay on an older release, a version whose stored
+tables come from a manifest has none bound until that manifest can be read. Until then its sources answer live or refuse.
+The change to `publisher.db` only adds, so that 0.30.x can still open it.
 
 **A record holds no model.** An entry holds one save, Malloy's query model built from it at first use, and a bounded set of
 copies: those that apply gates, and those cut to what a package shows. Nothing of one version is in an entry. What belongs
@@ -422,8 +426,11 @@ form for a file, and saved models for combinations of rollups.
   connection reads, run a full build.
 - **A version that failed for a passing reason,** such as a full disk or a job that ran out of time, stays down until a
   restart or a reload.
-- **A version last bound by 0.30.x** has no binding row, so its first start on 0.31.0 needs the manifest. If the link to it
-  has expired, bind the version once more.
+- **A version last bound by 0.30.x, or by 0.31.0 before a stay on an older release,** has no binding row that counts, so its
+  first start on 0.31.0 needs the manifest. If the link to it has expired, bind the version once more.
+- **A stay on an older release goes unnoticed in two rare cases:** that release could not clean up its store when it opened,
+  which it only logs; or, on Postgres, it lost its lock, 0.31.0 opened the store and stopped, and it took the lock back
+  without a new open. A binding row then counts if the content and the manifest's location are the same.
 - **A caller's own query text** is still compiled for each query. Only model files, and texts that Publisher writes from them,
   are saved.
 
@@ -454,13 +461,13 @@ inputs hash beside the contract, and the facts about the author's SQL in the ver
 
 Each key is `digest([tag, ...parts])`.
 
-| Tag                                                                        | Parts                                                                                                                                                                                                                                            |
-| -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `publisher-compiled-model/1`, for a file, a notebook cell or a report tile | path; hash of the text; keys of the direct imports; each input's fixed name or SQL, dialect and schema; connection names; hashes of the style files; whether queries are limited; output number                                                  |
-| `publisher-compiled-model/1`, for a text that Publisher writes             | its kind; the key of the file's own model; each stored table, with every field of the binding except a named list (table name, run, times, freshness, the identity of its connections); the block of joins it is made for, if any; output number |
-| `publisher-compiled-version/1`                                             | content hash; inputs hash; output number                                                                                                                                                                                                         |
-| `publisher-compile-inputs/1`                                               | every schema the version's compiles were given                                                                                                                                                                                                   |
-| `publisher-served-revision/1`                                              | version key; manifest digest, or a hash of the binding                                                                                                                                                                                           |
+| Tag                                                                        | Parts                                                                                                                                                                                                                                                             |
+| -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `publisher-compiled-model/1`, for a file, a notebook cell or a report tile | path; hash of the text; keys of the direct imports; for a cell or a tile, the key of the model that its text extends; each input's fixed name or SQL, dialect and schema; connection names; hashes of the style files; whether queries are limited; output number |
+| `publisher-compiled-model/1`, for a text that Publisher writes             | its kind; the key of the file's own model; each stored table, with every field of the binding except a named list (table name, run, times, freshness, the identity of its connections); the block of joins it is made for, if any; output number                  |
+| `publisher-compiled-version/1`                                             | content hash; inputs hash; output number                                                                                                                                                                                                                          |
+| `publisher-compile-inputs/1`                                               | every schema the version's compiles were given                                                                                                                                                                                                                    |
+| `publisher-served-revision/1`                                              | version key; manifest digest, or a hash of the binding                                                                                                                                                                                                            |
 
 - **A new field of a binding or of a compile request counts** until somebody lists it as "not in the key". A test fails until
   it is sorted.
