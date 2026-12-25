@@ -47,6 +47,7 @@ import {
    namesOf,
 } from "../materialization/domain/column_diff";
 import { contractColumnOf, nativeTypeOf } from "./contract";
+import { alignDuckdbTypes, duckdb1TypeName } from "./duckdb_contract_types";
 import { isPostgresSchemaUnread, isTableAbsent } from "../../relation_errors";
 import { assertTestSeam } from "../../test_seam";
 import { canonicalJson, sha256Hex, short } from "../address/digest";
@@ -159,52 +160,12 @@ export function nativeChange(
    from: string,
    to: string,
 ): "same" | "widened" | "changed" {
-   from = withNullAsInteger(from);
-   to = withNullAsInteger(to);
+   from = duckdb1TypeName(from);
+   to = duckdb1TypeName(to);
    if (spelledType(from, undefined) === spelledType(to, undefined)) {
       return "same";
    }
    return losslessWidening(from, to) ? "widened" : "changed";
-}
-
-/**
- * `t` with DuckDB 2.0's spelling of an untyped `NULL` column, `"NULL"`
- * (alone, in an array or a struct), read as the `INTEGER` DuckDB 1.x
- * reported for it, as an extract's describe reads it (`NARROWED_TYPES`), so
- * a contract captured on one release holds on the other.
- */
-export function withNullAsInteger(t: string): string {
-   const bare = t.trim();
-   if (bare === "NULL" || bare === '"NULL"') return "INTEGER";
-   // Only where a type stands: before the end, `)`, `,` or `[`; never inside
-   // a quoted enum label, nor a member named "NULL", which a type follows.
-   return t.replace(/'(?:[^']|'')*'|"NULL"(?=\s*(?:$|[),[]))/g, (m) =>
-      m.startsWith("'") ? m : "INTEGER",
-   );
-}
-
-/**
- * `column` as a contract column of DuckDB 1.x's reading: an untyped `NULL`
- * column DuckDB 2.0 reports as `sql native` `"NULL"` is an `integer` number,
- * as 1.x reported it (see {@link withNullAsInteger}).
- */
-export function withNullColumnAsInteger(
-   column: ContractColumn,
-): ContractColumn {
-   if (
-      column.type === "sql native" &&
-      column.nativeType !== undefined &&
-      /NULL/.test(column.nativeType) &&
-      withNullAsInteger(column.nativeType) === "INTEGER"
-   ) {
-      return {
-         name: column.name,
-         type: "number",
-         numberKind: "integer",
-         nativeType: "INTEGER",
-      };
-   }
-   return column;
 }
 
 function fieldsOf(schema: unknown): { name?: unknown }[] {
@@ -368,8 +329,8 @@ function nativeRelation(
 ): "same" | "remapped" | "widened" | "changed" {
    const raw = nativeChange(from, to);
    if (raw === "same") return "same";
-   const a = releaseSpelling(withNullAsInteger(from), dialect);
-   const b = releaseSpelling(withNullAsInteger(to), dialect);
+   const a = releaseSpelling(duckdb1TypeName(from), dialect);
+   const b = releaseSpelling(duckdb1TypeName(to), dialect);
    if (a === b) return "remapped";
    if (raw === "widened") return "widened";
    return losslessWidening(a, b) ? "widened" : "changed";
@@ -420,19 +381,12 @@ function nestedShape(
          fields?: unknown;
          elementTypeDef?: unknown;
       };
-      // DuckDB 2.0's untyped `"NULL"` member is 1.x's integer.
-      const nullMember =
-         x?.type === "sql native" &&
-         typeof x.rawType === "string" &&
-         /NULL/.test(x.rawType) &&
-         withNullAsInteger(x.rawType) === "INTEGER";
       // As this release reads it: a member's raw type spelled one way on
       // its dialect, and, where a raw type says what the member is, Malloy's
       // reading of it (its type, `sql native` or one of its own, and its
       // number kind) left to that raw type. A member with a raw type on one
       // side only has no native type to compare, so it still differs.
-      const raw =
-         !nullMember && typeof x?.rawType === "string" ? x.rawType : undefined;
+      const raw = typeof x?.rawType === "string" ? x.rawType : undefined;
       if (asRead && raw !== undefined) {
          return {
             ...(top ? {} : { name: x?.name }),
@@ -441,7 +395,7 @@ function nestedShape(
             ...(asRead.exact
                ? {}
                : { type: typeFamily(x?.type), numberType: x?.numberType }),
-            rawType: releaseSpelling(withNullAsInteger(raw), asRead.dialect),
+            rawType: releaseSpelling(raw, asRead.dialect),
             ...(x?.type === "array"
                ? { element: shape(x.elementTypeDef) }
                : {}),
@@ -452,9 +406,9 @@ function nestedShape(
       }
       return {
          ...(top ? {} : { name: x?.name }),
-         type: nullMember ? "number" : x?.type,
-         numberType: nullMember ? "integer" : x?.numberType,
-         rawType: nullMember ? undefined : x?.rawType,
+         type: x?.type,
+         numberType: x?.numberType,
+         rawType: x?.rawType,
          ...(x?.type === "array" ? { element: shape(x.elementTypeDef) } : {}),
          // An array of records keeps its members on its own `fields`.
          ...(Array.isArray(x?.fields)
@@ -564,6 +518,8 @@ export function checkInferred(
          why: `${findingWording(code, sources[0] ?? "").why}${postgresUnreadNote(live.error)} The read failed: ${redactSecrets(live.error ?? "no schema")}`,
       });
    }
+   // DuckDB 2.0 names some types otherwise than 1.x did.
+   ({ input, live } = alignDuckdbTypes(input, live, capturedBy));
    const liveColumns: ContractColumn[] = [];
    // Each live column's native type as read, compared as text only: one a
    // contract could not hold (not a type name, or too long) is dropped from
@@ -579,7 +535,7 @@ export function checkInferred(
          said,
       );
       if (!column) continue;
-      liveColumns.push(withNullColumnAsInteger(column));
+      liveColumns.push(column);
       const field = f as { type?: unknown; rawType?: unknown };
       const raw =
          said ??
@@ -593,7 +549,7 @@ export function checkInferred(
    // A live column another contract column names exactly is that column's,
    // never a case-folded stand-in for this one ("unmatched").
    const diff = diffColumns(
-      input.columns.map(withNullColumnAsInteger),
+      input.columns,
       liveColumns,
       (want, got): "changed" | "widened" | "remapped" | undefined => {
          const gotNative = liveNative.get(got.name) ?? got.nativeType;

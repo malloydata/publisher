@@ -12,6 +12,9 @@
 // testdata/release_skew holds:
 // - duckdb/: a package and the SQL of its data, with the contract v0.25.0
 //   captured from it (contract.v0.25.0.json, by a real v0.25.0 load);
+// - duckdb_names/: the same from v0.29.6, over the types DuckDB 2.0 names
+//   otherwise than 1.5.5: untyped nulls, Parquet nanoseconds, and a JSON
+//   file's times with a zone;
 // - catalog.json: a hand-written table per dialect, its columns as that
 //   catalog spells them, and contracts.v0.25.0.json, MODELLED rather than
 //   captured: v0.25.0's buildContract over v0.25.0's Malloy type mapping of
@@ -23,7 +26,7 @@
 // ones stay, as every release must read them.
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { MalloyConfig, getDialect } from "@malloydata/malloy";
-import { afterAll, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import { Package } from "../package/package";
@@ -37,6 +40,7 @@ import {
    type FindingDraft,
 } from "./binding_check";
 import { decodeContract, type InputContract } from "./contract";
+import { unrecordedAudit } from "../governance/access_record";
 import { currentRelease } from "./release";
 
 usePackageLoadPool();
@@ -44,6 +48,13 @@ usePackageLoadPool();
 const FIXTURES = path.join(__dirname, "testdata", "release_skew");
 const json = (file: string): unknown =>
    JSON.parse(fs.readFileSync(path.join(FIXTURES, file), "utf8"));
+
+/** `text` with `from` replaced. Throws where nothing matches, so a rewrite never leaves the fixture as it was. */
+function rewritten(text: string, from: string | RegExp, to: string): string {
+   const out = text.replace(from, () => to);
+   if (out === text) throw new Error(`nothing in the text matches ${from}`);
+   return out;
+}
 
 /** The error findings, each as `code: columns`, for a failure that says which. */
 const refusals = (findings: readonly FindingDraft[]): string[] =>
@@ -170,6 +181,230 @@ describe("contracts from v0.25.0, checked by this release", () => {
          }
       });
    }
+});
+
+describe("a contract from v0.29.6 over types DuckDB 2.0 names otherwise", () => {
+   const names = json("duckdb_names/data.json") as {
+      parquet: Record<string, string>;
+      json: Record<string, Record<string, unknown>[]>;
+   };
+   const contract = decodeContract(json("duckdb_names/contract.v0.29.6.json"));
+   const model = fs.readFileSync(
+      path.join(FIXTURES, "duckdb_names", "model.malloy"),
+      "utf8",
+   );
+   /** The model with no `::Call`: it declares a timestamp, which the file's times no longer are. */
+   const withoutCall = (text: string) =>
+      rewritten(text, /^(?:type: Call|source: typed_calls).*\n/gm, "");
+   const loaded: Package[] = [];
+   const temps: { cleanup: () => void }[] = [];
+   afterEach(async () => {
+      setInputCheckModeForTests(undefined);
+      for (const p of loaded.splice(0)) await p.releaseConnections();
+      for (const t of temps.splice(0)) t.cleanup();
+   });
+
+   /** The fixture's files in a package of their own, with `parquet`'s SELECT and `calls`' rows. */
+   async function load(
+      options: { contract?: typeof contract; text?: string } = {},
+      parquet = names.parquet.events,
+      calls: Record<string, unknown>[] = names.json.calls,
+   ): Promise<Package> {
+      const temp = writeTempPackage(
+         { "model.malloy": options.text ?? model },
+         { name: "skew" },
+      );
+      temps.push(temp);
+      const data = path.join(temp.dir, "data");
+      fs.mkdirSync(data, { recursive: true });
+      fs.writeFileSync(path.join(data, "calls.json"), JSON.stringify(calls));
+      const writer = new DuckDBConnection("writer", ":memory:");
+      try {
+         await writer.runSQL(
+            `COPY (${parquet}) TO '${path.join(data, "events.parquet").replace(/'/g, "''")}' (FORMAT PARQUET)`,
+         );
+      } finally {
+         await writer.close();
+      }
+      setInputCheckModeForTests("enforce");
+      const pkg = await Package.create(
+         "env",
+         "skew",
+         temp.dir,
+         new MalloyConfig({ connections: {} }),
+         false,
+         {
+            versionId: "1.0.0",
+            ...(options.contract
+               ? { inputs: { contract: options.contract } }
+               : {}),
+         },
+      );
+      loaded.push(pkg);
+      return pkg;
+   }
+
+   /** `calls` with no zone on its times, whose types both releases name alike. */
+   const unzoned = names.json.calls.map((c) => ({
+      ...c,
+      at: String(c.at).replace("Z", ""),
+   }));
+
+   /** The rows of `source` that its filters keep, by `by`, or why there are none. */
+   async function kept(pkg: Package, source: string, by: string) {
+      try {
+         const { compactResult } = await pkg
+            .getModel("model.malloy")!
+            .runQuery(unrecordedAudit(), {
+               query: `run: ${source} -> { group_by: k is ${by}; order_by: k }`,
+               givens: { SHOWN: "yes" },
+            });
+         return (compactResult as { k: unknown }[]).map((row) => row.k);
+      } catch (error) {
+         return (error as Error).name;
+      }
+   }
+
+   it("refuses only a JSON file's times with a zone over the same data", async () => {
+      const pkg = await load({ contract });
+      const found = pkg.getInputFindings();
+      expect(
+         new Set(refusals(found).map((r) => r.replace(/^.*?: /, ""))),
+      ).toEqual(new Set([`load-type-field-mismatch ["at"]`]));
+      expect(new Set(found.map((f) => f.location?.sourceName))).toEqual(
+         new Set(["calls", "read_calls", "typed_calls"]),
+      );
+   });
+
+   // As text such a time now ends in its zone, so `!=` a text with none is
+   // true of every row.
+   const filtered = `${rewritten(model, "##! experimental.virtual_source", "##! experimental { virtual_source givens }\ngiven: SHOWN :: string")}
+source: where_text is calls extend { where: at::string != '2024-01-02 03:04:05' }
+#(access_filter) shown = $SHOWN
+source: rule_text is calls extend {
+  dimension: shown is pick 'yes' when at::string != '2024-01-02 03:04:05' else 'no'
+}
+source: where_time is calls extend { where: at != @2024-01-02 03:04:05[UTC] }
+`;
+   it("refuses a filter and an access rule that compare such a time as text", async () => {
+      const old = await load({ contract, text: filtered });
+      for (const source of ["where_text", "rule_text"]) {
+         expect(await kept(old, source, "at.hour")).toBe("SourceRefusedError");
+      }
+   });
+
+   it("lets every row through them once published again, and the guide's filter does not", async () => {
+      const again = await load({ text: withoutCall(filtered) });
+      expect(await kept(again, "where_text", "at.hour")).toHaveLength(2);
+      expect(await kept(again, "rule_text", "at.hour")).toHaveLength(2);
+      expect(await kept(again, "where_time", "at.hour")).toHaveLength(1);
+   });
+
+   it("keeps the rows v0.29.6 kept where a filter reads a value that is null", async () => {
+      const filters: [source: string, where: string, rows: number][] = [
+         ["events", "none is null", 1],
+         ["events", "none is not null", 0],
+         ["events", "none != 5", 1],
+         ["events", "none > 1 or none < 1", 0],
+         ["events", "part.a != 1 and part.b = 1", 1],
+         ["events", "nones.each != 3", 1],
+         ["calls", "none is null", 2],
+         ["calls", "none is not null", 0],
+         ["calls", "none::string != 'x'", 2],
+         ["calls", "part.b.c is not null", 0],
+         ["calls", "rows.n is not null", 0],
+         ["nulls", "n is null", 1],
+         ["nulls", "n != 5", 1],
+         ["nulls", "n > 1 or n < 1", 0],
+         ["nulls", "p.a is null and p.b = 1", 1],
+         ["nulls", "s.a is not null", 0],
+      ];
+      const text = `${filtered}
+#(access_filter) shown = $SHOWN
+source: rule_none is calls extend { dimension: shown is pick 'yes' when none is null else 'no' }
+${filters.map(([source, where], i) => `source: f${i} is ${source} extend { where: ${where} }`).join("\n")}
+`;
+      const pkg = await load({ contract, text }, undefined, unzoned);
+      const count = async (source: string) => {
+         const { compactResult } = await pkg
+            .getModel("model.malloy")!
+            .runQuery(unrecordedAudit(), {
+               query: `run: ${source} -> { aggregate: k is count() }`,
+               givens: { SHOWN: "yes" },
+            });
+         return Number((compactResult as { k: unknown }[])[0].k);
+      };
+      const got: typeof filters = [];
+      for (const [i, [source, where]] of filters.entries()) {
+         got.push([source, where, await count(`f${i}`)]);
+      }
+      expect(got).toEqual(filters);
+      expect(await count("rule_none")).toBe(2);
+   });
+
+   it("refuses nothing, and warns of nothing, over the same types", async () => {
+      const pkg = await load({ contract }, undefined, unzoned);
+      expect(pkg.getInputFindings()).toEqual([]);
+      const checked = pkg.inputsAnswer().inputs ?? [];
+      expect(checked).toHaveLength(contract.inputs.length);
+      expect(checked.map((r) => r.verdict)).toEqual(checked.map(() => "bound"));
+   });
+
+   it("still refuses each column whose type did change", async () => {
+      const text = await load(
+         { contract },
+         [
+            [/'[^']*'::TIMESTAMPTZ_NS AS at,/, "'x' AS at,"],
+            ["'03:04:05'::TIME_NS AS clock", "5 AS clock"],
+            // All null at publish, and text now.
+            ["NULL AS none", "'x' AS none"],
+         ].reduce(
+            (sql, [from, to]) => rewritten(sql, from, String(to)),
+            names.parquet.events,
+         ),
+         names.json.calls.map((c) => ({ ...c, at: "soon", none: 7 })),
+      );
+      expect(
+         refusals(text.getInputFindings()).filter((r) => r.startsWith("'")),
+      ).toEqual(
+         expect.arrayContaining([
+            `'data/events.parquet': load-type-field-mismatch ["at","clock","none"]`,
+            `'data/calls.json': load-type-field-mismatch ["at","none"]`,
+         ]),
+      );
+   });
+
+   it("refuses a value that was null in every row, inside a record, once it holds a number", async () => {
+      const pkg = await load(
+         { contract },
+         undefined,
+         unzoned.map((c) => ({ ...c, part: { a: 1, b: { c: 2 } } })),
+      );
+      expect(refusals(pkg.getInputFindings())).toEqual(
+         expect.arrayContaining([
+            `'data/calls.json': load-type-field-mismatch ["part"]`,
+         ]),
+      );
+   });
+
+   it("captures the same columns as v0.29.6, and holds its own contract", async () => {
+      const untyped =
+         withoutCall(model) +
+         "source: computed is nulls extend { dimension: x is n + s.a + p.b }\n";
+      const captured = (await load({ text: untyped })).getInputContract()!;
+      const columns = (c: { inputs: InputContract[] }) =>
+         c.inputs.flatMap((i) =>
+            i.columns
+               // A JSON file's zoned time is the one new type.
+               .filter((column) => !(isCalls(i) && column.name === "at"))
+               .map((column) => [i.selectStr ?? i.handle, column]),
+         );
+      const isCalls = (i: InputContract) =>
+         (i.selectStr ?? i.handle).includes("calls.json");
+      expect(columns(captured)).toEqual(columns(contract));
+      const again = await load({ text: untyped, contract: captured });
+      expect(again.getInputFindings()).toEqual([]);
+   });
 });
 
 describe("columns an earlier reader spelled another way", () => {

@@ -18,8 +18,9 @@ patches defined here. It is not the catalog store's DuckDB driver, which is
 
 ## Interface
 
-**Public files:** `duckdb_instance_sharing.ts`, `duckdb_lockdown.ts`,
-`duckdb_regex_match.ts` and `duckdb_session_setup.ts`.
+**Public files:** `duckdb_file_names.ts`, `duckdb_instance_sharing.ts`,
+`duckdb_lockdown.ts`, `duckdb_regex_match.ts`, `duckdb_schema_names.ts`,
+`duckdb_session_setup.ts` and `duckdb_type_names.ts`.
 
 Other files are imported from outside only on allowlisted edges.
 
@@ -43,6 +44,15 @@ Other files are imported from outside only on allowlisted edges.
   `retireDuckDBFile`, `canonicalDuckDBFile`. Used by `connections/`,
   `package/`, `environment/`, `server_root/`, `materialization/run/` and
   `boot/`.
+- [`duckdb_type_names.ts`](./duckdb_type_names.ts): `renamedTypes`,
+  `renamedColumnsOf`, the column types DuckDB 2.0 names otherwise than 1.x.
+  Used by `inputs/`.
+- [`duckdb_schema_names.ts`](./duckdb_schema_names.ts):
+  `installDuckDBTypeNames`, a schema read's types as 1.x named them. Used by
+  `connections/`.
+- [`duckdb_file_names.ts`](./duckdb_file_names.ts): `namesFile`,
+  `isTableHandle`, `hasUrlScheme`. Used by `extracts/`, `inputs/` and
+  `materialization/run/`.
 - Also imported from outside (directories, production code):
    - `single_select.ts` (`assertSingleSelect`): `admin/`, `connections/`,
      `controller/`, `extracts/`, `materialization/run/`.

@@ -34,7 +34,8 @@ What it does not do:
 ## Interface
 
 **Public files:** `binding_check.ts`, `check_file.ts`, `check_state.ts`,
-`contract.ts`, `contract_config.ts` and `uncached_schema_read.ts`.
+`contract.ts`, `contract_config.ts`, `duckdb_contract_types.ts` and
+`uncached_schema_read.ts`.
 
 The other outside imports below are ratchet entries in
 `MODULE_PUBLIC_ALLOWLIST`.
@@ -72,6 +73,9 @@ The other outside imports below are ratchet entries in
   Malloy config whose compiles read their schemas from the version's contract. Used by `package/` for the main thread's compiles
   (a served copy's, a run's plan). `contractAnswers`, one connection's
   answers, for the extract binder's own.
+- [`duckdb_contract_types.ts`](./duckdb_contract_types.ts):
+  `alignDuckdbTypes`, a contract and a live schema with DuckDB's type names
+  read one way. Used by `package/load/`.
 - [`uncached_schema_read.ts`](./uncached_schema_read.ts): used by
   `package/load/package_load_pool.ts`, `extracts/extract_binding.ts` and
   `materialization/run/live_upstream_types.ts`.
@@ -131,7 +135,9 @@ new). Healed when a check passes or a host's record says so.
 - **Check:** [`binding_check.ts`](./binding_check.ts) compares an inferred
   contract column by column with the live schema, read past the schema
   cache without writing it
-  ([`uncached_schema_read.ts`](./uncached_schema_read.ts)). A declared
+  ([`uncached_schema_read.ts`](./uncached_schema_read.ts)), after
+  [`duckdb_contract_types.ts`](./duckdb_contract_types.ts) reads a type that
+  DuckDB 2.0 names otherwise than 1.x as one type on both sides. A declared
   contract is checked by compiling one check file
   ([`check_file.ts`](./check_file.ts)).
 - **Verdicts and refusal:** [`refusal.ts`](./refusal.ts) turns findings

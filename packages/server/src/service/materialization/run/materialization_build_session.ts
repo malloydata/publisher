@@ -47,6 +47,7 @@ import {
    runExclusiveOnDuckDBInstance,
    tokenizeDuckDBSQL,
 } from "../../duckdb/duckdb_lockdown";
+import { hasUrlScheme } from "../../duckdb/duckdb_file_names";
 import { recordDuckDBInstanceMemoryLimit } from "../../duckdb/duckdb_instance_caps";
 import { quoteIdentifier, TablePath } from "../../core/quoting";
 import type { TableCollations } from "../domain/collation";
@@ -97,7 +98,6 @@ import {
 } from "../../connections/connection_config";
 import {
    allowedForLockdown,
-   hasUrlScheme,
    lockDownDuckDBSession,
 } from "../../duckdb/duckdb_lockdown";
 import {

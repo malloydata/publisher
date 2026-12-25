@@ -38,6 +38,7 @@ import {
 } from "../../inputs/binding_check";
 import { REFUSED_STAND_IN_COLUMN } from "../../extracts/extract_binding";
 import { checkFileOf } from "../../inputs/check_file";
+import { alignDuckdbTypes } from "../../inputs/duckdb_contract_types";
 import type { InputContract, VersionContract } from "../../inputs/contract";
 import {
    upstreamTableKey,
@@ -436,8 +437,11 @@ function answeringConfig(
                );
                const relation = input && live.get(keyOf(input));
                // A copy: the compile may annotate what it is answered.
-               if (relation?.schema) {
-                  schemas[key] = structuredClone(relation.schema);
+               if (input && relation?.schema) {
+                  schemas[key] = structuredClone(
+                     alignDuckdbTypes(input, relation, job.contract.capturedBy)
+                        .live.schema,
+                  );
                } else errors[key] = relation?.error ?? "not read by this check";
             }
             return { schemas, errors };

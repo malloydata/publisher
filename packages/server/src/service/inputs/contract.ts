@@ -48,6 +48,7 @@ import {
    type UpstreamSchemaReadings,
    type UpstreamTable,
 } from "../materialization/domain/upstream_schemas";
+import { duckdb1Names, renamedTypes } from "../duckdb/duckdb_type_names";
 import { canonicalJson } from "../address/digest";
 
 /**
@@ -179,6 +180,17 @@ export function contractColumnOf(
    };
 }
 
+/**
+ * `nativeType` as DuckDB 1.x named it, which is how the captured schema has
+ * it, so an earlier release reads the contract too.
+ */
+function asDuckdb1Named(
+   nativeType: string | undefined,
+   handle: string,
+): string | undefined {
+   return nativeType && renamedTypes(nativeType, duckdb1Names({ handle }));
+}
+
 /** What a capture read, for {@link buildContract}. */
 export interface CapturedSchemas {
    /** The schema a table read was answered with, by connection and path. */
@@ -273,10 +285,13 @@ export function buildContract(
             contractColumnOf(
                f,
                read.kind === "table" && typeof f.name === "string"
-                  ? captured.nativeType(
-                       read.connectionName,
+                  ? asDuckdb1Named(
+                       captured.nativeType(
+                          read.connectionName,
+                          read.handle,
+                          f.name,
+                       ),
                        read.handle,
-                       f.name,
                     )
                   : undefined,
             ),
