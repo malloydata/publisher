@@ -566,8 +566,8 @@ answer. Write the argument as the default is written, or leave it out.
 **What is built again.** Each stored source, view or named query that reads another stored source with another
 argument, and each table built on one of them, once. Until then a query on it is answered live, or 409
 `SOURCE_REFUSED` (`load-table-unbuilt`) with `freshness.fallback="refuse"`. No other table is built again.
-An extract over such a stored query, or such a source written as a query, can keep its old copy until its own next
-build ([known problems](#5-known-problems)).
+An extract that reads such a table together with the stored source it is built on can keep an old copy
+([known problems](#5-known-problems)).
 
 **Rollups.** A `#(rollup)` on a source that reads one this way is no longer built (`upstream_table_unusable`). Its
 measures are answered from the source's own table, when it has one, or live.
@@ -736,13 +736,14 @@ checked the seventh and the eighth only by reading the code.
   wrong when a column's meaning changed, such as a date that became a timestamp. From 0.30.1 such a build fails and
   the table built before stays. On 0.30.0, publish a new version before the next build.
   ([#3217](https://github.com/malloydata/publisher/issues/3217))
-- **An `#(extract)` can keep a copy with the wrong rows until its next build.** This happens when an earlier
-  release built the copy, and the extract reads a stored query, or a stored source written as a query, that reads
-  another stored source with an argument other than its default, such as `eu is sales(region is 'EU') -> { … }`, or
-  is built on one that does. An extract that copies such an extract is affected too. The copy holds the rows for the
-  default argument. If a run of the whole package has succeeded on 0.30.0, you are not affected. Otherwise build the
-  stored table on 0.30.0, then the extract: a build on an earlier release makes the wrong rows again. We found this by
-  reading the code and have not seen it on a running server.
+- **An `#(extract)` can keep a copy with the wrong rows until it is built again.** This can happen when an earlier
+  release built the copy, and the extract reads two stored tables together, as in a join: a stored source, and a stored
+  query or source that reads that one, directly or through others, with an argument other than its default, such as
+  `eu is sales(region is 'EU') -> { … }` joined with `sales`. An extract that copies such an extract, directly or
+  through others, is affected too. The copy can hold the rows for the default argument. One run of the whole package on
+  0.30.0 or later, in which no source and no extract failed, ends it. A run of selected sources corrects only the
+  extracts it builds, so an extract that copies another has to be built too, after that one. A build on an earlier
+  release can make the wrong rows again. We found this by reading the code and have not seen it on a running server.
   ([#3240](https://github.com/malloydata/publisher/issues/3240)) 0.30.0 fixed the same fault for stored tables
   ([what to know](#a-stored-source-read-with-another-argument),
   [#3195](https://github.com/malloydata/publisher/issues/3195)).
