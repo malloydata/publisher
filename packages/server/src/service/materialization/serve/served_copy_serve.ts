@@ -83,7 +83,7 @@ import {
    readPreparedQuery,
    resolveStructRefSource,
 } from "../../model/ir/prepared_query";
-import { joinedDefinitionOf } from "../../model/ir/source_graph";
+import { joinedDefinitionOf, parametersOf } from "../../model/ir/source_graph";
 import { buildVirtualMap, optsOutOfPersist } from "./bindings";
 import {
    type Binding,
@@ -152,6 +152,7 @@ import {
    readsRerootedTables,
    readZonesOf,
    stageReadsOf,
+   checkArguments,
    tablesReached,
    recordJoinsRead,
    ZONED_TRUNCATION_REASON,
@@ -881,7 +882,8 @@ export class ServedCopyServe {
     *
     * The checks run in a fixed order, and the first that declines names the
     * decline code: a gate the copy cannot graft, an opted-out source, a query
-    * that reads no re-rooted table, the source's zone, the result's shape, a
+    * that reads no re-rooted table, a stored source read with other arguments
+    * than its defaults, the source's zone, the result's shape, a
     * pair table's block, an aggregate over a record join, a pair table, the
     * query's time zone, a zoned column.
     */
@@ -896,6 +898,7 @@ export class ServedCopyServe {
       await this.checkSourceDeclines(attempt, "chain");
       const { compiledSql, tablesRead } = await readsRerootedTables(attempt);
       const reached = await tablesReached(attempt, tablesRead);
+      await checkArguments(attempt, reached);
       await checkGateColumnsKept(attempt, reached);
       await this.checkSourceDeclines(attempt, "zone");
       await this.checkResultShape(attempt, tablesRead);
@@ -2550,6 +2553,19 @@ export class ServedCopyServe {
                c.reroot.sourceID,
                chainZoneOf(SourceMap.of(modelDef), c.reroot.authorDef),
             ]),
+         ),
+         parameterized: new Map(
+            candidates
+               .filter(
+                  (c) => Object.keys(parametersOf(c.reroot.authorDef)).length,
+               )
+               .map((c) => [
+                  c.binding.tablePath,
+                  {
+                     sourceID: c.reroot.sourceID,
+                     authorDef: c.reroot.authorDef,
+                  },
+               ]),
          ),
          // An inlined join's columns are the joined source's fields as the
          // build computed them, in its time zone, and a pair table's child

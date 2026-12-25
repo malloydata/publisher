@@ -672,6 +672,11 @@ export interface QueryStages {
     * of its own.
     */
    relations: Record<string, unknown>[];
+   /**
+    * Every source and join its stages read, one a query computes included,
+    * each with the arguments bound where it is read.
+    */
+   reads: { source: Record<string, unknown>; arguments: unknown[] }[];
 }
 
 /**
@@ -697,7 +702,8 @@ export function queriesRun(
       gates: ReadonlySet<string> | undefined,
    ): void => {
       const relations: Obj[] = [];
-      out.push({ view: v, relations });
+      const reads: QueryStages["reads"] = [];
+      out.push({ view: v, relations, reads });
       const active = activeJoinPaths(v.pipeline);
       const reached = (path: readonly string[], name: string) =>
          active === undefined ||
@@ -721,7 +727,8 @@ export function queriesRun(
             gates,
          );
       };
-      const relation = (struct: Obj): void => {
+      const relation = (struct: Obj, call?: unknown): void => {
+         reads.push({ source: struct, arguments: [struct.arguments, call] });
          if (struct.query) return inner(struct.query as IrQueryLike);
          relations.push(struct);
          // An `.sql()` source's embeds, a composite's members.
@@ -746,7 +753,7 @@ export function queriesRun(
       const input = (v.compositeResolvedSourceDef ??
          resolveStructRefSource(v.structRef, modelDef)) as Obj | undefined;
       if (input) {
-         relation(input);
+         relation(input, v.query?.sourceArguments);
          joins(input.fields, []);
       }
       for (const stage of objectsOf(v.pipeline)) joins(stage.extendSource, []);

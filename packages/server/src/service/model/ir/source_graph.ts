@@ -757,6 +757,27 @@ export function argumentsOtherThanDefaults(
       .map(([param]) => param);
 }
 
+/**
+ * {@link argumentsOtherThanDefaults} for the parameters `declared` itself
+ * has. A call can bind others too, an extension's own
+ * (`mid(q is 1) is s extend { … }`), which the rows of `declared` never read.
+ */
+export function ownArgumentsOtherThanDefaults(
+   args: unknown,
+   declared: unknown,
+): string[] {
+   const own = parametersOf(declared);
+   return argumentsOtherThanDefaults(args, declared).filter((p) => p in own);
+}
+
+/** The parameters a source declares, by name; empty for one with none. */
+export function parametersOf(def: unknown): Readonly<Record<string, unknown>> {
+   const parameters = (def as { parameters?: unknown } | undefined)?.parameters;
+   return parameters !== null && typeof parameters === "object"
+      ? (parameters as Record<string, unknown>)
+      : {};
+}
+
 /** An IR node as text, its source locations left out: equal when the nodes are. */
 function irText(node: unknown): string {
    return JSON.stringify(node, (key, value) =>

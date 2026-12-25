@@ -21,6 +21,7 @@ import {
    sameZone,
 } from "../../model/ir/compiled_model";
 import { activeName } from "../../model/ir/fields";
+import { ownArgumentsOtherThanDefaults } from "../../model/ir/source_graph";
 import { annotatedJoinedOutput } from "../../model/ir/joined_field_output";
 import {
    joinGrainAggregatePaths,
@@ -35,6 +36,7 @@ import {
 } from "../../model/ir/prepared_query";
 import type { Binding } from "../domain/binding";
 import type { ServedCopyDeclineCode } from "../domain/leg_decline";
+import { parseSourceID } from "../../core/source_identity";
 import { lexAll } from "../../core/malloy_lexer_core";
 import { SourceMap } from "../text/source_map";
 import { fieldPathsIn } from "../reads/gate_paths";
@@ -368,6 +370,53 @@ export async function tablesReached(
          .map((r) => r.name),
    );
    return [...tablesRead, ...rest.filter((b) => reached.has(b.virtualHandle))];
+}
+
+/**
+ * Declines a query that reads a stored source with an argument other than its
+ * default (`s(cat is 'B')`), itself, through an extension or a join, however
+ * deep: the table holds the rows of the defaults. The rule rollups apply. An
+ * argument that cannot be read, or a table no read accounts for, declines
+ * too.
+ */
+export async function checkArguments(
+   attempt: AnswerAttempt,
+   reached: readonly Binding[],
+): Promise<void> {
+   const { compiled } = attempt;
+   const tables = reached.filter((b) =>
+      compiled.parameterized?.has(b.tablePath),
+   );
+   if (tables.length === 0) return;
+   const map = SourceMap.of(compiled.modelDef);
+   const reads = (await stageReadsOf(attempt)).flatMap((s) => s.reads);
+   for (const table of tables) {
+      const { sourceID, authorDef } = compiled.parameterized!.get(
+         table.tablePath,
+      )!;
+      const own = reads.filter(
+         ({ source }) =>
+            (source.type === "virtual" &&
+               source.name === table.virtualHandle) ||
+            map.chainOf(source).includes(sourceID),
+      );
+      const other = new Set(
+         own.flatMap((r) =>
+            r.arguments.flatMap((args) =>
+               ownArgumentsOtherThanDefaults(args, authorDef),
+            ),
+         ),
+      );
+      if (own.length > 0 && other.size === 0) continue;
+      const name = parseSourceID(sourceID)?.name ?? "the stored source";
+      const params = [...other].map((p) => `\`${p}\``).join(", ");
+      attempt.decline(
+         "the query reads a stored source with arguments other than its defaults",
+         "served_copy_other_arguments",
+         `The query reads \`${name}\` with arguments${params ? ` (${params})` : ""}, and its table holds the rows of its default arguments, so it is answered live.`,
+         [table.virtualHandle],
+      );
+   }
 }
 
 /**

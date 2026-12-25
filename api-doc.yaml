@@ -13321,7 +13321,8 @@ components:
         read to tell (releases through 0.18.7 said `ROW_LEVEL_GATE` for
         these on a rollup or past a gate, and `MISSING_FIELD` on a persisted
         view or query); `GRAIN_TOO_COARSE`, a rollup's grain does not
-        cover the query's groups or filters; `TIME_ZONE`, it was built in
+        cover the query's groups or filters, or the query reads the table's
+        source with an argument other than its default; `TIME_ZONE`, it was built in
         another time zone than the query's; `COUNT_SEMANTICS`,
         an aggregate the table cannot reproduce as the live query computes
         it; `STALE`, it is past its freshness bound (its `freshness.max`,
