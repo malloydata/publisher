@@ -528,7 +528,7 @@ describe("?dryRun=true on an environment write", () => {
          await current.addEnvironment({
             name: ENV,
             connections: [lake()],
-            storageDestinations: [lake("dest")],
+            storageDestinations: [ducklake("dest", {}, {})],
          } as never);
          await current.storageManager
             .getDuckDbConnection()
@@ -567,10 +567,19 @@ describe("?dryRun=true on an environment write", () => {
                {
                   name: ENV,
                   storageDestinations: [
-                     {
-                        ...lake("dest"),
-                        postgresConnection: { host: "elsewhere.internal" },
-                     },
+                     ducklake(
+                        "dest",
+                        {},
+                        {
+                           catalog: {
+                              postgresConnection: {
+                                 host: "elsewhere.internal",
+                                 databaseName: "ducklake",
+                                 userName: "publisher",
+                              },
+                           },
+                        },
+                     ),
                   ],
                },
                400,
@@ -616,6 +625,12 @@ describe("?dryRun=true on an environment write", () => {
             expect(real.status, label).toBe(status);
             expect(dry[i].status, label).toBe(status);
             expect(dry[i].body.message, label).toBe(real.body.message);
+            if (status === 400) {
+               // The store's words: a validator's 400 would prove nothing here.
+               expect(real.body.message, label).toMatch(
+                  /decrypt|damaged envelope/,
+               );
+            }
          }
       });
 
