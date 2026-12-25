@@ -107,7 +107,10 @@ chart tag findings, report facts, extract definitions, the SQL of each probe, an
 is written only after every check of the file has passed, the trial compiles of access rules included. None of them runs
 again when the save is read.
 
-**A failure is a save too.** Its body is the error, so a broken file is not compiled again until its key changes.
+**A failure of the text is a save too.** Its body is the error, so a broken file is not compiled again until its key changes.
+A file with inputs that could not be read has no save: it is refused, and the version file names those inputs but gives no
+reason, since a stored reason could be out of date. The answer to a caller takes the reason from the last try to read them.
+The file's key changes once they can be read.
 
 **A save holds facts, never a verdict that depends on something outside its key.** Which tables an author's SQL reads is a
 fact, and is saved. Whether a stored table is fresh enough to answer is a verdict, and is not. A failure that depends on a
@@ -174,6 +177,10 @@ Read in one go instead of in steps, a save would hold the main thread for about 
 still read in one go, so a much larger file holds the main thread longer. And two things are not measured: how other
 requests fare between the steps, and two loads at once.
 
+**Missing inputs are read in one loop.** The maker answers what the inputs lack, the caller reads it, and the maker runs
+again, with at most 20 rounds of reading. A file that reads tables alone compiles once. Files that read SQL,
+and their imports, compile again in each round that finds a new SQL text in the version.
+
 **Memory is filled from the store only.** The maker writes a save, and the cache reads it. If a save cannot be written, its
 model is not served: the version reports `loaded: false` with the reason.
 
@@ -213,12 +220,13 @@ that was never captured sends none.
 ## 6. The start
 
 1. **Read the rows:** versions, contracts, bindings.
-2. **Look for each version's file.** If it is there and each save it lists has the stated size, the version is done. No save
-   is read.
+2. **Look for each version's file.** If it is there, and each save it lists is there with the size that the save's own first
+   line states, the version is done. No more of a save is read.
 3. **Make what is missing,** each distinct text once. A version with no whole contract compiles here too, if its 0.30.x
-   contract file holds all it asks for. A version whose compile fails gets a version file that holds the failure. A job that
-   runs out of time (`packageLoad.jobTimeoutMs`) fails. It is never finished on the main thread, and a result cut short is
-   never saved.
+   contract file holds all it asks for. A version whose compile fails because of its text gets a version file that holds the
+   failure. If a save fails for a reason that is neither the text nor an input, the version gets no version file, and is
+   tried again at the next start. A job that runs out of time (`packageLoad.jobTimeoutMs`) fails. It is never finished on the
+   main thread, and a result cut short is never saved.
 4. **Bind.** Read each manifest, all within 30 seconds. Work out the keys of the forms and small models, and make those that
    have no save. If a manifest cannot be read, use the binding row, and read the manifest again every minute. With neither,
    bind nothing. A version with no manifest takes its tables from this server's own run records.
@@ -277,6 +285,10 @@ present settings. If they differ, the table counts as lost, and step 5 applies. 
 extract reads, too. The storage destination that holds the extract is compared on other fields: those that decide
 [what counts as moving one](inputs-and-contracts.md#5-the-states-of-an-input). A bind never rewrites those fields for a build
 that it already holds. So after a move the table stays lost until a rebuild, also when the same manifest is bound again.
+The comparison uses the settings that the attached session was opened with. Each build also writes a digest of its files
+path and store into its commit, so a build made before a move and first bound after it is not read at the new place. A
+build of 0.30.x has no such digest: one that is first bound after a move is looked for at the new place, as today, until a
+full build. An incremental build never extends a table that is known to be at another place; it becomes a full build.
 
 **What this does not see.** Some settings do not say which place a connection reads. An edit of one goes unnoticed: a change
 to `setupSQL`, a MotherDuck token of another account, or the others that [connections](../connections.md) lists. This is as in
@@ -493,6 +505,7 @@ Each key is `digest([tag, ...parts])`.
 | `publisher-compiled-version/1`                                             | content hash; inputs hash; compiler output digest                                                                                                                                                                                                                                                                                                    |
 | `publisher-compile-inputs/1`                                               | every schema the version's compiles were given                                                                                                                                                                                                                                                                                                       |
 | `publisher-served-revision/1`                                              | version key; manifest digest, or a hash of the binding                                                                                                                                                                                                                                                                                               |
+| `publisher-build-place/1`                                                  | the files path and the store of the files (S3 endpoint or Azure account) that a build wrote to; no credential                                                                                                                                                                                                                                        |
 
 - **A new field of a binding or of a compile request counts** until somebody lists it as "not in the key". A test fails until
   it is sorted.
