@@ -113,10 +113,10 @@ Each key's value type, and which keys a later check refuses, are listed under it
 
 ### `#(agent-hidden)`
 
-Deprecated: any note on it where it attaches is `deprecated-agent-hidden`, which warns until 0.31.0 refuses a new publish with it, while a version already published keeps loading; nothing reads the route, with the rewrite: remove it. To keep a source from agents, leave it out of the package's `index.malloy` `export { … }` (docs/discovery-and-access.md); a curated-out source is not queryable by name either.
+Deprecated: any note on it where it attaches is `deprecated-agent-hidden`, which warns until 0.32.0 refuses a new publish with it, while a version already published keeps loading; nothing reads the route, with the rewrite: remove it. To keep a source from agents, leave it out of the package's `index.malloy` `export { … }` (docs/discovery-and-access.md); a curated-out source is not queryable by name either.
 
 - **Attaches to:** The model file (`##`) or a source. Anywhere else: `agent-hidden-invalid`, which warns (the route's enforcement is `warn`).
-- **Payload:** Deprecated: has no effect and is ignored, so the source (or, as `##(agent-hidden)`, every source the model file declares) appears in agent retrieval and the agent catalog like any other. Warns until 0.31.0 refuses a new publish with it (a version already published keeps loading), with `agent-hidden-deprecated` (its 0.29.0 code) after `deprecated-agent-hidden` in `codes`.
+- **Payload:** Deprecated: has no effect and is ignored, so the source (or, as `##(agent-hidden)`, every source the model file declares) appears in agent retrieval and the agent catalog like any other. Warns until 0.32.0 refuses a new publish with it (a version already published keeps loading), with `agent-hidden-deprecated` (its 0.29.0 code) after `deprecated-agent-hidden` in `codes`.
 
 ### `#(authorize)`
 
@@ -182,7 +182,7 @@ Retired: any note on it, wherever it is written, is `dbt-retired`, which fails t
 ### `#(doc)`
 
 - **Attaches to:** Anywhere.
-- **Payload:** Free text for a person. The one description of what it sits on, a given's helper text included: retrieval, the Console and a report's controls read it. On a given, the deprecated `#(description=…)` and `# description=` warn as `description-deprecated`, with the rewrite to `#(doc)`, and are read when there is no `#(doc)` until 0.31.0 refuses a new publish with them (a version already published keeps loading). A near miss (`#(docs)`, `#(doc "…")`, `# (doc)`) is not read, and warns with the whole line to write.
+- **Payload:** Free text for a person. The one description of what it sits on, a given's helper text included: retrieval, the Console and a report's controls read it. On a given, the deprecated `#(description=…)` and `# description=` warn as `description-deprecated`, with the rewrite to `#(doc)`, and are read when there is no `#(doc)` until 0.32.0 refuses a new publish with them (a version already published keeps loading). A near miss (`#(docs)`, `#(doc "…")`, `# (doc)`) is not read, and warns with the whole line to write.
 - **Keys:** None: the payload is not a tag.
 - **Before `run:`:** `doc-invalid`, which fails the load: nothing reads it there. On a query's output field it describes the field.
 - **Before a statement that declares two or more fields:** `doc-invalid`, which fails the load.
@@ -254,8 +254,8 @@ Retired: any note on it, wherever it is written, is `ingest-retired`, which fail
 
 ### `#(markdown)`
 
-- **Attaches to:** The model file (`##`). On a source, a named query or a given: `markdown-misplaced`, which warns until 0.31.0 refuses a new publish with it (a version already published keeps loading). Anywhere else: `markdown-invalid`, which fails the load.
-- **Payload:** Free text for a person. Markdown, shown as a report's prose: a model-level `##|(markdown) name` block. On a source, a query or a given it is read by nothing and warns as `markdown-misplaced`, with the rewrite to `#(doc)`, the one description, until 0.31.0 refuses a new publish with it (a version already published keeps loading).
+- **Attaches to:** The model file (`##`). On a source, a named query or a given: `markdown-misplaced`, which warns until 0.32.0 refuses a new publish with it (a version already published keeps loading). Anywhere else: `markdown-invalid`, which fails the load.
+- **Payload:** Free text for a person. Markdown, shown as a report's prose: a model-level `##|(markdown) name` block. On a source, a query or a given it is read by nothing and warns as `markdown-misplaced`, with the rewrite to `#(doc)`, the one description, until 0.32.0 refuses a new publish with it (a version already published keeps loading).
 - **Keys:** None: the payload is not a tag.
 - **Before a statement that declares two or more fields:** `markdown-invalid`, which fails the load.
 
