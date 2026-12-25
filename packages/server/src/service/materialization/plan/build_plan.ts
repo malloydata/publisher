@@ -1163,6 +1163,13 @@ function rollupOverDefinition(
    if (materialize && "unusable" in materialize) {
       return `its base reads a persisted upstream, and ${materialize.unusable}`;
    }
+   if (materialize && "readsOriginals" in materialize) {
+      return (
+         "its base reads a persisted upstream in a time zone, or with an " +
+         "argument other than its default, so it reads the original data and " +
+         "not that upstream's table"
+      );
+   }
    const upstreams = reachedUpstreams(base, args.modelDef, map);
    if (upstreams.length === 0) return undefined;
    return (
