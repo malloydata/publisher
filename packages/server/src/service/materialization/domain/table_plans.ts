@@ -509,8 +509,10 @@ export interface MaterializePlan {
    joinedStored?: JoinedStoredSide[];
    /**
     * The source reads another stored source, by `extend`, query or join, and
-    * a time zone other than UTC is set in what it reads: its build reads the
-    * original data, not that table (`readsInATimeZone`), so `buildsOver`
+    * a time zone other than UTC is set in what it reads
+    * (`readsInATimeZone`), or it reads that source with an argument other
+    * than its default (`readsWithOtherArguments`), itself or through a source
+    * so marked: its build reads the original data, not that table, so `buildsOver`
     * and `joinedStored` are absent. Hashed in its address.
     */
    readsOriginals?: true;

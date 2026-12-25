@@ -6,14 +6,22 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import sinon from "sinon";
-import { PackageAdmissionRefusedError } from "../../errors";
+import {
+   internalErrorToHttpError,
+   PackageAdmissionRefusedError,
+} from "../../errors";
 import { installSettings } from "../../test_helpers/settings_env";
 import { startedStore } from "../../test_helpers/started_store";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { testFileURL } from "../../test_helpers/test_file_url";
+import { VersionController } from "../../controller/version.controller";
 import type { Environment } from "../environment/environment";
 import { EnvironmentStore } from "../server_root/environment_store";
-import { parseEnvironmentName, VersionRef } from "../core/identity";
+import {
+   parseEnvironmentName,
+   parsePackageName,
+   VersionRef,
+} from "../core/identity";
 import { Package } from "./package";
 import { setTransientRetryPolicyForTesting } from "./transient_retry";
 import {
@@ -60,18 +68,21 @@ afterEach(async () => {
    if (root) fs.rmSync(root, { recursive: true, force: true });
 });
 
-function source(name: string, version: string): string {
+function source(name: string, version: string, model = GOOD): string {
    const dir = path.join(root, "sources", `${name}-${version}`);
    fs.rmSync(dir, { recursive: true, force: true });
    writePackageFiles(
       dir,
-      { "model.malloy": GOOD },
+      { "model.malloy": model },
       { manifest: { name, description: `${name} package`, version } },
    );
    return dir;
 }
 
-async function boot(): Promise<Environment> {
+async function boot(
+   /** Further configured packages, their sources written once `root` is. */
+   more: () => { name: string; location: string }[] = () => [],
+): Promise<Environment> {
    root = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), "status-per-version-")),
    );
@@ -87,6 +98,7 @@ async function boot(): Promise<Environment> {
                name: "org",
                packages: [
                   { name: "anchor", location: source("anchor", "1.0.0") },
+                  ...more(),
                ],
                connections: [],
             },
@@ -110,8 +122,9 @@ function versionsOf(environment: Environment): VersionService<Package> {
 async function publish(
    environment: Environment,
    version: string,
+   model = GOOD,
 ): Promise<void> {
-   const dir = source("sales", version);
+   const dir = source("sales", version, model);
    await versionsOf(environment).publish(
       "sales",
       (staging) => fs.promises.cp(dir, staging, { recursive: true }),
@@ -301,6 +314,55 @@ describe("/status: loading is per version", () => {
    });
 });
 
+describe("/status: a package whose first publish failed", () => {
+   const BROKEN = `source: numbers is duckdb.sql("SELECT 1 AS answer") extend { dimension: x is zz }\n`;
+
+   it("is under no environment, only in loadErrors when it is configured, and in the package lists with its failure", async () => {
+      const environment = await boot(() => [
+         {
+            name: "configured",
+            location: source("configured", "1.0.0", BROKEN),
+         },
+      ]);
+      const sent = source("sent", "1.0.0", BROKEN);
+      await expect(
+         versionsOf(environment).publish(
+            "sent",
+            (staging) => fs.promises.cp(sent, staging, { recursive: true }),
+            { sourceLocation: sent, promotion: "on-publish" },
+         ),
+      ).rejects.toThrow("'zz' is not defined");
+
+      for (const includeLoading of [false, true]) {
+         const status = await store!.getStatus({ includeLoading });
+         expect(
+            status.environments.flatMap((e) =>
+               (e.packages ?? []).map((p) => p.name),
+            ),
+         ).toEqual(["anchor"]);
+         // One a request sent failed in that request's answer.
+         expect(status.loadErrors).toEqual([
+            {
+               environment: "org",
+               package: "configured",
+               message: expect.stringContaining("'zz' is not defined"),
+            },
+         ]);
+      }
+      expect(
+         (await environment.packageEntries()).map((p) => [
+            p.name,
+            p.lastCompile?.result,
+            p.lastCompile?.error?.message?.includes("'zz' is not defined"),
+         ]),
+      ).toEqual([
+         ["anchor", "succeeded", undefined],
+         ["configured", "failed", true],
+         ["sent", "failed", true],
+      ]);
+   });
+});
+
 describe("/status: loadErrors per version", () => {
    it("names the version, and keeps its failed rebind until it loads again", async () => {
       const environment = await boot();
@@ -378,6 +440,11 @@ describe("/status: where the version list may be incomplete", () => {
       expect((await store!.getStatus()).versionsUnread).toEqual([
          { environment: "org", package: "sales" },
       ]);
+      // Listed from its loaded copy, whose content is known without the row.
+      expect(await entryOf("1.0.0")).toMatchObject({
+         loaded: true,
+         contentHash: (await versions.getVersion("sales", "1.0.0")).contentHash,
+      });
    });
 
    it("lists an entry that could not be described, rather than leaving it out", async () => {
@@ -542,4 +609,210 @@ describe("/status: a version's loadErrors entry ends only with a copy served", (
       await versionsOf(environment).setArchived("sales", "1.0.0", true);
       expect(await errorsOf()).toEqual([]);
    });
+});
+
+describe("/status: contentHash says which content a version is", () => {
+   const OTHER = `source: numbers is duckdb.sql("SELECT 2 AS answer")\n`;
+   const publishedHash = async (versionId: string) =>
+      (await versionsOf(await org()).getVersion("sales", versionId))
+         .contentHash;
+   const servingState = async (versionId: string) =>
+      (await org()).describeServingState("sales", VersionRef.parse(versionId));
+
+   it("carries it loaded, not loaded and archived, on both status reads", async () => {
+      await boot();
+      await publish(await org(), "1.0.0");
+      await publish(await org(), "2.0.0");
+      const contentHash = await publishedHash("1.0.0");
+      expect(contentHash).toMatch(/^[0-9a-f]{64}$/);
+      expect(contentHash).not.toBe(await publishedHash("2.0.0"));
+      const check = async (state: Record<string, unknown>) => {
+         expect(await entryOf("1.0.0")).toMatchObject({
+            ...state,
+            contentHash,
+         });
+         expect(await servingState("1.0.0")).toMatchObject({
+            ...state,
+            contentHash,
+         });
+      };
+      await check({ loaded: true });
+
+      await restart();
+      await check({ loaded: false, notLoadedReason: "not_requested" });
+
+      await versionsOf(await org()).setArchived("sales", "1.0.0", true);
+      await check({ loaded: false, archived: true });
+   });
+
+   it("is absent while the version is still being published", async () => {
+      const environment = await boot();
+      await publish(environment, "1.0.0");
+      const compile = holdCompile();
+      const publishing = publish(environment, "2.0.0");
+      await compile.entered;
+      try {
+         const entry = await entryOf("2.0.0", true);
+         expect(entry).toMatchObject({ status: { loading: true } });
+         expect(entry).not.toHaveProperty("contentHash");
+      } finally {
+         compile.release();
+         await publishing;
+      }
+      expect(await entryOf("2.0.0")).toMatchObject({
+         contentHash: await publishedHash("2.0.0"),
+      });
+   });
+
+   it("is absent for a package without versions", async () => {
+      const environment = await boot();
+      const dir = path.join(root, "server", "publisher_data", "org", "plain");
+      writePackageFiles(
+         dir,
+         { "model.malloy": GOOD },
+         { manifest: { name: "plain", description: "plain package" } },
+      );
+      await environment.addPackage(parsePackageName("plain"));
+      const entry = (await store!.getStatus()).environments[0].packages?.find(
+         (p) => p.name === "plain",
+      );
+      expect(entry).toMatchObject({ status: { serving: true } });
+      expect(entry).not.toHaveProperty("versionId");
+      expect(entry).not.toHaveProperty("contentHash");
+      expect(
+         await environment.describeServingState("plain"),
+      ).not.toHaveProperty("contentHash");
+   });
+
+   it("moves with a version deleted and published again with other content", async () => {
+      const environment = await boot();
+      await publish(environment, "1.0.0");
+      await publish(environment, "2.0.0");
+      const versions = versionsOf(environment);
+      const before = await publishedHash("1.0.0");
+      await versions.deleteVersion("sales", "1.0.0");
+      expect(await entryOf("1.0.0")).toBeUndefined();
+      await publish(environment, "1.0.0", OTHER);
+      const after = await publishedHash("1.0.0");
+      expect(after).not.toBe(before);
+      expect(await entryOf("1.0.0")).toMatchObject({
+         loaded: true,
+         contentHash: after,
+      });
+   });
+
+   it("names the old content for as long as the old copy is the one loaded", async () => {
+      const environment = await boot();
+      await publish(environment, "1.0.0");
+      await publish(environment, "2.0.0");
+      const versions = versionsOf(environment);
+      const before = await publishedHash("1.0.0");
+      const old = (await versions.getLoaded("sales", "1.0.0"))!.loaded;
+      await versions.deleteVersion("sales", "1.0.0");
+      await publish(environment, "1.0.0", OTHER);
+      const after = await publishedHash("1.0.0");
+      const peek = versions.cache.peek.bind(versions.cache);
+      const held = sinon
+         .stub(versions.cache, "peek")
+         .callsFake((name, version) =>
+            name === "sales" && version === "1.0.0" ? old : peek(name, version),
+         );
+      // The row says `after`; the copy in memory was loaded from `before`.
+      expect(await entryOf("1.0.0")).toMatchObject({
+         loaded: true,
+         contentHash: before,
+      });
+      expect(await servingState("1.0.0")).toMatchObject({
+         loaded: true,
+         contentHash: before,
+      });
+      held.restore();
+      expect(await entryOf("1.0.0")).toMatchObject({ contentHash: after });
+   });
+
+   it("never pairs the new content's row with a load the delete overtook", async () => {
+      await boot();
+      await publish(await org(), "1.0.0");
+      await publish(await org(), "2.0.0");
+      await restart();
+      const environment = await org();
+      const versions = versionsOf(environment);
+      const compile = holdCompile();
+      const loading = versions.getLoaded("sales", "1.0.0").then(
+         () => "loaded",
+         () => "refused",
+      );
+      await compile.entered;
+      await versions.deleteVersion("sales", "1.0.0");
+      const publishing = publish(environment, "1.0.0", OTHER);
+      compile.release();
+      await publishing;
+      await loading;
+      expect(await entryOf("1.0.0")).toMatchObject({
+         loaded: true,
+         contentHash: await publishedHash("1.0.0"),
+      });
+   });
+
+   it("reads no database for a poll", async () => {
+      const environment = await boot();
+      await publish(environment, "1.0.0");
+      const versions = versionsOf(environment);
+      const reads = [
+         sinon.stub(versions, "listAllVersions"),
+         sinon.stub(versions, "versionRecords"),
+         sinon.stub(versions, "getVersion"),
+      ];
+      for (const read of reads) read.rejects(new Error("read for a poll"));
+      expect((await entryOf("1.0.0"))?.contentHash).toMatch(/^[0-9a-f]{64}$/);
+      for (const read of reads) expect(read.called).toBe(false);
+   });
+});
+
+describe("DELETE of a version still being published", () => {
+   const remove = (versionId: string) =>
+      new VersionController(store!).deleteVersion("org", "sales", versionId);
+
+   for (const [what, held, reason] of [
+      ["the package's first version", [], "PACKAGE_NOT_FOUND"],
+      ["a further version", ["1.0.0"], "VERSION_NOT_FOUND"],
+   ] as const) {
+      it(`answers 404 at once and leaves the publish alone: ${what}`, async () => {
+         const environment = await boot();
+         for (const version of held) await publish(environment, version);
+         const compile = holdCompile();
+         let published = false;
+         const publishing = publish(environment, "2.0.0").then(() => {
+            published = true;
+         });
+         await compile.entered;
+         try {
+            const refused = await remove("2.0.0").then(
+               () => undefined,
+               (error) => internalErrorToHttpError(error),
+            );
+            expect(refused).toMatchObject({ status: 404, json: { reason } });
+            // Answered while the publish was held, so it did not wait for it.
+            expect(published).toBe(false);
+         } finally {
+            compile.release();
+            await publishing;
+         }
+         expect(await entryOf("2.0.0")).toMatchObject({
+            loaded: true,
+            contentHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+         });
+
+         // Committed now: a delete sees it.
+         if (held.length > 0) {
+            await expect(remove("2.0.0")).rejects.toMatchObject({
+               reason: "VERSION_IS_LATEST",
+            });
+            expect(await entryOf("2.0.0")).toBeDefined();
+         } else {
+            await remove("2.0.0");
+            expect(await entryOf("2.0.0")).toBeUndefined();
+         }
+      });
+   }
 });

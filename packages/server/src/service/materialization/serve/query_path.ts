@@ -357,13 +357,15 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
          } else if (
             storageDecision !== undefined &&
             (storageDecision.code === "served_copy_column_left_out" ||
+               storageDecision.code === "served_copy_other_arguments" ||
                declineOfCode(storageDecision.code)?.code === "served_copy") &&
             storageDecision.outcome !== "used" &&
             t.tableId !== undefined &&
             storageDecision.tableIds?.includes(t.tableId)
          ) {
             // The served copy read this table and declined the query for it
-            // (a stored column its type leaves out, or a read admission
+            // (a stored column its type leaves out, other arguments than the
+            // table's, or a read admission
             // declined: a scope, a filter or the result the table does not
             // compare as its source does): that is why it was not read.
             skip(

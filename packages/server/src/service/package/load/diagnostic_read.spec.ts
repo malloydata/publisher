@@ -9,11 +9,7 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { Connection } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { ExtractBoundConnection } from "../../extracts/extract_binding";
-import {
-   diagnosticReadRoute,
-   diagnosticSqlRead,
-   diagnosticTableRead,
-} from "./package_load_pool";
+import { diagnosticSqlRead, diagnosticTableRead } from "./check_reads";
 
 let managed: DuckDBConnection;
 
@@ -96,21 +92,19 @@ describe("the binding check's schema reads", () => {
       expect(k(after.schemas.t2)).toBe("number");
    });
 
-   it("route a base connection and an extract binding's uncached, refreshing or not", () => {
-      expect(diagnosticReadRoute(managed, false)).toBe("uncached");
-      expect(diagnosticReadRoute(managed, true)).toBe("uncached");
-      // An extract binding has a fresh read of its own (uncachedSchemaRead),
-      // so its check never compares against a cached schema.
-      expect(diagnosticReadRoute(bound(), false)).toBe("uncached");
-      expect(diagnosticReadRoute(bound(), true)).toBe("uncached");
-      // A connection that overrides the cached fetch with no fresh read of
-      // its own: cached outside a refresh, refetched inside one.
-      const overriding = {
-         fetchSchemaForTables: async () => ({ schemas: {}, errors: {} }),
-         fetchSchemaForSQLStruct: async () => ({ error: "none" }),
-      };
-      expect(diagnosticReadRoute(overriding, false)).toBe("cached");
-      expect(diagnosticReadRoute(overriding, true)).toBe("refetch");
+   it("read an extract binding's own tables fresh, as a base connection's", async () => {
+      await managed.runSQL(
+         "CREATE OR REPLACE TABLE t4 AS SELECT 1::INTEGER AS k",
+      );
+      const conn = bound();
+      await conn.fetchSchemaForTables({ t4: "t4" }, {});
+      await managed.runSQL("ALTER TABLE t4 ALTER k TYPE VARCHAR");
+      const fresh = await diagnosticTableRead(conn, { t4: "t4" });
+      expect(
+         (
+            fresh.schemas.t4 as { fields: { name: string; type: string }[] }
+         ).fields.find((f) => f.name === "k")?.type,
+      ).toBe("string");
    });
 
    it("leave an extract-bound connection's cached .sql() schema as the compile read it", async () => {

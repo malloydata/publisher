@@ -15,8 +15,12 @@ import { afterAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { installDuckDBTypeNames } from "../duckdb/duckdb_schema_names";
 import { malloyTypePredictor } from "./extract_columns";
 import type { ExtractDeclaration } from "./extract_scan";
+
+// As connection.ts reads every DuckDB schema.
+installDuckDBTypeNames();
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "extract-columns-"));
 const duckdb = new DuckDBConnection({
@@ -50,14 +54,53 @@ async function fieldsOf(query: string): Promise<readonly FieldDef[]> {
       .fields;
 }
 
-async function predict(query: string) {
+async function predict(query: string, sql = "") {
    return malloyTypePredictor.predict(
-      { sql: "", connectionName: "duckdb", fields: await fieldsOf(query) },
+      { sql, connectionName: "duckdb", fields: await fieldsOf(query) },
       { queryName: "t" } as ExtractDeclaration,
    );
 }
 
 describe("an extract's predicted columns", () => {
+   it("maps an untyped NULL and a TIMESTAMPTZ_NS, nested included, to what the copy stores", async () => {
+      expect(
+         await predict(
+            `duckdb.sql("""SELECT NULL AS n, [] AS l, {'x': NULL, 'y': 1} AS r, '2024-01-01'::TIMESTAMPTZ_NS AS t""") -> { select: n, l, r, t }`,
+         ),
+      ).toEqual({
+         columns: [
+            { name: "n", duckdbType: "BIGINT" },
+            { name: "l", duckdbType: "BIGINT[]" },
+            { name: "r", duckdbType: 'STRUCT("x" BIGINT, "y" BIGINT)' },
+            { name: "t", duckdbType: "TIMESTAMPTZ" },
+         ],
+      });
+   });
+
+   it("maps a JSON file's field that is null in every row to JSON", async () => {
+      fs.writeFileSync(
+         path.join(tmp, "x.json"),
+         '[{"n":null,"r":{"x":null,"y":1}}]',
+      );
+      const sql = "SELECT * FROM 'x.json'";
+      expect(
+         await predict(`duckdb.sql("""${sql}""") -> { select: n, r }`, sql),
+      ).toEqual({
+         columns: [
+            { name: "n", duckdbType: "JSON" },
+            { name: "r", duckdbType: 'STRUCT("x" JSON, "y" BIGINT)' },
+         ],
+      });
+   });
+
+   it("still refuses a native type no DuckLake column holds", async () => {
+      expect(
+         await predict(
+            `duckdb.sql("""SELECT INTERVAL 1 DAY AS i, MAP {'a': 1} AS m""") -> { select: i, m }`,
+         ),
+      ).toHaveProperty("refused.code", "extract-type-unmapped");
+   });
+
    it("maps a TIMESTAMP_NS to TIMESTAMP, and an array, a record and an array of records to the DuckDB type holding each", async () => {
       const prediction = await predict(
          `${ROWS} -> { select: id, fine, nums, rec, items }`,

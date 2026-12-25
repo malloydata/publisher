@@ -133,6 +133,7 @@ export const ANNOTATION_FINDING_CODES = [
    "index-unknown-key",
    "index-retired-key",
    "markdown-invalid",
+   "markdown-misplaced",
    "secure-invalid",
    "annotation-walk-incomplete",
    "column-unparseable",
@@ -144,6 +145,8 @@ export const ANNOTATION_FINDING_CODES = [
    "filter-unparseable",
    "filter-unknown-key",
    "text-retired",
+   // A retired description spelling on a given: `#(doc)` is the one.
+   "description-deprecated",
    "dbt-retired",
    "ingest-retired",
    "given-control-unknown-key",
@@ -170,6 +173,9 @@ export const ANNOTATION_FINDING_CODES = [
    "deprecated-filters",
    "deprecated-filter",
    "annotation-near-miss",
+   "annotation-access-near-miss",
+   "annotation-rule-in-text",
+   "agent-hidden-deprecated",
    "annotation-malformed-route",
    "annotation-gate-near-miss",
    "annotation-old-key-form",
@@ -276,6 +282,11 @@ export const INCREMENTAL_STEP_REASONS = [
    // boundary describes: a reseed or a delta landed whose manifest the
    // ledger never received.
    "table_rebuilt_since_ledger",
+   // An upstream column's type is not the one the table's last full build
+   // read, or nothing records what that build read (a table built before
+   // 0.30.0 whose entry could not say).
+   "upstream_types_changed",
+   "upstream_types_unrecorded",
    // The delta could not be planned.
    "plan_error",
    // A merge's delta held one `merge_key=` value twice, so it was rolled back.
@@ -482,7 +493,7 @@ const buildReadBytes = lazyHistogram(
 );
 const annotationFindingsCounter = lazyCounter(
    "publisher_annotation_findings_total",
-   "Coded findings on authored annotations (the #@ route, and the near-miss and malformed-route scan over every route), counted once each time a package is loaded and accepted for serving (boot, add, publish, reload; a refused publish and a gate re-run count nothing). Labels: code (ANNOTATION_FINDING_CODES, e.g. 'persist-unknown-key', 'persist-unparseable', 'persist-not-built'; any other code 'other'), severity ('error', which fails the load, or 'warn').",
+   "Coded findings on authored annotations (the #@ route, and the near-miss and malformed-route scan over every route), counted once each time a package is loaded and accepted for serving (boot, add, publish, reload; a refused publish and a gate re-run count nothing). A finding with more than one code is counted once under each. Labels: code (ANNOTATION_FINDING_CODES, e.g. 'persist-unknown-key', 'persist-unparseable', 'persist-not-built'; any other code 'other'), severity ('error', which fails the load, or 'warn').",
 );
 const incrementalStepCounter = lazyCounter(
    "publisher_materialization_incremental_step_total",
@@ -894,20 +905,26 @@ export function recordBuildReadBytes(
 
 /**
  * Count the coded annotation findings of one package accepted for serving,
- * one increment per finding: `code` is the warning's code, `severity` its
- * severity (`error` or `warn`). An `error` count can only come from a package
+ * one increment per finding and code: `code` is the warning's code, or each
+ * of its `codes` when it has more than one, and `severity` its severity (`error` or `warn`). An `error` count can only come from a package
  * published before its refusal existed, since publish refuses an invalid
  * finding before the package is served.
  */
 export function recordAnnotationFindings(
-   warnings: ReadonlyArray<{ code?: string; severity?: string }>,
+   warnings: ReadonlyArray<{
+      code?: string;
+      codes?: readonly string[];
+      severity?: string;
+   }>,
 ): void {
-   for (const { code, severity } of warnings) {
+   for (const { code, codes, severity } of warnings) {
       if (!code) continue;
-      annotationFindingsCounter().add(1, {
-         code: closedLabel(ANNOTATION_FINDING_CODES, code),
-         severity: severity === "error" ? "error" : "warn",
-      });
+      for (const each of codes ?? [code]) {
+         annotationFindingsCounter().add(1, {
+            code: closedLabel(ANNOTATION_FINDING_CODES, each),
+            severity: severity === "error" ? "error" : "warn",
+         });
+      }
    }
 }
 
@@ -1279,6 +1296,7 @@ const planOmittedCounter = lazyCounter(
       "'unkeyable'|'eligibility_check_failed'|'projection_failed'|" +
       "'rollup_companion_failed'|'rollup_companion_blanking_failed'|" +
       "'materialize_companion_failed'|'persisted_view_companion_failed'|" +
+      "'model_refused'|" +
       "'address_shared_across_connections'|" +
       "'upstream_address_shared_across_connections', else 'other').",
 );

@@ -67,7 +67,7 @@ export const DEPRECATIONS = [
       ],
       docs: "docs/database-sessions.md",
    },
-   // ── Slipped to 0.30.0: the generation refusal and the 0.27.x rollback copy ──
+   // ── Slipped to 0.31.0: the generation refusal and the 0.27.x rollback copy ──
    {
       id: "stored-entry-without-generation",
       kind: "deprecation",
@@ -78,7 +78,7 @@ export const DEPRECATIONS = [
          "the entry's `generation`, the build that last wrote its table, as its build wrote it",
       stage: "accepted",
       deprecatedIn: "0.28.0",
-      removeIn: "0.30.0",
+      removeIn: "0.31.0",
       waitsOn: {
          party: SERVICE,
          note: "the host binds only entries a 0.28.0 build wrote, each with its generation, and echoes `generation` on every stored entry it stores and sends",
@@ -91,6 +91,14 @@ export const DEPRECATIONS = [
                   "the refusal is not in 0.29.0: it ships with the unconditional stale-generation check",
                approvedBy: "Kyle Nesbit",
             },
+            {
+               from: "0.30.0",
+               to: "0.31.0",
+               date: "2026-12-23",
+               reason:
+                  "the refusal is not in 0.30.0: it ships once no host binds such an entry",
+               approvedBy: "Kyle Nesbit",
+            },
          ],
       },
       uses: [
@@ -100,7 +108,7 @@ export const DEPRECATIONS = [
                "each bound stored entry a build wrote (it names `builtAt` or `builtAddress`) that names no generation, per bind, a host's manifest bind and a rebind included (service/materialization/binding_lifecycle.ts)",
             warning: {
                code: "deprecated-stored-entry-without-generation",
-               text: "A bound stored table's manifest entry names no generation. Accepted through 0.29.x, refusal planned for 0.30.0: bind the entry a 0.28.0 build wrote, which carries its generation",
+               text: "A bound stored table's manifest entry names no generation. Accepted through 0.30.x, refusal planned for 0.31.0: bind the entry a 0.28.0 build wrote, which carries its generation",
             },
          },
       ],
@@ -116,7 +124,7 @@ export const DEPRECATIONS = [
          "the run's `writes` records marked `rebuilt`, which 0.28.0 reads; removed once 0.27.x is no longer a supported rollback target",
       stage: "accepted",
       deprecatedIn: "0.28.0",
-      removeIn: "0.30.0",
+      removeIn: "0.31.0",
       waitsOn: {
          party: "publisher",
          note: "its own removal, which is not built: the write stops once 0.27.x is out of the rollback window",
@@ -126,6 +134,14 @@ export const DEPRECATIONS = [
                to: "0.30.0",
                date: "2026-12-22",
                reason: "the removal is not in 0.29.0",
+               approvedBy: "Kyle Nesbit",
+            },
+            {
+               from: "0.30.0",
+               to: "0.31.0",
+               date: "2026-12-23",
+               reason:
+                  "the removal is not in 0.30.0: it ships once 0.27.x is out of the rollback window",
                approvedBy: "Kyle Nesbit",
             },
          ],
@@ -355,8 +371,21 @@ export const DEPRECATIONS = [
       replacement: "`index.malloy` curation",
       stage: "ignored",
       deprecatedIn: "0.23.0",
-      // Annotation decision D1: warns in 0.29.x, fails the load in 0.30.0.
-      removeIn: "0.30.0",
+      // Annotation decision D1: warns until 0.31.0 refuses a new publish.
+      removeIn: "0.31.0",
+      waitsOn: {
+         party: "publisher",
+         note: "the refusal, which is not built: packages that still use the mark are rewritten first",
+         slips: [
+            {
+               from: "0.30.0",
+               to: "0.31.0",
+               date: "2026-12-23",
+               reason: "the refusal is not in 0.30.0",
+               approvedBy: "Kyle Nesbit",
+            },
+         ],
+      },
       uses: [],
       uncountedBecause:
          "a package warning names each use on the package's `warnings`",
@@ -381,7 +410,7 @@ export const DEPRECATIONS = [
       kind: "deprecation",
       surface: "annotation",
       oldForm:
-         "`# artifact` on a query, `dashboard_columns`, a note below the tag, `#(description)` on a given",
+         "`# artifact` on a query, `dashboard_columns`, a note below the tag",
       replacement: "a model-level `## artifact` report with `layout=`",
       stage: "warns",
       deprecatedIn: "0.23.0",
@@ -405,6 +434,37 @@ export const DEPRECATIONS = [
       uses: [],
       uncountedBecause:
          "refused: the package fails to load, which is its own signal",
+      docs: "docs/annotation-reference.md",
+   },
+   {
+      id: "description-forms",
+      kind: "deprecation",
+      surface: "annotation",
+      oldForm:
+         'a given\'s helper text written `#(description="…")`, `#(description) …` or `# description="…"`',
+      replacement:
+         "`#(doc)`, the one description of what it sits on, a given's helper text included",
+      stage: "warns",
+      deprecatedIn: "0.30.0",
+      removeIn: "0.31.0",
+      uses: [],
+      uncountedBecause:
+         "a package warning names each use (`description-deprecated`, counted on `publisher_annotation_findings_total`)",
+      docs: "docs/givens.md",
+   },
+   {
+      id: "markdown-off-model",
+      kind: "deprecation",
+      surface: "annotation",
+      oldForm: "`#(markdown)` on a source, a named query or a given",
+      replacement:
+         "`#(doc)`, the one description of what it sits on; report prose is a model-level `##|(markdown) name` block",
+      stage: "warns",
+      deprecatedIn: "0.30.0",
+      removeIn: "0.31.0",
+      uses: [],
+      uncountedBecause:
+         "a package warning names each use (`markdown-misplaced`, counted on `publisher_annotation_findings_total`)",
       docs: "docs/annotation-reference.md",
    },
    {
@@ -439,6 +499,22 @@ export const DEPRECATIONS = [
       uncountedBecause:
          "refused permanently: the package fails to load (`preaggregate-retired`), which is its own signal; 0.27.0 removed the exact `#(rollup)` rewrite",
       docs: "docs/preaggregation.md",
+   },
+   {
+      id: "legacy-querydata-route",
+      kind: "guard",
+      surface: "api-route",
+      oldForm:
+         "`GET …/connections/{connectionName}/queryData` under `/api/v0/projects/…`, environment- and package-scoped",
+      replacement:
+         "`POST …/connections/{connectionName}/sqlQuery`, with `sqlStatement` and `options` in the body",
+      stage: "refused",
+      deprecatedIn: "0.0.193",
+      removeIn: "1.0.0",
+      uses: [],
+      uncountedBecause:
+         "the route was removed in 0.30.0: a call answers 404, which is its own signal, and `projects_routes` counts it with every other request under `/api/v0/projects`",
+      docs: "docs/upgrading/0.30/2816-querydata-route.md",
    },
    {
       id: "permanent-guards",
@@ -494,7 +570,72 @@ export const DEPRECATIONS = [
       docs: "docs/security-posture.md",
    },
 
-   // ── Time-boxed: transitional at the address flip, slipped to 0.30.0 ───────
+   // ── DuckDB 1.5's reading of SQL, kept by options DuckDB deprecates ───────
+   // (config.ts, DUCKDB_1_5_SQL_OPTIONS). They go in a later release that has no
+   // number yet: at the latest with the DuckDB that drops the options.
+   {
+      id: "duckdb-regex-match-operator",
+      kind: "deprecation",
+      surface: "sql",
+      oldForm:
+         "`~` and `!~` matching the whole text in hand-written DuckDB SQL (DuckDB's `regex_match_operator_semantics`)",
+      replacement:
+         "`regexp_full_match(text, pattern)`, or `regexp_matches(text, pattern)` for a match of any part",
+      stage: "warns",
+      deprecatedIn: "0.30.0",
+      removeIn: "1.0.0",
+      uses: [
+         {
+            feature: "duckdb_regex_partial_match",
+            countedAt: "each use a package's warnings list, per package load",
+            findingCodes: [
+               "duckdb-regex-partial-match",
+               "duckdb-star-regex-match",
+            ],
+         },
+      ],
+      docs: "docs/packages.md",
+   },
+   {
+      id: "duckdb-arrow-lambda",
+      kind: "deprecation",
+      surface: "sql",
+      oldForm:
+         "a lambda written `x -> x + 1` in hand-written DuckDB SQL (DuckDB's `lambda_syntax`)",
+      replacement: "`lambda x: x + 1`",
+      stage: "warns",
+      deprecatedIn: "0.30.0",
+      removeIn: "1.0.0",
+      uses: [
+         {
+            feature: "duckdb_arrow_lambda",
+            countedAt: "each use a package's warnings list, per package load",
+            findingCodes: ["duckdb-arrow-lambda"],
+         },
+      ],
+      docs: "docs/packages.md",
+   },
+   {
+      id: "duckdb-division-by-zero",
+      kind: "deprecation",
+      surface: "sql",
+      oldForm:
+         "`//`, `%`, `mod()` and `divide()` by zero answering null on DuckDB, Malloy's own `%` included (DuckDB's `error_on_division_by_zero`)",
+      replacement: "`nullif(d, 0)` for the divisor",
+      stage: "warns",
+      deprecatedIn: "0.30.0",
+      removeIn: "1.0.0",
+      uses: [
+         {
+            feature: "duckdb_division_by_zero",
+            countedAt: "each use a package's warnings list, per package load",
+            findingCodes: ["duckdb-division-by-zero"],
+         },
+      ],
+      docs: "docs/packages.md",
+   },
+
+   // ── Time-boxed: transitional at the address flip, slipped to 0.31.0 ───────
    {
       id: "address-leftover-sweep",
       kind: "deprecation",
@@ -505,7 +646,7 @@ export const DEPRECATIONS = [
          "none: every stored table has its text address from 0.28.0, and a build drops its own copies",
       stage: "accepted",
       deprecatedIn: "0.28.0",
-      removeIn: "0.30.0",
+      removeIn: "0.31.0",
       waitsOn: {
          party: "publisher",
          note: "its own removal, which is not built",
@@ -515,6 +656,14 @@ export const DEPRECATIONS = [
                to: "0.30.0",
                date: "2026-12-22",
                reason: "the removal is not in 0.29.0",
+               approvedBy: "Kyle Nesbit",
+            },
+            {
+               from: "0.30.0",
+               to: "0.31.0",
+               date: "2026-12-23",
+               reason:
+                  "the removal is not in 0.30.0: it ships with the end of the reseededTables write",
                approvedBy: "Kyle Nesbit",
             },
          ],

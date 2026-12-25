@@ -393,6 +393,7 @@ source: totals is raw extend {
          "orders.malloy": `source: orders is ${ROWS} extend { dimension: x is nope }\n`,
       });
       const dry = await post("broken", location, true);
+      expect(await listed()).not.toContain("broken");
       const real = await post(
          "broken",
          writePackage("broken", {
@@ -403,7 +404,14 @@ source: totals is raw extend {
       expect(dry.status).toBeGreaterThanOrEqual(400);
       expect(dry.status).toBeLessThan(500);
       expect(dry.status).toBe(real.status);
-      expect(await listed()).not.toContain("broken");
+      // Only the publish is recorded: listed, with how its compile ended.
+      const { json } = await get(`/environments/${ENV_NAME}/packages`);
+      expect(json).toContainEqual(
+         expect.objectContaining({
+            name: "broken",
+            lastCompile: expect.objectContaining({ result: "failed" }),
+         }),
+      );
    }, 60_000);
 
    it("leaves the package already served under the name untouched", async () => {

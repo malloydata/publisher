@@ -23,6 +23,7 @@ import {
    findLegacyStringGates,
    validateAuthorizeProbes,
 } from "../governance/authorize";
+import { assertModelTagCopies } from "../core/annotations/tag_copies";
 import { type FilterDefinition } from "../governance/filter";
 import {
    assertAuthorizeGrammarValid,
@@ -37,7 +38,7 @@ import {
 import {
    attachSuggestGivenNames,
    gateGivenSource,
-   malloyGivenToApi,
+   malloyGivensToApi,
    suggestGivenLookup,
    type MalloyGiven,
    type MalloyGivenApi,
@@ -109,11 +110,12 @@ export async function extractCheckedModel(
    const rejected = recordMetrics ? recordRowLevelGateRejected : () => {};
    const admitAll = recordMetrics ? recordAuthorizeAdmitAllGate : () => {};
    const modelDef = compiled._modelDef;
+   assertModelTagCopies(modelDef, compiled.modelAnnotations);
    // Malloy's `Model.givens` already collapses import inheritance.
    const malloyGivens = Array.from(compiled.givens.values());
    const givens =
       malloyGivens.length > 0
-         ? malloyGivens.map((given) => malloyGivenToApi(given as MalloyGiven))
+         ? malloyGivensToApi(malloyGivens as MalloyGiven[])
          : undefined;
 
    // The model's `##` notes at every level of its import lineage.

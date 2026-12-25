@@ -511,6 +511,7 @@ query: r3_geo is pg.table('main.src_orders_r') -> { select: id, geo is name }
             subject: "r3_geo",
             code: "extract-refused",
             reason: "extract_type_unmapped",
+            neverLive: true,
             severity: "warn",
             message:
                'm.malloy:5: [extract-refused] r3_geo (into="credible.r3_geo") is refused at load: extract-type-unmapped: r3_geo.geo is GEOGRAPHY on pg; no DuckDB type holds it exactly',

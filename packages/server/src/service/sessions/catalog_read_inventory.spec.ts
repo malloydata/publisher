@@ -122,6 +122,7 @@ const INVENTORY: Record<string, string> = {
    "service/materialization/run/column_contract_capture.ts": `${ROUTE} (a built table's columns and collations, through readOneTable)`,
    "service/materialization/run/database_build_strategy.ts": `${ROUTE} (the native-type capture, through capturedNativeSchema)`,
    "service/materialization/run/incremental_build.ts": `${ROUTE} (the native-type capture, through capturedNativeSchema)`,
+   "service/materialization/run/live_upstream_types.ts": `${ROUTE} (the types a refresh compares, through readUpstreamSchemas)`,
    "service/materialization/run/inline_uniqueness.ts": `${ROUTE} (collation reads, through readTableCollations)`,
    "service/materialization/run/upstream_schema_read.ts": `${ROUTE} (upstream table schema reads and describes, under inMetadataLane, and readTableColumns)`,
    "service/materialization/simulated_build.ts": `${ROUTE} (the target-container read, through readTargetContainer)`,

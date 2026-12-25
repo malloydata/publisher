@@ -485,7 +485,8 @@ export async function startPostgres(
 ): Promise<PostgresHandle> {
    const runId = opts.runId ?? newRunId();
    const user = opts.user ?? "hammer";
-   const password = opts.password ?? "hammer";
+   // Not the user's name, so finding it in a store proves the password is there.
+   const password = opts.password ?? "hammer-pw-3f9c";
    const image = opts.image ?? "postgres:16";
 
    let containerName: string;

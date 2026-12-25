@@ -22,6 +22,8 @@
     "perf:tenants": "bun perf/fleet.ts tenants",
     "perf:scale": "bun perf/fleet.ts scale",
     "perf:churn": "bun perf/fleet.ts churn",
+    "perf:duckdb": "bun perf/fleet.ts duckdb",
+    "perf:storage": "bun perf/fleet.ts storage",
     "perf:fleet": "bun perf/fleet.ts",
     "perf:fleet-report": "bun perf/fleet-report.ts",
     "perf:compare": "bun perf/compare.ts",

@@ -75,27 +75,27 @@ import {
 // Only a given some tile READS becomes a control, so a declaration nothing
 // binds costs nothing and shows nothing. Which tiles a control drives is on the
 // tiles themselves, below; here is only what each control is.
-# description="Narrow to one product category. Leave empty for all"
+#(doc) Narrow to one product category. Leave empty for all
 # label="Category" control="select" suggest { source="products" dimension="category" }
 given: CATEGORY :: filter<string> is f''
 
-# description="One or more brands. Leave empty for all"
+#(doc) One or more brands. Leave empty for all
 # label="Brand" control="multiselect" suggest { query="brand_suggest" dimension="brand" }
 given: BRAND :: filter<string> is f''
 
-# description="Narrow to one US sales region. Leave empty for all"
+#(doc) Narrow to one US sales region. Leave empty for all
 # label="Region" control="select" suggest { source="regions" dimension="region" }
 given: REGION :: filter<string> is f''
 
 // A plain (non-filter) `date` renders as a date picker and binds with `>=`,
 // not `~`: it is a value, not a filter expression. The storefront data runs
 // 2023-01-01 through 2025-12-31, so this default takes in all of it.
-# description="Only count orders placed on or after this date"
+#(doc) Only count orders placed on or after this date
 # label="Ordered since"
 given: SINCE :: date is @2023-01-01
 
 // Numeric bounds turn a `filter<number>` into a slider instead of a text box.
-# description="Ignore line items below this sale price"
+#(doc) Ignore line items below this sale price
 # label="Minimum line total" range_min=0 range_max=250
 given: MIN_SALE :: filter<number> is f''
 

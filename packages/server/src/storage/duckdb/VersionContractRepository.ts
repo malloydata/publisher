@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 import type { CatalogDriver } from "../catalog_driver";
-import type { StoredVersionContract } from "../DatabaseInterface";
+import type {
+   StoredVersionContract,
+   StoredVersionInputChecks,
+} from "../DatabaseInterface";
 
 const KEY = "environment_id = ? AND package_name = ? AND version_id = ?";
 
@@ -26,7 +29,8 @@ interface Row {
 
 /**
  * The `version_contracts` table (migration 0022): a published version's input
- * contract, or where its host keeps one (docs/inputs.md, section 2).
+ * contract, or where its host keeps one (docs/inputs.md, section 2); and
+ * `version_input_checks` (migration 0039), what its last binding check found.
  */
 export class VersionContractRepository {
    constructor(private readonly db: CatalogDriver) {}
@@ -138,5 +142,51 @@ export class VersionContractRepository {
          packageName,
          versionId,
       ]);
+   }
+
+   async getChecks(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+   ): Promise<StoredVersionInputChecks | null> {
+      const row = await this.db.get<{
+         content_hash: string | null;
+         check_state: string;
+      }>(
+         `SELECT content_hash, check_state FROM version_input_checks WHERE ${KEY}`,
+         [environmentId, packageName, versionId],
+      );
+      return row
+         ? { contentHash: row.content_hash, checkState: row.check_state }
+         : null;
+   }
+
+   async putChecks(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+      checks: StoredVersionInputChecks,
+   ): Promise<void> {
+      await this.db.run(
+         `INSERT INTO version_input_checks (environment_id, package_name, version_id, content_hash, check_state, updated_at)
+          SELECT ?, ?, ?, ?, ?, CAST(? AS TIMESTAMP) WHERE ${VERSION_EXISTS}
+          ON CONFLICT (environment_id, package_name, version_id) DO UPDATE SET
+             content_hash = excluded.content_hash,
+             check_state = excluded.check_state,
+             updated_at = excluded.updated_at`,
+         [
+            environmentId,
+            packageName,
+            versionId,
+            checks.contentHash,
+            checks.checkState,
+            new Date().toISOString(),
+            environmentId,
+            packageName,
+            versionId,
+            checks.contentHash,
+            checks.contentHash,
+         ],
+      );
    }
 }

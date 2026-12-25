@@ -1,0 +1,40 @@
+{
+   "parquet": {
+      "events": "SELECT 1 AS id, '2024-03-05 01:02:03.456789+00'::TIMESTAMPTZ_NS AS at, ['2024-03-05 01:02:03+00'::TIMESTAMPTZ_NS] AS ats, {'at': '2024-03-05 01:02:03+00'::TIMESTAMPTZ_NS, 'TIMESTAMPTZ_NS': 1} AS s, MAP {'k': '2024-03-05 01:02:03+00'::TIMESTAMPTZ_NS} AS m, '03:04:05'::TIME_NS AS clock, NULL AS none, [NULL] AS nones, {'a': NULL, 'b': 1} AS part"
+   },
+   "json": {
+      "calls": [
+         {
+            "at": "2024-01-02T03:04:05Z",
+            "none": null,
+            "nones": [null],
+            "part": {
+               "a": null,
+               "b": {
+                  "c": null
+               }
+            },
+            "rows": [
+               {
+                  "x": 1,
+                  "n": null
+               }
+            ],
+            "NULL": null
+         },
+         {
+            "at": "2024-01-02T23:04:05Z",
+            "none": null,
+            "nones": [],
+            "part": {
+               "a": null,
+               "b": {
+                  "c": null
+               }
+            },
+            "rows": [],
+            "NULL": null
+         }
+      ]
+   }
+}

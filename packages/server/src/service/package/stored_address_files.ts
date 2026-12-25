@@ -69,10 +69,13 @@ export async function storedAddressFilesOf(pkg: {
     * dry-run's draft, or a spec's.
     */
    overlay?: ReadonlyMap<string, string>;
+   /** The models whose definitions' texts are asked for, parsed ahead. */
+   models?: readonly string[];
 }): Promise<Omit<StoredAddressPort, "connectionIdentity">> {
    const texts = await storedDeclarationTexts({
       packagePath: pkg.packagePath,
       ...(pkg.overlay ? { overlay: pkg.overlay } : {}),
+      ...(pkg.models ? { models: pkg.models } : {}),
    });
    const manifest = pkg.versionId !== undefined ? pkg.files : undefined;
    const byContent = manifest !== undefined && !manifest.overCaps;
@@ -80,19 +83,22 @@ export async function storedAddressFilesOf(pkg: {
    return {
       environmentName: pkg.environmentName,
       packageName: pkg.packageName,
-      texts: new Map(
-         [...texts].map(([key, t]) => [
-            key,
-            {
-               kind: t.kind,
-               body: t.body,
-               ancestors: t.ancestors.map((a) => [a.name, a.text] as const),
-               aliases: t.aliases,
-               givens: t.givens,
-               flags: t.flags,
-            },
-         ]),
-      ),
+      texts: {
+         get: (key) => {
+            const t = texts.get(key);
+            return (
+               t && {
+                  kind: t.kind,
+                  body: t.body,
+                  ancestors: t.ancestors.map((a) => [a.name, a.text] as const),
+                  aliases: t.aliases,
+                  givens: t.givens,
+                  flags: t.flags,
+               }
+            );
+         },
+         keys: () => texts.keys(),
+      },
       packageFiles: async (connectionName, written) => {
          // The sandbox reads a relative path from the package's root; any
          // other connection's path is not one of the package's files.

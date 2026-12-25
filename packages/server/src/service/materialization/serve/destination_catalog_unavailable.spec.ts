@@ -68,7 +68,8 @@ describe("isDestinationCatalogUnavailableError", () => {
       for (const problem of [
          {
             code: "failed-to-fetch-table-schema",
-            message: 'Binder Error: Catalog "credible" does not exist!',
+            message:
+               'Catalog Error: Table with name "credible.main.t" does not exist because schema "credible.main" does not exist.',
          },
          { code: "some-other-problem", message: typed.message },
          // Another error quoting the text (a table named after it).

@@ -733,7 +733,7 @@ export function planSourceRollups(
  * Every rollup declaration `def` writes, its `#(rollup)` notes, with a
  * refusal for a declaration on a field that is not a measure (malformed).
  */
-function rollupDeclarationsOf(
+export function rollupDeclarationsOf(
    map: SourceMap,
    def: SourceLike,
    sourceName: string,

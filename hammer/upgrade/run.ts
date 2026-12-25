@@ -30,7 +30,13 @@
 //    `serving` with no load errors, list the package, keep reading every run
 //    record, and answer every probe from the same stored tier (never a silent
 //    live answer), with either the answer it stored before the upgrade or the
-//    changed data. Skipped when a release
+//    changed data. The extract's DuckLake catalog, made by the released
+//    server's DuckDB and written by this build, must still hold the format it
+//    was made at. A catalog this build makes in the format it creates by
+//    default (`ducklake.newCatalogFormat`), and one in format 1.1, must attach
+//    on the released server, whose DuckDB then reads and writes it at the same
+//    format, when that DuckDB reads the format; else the released server must
+//    refuse it with an error naming the format. Skipped when a release
 //    plan between the two declares a rollback floor above the released
 //    server (hammer/lib/rollback_floor.ts); the report says which plan.
 //
@@ -50,6 +56,7 @@
 
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { cp } from "fs/promises";
+import { createRequire } from "module";
 import os from "os";
 import path from "path";
 import { writeConfig } from "../lib/config";
@@ -65,6 +72,8 @@ import {
    type UpgradeReport,
 } from "../lib/upgrade_report";
 import { floorFor, readPlanFloors } from "../lib/rollback_floor";
+import { settings } from "../../packages/server/src/settings";
+import { isCatalogFormatSupportedByEngine } from "../../packages/server/src/service/connections/types/ducklake_version";
 import { log, runOrThrow } from "../lib/util";
 
 const PACKAGE = "upgrade";
@@ -281,6 +290,18 @@ async function npm(
    }
 }
 
+/**
+ * The catalogs this build makes for the downgraded server: one in the format
+ * Publisher creates by default, and one in 1.1, which is the same one if the
+ * default becomes 1.1.
+ */
+const NEW_CATALOGS = [
+   ...new Set<string>([settings.get("ducklake.newCatalogFormat"), "1.1"]),
+].map((format) => ({
+   format,
+   db: `up_catalog_${format.replace(".", "_")}`,
+}));
+
 /** Every request this test makes gives up after this long. */
 const FETCH_TIMEOUT_MS = 60_000;
 
@@ -323,6 +344,77 @@ async function attempt<T>(
       return { ok: true, value: await fn() };
    } catch (e) {
       return { ok: false, error: (e as Error).message };
+   }
+}
+
+/** The format a DuckLake catalog in `db` records. */
+async function catalogFormat(
+   pg: Awaited<ReturnType<typeof startPostgres>>,
+   db: string,
+): Promise<string | undefined> {
+   const rows = await pg.query(
+      db,
+      "SELECT value FROM ducklake_metadata WHERE key = 'version'",
+   );
+   return rows[0]?.value;
+}
+
+/**
+ * Make a DuckLake catalog of `format` with this checkout's DuckDB, by the
+ * option Publisher's own attach passes. In a process of its own: this one has
+ * the released server's DuckDB loaded.
+ */
+async function makeCatalog(
+   repoRoot: string,
+   catalogUrl: string,
+   dataPath: string,
+   format: string,
+): Promise<void> {
+   const script = `
+      const { DuckDBInstance } = require("@duckdb/node-api");
+      (async () => {
+         const c = await (await DuckDBInstance.create(":memory:")).connect();
+         await c.run("INSTALL ducklake; LOAD ducklake; INSTALL postgres; LOAD postgres;");
+         await c.run("ATTACH '" + process.env.CATALOG_URL + "' AS lake (DATA_PATH '" + process.env.CATALOG_DATA + "', DUCKLAKE_VERSION '" + process.env.CATALOG_FORMAT + "')");
+         await c.run("CREATE TABLE lake.main.t AS SELECT 1 AS id");
+         c.closeSync();
+      })().catch((e) => { console.error(e.message); process.exit(1); });
+   `;
+   await runOrThrow(["node", "-e", script], {
+      cwd: path.join(repoRoot, "packages", "server"),
+      env: {
+         CATALOG_URL: catalogUrl,
+         CATALOG_DATA: dataPath,
+         CATALOG_FORMAT: format,
+      },
+      timeoutMs: 2 * 60_000,
+   });
+}
+
+/** The ids in the catalog's table after the released server's DuckDB adds 2. */
+async function readAndWriteCatalog(
+   releasedEntry: string,
+   catalogUrl: string,
+   dataPath: string,
+): Promise<number[]> {
+   const { DuckDBInstance } = createRequire(releasedEntry)(
+      "@duckdb/node-api",
+   ) as typeof import("@duckdb/node-api");
+   const instance = await DuckDBInstance.create(":memory:");
+   const c = await instance.connect();
+   try {
+      await c.run(
+         "INSTALL ducklake; LOAD ducklake; INSTALL postgres; LOAD postgres;",
+      );
+      await c.run(`ATTACH '${catalogUrl}' AS lake (DATA_PATH '${dataPath}')`);
+      await c.run("INSERT INTO lake.main.t VALUES (2)");
+      const read = await c.runAndReadAll(
+         "SELECT id FROM lake.main.t ORDER BY id",
+      );
+      return read.getRows().map((r) => Number(r[0]));
+   } finally {
+      c.closeSync();
+      instance.closeSync();
    }
 }
 
@@ -438,7 +530,11 @@ async function main(): Promise<void> {
       await reapStaleContainers();
       const pg = await startPostgres({ keep: args.keep });
       stops.push(() => (args.keep ? Promise.resolve() : pg.stop()));
-      await pg.resetDbs(["up_source", "up_catalog"]);
+      await pg.resetDbs([
+         "up_source",
+         "up_catalog",
+         ...NEW_CATALOGS.map((c) => c.db),
+      ]);
       await pg.sql("up_source", SEED);
       const dataDir = path.join(workdir, "data");
       const serverRoot = path.join(workdir, "server-root");
@@ -461,8 +557,13 @@ async function main(): Promise<void> {
       const catalog = {
          postgresConnection: { ...pgConn, databaseName: "up_catalog" },
       };
+      // By the released server's own DuckDB: a newer engine would make a catalog
+      // of a newer DuckLake format, which the released server cannot attach.
+      let releasedDuckDB: string;
       {
-         const { DuckDBInstance } = await import("@duckdb/node-api");
+         const { DuckDBInstance } = createRequire(releasedEntry)(
+            "@duckdb/node-api",
+         ) as typeof import("@duckdb/node-api");
          const instance = await DuckDBInstance.create(":memory:");
          const w = await instance.connect();
          await w.run(
@@ -472,9 +573,12 @@ async function main(): Promise<void> {
             `ATTACH 'ducklake:postgres:host=${pg.host} port=${pg.hostPort} dbname=up_catalog user=${pg.user} password=${pg.password}' AS lake (DATA_PATH '${lakeData}')`,
          );
          await w.run("CREATE SCHEMA lake.extracts");
+         const v = await w.runAndReadAll("SELECT version()");
+         releasedDuckDB = String(v.getRows()[0][0]);
          w.closeSync();
          instance.closeSync();
       }
+      const madeAtFormat = await catalogFormat(pg, "up_catalog");
       const configPath = path.join(dataDir, "publisher.config.json");
       await writeConfig({
          configPath,
@@ -827,6 +931,15 @@ async function main(): Promise<void> {
       } else {
          await after.server.stop();
          ports.release(after.ports);
+         const newCatalogs = NEW_CATALOGS.map((c) => ({
+            ...c,
+            url: `ducklake:postgres:host=${pg.host} port=${pg.hostPort} dbname=${c.db} user=${pg.user} password=${pg.password}`,
+            lake: `${path.join(workdir, c.db)}/`,
+         }));
+         for (const c of newCatalogs) {
+            mkdirSync(c.lake, { recursive: true });
+            await makeCatalog(repoRoot, c.url, c.lake, c.format);
+         }
          const phase3 = `downgrade (${fromVersion} again)`;
          const firstDowngradeCheck = checks.length;
          try {
@@ -890,6 +1003,82 @@ async function main(): Promise<void> {
                   rec.error
                      ? `query failed: ${rec.error}`
                      : `rows ${JSON.stringify(rec.rows)}, live ${JSON.stringify(live?.rows)}, before ${JSON.stringify(probes[p.id].before!.rows)}`,
+               );
+            }
+            const formatNow = await catalogFormat(pg, "up_catalog");
+            check(
+               phase3,
+               "the extract's DuckLake catalog keeps the format it was made at",
+               formatNow !== undefined && formatNow === madeAtFormat,
+               `made at ${madeAtFormat}, now ${formatNow}`,
+            );
+            notes.push(
+               `DuckLake after the downgrade (DuckDB ${releasedDuckDB}): the catalog it made is format ${formatNow}`,
+            );
+            for (const c of newCatalogs) {
+               const made = await catalogFormat(pg, c.db);
+               check(
+                  phase3,
+                  `this build's DuckDB made ${c.db} in format ${c.format}`,
+                  made === c.format,
+                  `format ${made}`,
+               );
+               const tested = (await (
+                  await fetch(
+                     `${back.server.baseUrl}/api/v0/connections/test`,
+                     {
+                        method: "POST",
+                        headers: { "content-type": "application/json" },
+                        body: JSON.stringify({
+                           name: "up_new",
+                           type: "ducklake",
+                           ducklakeConnection: {
+                              catalog: {
+                                 postgresConnection: {
+                                    ...pgConn,
+                                    databaseName: c.db,
+                                 },
+                              },
+                              storage: { bucketUrl: c.lake },
+                           },
+                        }),
+                        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+                     },
+                  )
+               ).json()) as { status?: string; errorMessage?: string };
+               const readable = isCatalogFormatSupportedByEngine(
+                  c.format,
+                  releasedDuckDB,
+               );
+               check(
+                  phase3,
+                  readable
+                     ? `attaches a DuckLake catalog of format ${c.format} this build made`
+                     : `refuses a DuckLake catalog of format ${c.format} this build made, naming its format`,
+                  readable
+                     ? tested.status === "ok"
+                     : tested.status === "failed" &&
+                          !!tested.errorMessage?.includes(
+                             `format version ${c.format}`,
+                          ),
+                  `DuckDB ${releasedDuckDB}: ${JSON.stringify(tested)}`,
+               );
+               if (readable) {
+                  const wrote = await attempt(() =>
+                     readAndWriteCatalog(releasedEntry, c.url, c.lake),
+                  );
+                  const after = await catalogFormat(pg, c.db);
+                  check(
+                     phase3,
+                     `its DuckDB reads and writes that catalog, still format ${c.format}`,
+                     wrote.ok &&
+                        same(wrote.value, [1, 2]) &&
+                        after === c.format,
+                     `${wrote.ok ? JSON.stringify(wrote.value) : wrote.error}, format ${after}`,
+                  );
+               }
+               notes.push(
+                  `a catalog of format ${c.format} this build made: ${readable ? "readable" : "refused"} after the downgrade`,
                );
             }
             const runsBack = await attempt(() =>

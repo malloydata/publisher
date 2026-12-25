@@ -141,6 +141,8 @@ def changed(a: dict[str, Any] | None, b: dict[str, Any] | None) -> str | None:
     if not a or not b:
         return None
     for f, words in VERSIONED:
+        if f == "item_sha" and b.get("rewritten"):
+            continue  # a caller rewritten on purpose, its rows read against its old text's (score_replay.verdict)
         x, y = a.get(f), b.get(f)
         if x is not None and y is not None and x != y:
             return f"its {words} changed ({str(x)[:8]} -> {str(y)[:8]})"

@@ -209,6 +209,8 @@ export const ASK_PATHS = [
   "/.github/workflows/docker-image.yml",
   "/.github/workflows/release-gates.yml",
   "/docs/process-decisions/exceptions/", // lets a minor land on the maintainer's own approval
+  "/docs/process-decisions/older-lines/", // lets one commit off main be released
+  "/scripts/release/older-line.mjs", // holds that release to its conditions
   "/scripts/release/merge-when-green.mjs",
   "/scripts/release/security-paths.mjs", // this list
   "/scripts/release/markers.mjs",

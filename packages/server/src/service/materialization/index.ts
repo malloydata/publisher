@@ -75,10 +75,17 @@ export {
    wrappedRows,
 } from "./run/warehouse_sql";
 export { fromSubselect } from "./subselect";
+// A DuckLake table's column types, for the admin loads and a DuckDB describe.
+export {
+   ducklakeColumnType,
+   ducklakeColumnValue,
+   selectAsStored,
+} from "./ducklake_column_types";
 export {
    readUpstreamSchemas,
    type UpstreamReadFailure,
 } from "./run/upstream_schema_read";
+export { readLiveUpstreamTypes } from "./run/live_upstream_types";
 export { readTargetContainers } from "./run/target_container_read";
 export type * from "./host";
 export type { SynthesizedRuntimeFactory } from "./text/generated_files";

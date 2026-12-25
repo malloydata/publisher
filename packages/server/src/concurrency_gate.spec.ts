@@ -281,8 +281,6 @@ describe("the concurrency gate guards exactly the routes that do database work",
             // across a full reload. Its GET twin reads and is ungated.
             `PUT ${pkg}/models/*?`,
             `POST ${pkg}/models/*?/compile`,
-            `GET ${project}/connections/:connectionName/queryData`,
-            `GET ${projectPkg}/connections/:connectionName/queryData`,
             `POST ${projectPkg}/models/:modelName/compile`,
          ].sort(),
       );

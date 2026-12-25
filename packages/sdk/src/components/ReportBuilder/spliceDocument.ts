@@ -48,6 +48,8 @@ import {
    type TreeView,
 } from "./malloyTree";
 import { blockAbove, readDashboardDocument, readFailed } from "./readDocument";
+import { deprecatedDescriptionNote } from "../given/utils";
+import { blockNoteCloser, readProseNote } from "../../utils/annotationRoute";
 import {
    spliceFailed,
    type SpliceFailure,
@@ -256,8 +258,6 @@ const MODELLED_GIVEN_TAG_KEYS: ReadonlySet<string> = new Set([
 function givenTagLine(given: LocalGiven): string | undefined {
    const parts: string[] = [];
    if (given.label !== undefined) parts.push(`label=${quoted(given.label)}`);
-   if (given.description !== undefined)
-      parts.push(`description=${quoted(given.description)}`);
    if (given.control !== undefined)
       parts.push(`control=${quoted(given.control)}`);
    if (given.suggest) {
@@ -274,6 +274,96 @@ function givenTagLine(given: LocalGiven): string | undefined {
    if (given.rangeMin !== undefined) parts.push(`range_min=${given.rangeMin}`);
    if (given.rangeMax !== undefined) parts.push(`range_max=${given.rangeMax}`);
    return parts.length > 0 ? `# ${parts.join(" ")}` : undefined;
+}
+
+/** The lines of the note that starts on `line`: a `#|` block's run to its closer. */
+function noteLines(lines: string[], line: number): number[] {
+   const closer = blockNoteCloser(lines[line]);
+   if (closer === undefined) return [line];
+   const end = lines.findIndex((l, i) => i > line && l.trim() === closer);
+   return end < 0
+      ? [line]
+      : Array.from({ length: end - line + 1 }, (_, i) => line + i);
+}
+
+/**
+ * A `#` tag line without its top-level `description=` key, everything else
+ * on it as written; quoted text, a backticked name and a `{ … }` group are
+ * passed over, and so is everything after a quote that never closes.
+ */
+function withoutDescriptionKey(line: string): string {
+   let depth = 0;
+   return line.replace(
+      /(?<=\s)description\s*=\s*(?:"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s{}"']+)\s*|"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`|["'][\s\S]*|[{}]/g,
+      (token) => {
+         if (token === "{") depth++;
+         else if (token === "}") depth--;
+         else if (depth === 0 && token.startsWith("description")) return "";
+         return token;
+      },
+   );
+}
+
+const isDocNote = (note: string) => readProseNote(note)?.route === "doc";
+
+/** A given's `#(doc)` notes, as written. */
+const docNotes = (given: LocalGiven): string[] =>
+   (given.annotations ?? []).filter(isDocNote);
+
+/**
+ * A given the writer is about to rewrite, with its helper text as `#(doc)`
+ * lines, the one description: `description` (a deprecated tag's text, or one
+ * the caller sets) and a deprecated `#(description…)` note become them. A
+ * `#(doc)` the file has wins over a deprecated spelling, and gives way only to
+ * a `description` the caller changed.
+ */
+function describedByDoc(
+   was: LocalGiven | undefined,
+   want: LocalGiven,
+): LocalGiven {
+   const notes = want.annotations ?? [];
+   const old = notes.map(deprecatedDescriptionNote);
+   if (
+      want.description === undefined &&
+      old.every((text) => text === undefined)
+   )
+      return want;
+   const changed =
+      want.description !== undefined && want.description !== was?.description;
+   const keepsDoc = !changed && docNotes(want).length > 0;
+   const text = keepsDoc
+      ? ""
+      : (want.description ?? old.filter(Boolean).join("\n"));
+   const annotations = [
+      ...notes.filter(
+         (note, i) => old[i] === undefined && (keepsDoc || !isDocNote(note)),
+      ),
+      ...text
+         .split("\n")
+         .map((line) => line.trim())
+         .filter((line) => line !== "")
+         .map((line) => `#(doc) ${line}`),
+   ];
+   const { description: _description, annotations: _notes, ...rest } = want;
+   return annotations.length > 0 ? { ...rest, annotations } : rest;
+}
+
+/** {@link describedByDoc} for each given the edit changes; the rest stay as written. */
+function withDocDescriptions(
+   current: DashboardDocument,
+   next: DashboardDocument,
+): DashboardDocument {
+   if (!next.localGivens) return next;
+   const was = new Map((current.localGivens ?? []).map((g) => [g.name, g]));
+   return {
+      ...next,
+      localGivens: next.localGivens.map((given) => {
+         const before = was.get(given.name);
+         return before !== undefined && canonical(before) === canonical(given)
+            ? given
+            : describedByDoc(before, given);
+      }),
+   };
 }
 
 /** `given: NAME :: type is default`, the one-line spelling the builder writes. */
@@ -894,16 +984,33 @@ function planGivens(ctx: SpliceContext): SpliceFailure | undefined {
       // `#` line left behind does not lapse, it attaches to whatever is
       // declared next, so an orphaned `#(secure)` would silently move.
       const { tags, prose } = blockAbove(parsed, lines, at.line);
+      // A `#(doc)` line is the writer's only when the helper text changed.
+      const docs = want === undefined ? [] : docNotes(want);
+      const rewriteDoc = canonical(docs) !== canonical(docNotes(was));
       const owned =
          want === undefined
             ? tags
             : tags.filter((tag) => {
+                 if (isDocNote(tag.text)) return rewriteDoc;
+                 if (deprecatedDescriptionNote(tag.text) !== undefined)
+                    return true;
                  const key = tagKey(tag.text);
                  return key !== undefined && MODELLED_GIVEN_TAG_KEYS.has(key);
               });
+      // A line kept for a key the builder does not know still gives up its
+      // `description=`, which the rewrite carries as `#(doc)`.
+      if (want !== undefined && was.description !== undefined) {
+         for (const tag of tags) {
+            if (owned.includes(tag) || !/^\s*#\s/.test(lines[tag.line]))
+               continue;
+            const kept = withoutDescriptionKey(lines[tag.line]).trimEnd();
+            if (kept !== lines[tag.line].trimEnd())
+               edits.push({ ...wholeLine(tag.line), text: `${kept}\n` });
+         }
+      }
       // Prose leaves with a removed declaration for the same reason.
       const ownedLines = [
-         ...owned.map((tag) => tag.line),
+         ...owned.flatMap((tag) => noteLines(lines, tag.line)),
          ...(want === undefined ? prose : []),
       ];
       for (const line of ownedLines) {
@@ -970,6 +1077,9 @@ function planGivens(ctx: SpliceContext): SpliceFailure | undefined {
          start: wholeLine(at.line).start,
          end: wholeLine(lastLine).end,
          text:
+            (rewriteDoc ? docs : [])
+               .map((line) => `${indent}${line}\n`)
+               .join("") +
             (tagLine ? `${indent}${tagLine}\n` : "") +
             `${indent}${declaration}\n`,
       });
@@ -1016,7 +1126,11 @@ function planGivens(ctx: SpliceContext): SpliceFailure | undefined {
          .map((given) => {
             const tagLine = givenTagLine(given);
             return (
-               (tagLine ? `${tagLine}\n` : "") + `${givenDeclaration(given)}\n`
+               docNotes(given)
+                  .map((line) => `${line}\n`)
+                  .join("") +
+               (tagLine ? `${tagLine}\n` : "") +
+               `${givenDeclaration(given)}\n`
             );
          })
          .join("\n");
@@ -1835,11 +1949,14 @@ function unwritable(
          const problem = annotationTextProblem(`suggest ${key}`, text);
          if (problem) return problem;
       }
-      for (const key of ["label", "description"] as const) {
-         const text = given[key];
-         if (text === undefined || text === givens.get(given.name)?.[key])
-            continue;
-         const problem = annotationTextProblem(`given ${key}`, text);
+      if (given.label !== undefined && given.label !== was?.label) {
+         const problem = annotationTextProblem("given label", given.label);
+         if (problem) return problem;
+      }
+      const docsBefore = was ? docNotes(was) : [];
+      for (const note of docNotes(given)) {
+         if (docsBefore.includes(note)) continue;
+         const problem = annotationTextProblem("given description", note);
          if (problem) return problem;
       }
    }
@@ -2187,9 +2304,9 @@ async function spliceLines(
       };
    }
    const current = before.document;
-   const next = keepUnstatedNotes(
+   const next = withDocDescriptions(
       current,
-      keepUnstatedCharts(current, requested),
+      keepUnstatedNotes(current, keepUnstatedCharts(current, requested)),
    );
    const shape = checkShape(current, next, options.visibleSources);
    if ("reason" in shape) return shape;

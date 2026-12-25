@@ -549,11 +549,28 @@ function orderOf(
    return "unknown";
 }
 
+/**
+ * Whether `def` may be built on `base` with nothing to show it. Malloy
+ * records the base of every definition over a query or `.sql()`, and over a
+ * table a rename's alone: an extension's is inferred, and one that drops or
+ * hides a field, or is written in a query, has none, or another's.
+ */
+export function mayExtendTable(def: unknown, base: unknown): boolean {
+   const [d, b] = [def, base] as (BaseEdgeDef | undefined)[];
+   return (
+      d?.type === "table" &&
+      b?.type === "table" &&
+      d.connection === b.connection &&
+      d.tablePath === b.tablePath
+   );
+}
+
 /** Per compiled model, its source definitions. */
 const sourcesMemo = new WeakMap<object, BaseEdgeDef[]>();
 
 /** Every source definition a model holds, once each. */
-function modelSources(model: BaseEdgeModel | undefined): BaseEdgeDef[] {
+export function modelSources(modelDef: unknown): BaseEdgeDef[] {
+   const model = modelDef as BaseEdgeModel | undefined;
    const cached = model ? sourcesMemo.get(model) : undefined;
    if (cached) return cached;
    const found = collectSources(model);
@@ -755,6 +772,105 @@ export function argumentsOtherThanDefaults(
          );
       })
       .map(([param]) => param);
+}
+
+/**
+ * {@link argumentsOtherThanDefaults} for the parameters `declared` itself
+ * has. A call can bind others too, an extension's own
+ * (`mid(q is 1) is s extend { … }`), which the rows of `declared` never read.
+ */
+export function ownArgumentsOtherThanDefaults(
+   args: unknown,
+   declared: unknown,
+): string[] {
+   const own = parametersOf(declared);
+   return argumentsOtherThanDefaults(args, declared).filter((p) => p in own);
+}
+
+/**
+ * The parameters `structs` bind to other than what `base` is read at, each
+ * once: a source over `base` and every definition between the two
+ * (`SourceMap.definitionsAbove`), since the compiler keeps no argument over a
+ * second definition (`y is s(k is 'q') extend { … }`, `z is y`). `base` is read
+ * at its own defaults, and, where it extends a call and has no parameter of
+ * the name, at what that call binds. The compiler reads a parameter by its
+ * name, so one a definition above declares with another default counts too.
+ */
+export function argumentsBoundOver(
+   structs: readonly unknown[],
+   base: unknown,
+): string[] {
+   const def = base as { parameters?: object; arguments?: object } | undefined;
+   const atRows = { parameters: { ...def?.arguments, ...def?.parameters } };
+   return [
+      ...new Set(
+         structs.flatMap((struct) => [
+            ...argumentsOtherThanDefaults(
+               (struct as { arguments?: unknown } | undefined)?.arguments,
+               atRows,
+            ),
+            ...ownArgumentsOtherThanDefaults(parametersOf(struct), atRows),
+         ]),
+      ),
+   ];
+}
+
+/** The parameters a source declares, by name; empty for one with none. */
+export function parametersOf(def: unknown): Readonly<Record<string, unknown>> {
+   const parameters = (def as { parameters?: unknown } | undefined)?.parameters;
+   return parameters !== null && typeof parameters === "object"
+      ? (parameters as Record<string, unknown>)
+      : {};
+}
+
+/** The keys a compiled definition names another source by. */
+export const SOURCE_NAMES = [
+   "sourceID",
+   "referenceID",
+   "extends",
+   "structRef",
+] as const;
+
+/**
+ * Every place anything `root` reads binds arguments to a source, a join's
+ * and a query's included, each with that source, and the names it reaches
+ * sources by. A source named rather than written in place is `resolve`d.
+ * A call's record has the defaults of its source filled in.
+ */
+export function sourceCallsFrom(
+   root: unknown,
+   resolve: (name: string) => readonly unknown[],
+): { calls: { source: unknown; args: object }[]; named: Set<string> } {
+   const calls: { source: unknown; args: object }[] = [];
+   const call = (source: unknown, args: unknown) => {
+      if (args !== null && typeof args === "object") {
+         calls.push({ source, args });
+      }
+   };
+   const named = new Set<string>();
+   const seen = new Set<unknown>();
+   const pending = [root];
+   while (pending.length > 0) {
+      const node = pending.pop();
+      if (node === null || typeof node !== "object" || seen.has(node)) continue;
+      seen.add(node);
+      const def = node as Record<string, unknown>;
+      call(node, def.arguments);
+      call(
+         typeof def.structRef === "string"
+            ? resolve(def.structRef)[0]
+            : def.structRef,
+         def.sourceArguments,
+      );
+      for (const key of SOURCE_NAMES) {
+         const name = def[key];
+         if (typeof name !== "string" || named.has(name)) continue;
+         named.add(name);
+         pending.push(...resolve(name));
+      }
+      for (const value of Object.values(def)) pending.push(value);
+   }
+   return { calls, named };
 }
 
 /** An IR node as text, its source locations left out: equal when the nodes are. */

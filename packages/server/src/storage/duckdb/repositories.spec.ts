@@ -188,8 +188,12 @@ describe("DuckDB storage repositories (real connection)", () => {
          const byId = await connections.getConnectionById(created.id);
          expect(byId).not.toBeNull();
          expect(byId!.type).toBe("snowflake");
-         // The config column is stored as JSON and must deserialize identically.
-         expect(byId!.config).toEqual(config);
+         // Read back from its settings, with the row's name and type.
+         expect(byId!.config).toEqual({
+            name: "snow",
+            type: "snowflake",
+            ...config,
+         });
 
          const byName = await connections.getConnectionByName(env.id, "snow");
          expect(byName?.id).toBe(created.id);
@@ -236,10 +240,15 @@ describe("DuckDB storage repositories (real connection)", () => {
          const updated = await connections.updateConnection(c.id, {
             config: { host: "new", port: 5432 },
          });
-         expect(updated.config).toEqual({ host: "new", port: 5432 });
+         expect(updated.config).toEqual({
+            name: "c",
+            type: "postgres",
+            host: "new",
+            port: 5432,
+         });
 
          const reread = await connections.getConnectionById(c.id);
-         expect(reread!.config).toEqual({ host: "new", port: 5432 });
+         expect(reread!.config).toEqual(updated.config);
       });
    });
 });

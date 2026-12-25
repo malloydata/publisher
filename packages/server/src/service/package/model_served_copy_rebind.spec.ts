@@ -491,4 +491,51 @@ describe("a served copy whose pass on the load worker fails as a job", () => {
          }
       }, 30_000);
    }
+
+   it("compiles inline when the worker a memory stop left it to start cannot be created", async () => {
+      const pool = new PackageLoadPool(
+         1,
+         new URL("./load/test_fixtures/slow_ready_worker.ts", import.meta.url),
+      );
+      await __setPackageLoadPoolForTests(
+         pool,
+         new Set(previous ? [previous] : []),
+      );
+      const { model } = await buildModel(PLAIN, STORED);
+      await pool.loadPackage({
+         packagePath: "/nowhere",
+         packageName: "pkg",
+         environmentName: "env",
+         malloyConfig: new MalloyConfig({ connections: {} }),
+         defaultConnectionName: "duckdb",
+      });
+      expect(await pool.stopIdleWorkers()).toBe(1);
+      // As `new Worker` throws on a machine out of threads.
+      let starts = 0;
+      (
+         pool as unknown as { spawnWorkerMetered: () => never }
+      ).spawnWorkerMetered = () => {
+         starts += 1;
+         throw Object.assign(new Error("no thread for /home/someone/worker"), {
+            code: "EAGAIN",
+         });
+      };
+      const warn = spyOn(logger, "warn");
+      try {
+         model.setServeBindings([BINDING]);
+         await model.prepareServedCopy();
+         expect(starts).toBeGreaterThan(0);
+         expect(model.servedCopyProblems()).toEqual([]);
+         expect(await total(model)).toBe(60);
+         const lines = (warn.mock.calls as unknown[][]).filter(([message]) =>
+            String(message).includes("could not start a worker"),
+         );
+         expect(lines.length).toBe(starts);
+         expect(lines[0]?.[1]).toEqual({ code: "EAGAIN" });
+         expect(JSON.stringify(lines)).not.toContain("someone");
+      } finally {
+         warn.mockRestore();
+         await pool.shutdown();
+      }
+   }, 30_000);
 });

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import "../core/native_type_names";
+import "../core/annotations/tag_copies";
 import type { LogMessage, Model, Runtime } from "@malloydata/malloy";
 import { Malloy, MalloyError, MalloyTranslator } from "@malloydata/malloy";
 import { ParseUtil, type Tag } from "@malloydata/malloy-tag";

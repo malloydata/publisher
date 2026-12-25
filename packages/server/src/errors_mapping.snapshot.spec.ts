@@ -27,6 +27,7 @@ import {
    CompileRefusedError,
    ConflictError,
    ConnectionAuthError,
+   ConnectionSecretUnreadableError,
    ConnectionSetupCrashedError,
    ConnectionError,
    ConnectionFailedError,
@@ -502,6 +503,10 @@ const CASES: Array<[string, () => unknown]> = [
          new ConnectionAuthError(
             'password authentication failed for user "analytics"',
          ),
+   ],
+   [
+      "ConnectionSecretUnreadableError",
+      () => new ConnectionSecretUnreadableError("warehouse", "password"),
    ],
    [
       "StorageAccessDeniedError",

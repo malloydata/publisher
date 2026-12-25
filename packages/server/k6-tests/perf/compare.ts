@@ -27,6 +27,8 @@ import {
 } from "./fleet-report.ts";
 import { ms, table } from "./report.ts";
 import type { FleetEntry } from "./fleet.ts";
+import { BASELINE_BARS } from "./lib/drive.ts";
+import { JUDGES_MEMORY } from "./lib/load-context.ts";
 
 const K6_DIR = path.resolve(import.meta.dir, "..");
 export const DEFAULT_BASELINE = "0.25.5";
@@ -97,6 +99,132 @@ const cmp = (a: number | undefined, b: number | undefined): string =>
       ? "–"
       : `${(b / a).toFixed(2)}×`;
 
+interface Compared {
+   figure: string;
+   was?: number;
+   now?: number;
+   /** `holds` or `–` where nothing is wrong. */
+   verdict: string;
+}
+
+/** Every figure either side has, held to the bars set against the baseline. */
+function compareFigures(old: LoadedRun, cur: LoadedRun): Compared[] {
+   const [before, after] = [old, cur].map(
+      (run) => new Map(run.checks.flatMap((c) => Object.entries(c.figures))),
+   ) as [Map<string, number>, Map<string, number>];
+   const figures = new Set([...after.keys(), ...before.keys()]);
+   // A bar whose check ran and that neither side has a figure for is no data,
+   // not a pass. Off Linux no memory is read (lib/proc.ts), so none is missing.
+   const ran = new Set(
+      [...old.checks, ...cur.checks]
+         .filter((c) => c.outcome !== "pending")
+         .map((c) => c.id),
+   );
+   for (const [bar] of BASELINE_BARS) {
+      if (
+         ran.has(bar.split(" ")[0]!) &&
+         (JUDGES_MEMORY || !bar.includes("MiB")) &&
+         ![...figures].some((f) => f.startsWith(bar))
+      ) {
+         figures.add(bar);
+      }
+   }
+   return [...figures].map((figure) => {
+      const was = before.get(figure);
+      const now = after.get(figure);
+      const bar = BASELINE_BARS.find(([p]) => figure.startsWith(p))?.[1];
+      const verdict =
+         bar === undefined
+            ? "–"
+            : was === undefined || was <= 0 || now === undefined
+              ? "no data"
+              : now <= was * bar || (/ ms/.test(figure) && now - was < 5)
+                ? "holds"
+                : `OVER ${bar}×`;
+      return { figure, was, now, verdict };
+   });
+}
+
+/**
+ * What makes a comparison fail: the new build's own checks, and the bars
+ * against the baseline, one it has no figure for included. What the baseline
+ * fails is listed in compare.md and is no fault of this checkout.
+ */
+export function comparisonFaults(
+   old: LoadedRun,
+   cur: LoadedRun,
+   exits: { old: number; new: number },
+): string[] {
+   const fails = (run: LoadedRun): boolean =>
+      run.checks.some((c) => c.outcome === "FAILS");
+   return [
+      ...(exits.new !== 0 ? ["this checkout's run failed"] : []),
+      // With no failing check to explain it, the baseline's run broke.
+      ...(exits.old !== 0 && !fails(old) ? ["the baseline's run broke"] : []),
+      ...compareFigures(old, cur)
+         .filter((f) => f.verdict !== "–" && f.verdict !== "holds")
+         .map((f) => `${f.figure}: ${f.verdict}`),
+   ];
+}
+
+/** The duckdb and storage scenarios side by side. */
+function checksCompare(old: LoadedRun, cur: LoadedRun): string[] {
+   const num2 = (v: number | undefined): string =>
+      v === undefined ? "–" : v.toFixed(2);
+   const rows = compareFigures(old, cur).map((f) => [
+      f.figure,
+      num2(f.was),
+      num2(f.now),
+      cmp(f.was, f.now),
+      f.verdict,
+   ]);
+   const counts = cur.checks
+      .filter((c) => c.answered !== undefined)
+      .map((c) => {
+         const was = old.checks.find(
+            (o) => o.id === c.id && o.claim === c.claim,
+         );
+         const both = (r?: typeof c): string[] => [
+            String(r?.answered ?? "–"),
+            String(r?.refused ?? "–"),
+         ];
+         return [c.id, c.claim, ...both(was), ...both(c)];
+      });
+   const failing = (run: LoadedRun): string[] =>
+      run.checks
+         .filter((c) => c.outcome === "FAILS")
+         .map((c) => `- ${c.id} ${c.outcome}: ${c.claim}: ${c.detail}`);
+   const list = (what: string, items: string[]): string[] => [
+      `**${what}**${items.length ? "" : ": none"}`,
+      "",
+      ...(items.length ? [...items, ""] : []),
+   ];
+   return [
+      "## duckdb and storage",
+      "",
+      ...list("Failing on the baseline", failing(old)),
+      ...list("Failing on this checkout", failing(cur)),
+      "Right answers, and requests a 503 refused:",
+      "",
+      table(
+         [
+            "",
+            "check",
+            "answered old",
+            "refused old",
+            "answered new",
+            "refused new",
+         ],
+         counts,
+      ),
+      "",
+      table(["figure", "old", "new", "new/old", "verdict"], rows),
+      "",
+      "Runs on GitHub's hosted machines varied by 10 to 20%; other machines have not been measured. Read a single result near its bar as undecided.",
+      "",
+   ];
+}
+
 export function buildCompare(old: LoadedRun, cur: LoadedRun): string {
    const out: string[] = [];
    out.push(
@@ -111,42 +239,44 @@ export function buildCompare(old: LoadedRun, cur: LoadedRun): string {
          (p): p is readonly [FleetEntry, FleetEntry] => p[0] !== undefined,
       );
 
-   out.push("## Boot and memory", "");
-   out.push(
-      table(
-         [
-            "run",
-            "boot old",
-            "boot new",
-            "new/old",
-            "warm old",
-            "warm new",
-            "new/old",
-            "RSS warm old MiB",
-            "RSS warm new MiB",
-            "RSS peak old",
-            "RSS peak new",
-         ],
-         pairs.map(([o, n]) => [
-            key(n),
-            String(o.bootMs),
-            String(n.bootMs),
-            cmp(o.bootMs, n.bootMs),
-            String(o.warmBootMs ?? "–"),
-            String(n.warmBootMs ?? "–"),
-            cmp(o.warmBootMs, n.warmBootMs),
-            mib(o.rssAfterWarmBootBytes),
-            mib(n.rssAfterWarmBootBytes),
-            mib(o.samples["server_rss_bytes"]?.max),
-            mib(n.samples["server_rss_bytes"]?.max),
-         ]),
-      ),
-      "",
-      old.context.server.endsWith("-npx")
-         ? "The release ran under Node through npx and this checkout under Bun: every ratio here also compares runtimes, and the old boot includes npx's start-up. Compare curves over N more than single cells, or re-run with --release-runtime bun."
-         : "Both ran under Bun (the release installed from npm). Compare curves over N more than single cells: one cell is one sample.",
-      "",
-   );
+   if (pairs.length > 0)
+      out.push(
+         "## Boot and memory",
+         "",
+         table(
+            [
+               "run",
+               "boot old",
+               "boot new",
+               "new/old",
+               "warm old",
+               "warm new",
+               "new/old",
+               "RSS warm old MiB",
+               "RSS warm new MiB",
+               "RSS peak old",
+               "RSS peak new",
+            ],
+            pairs.map(([o, n]) => [
+               key(n),
+               String(o.bootMs),
+               String(n.bootMs),
+               cmp(o.bootMs, n.bootMs),
+               String(o.warmBootMs ?? "–"),
+               String(n.warmBootMs ?? "–"),
+               cmp(o.warmBootMs, n.warmBootMs),
+               mib(o.rssAfterWarmBootBytes),
+               mib(n.rssAfterWarmBootBytes),
+               mib(o.samples["server_rss_bytes"]?.max),
+               mib(n.samples["server_rss_bytes"]?.max),
+            ]),
+         ),
+         "",
+         old.context.server.endsWith("-npx")
+            ? "The release ran under Node through npx and this checkout under Bun: every ratio here also compares runtimes, and the old boot includes npx's start-up. Compare curves over N more than single cells, or re-run with --release-runtime bun."
+            : "Both ran under Bun (the release installed from npm). Compare curves over N more than single cells: one cell is one sample.",
+         "",
+      );
 
    const scale = pairs.filter(([, n]) => n.scenario === "scale");
    if (scale.length > 0) {
@@ -271,6 +401,7 @@ export function buildCompare(old: LoadedRun, cur: LoadedRun): string {
          "",
       );
    }
+   if (cur.checks.length > 0) out.push(...checksCompare(old, cur));
    // docs/load-test.md T4: per-package ops no slower, memory lower.
    const verdicts: string[][] = [];
    const tenantPair = pairs.find(([, n]) => n.scenario === "tenants");
@@ -356,9 +487,14 @@ if (import.meta.main) {
          process.exit(1);
       }
    }
-   const report = buildCompare(loadRun(oldDir), loadRun(newDir));
+   const [old, cur] = [loadRun(oldDir), loadRun(newDir)];
+   const faults = comparisonFaults(old, cur, { old: oldExit, new: newExit });
+   const result = faults.length
+      ? `**The comparison fails:** ${faults.join("; ")}.`
+      : "**The comparison holds.**";
+   const report = `${buildCompare(old, cur)}\n${result}\n`;
    writeFileSync(path.join(o.out, "compare.md"), report);
    console.log(`\n${report}`);
    console.log(`[compare] results in ${o.out}`);
-   if (oldExit !== 0 || newExit !== 0) process.exitCode = 1;
+   if (faults.length > 0) process.exitCode = 1;
 }

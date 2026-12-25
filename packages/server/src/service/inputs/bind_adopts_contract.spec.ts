@@ -28,6 +28,7 @@ import {
    sameContractInputs,
    type VersionContract,
 } from "./contract";
+import { inputChecksSettled } from "../../test_helpers/input_checks";
 import {
    peekVersionSlot,
    versionSlotOf,
@@ -75,19 +76,19 @@ async function publish(
    location: string,
    contractLocation?: string,
 ): Promise<Package> {
-   return (
-      await env.getVersionService()!.publish(
-         PKG,
-         async (stagingPath) => {
-            await fs.promises.cp(location, stagingPath, { recursive: true });
-         },
-         {
-            sourceLocation: location,
-            promotion: "on-publish",
-            ...(contractLocation ? { contractLocation } : {}),
-         },
-      )
-   ).loaded;
+   const { loaded } = await env.getVersionService()!.publish(
+      PKG,
+      async (stagingPath) => {
+         await fs.promises.cp(location, stagingPath, { recursive: true });
+      },
+      {
+         sourceLocation: location,
+         promotion: "on-publish",
+         ...(contractLocation ? { contractLocation } : {}),
+      },
+   );
+   await inputChecksSettled(env, PKG, V);
+   return loaded;
 }
 
 /** The host's copy of `copy`'s contract at a new location, changed by `change`. */

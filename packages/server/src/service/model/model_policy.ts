@@ -20,6 +20,7 @@ import type { SiblingModelDefResolver } from "../governance/filter_binding_guard
 import type { MaterializedTableCatalog } from "../materialization/serve/query_path";
 import type { Snapshot } from "../materialization/domain/binding";
 import type { ReportLayout } from "../reports/report";
+import type { VersionContract } from "../inputs/contract";
 
 /** The package's published surface, as an explained refusal describes it:
  *  `indexModel` when the package is curated by its root index.malloy rather
@@ -90,6 +91,8 @@ export interface ModelPolicy {
    reportIncompatible?(handles: readonly string[]): void;
    /** The package version the model is served as, for a log line. */
    versionId?(): string | undefined;
+   /** The version's input contract, which its served copy compiles against. */
+   inputContract?(): VersionContract | undefined;
 }
 
 /**
@@ -192,6 +195,7 @@ export class PackageModelPolicy {
            materializedTables?: () => MaterializedTableCatalog | undefined;
            reportIncompatible?: (handles: readonly string[]) => void;
            versionId?: () => string | undefined;
+           inputContract?: () => VersionContract | undefined;
         }
       | undefined;
 
@@ -214,6 +218,7 @@ export class PackageModelPolicy {
          reportIncompatible: (handles: readonly string[]) =>
             live().serving?.reportIncompatible?.(handles),
          versionId: () => live().serving?.versionId?.(),
+         inputContract: () => live().serving?.inputContract?.(),
       });
    }
 
@@ -270,6 +275,8 @@ export class PackageModelPolicy {
       reportIncompatible?: (handles: readonly string[]) => void;
       /** The package version its models are served as, for a log line. */
       versionId?: () => string | undefined;
+      /** The version's input contract, when it is a published one. */
+      inputContract?: () => VersionContract | undefined;
    }): void {
       this.serving = resolvers;
    }

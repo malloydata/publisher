@@ -20,7 +20,7 @@ Each domain has two targets, and nothing is set per query:
 They live in the set's eval.toml:
 
     [performance]
-    serving = "lake"            # or "warehouse": where stored tables live
+    serving = "lake"            # or "warehouse", or "either": where stored tables may live
     freshness_hours = 24        # every domain, unless it says otherwise
     tail_ms = 1000
 
@@ -57,7 +57,7 @@ import rules  # noqa: E402
 
 DEFAULT_FRESHNESS_HOURS = 24.0
 DEFAULT_TAIL_MS = 1000.0
-SERVINGS = ("lake", "warehouse")
+SERVINGS = config.TABLE_STORAGE
 # A managed-lake worker runs 4 DuckDB threads, so 4 tiles read its tables at once.
 LAKE_SLOTS = 4
 # How many tiles the warehouse runs at once for one report. Not measured: a

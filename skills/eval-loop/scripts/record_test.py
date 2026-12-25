@@ -46,7 +46,7 @@ import record_io  # noqa: E402
 import record_text  # noqa: E402
 import golden_routes  # noqa: E402
 import model_text  # noqa: E402
-from boxes import fixtures, golden_rules  # noqa: E402,F401  (fixtures: quiet_git)
+from boxes import fixtures, golden_rules, pin  # noqa: E402,F401  (fixtures: quiet_git)
 import history_model_test  # noqa: E402
 from history_model_test import write_answers, write_checks, write_timings  # noqa: E402
 
@@ -158,6 +158,7 @@ class FakeEval:
         self.attempt: dict = {}  # extra fields of every attempt event
         self.score: dict = {}    # extra fields of every score event
         self.after_run = None    # called after a quality run is written
+        self.pull = None         # called for pull_set.py, with the words after it: R begin --resume's fetch
         self.replay_extra: dict[int, dict] = {}  # extra fields of a replay's row i
         # The same, one entry a replay, taken in order before `replay_extra`: a command that replays twice.
         self.replay_queue: list[dict[int, dict]] = []
@@ -177,6 +178,8 @@ class FakeEval:
         self.calls.append(list(words))
         def flag(f):
             return words[words.index(f) + 1] if f in words else None
+        if words[:2] == ["SCRIPT", "pull_set.py"]:
+            return self.pull(words[2:]), ""
         if words[:2] == ["SCRIPT", "check_judge.py"] and flag("--only"):
             pathlib.Path(flag("--out")).write_text(json.dumps({"rows": [
                 {"qid": flag("--only"), "got": [self.judge_got.get(pathlib.Path(flag("--from-run")).name,
@@ -1581,7 +1584,7 @@ class DamagedStateTest(Base):
                 self.damage(how)
                 said = self.refused("show")
                 self.assertNotIn(f"--rows {self.out}", said)
-                self.assertIn("--rows <dir>", said)
+                self.assertIn("R begin --resume ", said)
                 (self.out / "state.json").write_text(whole)
 
     def test_a_folder_with_no_rows_says_how_to_begin_again(self):
@@ -1882,7 +1885,12 @@ class OptionMatchTest(ModelRepoBase):
         self.R("candidate", "--option", "o1", "--title", "t", "--targets", "w0")  # nothing edited yet: not checked
         self.edit("-- a comment\n#(materialize)\nsource: other is t\nsource: s is t\n")
         wf = self.state()["workflow"]
+        self.assertIn("make its `kind` the annotation's", self.refused(
+            "predict", "--metric", "p95_ms", "--before", "9", "--after", "1", "--basis", "predicted", "--dry-run", "serves"))
         self.assertIn("the edit declares a stored copy of other", self.refused("measure", "--confirm", f"{wf}_c1"))
+        self.edit("-- a comment\n#(materialize)\nsource: s is t\n#(materialize)\nquery: q is s -> { aggregate: n is count() }\n")
+        self.assertIn("the edit stores a result no query would read: query q", self.refused(
+            "predict", "--metric", "p95_ms", "--before", "9", "--after", "1", "--basis", "predicted", "--dry-run", "serves"))
         self.edit("-- a comment\n#(materialize)\nsource: s is t\n")
         self.assertEqual(record.propose_rules.option_mismatch(
             {"option": "o1", "kind": "materialized", "source": "s", "grain": ""},
@@ -1942,6 +1950,169 @@ class OptionMatchTest(ModelRepoBase):
         self.assertEqual(row["commit"], head)
 
 
+    def test_a_key_fastest_does_not_reach_is_said_by_options_and_by_end_and_stays_on_the_step(self):
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        self.R("measure")
+        sim = self.work / "simulations" / "sim-1"
+        sim.mkdir(parents=True)
+        (sim / "options.csv").write_text("option,kind,source,grain\nfastest,materialized,s,\n")
+        said = "68% of the slow runs share one key"
+        (sim / "options.json").write_text(json.dumps({"beyond_fastest": said}))
+        self.R("options", "--simulation", str(sim))
+        self.assertIn(said, self.err)
+        self.R("end", "--reason", "nothing_to_do")
+        self.assertIn(said, self.err)
+        self.assertIn(said, [r["why"] for r in self.rows("opt_step__") if r["event"] == "ended"])
+
+    def test_a_confirmed_edit_that_adds_a_source_waits_for_a_person_and_can_be_proposed(self):
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        self.R("measure")
+        self.R("measure")
+        self.option(source="per_day")
+        self.R("candidate", "--option", "o1", "--title", "t", "--targets", "w0")
+        self.edit("-- a comment\nsource: s is t\n#(materialize)\nsource: per_day is s -> { group_by: day }\n")
+        wf = self.state()["workflow"]
+        self.fake.replay_extra = {0: {"served_by": {"kind": "materialized"}, "served_from": ["storage"],
+                                      "median_ms": 4.0}}
+        self.R("measure", "--confirm", f"{wf}_c1")
+        (d,) = self.rows("opt_decision__")
+        self.assertEqual((d["result"], d["reason"]), ("undecided", "needs_approval"))
+        self.assertIn("a person approves it", self.err)
+        # A resume reads the same from the record, and the pull request is the way on.
+        self.resume()
+        self.assertTrue(record.awaits_approval(self.state()["candidates"]["1"]))
+        self.R("pr", "--url", "https://example.com/pull/7")
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "pr_opened")
+        # Measured again after that, it is not to be proposed twice.
+        self.R("measure", "--confirm", f"{wf}_c1")
+        self.assertIn("recorded on its pull request: https://example.com/pull/7", self.err)
+        self.assertNotIn("Propose it", self.err)
+
+    def test_a_rewritten_query_needs_a_person_though_the_edit_is_only_annotations(self):
+        # Callers still send the old text, which the confirm did not run on the edited model.
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        self.R("measure")
+        self.R("measure")
+        self.option()
+        self.R("candidate", "--option", "o1", "--title", "t", "--targets", "w0")
+        self.edit("-- a comment\n#(materialize)\nsource: s is t\n")
+        wf, wl = self.state()["workflow"], self.tmp / "rewritten.jsonl"
+        wl.write_text("{}\n")
+        ran = ("--confirm", f"{wf}_c1", "--workload", str(wl), "--rewritten", "w0")
+        table = {"query": "run: s -> w", "served_by": {"kind": "materialized"}, "served_from": ["storage"]}
+        self.fake.replay_meta = {"rewritten": ["w0"]}
+        # No gain yet: undecided, and the way on repeats the rewritten workload, after a resume too.
+        self.fake.replay_extra = {0: table}
+        self.R("measure", *ran)
+        again = f"confirm it again: R measure {' '.join(ran)}"
+        self.assertIn(again, self.err)
+        self.resume()
+        self.assertIn(again, " ".join(json.loads(self.R("show", "--json")[1])["waiting_for"]))
+        # From rows in another folder, with nothing of the run in this one.
+        here, self.out = self.out, self.tmp / "elsewhere"
+        self.R("begin", "--resume", wf, "--rows", str(here), "--target", TARGET)
+        self.assertIn(again, " ".join(json.loads(self.R("show", "--json")[1])["waiting_for"]))
+        self.out = here
+        self.fake.replay_extra = {0: {**table, "median_ms": 4.0}}
+        self.R("measure", *ran)
+        # Both confirms can land in one second, so the decision is found by its reason, not its time.
+        self.assertEqual(sorted((r["result"], r["reason"]) for r in self.rows("opt_decision__")),
+                         [("undecided", "needs_approval"), ("undecided", "no_measured_gain")])
+        (d,) = [r for r in self.rows("opt_decision__") if r["reason"] == "needs_approval"]
+        self.assertIn("is not kept: its gain needs callers to change (1 rewritten query;", self.err)
+        # box.py makes it again from the record, under a new rule, and does not keep it either.
+        import box
+        from boxes.store import Store
+        store = Store(self.out, TARGET)
+        sid = store.comparison(d["comparison_id"]).candidate_scorecard_id
+        with contextlib.redirect_stdout(io.StringIO()):
+            box.main(["redo", "--record", str(self.out), "--scorecard", sid, "--min-delta-ms", "1"])
+        self.assertEqual([r["reason"] for r in Store(self.out, TARGET).rows("decision")].count("needs_approval"), 2)
+
+    def test_a_confirmed_edit_that_writes_a_source_as_a_query_for_an_extract_waits_for_a_person(self):
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        self.R("measure")
+        self.R("measure")
+        self.option(kind="extract")
+        self.R("candidate", "--option", "o1", "--title", "t", "--targets", "w0")
+        # The source's own line is as it was: only the model read whole shows the change.
+        self.edit("-- a comment\n#(extract) into=\"lake.s\"\nsource: s is t\n  -> { select: a, b } extend { }\n")
+        wf = self.state()["workflow"]
+        self.fake.replay_extra = {0: {"served_by": {"kind": "extract"}, "served_from": ["storage"], "median_ms": 4.0}}
+        self.R("measure", "--confirm", f"{wf}_c1")
+        (d,) = self.rows("opt_decision__")
+        self.assertEqual((d["result"], d["reason"]), ("undecided", "needs_approval"))
+
+    def test_any_edit_that_is_more_than_annotations_needs_a_person(self):
+        self.edit("-- a comment\n#(access_filter) org = $ORG\nsource: s is duckdb.table('gs://a/t') extend {\n"
+                  "  measure: n is count()\n}\nquery: q is s -> { select: a }\n")
+        (self.where / "base.malloy").write_text("source: base is t\n")
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        self.R("measure"), self.R("measure")
+        self.option()
+        self.R("candidate", "--option", "o1", "--title", "t", "--targets", "w0")
+        text = (self.where / "m.malloy").read_text()
+        a = argparse.Namespace(out=self.out, set_dir=self.set, target=TARGET, workdir=self.work, model_repo=None)
+
+        def why(edited):
+            self.edit(edited)
+            return record.changes_code(a, record.State.load(self.out), f"{self.state()['workflow']}_c1")
+        s = "source: s is duckdb.table('gs://a/t') extend {"
+        self.assertEqual(why(text.replace(s, f'import "base.malloy"\n#(materialize)\n{s} // stored')
+                             .replace("  measure", "  # label=\"N\"\n  measure")), "")
+        for name, edited in {
+                "a second source in one list": text.replace("}\nquery", "}\n  #(materialize)\n  d is s -> { group_by: a }\nquery"),
+                "a query in parentheses": text.replace(s, "source: s is (t -> { select: a }) extend {"),
+                "over a named query": text.replace(s, "source: s is q extend {"),
+                "over SQL": text.replace(s, 'source: s is duckdb.sql("select a from t") extend {'),
+                "a quoted name": text + "source: `per day` is s -> { group_by: a }\n",
+                "a source with parameters": text + "source: p(x is 1) is s extend { where: a = x }\n",
+                "a new field": text.replace("  measure", "  dimension: b is a\n  measure"),
+                "another table, after // in a string": text.replace("gs://a/t", "gs://b/t"),
+                "an import that renames": 'import { b is base } from "base.malloy"\n' + text,
+                "spaces inside a string": text.replace("gs://a/t", "gs://a/  t"),
+                "a gate moved to another source": text.replace("#(access_filter) org = $ORG\n", "").replace(
+                    "query: q", "#(access_filter) org = $ORG\nquery: q"),
+                "a gate written as a block": "#|(authorize)\n-- $R = 'a'\n|#\n" + text,
+                "a gate taken off": text.replace("#(access_filter) org = $ORG\n", ""),
+                "no annotation, only code taken out": text.replace("query: q is s -> { select: a }\n", "")}.items():
+            self.assertIn("changes the model's code", why("#(materialize)\n" + edited), name)
+        self.assertIn("could not be read", why(text))  # the files show no edit
+        ok = text.replace(s, f"#(materialize)\n{s}")
+        self.assertEqual(why(ok), "")
+        for part in ("read_at", "snapshot_tree"):
+            with mock.patch.object(record, part, lambda *_: None):
+                self.assertIn("could not be read", why(ok), part)
+        # A file that only imports is on one side alone, and adds no code.
+        (self.where / "more.malloy").write_text('-- all of it\nimport "base.malloy"\n')
+        self.assertEqual(why(ok), "")
+        with mock.patch.object(record, "model_repo", lambda a: None):
+            self.assertIn("could not be read", why(ok))
+
+        # Another run's candidate is read from its stored diff.
+        def stored(cid, *lines, size=0):
+            diff = "diff --git a/m.malloy b/m.malloy\n--- a/m.malloy\n+++ b/m.malloy\n@@ -1,2 +1,3 @@\n" + "\n".join(lines) + "\n"
+            if lines:
+                record_io.write(self.out, "model_edit", cid, [{"edit_id": cid, "candidate_id": cid, "diff": diff,
+                                                              "diff_bytes": size or len(diff.encode())}])
+            return record.changes_code(a, record.State.load(self.out), cid)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(stored("x_c1", "--- old note", "+#(materialize)", '+import "base.malloy"', " source: s is t"), "")
+            for n, line in enumerate(("+  d is s -> { group_by: a }", "-#(authorize) $R = 'a'", "+/*", '-import "base.malloy"', "+  # a \r  d is s")):
+                self.assertIn("changes the model's code", stored(f"y{n}_c1", line, " source: s is t"), line)
+            self.assertIn("could not be read", stored("cut_c1", "+#(materialize)", size=9999))
+            self.assertIn("could not be read", stored("other_c1"))
+
+    def test_an_edit_made_before_the_candidate_opened_is_seen(self):
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        self.R("measure"), self.R("measure")
+        self.option(source="per_day")
+        self.edit("-- a comment\nsource: s is t\n#(materialize)\nsource: per_day is s -> { group_by: day }\n")
+        self.R("candidate", "--option", "o1", "--title", "t", "--targets", "w0")
+        a = argparse.Namespace(out=self.out, set_dir=self.set, target=TARGET, workdir=self.work, model_repo=None)
+        self.assertIn("m.malloy", record.changes_code(a, record.State.load(self.out), f"{self.state()['workflow']}_c1"))
+
+
 class LatencyRetryTest(ModelRepoBase):
     """After a dropped latency candidate the watched package still holds its
     edit: a base replay would measure it (FeederWatch run 2)."""
@@ -1977,6 +2148,21 @@ class LatencyRetryTest(ModelRepoBase):
         self.git("restore", f"--source={tree}", "--staged", "--worktree", "--", ".")
         (self.repo / "model" / "added.malloy").unlink()
         self.assertEqual(self.R("measure")[0], 0)
+
+    def test_undo_after_a_dropped_confirm_takes_out_every_file_of_its_edit(self):
+        # Live: no tree was recorded at the confirm, so one file was taken for a person's and the other left.
+        real = record.option_checks
+
+        def second_file(*args, **kw):
+            real(*args, **kw)
+            if kw.get("finished"):
+                (self.repo / "model" / "dash.malloy").write_text('import "m.malloy"\n')
+        with mock.patch.object(record, "option_checks", second_file):
+            self.dropped()
+        with mock.patch.object(record, "write_and_reload", lambda a, st, *w: record.write_tree(a, *w)):
+            self.assertEqual(self.R("undo")[0], 0)
+        self.assertEqual((self.repo / "model" / "m.malloy").read_text(), "-- a comment\nsource: s is t\n")
+        self.assertFalse((self.repo / "model" / "dash.malloy").exists())
 
     def test_the_same_option_again_asks_what_is_different(self):
         self.dropped()
@@ -2146,6 +2332,7 @@ class LatencyNextStepsTest(ModelRepoBase):
                               f"then R predict --metric p95_ms --before <x> --after <y> --basis predicted --dry-run "
                               f"serves (step 3.6), or R reject --reason <why>")
         self.said_next(nxt)
+        self.edit("-- a comment\n#(materialize)\nsource: s is t\n")
         self.R("predict", "--metric", "p95_ms", "--before", "7250", "--after", "1140", "--basis", "predicted",
                "--dry-run", "serves")
         # R predict says what it stored, then what comes next.
@@ -2160,7 +2347,6 @@ class LatencyNextStepsTest(ModelRepoBase):
         waits = json.loads(self.R("show", "--json")[1])["waiting_for"]
         self.assertTrue(waits[1].startswith("on a proxy to a host: propose it instead (improve-latency.md, step 4)"),
                         waits)
-        self.edit("-- a comment\n#(materialize)\nsource: s is t\n")
         self.fake.replay_extra = {0: {"served_by": {"kind": "materialized"}, "served_from": ["storage"],
                                       "median_ms": 4.0}}
         self.R("measure", "--confirm", cid)
@@ -2179,6 +2365,19 @@ class LatencyNextStepsTest(ModelRepoBase):
         self.assertEqual(nxt, f"propose it (improve-latency.md, step 4): a pull request of {cid} opened from the copy, "
                               f"then R pr --url <url>; where sending the edit publishes it, put the write-up in the "
                               f"reply and skip R pr. Then R end, with no --reason")
+        # One opened after the keep comes first until it is decided; dropped, the kept one is proposed again.
+        state = self.state()
+        for last, first in (("open", "edit the copy"), ("predicted", "build and confirm"),
+                            ("dropped", f"R undo, if the copy still holds the edit of {wf}_c2; then propose it")):
+            cands = {**state["candidates"], "2": {**state["candidates"]["1"], "id": f"{wf}_c2", "last": last}}
+            (self.out / "state.json").write_text(json.dumps({**state, "candidates": cands}))
+            self.assertTrue(self.first_next().startswith(first), last)
+        # A later one with its pull request open leaves the kept one still to be proposed.
+        cands = {**state["candidates"], "2": {**state["candidates"]["1"], "id": f"{wf}_c2", "last": "pr_opened",
+                                              "pr_url": "https://x/pull/8"}}
+        (self.out / "state.json").write_text(json.dumps({**state, "candidates": cands}))
+        self.assertIn(f"a pull request of {cid} opened", self.first_next())
+        (self.out / "state.json").write_text(json.dumps(state))
         # A kept latency candidate takes its pull request.
         self.assertEqual(self.R("pr", "--url", "https://x/pull/9")[0], 0)
         nxt = self.first_next()
@@ -4159,7 +4358,8 @@ class SearchFirstTest(SearchFirstBase):
         self.served = "base"
         shown = self.R("show")[1]
         self.assertIn(f"Already tried for it and dropped at the search check: {wf}_c1 (a describe edit). Its notes "
-                      f"say what it changed: try another way, or end the search phase with --why when none is left",
+                      f"say what it changed: try another way, or end the search phase "
+                      f"(R candidate {record.END_SEARCH}) when none is left",
                       shown)
         rep = json.loads(self.R("show", "--json")[1])
         self.assertIn("Already tried", rep["phase"]["next"])
@@ -4512,7 +4712,7 @@ class SearchFirstTest(SearchFirstBase):
         shown = self.R("show")[1]
         self.assertNotIn("the next to aim an edit at", shown)
         self.assertIn("no open finding is moved by describing its field: this one first, by a structure edit, or "
-                      "end the search phase with --why", shown)
+                      f"end the search phase (R candidate {record.END_SEARCH})", shown)
         self.assertIn("next: a search change for the questions the first search did not find, by cause: no_trace",
                       shown)
         self.assertIn("--edit-kind structure (what moves it: a description does not move it as the model stands",
@@ -5154,6 +5354,7 @@ class SearchFirstTest(SearchFirstBase):
         # q3 was a search edit's target and the base now gets it right: aimed at again only with a reason.
         self.R("candidate", "--targets", "q3", "--title", "a definition", "--target-ok", "q3",
                "--why", "search found it, but the answer still reads the wrong total")
+        self.served = "good"
         self.assertEqual(self.R("measure")[0], 0)
 
     def test_past_the_bar_with_a_question_to_fix_the_way_on_is_diagnose_then_one_answer_candidate(self):
@@ -5174,14 +5375,11 @@ class SearchFirstTest(SearchFirstBase):
         self.assertIn("R candidate --targets q3 --title", waits[0])
         self.assertIn(f"or, to end the search phase now, diagnose check 1, once: R exec -- EVAL diagnose --set "
                       f"{self.set} --run", waits[1])
-        # Paid run 7, item 1: the command no longer carries --skip-search. Only an edit that changes nothing
-        # search can see, opened while the search phase is open, says so.
+        # The whole command: without --skip-search an edit of any kind but define is another search candidate.
         self.assertEqual(f'then one answer candidate, a target per failing question, stacked on the edits kept at '
-                         f'search ({wf}_c1), whose answer check it is too: R candidate --why "<why the search phase '
-                         f'ends with questions the first search did not find>" --targets q3 --title "<what the edits do>" --edit-kind '
-                         f'<describe|structure|define|curate|index> (a define edit: --attested-by "<who or what '
-                         f'says so>") (an edit that changes only a guide or a convention: --skip-search "<why '
-                         f'search cannot see it>"), edit, R measure (an edit that changed the model\'s fields is '
+                         f'search ({wf}_c1), whose answer check it is too: R candidate --targets q3 --title '
+                         f'"<what the edits do>" --edit-kind <describe|structure|define|curate|index> '
+                         f'{record.END_SEARCH} (a define edit: --attested-by "<who or what says so>"), edit, R measure (an edit that changed the model\'s fields is '
                          f'first sent the searches already sent, with no answer run paid for), R measure, R check, R decide',
                          waits[2])
         self.assertNotIn("alone", " ".join(waits))
@@ -5667,6 +5865,7 @@ class SearchFirstTest(SearchFirstBase):
         self.assertIn("is not decided by the search check: the agent never asked", self.err)
         self.assertEqual(self.phase(), {**self.phase(), "phase": "answer",
                                         "why": "both findings are one wording the docs already hold"})
+        self.served = "good"
         self.assertEqual(self.R("measure")[0], 0)
         # Resumed, the phase is read back from the stored gate.
         (self.out / "state.json").unlink()
@@ -5757,6 +5956,7 @@ class SearchFirstTest(SearchFirstBase):
         # Nothing was kept, so there is no answer check of search edits: an answer candidate measures at once.
         self.served = "base"
         self.R("candidate", "--targets", "q0", "--title", "a definition")
+        self.served = "good"
         self.assertEqual(self.R("measure")[0], 0)
 
     def test_r_show_lists_each_question_the_first_search_did_not_find_with_its_outcome_cause_and_state(self):
@@ -7933,6 +8133,15 @@ class RoleTest(Base):
 
 
 class LatencyTest(Base):
+    code = ""
+
+    def setUp(self):
+        super().setUp()
+        # No model folder here, so what an edit changed could not be read: OptionMatchTest covers that rule.
+        guard = mock.patch.object(record, "changes_code", lambda *_: self.code)
+        guard.start()
+        self.addCleanup(guard.stop)
+
     def test_a_latency_run_needs_no_quality_set(self):
         """A hosted latency run pulls no set: <set> holds no cases, goldens
         or set.json, and the workload comes from the logs."""
@@ -7985,8 +8194,8 @@ class LatencyTest(Base):
         self.assertEqual(record.decide_rules.latency_keep({}), ("undecided", "compare_unreadable"))
         # The same answers with nothing slower and nothing faster is not kept either: undecided.
         self.assertEqual(record.decide_rules.latency_keep({"compared": 3}), ("undecided", "no_measured_gain"))
-        self.assertEqual(record.decide_rules.latency_keep({"compared": 3, "measured": ["x"], "faster": [{"qid": "x"}]},
-                                                           aimed=["x"]),
+        self.assertEqual(record.decide_rules.latency_keep(
+            {"compared": 3, "measured": ["x"], "faster": [{"qid": "x"}], "rewritten": []}, aimed=["x"], changes_code=False),
                          ("kept", "latency_rule_held"))
         self.assertEqual(record.decide_rules.latency_keep({"compared": 3, "faster": [{"qid": "x"}], "slower": slow}),
                          ("dropped", "slower"))
@@ -8645,7 +8854,7 @@ class LatencyTest(Base):
         self.assertEqual(got[last(base, "--label")[0]], ("host.example:443", "stg", "false"))
 
     def confirm(self, patch=None, status="complete", served=None, summary=None, simulated=False, base=None,
-                lose_state=False, workload=None, covers=("w0",), only=None, settings=None):
+                lose_state=False, workload=None, covers=("w0",), only=None, settings=None, code=""):
         """A candidate published, then its confirm replay, whose rows are the
         baseline's with `patch` (qid -> fields) laid over them and whose
         summary.json is `summary`; `base` is the baseline's summary.json.
@@ -8655,7 +8864,9 @@ class LatencyTest(Base):
         `only`: the confirm replay is narrowed to these queries (R measure --confirm <c> -- --only <qid>).
         `settings`: what the base replays' run.json and the confirm's say of how each was replayed
         (a pair of dicts: `cold`, `repeats`, `asOf`).
+        `code`: what record.changes_code says of the edit.
         Returns the candidate's events."""
+        self.code = code
         before, after = settings or (None, None)
         self.fake.replay_meta = before
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
@@ -9397,80 +9608,27 @@ class BatchedLoadTest(Base):
         self.assertIn("no stored row of workflow run", self.refused("begin", "--resume", "261204070312_3fa9c1",
                                                                      "--rows", str(empty), "--target", TARGET))
 
-    def test_print_queries_names_each_table_s_stored_source_and_never_a_derived_one(self):
-        # A resume rebuilds the run's state in Python from the rows as stored. The queries named derived
-        # sources of the history model: `steps` gave one row a step with no `event` column, and the resume
-        # crashed; `measurements` left the search measurements out, and the resume lost the search phase. Each
-        # query now names the stored table's own source, which the model exports as stored_<table>.
-        _, out = self.R("begin", "--resume", "261204070312_3fa9c1", "--print-queries")
-        q = {json.loads(l)["table"]: json.loads(l)["query"] for l in out.splitlines()}
-        self.assertEqual(set(q), set(record.RESUME_TABLES))
-        text = {form: history_model.model_text(form) for form in ("local", "hosted")}
-        for table, query in q.items():
-            self.assertEqual(query, f"run: {record_schema.resume_source(table)} -> {{ where: workflow_run_id = "
-                                    f"'261204070312_3fa9c1'; select: *; limit: {record.RESUME_ROW_LIMIT} }}", table)
-            # A table that holds a golden's content is read through named columns of its stored source
-            # (the next test); every other one is read from its stored source itself.
-            source = record_schema.stored_source(table)
-            if table in record_schema.RESUME_SOURCES:
-                continue
-            self.assertEqual(record_schema.resume_source(table), source)
-            for form, model in text.items():
-                # The model exports the record file's source for the table under that name (a line of its one
-                # import from record.malloy), that source is the table itself, and nothing else has the name.
-                named = history_model.record_sources(form)[table]
-                self.assertIn(f"  {source} is {named}", model, (form, table))
-                self.assertRegex(model, rf"(?m)^source: {named} is \w+\.table\('[\w./]*{table}(\.parquet)?'\)", (form, table))
-                self.assertNotRegex(model, rf"(?m)^source: {source} is", (form, table))
+    def test_the_fetch_reads_each_table_s_stored_source_and_of_a_golden_no_content(self):
+        # A resume rebuilds the run's state in Python from the rows as stored, never from a derived source. Of a
+        # golden it reads which question, which revision and its status: a conductor never reads a held-out golden.
+        import golden_audit
+        import pull_set
+        asked = []
+        pull_set.write_answers(lambda q: asked.append(q) or [], TARGET, "w1", self.tmp / "none")
+        named = [re.match(r"run: (\w+) ->", q)[1] for q in asked]
+        self.assertEqual(named, [record_schema.resume_source(t) for t in record.RESUME_TABLES])
+        self.assertEqual(set(record_schema.RESUME_COLUMNS), {"golden"})
+        cols = record_schema.RESUME_COLUMNS["golden"]
+        self.assertEqual([c for c in cols if c in golden_audit.CONTENT_COLUMNS["golden"]], [])
+        self.assertNotIn(record_schema.stored_source("golden"), named)
+        for form in ("local", "hosted"):
+            model = history_model.model_text(form)
+            self.assertIn(f"source: golden_statuses is stored_golden -> {{ select: {', '.join(cols)} }}\n", model)
+            for table in record.RESUME_TABLES:
+                self.assertIn(f"  {record_schema.stored_source(table)} is {history_model.record_sources(form)[table]}", model)
         # Every stored table is exported that way, not only the ones a resume reads.
         self.assertEqual(set(history_model.record_sources("local")), set(record_schema.SCHEMA))
 
-    def test_no_printed_query_returns_a_column_that_can_hold_a_golden_s_content(self):
-        # The rows of these queries land in a folder the conductor's session reads, and a conductor never
-        # reads a held-out golden. So no printed query returns a column that can hold a golden's value, query
-        # or rows, or a judge's reason, which quotes them (golden_audit.CONTENT_COLUMNS): a table that has one
-        # is read through a source that leaves it out, and the model defines that source over the stored table.
-        import golden_audit
-        _, out = self.R("begin", "--resume", "261204070312_3fa9c1", "--print-queries")
-        printed = {json.loads(l)["table"]: json.loads(l)["query"] for l in out.splitlines()}
-        self.assertEqual(sorted(t for t in printed if t in golden_audit.CONTENT_COLUMNS), ["golden"])
-        text = {form: history_model.model_text(form) for form in ("local", "hosted")}
-        for table, query in printed.items():
-            source = re.match(r"run: (\w+) -> \{ where: workflow_run_id = '[\w]+'; select: \*; limit: \d+ \}$", query)[1]
-            columns = [c for c, *_ in record_schema.SCHEMA[table][1]]
-            if source != record_schema.stored_source(table):
-                # A source of its own, never the stored table's: the model defines it as named columns of
-                # the stored table, each row as stored, and nothing else.
-                columns = list(record_schema.RESUME_COLUMNS[table])
-                self.assertEqual(source, record_schema.resume_source(table))
-                for form, model in text.items():
-                    self.assertIn(f"source: {source} is {record_schema.stored_source(table)} -> {{ select: {', '.join(columns)} }}\n",
-                                  model, (form, table))
-                self.assertEqual([c for c in columns if c not in [c for c, *_ in record_schema.SCHEMA[table][1]]], [])
-            self.assertEqual([c for c in columns if c in golden_audit.CONTENT_COLUMNS.get(table, ())], [], table)
-            # And the audit does not count the query as a read of a golden: a conductor that runs what R
-            # printed is not voided for it.
-            self.assertEqual([w for rx, w in golden_audit.KEY_PLACES if rx.search(query)], [], table)
-        # The content columns are columns the tables have.
-        for table, cols in golden_audit.CONTENT_COLUMNS.items():
-            self.assertEqual([c for c in cols if c not in [c for c, *_ in record_schema.SCHEMA[table][1]]], [], table)
-        # What a resume reads of a golden: which question, which revision, its status, and the run that stored it.
-        self.assertEqual(record_schema.RESUME_COLUMNS, {"golden": ("workflow_run_id", "target", "qid", "revision", "status")})
-
-    def test_a_table_cut_at_the_query_s_limit_is_refused(self):
-        # Publisher cuts a query at its limit and says so only in the response. A file with as many rows as
-        # the limit was cut: the resume refuses it.
-        rows = self.tmp / "cut"
-        rows.mkdir()
-        wf = "261204070312_3fa9c1"
-        (rows / "workflow.jsonl").write_text(json.dumps({"workflow_run_id": wf, "target": TARGET}) + "\n")
-        with mock.patch.object(record, "RESUME_ROW_LIMIT", 3):
-            (rows / "workflow_event.jsonl").write_text("".join(json.dumps(
-                {"from_table": "step", "kind_key": f"{wf}|{n}|started", "key": f"step|{wf}|{n}|started",
-                 "workflow_run_id": wf, "seq": n, "event": "started", "task": "improve-quality"}) + "\n" for n in range(1, 4)))
-            msg = self.refused("begin", "--resume", wf, "--rows", str(rows), "--target", TARGET)
-        self.assertIn("workflow_event holds 3 rows, the limit of its query", msg)
-        self.assertIn("so rows may be missing", msg)
 
 class StepStatusTest(Base):
     def test_the_next_step_ends_the_one_left_open(self):
@@ -9549,7 +9707,7 @@ class StepStatusTest(Base):
         (self.out / "state.json").unlink()
         msg = self.refused("begin", "--resume", wf, "--rows", str(part), "--target", TARGET)
         self.assertIn("no workflow row of workflow run", msg)
-        self.assertIn("--print-queries", msg)
+        self.assertIn(f"R begin --resume {wf}, which fetches every row of the run", msg)
 
     def test_a_resume_of_a_run_a_newer_loop_began_refuses(self):
         # A later loop stores another record shape: this loop refuses its run rather than read it in its own.
@@ -9626,7 +9784,9 @@ class ResumeTest(Base):
         self.R("candidate", "--targets", "q1", "--title", "t")
         self.R("measure"), self.R("measure"), self.R("check")
         shutil.rmtree(self.work / "runs" / f"q-{self.state()['workflow']}-1a")
-        self.assertIn("measure the baseline again", self.refused("decide"))
+        for f in self.out.glob("opt_scorecard__*.csv"):
+            f.unlink()  # nor in the record: a run the record holds is read from it (ResumeOnAnotherMachineTest)
+        self.assertIn("R begin --resume", self.refused("decide"))
 
     def test_a_check_survives_a_new_machine_from_stored_rows(self):
         """Run a was measured on a machine that is gone: its folder and state
@@ -12291,6 +12451,188 @@ class ResumeKeepsACandidatesBaseTest(ReopenTest):
         labels = [x[x.index("--label") + 1] for x in self.fake.calls if x[:2] == ["EVAL", "run"]][n:]
         self.assertEqual(labels, [f"q-{wf}-c1r1c3"] + [f"q-{wf}-c1r1b{i}" for i in (1, 2, 3)])
         self.assertIn("no reruns are asked for", self.refused("measure", "--rerun"))
+
+
+class ResumeOnAnotherMachineTest(ModelRepoBase, SearchFirstBase):
+    """A run resumed from its stored rows on a machine that never held its run folders goes on to a decision: the
+    base's runs are read from their stored Scorecards (accept.py --rows). accept.py itself decides here."""
+    BASE_MISSES = {"q0": "no_match", "q1": "no_match", "q2": "no_match"}
+    EDIT = "source: s is t // region, then a definition\n"
+
+    def setUp(self):
+        super().setUp()
+        t0, ticks = datetime.datetime(2026, 12, 10, 4, 0, tzinfo=datetime.timezone.utc), itertools.count()
+        record_io.utcnow = lambda: t0 + datetime.timedelta(seconds=next(ticks))
+        self.file = self.repo / "model" / "m.malloy"
+        self.fake.real_accept = True
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        self.wf = self.state()["workflow"]
+        self.answers_as("1a", "1b", misses=self.BASE_MISSES)
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.R("measure", "--search")
+        self.R("candidate", "--targets", "q0,q1", "--title", "region")
+        self.file.write_text("source: s is t // region\n")
+        self.served = "good"
+
+    def to_the_answer_check(self) -> None:
+        """c1 is kept at search, and c2, an edit whose answers were measured, is open and not decided."""
+        self.R("measure", "--search")
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "kept", self.err)
+        self.R("candidate", "--targets", "q2", "--title", "a definition", "--skip-search", "a definition",
+               "--why", "the city is in no table")
+        self.file.write_text(self.EDIT)
+        self.served = "best"
+        self.answers_as("2a", "2b", sha="hash-best")
+        # The round of reruns R decide asks for before it decides: measured on the new machine, read beside the
+        # stored runs.
+        self.answers_as(*(f"c2r1c{i}" for i in (1, 2, 3)), sha="hash-best")
+        self.answers_as(*(f"c2r1b{i}" for i in (1, 2, 3)), misses=self.BASE_MISSES)
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.assertEqual(self.state()["checks"]["2"]["verdict"], "VALID", self.err)
+
+    def answers_as(self, *labels, misses=None, sha="c0ffee"):
+        for lab in labels:
+            self.fake.verdicts[f"q-{self.wf}-{lab}"] = {**self.fake.default, **(misses or {})}
+            self.fake.run_meta[f"q-{self.wf}-{lab}"] = {"modelSha": sha}
+
+    def another_machine(self) -> None:
+        """Another machine: no run folder, an empty out folder, the set pulled in another order, and the rows
+        R begin --resume fetches."""
+        shutil.rmtree(self.work / "runs")
+        cases = self.set / "cases.jsonl"
+        lines = cases.read_text().splitlines(keepends=True)
+        self.assertGreater(len(lines), 1)
+        cases.write_text("".join(reversed(lines)))
+        old, self.out, self.fetched = self.out, self.tmp / "resumed", self.tmp / "resumed-rows"
+        (self.set / "eval.toml").write_text('[truth]\npublisher = "http://box"\nenvironment = "e"\n')
+
+        def pull(words):
+            self.assertEqual(words[words.index("--rows-out") + 1], str(self.fetched.resolve()))
+            self.fetched.mkdir(exist_ok=True)
+            for f in old.glob(f"{record_schema.PREFIX}*.csv"):
+                if record_io.table_of(f) in record.RESUME_TABLES:
+                    shutil.copy(f, self.fetched / f.name)
+            return 0
+        self.fake.pull = pull
+        self.R("begin", "--resume", self.wf, "--target", TARGET)
+
+    def decided(self) -> dict:
+        """The Comparison the last decision read, from its result file."""
+        f = max((self.out / "accept").glob(f"{self.wf}_c2_*.json"), key=lambda f: f.name)
+        return json.loads(f.read_text())["comparison"]
+
+    def test_a_resumed_run_decides_as_it_would_have_with_its_run_folders(self):
+        self.to_the_answer_check()
+        copy = self.tmp / "with_folders"
+        shutil.copytree(self.work, copy)
+        self.another_machine()
+        self.assertEqual(self.R("show")[0], 0)
+        self.assertEqual(self.R("decide")[0], 0)
+        self.assertEqual(self.state()["candidates"]["2"]["last"], "kept", self.err)
+        self.assertIn("read from the record, with no run folder here", self.err)
+        read = self.decided()
+        # The same runs, each scored again from its folder, make the same Comparison.
+        here = accept_py.config.load(self.set)
+        with mock.patch.object(accept_py.config.Config, "workdir", lambda _: copy):
+            runs = lambda *labels: [copy / "runs" / f"q-{self.wf}-{x}" for x in labels]  # noqa: E731
+            for x in (f"c2r1{s}{i}" for s in "cb" for i in (1, 2, 3)):
+                shutil.copytree(self.work / "runs" / f"q-{self.wf}-{x}", copy / "runs" / f"q-{self.wf}-{x}")
+            again = accept_py.check(here, runs("1a", "1b", "c2r1b1", "c2r1b2", "c2r1b3"),
+                                 runs("2a", "2b", "c2r1c1", "c2r1c2", "c2r1c3"), ["q2"], None)["comparison"]
+        by_qid = lambda c: sorted(c["items"], key=lambda x: x["qid"])  # noqa: E731
+        self.assertEqual(by_qid(read), by_qid(again))
+
+    def test_a_lost_question_whose_verdicts_are_missing_refuses_and_is_never_kept(self):
+        """q3 was right before and is wrong after. Without its rows the edit read as kept, with nothing lost."""
+        self.R("measure", "--search")
+        self.R("candidate", "--targets", "q2", "--title", "a definition", "--skip-search", "a definition",
+               "--why", "the city is in no table")
+        self.file.write_text(self.EDIT)
+        self.served = "best"
+        self.answers_as("2a", "2b", sha="hash-best", misses={"q3": "no_match"})
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.another_machine()
+        whole = {f: f.read_text() for f in self.fetched.glob("opt_verdict__*.csv")}
+        for after_only in (True, False):
+            for f, text in whole.items():
+                rows = list(csv.DictReader(io.StringIO(text)))
+                lost = any(r["qid"] == "q3" and r["status"] == "fail" for r in rows)
+                with f.open("w", newline="") as h:
+                    w = csv.DictWriter(h, fieldnames=list(rows[0]))
+                    w.writeheader()
+                    w.writerows(r for r in rows if r["qid"] != "q3" or after_only and not lost)
+            said = self.refused("decide")
+            self.assertRegex(said, r"is of 10 question\(s\), and 9 of 10 are here")
+            self.assertIn("R begin --resume <W>, which fetches them again", said)
+            self.assertNotEqual(self.state()["candidates"]["2"]["last"], "kept")
+
+    def test_a_resume_that_cannot_fetch_every_row_refuses(self):
+        self.to_the_answer_check()
+        self.another_machine()
+        whole, self.out = self.fake.pull, self.tmp / "again"
+        self.fetched = self.tmp / "again-rows"
+        self.fake.pull = lambda words: 1
+        self.assertIn("could not be fetched from http://box", self.refused("begin", "--resume", self.wf, "--target", TARGET))
+
+        def short(words):
+            whole(words)
+            for f in self.fetched.glob("opt_verdict__*.csv"):
+                f.write_text("".join(f.read_text().splitlines(keepends=True)[:-1]))
+            return 0
+        self.fake.pull = short
+        self.assertRegex(self.refused("begin", "--resume", self.wf, "--target", TARGET), r"and \d+ of \d+ are here")
+        self.assertFalse((self.out / "state.json").exists())
+
+    def test_a_stored_run_is_refused_when_the_set_changed_since_it_was_judged(self):
+        self.to_the_answer_check()
+        self.another_machine()
+        whole = (self.set / "cases.jsonl").read_text()
+        for what, edit in (("a golden", lambda c: c["golden"].update(rubric="another reading")),
+                           ("a question or its dev/test split", lambda c: c.update(split="test"))):
+            cases = [json.loads(x) for x in whole.splitlines()]
+            edit(cases[4])  # no target of the edit, which R would refuse itself
+            (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+            self.refused("decide")
+            self.assertIn(f"{what} changed since it was judged. Fix: measure the base and the edit again", self.err)
+            self.assertNotEqual(self.state()["candidates"]["2"]["last"], "kept")
+
+    def test_a_candidate_is_not_measured_while_the_unedited_model_is_served(self):
+        self.to_the_answer_check()
+        self.served = "base"
+        n = len(self.fake.calls)
+        self.assertIn("would measure the base and be recorded as the edit", self.refused("measure"))
+        self.assertEqual(len(self.fake.calls), n)
+
+    def test_a_search_candidate_is_decided_after_a_resume(self):
+        """The base's searches come from the Workload its search check stored, not from the runs' folders."""
+        self.another_machine()
+        self.R("measure", "--search")
+        c = self.state()["candidates"]["1"]
+        self.assertEqual((c["last"], c["selection"]), ("kept", "search"), self.err)
+
+    def test_the_confirm_check_is_decided_after_a_resume(self):
+        self.R("measure", "--search")
+        self.answers_as("2a-k", "2b-k", sha="hash-good")
+        for side in "ab":  # its runs began after c1 was kept: a resume tells the two decisions apart by it
+            self.fake.run_meta[f"q-{self.wf}-2{side}-k"]["started"] = record.now()
+        self.answers_as(*(f"k2r1b{i}" for i in (1, 2, 3)), misses=self.BASE_MISSES)
+        self.R("measure", "--why", "q3 is of no field"), self.R("measure"), self.R("check")
+        self.assertEqual(self.state()["confirm"]["check"], 2, self.err)
+        self.another_machine()
+        self.assertEqual(self.R("decide")[0], 0)
+        self.assertEqual(self.state()["confirm"]["decided"], "kept", self.err)
+
+    def test_a_judge_check_made_before_the_resume_is_still_relied_on(self):
+        st = record.State.load(self.out)
+        meta = json.loads((self.work / "runs" / f"q-{self.wf}-1a" / "run.json").read_text())
+        record_io.write(self.out, "judge_check", "jc", [{
+            "workflow_run_id": self.wf, "target": TARGET, "run_id": f"q-{self.wf}-1a", "at": record.now(),
+            "set_sha": meta["datasetSha"], "judge_version": record.judge_version_of(meta), "sampled": 5, "unstable": 0}])
+        a = types.SimpleNamespace(out=self.out, set_dir=self.set, workdir=self.work)
+        self.assertEqual(len(record.judge_checks(a, st)), 1)
+        self.another_machine()
+        a.out = self.out
+        self.assertEqual(len(record.judge_checks(a, record.State.load(self.out))), 1)
 
 
 class DecideDoesNotRepair(unittest.TestCase):
@@ -15014,7 +15356,7 @@ class NoWorkflowHintTest(unittest.TestCase):
             st.wf
         self.assertEqual(str(cm.exception),
                          "Refused: no workflow run is open here.\n"
-                         "Fix: R begin --task <task> --target <target>, or R begin --resume <W> --rows <dir>")
+                         "Fix: R begin --task <task> --target <target>, or R begin --resume <W>")
 
 
 class SetAuditBeginTest(Base):
@@ -15060,12 +15402,12 @@ class SetAuditBeginTest(Base):
                       "R begin does, and refuses a recorded quality run on a gap", msg)
         self.assertEqual(self.audit_rows(), [])
 
-    def test_a_refused_or_print_only_begin_leaves_no_lock(self):
+    def test_a_refused_begin_leaves_no_lock(self):
         self.cases([{"qid": "d1", "split": "dev", "family": "a", "patterns": ["count"]},
                     {"qid": "h1", "split": "holdout", "family": "b", "patterns": ["rank"]}])
         self.refused("begin", "--task", "measure-quality", "--target", TARGET)
         self.assertFalse((self.out / record.LOCK_NAME).exists())
-        self.assertEqual(self.R("begin", "--resume", "261210000000_aaaaaa", "--print-queries")[0], 0)
+        self.assertIn("does not say where to fetch them", self.refused("begin", "--resume", "261210000000_aaaaaa"))
         self.assertFalse((self.out / record.LOCK_NAME).exists())
 
     def test_a_reason_runs_anyway_and_is_stored(self):
@@ -16222,6 +16564,64 @@ class HeldForAnswersTest(ModelRepoBase, SearchFirstBase):
         self.assertEqual(sel["members"], ["q0", "q1", "q2", "q4", "q7", "q8", "q9"])
         self.assertEqual(record.answer_checks(record.State.load(self.out)), 1, "a held edit costs no candidate")
 
+    def test_a_why_with_no_gate_to_pass_is_refused_with_the_command_that_ends_the_phase(self):
+        said = self.refused("candidate", "--targets", "q2", "--title", "say it", "--edit-kind", "describe", "--why",
+                            "the held edits need answers")
+        self.assertIn("it does not end the search phase", said)
+        self.assertIn("R candidate --targets q2 --title 'say it' --edit-kind describe --skip-search \"<why an answer run "
+                      "decides it, not search>\" --why 'the held edits need answers'", said)
+        self.assertEqual(self.rows("opt_candidate__"), [])
+        # A reason for a gate is stored, and the line says the phase goes on.
+        with mock.patch.object(record, "judge_check_refusal", lambda a, st: ("judge_mixed", "mixed.", "repair")):
+            # The unattended loop gives it on every candidate.
+            for _ in range(2):
+                self.R("candidate", "--targets", "q2", "--title", "say it", "--why", "their rubrics are being fixed")
+                self.assertEqual(self.rows("opt_candidate__")[-1]["gates"], "judge_mixed")
+                self.assertIn("the search phase stays open", self.err)
+                self.R("reject", "--reason", "other", "--note", "n")
+        # No judge check at all is not waived by a reason meant for the phase.
+        with mock.patch.object(record, "judge_check_refusal", lambda a, st: ("no_judge_check", "none.", "R judge-check")):
+            self.refused("candidate", "--targets", "q2", "--title", "again", "--why", "x")
+
+    def test_held_edits_and_a_dropped_one_put_the_answer_candidate_first_and_it_runs_as_printed(self):
+        """A real run: one edit kept, two held, one dropped, and every question still open had its change dropped. Two
+        changes in a row with no gain never came, since held ones do not count, and nothing named the way on."""
+        import run_baseline
+        base = run_baseline.mcp_call
+
+        def finds_q3(url, tool, args, timeout=None, headers=None):
+            words = [t["search_text"] for t in args.get("search_targets") or []]
+            if self.served == "same" and any(w.endswith("q3") for w in words):
+                return search_response([self.TOTAL, self.CITY], args)
+            return base(url, tool, args, timeout, headers)
+        run_baseline.mcp_call = finds_q3
+        self.fake.default["q0"] = "no_match"
+        kept, d = self.try_edit("-- a comment\nsource: s is t extend { dimension: city is c }\n", "same",
+                                "--edit-kind", "structure", targets="q3")
+        self.assertEqual(kept["last"], "kept", self.err)
+        kept_text, doc = self.file.read_text(), "#(doc) Species on one checklist: {}.\n"
+        for n, q in (("one", "q0"), ("two", "q1")):
+            c, d = self.try_edit(doc.format(n) + kept_text, "same", targets=q)
+            self.assertEqual(d["reason"], "answers_decide")
+            self.R("undo")
+        c, d = self.try_edit(kept_text + "// x\n", "same", "--edit-kind", "structure", targets="q2")
+        self.assertEqual(c["last"], "dropped")
+        self.assertIn("then end the search phase: each question still open (q2) already had a change tried and dropped",
+                      self.err)
+        self.R("undo")
+        self.assertEqual(self.phase_now()["phase"], "search")  # offered, not ended
+        waits = json.loads(self.R("show", "--json")[1])["waiting_for"]
+        self.assertTrue(waits[0].startswith("end the search phase:"), waits)
+        self.assertTrue(waits[1].startswith("or a search change"), waits)
+        cmd = shlex.split(re.search(r": R (candidate .*?--why \"[^\"]*\"), edit", waits[0])[1])
+        self.R(*cmd)
+        self.assertEqual(self.phase_now()["phase"], "answer")
+        self.assertEqual(self.rows("opt_candidate__")[-1]["gates"], "search_first")
+
+    def phase_now(self):
+        return record.loop_phase(argparse.Namespace(out=self.out, set_dir=self.set, target=TARGET, workdir=self.work),
+                                 record.State.load(self.out))
+
     def test_a_resume_from_the_rows_alone_still_holds_them(self):
         one, two = self.held()
         a = argparse.Namespace(out=self.out, set_dir=self.set, target=TARGET)
@@ -17098,10 +17498,6 @@ class OneDecisionWriterTest(Base):
         self.assertEqual({d["decision_id"], new["decision_id"]} - {i for t, i in st.lineage(f"{wf}_c1")}, set())
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class SharedTablesTest(unittest.TestCase):
     """Record shape 2: rows of several kinds share a stored table (record_schema.MERGED_INTO, the one map). A writer and a
     reader name the kind; the stored table, the history model and every document name the table."""
@@ -17172,3 +17568,7 @@ class SharedTablesTest(unittest.TestCase):
             with mock.patch.object(record_schema, "STORAGE_DOC", doc):
                 record_schema.write_storage_reference()
             self.assertEqual(doc.read_text(), page)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -25,8 +25,8 @@ import {
 } from "../../../errors";
 import { logger } from "../../../logger";
 import { redactSecrets } from "../../../redaction";
+import { settings } from "../../../settings";
 import { errorCodeOf } from "../../../error_code";
-import { errMessage } from "../../../utils";
 import { duckDBErrorLogFields } from "../../../duckdb_fatal";
 import { attachCloudStorage } from "../cloud_storage_secret";
 import {
@@ -59,6 +59,7 @@ import {
    createPgAttachSecret,
    validatePostgresSslmode,
 } from "../postgres_conninfo";
+import { refuseUnreadableSecret } from "../unreadable_secret";
 
 /**
  * The sessions DuckDB may open to a DuckLake catalog kept in Postgres
@@ -554,25 +555,6 @@ async function preflightDuckLakeCatalogFormat(
    return "present";
 }
 
-/** How many times an attach that lost a catalog-create race is tried in all. */
-export const DUCKLAKE_INIT_RACE_ATTEMPTS = 3;
-
-/**
- * Whether `error` is a DuckLake attach that lost a race to create the same
- * catalog. DuckLake creates its metadata tables with a plain CREATE TABLE, so
- * when two sessions (two builds, on one server or two) attach a catalog that
- * does not exist yet, both create it and Postgres refuses the slower one: a
- * duplicate key on `pg_type`, or the relation already existing.
- */
-export function isDuckLakeInitRace(error: unknown): boolean {
-   const message = errMessage(error);
-   return (
-      message.includes("Failed to initialize DuckLake") &&
-      (message.includes("already exists") ||
-         message.includes("duplicate key value"))
-   );
-}
-
 /**
  * Whether a database is attached under `alias`, compared as DuckDB resolves
  * it: case-insensitively. An `ATTACH OR REPLACE … AS "lake"` over `"Lake"`
@@ -596,36 +578,6 @@ async function isAliasAttached(
 }
 
 /**
- * Run a DuckLake ATTACH, trying again, up to `attempts` tries in all, when it
- * lost a race to create the catalog. Postgres reports the duplicate only once
- * the other create has committed, so the catalog exists by then and the next
- * attach opens it as any attach of an existing catalog does. Any other failure,
- * and the last try's, is thrown.
- */
-async function runDuckLakeAttach(
-   connection: DuckDBConnection,
-   dbName: string,
-   attachCommand: string,
-   attempts: number,
-): Promise<void> {
-   for (let attempt = 1; ; attempt++) {
-      try {
-         await connection.runSQL(attachCommand);
-         return;
-      } catch (error) {
-         if (!isDuckLakeInitRace(error) || attempt >= attempts) {
-            throw error;
-         }
-         logger.info(
-            "Another session created the DuckLake catalog first; attaching it again",
-            { dbName, attempt },
-         );
-         await new Promise((resolve) => setTimeout(resolve, 25 * attempt));
-      }
-   }
-}
-
-/**
  * Attach a DuckLake catalog. `readOnly: true` is the live user-facing path;
  * `readOnly: false` is the build variant, used only on a transient build
  * session so a materialization can write into the catalog. Neither passes
@@ -641,6 +593,9 @@ async function attachDuckLakeWithMode(
    ducklakeConfig: components["schemas"]["DucklakeConnection"],
    options: DestinationAttachMode,
 ): Promise<boolean> {
+   // Here and not only in the lookup: a build, a drop, a listing or a load
+   // attaches a destination's config itself.
+   refuseUnreadableSecret(dbName, { ducklakeConnection: ducklakeConfig });
    // An attach under a DuckDB-reserved catalog name can damage a shared
    // instance, so one is refused before anything runs.
    assertAttachableCatalogName(dbName);
@@ -735,25 +690,36 @@ async function attachDuckLakeWithMode(
       metadataSecretClause +
       firstAttachClauses(options)
    ).replace(/^, /, "");
-   const attachCommand = `ATTACH OR REPLACE 'ducklake:postgres:${escapedPgConnString}' AS ${quoteIdentifier(dbName, "duckdb")} (${attachClauses});`;
-   logger.debug(
-      `Attaching DuckLake database using command: ${redactSecrets(attachCommand, "operator")}`,
-   );
-   // A create (the admin API's, the only caller with first-attach settings)
-   // that lost is not tried again: the retry would open the other creator's
-   // catalog, with that creator's settings and data path, and the create
-   // would report it as its own. It fails, and the caller answers that the
-   // catalog exists.
+   const attachWith = async (formatClause: string): Promise<void> => {
+      const attachCommand = `ATTACH OR REPLACE 'ducklake:postgres:${escapedPgConnString}' AS ${quoteIdentifier(dbName, "duckdb")} (${attachClauses}${formatClause});`;
+      logger.debug(
+         `Attaching DuckLake database using command: ${redactSecrets(attachCommand, "operator")}`,
+      );
+      await connection.runSQL(attachCommand);
+   };
+   // Only an attach that can create the catalog names a format: a read-write
+   // one with a data path, of a catalog the preflight did not find.
+   const mayCreate =
+      !options.readOnly && dataPath !== undefined && preflight !== "present";
+   // A create: the admin API's, the only caller with first-attach settings.
+   // Two attaches that both create one new catalog no longer race: DuckLake
+   // (duckdb/ducklake#1595, in DuckDB 2.0's) opens the catalog the first one
+   // made. The admin create serializes its creates so it never reports that
+   // one as its own (catalog_admin.ts).
    const creating =
       options.encrypted !== undefined ||
       options.dataInliningRowLimit !== undefined;
    try {
-      await runDuckLakeAttach(
-         connection,
-         dbName,
-         attachCommand,
-         creating ? 1 : DUCKLAKE_INIT_RACE_ATTEMPTS,
-      );
+      if (mayCreate) {
+         await attachWith(newCatalogFormatClause()).catch((error: unknown) => {
+            // The catalog exists after all (another server just made it, or
+            // the preflight could not read it): attach it at its own format.
+            if (!isCatalogFormatMismatch(error)) throw error;
+            return attachWith("");
+         });
+      } else {
+         await attachWith("");
+      }
       options.onAttached?.();
       // A cap that cannot be set leaves DuckDB's own pool, as before it was
       // capped: logged, never a failed attach.
@@ -782,15 +748,13 @@ async function attachDuckLakeWithMode(
          await applyDuckLakeTargetFileSize(connection, dbName);
       }
    } catch (error) {
-      // Skipped only when the alias really is attached. A catalog create that
-      // lost a race also says "already exists", and skipping that one left
-      // nothing attached: the build's next statement failed with "Schema with
-      // name <alias> does not exist".
+      // Skipped only when the alias really is attached: an attach that says
+      // "already exists" and attached nothing would fail the build's next
+      // statement with "Schema with name <alias> does not exist".
       if (
          error instanceof Error &&
          (error.message.includes("already exists") ||
             error.message.includes("already attached")) &&
-         !isDuckLakeInitRace(error) &&
          (await isAliasAttached(connection, dbName))
       ) {
          logger.info(
@@ -1060,6 +1024,25 @@ export function dataPathClauses(
       return `DATA_PATH '${escapeSQL(dataPath)}', OVERRIDE_DATA_PATH true`;
    }
    return readOnly ? "" : "CREATE_IF_NOT_EXISTS false";
+}
+
+/**
+ * The format a catalog this attach creates is written in
+ * (`ducklake.newCatalogFormat`). An option of the one ATTACH and not DuckLake's
+ * global `ducklake_default_version`, which would also reach an ATTACH in a
+ * connection's own SQL. On a catalog that exists it is an assertion: DuckLake
+ * refuses one of another format ({@link isCatalogFormatMismatch}) and changes
+ * nothing.
+ */
+function newCatalogFormatClause(): string {
+   return `, DUCKLAKE_VERSION '${settings.get("ducklake.newCatalogFormat")}'`;
+}
+
+/** Whether DuckLake refused an ATTACH because the catalog exists in another format than it named. */
+function isCatalogFormatMismatch(error: unknown): boolean {
+   return /DuckLake catalog version mismatch|DuckLake catalog version is '[^']*', which is newer than the requested version/.test(
+      error instanceof Error ? error.message : String(error),
+   );
 }
 
 /**

@@ -135,6 +135,9 @@ export type ErrorReason =
    | "CONNECTION_FAILED"
    // 424: the database rejected the connection's credentials.
    | "CONNECTION_AUTH_FAILED"
+   // 424: a connection's stored secret could not be decrypted with the
+   // configured store secrets keys.
+   | "CONNECTION_SECRET_UNREADABLE"
    // 424: the model names a connection the environment does not have.
    | "CONNECTION_NOT_FOUND"
    // 400: the request crashed its connection's database engine; resending it
@@ -2097,8 +2100,8 @@ const DUCKDB_REPLACING_MESSAGE =
 
 /**
  * A connection's DuckDB instance was invalidated by an internal error and
- * cannot be closed safely (it attached a catalog, a connection on it failed to
- * disconnect, its own close failed, or a call on it never ends), so only a
+ * cannot be closed safely (a connection on it failed to disconnect, its own
+ * close failed, or a call on it never ends), so only a
  * restart reopens it. A 503 though a connection error: the fault is this pod's
  * own, so a router reruns the query on another replica.
  */
@@ -2288,12 +2291,34 @@ export class StorageCatalogNotFoundError extends Error {
  * not the query and not a retry.
  */
 export class ConnectionAuthError extends Error {
-   get kind(): "connection_auth" {
+   get kind(): "connection_auth" | "connection_secret_unreadable" {
       return "connection_auth";
    }
 
    constructor(message: string) {
       super(message);
+   }
+}
+
+/**
+ * A connection (or storage destination) whose stored secret this server
+ * cannot decrypt: no key set, the wrong key, or a value sealed for another
+ * row or field. Only that connection fails; its packages report it in
+ * `loadErrors`. 424 with `reason: CONNECTION_SECRET_UNREADABLE`, since the
+ * fix is configuration. A ConnectionAuthError, so every path that reads a
+ * rejected login as configuration reads this one so too. The message names
+ * the connection, the field and the setting, never the value.
+ */
+export class ConnectionSecretUnreadableError extends ConnectionAuthError {
+   override get kind(): "connection_secret_unreadable" {
+      return "connection_secret_unreadable";
+   }
+
+   constructor(connectionName: string, field: string) {
+      super(
+         `Connection "${connectionName}": its stored secret (${field}) could not be decrypted with store.secretsKey (PUBLISHER_STORE_SECRETS_KEY) or store.secretsKeyPrevious (PUBLISHER_STORE_SECRETS_KEY_PREVIOUS). Set the key it was encrypted with, or write the connection's secret again.`,
+      );
+      this.name = "ConnectionSecretUnreadableError";
    }
 }
 
@@ -2422,14 +2447,51 @@ export class UnsupportedCatalogFormatError extends Error {
    }
 }
 
+/**
+ * DuckLake's refusal to write something its catalog's format does not hold (a
+ * type 1.1 added, into a 1.0 catalog), as a 422 in Publisher's words, or
+ * undefined for any other error. DuckLake's own advice is to migrate the
+ * catalog at the attach, which Publisher never does: a server on an older
+ * DuckDB could no longer open it. Read of every failed build's message, which
+ * can quote a file's content at any length: the middle is bounded, so the
+ * match takes time in proportion to it.
+ */
+export function catalogFormatRefusal(
+   error: unknown,
+): UnsupportedCatalogFormatError | undefined {
+   const said =
+      /DuckLake (\d+\.\d+) does not support (.{1,1000}?) - attach with AUTOMATIC_MIGRATION/s.exec(
+         error instanceof Error ? error.message : String(error),
+      );
+   if (!said) return undefined;
+   const [, format, what] = said;
+   const type = /^the (.+) type$/.exec(what)?.[1];
+   return new UnsupportedCatalogFormatError(
+      `The DuckLake catalog is format ${format}, which does not support ${what}, so nothing was written. ` +
+         (type ? `Cast the ${type} column to a type the catalog holds. ` : "") +
+         "An existing catalog keeps its format: `ducklake.newCatalogFormat` sets that of a new one only.",
+   );
+}
+
 export class ModelCompilationError extends Error {
    get kind(): "model_compilation" {
       return "model_compilation";
    }
 
+   /**
+    * The compiler's diagnostics, when the error it wraps has them: they say
+    * which failures were of a read and which of the model's text.
+    */
+   declare readonly problems?: readonly { code?: string; message?: string }[];
+
    // Any message-bearing object, so callers can add context and keep the 424.
    constructor(error: { message: string }) {
       super(error.message);
+      const { problems } = error as { problems?: unknown };
+      if (Array.isArray(problems)) {
+         // Not enumerable: a log line or a body never prints them.
+         Object.defineProperty(this, "problems", { value: problems });
+      }
    }
 }
 
@@ -4323,6 +4385,7 @@ interface ErrorByKind {
    storage_destination_not_found: StorageDestinationNotFoundError;
    storage_catalog_not_found: StorageCatalogNotFoundError;
    connection_auth: ConnectionAuthError;
+   connection_secret_unreadable: ConnectionSecretUnreadableError;
    connection_setup_crashed: ConnectionSetupCrashedError;
    storage_access_denied: StorageAccessDeniedError;
    stored_data_missing: StoredDataMissingError;
@@ -4465,6 +4528,7 @@ const ERROR_CLASSES: {
    storage_destination_not_found: StorageDestinationNotFoundError,
    storage_catalog_not_found: StorageCatalogNotFoundError,
    connection_auth: ConnectionAuthError,
+   connection_secret_unreadable: ConnectionSecretUnreadableError,
    connection_setup_crashed: ConnectionSetupCrashedError,
    storage_access_denied: StorageAccessDeniedError,
    stored_data_missing: StoredDataMissingError,
@@ -5301,6 +5365,25 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          log: "Connection credentials rejected",
       },
    },
+   // The message names the connection, the field and the settings, never
+   // the value, so it is the answer. warn: the operator's keys to fix.
+   connection_secret_unreadable: {
+      retry: "none",
+      scope: "all",
+      status: 424,
+      reason: "CONNECTION_SECRET_UNREADABLE",
+      log: { summary: "Connection secret unreadable", level: "warn" },
+      mcp: {
+         advice: "fixed",
+         message: (error, { identifier }) =>
+            `${error.message} The query for ${identifier} never ran.`,
+         suggestions: [
+            "The query and the model are fine. Do not rewrite them, and do not retry: it fails the same way until the server's store secrets key is fixed.",
+            "Report that the server cannot decrypt this connection's stored secret: the operator sets the key it was encrypted with, or writes the connection's secret again.",
+         ],
+         log: "Connection secret unreadable",
+      },
+   },
    // The message is fixed and names the connection and the error class only; the retry and restart rule is on ConnectionSetupCrashedError.
    connection_setup_crashed: {
       retry: "none",
@@ -5626,7 +5709,10 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    },
    source_refused: {
       retry: (error) =>
-         error.finding.code === "load-table-unbuilt" ? "same_target" : "none",
+         error.finding.code === "load-table-unbuilt" ||
+         error.finding.code === "load-check-incomplete"
+            ? "same_target"
+            : "none",
       scope: "all",
       status: 409,
       reason: "SOURCE_REFUSED",
@@ -5648,6 +5734,18 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
                      : error.finding.code === "load-table-expired"
                        ? "The extract's bound build is past its freshness bound. It answers again once a newer build of the extract is bound; a retry before that fails the same way."
                        : "The extract was refused when the package loaded; the message says why, and it answers once the package or its origin is fixed.",
+               ];
+            }
+            if (error.finding.code === "load-check-incomplete") {
+               return [
+                  "The query is fine. Do not rewrite it: a file this source reads has not been checked since the version was loaded.",
+                  "Retry in a few seconds: Publisher checks it in the background, and again until it can. The rest of the package still answers.",
+               ];
+            }
+            if (error.finding.code === "load-sql-refused") {
+               return [
+                  "The query is fine. Do not rewrite it, and do not retry it: DuckDB refuses the SQL the model itself holds in `.sql()`.",
+                  "The package's author changes that SQL and publishes a new version. The rest of the package still answers.",
                ];
             }
             const hostManifest = HOST_MANIFEST_SUGGESTIONS[error.finding.code];

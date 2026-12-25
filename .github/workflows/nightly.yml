@@ -39,8 +39,8 @@
 #                                           one REST query and one MCP call
 #                                           (#1897 item 3): not written yet
 #
-# Turning one on is setting its variable; no change to this file. The runner
-# the load test and the soak need is the maintainer's decision (#2903).
+# Turning one on is setting its variable; no change to this file. The load test
+# and the soak run on Credible's on-demand runners (load-test.yml).
 
 name: nightly
 

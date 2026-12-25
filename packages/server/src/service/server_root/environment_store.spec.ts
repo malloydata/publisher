@@ -3501,122 +3501,153 @@ describe("EnvironmentStore embeddings cleanup wiring", () => {
    });
 });
 
-describe("EnvironmentStore deletes a package's row and retrieval's rows together", () => {
-   const serverRootPath = path.join(TEMP_DIR_PATH, "purge-order-tests");
-   const FAKE_TX = {
-      run: async () => {},
-      all: async () => [],
-      get: async () => null,
-   };
+// A package with no row may still have a failed first publish recorded, which
+// its delete removes the same way.
+describe.each([
+   { what: "a package's row", hasRow: true },
+   { what: "a failed first publish's row", hasRow: false },
+])(
+   "EnvironmentStore deletes $what and retrieval's rows together",
+   ({ hasRow }) => {
+      const serverRootPath = path.join(TEMP_DIR_PATH, "purge-order-tests");
+      const FAKE_TX = {
+         run: async () => {},
+         all: async () => [],
+         get: async () => null,
+      };
 
-   /** A store whose repository holds one package, and records what runs in what order. */
-   function storeWithPackage(
-      events: string[],
-      deletePackage: (
-         id: string,
-         within?: (tx: never) => Promise<void>,
-      ) => Promise<string[]>,
-      purge: (tx?: unknown) => Promise<void>,
-      catalogIsEmbedded = true,
-   ): EnvironmentStore {
-      const repository = emptyRepository({
-         getEnvironmentByName: async () => ({ id: "env-id", name: "e" }),
-         getPackageByName: async () => ({ id: "pkg-id", name: "p" }),
-         deletePackage,
-      });
-      const store = startedStore(
-         new EnvironmentStore(serverRootPath, {
-            storageManager: stubStorageManager({
-               getRepository: () => repository,
-               getDuckDbConnection: () => ({}),
-               catalogIsEmbedded: () => catalogIsEmbedded,
+      // The version ids a delete answers: a package with no row has none.
+      const deletedVersions = hasRow ? ["v1"] : [];
+
+      /** A store whose repository holds the one row, and records what runs in what order. */
+      function storeWithPackage(
+         events: string[],
+         deletePackage: (
+            id: string,
+            within?: (tx: never) => Promise<void>,
+         ) => Promise<string[]>,
+         purge: (tx?: unknown) => Promise<void>,
+         catalogIsEmbedded = true,
+      ): EnvironmentStore {
+         const repository = emptyRepository({
+            getEnvironmentByName: async () => ({ id: "env-id", name: "e" }),
+            getPackageByName: async () =>
+               hasRow ? { id: "pkg-id", name: "p" } : null,
+            ...(hasRow
+               ? { deletePackage }
+               : {
+                    deleteFailedFirstPublish: async (
+                       _environmentId: string,
+                       packageName: string,
+                       within?: (tx: never) => Promise<void>,
+                    ) => {
+                       await deletePackage(packageName, within);
+                    },
+                 }),
+         });
+         const store = startedStore(
+            new EnvironmentStore(serverRootPath, {
+               storageManager: stubStorageManager({
+                  getRepository: () => repository,
+                  getDuckDbConnection: () => ({}),
+                  catalogIsEmbedded: () => catalogIsEmbedded,
+               }),
             }),
-         }),
-      );
-      store.setPackageDeletedHook(async (_env, _pkg, tx) => {
-         events.push(tx ? "purge in the row's transaction" : "purge alone");
-         await purge(tx);
+         );
+         store.setPackageDeletedHook(async (_env, _pkg, tx) => {
+            events.push(tx ? "purge in the row's transaction" : "purge alone");
+            await purge(tx);
+         });
+         return store;
+      }
+
+      beforeEach(() => {
+         mkdirSync(serverRootPath, { recursive: true });
       });
-      return store;
-   }
+      afterEach(() => {
+         rmSync(serverRootPath, { recursive: true, force: true });
+      });
 
-   beforeEach(() => {
-      mkdirSync(serverRootPath, { recursive: true });
-   });
-   afterEach(() => {
-      rmSync(serverRootPath, { recursive: true, force: true });
-   });
+      it("does not run the purge when the package row's delete fails", async () => {
+         const events: string[] = [];
+         const store = storeWithPackage(
+            events,
+            async () => {
+               events.push("row delete fails");
+               throw new Error("row delete failed");
+            },
+            async () => {},
+         );
+         await store.finishedInitialization;
+         await expect(
+            store.deletePackageFromDatabase("e", "p"),
+         ).rejects.toThrow("row delete failed");
+         // The purge was never started, alone or on a transaction that held the row.
+         expect(events).toEqual(["row delete fails"]);
+      });
 
-   it("does not run the purge when the package row's delete fails", async () => {
-      const events: string[] = [];
-      const store = storeWithPackage(
-         events,
-         async () => {
-            events.push("row delete fails");
-            throw new Error("row delete failed");
-         },
-         async () => {},
-      );
-      await store.finishedInitialization;
-      await expect(store.deletePackageFromDatabase("e", "p")).rejects.toThrow(
-         "row delete failed",
-      );
-      // The purge was never started, alone or on a transaction that held the row.
-      expect(events).toEqual(["row delete fails"]);
-   });
+      it("hands the purge to the transaction that deletes the row, and awaits both", async () => {
+         const events: string[] = [];
+         const store = storeWithPackage(
+            events,
+            async (_id, within) => {
+               await within?.(FAKE_TX as never);
+               events.push("row deleted");
+               return ["v1"];
+            },
+            async () => {},
+         );
+         await store.finishedInitialization;
+         expect(await store.deletePackageFromDatabase("e", "p")).toEqual(
+            deletedVersions,
+         );
+         expect(events).toEqual([
+            "purge in the row's transaction",
+            "row deleted",
+         ]);
+      });
 
-   it("hands the purge to the transaction that deletes the row, and awaits both", async () => {
-      const events: string[] = [];
-      const store = storeWithPackage(
-         events,
-         async (_id, within) => {
-            await within?.(FAKE_TX as never);
-            events.push("row deleted");
-            return ["v1"];
-         },
-         async () => {},
-      );
-      await store.finishedInitialization;
-      expect(await store.deletePackageFromDatabase("e", "p")).toEqual(["v1"]);
-      expect(events).toEqual(["purge in the row's transaction", "row deleted"]);
-   });
+      it("on a Postgres catalog, purges publisher.db apart and then deletes the row on its own", async () => {
+         const events: string[] = [];
+         const store = storeWithPackage(
+            events,
+            async (_id, within) => {
+               // No transaction of the catalog's can hold retrieval's rows.
+               expect(within).toBeUndefined();
+               events.push("row deleted");
+               return ["v1"];
+            },
+            async () => {},
+            false,
+         );
+         await store.finishedInitialization;
+         expect(await store.deletePackageFromDatabase("e", "p")).toEqual(
+            deletedVersions,
+         );
+         expect(events).toEqual(["purge alone", "row deleted"]);
+      });
 
-   it("on a Postgres catalog, purges publisher.db apart and then deletes the row on its own", async () => {
-      const events: string[] = [];
-      const store = storeWithPackage(
-         events,
-         async (_id, within) => {
-            // No transaction of the catalog's can hold retrieval's rows.
-            expect(within).toBeUndefined();
-            events.push("row deleted");
-            return ["v1"];
-         },
-         async () => {},
-         false,
-      );
-      await store.finishedInitialization;
-      expect(await store.deletePackageFromDatabase("e", "p")).toEqual(["v1"]);
-      expect(events).toEqual(["purge alone", "row deleted"]);
-   });
-
-   it("a purge that fails is counted and logged, and the delete still goes through", async () => {
-      const events: string[] = [];
-      let attempts = 0;
-      const store = storeWithPackage(
-         events,
-         async (_id, within) => {
-            attempts++;
-            await within?.(FAKE_TX as never);
-            return ["v1"];
-         },
-         async () => {
-            throw new Error("purge failed");
-         },
-      );
-      await store.finishedInitialization;
-      expect(await store.deletePackageFromDatabase("e", "p")).toEqual(["v1"]);
-      // Once with the purge (it threw, rolling the delete back), once without.
-      expect(attempts).toBe(2);
-      expect(events).toEqual(["purge in the row's transaction"]);
-   });
-});
+      it("a purge that fails is counted and logged, and the delete still goes through", async () => {
+         const events: string[] = [];
+         let attempts = 0;
+         const store = storeWithPackage(
+            events,
+            async (_id, within) => {
+               attempts++;
+               await within?.(FAKE_TX as never);
+               return ["v1"];
+            },
+            async () => {
+               throw new Error("purge failed");
+            },
+         );
+         await store.finishedInitialization;
+         expect(await store.deletePackageFromDatabase("e", "p")).toEqual(
+            deletedVersions,
+         );
+         // Once with the purge (it threw, rolling the delete back), once without.
+         expect(attempts).toBe(2);
+         expect(events).toEqual(["purge in the row's transaction"]);
+      });
+   },
+);

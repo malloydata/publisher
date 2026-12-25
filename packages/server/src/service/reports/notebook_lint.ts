@@ -419,7 +419,7 @@ export function lintNotebookText(
          add(
             token.line,
             "report-block-opener-spacing",
-            `\`${quoted(line)}\` has no space after the route, so Malloy drops the note. Did you mean \`#(markdown) ${quoted(line).slice(11)}\`?${placement("#", token.line)}`,
+            `\`${quoted(line)}\` has no space after the route, so Malloy drops the note. ${attachedFix("#(doc)")}${placement("#", token.line)}`,
          );
       } else if (
          /^#\(?markdown\)?(?=[ \t]|$)/i.test(line) &&
@@ -428,11 +428,16 @@ export function lintNotebookText(
          add(
             token.line,
             "report-markdown-opener",
-            `\`${quoted(line)}\` is not on the \`(markdown)\` route, so it is not shown as prose. Did you mean \`#(markdown)\`?${placement("#", token.line)}`,
+            `\`${quoted(line)}\` is not on the \`(markdown)\` route, so it is not shown as prose. ${attachedFix("#(doc)")}${placement("#", token.line)}`,
          );
       } else if (isMarkdownNote(line) && !leadingNoteLines.has(token.line)) {
          add(token.line, "report-markdown-nested", nestedMarkdownMessage(line));
       }
+   }
+
+   /** What to write for a `(markdown)` slip attached to a statement, where the route is never read. */
+   function attachedFix(doc: "#(doc)" | "#|(doc)"): string {
+      return `Fix: to describe a source, a query or a given, write \`${doc}\` in its place, with a space or a new line after it; for prose the ${page} shows, ${tileEntryFix("name")}, with the text as its body.`;
    }
 
    function closedEarly(strayLine: number): string {
@@ -479,7 +484,7 @@ export function lintNotebookText(
             const asTile =
                dashboardTile && (glueRoute !== '"' || belowTag(line));
             const fix = !asTile
-               ? `write \`${sigil}|${description ? '"' : "(markdown)"}\` and put \`${after}\` on the line below it`
+               ? `write \`${sigil}|${description ? '"' : "(doc)"}\` and put \`${after}\` on the line below it`
                : TEXT_BLOCK_NAME.test(after)
                  ? `put a space after the route, as in \`##|(markdown) ${after}\`, and list \`"${after}" { kind="text" }\` in \`tiles\``
                  : tileBlockFix("name", after);
@@ -531,7 +536,7 @@ export function lintNotebookText(
             add(
                line,
                "report-markdown-opener",
-               `\`${opener.trim()}\` opens a block that is not on the \`(markdown)\` route, so its body is not ${sigil === "#" ? "the statement's prose" : "a text tile"}. ${dashboardTile ? `Fix: ${tileEntryFix("name")}.` : `Did you mean \`${sigil}|(markdown)\`?${placement(sigil, line)}`}`,
+               `\`${opener.trim()}\` opens a block that is not on the \`(markdown)\` route, so its body is not ${sigil === "#" ? "the statement's prose" : "a text tile"}. ${dashboardTile ? `Fix: ${tileEntryFix("name")}.` : `${attachedFix("#|(doc)")}${placement(sigil, line)}`}`,
             );
          }
          let j = i + 1;

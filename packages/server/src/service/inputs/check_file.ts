@@ -5,9 +5,8 @@
  * A declared contract's check file (docs/inputs.md, §4): one
  * `source: chk_<n> is <conn>.table('<handle>')::<T_n>` per declared input
  * (the handle, not an environment binding's target), each `T_n` written by the served copy's type generator
- * (`typeDeclaration`, which emits a `sql native` column quoted). Written on
- * the main thread, which may read materialization's entry, and compiled once
- * by the package-load worker against the live schemas.
+ * (`typeDeclaration`, which emits a `sql native` column quoted). Compiled
+ * once per check, against the live schemas the check read.
  */
 
 import { identifier, stringLiteral } from "../core/malloy_text";

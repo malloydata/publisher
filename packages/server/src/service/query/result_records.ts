@@ -23,13 +23,21 @@ import type { Result } from "@malloydata/malloy";
  * carry the keys.
  */
 export function fillDeclaredRecordKeys(result: Result): void {
-   const structs = result._queryResult?.structs as unknown as
-      | ResultType[]
-      | undefined;
-   const root = structs?.[structs.length - 1];
+   const root = resultRoot(result);
    if (root?.fields === undefined) return;
    const rows: unknown[] = result.data.rawData;
    for (const row of rows) fillFields(row, root.fields, false);
+}
+
+/**
+ * The compiled type of a result's rows, or undefined when Malloy's internal
+ * result shape is not the one read here.
+ */
+export function resultRoot(result: Result): ResultType | undefined {
+   const structs = result._queryResult?.structs as unknown as
+      | ResultType[]
+      | undefined;
+   return structs?.[structs.length - 1];
 }
 
 /** A result field or element type, as much of Malloy's definition as this reads. */

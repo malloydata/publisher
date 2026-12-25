@@ -118,6 +118,7 @@ import {
    flushDuckDBAllocator,
    openSqueezeTargets,
    releaseDuckDBMemory,
+   startPeriodicDuckDBFlush,
 } from "../service/duckdb/duckdb_memory_release";
 import {
    backgroundWorkInFlight,
@@ -126,10 +127,15 @@ import {
 } from "../service/core/background_work";
 import { locks } from "../service/locks";
 import {
+   currentPackageLoadPool,
+   getPackageLoadPool,
+} from "../service/package/load/package_load_pool";
+import {
    inFlightProbe,
    PackageMemoryGovernor,
 } from "../service/package/package_memory_governor";
 import { ResourceSampler } from "../service/server_root/resource_sampler";
+import { RootDiskSampler } from "../storage/root_disk_metrics";
 import { ThemeStore } from "../service/server_root/theme_store";
 import { createAdminApp, resolveAdminAllowedHosts } from "../routes/admin";
 import {
@@ -337,7 +343,9 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
 
    // Advisory only: warns when --max-old-space-size looks low for the default
    // row/byte caps, so operators check that before chasing OOMKills.
-   checkHeapConfiguration();
+   checkHeapConfiguration({
+      loadWorkerHeapUsedBytes: () => getPackageLoadPool().workerHeapUsedBytes(),
+   });
    const environmentStore = new EnvironmentStore(SERVER_ROOT);
    const ADMIN_CATALOGS = ADMIN_CATALOG_CONFIG
       ? new CatalogAdmin(ADMIN_CATALOG_CONFIG, environmentStore)
@@ -471,6 +479,8 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    const memoryGovernor = memoryGovernorConfig
       ? new PackageMemoryGovernor(memoryGovernorConfig, undefined, {
            duckdbInstances: openDuckDBInstancesByOwner,
+           loadWorkerHeapUsed: () =>
+              getPackageLoadPool().lastWorkerHeapUsedBytes,
         })
       : null;
    memoryGovernor?.start();
@@ -485,7 +495,14 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    );
    resourceSampler.start();
    onShutdownBegin(() => resourceSampler.stop());
+   // Only Linux builds of DuckDB have an allocator to flush.
+   if (process.platform === "linux") {
+      onShutdownBegin(startPeriodicDuckDBFlush());
+   }
    environmentStore.setResourceSampler(resourceSampler);
+   // Not stopped when a shutdown begins: scrapes go on through the drain, and
+   // its unref'd timer holds no exit.
+   new RootDiskSampler(SERVER_ROOT).start();
    setMemoryStuckProbe(memoryGovernor ? () => memoryGovernor.isStuck() : null);
    setCatalogReachableProbe(() =>
       environmentStore.storageManager.catalogReachable(),
@@ -537,11 +554,13 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
          settings.get("materialization.resumeOnBoot") && !simulationActive(),
    });
    // Under pressure the governor gives memory back before its refusals have
-   // to hold: flush, squeeze idle DuckDB instances, and, when it lasts,
+   // to hold: stop idle load workers, flush, squeeze idle DuckDB instances, and, when it lasts,
    // unload an idle version no statement or build holds.
    memoryGovernor?.setReleaser(({ unload }) =>
       releaseDuckDBMemory(
          {
+            stopIdleLoadWorkers: async () =>
+               (await currentPackageLoadPool()?.stopIdleWorkers()) ?? 0,
             flush: flushDuckDBAllocator,
             squeezeTargets: openSqueezeTargets,
             unloadCandidates: () => environmentStore.versionUnloadCandidates(),
@@ -738,12 +757,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
 
    // Constructed eagerly so a misconfigured PACKAGE_LOAD_WORKERS (e.g. 0) fails
    // the boot rather than the first package load, possibly hours later.
-   {
-      const { getPackageLoadPool } = await import(
-         "../service/package/load/package_load_pool"
-      );
-      getPackageLoadPool();
-   }
+   getPackageLoadPool();
 
    // The admin API (admin-api-doc.yaml): the DuckLake catalogs in the configured
    // catalog database, and controls of this process an operator uses.

@@ -22,7 +22,6 @@ describe("a job's capture readings", () => {
             failures: new Map(),
             digestsRead: new Map([["wh", "digest-a"]]),
             tables: [table],
-            fresh: false,
             current: true,
          },
       );
@@ -39,7 +38,6 @@ describe("a job's capture readings", () => {
             failures: new Map([[key, { transient: true }]]),
             digestsRead: new Map([["wh", "digest-a"]]),
             tables: [table],
-            fresh: false,
             current: true,
          },
       );

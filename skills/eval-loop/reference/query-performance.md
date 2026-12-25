@@ -167,7 +167,7 @@ Three are forms of "slow", and each is read only by what its row names.
 | `freshness_hours` | 24 | How old a domain's stored data may be (`max_staleness_hours` is its older name) |
 | `max_build_ms_per_day` | 1 hour | Warehouse time a day may spend building tables. A limit, never netted against time saved |
 | `max_usd_per_day` | unset | The most an option may cost a day |
-| `serving` | `lake` | Where stored tables live: `lake` or `warehouse` (below) |
+| `serving` | `lake` | Where stored tables live: `lake`, `warehouse` or `either` (below) |
 | `objective` | `targets` | What `simulate` picks: the cheapest option that meets every target. `latency`: the lowest share of runs over `slow_query_ms`, then the p95, then the p50. Also `weighted_ms` and `p95_ms` |
 | `latency_band`, `min_delta_ms` | 0.2, 30 ms | How far a query's time must move to count as faster or slower: by more than both, and by more than its measured noise when it ran live (`latency-concepts.md`, "The keep rule"). The band is a share of the old time, at most 1. 100 ms suits a warehouse |
 | `min_table_gain` | 0.2 | How much worse the objective must be without a table for it to earn its place in `fastest`. Its own number: widening `latency_band` does not change it |
@@ -219,8 +219,9 @@ option's result per domain is in `domains.csv`, which `R options` stores as
 `domain_result` (`latency-data.md`).
 
 `serving` is the owner's rule, not a tuning knob: `lake` (the default) builds
-only `#(extract)` copies; `warehouse` keeps every table in the source's
-warehouse; the older `table_storage` also allows `either`. Setting both to
+only `#(extract)` copies, in the managed lake; `warehouse` builds only
+`#(materialize)` and `#(rollup)` tables, in the owner's warehouse; `either`
+allows both. `table_storage` is its older name, and setting the two to
 different places is refused. `simulate` prices a table read where it will
 live.
 
@@ -339,10 +340,9 @@ Read-time defaults (`costmodel.py` gives the basis of each):
 | Default | Value |
 |---|---|
 | `table_read_ms` | 40 ms, a warm read (the first read after a build, about 300 ms, is not modelled) |
-| `stored_distinct_rows_per_second` | 5,000,000, a conservative lower bound |
-| `stored_scan_rows_per_second` | 64,000,000 |
+| `stored_scan_rows_per_second`, `stored_distinct_rows_per_second` | none: a copy over `small_table_rows` has no forecast until this target's speed is measured |
 
-Replace them with what this target's own confirm replay measures: Publisher
+Set them from what this target's own confirm replay measures: Publisher
 records each build's bytes (`queryCostBytes`) and time (`buildDurationMs`),
 and `--check` then `--calibrate` feeds them back.
 
@@ -357,8 +357,13 @@ built candidate: which table answered each query, and the time. Correct a
 wrong coverage or `table_read_ms` before the next simulation. `--against` and
 `--calibrate` refuse a replay made under simulated materialization.
 
-`simulate` cannot propose the tables of a change to the model's shape. Write
-them in a JSON list (`--tables`), each `{name, kind, source, rows}` plus
+`simulate` cannot propose the tables of a change to the model's shape. It
+reports the evidence for one: each key two or more slow queries on a source
+share, by counting it distinct or by grouping by it first and then summarizing
+(`shared_keys` in options.json, and `beyond_fastest` when one covers more of
+the slow runs than `fastest` speeds up). An agent writes the source
+(`../workflows/improve-latency.md`, "A new source for a shared key"), then its
+tables in a JSON list (`--tables`), each `{name, kind, source, rows}` plus
 `answers` (the qids the change rewrote to read this table), `requires` (the
 tables it is built on), and `build_ms` and `build_bytes` (one build's cost).
 Such a table is shown as its own option, never picked unless

@@ -41,6 +41,7 @@
  * Pure, but for {@link indexReachesYielding}'s yields.
  */
 
+import { overlayKey } from "../../core/overlay_key";
 import { parseSourceID } from "../../core/source_identity";
 import type { ModelDef } from "@malloydata/malloy";
 import path from "path";
@@ -484,12 +485,12 @@ export function renderIndexes(
       (plan.omittedSources ?? []).map((omission) => omission.sourceID),
    );
    const omittedFiles = new Set(
-      (plan.omittedFiles ?? []).map((omission) => omission.file),
+      (plan.omittedFiles ?? []).map((omission) => overlayKey(omission.file)),
    );
    const lost = (sourceID: string): boolean => {
       if (omitted.has(sourceID)) return true;
       const url = parseSourceID(sourceID)?.url;
-      return url !== undefined && omittedFiles.has(url);
+      return url !== undefined && omittedFiles.has(overlayKey(url));
    };
    const indexes = entries.map(({ dimension, reach }) => {
       const rendered = renderReach(reach, plan, inputs, lost);

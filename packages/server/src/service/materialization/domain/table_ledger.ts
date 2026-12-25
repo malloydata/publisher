@@ -151,6 +151,18 @@ export function isExtractGeneration(
 }
 
 /**
+ * Whether a later release's ingest filled the table a manifest entry or a
+ * recorded write names: its `dlt` says so, a field this release never writes
+ * and keeps as stored. No reclaim drops one, since its rows may exist
+ * nowhere else.
+ */
+export function isIngestedTable(
+   entry: Pick<ManifestEntry, "physicalTableName">,
+): boolean {
+   return ((entry as { dlt?: unknown }).dlt ?? null) !== null;
+}
+
+/**
  * Whether a reclaim keeps an extract's generation without asking
  * {@link dropVerdict}: every reclaim but the two that decide generations
  * (`decidesGenerations`), an archived or deleted version's own and a

@@ -22,9 +22,10 @@ type Handle = {
 };
 
 /**
- * Hold a connection down for good by a real death: its file-backed instance
- * attached a catalog and a fatal error invalidated it, so DuckDB abandons the
- * instance and the file stays refused until a restart. `scope` is the
+ * Hold a connection down for good by a death: a fatal error invalidates its
+ * file-backed instance and its handle fails to disconnect, so the instance's
+ * native state is unknown, Publisher abandons it, and the file stays refused
+ * until a restart. `scope` is the
  * isolation scope the connection opens in (none: built outside any scope);
  * `name` is its connection name.
  */
@@ -55,7 +56,11 @@ export async function holdDownConnection(
    const dead = DuckDBConnection.activeDBs[shareKey];
    const handle = (connection as unknown as { connection: Handle }).connection;
    const run = handle.run.bind(handle);
-   await connection.runSQL("ATTACH ':memory:' AS x");
+   // A handle that fails to disconnect leaves its dead instance's native state unknown, so it is abandoned.
+   const disconnect = handle.disconnectSync.bind(handle);
+   handle.disconnectSync = () => {
+      throw new Error("disconnect failed");
+   };
    await kill(connection);
    expect(await deadInstanceClosed(dead)).toBe("abandoned");
    return {
@@ -64,7 +69,7 @@ export async function holdDownConnection(
       /** No real invalidation happened, so the abandoned instance can be freed. */
       release() {
          handle.run = run;
-         handle.disconnectSync();
+         disconnect();
          dead.instance.closeSync();
       },
    };

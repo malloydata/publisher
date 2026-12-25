@@ -35,6 +35,7 @@ import { createDuckDBRepository } from "../../src/storage/duckdb/DuckDBRepositor
 import { initializeSchema } from "../../src/storage/duckdb/schema";
 import { resetInstrumentsForTesting } from "../../src/telemetry";
 import { freshLoadPool } from "../../src/test_helpers/conformance/package_runner";
+import { inputChecksSettled } from "../../src/test_helpers/input_checks";
 import { withNativeSchema } from "../../src/test_helpers/host_manifest";
 import {
    startMetricsHarness,
@@ -227,6 +228,8 @@ describe("a rebind that finds its database busy", () => {
          "1.0.0",
          async () => localStore,
       );
+      // Its check follows the bind, and finds the database busy too.
+      await inputChecksSettled(env, PKG, "1.0.0");
       busy = false;
 
       expect(failed).toBe(false);
