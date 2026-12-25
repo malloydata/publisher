@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // Plans a stream, then exits before its range completes and without done.
-import { emit, PROTOCOL, stdioPeer } from "./child_support";
+import { AS_OF, emit, PROTOCOL, stdioPeer } from "./child_support";
 
 const peer = stdioPeer();
 emit(peer, PROTOCOL);
@@ -13,6 +13,6 @@ emit(peer, {
    mode: "replace",
    cursor: null,
    key: null,
-   ranges: [{ range: 0, from: null, to: "2024-01-02T00:00:00Z" }],
+   ranges: [{ range: 0, from: null, to: AS_OF }],
 });
 process.exit(3);

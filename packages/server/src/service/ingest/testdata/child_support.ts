@@ -92,12 +92,15 @@ export const emit = (peer: Peer, event: Record<string, unknown>) =>
 
 export const PROTOCOL = { type: "started", version: 3 };
 
+/** The specs' `asOf`, where a plan that covers the pull ends. */
+export const AS_OF = "2024-06-01T00:00:00Z";
+
 /** The events of a stream pulled whole in one range, as `done` needs of every stream the run asked for. */
 export const wholeStream = (stream: string) => {
    const range = {
       range: 0,
       from: null,
-      to: "2024-01-02T00:00:00Z",
+      to: AS_OF,
    };
    return [
       {

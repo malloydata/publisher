@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // Breaks the protocol in the way its first argument names, then exits.
-import { emit, PROTOCOL, stdioPeer, wholeStream } from "./child_support";
+import { AS_OF, emit, PROTOCOL, stdioPeer, wholeStream } from "./child_support";
 
 const mode = process.argv[2];
 const peer = stdioPeer();
@@ -13,7 +13,7 @@ const planned = (stream: string, extra: Record<string, unknown> = {}) => ({
    mode: "merge",
    cursor: "updated_at",
    key: ["id"],
-   ranges: [{ range: 0, from: null, to: "2024-01-02T00:00:00Z" }],
+   ranges: [{ range: 0, from: null, to: AS_OF }],
    ...extra,
 });
 
@@ -118,7 +118,7 @@ const script: Record<string, () => void> = {
          stream,
          range: 0,
          from: null,
-         to: "2024-01-02T00:00:00Z",
+         to: AS_OF,
          objects: [{ path: `/s/${secret}.parquet`, rows: 1, bytes: 1 }],
       });
       emit(peer, { type: "finished", outcome: "done" });
@@ -157,6 +157,7 @@ const script: Record<string, () => void> = {
       emit(peer, PROTOCOL);
       for (const event of wholeStream(stream)) emit(peer, event);
       emit(peer, { type: "finished", outcome: "done" });
+      emit(peer, { type: "progress" });
       emit(peer, { type: "heartbeat" });
    },
 };

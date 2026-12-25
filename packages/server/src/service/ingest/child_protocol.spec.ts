@@ -727,13 +727,41 @@ describe("RunProgress", () => {
       progress(1_714_521_600).take(plan(1_714_518_000));
    });
 
-   it("refuses a merge with a lower bound when the table has no boundary, and holds no replace to either", () => {
+   it("refuses a merge with a lower bound when the table has no boundary, and a replace with one whatever the boundary", () => {
       expect(() => progress(null).take(plan("2000-01-01T00:00:00Z"))).toThrow(
          PlanViolation,
       );
       progress(null).take(plan(null));
-      progress("2024-05-01T00:00:00Z").take(
-         plan("2024-05-20T00:00:00Z", "replace"),
-      );
+      for (const boundary of [null, "2024-05-01T00:00:00Z"]) {
+         for (const from of ["2024-05-20T00:00:00Z", "2024-05-01T00:00:00Z"]) {
+            expect(() =>
+               progress(boundary).take(plan(from, "replace")),
+            ).toThrow(PlanViolation);
+         }
+         progress(boundary).take(plan(null, "replace"));
+      }
+   });
+
+   it("holds a plan's last range to asOf in whole seconds, in every mode and form of bound", () => {
+      const at = "2024-06-01T00:00:00.987Z";
+      const seconds = Date.parse("2024-06-01T00:00:00Z") / 1000;
+      for (const [mode, asOf, to, sound] of [
+         ["merge", at, "2024-06-01T00:00:00Z", true],
+         ["merge", at, seconds, true],
+         ["merge", "2024-06-01T00:00:00Z", "2024-06-01", true],
+         ["replace", at, "2024-06-01T00:00:00Z", true],
+         ["merge", at, "2024-05-31T23:59:59Z", false],
+         ["merge", at, "2024-06-01T00:00:01Z", false],
+         ["merge", at, seconds - 1, false],
+         ["replace", at, "2024-05-31T23:59:59Z", false],
+      ] as const) {
+         const take = () =>
+            new RunProgress({ asOf, streams: [STREAMS[0]] }).take({
+               ...plan(null, mode),
+               ranges: [{ range: 0, from: null, to }],
+            } as RunEvent);
+         if (sound) take();
+         else expect(take).toThrow(PlanViolation);
+      }
    });
 });

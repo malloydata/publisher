@@ -623,7 +623,7 @@ export class RunProgress {
       this.#boundaries = new Map(
          streams.map((stream) => [stream.name, stream.boundary]),
       );
-      this.#asOf = moment(asOf);
+      this.#asOf = Math.floor(moment(asOf) / 1000) * 1000;
    }
 
    /** Takes the child's next event; throws PlanViolation on a plan that cannot stand, and ChildProtocolViolation on an event the plan does not allow, a `done` with work left included. */
@@ -668,18 +668,22 @@ export class RunProgress {
       }
    }
 
-   /** Whether the ranges are numbered from 0, leave no gap, none ends before it starts or after `asOf`, and a merge leaves none between the table's boundary and its first range, which no later run would ask for. */
+   /** Whether the ranges cover the pull: numbered from 0, with no gap, none ending before it starts, the last ending at `asOf` in whole seconds, and the first with no lower bound, or for a merge one at or before the table's boundary: rows left out are rows no later run asks for. A plan with no ranges has nothing to pull. */
    #sound({
       stream,
       mode,
       ranges,
    }: Extract<RunEvent, { type: "planned" }>): boolean {
-      const from = ranges[0]?.from ?? null;
+      const last = ranges.at(-1);
+      if (last === undefined) return true;
+      const { from } = ranges[0];
       const boundary = this.#boundaries.get(stream) ?? null;
       if (
-         mode === "merge" &&
-         from !== null &&
-         (boundary === null || moment(from) > moment(boundary))
+         moment(last.to) !== this.#asOf ||
+         (from !== null &&
+            (mode === "replace" ||
+               boundary === null ||
+               moment(from) > moment(boundary)))
       ) {
          return false;
       }
@@ -687,8 +691,7 @@ export class RunProgress {
          ({ range, from, to }, i) =>
             range === i &&
             (i === 0 || from === ranges[i - 1].to) &&
-            (from === null || moment(from) <= moment(to)) &&
-            moment(to) <= this.#asOf,
+            (from === null || moment(from) <= moment(to)),
       );
    }
 }

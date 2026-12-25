@@ -4,6 +4,7 @@
 // A well-behaved child: protocol, then planned and range_complete per stream, then done.
 //   bun child_good.ts [--trace=file] [--delay=ms]
 import {
+   AS_OF,
    emit,
    parseArgs,
    PROTOCOL,
@@ -32,7 +33,7 @@ async function run(peer: Peer): Promise<void> {
             {
                range: 0,
                from: null,
-               to: "2024-01-02T00:00:00Z",
+               to: AS_OF,
             },
          ],
          future_field: { ignored: true },
@@ -42,7 +43,7 @@ async function run(peer: Peer): Promise<void> {
          stream: stream.name,
          range: 0,
          from: null,
-         to: "2024-01-02T00:00:00Z",
+         to: AS_OF,
          objects: [
             {
                path: `${input.staging.dir}/${stream.name}-0.parquet`,

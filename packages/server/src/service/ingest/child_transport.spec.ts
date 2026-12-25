@@ -32,7 +32,7 @@ import {
    runChild,
    type ChildOutcome,
 } from "./child_transport";
-import { PROTOCOL, wholeStream } from "./testdata/child_support";
+import { AS_OF, PROTOCOL, wholeStream } from "./testdata/child_support";
 import {
    createRunDirs,
    claimStagedObject,
@@ -109,7 +109,7 @@ const useFixture = (name: string, ...args: string[]) =>
 function inputFor(overrides: Partial<RunRequest> = {}): RunRequest {
    return {
       runId: "run-1",
-      asOf: "2024-06-01T00:00:00Z",
+      asOf: AS_OF,
       protocol: CHILD_PROTOCOL,
       network: "any",
       source: "builtin:charges",
@@ -409,7 +409,7 @@ describe("runChild over a command", () => {
                {
                   range: 0,
                   from: null,
-                  to: "2024-01-02T00:00:00Z",
+                  to: AS_OF,
                },
             ],
          },
@@ -418,7 +418,7 @@ describe("runChild over a command", () => {
             stream: "orders",
             range: 0,
             from: null,
-            to: "2024-01-02T00:00:00Z",
+            to: AS_OF,
             objects: [],
          },
          { type: "finished", outcome: "done" },
@@ -473,15 +473,21 @@ describe("runChild over a command", () => {
       expect(events).toEqual(["planned", "range_complete", "finished"]);
    });
 
-   it("stops reading at the terminal event", async () => {
-      useFixture("child_liar", "after-done");
-      const { outcome, events } = await run();
-      expect(outcome).toEqual({ kind: "done" });
-      expect(events.map((event) => event.type)).toEqual([
-         "planned",
-         "range_complete",
-         "finished",
-      ]);
+   it("neither forwards nor judges what follows the terminal event", async () => {
+      const warn = spyOn(logger, "warn");
+      try {
+         useFixture("child_liar", "after-done");
+         const { outcome, events } = await run();
+         expect(outcome).toEqual({ kind: "done" });
+         expect(events.map((event) => event.type)).toEqual([
+            "planned",
+            "range_complete",
+            "finished",
+         ]);
+         expect(warn).not.toHaveBeenCalled();
+      } finally {
+         warn.mockRestore();
+      }
    });
 
    it("hands the child only the allowlisted environment, and its input on one line", async () => {
@@ -489,51 +495,44 @@ describe("runChild over a command", () => {
       useScript(
          `const l=require("fs");let b="";process.stdin.on("data",d=>{b+=d;if(b.includes("\\n")){l.writeFileSync(${JSON.stringify(out)},JSON.stringify({env:process.env,input:b}));process.stdout.write(${JSON.stringify(ndjson(WHOLE_RUN))});}});`,
       );
-      const previous = process.env.PUBLISHER_TEST_LEAK;
-      const previousHome = process.env.HOME;
-      const previousPath = process.env.PYTHONPATH;
-      process.env.PUBLISHER_TEST_LEAK = "leaked";
-      // A source the child imports must come from a package it is installed in, never from a directory Publisher's own environment names.
-      process.env.PYTHONPATH = "/ops/sources";
-      process.env.HOME = "/home/fixture";
+      const allowed = {
+         PATH: process.env.PATH ?? "/usr/bin",
+         HOME: "/home/fixture",
+         LANG: "C.UTF-8",
+         LC_ALL: "C.UTF-8",
+         TMPDIR: scratch,
+         UV_CACHE_DIR: "/cache/uv",
+         XDG_CACHE_HOME: "/cache/xdg",
+         HTTP_PROXY: "http://proxy.example:1",
+         HTTPS_PROXY: "http://proxy.example:2",
+         NO_PROXY: "internal.example",
+         SSL_CERT_FILE: "/certs/one.pem",
+         REQUESTS_CA_BUNDLE: "/certs/all.pem",
+      };
+      const set: Record<string, string> = {
+         ...allowed,
+         PUBLISHER_TEST_LEAK: "leaked",
+         // A source the child imports must come from a package it is installed in, never from a directory Publisher's own environment names.
+         PYTHONPATH: "/ops/sources",
+      };
+      const previous = Object.keys(set).map(
+         (name) => [name, process.env[name]] as const,
+      );
+      Object.assign(process.env, set);
       let dirs: RunDirs;
       try {
          const done = await run();
          expect(done.outcome).toEqual({ kind: "done" });
          dirs = done.dirs;
       } finally {
-         if (previous === undefined) delete process.env.PUBLISHER_TEST_LEAK;
-         else process.env.PUBLISHER_TEST_LEAK = previous;
-         if (previousPath === undefined) delete process.env.PYTHONPATH;
-         else process.env.PYTHONPATH = previousPath;
-         process.env.HOME = previousHome;
+         for (const [name, value] of previous) {
+            if (value === undefined) delete process.env[name];
+            else process.env[name] = value;
+         }
       }
       const seen = JSON.parse(fs.readFileSync(out, "utf8"));
-      expect(seen.env.PUBLISHER_TEST_LEAK).toBeUndefined();
-      expect(seen.env.PYTHONPATH).toBeUndefined();
-      expect(seen.env.HOME).toBe("/home/fixture");
-      expect(Object.keys(seen.env).sort()).toEqual(
-         Object.keys(seen.env)
-            .filter((name) =>
-               [
-                  "PATH",
-                  "HOME",
-                  "LANG",
-                  "LC_ALL",
-                  "TMPDIR",
-                  "UV_CACHE_DIR",
-                  "XDG_CACHE_HOME",
-                  "HTTP_PROXY",
-                  "HTTPS_PROXY",
-                  "NO_PROXY",
-                  "SSL_CERT_FILE",
-                  "REQUESTS_CA_BUNDLE",
-                  "DLT_SECRET_0",
-               ].includes(name),
-            )
-            .sort(),
-      );
-      expect(seen.input.endsWith("\n")).toBe(true);
+      expect(seen.env).toEqual({ ...allowed, DLT_SECRET_0: "SEKRET-VALUE" });
+      expect(seen.input.indexOf("\n")).toBe(seen.input.length - 1);
       expect(JSON.parse(seen.input)).toMatchObject({
          runId: "run-1",
          protocol: 3,
@@ -735,6 +734,13 @@ describe("what a child that reports done must have done", () => {
       code: "source-error",
    };
    const done = { type: "finished", outcome: "done" };
+   /** A request whose `asOf` is where the first plan ends, so a case is refused only for what it names. */
+   const askedFor = (events: ReadonlyArray<object>) => {
+      const plan = events.find((event) => "ranges" in event) as
+         | { ranges: Array<{ to: string }> }
+         | undefined;
+      return inputFor({ asOf: plan?.ranges.at(-1)?.to ?? AS_OF });
+   };
 
    it.each([
       ["nothing was planned", [], []],
@@ -784,7 +790,7 @@ describe("what a child that reports done must have done", () => {
       "is lost, and forwards nothing from there on, when %s",
       async (_what, events, forwarded) => {
          useEvents([...events, done]);
-         const got = await run();
+         const got = await run(askedFor(events));
          expect(got.outcome).toEqual({ kind: "lost" });
          expect(got.events.map((event) => event.type)).toEqual([...forwarded]);
       },
@@ -798,12 +804,12 @@ describe("what a child that reports done must have done", () => {
       ],
       [
          "a range ends before it starts",
-         [plan(range(0, { from: DAYS[2] }))],
-         [],
-      ],
-      [
-         "a range ends after asOf",
-         [plan(range(0, { to: "2024-06-01T00:00:01Z" }))],
+         [
+            plan(
+               range(0, { to: DAYS[2] }),
+               range(1, { from: DAYS[2], to: DAYS[1] }),
+            ),
+         ],
          [],
       ],
       ["a plan leaves a gap", [plan(range(0), { ...range(2), range: 1 })], []],
@@ -816,7 +822,7 @@ describe("what a child that reports done must have done", () => {
       "is ingest-plan-rejected for its stream, and forwards nothing from there on, when %s",
       async (_what, events, forwarded) => {
          useEvents([...events, done]);
-         const got = await run();
+         const got = await run(askedFor(events));
          expect(got.outcome).toEqual({
             kind: "failed",
             code: "ingest-plan-rejected",
@@ -834,7 +840,11 @@ describe("what a child that reports done must have done", () => {
       ["an empty plan: nothing to pull", [plan()]],
       [
          "a range that starts where it ends",
-         [plan(range(0, { to: DAYS[0] })), complete(range(0, { to: DAYS[0] }))],
+         [
+            plan(range(0), range(1, { to: DAYS[1] })),
+            complete(range(0)),
+            complete(range(1, { to: DAYS[1] })),
+         ],
       ],
       [
          "a range that ends at asOf, with no lower bound",
@@ -850,8 +860,21 @@ describe("what a child that reports done must have done", () => {
       ["a stream that failed before its plan", [{ ...failed, range: null }]],
    ] as const)("is done with %s", async (_what, events) => {
       useEvents([...events, done]);
-      expect((await run()).outcome).toEqual({ kind: "done" });
+      expect((await run(askedFor(events))).outcome).toEqual({ kind: "done" });
    });
+
+   it.each([
+      ["after", "2024-06-01T00:00:01Z"],
+      ["before", "2024-05-31T23:59:59Z"],
+   ])(
+      "is ingest-plan-rejected when the plan ends %s asOf",
+      async (_what, to) => {
+         useEvents([plan(range(0, { to })), complete(range(0, { to })), done]);
+         const got = await run();
+         expect(got.outcome).toMatchObject({ code: "ingest-plan-rejected" });
+         expect(got.events).toEqual([]);
+      },
+   );
 
    it("holds a number cursor's bounds, in unix seconds, to asOf", async () => {
       const [stream] = inputFor().streams;
@@ -1008,7 +1031,7 @@ describe("a child that swaps a staging path after it started", () => {
             emit(${JSON.stringify(wholeStream("orders")[0])});
             emit({
                type: "range_complete", stream: "orders", range: 0,
-               from: null, to: "2024-01-02T00:00:00Z",
+               from: null, to: ${JSON.stringify(AS_OF)},
                objects: [{ path: out + ${JSON.stringify(inRows ? "/rows/part.parquet" : "/part.parquet")}, rows: 1, bytes: 1 }],
             });
             emit({ type: "finished", outcome: "done" });
