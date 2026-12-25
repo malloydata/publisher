@@ -277,6 +277,10 @@ present settings. If they differ, the table counts as lost, and step 5 applies. 
 extract reads, too. The storage destination that holds the extract is compared on other fields: those that decide
 [what counts as moving one](inputs-and-contracts.md#5-the-states-of-an-input). A bind never rewrites those fields for a build
 that it already holds. So after a move the table stays lost until a rebuild, also when the same manifest is bound again.
+The comparison uses the settings that the attached session was opened with. Each build also writes a digest of its files
+path and store into its commit, so a build made before a move and first bound after it is not read at the new place. A
+build of 0.30.x has no such digest: one that is first bound after a move is looked for at the new place, as today, until a
+full build. An incremental build never extends a table that is known to be at another place; it becomes a full build.
 
 **What this does not see.** Some settings do not say which place a connection reads. An edit of one goes unnoticed: a change
 to `setupSQL`, a MotherDuck token of another account, or the others that [connections](../connections.md) lists. This is as in
@@ -493,6 +497,7 @@ Each key is `digest([tag, ...parts])`.
 | `publisher-compiled-version/1`                                             | content hash; inputs hash; compiler output digest                                                                                                                                                                                                                                                                                                    |
 | `publisher-compile-inputs/1`                                               | every schema the version's compiles were given                                                                                                                                                                                                                                                                                                       |
 | `publisher-served-revision/1`                                              | version key; manifest digest, or a hash of the binding                                                                                                                                                                                                                                                                                               |
+| `publisher-build-place/1`                                                  | the files path and the store of the files (S3 endpoint or Azure account) that a build wrote to; no credential                                                                                                                                                                                                                                        |
 
 - **A new field of a binding or of a compile request counts** until somebody lists it as "not in the key". A test fails until
   it is sorted.

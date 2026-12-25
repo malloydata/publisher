@@ -235,8 +235,8 @@ refused. Other entries in the same request are still taken.
 
 One check runs for a connection at a time, for the whole server, and everybody who needs it shares it. It covers the
 tables of that connection that were read since the last check, and the broken ones, in as few statements as the database
-allows. It compares what it read with the contracts, and compiles nothing. If the connection was edited while the check
-ran, its result is dropped.
+allows. Inputs that the running check does not cover all join the one after it, not one check each. A check compares what
+it read with the contracts, and compiles nothing. If the connection was edited while the check ran, its result is dropped.
 
 **A table that seems to be missing is read again after 3 seconds.** If it is still missing, or may not be read, the
 input is broken.
@@ -250,7 +250,7 @@ No timer starts a check. A read does, by the age of the input's last finished ch
 | up to 15 minutes         | answers                                                                                                                                                                          |
 | 15 minutes to an hour    | answers, and a check starts beside it                                                                                                                                            |
 | over an hour             | waits up to 5 seconds for a check, if none was tried in the last hour, then answers. If the check did not finish, the answer carries `inputsCheckedAt`, the time of the last one |
-| never checked, or broken | waits up to 5 seconds for a check, if none started in the last minute; then gives rows, the explanation or the 503                                                               |
+| never checked, or broken | waits up to 5 seconds for a check, unless one that covered this input began in the last minute; then gives rows, the explanation or the 503                                      |
 
 The interval of 15 minutes can be set, for the whole server. With an interval of an hour or more, the
 second limit is twice the interval. **With 0, age starts no check and no query waits for one.** Builds still check,
