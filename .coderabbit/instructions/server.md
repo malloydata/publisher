@@ -19,12 +19,15 @@ Publisher authenticates no one; its access controls hold behind the gateway
 
 Main thread: walking a whole ModelDef, compiling Malloy, building a `QueryModel`
 (`loadModelFromDef`), computing metadata, or looping over sources or `#(index)` dimensions does not
-run on the main thread in `/status`, a bind or re-bind, a listing, a poll or a load's tail; a loop
-that must stay there yields every 10 ms, and a plan crosses to the worker as plain data
-(docs/performance-profile.md). The main-thread A/B in CI drives only its storm's operations at
-fixture size, so judge such work at worker size. New long-running work (a background loop,
-scheduler, pool, heavy route or detached job) is counted by the memory governor
-(`package_memory_governor.ts`), or the governor can declare the pod stuck and exit, and a heavy path
-goes through admission and the per-pod concurrency gate (`query_concurrency.ts`). The logs store and
-the access record are readable by anyone who reaches the server: a new field is a disclosure, and
-carries an error's code, never its message or a `#(secure)` value.
+run on the main thread in `/status`, a bind or re-bind, a listing, a poll or the parts of a load
+outside the load worker; a loop that must stay there checks a 10 ms yield budget between short
+items, and a plan crosses to the worker as plain data (docs/performance-profile.md). What runs on
+the main thread, what costs it time and at what scale is in docs/architecture.md ("The main thread
+and the load workers"): judge a change against that, not at the size of the tests. The main-thread
+A/B in CI drives only its storm's operations over its fixtures, so it is no evidence for a path they
+do not reach. New long-running work (a background loop, scheduler, pool, heavy route or detached
+job) is counted by the memory governor (`package_memory_governor.ts`), or the governor can declare
+the pod stuck and exit, and a heavy path goes through admission and the per-pod concurrency gate
+(`query_concurrency.ts`). The logs store and the access record are readable by anyone who reaches
+the server: a new field is a disclosure, and carries an error's code, never its message or a
+`#(secure)` value.
