@@ -24,6 +24,7 @@ import type {
    InputObservationStore,
    StoredInputObservation,
 } from "../../storage/DatabaseInterface";
+import { logger } from "../../logger";
 import { redactSecrets } from "../../redaction";
 import { inputKey } from "../address/input_key";
 import { PACKAGE_SANDBOX_CONNECTION } from "../connections/connection_config";
@@ -108,6 +109,9 @@ export class InputObservations {
          if (before && before.lastAttempt > check.startedAt) continue;
          const now = after(before, check, reading);
          this.kept.set(key, now);
+         if (byMalloy(now) && !byMalloy(before)) {
+            logByMalloy(environmentId, connectionName, input, reading);
+         }
          if (check.identity.lasting && !holdsCredential(input.asked)) {
             rows.push({
                environmentId,
@@ -129,6 +133,32 @@ function refusePackageOwn(connectionName: string): void {
          `No observation is kept of a package's own "${connectionName}"`,
       );
    }
+}
+
+/**
+ * Told once, when it begins: from here on the input is judged by less than the
+ * database's own types.
+ */
+function logByMalloy(
+   environmentId: string,
+   connectionName: string,
+   { asked }: Asked,
+   reading: Reading,
+): void {
+   const read = "columns" in reading ? reading : undefined;
+   const reason =
+      read?.unread ??
+      (read?.notInCatalog
+         ? "the catalog does not list the table"
+         : read?.columns.some(isNative)
+           ? "the catalog leaves out a column"
+           : "the catalog gives no types for the table");
+   logger.warn("An input is checked by the types that Malloy reads", {
+      environmentId,
+      connectionName,
+      table: redactSecrets(asked, "operator"),
+      reason: redactSecrets(reason, "operator"),
+   });
 }
 
 function after(
@@ -173,7 +203,9 @@ function after(
       columns.length > 0 &&
       !columns.some(isNative) &&
       !("notInCatalog" in reading);
-   if (columns && keepsNative) columns = withNative(columns, last.columns!);
+   if (columns && keepsNative) {
+      columns = withNative(columns, stillSaid(last.columns!, columns));
+   }
    // A column that the catalog never listed is not gone by its silence.
    const hidden =
       columns?.some(isNative) && !columns.some((c) => c.type !== undefined)
@@ -215,6 +247,29 @@ function believed(
    if (last?.checkedAt === undefined) return malloyAnswered;
    return last.columns === undefined || last.columns.some(isNative);
 }
+
+/**
+ * Those of `kept` whose native type still says something: where Malloy reads
+ * another type than it did beside it, the column has changed since. With no
+ * earlier type of Malloy's to compare, it stays: a column that was found
+ * changed, and was put right before Malloy first read it, is broken until the
+ * catalog can be read again.
+ */
+const stillSaid = (
+   kept: readonly ObservedColumn[],
+   now: readonly ObservedColumn[],
+): ObservedColumn[] =>
+   kept.filter((c) => {
+      const read = columnNamed(now, c.name);
+      return (
+         c.type === undefined ||
+         (c.type === read?.type && c.numberKind === read.numberKind)
+      );
+   });
+
+/** Whether Malloy's read gave some of the types, since the catalog did not give them all. */
+const byMalloy = (kept: Kept | undefined): boolean =>
+   kept?.columns?.some((c) => c.type !== undefined) ?? false;
 
 const isNative = (c: ObservedColumn): boolean => c.nativeType !== undefined;
 

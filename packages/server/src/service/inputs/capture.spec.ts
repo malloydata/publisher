@@ -356,11 +356,15 @@ describe("a capture that is not whole", () => {
       const id = [{ name: "id", nativeType: "INTEGER" }];
       const table = await capture("source: s is duckdb.table('t')");
       const key = upstreamTableKey({ connectionName: "duckdb", table: "t" });
-      const { inputs, missing } = await table.finish({
+      const { inputs, missing, nativeTypes } = await table.finish({
          tables: async () => ({ [key]: { columns: id } }),
       });
       expect(missing).toEqual([]);
       const [listed, ...hidden] = inputs[0].columns;
+      expect(nativeTypes[key]).toEqual({
+         columns: id,
+         unlisted: hidden.map((c) => c.name),
+      });
       expect(listed).toMatchObject(id[0]);
       expect(hidden.length).toBeGreaterThan(0);
       for (const column of hidden) {

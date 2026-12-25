@@ -393,18 +393,16 @@ export function textAddressesOf(
          };
          continue;
       }
+      const readingOf = ({ connectionName, handle }: SourceColumnRead) =>
+         plan.upstreamSchemas?.[
+            upstreamTableKey({ connectionName, table: handle })
+         ];
       // A table whose catalog read failed has no columns to fold: its
       // address is not known until a read succeeds (`upstream_unread`
       // refuses it), never one folded over the failure.
       const failed = reads.reads.find((read) => {
          if (read.kind !== "table") return false;
-         const reading =
-            plan.upstreamSchemas?.[
-               upstreamTableKey({
-                  connectionName: read.connectionName,
-                  table: read.handle,
-               })
-            ];
+         const reading = readingOf(read);
          return (
             reading !== undefined &&
             "unread" in reading &&
@@ -417,17 +415,27 @@ export function textAddressesOf(
          };
          continue;
       }
+      // A column that the catalog hides would be left out of the fold, and a
+      // change of its type would move no address.
+      const hidden = reads.reads.flatMap((read) => {
+         const reading = read.kind === "table" ? readingOf(read) : undefined;
+         const names =
+            reading && "columns" in reading ? (reading.unlisted ?? []) : [];
+         return names
+            .filter((n) => read.columns === "all" || read.columns.includes(n))
+            .map((column) => ({ read, column }));
+      })[0];
+      if (hidden) {
+         out[sourceID] = {
+            untextable: `the type of column ${hidden.column} of "${hidden.read.handle}" on connection ${hidden.read.connectionName}, which its build reads, is not in the database's catalog`,
+         };
+         continue;
+      }
       const upstream = upstreamFold(reads.reads, (read) => {
          if (read.kind === "sql") {
             return reads.sqlOutputs[read.handle];
          }
-         const reading =
-            plan.upstreamSchemas?.[
-               upstreamTableKey({
-                  connectionName: read.connectionName,
-                  table: read.handle,
-               })
-            ];
+         const reading = readingOf(read);
          return reading && "columns" in reading
             ? { columns: reading.columns, dialect: reading.dialect }
             : undefined;

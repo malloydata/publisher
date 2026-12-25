@@ -29,6 +29,7 @@ import { isMaybeHidden } from "../../relation_errors";
 import { columnNamed } from "../materialization/domain/column_diff";
 import { isFailedRead } from "../materialization/domain/types";
 import {
+   type UpstreamSchemaReading,
    type UpstreamSchemaReadings,
    type UpstreamTable,
    upstreamTableKey,
@@ -39,6 +40,7 @@ import {
    type ContractColumn,
    contractColumnOf,
    type InputContract,
+   isPseudoColumn,
 } from "./contract";
 import {
    defShape,
@@ -90,7 +92,7 @@ interface MissingInput {
 interface CaptureResult {
    /** The inputs that were read in full, in a fixed order. */
    inputs: InputContract[];
-   /** What the database's catalog said of each table's types. */
+   /** What the database's catalog said of each table's types, and the columns it hides. */
    nativeTypes: UpstreamSchemaReadings;
    /** Empty when the capture is whole. */
    missing: MissingInput[];
@@ -224,7 +226,7 @@ export class Capture {
       );
       return {
          inputs: inputs.sort(byInput),
-         nativeTypes,
+         nativeTypes: withUnlisted(nativeTypes, tables),
          missing: missing.sort((a, b) => compare(missingKey(a), missingKey(b))),
       };
    }
@@ -271,6 +273,28 @@ function tableTypes(
       reason: "not_finished",
       ...(reading?.detail !== undefined ? { detail: reading.detail } : {}),
    };
+}
+
+/** `readings`, each naming the columns that its table has and the catalog lacks. */
+function withUnlisted(
+   readings: UpstreamSchemaReadings,
+   tables: readonly TableSourceDef[],
+): UpstreamSchemaReadings {
+   const out: Record<string, UpstreamSchemaReading> = { ...readings };
+   for (const table of tables) {
+      const key = upstreamTableKey(upstreamTableOf(table));
+      const reading = out[key];
+      if (!reading || !("columns" in reading)) continue;
+      const unlisted = table.fields
+         .map((f) => f.name)
+         .filter(
+            (name) =>
+               !isPseudoColumn(table.dialect, name) &&
+               !columnNamed(reading.columns, name),
+         );
+      if (unlisted.length > 0) out[key] = { ...reading, unlisted };
+   }
+   return out;
 }
 
 async function outputTypes(

@@ -177,9 +177,9 @@ function changeOf(
  * other column, and is not told.
  */
 const isSampled = (want: ContractColumn, found: string): boolean =>
-   /^(variant|object|array)\b/i.test(want.nativeType ?? "") ||
-   !PLAIN.has(want.type) ||
-   !PLAIN.has(found);
+   want.nativeType !== undefined
+      ? /^(variant|object|array)\b/i.test(want.nativeType)
+      : !PLAIN.has(want.type) || !PLAIN.has(found);
 
 function nativeChange(
    input: InputContract,

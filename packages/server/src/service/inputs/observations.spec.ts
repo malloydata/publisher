@@ -1,9 +1,10 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { InputObservationStore } from "../../storage/DatabaseInterface";
+import { logger } from "../../logger";
 import { describeOutputTypes } from "../extracts/describe_extract";
 import {
    disposeTempStorage,
@@ -239,6 +240,50 @@ describe("InputObservations", () => {
       await record(5, { columns: TWO });
       await record(6, { columns: ID, unread: "late" });
       expect(seen()).toMatchObject({ checkedAt: at(6), columns: ID });
+   });
+
+   it("lets go of a native type once Malloy sees the column change", async () => {
+      const number = { name: "id", type: "number" };
+      await record(1, { columns: [{ name: "id", nativeType: "DATE" }] });
+      await record(2, { columns: [{ name: "id", type: "date" }] });
+      expect(seen()?.columns).toEqual([
+         { name: "id", nativeType: "DATE", type: "date" },
+      ]);
+      await record(3, { columns: [number] });
+      expect(seen()).toMatchObject({ columns: [number], changedAt: at(3) });
+      expect(seen()?.columns?.[0]).not.toHaveProperty("nativeType");
+   });
+
+   it("logs once that an input is checked by Malloy's types, with no credential", async () => {
+      const warn = spyOn(logger, "warn");
+      try {
+         const input = {
+            kind: "table",
+            asked: "https://h/f.csv?X-Amz-Signature=SEAL",
+         } as const;
+         const columns = [{ name: "id", type: "number" }];
+         const unread = "no right: https://h/f?X-Amz-Signature=SEAL";
+         const begins = async (from: number) => {
+            await record(from, { columns: ID }, { input });
+            expect(warn).not.toHaveBeenCalled();
+            await record(from + 1, { columns, unread }, { input });
+            await record(from + 2, { columns, unread }, { input });
+            expect(warn).toHaveBeenCalledTimes(1);
+            const [, said] = warn.mock.calls[0] as unknown as [string, object];
+            expect(said).toMatchObject({
+               connectionName: "db",
+               table: expect.stringContaining("https://h/f.csv"),
+               reason: expect.stringContaining("no right"),
+            });
+            expect(JSON.stringify(said)).not.toContain("SEAL");
+            warn.mockClear();
+         };
+         await begins(1);
+         // And again after the catalog was back.
+         await begins(4);
+      } finally {
+         warn.mockRestore();
+      }
    });
 
    it("does not lose to its catalog a table that no catalog listed", async () => {

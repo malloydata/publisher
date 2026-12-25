@@ -4,7 +4,9 @@
 import { describe, expect, it } from "bun:test";
 import { storedTextKey } from "../../address/stored_address";
 import { testFileURL } from "../../../test_helpers/test_file_url";
+import { decodeContract } from "../../inputs/contract";
 import type { TablePlan } from "../domain/table_plans";
+import type { UpstreamSchemaReadings } from "../domain/upstream_schemas";
 import { type AddressReads, textAddressesOf } from "./text_addresses";
 
 const ID = `orders@${testFileURL("pkg/m.malloy")}`;
@@ -136,6 +138,48 @@ describe("textAddressesOf", () => {
             untextable:
                'the columns of "o" on connection duckdb, which its build reads, could not be read',
          });
+      }
+   });
+
+   it("gives no address to a table that reads a column the catalog hides", () => {
+      const key = JSON.stringify(["duckdb", "o"]);
+      const contract = {
+         formatVersion: 1,
+         capturedAt: "",
+         inputs: [],
+         upstreamSchemas: {
+            [key]: {
+               columns: [{ name: "id", nativeType: "INTEGER" }],
+               unlisted: ["h"],
+            },
+         },
+      };
+      // As captured, and after the contract went through its text.
+      for (const { upstreamSchemas } of [
+         contract,
+         decodeContract(JSON.parse(JSON.stringify(contract))),
+      ] as { upstreamSchemas: UpstreamSchemaReadings }[]) {
+         const at = (columns: string[] | "all") =>
+            textAddressesOf(
+               {
+                  tables: TABLES,
+                  addressReads: {
+                     [ID]: {
+                        ...READS[ID],
+                        reads: [{ ...READS[ID].reads[0], columns }],
+                     },
+                  },
+                  upstreamSchemas,
+               },
+               INPUTS,
+            )[ID];
+         expect(at(["id"])).toMatch(/^[0-9a-f]{64}$/);
+         for (const reads of [["id", "h"], "all"] as const) {
+            expect(at(reads as string[] | "all")).toEqual({
+               untextable:
+                  'the type of column h of "o" on connection duckdb, which its build reads, is not in the database\'s catalog',
+            });
+         }
       }
    });
 

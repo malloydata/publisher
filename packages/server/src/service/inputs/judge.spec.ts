@@ -243,7 +243,9 @@ describe("judge", () => {
          ).state;
       expect(state("record", "sql native", "snowflake")).toBe("bound");
       expect(state("string", "date", "snowflake")).toBe("bound");
-      expect(state("string", "date", "snowflake", "VARCHAR")).toBe("broken");
+      for (const now of ["date", "record"]) {
+         expect(state("string", now, "snowflake", "VARCHAR")).toBe("broken");
+      }
       expect(state("record", "sql native", "duckdb")).toBe("broken");
    });
 
