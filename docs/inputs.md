@@ -146,7 +146,12 @@ A column outside the contract can be added, dropped or retyped without effect on
 an added one is reported, as `load-input-columns-added` ([§6](#6-drift-and-recovery)).
 
 **Two cases are opaque.** A `.sql()` source gets a whole-output input contract: its SQL's output columns
-as of publish. A table read through raw SQL expressions or a `%{}` embed widens to all of its
+as of publish. Columns that the text uses but does not return, in a `WHERE` or a join say, are not
+watched. If one changes type, the source can answer other rows and nothing reports it
+([#3243](https://github.com/malloydata/publisher/issues/3243)). Cast such columns in the text. The
+check compares the Malloy types of the output, not the database types, so a decimal column that
+becomes a double is not reported ([#3244](https://github.com/malloydata/publisher/issues/3244)).
+A table read through raw SQL expressions or a `%{}` embed widens to all of its
 columns.
 
 **One capture, stored twice.** The version stores the contract as a generated Malloy file,

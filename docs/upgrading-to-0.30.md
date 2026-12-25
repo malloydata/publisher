@@ -566,6 +566,8 @@ answer. Write the argument as the default is written, or leave it out.
 **What is built again.** Each stored source, view or named query that reads another stored source with another
 argument, and each table built on one of them, once. Until then a query on it is answered live, or 409
 `SOURCE_REFUSED` (`load-table-unbuilt`) with `freshness.fallback="refuse"`. No other table is built again.
+An extract over such a stored query, or such a source written as a query, can keep its old copy until its own next
+build ([known problems](#5-known-problems)).
 
 **Rollups.** A `#(rollup)` on a source that reads one this way is no longer built (`upstream_table_unusable`). Its
 measures are answered from the source's own table, when it has one, or live.
@@ -712,7 +714,8 @@ Then read the rows above that apply to you, and check:
 
 ## 5. Known problems
 
-These problems are in earlier releases too, except that we have not checked earlier releases for the fourth.
+These problems are in earlier releases too. We have not checked earlier releases for the fourth and the ninth, and
+checked the seventh and the eighth only by reading the code.
 
 - **A power loss can cut short the files of packages created with an environment.** If the machine loses power
   within seconds of `POST /environments`, or of a reload of such a package from its location, a CSV can come
@@ -732,3 +735,36 @@ These problems are in earlier releases too, except that we have not checked earl
   refused, but a build still reads the changed table, and the new stored table then answers. Results can be
   wrong when a column's meaning changed, such as a date that became a timestamp. After such a change, publish
   a new version before the next build. ([#3217](https://github.com/malloydata/publisher/issues/3217))
+- **An `#(extract)` can keep a copy with the wrong rows until its next build.** This happens when an earlier
+  release built the copy, and the extract reads a stored query, or a stored source written as a query, that reads
+  another stored source with an argument other than its default, such as `eu is sales(region is 'EU') -> { … }`, or
+  is built on one that does. An extract that copies such an extract is affected too. The copy holds the rows for the
+  default argument. If a run of the whole package has succeeded on 0.30.0, you are not affected. Otherwise build the
+  stored table on 0.30.0, then the extract: a build on an earlier release makes the wrong rows again. We found this by
+  reading the code and have not seen it on a running server.
+  ([#3240](https://github.com/malloydata/publisher/issues/3240)) 0.30.0 fixed the same fault for stored tables
+  ([what to know](#a-stored-source-read-with-another-argument),
+  [#3195](https://github.com/malloydata/publisher/issues/3195)).
+- **An `#(extract)` can store wrong rows after a column its query reads changes type.** The next build can succeed
+  with nothing reported. For example, an extract keeps rows `where: qty > min_qty`, and both columns change from
+  number to text: the filter then compares text, so 10 > 9 is false. Publish a version whose extract casts each such
+  column in the SQL text of a `.sql()` source, such as `CAST(qty AS integer) AS qty`, and build it. This works before
+  the change and after it, also where a build has already stored wrong rows. If you cannot publish at once, stop that
+  extract's builds before the change: its copy keeps answering the right rows. Publishing the same text again, a
+  Malloy cast (`qty::number`) or exposing the origin table as a source does not help. Once the fix ships, publish
+  again any version published before it. ([#3241](https://github.com/malloydata/publisher/issues/3241))
+- **A `.sql()` source can answer other rows after a column that only its SQL text reads changes type.** Publisher
+  watches only the columns that the SQL returns, so nothing is reported. For example, in
+  `SELECT id FROM t WHERE qty > min_qty`, both columns change from integer to text: the comparison is then made on
+  text, so 10 > 9 is false. Publish a version that casts the columns the text compares or joins on, in the text itself
+  (`WHERE CAST(qty AS integer) > CAST(min_qty AS integer)`). If the SQL returns those columns instead, the next check
+  of the inputs (a reload, a publish, or the regular check where it is on) refuses the source with 409
+  `SOURCE_REFUSED`. That stops the wrong rows; only a new version with the cast repairs the source.
+  This stays a limit: Publisher cannot tell how a SQL text uses its tables, so it will not watch them.
+  ([#3243](https://github.com/malloydata/publisher/issues/3243))
+- **A `.sql()` source can answer other numbers after a returned column changes from decimal to double.** The check
+  compares the column's Malloy type, not its database type, so nothing is reported. For example, a `numeric(18,2)`
+  column holds 0.10 and 0.20: as `double precision` its sum goes from 0.3 to 0.30000000000000004, and
+  `total = 0.3` turns false. Read the table with `conn.table()` where you can: it is then refused with a 409. Casting
+  the column to its decimal type in the SQL text should work too, but we have not run that.
+  ([#3244](https://github.com/malloydata/publisher/issues/3244))
