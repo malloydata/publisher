@@ -182,8 +182,8 @@ upgrade is a theme and gets its own release.
   late, it moves to the next minor, not the date. That move needs no new yes: it is logged under Decisions and is in
   the next status to the maintainer. Part 12 has the date and the conditions the release must meet. A plan carries
   no effort estimate, and its caps default to the [Costs](#costs) rules.
-- **The scope closes three days before that date.** After that, a blocker goes in without asking. Anything
-  else needs the maintainer's yes, and the request says how much time it costs.
+- **The scope closes three days before that date.** After that, a blocker goes in without asking, as a fix
+  PR with no plan row. Anything else needs the maintainer's yes, and the request says how much time it costs.
 - **A blocker must be new in this release:** wrong data, an access hole, a crash, or a package that stops
   loading without a note in the upgrade guide. Older faults do not block.
 - **A later patch** takes serious problems that are already in the current release. A rare case with a known limit in
@@ -414,8 +414,9 @@ afterwards.
 A PR that opened against `main` before its minor's release branch existed is retargeted with
 `gh pr edit <n> --base release/<minor>`; its review markers must then name its head again after the
 rebase, if any. A patch-sized fix found while building a minor goes to `main` and arrives on the
-release branch by the next sync merge, never the other way round. Once the minor's scope is
-closed, a fix that is not a blocker merges after the minor lands: the last sync would carry it in.
+release branch by the next sync merge, never the other way round, except in the [days before the minor](#4-patch-releases), when it
+goes to the release branch. Once the scope is closed, any other change to shipped code merges to `main` after the
+minor lands: the last sync would carry it in.
 
 **Red first, for a fix.** A `fix:` PR, into a release branch or into `main`, shows its
 bug before it fixes it: the PR body has a "Red first" section with the new or changed test failing
@@ -765,7 +766,8 @@ Runners are shared by every PR, `main` and the gates, so CI spends them only on 
   platform break or an upgrade break that merges is found at the next candidate's gate run, not
   at its merge. What covers the gap is the flagged patch PR's macOS and Windows run before it
   merges ([#2939](https://github.com/malloydata/publisher/pull/2939)), and on a
-  release branch its own CI and the heavy tier.- **A documentation-only change skips the suites.** Every required check still reports, so the PR
+  release branch its own CI and the heavy tier.
+- **A documentation-only change skips the suites.** Every required check still reports, so the PR
   can merge; a doc a spec reads (`CHECKED_DOCS` in `scripts/ci/docs-only.mjs`) and Markdown under
   `skills/`, `packages/` or `examples/` are not documentation-only and run everything.
 - **A draft runs the quick tier only.** Marking it ready starts the full run on the same head.
@@ -1077,20 +1079,20 @@ control of its own.
 
 ## 4. Patch releases
 
-A fix or a small addition merges when it is ready and ships with the next release.
+A fix or a small addition merges when it is ready, unless a minor's scope is closed, and ships with the next release.
 No patch is cut for it alone. The rules for cutting one
 ([decision of 2026-12-25](process-decisions/accepted/2026-12-25-patches-only-for-serious-problems.md)):
 
 - **While a minor is within about three days of its [target date](#1-plan-the-release), no patches.** Fixes go
   to the minor's branch while its scope is open; once it is closed, only blockers do. The only exception is a
-  patch the maintainer asks for by name.
+  patch the maintainer asks for by name, so an agent that finds a serious problem in those days tells them the
+  same day.
 - **Otherwise, only for a serious problem:** wrong data, an access hole, or a server that crashes or
   won't start.
 - **After two failed review rounds,** the author simplifies the fix or it moves to the minor. A round
   fails when it finds a must-fix.
 
-They do not change the level of a title or changeset. A person can stop any patch, but does not have
-to start one.
+They do not change the level of a title or changeset. A person can stop any patch.
 
 ### Where issues come from
 
@@ -1127,9 +1129,7 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
    branch it merges into; into `main`, that includes Windows and macOS if it is platform-sensitive.
 3. **Merge.** A fix PR merges into the patch's branch under the rules of
    [section 2](#2-build-the-release-branch), and its changeset is a patch. A security fix needs its code
-   review and its separate security review there, like any other. PRs merge one at a time.
-   If a minor's release branch is open,
-   `main` is synced into it after the patch releases (section 2).
+   review and its separate security review there. PRs merge one at a time.
 4. **Land, announce, then release.** The patch's branch lands on `main` as a minor's does
    ([section 3](#3-release)): gates on its tip, a landing PR, its approval, a merge commit. **That approval is the patch's only
    one** ([decision of 2026-12-22](process-decisions/accepted/2026-12-22-a-patch-needs-one-approval-at-its-landing.md)).
@@ -1149,10 +1149,10 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
    its three marks pass, the agent records that commit's full sha in the ledger, as the
    `outputs.commit` of its `gates-on-main` step. A patch releases when its gates are green on
    that commit, or red only for [Mac failures that do not hold it](#mac-failures-that-do-not-hold-a-release), and
-   the release is announced on #2227, with no second approval or read. Then a
+   the release is announced on #2227. Then a
    repository admin lifts `hold-release` and dispatches `release.yml` with `task=release` and
    `commit=<that sha>`, with no waiting window; the hold goes back on as soon as the release is
-   confirmed. `release.yml` has no schedule, so nothing releases without that dispatch. The plan
+   confirmed. The plan
    refuses a commit that is not on `main`'s first-parent line since the last release, or that lacks
    the three gate marks (unless `skip_gates`); a dispatch while `hold-release` is set, or while an
    older tagged release is unfinished, fails rather than releasing something else. The patch's
@@ -1351,7 +1351,7 @@ decisions. No gate is skipped to go faster.
 **Batch to save rounds.** One push per review round, with its fixes batched; never rerun a commit
 that has not changed.
 
-**Cost guardrails.** [Costs](#costs) and [Models](#models) say what runs where. Keep GitHub API calls
+**Cost guardrails.** Keep GitHub API calls
 few: the secondary rate limit stops every agent at once.
 
 **Report.** A coordinator's status names what blocks the critical path and what it started in
@@ -1410,8 +1410,8 @@ The agent finishes everything it can before it asks anything.
   which part owns a decision, or a new mechanism. Not names, limits, or how approved behavior is
   implemented;
 - a change to access rules or to how secrets are handled;
-- what goes in a release, and moving a big item between releases, unless it moves because it is
-  [late](#1-plan-the-release);
+- what goes in a release, and moving a big item between releases, except a blocker and a late
+  item ([the scope rules](#1-plan-the-release));
 - deleting something the agents did not create, or spending money (a reached cap included);
 - a public statement in the maintainer's name, or a post on a colleague's PR.
 
@@ -1521,7 +1521,7 @@ by reading the tracking issue.
 ### Costs
 
 - **CI runners.** A PR's CI runs once on its own head; a merge into the release branch runs the
-  branch tier once. Windows and macOS, the scarcest runners, run in the heavy tier only. The
+  branch tier once. Windows and macOS, the scarcest runners (5 concurrent macOS jobs across the organization), run in the heavy tier only. The
   `cross-platform` label goes only on platform-sensitive PRs, and runs them once, on the reviewed head. Rerun failed jobs only, and only after
   the flake is recorded ([Flakes](#flakes-are-diagnosed-before-a-rerun)). A second sighting within
   7 days quarantines the spec, never a security test, for at most 7 days while the fix lands

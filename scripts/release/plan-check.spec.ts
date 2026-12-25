@@ -299,6 +299,7 @@ describe("failing closed", () => {
     const warnings = (plan: string) => checkPlan(plan, PLAN).warnings.join(" ");
     expect(warnings(text)).toContain("Target date");
     expect(warnings(row("Set at the start"))).toContain("Target date");
+    expect(warnings(row("2027-02-31"))).toContain("Target date");
     expect(warnings(row("2027-01-01"))).toBe("");
     const early = text.replace(
       "# Release plan: 0.99.0",

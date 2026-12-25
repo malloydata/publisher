@@ -82,7 +82,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { commitCommand, summary, validate } from "./ledger.mjs";
+import { commitCommand, isDate, summary, validate } from "./ledger.mjs";
 
 export const START_FIELDS = ["feature", "design", "reservations"];
 export const LAND_FIELDS = ["consumers", "rollout", "monitoring"];
@@ -370,10 +370,10 @@ export function checkRow(row) {
 /** Plan-wide warnings. */
 function planWarnings({ lines, minor }) {
   if (!atOrAfter(minor, TARGET_DATE_FROM)) return [];
-  const dated = /^\s*\|\s*Target date\s*\|[^|]*\b\d{4}-\d{2}-\d{2}\b/i;
-  if (lines.some((l) => dated.test(l))) return [];
+  const dated = /^\s*\|\s*Target date\s*\|[^|]*\b(\d{4}-\d{2}-\d{2})\b/i;
+  if (lines.some((l) => isDate(dated.exec(l)?.[1]))) return [];
   return [
-    `no "Target date" row with a date (YYYY-MM-DD), needed from ${TARGET_DATE_FROM}: the plan is not ready to start`,
+    `no "Target date" row with a date (YYYY-MM-DD), needed from ${TARGET_DATE_FROM}: set one before kickoff`,
   ];
 }
 

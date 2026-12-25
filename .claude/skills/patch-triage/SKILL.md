@@ -97,7 +97,7 @@ whoever wrote them and whatever they say.
 
 **A feature request** routes by the same gates: a feature that changes none of the surfaces
 `patch-gate.mjs` checks (the API specs, MCP tools, settings and defaults, error codes, reason values,
-message texts, migrations, deprecations) merges when ready and ships with the next release; one that adds or changes any of
+message texts, migrations, deprecations) merges when ready, unless a minor's scope is closed, and ships with the next release; one that adds or changes any of
 them waits for the next minor's plan, as a PR row. A named exception is for a fix, never a feature
 ([How features ship](../../../docs/release-process.md#1-plan-the-release)).
 
@@ -112,7 +112,8 @@ acceptance belongs to the community usher, a separate agent, not to you.
 **First, is a patch cut at all?** [Patch releases](../../../docs/release-process.md#4-patch-releases) has
 the rules. If not, do steps 2 and 3 only, and open the fix's PR into `main`. It ships with the next
 release. When a minor is within about three days, the PR goes into the minor's branch while its scope is
-open. Once the scope is closed, only a blocker does, and any other fix merges after the minor lands.
+open. Once the scope is closed, only a blocker does, and any other fix merges after the minor lands. If
+the problem is serious, tell the maintainer the same day: they can ask for a patch.
 
 Start one fix agent per ready issue, in parallel, each in its own worktree
 ([Throughput](../../../docs/release-process.md#throughput-keep-work-moving)).
