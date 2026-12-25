@@ -48,16 +48,20 @@ The older spellings of a given's helper text are annotation decision D2's: they 
 (`description-deprecated`). A field or source with no
 annotation is never an error: coverage (`classification-coverage`) still only warns.
 
-**What 0.31.0 does with them** depends on what the note was for, and each warning says which:
+**What a later release does with them** depends on what the note was for, and each warning names the
+release:
 
-- **An access note.** A near miss of a route that governs access or classification (`#(authorize)`,
-  `#(access_filter)`, `#(secure)`, `#(classification)`, `#(carries)`; `governs` in the registry), or a
-  word that sounds like one (below). It is written to govern access, so 0.31.0 fails the load on it,
-  versions already published included. The warning has the code
+- **An access note.** A near miss of a route that governs access (`#(authorize)`,
+  `#(access_filter)`, `#(secure)`; `governs` in the registry), or a word that sounds like one
+  (below). 0.31.0 fails the load on it, versions already published included.
+- **A classification note.** A near miss of `#(classification)` or `#(carries)`, or a word that only
+  says what class a field is (`#(pii)`). It still only warns in 0.31.0; 0.32.0 fails the load on it,
+  versions already published included. The warnings of both kinds have the code
   `annotation-access-near-miss` after `annotation-near-miss` in `codes`, so a scan can find these.
-- **Any other.** `#(agent-hidden)`, a near miss of any other route (`#(docs)`), an old description form
-  and a misplaced `#(markdown)`. 0.31.0 refuses a new publish with it, and a version already
-  published keeps loading, with the warning.
+- **A near miss of any other route** (`#(docs)`). 0.32.0 refuses a new publish with it, and a version
+  already published keeps loading, with the warning.
+- **Any other.** `#(agent-hidden)`, an old description form and a misplaced `#(markdown)`. 0.31.0
+  refuses a new publish with it, and a version already published keeps loading, with the warning.
 
 **Words that sound like an access rule.** None of these is a Publisher annotation, and each warns with
 the one to use, in the `#(word)` and `##(word)` forms and in any case or spacing (`#(Row-Filter)`,
@@ -110,11 +114,11 @@ annotation of your own that uses one of these words keeps it by naming its tool.
 | A route note before a statement (`dimension:`, `measure:`, `join_one:`, `view:`, `rename:`, `select:`, `group_by:`, `aggregate:`, `calculate:`, `nest:`, …) or an include list (`public:`, `private:`, `internal:`) that covers two or more fields | `<route>-invalid` | fails the load |
 | The same note before a statement or list that covers one field (`#(column) compare="exact"` before a one-field `select:` included) | none: it is that field's note | read |
 | A near miss of a materialization route or directive (`#(materialise)`, `#(extrct)`, `#@persist`, `#@ persits`) | `materialization-near-miss` | fails the load |
-| A near miss of a route that governs access or classification, in any case, spacing or inflection (`#(clasification)`, `#(Secure)`, `#(carry)`, `#(authorizes)`), on a query's output included (a view's stage, a named query, a query-shaped source), and on a `run:` statement, before it or inside the query it writes; a word that sounds like one (`#(private)`, `#(row_filter)`) | `annotation-near-miss`, with `annotation-access-near-miss` after it in `codes` | warns through 0.30.x; 0.31.0 fails the load, versions already published included (D1) |
+| A near miss of a route that governs access or classification, in any case, spacing or inflection (`#(clasification)`, `#(Secure)`, `#(carry)`, `#(authorizes)`), on a query's output included (a view's stage, a named query, a query-shaped source), and on a `run:` statement, before it or inside the query it writes; a word that sounds like one (`#(private)`, `#(row_filter)`) | `annotation-near-miss`, with `annotation-access-near-miss` after it in `codes` | warns through 0.30.x; 0.31.0 fails the load on one about access, and 0.32.0 on one about classification, versions already published included (D1) |
 | A misspelled gate (`#(authorise)`) on a query's output, a given, a field inside a join or a `type:`, where no gate goes | the same two codes, and the message names the place to put it | the same |
 | A route that governs access or classification, spelled right, on a query's output, on a `run:` statement, on a field declared inside a query, or on a `type:` or its fields, where annotations of its kind do not go and the load is not refused already: `#(secure)` in a view's stage, `#(authorize)` on a field in a query's `extend` or on a `type:` | the same two codes, and the message names the place to put it | the same |
 | An access rule written inside another annotation, where it is part of the text: `#(doc) Orders. #(authorize) false`, or on a line of its own inside a `#\|(doc)` block. Only one that would work on a line of its own, so a mention (`see the #(authorize) tag`, or any rule in backticks, quotes or a code block) never warns | `annotation-rule-in-text` | warns |
-| A near miss of another owned route (`#(docs)`, `# (doc)`, `#(Doc)`) | `annotation-near-miss` | warns through 0.30.x; 0.31.0 refuses a new publish, and a version already published keeps loading (D1) |
+| A near miss of another owned route (`#(docs)`, `# (doc)`, `#(Doc)`) | `annotation-near-miss` | warns through 0.31.x; 0.32.0 refuses a new publish, and a version already published keeps loading (D1) |
 | A prefix Malloy cannot route (`#percent`) | `annotation-malformed-route` | warns |
 | An old key form: a comma-string `merge_key=`, `queryMetadata.*` (and `## materialization.queryMetadata.*`), keys inside `#@ persist { }`, a quoted number, a word-unit duration | `annotation-old-key-form`, with the rewrite | fails the load |
 | A `query_metadata` property that is not a plain name with a string value (a number, a boolean or a date), on `#(materialize)`, `#(extract)`, `##`, `#@` or in publisher.json | `query-metadata-invalid`, with the value quoted exactly as written on a `##` or `#@` line | fails the load |

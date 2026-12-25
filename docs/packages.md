@@ -480,14 +480,15 @@ with the line and the spelling it meant:
 
 - `annotation-near-miss` (a `warn` in the package's `warnings`): an annotation that reads as an
   attempt at a route Publisher reads (`#(doc)`, `#(markdown)`, `#(classification)`, `#(carries)`,
-  `#(secure)`, `#(dbmeta)`) but does not reach it. 0.31.0 refuses a new publish with it, and a version
+  `#(secure)`, `#(dbmeta)`) but does not reach it. 0.32.0 refuses a new publish with it, and a version
   already published keeps loading.
 - `annotation-access-near-miss`, after `annotation-near-miss` in the warning's `codes`: the near miss
   is of a route that governs access or classification (`#(authorize)`, `#(access_filter)`,
   `#(secure)`, `#(classification)`, `#(carries)`), or the note is a word that sounds like one:
   `private`, `restricted`, `row_filter`, `pii`, `mask` or another of the words listed in
   [annotation-rules.md](annotation-rules.md). The warning names the annotation to use. Find these first: 0.31.0 fails the
-  load on them, versions already published included. An annotation another tool reads keeps its word
+  load on one about access, and 0.32.0 on one about classification (`#(classification)`, `#(carries)`
+  or a word such as `pii`), versions already published included. An annotation another tool reads keeps its word
   with the tool's name in it, as `#(acme/private)`, which never warns. These warn on what a
   model declares, on a query's output, and on a `run:` statement, a notebook cell's included. One of
   those five routes spelled right has these codes too when it is written inside a query, where

@@ -60,12 +60,14 @@ import {
    isSourceDef,
 } from "@malloydata/malloy";
 import {
+   ACCESS_NEAR_MISS_ENFORCED_IN,
    accessWordAdvice,
    deprecatedRouteCode,
    editDistance,
    everyLoadRefused,
    foldRouteName,
    governanceRouteOf,
+   isAccessRoute,
    isGovernanceRoute,
    isIndexFamilyNote,
    marksAgentHidden,
@@ -683,16 +685,18 @@ function accessNearMiss(
    unreadIn?: string,
 ): AnnotationFinding | undefined {
    const written = shown(note.text);
-   const later = everyLoadRefused(NEAR_MISS_ENFORCED_IN);
    const finding = (
       route: string,
       message: string,
       rewrite: string,
+      access = isAccessRoute(route),
    ): AnnotationFinding => ({
       route,
       outcome: "unservable",
       ...ACCESS_NEAR_MISS,
-      message: `${message}; ${later}`,
+      message: `${message}; ${everyLoadRefused(
+         access ? ACCESS_NEAR_MISS_ENFORCED_IN : NEAR_MISS_ENFORCED_IN,
+      )}`,
       rewrite,
       ...(note.subject ? { subject: note.subject } : {}),
       ...(note.at ? { at: note.at } : {}),
@@ -709,12 +713,13 @@ function accessNearMiss(
    const gate = gateNearMissRoute(note.text);
    const loose = gate ?? looseGovernanceRoute(note.text);
    if (loose === undefined) {
-      const advice = accessWordAdvice(note.text);
-      if (advice !== undefined) {
+      const word = accessWordAdvice(note.text);
+      if (word !== undefined) {
          return finding(
             "",
             `\`${written}\` is not an annotation Publisher reads, so it protects nothing`,
-            advice,
+            word.advice,
+            word.access,
          );
       }
    }

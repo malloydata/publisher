@@ -5,8 +5,9 @@
  * Notes an author may take for protection and Publisher does not read: words
  * that sound like an access rule, and near misses of the routes that govern
  * access or classification. Each warns with `annotation-access-near-miss` in
- * its `codes` and says 0.31.0 fails the load on it; every other near miss
- * says a published version keeps loading. Nothing here changes what loads.
+ * its `codes` and says which release fails the load on it: 0.31.0 for a note
+ * about access, 0.32.0 for one about classification. Every other near miss says
+ * a published version keeps loading. Nothing here changes what loads.
  */
 
 import { afterAll, afterEach, describe, expect, it } from "bun:test";
@@ -43,10 +44,11 @@ const ACCESS_CODES = [
    ANNOTATION_NEAR_MISS_CODE,
    ANNOTATION_ACCESS_NEAR_MISS_CODE,
 ];
-const EVERY_LOAD =
-   "0.31.0 fails the load on it, versions already published included";
-const NEW_PUBLISH =
-   "0.31.0 refuses a new publish with it, and a version already published keeps loading, with this warning";
+/** What the warning on `note` says a later release does with it. */
+const everyLoad = (note: string) =>
+   `${/clas|carr|sensitive|confidential|pii|phi/i.test(note) ? "0.32.0" : "0.31.0"} fails the load on it, versions already published included`;
+const newPublish = (release: string) =>
+   `${release} refuses a new publish with it, and a version already published keeps loading, with this warning`;
 
 /** Each word, and every annotation (or file) its warning names. */
 const WORDS: [string, string[]][] = [
@@ -91,7 +93,7 @@ describe("a word that sounds like an access rule", () => {
                codes: ACCESS_CODES,
                outcome: "unservable",
             });
-            expect(findings[0].message).toContain(EVERY_LOAD);
+            expect(findings[0].message).toContain(everyLoad(text));
             for (const name of names) {
                expect(findings[0].rewrite).toContain(`${name}\``);
             }
@@ -181,7 +183,7 @@ describe("a near miss", () => {
             codes: ACCESS_CODES,
             outcome: "unservable",
          });
-         expect(findings[0].message).toContain(EVERY_LOAD);
+         expect(findings[0].message).toContain(everyLoad(text));
       }
    });
 
@@ -191,7 +193,7 @@ describe("a near miss", () => {
          expect(rest).toEqual([]);
          expect(finding.code).toBe(ANNOTATION_NEAR_MISS_CODE);
          expect(finding.codes).toBeUndefined();
-         expect(finding.message).toContain(NEW_PUBLISH);
+         expect(finding.message).toContain(newPublish("0.32.0"));
       }
    });
 
@@ -201,7 +203,7 @@ describe("a near miss", () => {
          code: "materialization-near-miss",
          outcome: "malformed",
       });
-      expect(finding.message).not.toContain("0.31.0");
+      expect(finding.message).not.toMatch(/0\.3[12]\.0/);
    });
 });
 
@@ -310,7 +312,7 @@ describe("on a query's output", () => {
             expect(found.map((f) => [f.codes, f.outcome])).toEqual([
                [ACCESS_CODES, "unservable"],
             ]);
-            expect(found[0].message).toContain(EVERY_LOAD);
+            expect(found[0].message).toContain(everyLoad(note));
          });
       }
    }
@@ -366,7 +368,7 @@ describe("on a query's output", () => {
             expect(found.map((f) => [f.codes, f.outcome])).toEqual([
                [ACCESS_CODES, "unservable"],
             ]);
-            expect(found[0].message).toContain(EVERY_LOAD);
+            expect(found[0].message).toContain(everyLoad(note));
             expect(found[0].rewrite).toBe(
                `write \`#(${route})\` on a source, or remove it`,
             );
@@ -434,7 +436,7 @@ describe("on a query's output", () => {
                note,
                found: found.map((f) => [f.codes, f.outcome]),
             }).toEqual({ note, found: [[ACCESS_CODES, "unservable"]] });
-            expect(found[0].message).toContain(EVERY_LOAD);
+            expect(found[0].message).toContain(everyLoad(note));
             if (rewrite) expect(found[0].rewrite).toBe(rewrite);
          }
          expect(await findings(S + model("#(docs) x"))).toEqual([]);
@@ -546,7 +548,7 @@ describe("on a query's output", () => {
             expect(found[0].message).toContain(
                "where it is not read, so it does nothing",
             );
-            expect(found[0].message).toContain(EVERY_LOAD);
+            expect(found[0].message).toContain(everyLoad(note));
          }
       });
    }
@@ -823,7 +825,7 @@ describe("a loaded package", () => {
          "deprecated-agent-hidden",
          "agent-hidden-deprecated",
       ]);
-      expect(warning?.message).toContain(NEW_PUBLISH);
+      expect(warning?.message).toContain(newPublish("0.31.0"));
    });
 
    it("still loads with an access near miss in a view's stage", async () => {
