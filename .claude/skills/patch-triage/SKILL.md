@@ -113,7 +113,8 @@ acceptance belongs to the community usher, a separate agent, not to you.
 the rules. If not, do steps 2 and 3 only, and open the fix's PR into `main`. It ships with the next
 release. When a minor is within about three days, the PR goes into the minor's branch while its scope is
 open. Once the scope is closed, only a blocker does, and any other fix merges after the minor lands. If
-the problem is serious, tell the maintainer the same day: they can ask for a patch.
+the problem is serious, tell the maintainer the same day, privately if it is a security problem: they can
+ask for a patch.
 
 Start one fix agent per ready issue, in parallel, each in its own worktree
 ([Throughput](../../../docs/release-process.md#throughput-keep-work-moving)).

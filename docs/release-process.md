@@ -178,12 +178,14 @@ the plan PR, or in a reviewed plan edit after kickoff.
 A minor holds its breaking changes, plus one big theme, and small API additions while its scope is open. An engine
 upgrade is a theme and gets its own release.
 
-- **The plan sets a target date at the start.** A plan without one is not ready to start. When something is
-  late, it moves to the next minor, not the date. That move needs no new yes: it is logged under Decisions and is in
-  the next status to the maintainer. Part 12 has the date and the conditions the release must meet. A plan carries
+- **The plan sets a target date at the start.** A plan without one is not ready to start (`plan-check.mjs`
+  only warns). When something is late, it moves to the next minor, not the date. Late means not landed when the scope
+  closes. Moving a whole late row needs no new yes, unless a row that landed depends on it or it holds a security
+  fix. The move is logged under Decisions and is in the next status to the maintainer. Part 12 has the date and the conditions the release must meet. A plan carries
   no effort estimate, and its caps default to the [Costs](#costs) rules.
-- **The scope closes three days before that date.** After that, a blocker goes in without asking, as a fix
-  PR with no plan row. Anything else needs the maintainer's yes, and the request says how much time it costs.
+- **The scope closes three days before that date.** After that, a blocker goes in as a fix PR with no
+  plan row, and nobody is asked about the scope. Everything else on [the asked list](#what-the-agent-decides-and-what-it-asks),
+  such as a change to access rules, is still asked about. Anything that is not a blocker needs the maintainer's yes, and the request says how much time it costs.
 - **A blocker must be new in this release:** wrong data, an access hole, a crash, or a package that stops
   loading without a note in the upgrade guide. Older faults do not block.
 - **A later patch** takes serious problems that are already in the current release. A rare case with a known limit in
@@ -429,7 +431,8 @@ features with no bug are exempt.
 ([decision of 2026-12-25](process-decisions/accepted/2026-12-25-a-fault-not-fixed-in-a-release-is-recorded.md)). It has the versions affected, what a user sees, a workaround if
 there is one, labels from [the scheme](#issues-labels-and-states), and the milestone of the release that will fix it.
 A fault that can give wrong data is also listed under "Known problems" in the release's upgrade guide. A security
-fault never becomes a public issue: it goes into a private draft security advisory ([SECURITY.md](../SECURITY.md)).
+fault, one that gives wrong data included, goes only into a private draft security advisory
+([SECURITY.md](../SECURITY.md)). Until its fix is released, no issue, upgrade guide, pull request, plan or ledger describes it.
 The request for the landing approval lists them all, the security ones privately, and a release is not published
 while one has no record.
 
@@ -1086,7 +1089,7 @@ No patch is cut for it alone. The rules for cutting one
 - **While a minor is within about three days of its [target date](#1-plan-the-release), no patches.** Fixes go
   to the minor's branch while its scope is open; once it is closed, only blockers do. The only exception is a
   patch the maintainer asks for by name, so an agent that finds a serious problem in those days tells them the
-  same day.
+  same day, privately if it is a security problem.
 - **Otherwise, only for a serious problem:** wrong data, an access hole, or a server that crashes or
   won't start.
 - **After two failed review rounds,** the author simplifies the fix or it moves to the minor. A round
@@ -1175,22 +1178,17 @@ merge main (<patch version>) into release/<minor>`. The body says what the gates
    conflicted merge in the working tree; the agent resolves and stages it and runs the script again
    with `--finish`, which refuses unless `MERGE_HEAD` is still the main commit the sync started
    from (or the merge was already committed outside the script, with that commit as its second
-   parent), and that PR also lists the conflicted files. A refusal names the branch and the state
-   file to delete before starting again. The script keeps its state until the PR is
+   parent), and that PR also lists the conflicted files. The script keeps its state until the PR is
    open, so a failure at any later step (the renumber, the commit, a check, the push, the PR) is
    resumed with `--finish`; a new start is refused while one is in progress, and a start for a main
    commit whose sync PR is open reports that PR. A start is refused while the sync branch is left
-   locally, or on `origin` from a sync PR closed unmerged, and the refusal names the command that
-   deletes it. If a renumber stops part way, it names the files it created, which `git restore`
-   leaves behind, to delete after the restore. The
+   locally, or on `origin` from a sync PR closed unmerged. The
    step is done with the PR's number (`ledger.mjs done sync-release-branch --pr <n>`). The script
    refuses to start while the repository's `allow_merge_commit` setting is off, and its branch has
    no upstream. A fix to a sync goes in the merge commit itself, amended before the first push
    (`git commit --amend --no-edit`), then `--finish`, which checks, pushes and opens the PR: a second
    commit makes the PR something other than a merge of `main`, so it is reviewed and squashed like
-   any PR. A renumber also makes the head differ from the clean merge, so that PR is reviewed like a
-   resolution.
-7. **Review the process.** If the patch hit friction, the agent runs the
+   any PR.7. **Review the process.** If the patch hit friction, the agent runs the
    [process review](#process-review) before the next patch starts.
 
 ### Mac failures that do not hold a release
@@ -1251,9 +1249,9 @@ or not.
   the consumer tolerates it.
 - At most five user-visible fixes in one patch. Only a change a user can
   see counts. Behaviour-preserving work (a refactor, dead-code removal, tests, docs) that passes the
-  patch gates above rides without a slot: its ledger `fix-` step (the id prefix is what the count reads) carries `"userVisible": false`, and once
-  done it records the patch-gate pass in its evidence, or `ledger.mjs validate` fails. A change that
-  fails a patch gate is not behaviour-preserving.
+  patch gates above rides without a slot, marked as
+  [the ledger's schema](../.claude/skills/release-run/SKILL.md#the-ledgers-schema) says. A change that fails a gate
+  is not behaviour-preserving.
 - A fix that fails its rollout check is reverted in the next release. A second failed fix for the same
   issue goes to a person.
 - A patch never carries a breaking changeset; the release check refuses one.
@@ -1410,8 +1408,8 @@ The agent finishes everything it can before it asks anything.
   which part owns a decision, or a new mechanism. Not names, limits, or how approved behavior is
   implemented;
 - a change to access rules or to how secrets are handled;
-- what goes in a release, and moving a big item between releases, except a blocker and a late
-  item ([the scope rules](#1-plan-the-release));
+- what goes in a release, and moving a big item between releases, except as
+  [the scope rules](#1-plan-the-release) say for a blocker and a late row;
 - deleting something the agents did not create, or spending money (a reached cap included);
 - a public statement in the maintainer's name, or a post on a colleague's PR.
 
@@ -1434,7 +1432,7 @@ branch's landing keeps [section 3](#3-release)'s rule.
 
 **Plan edits.** An edit under `docs/plans/` is asked about when it adds or removes a row, moves one
 between releases, or changes what a row promises to users. An edit that only records is not: a
-late row's move to the next minor, a decision already made, a status, a sha, a corrected fact such as a wrong number or link. The independent reviewer says which: the
+[late row's](#1-plan-the-release) move that needs no new yes, a decision already made, a status, a sha, a corrected fact such as a wrong number or link. The independent reviewer says which: the
 review marker ends with `plan: records-only`, and with that field missing, or saying anything else,
 the script asks. A plan added, removed or renamed is always asked about. The rule is the same into
 `main` and into a release branch. A decision the maintainer gave in chat is recorded in the plan with
