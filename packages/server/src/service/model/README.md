@@ -79,8 +79,9 @@ Load findings (package warnings and refusals):
   `physical-table-read-by-name` warning.
 - [`author_sql_inventory.ts`](./author_sql_inventory.ts): the author SQL on
   DuckDB sources, which `duckdb/duckdb_lockdown.ts` judges.
-- [`duckdb_regex_operator.ts`](./duckdb_regex_operator.ts): the
-  `duckdb-regex-partial-match` warning, for a `~` or `!~` in that SQL.
+- [`duckdb_old_sql.ts`](./duckdb_old_sql.ts): the
+  warnings for a form in that SQL that a later release changes: `~` or `!~`, a
+  lambda with `->`, and a division by zero.
 
 ## Domain model
 

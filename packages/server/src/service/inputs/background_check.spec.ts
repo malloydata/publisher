@@ -377,14 +377,18 @@ describe("a published version loaded after a restart", () => {
 });
 
 describe("a version published on an earlier DuckDB, loaded before its check runs", () => {
-   /** The store as 0.29.6 left it: its contract, and no check. */
+   /** The store as 0.29.6 left it: its contract, and no check. `rename` writes a column's name as it was. */
    async function publishedOnDuckdb1(
-      ...as: Parameters<typeof published>
+      model?: string,
+      csv?: string,
+      rename: (name: string) => string = (name) => name,
    ): Promise<void> {
-      await published(...as);
+      await published(model, csv);
       const row = (await store.getVersionContract(ENV_ID, PKG, V))!;
       const contract = {
-         ...JSON.parse(row.contract!),
+         ...JSON.parse(row.contract!, (key, value) =>
+            key === "name" ? rename(value) : value,
+         ),
          capturedBy: { publisher: "0.29.6" },
       };
       spies.push(
@@ -600,6 +604,34 @@ describe("a version published on an earlier DuckDB, loaded before its check runs
       // Its check has ended, so nothing is waited for.
       expect(await asking(next).ask()).toBe("load-check-incomplete");
       expect(performance.now() - started).toBeLessThan(4_000);
+   });
+
+   it("answers an error for a column DuckDB now names otherwise, never another column's rows, and then says what to write", async () => {
+      await publishedOnDuckdb1(
+         `source: t is duckdb.sql("""SELECT id, trim(n) FROM (VALUES (1, ' a ')) v(id, n)""")\n`,
+         undefined,
+         (name) => (name === '"trim"(n)' ? `main.${name}` : name),
+      );
+      const env = await server();
+      const { spy, release } = heldChecks();
+      try {
+         const loaded = await load(env);
+         const unnamed = 'run: t -> { group_by: `main."trim"(n)` }';
+         expect(loaded.refusedInputCount()).toBe(0);
+         expect(await answer(loaded)).toBe("rows");
+         for (const query of [unnamed, "run: t -> { select: * }"]) {
+            expect((await answer(loaded, query))[0]).toBe(400);
+         }
+         release();
+         await inputChecksSettled(env, PKG, V);
+         expect((await answer(loaded))[2]).toBe("load-type-field-missing");
+         expect(loaded.getInputFindings()[0].why).toContain(
+            "give the expression a name, as in `trim(name) AS name`",
+         );
+      } finally {
+         release();
+         spy.mockRestore();
+      }
    });
 
    it("stops waiting when the client goes away, or the query's own time is up", async () => {

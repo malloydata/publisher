@@ -901,7 +901,11 @@ describe("service/package/package", () => {
             servedCopyProblems: () => [],
             gateLoadWarnings: () => [],
             physicalTableReads: () => [],
-            duckDBRegexUses: () => ({ placed: [], literals: [], compiled: [] }),
+            duckDBOldSqlUses: () => ({
+               placed: [],
+               literals: [],
+               compiled: [],
+            }),
             storedColumnTypeMismatches: () => [],
             getModelDef: () => undefined,
          }) as unknown as Model;

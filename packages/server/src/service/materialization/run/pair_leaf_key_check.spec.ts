@@ -219,7 +219,7 @@ describe("a pair table's leaf key check, on a build", () => {
          servedCopyProblems: () => [],
          gateLoadWarnings: () => [],
          physicalTableReads: () => [],
-         duckDBRegexUses: () => ({ placed: [], literals: [], compiled: [] }),
+         duckDBOldSqlUses: () => ({ placed: [], literals: [], compiled: [] }),
          storedColumnTypeMismatches: () => [],
          // `segs`, keyed on seg_id, as a bind reads the models' primary keys.
          getModelDef: () => ({

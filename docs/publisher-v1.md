@@ -1380,6 +1380,9 @@ The 1.0.0 release (step 8) is one release whose breaking changeset carries the m
 - `agents` ([`agents-and-skills-dir`](deprecations.md#agents-and-skills-dir))
 - `skills_dir` ([`agents-and-skills-dir`](deprecations.md#agents-and-skills-dir))
 - `config:environments` ([`frozen-config-and-environments-block`](deprecations.md#frozen-config-and-environments-block))
+- `duckdb_regex_partial_match` ([`duckdb-regex-match-operator`](deprecations.md#duckdb-regex-match-operator))
+- `duckdb_arrow_lambda` ([`duckdb-arrow-lambda`](deprecations.md#duckdb-arrow-lambda))
+- `duckdb_division_by_zero` ([`duckdb-division-by-zero`](deprecations.md#duckdb-division-by-zero))
 
 <!-- deprecation-counters:end -->
 

@@ -76,10 +76,11 @@ export const MODULE_PUBLIC = {
    "service/duckdb": [
       "duckdb_file_names",
       "duckdb_lockdown",
-      "duckdb_regex_match",
+      "duckdb_old_sql_forms",
       "duckdb_session_setup",
       "duckdb_instance_sharing",
       "duckdb_schema_names",
+      "duckdb_star_pattern",
       "duckdb_type_names",
    ],
    "service/sessions": ["broker", "scope", "package_load_deadline"],

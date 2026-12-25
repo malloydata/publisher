@@ -46,6 +46,7 @@ import { AsyncLocalStorage } from "async_hooks";
 import * as fs from "fs";
 import * as path from "path";
 import {
+   DUCKDB_1_5_SQL_OPTIONS,
    DUCKDB_DISABLED_OPTIMIZERS,
    DUCKDB_STORAGE_COMPATIBILITY_VERSION,
    getDuckDBBulkDeallocationFlushThreshold,
@@ -101,8 +102,10 @@ import {
    removeInstanceSecretDirectory,
    runAsInternalStatement,
    runAsOperatorSetup,
+   type CheckedConnection,
    tokenizeDuckDBSQL,
 } from "./duckdb_lockdown";
+import { regexMatchRefusal } from "./duckdb_regex_match";
 import { recordRenderedDuckDBInstanceMemoryLimit } from "./duckdb_instance_caps";
 import { sqlString } from "../core/quoting";
 import { assertTestSeam } from "../../test_seam";
@@ -222,33 +225,77 @@ async function keepingOptimizersDisabled(
    }
 }
 
-let optimizersRefusalLogged = false;
+/** What a MotherDuck connection does without each open option it refuses. */
+const WITHOUT_OPTION: Readonly<Record<string, string>> = {
+   disabled_optimizers: "a cast of a CSV column may read the file's text",
+   error_on_division_by_zero: "a division by zero fails the query",
+   lambda_syntax: "a lambda written x -> x + 1 fails the query",
+   regex_match_operator_semantics:
+      "SQL that uses ~ or !~ is refused, but in a view or macro stored in the database it matches any part of the text",
+};
 
-/**
- * Whether `connection`'s open failed because MotherDuck refused
- * `disabled_optimizers`, by an error that names it. DuckDB itself knows the
- * option, so any other instance that refuses it fails, but MotherDuck's
- * extension is not ours to test: it answers without the list rather than not
- * at all. Any other failure (a bad token) is not tried twice.
- */
-function refusesDisabledOptimizers(
-   connection: DuckDBConnectionInternals,
-): boolean {
-   if (
-      !isMotherDuckDatabasePath(connection.normalized.databasePath) ||
-      connection.disabledOptimizersRefused ||
-      !/disabled_optimizers/i.test(connection.setupError?.message ?? "")
-   ) {
-      return false;
-   }
-   if (!optimizersRefusalLogged) {
-      optimizersRefusalLogged = true;
+/** Logs each refused option once in the life of the server. */
+class OptionRefusals {
+   private readonly logged = new Set<string>();
+
+   log(option: string, connection: string): void {
+      if (this.logged.has(option)) return;
+      this.logged.add(option);
       logger.warn(
-         "MotherDuck refused disabled_optimizers, so its connections open without it: a cast of a CSV column may read the file's text. This is not logged again",
-         { connection: connection.name },
+         `MotherDuck refused ${option}, so its connections open without it: ${WITHOUT_OPTION[option]}. This is not logged again`,
+         { connection },
       );
    }
-   return true;
+}
+const optionRefusals = new OptionRefusals();
+
+/**
+ * The options `connection`'s open failed over because MotherDuck refused them,
+ * by an error that names them. DuckDB itself knows them, so any other instance
+ * that refuses one fails, but MotherDuck's extension is not ours to test: it
+ * answers without them rather than not at all. Any other failure (a bad
+ * token) is not tried twice.
+ */
+function optionsRefusedBy(connection: DuckDBConnectionInternals): string[] {
+   if (!isMotherDuckDatabasePath(connection.normalized.databasePath)) return [];
+   const message = (connection.setupError?.message ?? "").toLowerCase();
+   const refused = Object.keys(WITHOUT_OPTION).filter(
+      (option) =>
+         message.includes(option) && !connection.refusedOptions?.has(option),
+   );
+   for (const option of refused) optionRefusals.log(option, connection.name);
+   return refused;
+}
+
+/**
+ * Hold a MotherDuck connection to {@link regexMatchRefusal} unless its session
+ * answers that `~` matches the whole text. The session is asked, so this
+ * holds for one that joined an instance another connection opened, and for an
+ * option that was dropped with no error. Before the setupSQL runs, whose own
+ * `SET` of it wins.
+ */
+async function checkRegexMatches(
+   connection: DuckDBConnectionInternals,
+): Promise<void> {
+   if (
+      !connection.connection ||
+      !isMotherDuckDatabasePath(connection.normalized.databasePath)
+   ) {
+      return;
+   }
+   const option = "regex_match_operator_semantics";
+   let holds = false;
+   try {
+      const answer = await connection.connection.runAndReadAll(
+         `SELECT current_setting('${option}')`,
+      );
+      holds = answer.getRows()[0]?.[0] === DUCKDB_1_5_SQL_OPTIONS[option];
+   } catch {
+      // Not known to hold, so refused.
+   }
+   connection.checkStatement = holds
+      ? undefined
+      : regexMatchRefusal(connection.name);
 }
 
 /** A connection's settings, as `@malloydata/db-duckdb` normalized them. */
@@ -260,14 +307,17 @@ interface NormalizedDuckDBConfig {
 }
 
 /** What this module reads and wraps on a `DuckDBConnection`. */
-interface DuckDBConnectionInternals {
+interface DuckDBConnectionInternals extends CheckedConnection {
    name: string;
    normalized: NormalizedDuckDBConfig;
-   connection: { run(sql: string): Promise<unknown> } | null;
+   connection: {
+      run(sql: string): Promise<unknown>;
+      runAndReadAll(sql: string): Promise<{ getRows(): unknown[][] }>;
+   } | null;
    shareKey: string;
    setupError?: Error;
-   /** Publisher's own mark: MotherDuck refused `disabled_optimizers`, so this connection opens without it. */
-   disabledOptimizersRefused?: boolean;
+   /** Publisher's own mark: the open options MotherDuck refused, which this connection opens without. */
+   refusedOptions?: Set<string>;
    connecting?: Promise<void>;
    /** `@malloydata/db-duckdb`'s private memo of the setup its statements wait for. */
    isSetup?: Promise<void>;
@@ -649,7 +699,8 @@ export function installDuckDBInstanceSharing(): void {
    // instances: cap each pool unless the connection sets its own `threads`
    // (config.ts, getDuckDBThreads). The shareable-mode `:memory:` primary
    // passes through here too.
-   // Every instance opens without the optimizers config.ts names.
+   // Every instance opens without the optimizers config.ts names, and runs SQL
+   // as DuckDB 1.5 did where config.ts says so.
    // Every instance also opens under the open-time lockdown
    // (duckdb_lockdown.ts): the host's persistent secrets never read, and an
    // unrestricted instance's own secret directory, which no other reads.
@@ -670,17 +721,18 @@ export function installDuckDBInstanceSharing(): void {
       if (lockdown.secret_directory !== undefined) {
          openedSecretDirectory.set(this, lockdown.secret_directory);
       }
-      return {
+      const options: Record<string, string> = {
          ...withStorageCompatibility(
             withInstanceMemoryBounds(
                withThreadCap(buildInstanceOptions.call(this, opts)),
             ),
          ),
          ...lockdown,
-         ...(this.disabledOptimizersRefused
-            ? {}
-            : { disabled_optimizers: withDisabledOptimizers() }),
+         disabled_optimizers: withDisabledOptimizers(),
+         ...DUCKDB_1_5_SQL_OPTIONS,
       };
+      for (const option of this.refusedOptions ?? []) delete options[option];
+      return options;
    };
 
    // An instance Malloy locks (the sandboxed and local tiers) turns external
@@ -699,14 +751,20 @@ export function installDuckDBInstanceSharing(): void {
             opening.delete(this);
          }
       };
-      const opened = openInstance().then(() => {
-         if (!refusesDisabledOptimizers(this)) return;
+      const openWithoutRefused = async (): Promise<void> => {
+         await openInstance();
+         const refused = optionsRefusedBy(this);
+         if (refused.length === 0) return;
          keepSecretDirectory(this, undefined);
-         this.disabledOptimizersRefused = true;
+         this.refusedOptions = new Set([
+            ...(this.refusedOptions ?? []),
+            ...refused,
+         ]);
          this.setupError = undefined;
-         return openInstance();
-      });
-      return opened.then(async () => {
+         return openWithoutRefused();
+      };
+      return openWithoutRefused().then(async () => {
+         await checkRegexMatches(this);
          // Read before the awaits below: a joiner can kill the instance meanwhile, dropping its share key.
          const registered = DuckDBConnection.activeDBs[this.shareKey];
          if (registered) registeredOn.set(this, registered);

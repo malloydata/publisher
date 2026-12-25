@@ -75,6 +75,7 @@ import {
    type JobFiles,
 } from "./job_files";
 import { translatorMalloyError } from "../../model/translator_error";
+import { explainFewerColumns } from "../../model/fewer_columns_problem";
 import { explainUnresolvedTables } from "../../model/unresolved_table_problem";
 import { extractCheckedModel } from "../../model/model_load_checks";
 import { modelInfoOf } from "../../model/model_info";
@@ -1990,13 +1991,17 @@ async function compileOneModel(
             error instanceof ImportOutsidePackageError
                ? importOutsidePackageProblem()
                : (translatorMalloyError(error) ??
-                    (await explainUnresolvedTables(
-                       error,
-                       (name) =>
-                          malloyConfig.connections.lookupConnection(name),
-                       (url) =>
-                          files.texts.get(url) ?? files.texts.get(urlKey(url)),
-                    ))),
+                    explainFewerColumns(
+                       await explainUnresolvedTables(
+                          error,
+                          (name) =>
+                             malloyConfig.connections.lookupConnection(name),
+                          (url) =>
+                             files.texts.get(url) ??
+                             files.texts.get(urlKey(url)),
+                       ),
+                       files.texts.values(),
+                    )),
          ),
       };
    }

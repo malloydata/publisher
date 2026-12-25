@@ -311,30 +311,77 @@ A package cannot declare its own warehouse connection. Connections to BigQuery, 
 Postgres, and the rest are defined per environment, in the server's config; the name `duckdb` is
 reserved for the per-package sandbox. See [connections.md](connections.md).
 
-### Regular expressions in DuckDB SQL
+### DuckDB SQL that a later release reads otherwise
 
-DuckDB 2, which Publisher runs since 0.30.0, changed the regular expression operators `~` and `!~`
-with no error. In DuckDB 1.5 the pattern had to match the whole text; in DuckDB 2 it matches any part
-of it. `'abc' ~ 'b'` was false and is true, so a filter can return more rows, and one written with
-`!~` fewer.
+DuckDB 2, which Publisher runs since 0.30.0, reads three forms of SQL otherwise than DuckDB 1.5.
+Publisher keeps the old reading with DuckDB's own settings, which DuckDB marks as deprecated. A later
+release of Publisher drops them. Until then each use gets a package warning that says what to write:
 
-The load, a publish, a `package`-scope compile and `--check` report `duckdb-regex-partial-match` (a
-`warn` in the package's `warnings`) for each use it finds in the package's own SQL that DuckDB runs, with the
-file, line and column: `.sql()` on a DuckDB-backed connection, and the `sql_*` functions
-(`sql_boolean("…")`) on its sources. A use in a `.malloynb` cell has no line. Nothing is refused, and
-no answer changes. Write what you mean, and the warning goes away:
+| In your SQL                                    | Now                               | In a later release                   | Write                                  | Warning                      |
+| ---------------------------------------------- | --------------------------------- | ------------------------------------ | -------------------------------------- | ---------------------------- |
+| `text ~ pattern`                               | true when the whole text matches  | true when any part matches, no error | `regexp_full_match(text, pattern)`     | `duckdb-regex-partial-match` |
+| `text !~ pattern`                              | true when the whole text does not | true when no part matches, no error  | `NOT regexp_full_match(text, pattern)` | `duckdb-regex-partial-match` |
+| `list_transform(l, x -> x + 1)`                | a lambda                          | the SQL is refused                   | `list_transform(l, lambda x: x + 1)`   | `duckdb-arrow-lambda`        |
+| `a // d`, `a % d`, `mod(a, d)`, `divide(a, d)` | null when `d` is zero             | the query fails when `d` is zero     | `a // nullif(d, 0)`, and so on         | `duckdb-division-by-zero`    |
 
-| Meaning                                     | Write                                  |
-| ------------------------------------------- | -------------------------------------- |
-| The whole text matches (`~` in 1.5)         | `regexp_full_match(text, pattern)`     |
-| Any part of the text matches (`~` in 2)     | `regexp_matches(text, pattern)`        |
-| The whole text does not match (`!~` in 1.5) | `NOT regexp_full_match(text, pattern)` |
+For a match of any part of the text, write `regexp_matches(text, pattern)`. `~*` and `!~*`, new in
+DuckDB 2, follow `~` and `!~`: write the functions with `'i'` as a third argument. A divisor that is a
+number other than zero, `nullif(…)`, or anything inside `TRY(…)` gets no warning. `/` does not change, and
+neither do `SIMILAR TO` of a text, the `LIKE` operators (`~~`, `!~~`), the bitwise `~5` and JSON's `->`.
 
-At most 20 uses are listed for a package; one more warning counts the rest and names their files. SQL
-that another database runs is not read, and neither is a connection's `setupSQL`, which belongs to
-the server's config: check that yourself. `SIMILAR TO` still matches the whole text, the `LIKE`
-operators (`~~`, `!~~`) and the bitwise `~5` are as they were, and `~*` and `!~*` are new in DuckDB 2.
-Malloy's own `~` is not affected.
+The load, a publish, a `package`-scope compile and `--check` report them (each a `warn` in the
+package's `warnings`) for the package's own SQL that DuckDB runs, with the file, line and column:
+`.sql()` on a DuckDB-backed connection, and the `sql_*` functions (`sql_boolean("…")`) on its sources.
+A use in a `.malloynb` cell has no line. A warning refuses nothing. At most 20 uses of
+each warning are listed for a package; one more counts the rest and names their files.
+
+Search these yourself, because no warning covers them:
+
+- a connection's `setupSQL`, which belongs to the server's config
+- SQL inside a string, as in `query('SELECT …')`, and the views and macros stored in a database
+- Malloy's own `%` on a DuckDB source. In a later release it fails when the right side is zero: write
+  `x % nullif(d, 0)`. Malloy's own `~` and `/` do not change.
+
+#### Columns picked by a pattern
+
+`SELECT * ~ 'x'`, `t.* ~ 'x'` and `* SIMILAR TO 'x'` take the columns whose name matches. **This one
+changed in 0.30.0:** 0.29.x took a name with a match in any part, and 0.30.0 takes only a name that
+matches as a whole, so columns can be missing with no error from the query. Each use gets a
+`duckdb-star-regex-match` warning that names the source. A model that uses a missing column does not load,
+and a version published on 0.29.x answers 409 `SOURCE_REFUSED` for that source; both errors say what to
+write:
+
+| In your SQL                                        | Write, for a match in any part as in 0.29.x                                |
+| -------------------------------------------------- | -------------------------------------------------------------------------- |
+| `* ~ 'x'`, `* SIMILAR TO 'x'`                      | `COLUMNS('x')`                                                             |
+| `t.* ~ 'x'`, when the query reads other tables too | `COLUMNS('x')` in a subquery of `t` alone, since it picks from every table |
+
+`* !~ 'x'` and `* EXCLUDE (a) ~ 'x'` still match the whole name, as in 0.29.x, and a later release will
+match any part of it. They get the same warning. Write `COLUMNS(lambda c: NOT regexp_full_match(c, 'x'))`
+and `COLUMNS(lambda c: c <> 'a' AND regexp_full_match(c, 'x'))`.
+
+#### Operators read in another order
+
+**This changed in 0.30.0.** DuckDB 2 reads some operators in another order than DuckDB 1.5 when no brackets
+say which part belongs together, and no setting brings the old order back. The answer, and the rows a filter
+keeps, can change with no error. Each such expression gets a `duckdb-operator-order` warning:
+
+| In your SQL                                                                                                          | Read in 0.29.x      | Read since 0.30.0   | Write                                         |
+| -------------------------------------------------------------------------------------------------------------------- | ------------------- | ------------------- | --------------------------------------------- |
+| `a = j ->> 'k'`, and `->` or `->>` after any comparison, `AND`, `OR`, `NOT`, `LIKE`, `~`, `IN` or `BETWEEN` | `(a = j) ->> 'k'`   | `a = (j ->> 'k')`   | `a = (j ->> 'k')`                             |
+| `a == b IN (c)`, and `==` before `BETWEEN`, `LIKE`, `~`, `\|\|` and most other operators                         | `(a == b) IN (c)`   | `a == (b IN (c))`   | the one you mean, or `=`, read alike on both  |
+| `a LIKE b == c`                                                                                                      | `a LIKE (b == c)`   | `(a LIKE b) == c`   | the one you mean                              |
+| `a ~ b \|\| c`                                                                                                       | `(a ~ b) \|\| c`    | `a ~ (b \|\| c)`    | the one you mean                              |
+| `a IN l \|\| m`, `a IN l::INT[]`                                                                                    | `(a IN l) \|\| m`   | `a IN` all of it    | `list_contains(l, a)`                         |
+
+Brackets are read alike on both.
+
+#### Expressions without a name
+
+DuckDB makes up a name for an expression that the SQL does not name, and since 0.30.0 it makes up some
+others: `SELECT trim(name)` gave a column `main."trim"("name")`, and now gives `"trim"("name")`. A model
+that uses the old name does not load, and a version published on 0.29.x answers 409 `SOURCE_REFUSED` for
+that source. Give the expression a name, `SELECT trim(name) AS name`, and use that name in the model.
 
 ### Symbolic links in a package
 

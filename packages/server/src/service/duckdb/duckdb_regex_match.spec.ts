@@ -9,7 +9,12 @@
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { duckDBRegexMatches } from "./duckdb_regex_match";
+import "../connections/connection";
+import {
+   duckDBRegexMatches,
+   regexMatchRefusal,
+   regexRewrites,
+} from "./duckdb_regex_match";
 
 let connection: DuckDBConnection;
 beforeAll(() => {
@@ -32,13 +37,15 @@ const operatorsIn = (sql: string) =>
 
 describe("the operators DuckDB 2 changed", () => {
    for (const [expression, value, found] of [
-      // Changed with no error: 1.5.5 answers false, true and false.
-      ["'abc' ~ 'b'", true, ["~"]],
-      ["'abc' !~ 'b'", false, ["!~"]],
-      ["'abc'~'b'", true, ["~"]],
-      // New in 2.0: 1.5.5 has neither, so nothing relies on an old meaning.
-      ["'ABC' ~* 'b'", true, []],
-      ["'ABC' !~* 'b'", false, []],
+      // As in 1.5.5; 2.0's own defaults answer the opposite.
+      ["'abc' ~ 'b'", false, ["~"]],
+      ["'abc' !~ 'b'", true, ["!~"]],
+      ["'abc'~'b'", false, ["~"]],
+      // New in 2.0, and the option applies to them too.
+      ["'ABC' ~* 'b'", false, ["~*"]],
+      ["'ABC' !~* 'b'", true, ["!~*"]],
+      ["'abc' NOT ~ 'b'", true, ["NOT ~"]],
+      ["'ABC' NOT /* c */ ~* 'b'", true, ["NOT ~*"]],
       // The same in both.
       ["'abc' SIMILAR TO 'b'", false, []],
       ["'abc' SIMILAR TO 'a.c'", true, []],
@@ -48,12 +55,16 @@ describe("the operators DuckDB 2 changed", () => {
       ["'abc' !~~ 'b'", true, []],
       ["'ABC' ~~* '%b%'", true, []],
       ["'ABC' !~~* '%b%'", false, []],
+      ["'abc' NOT ~~ 'b'", true, []],
+      ["NOT ~5 = 3", true, []],
+      ["5 NOT IN (~5)", true, []],
       ["'abc' ~~~ '*b*'", true, []],
       ["~5", -6, []],
       ["5 & ~3", 4, []],
       ["regexp_matches('abc', 'b')", true, []],
       ["regexp_full_match('abc', 'b')", false, []],
       // No such operator in either.
+      [`'abc' "~" ANY (['b'])`, "error", []],
       ["5 @~ 3", "error", []],
       ["5 &~ 3", "error", []],
       ["'a' ~= 'a'", "error", []],
@@ -66,6 +77,13 @@ describe("the operators DuckDB 2 changed", () => {
 });
 
 describe("a ~ that is the match", () => {
+   it("is read in time that grows with the text's length", () => {
+      const sql = `SELECT ${"(".repeat(30_000)}x${") ~ 'a'".repeat(30_000)}`;
+      const started = performance.now();
+      expect(duckDBRegexMatches(sql)).toHaveLength(30_000);
+      expect(performance.now() - started).toBeLessThan(2_000);
+   });
+
    for (const sql of [
       "SELECT x ~ 'b' FROM (SELECT 'abc' AS x)",
       "SELECT x.y ~ 'b' FROM (SELECT {'y': 'abc'} AS x)",
@@ -100,13 +118,16 @@ describe("a ~ that is the match", () => {
          const from = `FROM (SELECT 'abc' AS "${word}") t`;
          for (const dotted of [`t.${word}`, `t . /* c */ ${word}`]) {
             const sql = `SELECT ${dotted} ~ 'b' AS v ${from}`;
-            expect((await connection.runSQL(sql)).rows).toEqual([{ v: true }]);
+            expect((await connection.runSQL(sql)).rows).toEqual([{ v: false }]);
             expect(operatorsIn(sql)).toEqual(["~"]);
          }
          expect(
             connection.runSQL(`SELECT ${word} ~ 'b' ${from}`),
          ).rejects.toThrow();
-         expect(operatorsIn(`SELECT 1 ${word} ~5`)).toEqual([]);
+         // `1 NOT ~5` is the match, negated.
+         expect(operatorsIn(`SELECT 1 ${word} ~5`)).toEqual(
+            word === "not" ? ["NOT ~"] : [],
+         );
       });
    }
 
@@ -120,17 +141,58 @@ describe("a ~ that is the match", () => {
          "values",
       ]) {
          const sql = `SELECT ${word} ~ 'b' AS v FROM (SELECT 'abc' AS "${word}")`;
-         expect((await connection.runSQL(sql)).rows).toEqual([{ v: true }]);
+         expect((await connection.runSQL(sql)).rows).toEqual([{ v: false }]);
          expect(operatorsIn(sql)).toEqual(["~"]);
       }
    });
 
-   it("when it picks columns after an EXCLUDE, the whole name in 1.5.5", async () => {
-      const sql =
-         "SELECT * EXCLUDE (n) ~ 'x' FROM (SELECT 1 AS n, 2 AS x, 3 AS xa)";
-      // 1.5.5 answers x alone.
-      expect((await connection.runSQL(sql)).rows).toEqual([{ x: 2, xa: 3 }]);
-      expect(operatorsIn(sql)).toEqual(["~"]);
+   // Under the option, as 1.5.5 answers but for "* ~" and "* SIMILAR TO",
+   // which took every column with an x in its name there.
+   it.each([
+      ["* ~ 'x'", "* ~", ["x"]],
+      ["t.* ~ 'x'", "* ~", ["x"]],
+      ["(*) ~ 'x'", "* ~", ["x"]],
+      ["DISTINCT * /* c */ ~ 'x'", "* ~", ["x"]],
+      ["1 AS o, * ~ 'x'", "* ~", ["o", "x"]],
+      ["* SIMILAR TO 'x'", "* SIMILAR TO", ["x"]],
+      ["* !~ 'x'", "* !~", ["n", "xa"]],
+      ["* NOT ~ 'x'", "* !~", ["n", "xa"]],
+      ["* EXCLUDE (n) ~ 'x'", "* EXCLUDE ~", ["x"]],
+      ["* EXCLUDE n ~ 'x'", "* EXCLUDE ~", ["x"]],
+      ["t.* EXCLUDE (n) !~ 'x'", "* EXCLUDE !~", ["xa"]],
+   ] as const)(
+      "when it picks columns: %s",
+      async (picks, operator, columns) => {
+         const sql = `SELECT ${picks} FROM (SELECT 1 AS n, 2 AS x, 3 AS xa) t`;
+         expect(operatorsIn(sql)).toEqual([operator]);
+         const { rows } = await connection.runSQL(sql);
+         expect(Object.keys(rows[0])).toEqual([...columns]);
+      },
+   );
+
+   it("whose rewrites pick the columns of 1.5.5, whatever the option", async () => {
+      const from = "FROM (SELECT 1 AS n, 2 AS x, 3 AS xa) t";
+      for (const [operator, part, whole] of [
+         ["* ~", ["x", "xa"], ["x"]],
+         ["* SIMILAR TO", ["x", "xa"], ["x"]],
+         ["* !~", ["n"], ["n", "xa"]],
+         ["* EXCLUDE ~", ["x", "xa"], ["x"]],
+      ] as const) {
+         const rewrites = regexRewrites(operator);
+         for (const semantics of ["full", "partial"]) {
+            await connection.runRawSQL(
+               `SET regex_match_operator_semantics='${semantics}'`,
+            );
+            const picked = async (columns: string) =>
+               Object.keys(
+                  (await connection.runSQL(`SELECT ${columns} ${from}`))
+                     .rows[0],
+               );
+            expect(await picked(rewrites.part)).toEqual([...part]);
+            expect(await picked(rewrites.whole)).toEqual([...whole]);
+         }
+      }
+      await connection.runRawSQL("RESET regex_match_operator_semantics");
    });
 
    it("is found in each place, at its offset", () => {
@@ -152,6 +214,43 @@ describe("a ~ that is the match", () => {
    });
 });
 
+describe("a connection that refuses the match", () => {
+   const refusal = (sql: string): string | undefined => {
+      try {
+         regexMatchRefusal("md")(sql);
+         return undefined;
+      } catch (error) {
+         return (error as Error).message;
+      }
+   };
+
+   it("refuses it in SQL a function runs from a string", async () => {
+      for (const sql of [
+         "FROM query('SELECT ''abc'' ~ ''b'' AS v')",
+         "FROM main.\"query\" /* c */ ($$SELECT 'abc' NOT ~ 'b' AS v$$)",
+         "FROM query(E'SELECT \\'abc\\' \\x7e \\'b\\' AS v')",
+         "FROM query('FROM query(''SELECT ''''abc'''' ~ ''''b'''' AS v'')')",
+         "FROM json_execute_serialized_sql(json_serialize_sql('SELECT ''abc'' ~ ''b'' AS v'))",
+         "FROM query('SELECT ''abc'' ' || '~ ''b'' AS v')",
+         "FROM query('SELECT ''abc'' ' || chr(126) || ' ''b'' AS v')",
+      ]) {
+         // DuckDB runs each one.
+         expect((await connection.runSQL(sql)).rows).toHaveLength(1);
+         expect(refusal(sql)).toContain("Connection 'md' refuses");
+      }
+   });
+
+   it("runs other SQL from one plain string, and names called query", () => {
+      for (const sql of [
+         "FROM query('SELECT regexp_matches(''a~b'', ''b'')')",
+         "SELECT query, 'query(1) ~ 2' FROM t",
+         "SELECT json_extract(j, '$.a') FROM query_table('t')",
+      ]) {
+         expect(refusal(sql)).toBeUndefined();
+      }
+   });
+});
+
 describe("a ~ that is not the match", () => {
    for (const sql of [
       "SELECT 'a ~ b', 'it''s ~', E'\\' ~ ', $$ a ~ b $$, $t$ ~ $t$",
@@ -160,9 +259,6 @@ describe("a ~ that is not the match", () => {
       "SELECT 1 /* a ~ b /* c ~ d */ e ~ f */",
       // The prefix, after everything an expression can follow.
       "SELECT ~5",
-      // The columns a pattern names, any part of the name in 1.5.5 too.
-      "SELECT * ~ 'a' FROM (SELECT 1 AS a, 2 AS xa)",
-      "SELECT t.* ~ 'a' FROM (SELECT 1 AS a, 2 AS xa) t",
       "SELECT DISTINCT ~5",
       "SELECT ALL ~5",
       "SELECT (~5), [~5], {'a': ~5}, abs(~5), 1 + ~5, 5 * ~3, ~ ~5",

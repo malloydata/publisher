@@ -570,6 +570,71 @@ export const DEPRECATIONS = [
       docs: "docs/security-posture.md",
    },
 
+   // ── DuckDB 1.5's reading of SQL, kept by options DuckDB deprecates ───────
+   // (config.ts, DUCKDB_1_5_SQL_OPTIONS). They go in a later release that has no
+   // number yet: at the latest with the DuckDB that drops the options.
+   {
+      id: "duckdb-regex-match-operator",
+      kind: "deprecation",
+      surface: "sql",
+      oldForm:
+         "`~` and `!~` matching the whole text in hand-written DuckDB SQL (DuckDB's `regex_match_operator_semantics`)",
+      replacement:
+         "`regexp_full_match(text, pattern)`, or `regexp_matches(text, pattern)` for a match of any part",
+      stage: "warns",
+      deprecatedIn: "0.30.0",
+      removeIn: "1.0.0",
+      uses: [
+         {
+            feature: "duckdb_regex_partial_match",
+            countedAt: "each use a package's warnings list, per package load",
+            findingCodes: [
+               "duckdb-regex-partial-match",
+               "duckdb-star-regex-match",
+            ],
+         },
+      ],
+      docs: "docs/packages.md",
+   },
+   {
+      id: "duckdb-arrow-lambda",
+      kind: "deprecation",
+      surface: "sql",
+      oldForm:
+         "a lambda written `x -> x + 1` in hand-written DuckDB SQL (DuckDB's `lambda_syntax`)",
+      replacement: "`lambda x: x + 1`",
+      stage: "warns",
+      deprecatedIn: "0.30.0",
+      removeIn: "1.0.0",
+      uses: [
+         {
+            feature: "duckdb_arrow_lambda",
+            countedAt: "each use a package's warnings list, per package load",
+            findingCodes: ["duckdb-arrow-lambda"],
+         },
+      ],
+      docs: "docs/packages.md",
+   },
+   {
+      id: "duckdb-division-by-zero",
+      kind: "deprecation",
+      surface: "sql",
+      oldForm:
+         "`//`, `%`, `mod()` and `divide()` by zero answering null on DuckDB, Malloy's own `%` included (DuckDB's `error_on_division_by_zero`)",
+      replacement: "`nullif(d, 0)` for the divisor",
+      stage: "warns",
+      deprecatedIn: "0.30.0",
+      removeIn: "1.0.0",
+      uses: [
+         {
+            feature: "duckdb_division_by_zero",
+            countedAt: "each use a package's warnings list, per package load",
+            findingCodes: ["duckdb-division-by-zero"],
+         },
+      ],
+      docs: "docs/packages.md",
+   },
+
    // ── Time-boxed: transitional at the address flip, slipped to 0.31.0 ───────
    {
       id: "address-leftover-sweep",

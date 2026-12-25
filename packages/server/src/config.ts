@@ -539,6 +539,23 @@ export function withDisabledOptimizers(current = ""): string {
 }
 
 /**
+ * DuckDB 2.0's own options for what DuckDB 1.5 did: `~` and `!~` match the
+ * whole text, a division by zero with `//`, `%`, `mod()` or `divide()`
+ * answers null, and `x -> x + 1` is a lambda. Every instance that runs a
+ * package's SQL opens with them, and a connection's own `SET` wins. A
+ * MotherDuck connection that refuses one opens without it, and then refuses
+ * SQL that uses `~` or `!~` (duckdb_instance_sharing.ts).
+ */
+// TODO(duckdb-2.x): DuckDB marks all three deprecated. Before taking a DuckDB
+// that drops one, a release must refuse the old form its package warning names
+// (model/duckdb_old_sql.ts); duckdb_1_5_sql_options.spec.ts fails when one is gone.
+export const DUCKDB_1_5_SQL_OPTIONS = {
+   regex_match_operator_semantics: "full",
+   error_on_division_by_zero: "false",
+   lambda_syntax: "ENABLE_SINGLE_ARROW",
+} as const;
+
+/**
  * `options` with `async_threads` following the instance's `threads` when the
  * connection set neither: DuckDB 2.0 starts a pool of async I/O threads per
  * instance beside its worker pool, four per CPU by default (72 on an
