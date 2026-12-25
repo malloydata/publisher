@@ -739,12 +739,12 @@ checked the seventh and the eighth only by reading the code.
   [#3195](https://github.com/malloydata/publisher/issues/3195)).
 - **An `#(extract)` can store wrong rows after a column its query reads changes type.** The next build can succeed
   with nothing reported. For example, an extract keeps rows `where: qty > min_qty`, and both columns change from
-  number to text: the filter then compares text, so 10 > 9 is false. First publish a version whose extract casts the
-  column in the SQL text of a `.sql()` source, such as `CAST(qty AS integer) AS qty`, and only then change the column.
-  If you cannot do that first, stop that extract's builds before the change: its copy keeps answering the right rows.
-  We have not run a cast that is added after the change. Publishing the same text again, a Malloy cast
-  (`qty::number`) or exposing the origin table as a source does not help. Once the fix ships, publish again any
-  version published before it. ([#3241](https://github.com/malloydata/publisher/issues/3241))
+  number to text: the filter then compares text, so 10 > 9 is false. Publish a version whose extract casts each such
+  column in the SQL text of a `.sql()` source, such as `CAST(qty AS integer) AS qty`, and build it. This works before
+  the change and after it, also where a build has already stored wrong rows. If you cannot publish at once, stop that
+  extract's builds before the change: its copy keeps answering the right rows. Publishing the same text again, a
+  Malloy cast (`qty::number`) or exposing the origin table as a source does not help. Once the fix ships, publish
+  again any version published before it. ([#3241](https://github.com/malloydata/publisher/issues/3241))
 - **A `.sql()` source can answer other rows after a column that only its SQL text reads changes type.** Publisher
   watches only the columns that the SQL returns, so nothing is reported. For example, in
   `SELECT id FROM t WHERE qty > min_qty`, both columns change from integer to text: the comparison is then made on
