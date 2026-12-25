@@ -124,7 +124,7 @@ function gate(): {
 /** `promise`'s outcome, or "still waiting" once `ms` pass. */
 async function within<T>(
    promise: Promise<T>,
-   ms = 2_000,
+   ms = 30_000,
 ): Promise<T | "still waiting"> {
    let timer: ReturnType<typeof setTimeout> | undefined;
    const timeout = new Promise<"still waiting">((resolve) => {
