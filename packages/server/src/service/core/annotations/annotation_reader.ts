@@ -328,7 +328,7 @@ const SPACED_BRACKET_ROUTE =
  * The governance route a note is on, read wide so that it fails closed: the
  * route Publisher reads (glued included), or a near-miss spelling of one by
  * spacing or case (`#( classification )`, `# (classification)`,
- * `#(Secure)`), which the near-miss scan warns about. Undefined for any
+ * `#(Secure)`), which the near-miss scan reports. Undefined for any
  * other note. A reader of a governance route never reads one narrower than
  * this.
  */
@@ -705,8 +705,8 @@ export interface RouteSpec {
     * (`#(authorize)`, `#(access_filter)`, `#(secure)`). `classification`: what
     * a field is and what a source may expose (`#(classification)`,
     * `#(carries)`). Both are read wide, so they fail closed
-    * ({@link governanceRouteOf}), and a near miss of either warns with a code
-    * of its own (`annotation-access-near-miss`). Required, so a new route says
+    * ({@link governanceRouteOf}). A near miss of `access` fails the load and
+    * one of `classification` warns (`annotation-access-near-miss`). Required, so a new route says
     * which it is.
     */
    governs: "access" | "classification" | "none";
@@ -1727,10 +1727,7 @@ export function isAccessRoute(route: string): boolean {
    return PUBLISHER_ROUTES[route]?.governs === "access";
 }
 
-/** The release that acts on an access note that only warns until then. */
-export const ACCESS_NEAR_MISS_ENFORCED_IN = "0.31.0";
-
-/** The release that acts on every other near miss that only warns until then. */
+/** The release that acts on a near miss that only warns until then. */
 export const NEAR_MISS_ENFORCED_IN = "0.32.0";
 
 /** What `release` does with a harmless note: only a new publish is refused. */
@@ -1829,14 +1826,14 @@ const MASKING_WORDS: ReadonlySet<string> = new Set([
 /**
  * The advice for a note whose bracketed name is one of {@link ACCESS_WORDS},
  * in any case or spacing, or `undefined`, and whether the word asks for
- * protection (`access`) rather than only says what class a field is
+ * protection (`refused`) rather than only says what class a field is
  * (`#(pii)`, whose one advice is `#(classification)`). A name with a `/`, `.` or `:`
  * (`#(acme/private)`) is another tool's and never matches; nor does a bare tag
  * (`# private`), which is the renderer's.
  */
 export function accessWordAdvice(
    text: string,
-): { advice: string; access: boolean } | undefined {
+): { advice: string; refused: boolean } | undefined {
    const note = text.trimStart();
    if (!BRACKETED_NOTE.test(note.replace(/^##/, "#"))) return undefined;
    const opened = INDEX_ROUTE_WORD.exec(note);
@@ -1860,7 +1857,7 @@ export function accessWordAdvice(
             : "") +
          `use ${uses}; for another tool's annotation, put the tool's name in ` +
          `it, as in \`#(acme/${word})\``,
-      access: pointers.some((pointer) => pointer !== USE_CLASSIFICATION),
+      refused: pointers.some((pointer) => pointer !== USE_CLASSIFICATION),
    };
 }
 

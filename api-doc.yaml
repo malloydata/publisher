@@ -9981,17 +9981,17 @@ components:
             annotation whose route or directive looks like a misspelled
             one Publisher reads (`warn`). `annotation-access-near-miss`
             follows `annotation-near-miss` in `codes` when that route
-            governs access or classification (`#(authorize)`,
-            `#(access_filter)`, `#(secure)`, `#(classification)`,
-            `#(carries)`), or the annotation is a word that sounds like
-            one and is not a Publisher annotation (`#(private)`,
-            `#(mask)`, `#(row_filter)`), or that route is spelled right and
-            written inside a query, where annotations of its kind do not go
-            (`#(secure)` in a view's stage; the message names the place to
-            put it): 0.31.0 fails the load on one about access, and 0.32.0
-            on one about classification (`#(classification)`,
-            `#(carries)` or a word such as `#(pii)`), versions already
-            published included. Any other
+            governs classification (`#(classification)`, `#(carries)`),
+            also when it is spelled right and written inside a query,
+            where annotations of its kind do not go, or when the
+            annotation is a word that only says what class a field is
+            (`#(pii)`); 0.32.0 fails the load on these, versions already
+            published included. As a `code` of its own it fails the load, for
+            versions already published too: the same mistakes with a
+            route that governs access (`#(authorize)`,
+            `#(access_filter)`, `#(secure)`), or a word that sounds like
+            one (`#(private)`, `#(mask)`, `#(row_filter)`); the message
+            names what to write and where. Any other
             `annotation-near-miss` is refused on a new publish by 0.32.0,
             and a version already published keeps loading.
             `annotation-rule-in-text`: one of those five routes, with a

@@ -752,7 +752,7 @@ export function collectAuthorizeNearMisses(
  *
  * Not a misspelling: a word that contains a gate's name (`#(authorized)`,
  * `#(reauthorize)`, `#(access_filters)`), which reads as another app's route, and a name with a
- * `/`, `.` or `:` (a URL or version). The near-miss scan still warns on those.
+ * `/`, `.` or `:` (a URL or version). The near-miss scan reports the first kind.
  */
 export function misspelledGateRoute(text: string): string | undefined {
    const trimmed = text.trimStart();

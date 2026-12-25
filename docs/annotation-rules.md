@@ -48,23 +48,25 @@ The older spellings of a given's helper text are annotation decision D2's: they 
 (`description-deprecated`). A field or source with no
 annotation is never an error: coverage (`classification-coverage`) still only warns.
 
-**What a later release does with them** depends on what the note was for, and each warning names the
-release:
+**An access note fails the load (0.31.0),** versions already published included: a near miss of a route
+that governs access (`#(authorize)`, `#(access_filter)`, `#(secure)`; `governs` in the registry), one of
+those routes written where nothing reads it, or a word that sounds like one (below). Its author may take
+the data for protected. The error, `annotation-access-near-miss`, names the line, what was written and
+what to write.
 
-- **An access note.** A near miss of a route that governs access (`#(authorize)`,
-  `#(access_filter)`, `#(secure)`; `governs` in the registry), or a word that sounds like one
-  (below). 0.31.0 fails the load on it, versions already published included.
-- **A classification note.** A near miss of `#(classification)` or `#(carries)`, or a word that only
-  says what class a field is (`#(pii)`). It still only warns in 0.31.0; 0.32.0 fails the load on it,
-  versions already published included. The warnings of both kinds have the code
+**What becomes of the others** depends on what the note was for, and each warning says which:
+
+- **A classification note.** A near miss of `#(classification)` or `#(carries)`, one of them written
+  where nothing reads it, or a word that only says what class a field is (`#(pii)`). It still only
+  warns in 0.31.0; 0.32.0 fails the load on it, versions already published included. The warning has
   `annotation-access-near-miss` after `annotation-near-miss` in `codes`, so a scan can find these.
 - **A near miss of any other route** (`#(docs)`). 0.32.0 refuses a new publish with it, and a version
   already published keeps loading, with the warning.
 - **Any other.** `#(agent-hidden)`, an old description form and a misplaced `#(markdown)`. 0.31.0
   refuses a new publish with it, and a version already published keeps loading, with the warning.
 
-**Words that sound like an access rule.** None of these is a Publisher annotation, and each warns with
-the one to use, in the `#(word)` and `##(word)` forms and in any case or spacing (`#(Row-Filter)`,
+**Words that sound like an access rule.** None of these is a Publisher annotation. The first row
+warns and every other fails the load, naming the one to use, in the `#(word)` and `##(word)` forms and in any case or spacing (`#(Row-Filter)`,
 `# (mask)`):
 
 | Word | Use |
@@ -78,7 +80,7 @@ the one to use, in the `#(word)` and `##(word)` forms and in any case or spacing
 | `private` | the package's `index.malloy`, which decides which sources are published, or `#(authorize)` on a source |
 | `mask`, `masked`, `redact` | nothing in Publisher masks a value: `#(classification)` on a field says which class of data it holds, and `#(carries)` on a source which classes it may expose |
 
-A name with a `/`, `.` or `:` in it (`#(acme/private)`) is another tool's and never warns, so an
+A name with a `/`, `.` or `:` in it (`#(acme/private)`) is another tool's and is never reported, so an
 annotation of your own that uses one of these words keeps it by naming its tool. A bare tag
 (`# private`) is a render tag and is left alone.
 
@@ -114,9 +116,11 @@ annotation of your own that uses one of these words keeps it by naming its tool.
 | A route note before a statement (`dimension:`, `measure:`, `join_one:`, `view:`, `rename:`, `select:`, `group_by:`, `aggregate:`, `calculate:`, `nest:`, …) or an include list (`public:`, `private:`, `internal:`) that covers two or more fields | `<route>-invalid` | fails the load |
 | The same note before a statement or list that covers one field (`#(column) compare="exact"` before a one-field `select:` included) | none: it is that field's note | read |
 | A near miss of a materialization route or directive (`#(materialise)`, `#(extrct)`, `#@persist`, `#@ persits`) | `materialization-near-miss` | fails the load |
-| A near miss of a route that governs access or classification, in any case, spacing or inflection (`#(clasification)`, `#(Secure)`, `#(carry)`, `#(authorizes)`), on a query's output included (a view's stage, a named query, a query-shaped source), and on a `run:` statement, before it or inside the query it writes; a word that sounds like one (`#(private)`, `#(row_filter)`) | `annotation-near-miss`, with `annotation-access-near-miss` after it in `codes` | warns through 0.30.x; 0.31.0 fails the load on one about access, and 0.32.0 on one about classification, versions already published included (D1) |
-| A misspelled gate (`#(authorise)`) on a query's output, a given, a field inside a join or a `type:`, where no gate goes | the same two codes, and the message names the place to put it | the same |
-| A route that governs access or classification, spelled right, on a query's output, on a `run:` statement, on a field declared inside a query, or on a `type:` or its fields, where annotations of its kind do not go and the load is not refused already: `#(secure)` in a view's stage, `#(authorize)` on a field in a query's `extend` or on a `type:` | the same two codes, and the message names the place to put it | the same |
+| A near miss of a route that governs access, in any case, spacing or inflection (`#(Secure)`, `#(authorizes)`), on a query's output included (a view's stage, a named query, a query-shaped source), and on a `run:` statement, before it or inside the query it writes; a word that sounds like one (`#(private)`, `#(row_filter)`) | `annotation-access-near-miss` | fails the load, versions already published included (D1); warned in 0.30.x |
+| The same of a route that governs classification (`#(clasification)`, `#(carry)`), and a word that only says what class a field is (`#(pii)`) | `annotation-near-miss`, with `annotation-access-near-miss` after it in `codes` | warns through 0.31.x; 0.32.0 fails the load, versions already published included |
+| A misspelled gate (`#(authorise)`) on a query's output, a given, a field inside a join or a `type:`, where no gate goes | `annotation-access-near-miss`, and the message names the place to put it | fails the load |
+| A route that governs access, spelled right, on a query's output, on a `run:` statement, on a field declared inside a query, or on a `type:` or its fields, where annotations of its kind do not go and the load is not refused already: `#(secure)` in a view's stage, `#(authorize)` on a field in a query's `extend` or on a `type:` | `annotation-access-near-miss`, and the message names the place to put it | fails the load |
+| `#(classification)` or `#(carries)`, spelled right, in one of those places, where it is not read and the load is not refused already | `annotation-near-miss`, with `annotation-access-near-miss` after it in `codes` | warns through 0.31.x; 0.32.0 fails the load, versions already published included |
 | An access rule written inside another annotation, where it is part of the text: `#(doc) Orders. #(authorize) false`, or on a line of its own inside a `#\|(doc)` block. Only one that would work on a line of its own, so a mention (`see the #(authorize) tag`, or any rule in backticks, quotes or a code block) never warns | `annotation-rule-in-text` | warns |
 | A near miss of another owned route (`#(docs)`, `# (doc)`, `#(Doc)`) | `annotation-near-miss` | warns through 0.31.x; 0.32.0 refuses a new publish, and a version already published keeps loading (D1) |
 | A prefix Malloy cannot route (`#percent`) | `annotation-malformed-route` | warns |
@@ -173,7 +177,8 @@ Where it is enforced (`packages/server/src/service/model/annotation_near_miss.ts
   `# column { … }` as its own tag. A longer word (`# documentation`), a capitalized one (`# Doc`)
   and the renderer's tags (`# bar_chart`) are untouched.
 - **A note that reaches for an owned route but misses it is reported.** A near miss of a
-  materialization route fails the load (`materialization-near-miss`); any other is an
+  materialization route fails the load (`materialization-near-miss`), and so does one of a route that
+  governs access (`annotation-access-near-miss`); any other is an
   `annotation-near-miss` warning, because a route that merely looks like one of Publisher's may be
   another app's. A misspelled gate (`#(authorise)`) is refused by the gate check itself.
 
@@ -287,8 +292,9 @@ The rule runs one way. A code with one of these suffixes always has its outcome,
 one is not therefore a warning: `annotation-old-key-form`, `annotation-walk-incomplete`,
 `materialization-near-miss`, `materialization-table-collision`,
 `rollup-not-a-measure`, `rollup-unknown-grain`, `rollup-not-mergeable` and `extract-and-stored` fail
-the load too. A `-near-miss` code has both outcomes: `materialization-near-miss` fails the load and
-`annotation-near-miss` and `annotation-access-near-miss` warn.
+the load too. A `-near-miss` code has both outcomes: `materialization-near-miss` fails the load,
+`annotation-near-miss` warns, and `annotation-access-near-miss` fails it as a finding's `code` and
+warns after `annotation-near-miss` in `codes`.
 
 **The extract family is the exception.** An `extract-*` code's outcome is set by what the finding is
 about, and for some findings by whether a generation is already bound, not by its suffix
