@@ -17,7 +17,6 @@ import {
 } from "../core/bounded_file_copy";
 import { ownerAlive } from "../core/pid_owner";
 import { Lock } from "../locks";
-import { SYNC_NAME } from "../syncs/sync_names";
 
 // Sticky, so a group member cannot rename or delete a run directory the host owns.
 const STAGING_MODE = 0o3770;
@@ -27,7 +26,7 @@ const ROOT_MODE = 0o755;
 const DIRECTORY_FLAGS =
    constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
 
-/** The directories of one (run, sync), under `dlt.workDir`. */
+/** The directories of one group of a run (what one child pulls), under `dlt.workDir`. */
 export interface RunDirs {
    /** The child's: `RunInput.staging.dir`, holding `dlt/` (its own working files) and `out/` (what it stages), both made here. */
    staging: string;
@@ -272,14 +271,17 @@ async function ensureWorkDirs(): Promise<{
    return roots;
 }
 
+/** A cleanup still to be done, and the error it last failed with. */
+interface PendingCleanup {
+   what: string;
+   error: unknown;
+   retry: () => Promise<unknown>;
+   codeOf: (error: unknown) => WorkDirUnsafeError["code"];
+}
+
 /** What failed cleanups left, which the next child could reach: while any of it remains, the work directory is closed and no child runs. */
 class WorkDirClosure {
-   #failed: Array<{
-      what: string;
-      error: unknown;
-      retry: () => Promise<unknown>;
-      codeOf: (error: unknown) => WorkDirUnsafeError["code"];
-   }> = [];
+   #failed: PendingCleanup[] = [];
    readonly #lock = new Lock("dltWorkDir");
 
    /** Runs `fn` alone: a retry and a run's own removal of one tree would each fail on what the other took. */
@@ -301,8 +303,9 @@ class WorkDirClosure {
       });
    }
 
-   forget(): void {
-      this.#failed = [];
+   /** Closed from the start until `first` is done, whatever failed before. */
+   startWith(first: PendingCleanup): void {
+      this.#failed = [first];
    }
 
    /** Tries each failed cleanup once more; throws while one still fails. */
@@ -347,10 +350,8 @@ async function makeExclusive(
    await chmodDirectory(dir, mode);
 }
 
-/** The name `createRunDirs` gives a run's directory in each subtree: `<run>-<sync>-<pid>-<16 hex>`; the pid says whose it is to a later sweep. */
-const RUN_LEAF = new RegExp(
-   `^[A-Za-z0-9_-]{0,64}-(?:${SYNC_NAME.source.slice(1, -1)})-(\\d{1,10})-[0-9a-f]{16}$`,
-);
+/** The name `createRunDirs` gives a run's directory in each subtree: `<run>-<group>-<pid>-<16 hex>`, the group by its number; the pid says whose it is to a later sweep. */
+const RUN_LEAF = /^[A-Za-z0-9_-]{0,64}-\d{1,6}-(\d{1,10})-[0-9a-f]{16}$/;
 
 /** The two directories the child works in, made by Publisher so the child's names are never the ones that decide where it writes. */
 async function makeStagingDirs(
@@ -362,27 +363,22 @@ async function makeStagingDirs(
 }
 
 /**
- * Creates every (run, sync) directory of a run before its first RunInput is
- * sent. The child can create entries beside them in the sticky `staging`, so a
+ * Creates the directories of each of a run's `groups` before its first RunInput
+ * is sent. The child can create entries beside them in the sticky `staging`, so a
  * name is random and an existing one fails the call.
  */
 export async function createRunDirs(
    runId: string,
-   syncNames: readonly string[],
+   groups: number,
 ): Promise<RunDirs[]> {
-   for (const name of syncNames) {
-      if (!SYNC_NAME.test(name)) {
-         throw new Error("A sync name must match the sync name rule");
-      }
-   }
    const roots = await ensureWorkDirs();
    const prefix = runId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 64);
    const made: string[] = [];
    try {
       const runs: RunDirs[] = [];
-      for (const name of syncNames) {
+      for (let group = 0; group < groups; group += 1) {
          // Unpredictable, so the child cannot pre-create the names of runs to come.
-         const leaf = `${prefix}-${name}-${process.pid}-${crypto.randomBytes(8).toString("hex")}`;
+         const leaf = `${prefix}-${group}-${process.pid}-${crypto.randomBytes(8).toString("hex")}`;
          const dirs = {
             staging: path.join(roots.staging, leaf),
             out: path.join(roots.staging, leaf, "out"),
@@ -468,8 +464,16 @@ function refuseUnreachable(error: unknown): never {
    );
 }
 
+const CHANGED = "A staged object changed while it was claimed";
+
+const overLimit = () =>
+   new StagedObjectError(
+      "A staged object is over the run's staging limit",
+      "ingest-staging-full",
+   );
+
 /**
- * Takes a staged object into the host's directory and checks it there. A child that runs as another user (the file is not the host's own) may keep a writable descriptor on what it staged, so the host copies the bytes and removes the original; a child that runs as Publisher's user is moved by rename and not claimed to be held back. An object over `maxBytes`, what the run has left, is refused before a byte is copied, and a copy never passes the size measured here. `hostUid` is the host's own uid. Returns the new path.
+ * Takes a staged object into the host's directory and checks it there. A child that runs as another user (the file is not the host's own) may keep a writable descriptor on what it staged, so the host copies the bytes and removes the original; a child that runs as Publisher's user is moved by rename and not claimed to be held back. An object over `maxBytes`, what the run has left, is refused before a byte is copied, and a copy never passes the size measured here. `hostUid` is the host's own uid. Returns the new path, and the bytes the object occupies.
  */
 export async function claimStagedObject(
    objectPath: string,
@@ -478,7 +482,7 @@ export async function claimStagedObject(
       maxBytes,
       hostUid = process.getuid?.(),
    }: { maxBytes: number; hostUid?: number },
-): Promise<string> {
+): Promise<{ path: string; bytes: number }> {
    const relative = path.relative(dirs.out, path.resolve(objectPath));
    if (
       relative === "" ||
@@ -497,6 +501,7 @@ export async function claimStagedObject(
    let directory = await fs
       .open(dirs.staging, DIRECTORY_FLAGS)
       .catch(refuseUnreachable);
+   let measured: Stats;
    let copied = false;
    try {
       // One descriptor at a time, so a directory swapped for a symlink mid-walk is not followed.
@@ -511,15 +516,12 @@ export async function claimStagedObject(
          directory = next;
       }
       const source = path.join(through(directory, at), name);
-      const stat = await fs.lstat(source);
-      if (!stat.isFile()) {
+      measured = await fs.lstat(source);
+      if (!measured.isFile()) {
          throw new StagedObjectError("A staged object is not a regular file");
       }
-      if (occupied(stat) > maxBytes) {
-         throw new StagedObjectError(
-            "A staged object is over the run's staging limit",
-            "ingest-staging-full",
-         );
+      if (occupied(measured) > maxBytes) {
+         throw overLimit();
       }
       await fs.mkdir(path.dirname(destination), {
          recursive: true,
@@ -528,11 +530,11 @@ export async function claimStagedObject(
       if (await fs.lstat(destination).catch(() => undefined)) {
          throw new StagedObjectError("A staged object was already claimed");
       }
-      if (hostUid !== undefined && stat.uid !== hostUid) {
-         await copyStagedObject(source, destination, stat);
+      if (hostUid !== undefined && measured.uid !== hostUid) {
+         await copyStagedObject(source, destination, measured);
          copied = true;
          await fs.unlink(source);
-         return destination;
+         return { path: destination, bytes: occupied(measured) };
       }
       await fs.rename(source, destination);
    } catch (error) {
@@ -554,13 +556,24 @@ export async function claimStagedObject(
    } finally {
       await directory.close();
    }
-   // The move can carry a symlink swapped in after the check, and a hardlink is a second name the child keeps for the contents.
+   // The move carries whatever had the name by then: a link, another file, or more bytes than were measured; and a hardlink is a second name the child keeps for the contents.
    try {
       const handle = await openRegularFile(destination);
       try {
-         if ((await handle.stat()).nlink !== 1) {
+         const moved = await handle.stat();
+         if (moved.nlink !== 1) {
             throw new StagedObjectError("A staged object has other links");
          }
+         if (occupied(moved) > maxBytes) throw overLimit();
+         // Not its blocks: a file system may settle those after the last write.
+         if (
+            moved.dev !== measured.dev ||
+            moved.ino !== measured.ino ||
+            moved.size !== measured.size
+         ) {
+            throw new StagedObjectError(CHANGED);
+         }
+         return { path: destination, bytes: occupied(moved) };
       } finally {
          await handle.close();
       }
@@ -569,7 +582,6 @@ export async function claimStagedObject(
       if (error instanceof StagedObjectError) throw error;
       refuseUnreachable(error);
    }
-   return destination;
 }
 
 /** A byte copy through the handle it opened, bounded by the size the caller measured, so a path swapped afterwards is not followed and a file the child keeps writing cannot fill the host's disk; `wx` refuses a name already there. */
@@ -586,9 +598,7 @@ async function copyStagedObject(
       });
    } catch (error) {
       if (error instanceof SourceChangedError) {
-         throw new StagedObjectError(
-            "A staged object changed while it was claimed",
-         );
+         throw new StagedObjectError(CHANGED);
       }
       throw error;
    } finally {
@@ -621,12 +631,11 @@ async function leftToSupervisor(
    return uid !== undefined && stat !== undefined && stat.uid !== uid;
 }
 
-/** Removes what an earlier process left in the two subtrees, except the run directories of a live process: all of staging, and in host only the names a run makes (anything else is left and logged). Throws when something is left: retryable, unless it is an entry only the operator can move. */
+/** Removes what an earlier process left in the two subtrees, except the run directories of a live process: all of staging, and in host only the names a run makes (anything else is left and logged). Throws, retryable, when one of them could not be removed. */
 async function sweepWorkDir(): Promise<void> {
    const root = path.resolve(settings.get("dlt.workDir"));
    const startedAtMs = Date.now() - process.uptime() * 1000;
    let clean = true;
-   let stray = false;
    let removed = 0;
    const failed = (error: unknown) => {
       clean = false;
@@ -648,7 +657,6 @@ async function sweepWorkDir(): Promise<void> {
                const name = bytes.toString();
                // The child can write into staging, so nothing in it is the operator's.
                if (subtree !== "staging" && !RUN_LEAF.test(name)) {
-                  stray = true;
                   logger.warn(
                      "A sync work directory holds an entry that is not a run directory; it is left in place",
                      { subtree, entry: name },
@@ -691,33 +699,44 @@ async function sweepWorkDir(): Promise<void> {
    if (removed > 0) {
       logger.info("Removed stale sync work directory entries", { removed });
    }
-   if (stray || !clean) {
+   if (!clean) {
       throw new WorkDirUnsafeError(
          "The sync work directory could not be swept",
-         stray ? "ingest-child-unavailable" : "ingest-staging-unreadable",
+         "ingest-staging-unreadable",
       );
    }
 }
 
-/** At startup with a transport set: creates and checks the work directory, then sweeps the run directories an earlier process left (a failed check or sweep is logged and holds every child until a retry succeeds, never the boot). */
-export async function prepareWorkDir(): Promise<void> {
-   if ((settings.get("dlt.command") ?? []).length === 0) return;
-   closure.forget();
-   const prepare = async () => {
-      await ensureWorkDirs();
-      await sweepWorkDir();
-   };
-   await prepare().catch((error) =>
-      closure.close(
-         "The sync work directory could not be prepared",
-         error,
-         prepare,
-         (failure) =>
-            failure instanceof WorkDirUnsafeError
-               ? failure.code
-               : "ingest-child-unavailable",
-      ),
-   );
+/** At startup: holds every child until `storeHeld` says that this server holds its store, so that a server waiting to take over removes nothing of the one still running; then creates and checks the work directory and sweeps the run directories an earlier process left. A failed check or sweep is logged and holds every child until a retry succeeds, never the boot; without the store nothing is touched and no child runs. Without a transport nothing is made, but the rows a crashed run staged are still removed. */
+export async function prepareWorkDir(
+   storeHeld: Promise<boolean>,
+): Promise<void> {
+   let held = false;
+   closure.startWith({
+      what: "The sync work directory could not be prepared",
+      error: undefined,
+      retry: async () => {
+         if (!held) {
+            throw new WorkDirUnsafeError(
+               "This server does not hold its store",
+               "ingest-staging-unreadable",
+            );
+         }
+         if ((settings.get("dlt.command") ?? []).length === 0) {
+            const root = path.resolve(settings.get("dlt.workDir"));
+            if (!(await fs.lstat(root).catch(() => undefined))) return;
+         }
+         await ensureWorkDirs();
+         await sweepWorkDir();
+      },
+      codeOf: (failure) =>
+         failure instanceof WorkDirUnsafeError
+            ? failure.code
+            : "ingest-child-unavailable",
+   });
+   held = await storeHeld;
+   // Logged where it failed; the next run tries again.
+   if (held) await reopenWorkDir().catch(() => undefined);
 }
 
 /** A regular file's weight: its blocks of 512 or its apparent size if larger, so a sparse file counts as its copy will; anything else (a directory, a link) weighs its blocks. */
@@ -725,21 +744,6 @@ const occupied = (stats: Stats) =>
    stats.isFile()
       ? Math.max(stats.blocks * 512, stats.size)
       : stats.blocks * 512;
-
-/** What the files occupy: the larger of their blocks and their apparent size, so a sparse file counts what its copy will write; a file that is not a regular file throws. */
-export async function stagedBytes(files: readonly string[]): Promise<number> {
-   const sizes = await Promise.all(
-      files.map(async (file) => {
-         const handle = await openRegularFile(file);
-         try {
-            return occupied(await handle.stat());
-         } finally {
-            await handle.close();
-         }
-      }),
-   );
-   return sizes.reduce((total, size) => total + size, 0);
-}
 
 /** A staging tree too deep, with too many entries, or with a name that is not UTF-8, to sum; its caller fails closed, as for a byte overflow. */
 export class StagingTreeTooLargeError extends Error {}

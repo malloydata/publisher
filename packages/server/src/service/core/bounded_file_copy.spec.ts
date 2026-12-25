@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -60,6 +60,55 @@ describe("copyBoundedFile", () => {
             copyBoundedFile(handle, target, measured, { flags: "wx" }),
          ).rejects.toMatchObject({ detail: "grew while it was copied" });
       } finally {
+         await handle.close();
+      }
+      expect(fs.existsSync(target)).toBe(false);
+   });
+
+   it("refuses a file that shrank below its measured size, and removes the short copy", async () => {
+      const dir = fs.mkdtempSync(path.join(scratch, "k-"));
+      const source = path.join(dir, "source");
+      const target = path.join(dir, "target");
+      fs.writeFileSync(source, "abcdef");
+      const measured = fs.statSync(source);
+      fs.truncateSync(source, 3);
+      const handle = await fs.promises.open(source, "r");
+      try {
+         await expect(
+            copyBoundedFile(handle, target, measured, { flags: "wx" }),
+         ).rejects.toMatchObject({ detail: "shrank while it was copied" });
+      } finally {
+         await handle.close();
+      }
+      expect(fs.existsSync(target)).toBe(false);
+   });
+
+   it("removes the copy when its last close fails: what the disk refused then may be missing from it", async () => {
+      const dir = fs.mkdtempSync(path.join(scratch, "l-"));
+      const source = path.join(dir, "source");
+      const target = path.join(dir, "target");
+      fs.writeFileSync(source, "abc");
+      const handle = await fs.promises.open(source, "r");
+      const open = fs.promises.open.bind(fs.promises);
+      const opened = spyOn(fs.promises, "open").mockImplementation(
+         async (...args) => {
+            const out = await open(...args);
+            const close = out.close.bind(out);
+            out.close = async () => {
+               await close();
+               throw Object.assign(new Error("full"), { code: "ENOSPC" });
+            };
+            return out;
+         },
+      );
+      try {
+         await expect(
+            copyBoundedFile(handle, target, fs.statSync(source), {
+               flags: "wx",
+            }),
+         ).rejects.toMatchObject({ code: "ENOSPC" });
+      } finally {
+         opened.mockRestore();
          await handle.close();
       }
       expect(fs.existsSync(target)).toBe(false);

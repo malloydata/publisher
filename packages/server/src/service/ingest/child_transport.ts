@@ -274,6 +274,7 @@ const NO_PROGRAM: ReadonlySet<unknown> = new Set([
    "ENOENT",
    "EACCES",
    "ENOEXEC",
+   "ENOTDIR",
 ]);
 
 /** How a run that got no `started` line ends, with nothing to say its setup is bad. */

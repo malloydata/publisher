@@ -761,7 +761,12 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
            });
    // Persist builds and storage cleanup open build sessions too, so sweep whether or not the admin listener is on.
    removeStaleBuildDirs();
-   await prepareWorkDir();
+   // Not awaited: a server that waits for its store listens meanwhile. A failed initialization settles too.
+   void prepareWorkDir(
+      environmentStore.finishedInitialization.then(() =>
+         environmentStore.storageManager.isInitialized(),
+      ),
+   );
 
    function listen(): RunningServers {
       // A query may ask for up to query.maxTimeoutMs: its socket stays open

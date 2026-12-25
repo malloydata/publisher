@@ -7,11 +7,11 @@ import fs from "fs";
 export interface MeasuredFile {
    dev: number;
    ino: number;
-   /** Its size then: a copy that reads past it fails. Unbounded when absent. */
+   /** Its size then: a copy of more or fewer bytes fails. Unbounded when absent. */
    size?: number;
 }
 
-/** The file being copied is no longer the one measured: another file, or one that grew. */
+/** The file being copied is no longer the one measured: another file, or one of another size. */
 export class SourceChangedError extends Error {
    constructor(readonly detail?: string) {
       super(detail ?? "The file changed while it was copied");
@@ -22,8 +22,9 @@ export class SourceChangedError extends Error {
  * Copies the open `source` to a new file at `target` (opened with `flags` and
  * `mode`), only while `source` is the file `measured` names, and never past
  * its size, so a file another process keeps writing cannot make the copy
- * unbounded. A copy that fails after `target` was created removes it; one
- * that could not create it (`wx` on a name that exists) leaves what was there.
+ * unbounded; one that ends short of it fails too. A copy that fails after
+ * `target` was created removes it; one that could not create it (`wx` on a
+ * name that exists) leaves what was there.
  */
 export async function copyBoundedFile(
    source: fs.promises.FileHandle,
@@ -40,10 +41,10 @@ export async function copyBoundedFile(
       throw new SourceChangedError();
    }
    const out = await fs.promises.open(target, flags, mode);
-   let closed = false;
    try {
       const buffer = Buffer.alloc(1 << 20);
-      for (let position = 0; ; ) {
+      let position = 0;
+      for (;;) {
          const { bytesRead } = await source.read(
             buffer,
             0,
@@ -65,13 +66,14 @@ export async function copyBoundedFile(
             written += bytesWritten;
          }
       }
+      if (measured.size !== undefined && position < measured.size) {
+         throw new SourceChangedError("shrank while it was copied");
+      }
+      await out.close();
    } catch (error) {
       // Closed first: on Windows an open handle can hold the unlink back.
-      closed = true;
       await out.close().catch(() => undefined);
       await fs.promises.unlink(target).catch(() => undefined);
       throw error;
-   } finally {
-      if (!closed) await out.close();
    }
 }

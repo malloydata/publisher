@@ -736,6 +736,20 @@ describe("performGracefulShutdownAfterDrain", () => {
       expect(calls.slice(close + 1)).toEqual(["exit:1"]);
    });
 
+   it("kills the dlt children", async () => {
+      const health = await freshHealth();
+      const kill = spyOn(
+         await import("../ingest/child_transport"),
+         "killChildren",
+      );
+      try {
+         await health.performGracefulShutdownAfterDrain(idle(), idle(), 0);
+         expect(kill).toHaveBeenCalledTimes(1);
+      } finally {
+         kill.mockRestore();
+      }
+   });
+
    it("logs the graceful-close wait, then closes the logger once, then exits", async () => {
       const health = await freshHealth();
       await health.performGracefulShutdownAfterDrain(idle(), idle(), 0.05);

@@ -82,7 +82,7 @@ function useNoCommand(): void {
 
 /** A real run's directories, as the caller of runChild makes them. */
 async function dirsFor(): Promise<RunDirs> {
-   return (await createRunDirs("run-1", ["stripe"]))[0];
+   return (await createRunDirs("run-1", 1))[0];
 }
 /** Runs `source` as the child's script, from a file: a flag splits its value on commas. */
 let inlineScripts = 0;
@@ -332,6 +332,27 @@ describe("runChild over a command", () => {
       await expectDead(helper);
    });
 
+   it("ends a child that reports `done` and stays, with its stdout open: the run keeps its outcome and the child is killed", async () => {
+      const pids = scratchFile("stays.pids");
+      useScript(
+         `require("fs").writeFileSync(${JSON.stringify(pids)}, process.pid + "\\n"); process.stdout.write(${JSON.stringify(ndjson(WHOLE_RUN))}); setInterval(() => undefined, 1 << 30);`,
+      );
+      const controller = new AbortController();
+      const running = run(inputFor(), {
+         signal: controller.signal,
+         graceMs: 400,
+      });
+      const [pid] = await lines(pids);
+      const result = await Promise.race([
+         running,
+         Bun.sleep(4_000).then(() => "hung" as const),
+      ]);
+      controller.abort();
+      expect(result).not.toBe("hung");
+      expect((result as Run).outcome).toEqual({ kind: "done" });
+      await expectDead(pid);
+   });
+
    describe("a helper in another session that holds the child's stdout", () => {
       /** Outcome, or "hung" if the run is still pending after `ms`. */
       async function settle(
@@ -363,6 +384,15 @@ describe("runChild over a command", () => {
          const result = await settle(run(inputFor(), { graceMs: 400 }), 8_000);
          expect(result).not.toBe("hung");
          expect((result as Run).outcome).toEqual({ kind: "done" });
+      });
+
+      it("does not hang the run after the child exits without a `finished` line", async () => {
+         const pids = scratchFile("setsid-lost.pids");
+         useFixture("child_setsid", `--pids=${pids}`, "--mode=lost");
+         cleanups.push(killHelper(pids));
+         const result = await settle(run(inputFor(), { graceMs: 400 }), 4_000);
+         expect(result).not.toBe("hung");
+         expect((result as Run).outcome).toEqual({ kind: "lost" });
       });
 
       it("does not hang the run after a cancel", async () => {
@@ -1095,7 +1125,7 @@ describe("a child that swaps a staging path after it started", () => {
          expect(claims[0]).toBeInstanceOf(StagedObjectError);
          expect(fs.readdirSync(dirs.host)).toEqual([]);
          expect(fs.readFileSync(target, "utf8")).toBe("not the child's");
-         await prepareWorkDir();
+         await prepareWorkDir(Promise.resolve(true));
       });
    }
 });
@@ -1237,7 +1267,7 @@ describe("one child at a time", () => {
          });
       fs.chmodSync(host, 0o755);
       try {
-         await prepareWorkDir();
+         await prepareWorkDir(Promise.resolve(true));
          warn.mockClear();
          expect(await send()).toEqual({ kind: "unavailable" });
          expect(
@@ -1328,7 +1358,7 @@ describe("one child at a time", () => {
             async function main() {
             installSettings({ argv: dltFlags({ command: ["/bin/true"], workDir: process.argv[2] }) });
             const run = async () => {
-               const [dirs] = await createRunDirs("run-1", ["stripe"]);
+               const [dirs] = await createRunDirs("run-1", 1);
                return () => runChild(${JSON.stringify(inputFor())}, dirs, {
                   signal: new AbortController().signal,
                   onEvent: async () => undefined,

@@ -209,7 +209,7 @@ async function run(
       }),
    }).restore;
    // The host makes the run's directories, as it does for a real run.
-   const [dirs] = await createRunDirs("run-1", ["orders"]);
+   const [dirs] = await createRunDirs("run-1", 1);
    const events: RunEvent[] = [];
    const staged: Staged[] = [];
    const outcome = await runChild(input, dirs, {
