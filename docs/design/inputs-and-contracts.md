@@ -414,11 +414,11 @@ The change to `publisher.db` only adds, so 0.30.x can still open it.
 
 1. tests, written first: every schema request of every compile is counted; each unwatched column is dropped and every
    route that makes SQL is run; access rules on a saved model are compared with a fresh compile;
-2. the reader, the two types and the guard;
+2. the reader, `SchemaSource` and the guard;
 3. the capture, with its watched columns;
 4. the contract in the version's row, and the older files as its source;
 5. observations and the judge;
-6. the permit;
+6. the permit, with `Executor`;
 7. the checker;
 8. the explanation and `…/inputs`;
 9. the measurement of each database;
@@ -426,8 +426,8 @@ The change to `publisher.db` only adds, so 0.30.x can still open it.
 11. what a host needs;
 12. a warning at a publish when an input column's type differs from the version before it.
 
-Items 3, 5 and 9 can be built side by side after 2, and items 6, 7 and 8 after 5. Hashes are made only in
-`packages/server/src/service/address/`, by the rules of [hashing](hashing.md).
+Items 3, 5 and 9 can be built side by side after 2, and items 7 and 8 after 5. Item 6 also needs the maker of the storage
+design. Hashes are made only in `packages/server/src/service/address/`, by the rules of [hashing](hashing.md).
 
 ## 12. What must be proved while building
 
