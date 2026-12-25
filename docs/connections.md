@@ -288,7 +288,7 @@ The storage credential reaches only the catalog's data path. Publisher scopes th
 
 ## Syncs (`syncs`)
 
-A sync is a [dlt](https://dlthub.com) source with its settings and credentials, held by the environment: `syncs` is a sibling of `connections` and `storageDestinations`, keyed by `(environment, name)`. No connection holds one, and deleting a connection leaves the syncs. A sync is a record of its own, not part of any connection's configuration, and its name is the lake schema its streams land in. Nothing runs a sync, and 0.30.0 removes `syncs`: an ingest is declared in the model instead ([ingest](ingest-design.md#appendix-m-removing-syncs)).
+A sync is a [dlt](https://dlthub.com) source with its settings and credentials, held by the environment: `syncs` is a sibling of `connections` and `storageDestinations`, keyed by `(environment, name)`. No connection holds one, and deleting a connection leaves the syncs. A sync is a record of its own, not part of any connection's configuration, and its name is the lake schema its streams land in. Nothing runs a sync, and a later release removes `syncs`: an ingest will be declared in the model instead ([ingest](ingest-design.md#appendix-m-removing-syncs)).
 
 ```json
 {

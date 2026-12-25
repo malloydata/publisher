@@ -21,6 +21,30 @@ the full note for each change. A row marked "(additive)" is not a breaking chang
 
 Each has a row below that says what to do.
 
+**Search for these four before you upgrade.** They come with no refusal and no warning. All are on DuckDB
+sources, and each can let more rows through a filter or an access rule, so search your models, saved
+queries and reports for them first. `--check` does not find them:
+
+- **`round(x, n)` of a floating-point number** rounds the number as it is stored, so 4.55 to one place is
+  4.5, not 4.6. Search for `round(` with a second argument. Write `round(x::"DECIMAL(18,6)", 1)` in Malloy
+  or `round(x::DECIMAL(18,6), 1)` in SQL ([below](#1-package-authors-models)).
+- **`substr(s, start, length)` with a negative start,** on a text shorter than `start` goes back, gives a
+  shorter text or an empty one. Search for `substr(` with a negative second argument. Write
+  `substr(s, greatest(-5, -length(s)), 3)` ([below](#1-package-authors-models)).
+- **A time with a zone, cast to text and compared with a text that is not a full time,** such as
+  `tz::string > '2024-03'`, now matches rows, where it matched none. Search for `::string` and `::varchar`
+  on such a time. Compare the time itself: `tz >= @2024-03-01 00:00:00[UTC]`
+  ([below](#1-package-authors-models)).
+- **SQL that filters on a JSON file's time with a zone and does not return it,** in a `.sql()` source, or in a
+  view or a macro that `setupSQL` makes. The server cannot see that the time changed, so a version published
+  before the upgrade is not refused and can answer with other rows. Search your DuckDB SQL and each
+  `setupSQL` for a JSON file and a `WHERE` on its time. Read the time as in
+  [this `.sql()`](#filters-over-a-json-files-times-with-a-zone)
+  ([an example](#sql-that-filters-inside-itself)).
+
+A Parquet file's times in nanoseconds, and some functions in hand-written SQL, change with no warning too:
+see the list below.
+
 Package authors:
 
 - DuckDB 2.0.1 runs hand-written DuckDB SQL differently: `~`, `x -> x + 1`, division by zero with `//`,
@@ -30,9 +54,12 @@ Package authors:
   be refused in a version published before the upgrade, because DuckDB 2.0.1 names the column another way.
 - A DuckDB source with a column that DuckDB 2.0.1 reads as another type, such as `x'00'`, `row(1, 2)`, a
   42-digit integer literal or a JSON file's time with a zone, is refused in a version published before the
-  upgrade. Check filters and access rules over such a time before you publish again.
-- DuckDB 2.0.1 keeps the digits past the microsecond of a nanosecond UTC timestamp or time in a Parquet
-  file, so a filter or an access rule over one can let more rows through.
+  upgrade. Check filters and access rules over such a time before you publish again, or before you upgrade if
+  `refuseOnDrift` is off or you use watch mode.
+- A nanosecond UTC timestamp or time in a Parquet file keeps its digits past the microsecond. Its source
+  still answers, but a filter or an access rule over such a column can let more rows through.
+- In hand-written DuckDB SQL, `levenshtein()`, `damerau_levenshtein()`, `editdist3()`, `jaccard()`,
+  `epoch_ms()`, `string_split()`, `list_zip()` and some others can give another answer.
 - Malloy's own `%` on a DuckDB source fails when the right side is zero. It gave null.
 - Raw SQL on a DuckDB, DuckLake or MotherDuck connection can no longer call an attached database's own
   functions, such as `bigquery_query`. 0.29.6 refuses them too.
@@ -53,7 +80,10 @@ API clients and hosts:
   different finding.
 - A published version answers before its tables are checked for drift.
 - In a run's `targets`, `updatedAt` also moves every 30 seconds while a table is being built.
+- A build over a DuckDB input that 2.0.1 reads as another type, in a version published before the upgrade,
+  fails with the code `source_refused`.
 - The package warning for a build plan that could not be derived has the severity `error`, not `warn`.
+- SQL that the server has no memory left to check answers 503 `UNAVAILABLE`, not 400 or 500.
 
 Operators:
 
@@ -185,6 +215,14 @@ Models and packages:
 - Division by zero with `%` on a DuckDB source raises an error, in Malloy too, where it gave null. In
   hand-written SQL, so do `//`, `mod()` and `divide()`. Write `nullif(d, 0)` for the right side
   ([below](#1-package-authors-models)).
+- `round(x, n)` of a floating-point number on DuckDB rounds the number as it is stored: 4.55 to one place is
+  4.5, not 4.6. `substr(s, -5, 3)` of a text shorter than five characters can be shorter than before, or
+  empty. Check filters and access rules over such values ([below](#1-package-authors-models)).
+- A time with a zone on DuckDB, cast to text and compared with a text that is not a full time, such as
+  `tz::string > '2024-03'`, now matches rows, where it matched none. Check filters and access rules that
+  do this ([below](#1-package-authors-models)).
+- Some functions in hand-written DuckDB SQL, such as `levenshtein()` and `epoch_ms()`, can give another
+  answer ([below](#1-package-authors-models)).
 - `sqrt()` of a negative number and `ln(0)` on DuckDB no longer fail: they are null in the JSON result,
   but `is null` is false for them ([below](#1-package-authors-models)).
 - DuckDB 2.0.1 names some expressions with no alias, such as `trim(name)`, another way. A version already
@@ -195,8 +233,13 @@ Models and packages:
 - DuckDB 2.0.1 reads a few columns as another type, such as `x'00'`, `row(1, 2)`, a 42-digit integer
   literal and a JSON file's time with a zone. A version already published that has one loads with that
   source refused: 409 `SOURCE_REFUSED`. Write the type you want and publish a new version
-  ([which ones](#duckdb-columns-that-change-type)), after you check the filters and access rules over
-  such a time ([how](#filters-over-a-json-files-times-with-a-zone)).
+  ([which ones](#duckdb-columns-that-change-type)), after you check the filters and access rules over such
+  a time ([how](#filters-over-a-json-files-times-with-a-zone)).
+- The first query after the upgrade of a source over a JSON or a CSV file, or over any DuckDB, MotherDuck or
+  DuckLake table or view, in a version already published, can wait up to 5 seconds, until the server has
+  checked the version's inputs. If the check is not done by then, it
+  answers 409 `SOURCE_REFUSED` with `load-check-incomplete` and `retry: same_target`: send it again
+  ([below](#1-package-authors-models)).
 - A nanosecond UTC timestamp or time in a Parquet file keeps its digits past the microsecond. Where a file
   has them, `t > …`, `t != …` and a comparison as text can let more rows through a filter or an access
   rule, and `count(t)` and `t = …` can answer something else ([below](#1-package-authors-models)).
@@ -258,6 +301,8 @@ builds the new table under the same name, in place of the old one.
   attach a catalog of format 1.1, and every package that reads it fails to load. 0.30.0 creates one only
   if you set `ducklake.newCatalogFormat` to `1.1`, or with an `ATTACH` in SQL of your own that does not
   pass `DUCKLAKE_VERSION '1.0'`. Do neither until you are sure that you will not roll back.
+- **A DuckLake catalog that SQL of your own keeps in a DuckDB file** cannot be opened by 0.27.x once 0.30.0 has rewritten the file.
+  Restore it from a copy made before the upgrade ([Check before you upgrade](#4-check-before-you-upgrade)).
 - **Remove new settings first.** 0.27.4 does not start when `publisher.config.json` has a key, or the
   command line has a flag, that it does not know. It ignores a new environment variable. The new
   settings are `auth`, `ducklake.newCatalogFormat`, `tracing.sqlStatementsEnabled`, `store.secretsKey`,
@@ -297,6 +342,30 @@ Roll back to the newest 0.29.x, with the exceptions below.
 
 ## 4. Check before you upgrade
 
-Read the rows above that apply to you, then check:
+Search first for [the four changes at the top of this page](#breaking-changes-at-a-glance). Then, if a DuckDB source
+reads a JSON or a Parquet file with times in it, check these two. `--check` finds neither.
+
+- **JSON times with a zone, such as `2024-01-02T03:04:05Z`, stop answering until you publish again.** In a
+  version that is already published, each source over such a file, and each source that joins or extends
+  it, answers 409 `SOURCE_REFUSED`. Check the filters and access rules over such a time before you publish
+  the new version: one written for 0.29.x can let more rows through
+  ([how](#filters-over-a-json-files-times-with-a-zone)). To have no refusal, publish a version that reads
+  the file with [this `.sql()`](#filters-over-a-json-files-times-with-a-zone) before you upgrade.
+
+  Check them before you upgrade if one of these is true, because the source then keeps answering, or
+  answers for a moment before it is refused:
+  - `refuseOnDrift` is off, or the package is served in watch mode. Nothing is refused there.
+  - SQL of your own compares the time inside itself and does not return it
+    ([an example](#sql-that-filters-inside-itself)), or a macro reads the file
+    ([which macros](#duckdb-tables-and-views-read-by-name)).
+  - The version has no stored input contract, such as one published before 0.25.0 and not loaded on 0.25 to
+    0.29. Nothing is refused there either.
+- **Parquet times in nanoseconds keep answering, and can answer something else.** A UTC timestamp or a time
+  now keeps its digits past the microsecond. Where a file has such digits, a filter or an access rule over
+  that column can let more rows through, with no error and no warning. Check each one that compares such a
+  column before you upgrade ([row above](#1-package-authors-models)). One exception: a time without a date,
+  read through a view or a table of a connection, answers 409 until you publish again.
+
+Then read the rows above that apply to you, and check:
 
 <!-- checks -->
