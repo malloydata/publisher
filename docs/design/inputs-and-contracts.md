@@ -225,10 +225,11 @@ show where they point, such as a MotherDuck token, or a DuckDB or Databricks con
 wait for a check after each restart and each edit.
 
 **An edit that moves a storage destination is refused** while a published version reads through it: 409, naming the
-versions. A move is a new files path, a new catalog database, a new metadata schema or a new `destinationSchema`. An unset
-metadata schema counts as `public`. Where no files path is set, a new host or port of the catalog's server is a move too.
-A new password, role or SSL setting is not a move, nor is a new server address where the files path is set. Removing a
-destination is not refused. Other entries in the same request are still taken.
+versions. A move is a new files path, another store for the files (a new S3 endpoint or a new Azure account), a new
+catalog database, a new metadata schema or a new `destinationSchema`. An unset metadata schema counts as `public`. Where
+no files path is set, a new host or port of the catalog's server is a move too. A new password, role, SSL setting or key
+for the same store is not a move, nor is a new server address where the files path is set. Removing a destination is not
+refused. Other entries in the same request are still taken.
 
 ## 6. A check
 

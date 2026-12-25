@@ -9988,9 +9988,11 @@ components:
             `#(mask)`, `#(row_filter)`), or that route is spelled right and
             written inside a query, where annotations of its kind do not go
             (`#(secure)` in a view's stage; the message names the place to
-            put it): 0.31.0 fails the load on it, versions already
+            put it): 0.31.0 fails the load on one about access, and 0.32.0
+            on one about classification (`#(classification)`,
+            `#(carries)` or a word such as `#(pii)`), versions already
             published included. Any other
-            `annotation-near-miss` is refused on a new publish by 0.31.0,
+            `annotation-near-miss` is refused on a new publish by 0.32.0,
             and a version already published keeps loading.
             `annotation-rule-in-text`: one of those five routes, with a
             payload that would work, inside the text of another
