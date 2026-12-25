@@ -4,18 +4,19 @@
 import { describe, expect, it } from "bun:test";
 import { DuckDBDialect, mkFieldDef } from "@malloydata/malloy";
 import { inputKey } from "../model/ir/column_reads";
-import type { CheckRead } from "./binding_check";
+import type { CheckRead, LoadFinding } from "./binding_check";
 import {
    contractColumnOf,
    type InputContract,
    type VersionContract,
 } from "./contract";
 import {
+   columnsRetypedByRelease,
    heldForFirstCheck,
    refusedToBuilds,
    withHeld,
 } from "./duckdb_release_reads";
-import type { InputVerdict } from "./verdict";
+import { awaitsCheck, markRecorded, type InputVerdict } from "./verdict";
 
 type Input = InputContract & { selectStr?: string };
 
@@ -123,7 +124,7 @@ describe("the inputs held until a check has read them", () => {
          ]);
          expect([path, isHeld("table", path, "BIGINT")]).toEqual([path, false]);
       }
-      expect(isHeld("virtual", "data/a.csv", "VARCHAR", undefined)).toBe(true);
+      expect(isHeld("virtual", "data/a.csv", "VARCHAR", "")).toBe(true);
       expect(isHeld("table", "data/a.avro", "BIGINT")).toBe(true);
       expect(isHeld("table", "s3://b/t", "BIGINT")).toBe(true);
    });
@@ -146,6 +147,12 @@ describe("the inputs held until a check has read them", () => {
          ["SELECT c FROM (SELECT * FROM db.main.v)", "VARCHAR"],
          ["SELECT v.c FROM 'a.parquet' p, v", "VARCHAR"],
          ["SELECT v.c FROM (VALUES (1)) AS t(a), v", "VARCHAR"],
+         [`SELECT v.c FROM 'a.parquet' AS "my alias", v`, "VARCHAR"],
+         ["SELECT c FROM v", "BIGINT"],
+         ["SELECT avg(d) AS c FROM 'a.parquet'", "TIMESTAMP"],
+         ["SELECT date_part(p, t) AS c FROM 'a.parquet'", "BIGINT"],
+         ["SELECT (1, 2) AS c", "STRUCT(INTEGER, INTEGER)"],
+         ["SELECT list_zip([1], [2]) AS c", "STRUCT(INTEGER, INTEGER)[]"],
          ["SELECT v.c FROM (VALUES (1)) t JOIN v ON true", "VARCHAR"],
          ["SELECT '--' AS a, c FROM v", "VARCHAR"],
          ["SELECT E'\\'' AS a, c FROM v -- '", "VARCHAR"],
@@ -164,23 +171,39 @@ describe("the inputs held until a check has read them", () => {
          ["SELECT * FROM (VALUES ('x', 1), ('y', 2)) AS t(c, n)", "VARCHAR"],
          ["SELECT 'x' AS c FROM range(3)", "VARCHAR"],
          ["SELECT 1 AS c /* FROM v */", "VARCHAR"],
-         ["SELECT c FROM v", "BIGINT"],
+         ["SELECT date_part('year', t) AS c FROM 'a.parquet'", "BIGINT"],
       ];
       expect(held.filter(([sql, t]) => !isHeld("sql", sql, t))).toEqual([]);
       expect(not.filter(([sql, t]) => isHeld("sql", sql, t))).toEqual([]);
    });
 
-   it("are those of a name, which may be a view of a file", () => {
+   it("are those of a name, which may be a view of a file, whatever its types", () => {
       for (const name of ["v", "main.orders", '"db"."main"."v"']) {
-         for (const type of ["TIMESTAMP", "VARCHAR", "DOUBLE"]) {
+         for (const type of ["TIMESTAMP", "TIME", "BIGINT"]) {
             expect([name, type, isHeld("table", name, type)]).toEqual([
                name,
                type,
                true,
             ]);
          }
-         expect(isHeld("table", name, "BIGINT")).toBe(false);
       }
+   });
+
+   it("are, of a declared input, those its own connection's dialect says are DuckDB's", () => {
+      const held = (handle: string, dialect?: string) => {
+         const contract = contractOf([input("virtual", handle, "VARCHAR", "")]);
+         const reads = readsOf(contract.inputs).map((r) => ({
+            ...r,
+            ...(dialect ? { dialect } : {}),
+         }));
+         return heldForFirstCheck(contract, reads, WHERE, new Date(0)).size;
+      };
+      expect(held("p.d.orders", "duckdb")).toBe(1);
+      expect(held("p.d.orders", "standardsql")).toBe(0);
+      expect(held("data/a.csv", "snowflake")).toBe(0);
+      // Not known: only a file's name says it is DuckDB's.
+      expect(held("p.d.orders")).toBe(0);
+      expect(held("data/a.csv")).toBe(1);
    });
 
    it("are none that another engine or this DuckDB captured", () => {
@@ -201,65 +224,106 @@ describe("the inputs held until a check has read them", () => {
    });
 });
 
+const verdictOn = (
+   i: Input,
+   detail: Record<string, unknown>,
+   code = "load-type-field-mismatch",
+): InputVerdict => ({
+   connectionName: i.connectionName,
+   handle: i.handle,
+   verdict: "refused",
+   reason: "refused",
+   findings: [
+      { id: "f", code, severity: "error", detail } as unknown as LoadFinding,
+   ],
+   at: "",
+});
+
+const byKey = (...verdicts: InputVerdict[]) =>
+   new Map(verdicts.map((v) => [inputKey("duckdb", v.handle), v]));
+
 describe("the refusals no build may read past", () => {
    const json = input("table", "data/a.json", "TIMESTAMP");
-   const table = input("table", "main.orders", "BIGINT");
-   const contract = contractOf([json, table]);
-   const refused = (i: Input, code: string, column = "c"): InputVerdict => ({
-      connectionName: i.connectionName,
-      handle: i.handle,
-      verdict: "refused",
-      reason: "refused",
-      findings: [
-         {
-            id: "f",
-            code,
-            severity: "error",
-            scope: "source",
-            cause: "origin",
-            message: "m",
-            why: "w",
-            detectedAt: "",
-            detail: { tableColumns: [column] },
-         } as unknown as InputVerdict["findings"][number],
-      ],
-      at: "",
-   });
-   const refusedOf = (...verdicts: InputVerdict[]) => [
-      ...refusedToBuilds(
-         contract,
-         readsOf(contract.inputs),
-         new Map(verdicts.map((v) => [inputKey("duckdb", v.handle), v])),
-      ).values(),
+   const [held] = heldBy(contractOf([json]));
+   const key = inputKey("duckdb", json.handle);
+   const refusedOf = (verdict: InputVerdict) => [
+      ...refusedToBuilds(byKey(verdict)).values(),
    ];
 
-   it("are an input still held and one whose column changed type with the release", () => {
-      for (const verdict of [
-         withHeld(
-            undefined,
-            heldForFirstCheck(
-               contract,
-               readsOf(contract.inputs),
-               WHERE,
-               new Date(0),
-            ),
-         )!.get(inputKey("duckdb", json.handle))!,
-         refused(json, "load-type-field-mismatch"),
-      ]) {
-         expect(refusedOf(verdict)).toEqual([verdict]);
-      }
+   it("are an input still held and one with a column the release retyped", () => {
+      const retyped = verdictOn(json, { retypedByRelease: ["c"] });
+      expect(refusedOf(held)).toEqual([held]);
+      expect(refusedOf(retyped)).toEqual([retyped]);
+      // Any other refusal is drift.
+      expect(refusedOf(verdictOn(json, { tableColumns: ["c"] }))).toEqual([]);
+      expect(refusedOf(verdictOn(json, {}, "load-table-missing"))).toEqual([]);
    });
 
-   it("are not drift: a table's, a column's that cannot have changed so, or a file gone", () => {
-      expect(
-         refusedOf(
-            refused(table, "load-type-field-mismatch"),
-            refused(json, "load-type-field-mismatch", "other"),
-         ),
-      ).toEqual([]);
-      expect(refusedOf(refused(json, "load-table-missing"))).toEqual([]);
-      expect(refusedOf({ ...refused(json, "x"), verdict: "bound" })).toEqual(
-         [],
+   it("are this server's own, under a host's refusal of the same input", () => {
+      const hosts = markRecorded(verdictOn(json, {}, "load-table-missing"));
+      expect(refusedOf(hosts)).toEqual([]);
+      const covering = withHeld(byKey(hosts), byKey(held))!.get(key)!;
+      expect(awaitsCheck(covering)).toBe(false);
+      expect(refusedOf(covering)).toEqual([held]);
+      // One this server's own check reached stands, with no hold beneath.
+      const own = verdictOn(json, {}, "load-table-missing");
+      expect(withHeld(byKey(own), byKey(held))!.get(key)).toBe(own);
+   });
+});
+
+describe("a column the release retyped", () => {
+   const retyped = (
+      was: string,
+      now: string,
+      kind: Input["kind"] = "table",
+      native?: string,
+      publisher = "0.29.6",
+   ) =>
+      columnsRetypedByRelease(
+         input(kind, "v", was),
+         {
+            schema: input(kind, "v", now).schema,
+            ...(native ? { nativeTypes: new Map([["c", native]]) } : {}),
+         },
+         { publisher },
+      ).length === 1;
+
+   it("has a type DuckDB 2.0 itself makes of the recorded one, at any depth", () => {
+      const made: [string, string][] = [
+         ["TIMESTAMP", "TIMESTAMP WITH TIME ZONE"],
+         ["TIMESTAMP", "TIMESTAMP_NS"],
+         ["VARCHAR", "TIMESTAMP WITH TIME ZONE"],
+         ["VARCHAR", "HUGEINT"],
+         ["VARCHAR", "BIGNUM"],
+         ["VARCHAR", "BLOB"],
+         ["DOUBLE", "HUGEINT"],
+         ["DOUBLE", "BIGNUM"],
+         ["TIME", "TIME_NS"],
+         ["STRUCT(INTEGER, INTEGER)", "TUPLE(INTEGER, INTEGER)"],
+         ["TIMESTAMP[]", "TIMESTAMP WITH TIME ZONE[]"],
+         ["STRUCT(a TIMESTAMP)", "STRUCT(a TIMESTAMP WITH TIME ZONE)"],
+      ];
+      const drift: [string, string][] = [
+         ["VARCHAR", "DATE"],
+         ["VARCHAR", "DOUBLE"],
+         ["VARCHAR", "TIMESTAMP"],
+         ["TIMESTAMP", "DATE"],
+         ["TIMESTAMP", "VARCHAR"],
+         ["DOUBLE", "VARCHAR"],
+         ["BIGINT", "VARCHAR"],
+         ["BIGINT", "DOUBLE"],
+         ["STRUCT(a TIMESTAMP)", "STRUCT(a DATE)"],
+      ];
+      expect(made.filter(([a, b]) => !retyped(a, b))).toEqual([]);
+      expect(drift.filter(([a, b]) => retyped(a, b))).toEqual([]);
+      expect(retyped("BIGINT", "DOUBLE", "sql")).toBe(true);
+   });
+
+   it("is not one the catalog says is a BIGINT, nor one of a contract this DuckDB captured", () => {
+      expect(retyped("VARCHAR", "BIGINT", "table", "BIGINT")).toBe(false);
+      expect(retyped("VARCHAR", "HUGEINT", "table", "HUGEINT")).toBe(true);
+      expect(retyped("DOUBLE", "HUGEINT", "table", undefined, "0.30.0")).toBe(
+         false,
       );
    });
 });

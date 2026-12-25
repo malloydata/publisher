@@ -104,6 +104,8 @@ export interface CheckRead {
    path?: string;
    /** The path the compile asked for, when `path` answered it (a DuckLake table under its catalog). */
    asked?: string;
+   /** A `virtual()` handle's connection's dialect, when it could be opened: its declared schema names none. */
+   dialect?: string;
    /** The table is an extract's target: its binder answers for it. */
    extractTarget?: true;
    /** The sources that read it, sorted. */

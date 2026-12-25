@@ -399,6 +399,76 @@ source: listed is made.sql("SELECT 1 AS id")
       expect(await kept(pkg, "listed", "id")).toEqual([1]);
    });
 
+   it("holds a view of a Parquet file's nanosecond times, and stops a build for the release's change alone", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "setup-view-"));
+      temps.push({
+         cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
+      });
+      const data = path.join(dir, "times.parquet");
+      const text = `##! experimental.givens
+given: SHOWN :: string
+source: timed is made.table('timed')
+source: drifted is made.table('drifted')
+source: plain is made.table('plain')
+`;
+      const connections = {
+         made: {
+            is: "duckdb",
+            setupSQL: `COPY (SELECT 1 AS id, '01:02:03.123456789'::TIME_NS AS t) TO '${data}' (FORMAT PARQUET);
+CREATE OR REPLACE VIEW timed AS SELECT * FROM '${data}';
+CREATE OR REPLACE TABLE drifted AS SELECT 1 AS id, DATE '2024-01-01' AS d;
+CREATE OR REPLACE TABLE plain AS SELECT 1 AS id`,
+         },
+      };
+      const old = structuredClone(
+         (await load({ text, connections })).getInputContract()!,
+      );
+      // As 0.29.6 captured them.
+      const as = (handle: string, name: string) => {
+         const at = old.inputs.find((i) => i.handle.includes(handle))!;
+         Object.assign(at.columns.find((c) => c.name === name)!, {
+            type: "string",
+            nativeType: name === "t" ? "TIME" : "VARCHAR",
+         });
+         const { fields } = at.schema as unknown as {
+            fields: { name: string }[];
+         };
+         fields[fields.findIndex((f) => f.name === name)] = {
+            name,
+            type: "string",
+         } as never;
+      };
+      as("timed", "t");
+      as("drifted", "d");
+      const pkg = await load({
+         contract: { ...old, capturedBy: { publisher: "0.29.6" } },
+         text,
+         connections,
+         check: "later",
+      });
+      const contents = pkg.getModel("model.malloy")!.getModelDef()!.contents;
+      const build = (name: string) =>
+         pkg.buildRefusal(name, contents[name], { contents })?.finding.code;
+      const HELD = "load-check-incomplete";
+      for (const name of ["timed", "drifted", "plain"]) {
+         expect([name, await kept(pkg, name, "id"), build(name)]).toEqual([
+            name,
+            "SourceRefusedError",
+            HELD,
+         ]);
+      }
+      const check = await pkg.readInputCheck({ extracts: false });
+      pkg.applyInputCheck(check, new Date(), "load", "recheck");
+      expect(await kept(pkg, "timed", "id")).toBe("SourceRefusedError");
+      expect(await kept(pkg, "drifted", "id")).toBe("SourceRefusedError");
+      expect(await kept(pkg, "plain", "id")).toEqual([1]);
+      expect(["timed", "drifted", "plain"].map(build)).toEqual([
+         "load-type-field-mismatch",
+         undefined,
+         undefined,
+      ]);
+   });
+
    it("still refuses such a time once its check ends", async () => {
       const pkg = await load({ contract, text: filtered, check: "later" });
       const check = await pkg.readInputCheck({ extracts: false });

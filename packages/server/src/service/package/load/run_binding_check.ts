@@ -39,7 +39,12 @@ import {
 import { REFUSED_STAND_IN_COLUMN } from "../../extracts/extract_binding";
 import { checkFileOf } from "../../inputs/check_file";
 import { alignDuckdbTypes } from "../../inputs/duckdb_contract_types";
-import type { InputContract, VersionContract } from "../../inputs/contract";
+import { columnsRetypedByRelease } from "../../inputs/duckdb_release_reads";
+import type {
+   ContractRelease,
+   InputContract,
+   VersionContract,
+} from "../../inputs/contract";
 import {
    upstreamTableKey,
    type UpstreamSchemaReadings,
@@ -77,6 +82,8 @@ export interface BindingCheckJob {
    contractLargeColumns: number;
    /** A `performance.now()` instant: what is not read by it is incomplete. */
    deadline: number;
+   /** Leave a missing table unread, not waiting to confirm it: a later check does. */
+   unconfirmed?: boolean;
    /** For specs: how a refused read is read again. */
    retry?: RefusedReadRetry;
 }
@@ -141,6 +148,12 @@ export async function runBindingCheck(
       const large = contractLarge(job.contract, job.contractLargeColumns);
       if (large) findings.push(large);
       findings.push(...job.reads.flatMap(virtualTypeConflict));
+      for (const input of job.contract.inputs) {
+         const relation = live.get(keyOf(input));
+         if (relation && !reads.get(keyOf(input))?.extractTarget) {
+            markRetyped(input, relation, findings, job.contract.capturedBy);
+         }
+      }
       return { findings, checked };
    } catch (error) {
       logger.warn("The binding check did not run", {
@@ -156,6 +169,34 @@ export async function runBindingCheck(
                : [],
          ),
       };
+   }
+}
+
+/**
+ * Name, in each of `findings` that says `input` changed type, the columns
+ * whose new type is DuckDB 2.0's own: no build reads past those.
+ */
+function markRetyped(
+   input: InputContract,
+   relation: LiveRelation,
+   findings: readonly FindingDraft[],
+   capturedBy: ContractRelease | undefined,
+): void {
+   const mismatches = findings.filter(
+      (f) =>
+         f.code === "load-type-field-mismatch" &&
+         f.detail?.connection === input.connectionName &&
+         f.detail.virtualName === input.handle &&
+         f.detail.contractOrigin === input.origin,
+   );
+   for (const { detail } of mismatches) {
+      const columns = columnsRetypedByRelease(
+         input,
+         relation,
+         capturedBy,
+         detail!.tableColumns as string[] | undefined,
+      );
+      if (columns.length > 0) detail!.retypedByRelease = columns;
    }
 }
 
@@ -263,7 +304,7 @@ async function readLiveInputs(
    // drop (docs/inputs.md, §4).
    const awaiting = [...live].filter(([, r]) => r === AWAITING_BUILD);
    for (const [key] of awaiting) live.delete(key);
-   await confirmMissing(live, read, job.deadline);
+   await confirmMissing(live, read, job.unconfirmed ? 0 : job.deadline);
    for (const [key, relation] of awaiting) live.set(key, relation);
    // Native types, read fresh: a failed read, or one past the deadline, is
    // unknown, never the last one and never taken as unchanged.

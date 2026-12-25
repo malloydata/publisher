@@ -7869,6 +7869,9 @@ components:
             its schema did not have when the contract was captured, in the names and order the
             connection reports. On `load-type-field-remapped`, `capturedBy`:
             the release that captured the contract, when it recorded one. On
+            `load-type-field-mismatch`, `retypedByRelease`: the columns
+            this server's DuckDB itself reads as another type than the one the
+            version was published on, absent when none is. On
             `load-contract-large`, `columns` and `tables`.
         manifestEntry:
           x-audience: host

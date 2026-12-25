@@ -481,7 +481,8 @@ describe("a version published on an earlier DuckDB, loaded before its check runs
          expect(slots.active).toBe(0);
          release();
          expect(await asked).toEqual(["rows", "rows", "rows"]);
-         expect(spy.mock.calls).toHaveLength(1);
+         // The held inputs' own, and the whole one.
+         expect(spy.mock.calls).toHaveLength(2);
          expect(slots.active).toBe(0);
       } finally {
          release();
@@ -585,9 +586,69 @@ describe("a version published on an earlier DuckDB, loaded before its check runs
             new Date(),
          );
          expect(await answer(loaded)).toEqual(HELD);
+         // One it refuses first, then lifts, is held as before.
+         const recorded = (verdict: "refused" | "bound") =>
+            loaded.applyRecordedVerdicts(
+               new Map([[key, markRecorded(hosts(verdict))]]),
+               new Date(),
+            );
+         const hosts = (at: "refused" | "bound") => ({
+            connectionName,
+            handle,
+            verdict: at,
+            reason: at === "bound" ? ("runtime-default" as const) : at,
+            findings:
+               at === "bound"
+                  ? []
+                  : [{ ...verdict.findings[0], code: "load-table-missing" }],
+            at: new Date().toISOString(),
+         });
+         recorded("refused");
+         expect((await answer(loaded))[2]).toBe("load-table-missing");
+         recorded("bound");
+         expect(await answer(loaded)).toEqual(HELD);
          release();
          await inputChecksSettled(env, PKG, V);
          expect(await answer(loaded)).toBe("rows");
+      } finally {
+         release();
+         spy.mockRestore();
+      }
+   });
+
+   it("answers once its own input is read, whatever else the check still reads", async () => {
+      await publishedOnDuckdb1();
+      const env = await server();
+      const whole = Promise.withResolvers<void>();
+      const run = bindingCheck.runBindingCheck;
+      const spy = spyOn(bindingCheck, "runBindingCheck").mockImplementation(
+         async (job) => {
+            if (!job.unconfirmed) await whole.promise;
+            return run(job);
+         },
+      );
+      try {
+         const loaded = await load(env);
+         expect(await asking(env).ask()).toBe("rows");
+         expect(loaded.inputsAreChecked()).toBe(false);
+      } finally {
+         whole.resolve();
+         await inputChecksSettled(env, PKG, V);
+         spy.mockRestore();
+      }
+   });
+
+   it("lets a waiting query go when the copy it waits on is closed", async () => {
+      await publishedOnDuckdb1();
+      const env = await server();
+      const { spy, release } = heldChecks();
+      try {
+         const waiting = (await load(env)).firstInputCheck(undefined);
+         expect(await waits(waiting)).toBe(true);
+         const closed = env.closeAllConnections();
+         expect(await waits(waiting, 2_000)).toBe(false);
+         release();
+         await closed;
       } finally {
          release();
          spy.mockRestore();
