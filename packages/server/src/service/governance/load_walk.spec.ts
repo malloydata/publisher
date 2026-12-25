@@ -31,7 +31,7 @@ import {
    MAX_COPIED_NODES,
 } from "../core/annotations/tag_copies";
 import { extractCheckedModel } from "../model/model_load_checks";
-import { MAX_RETIRED_ROUTE_WALK_DEPTH } from "./authorize_grammar";
+import { MAX_RETIRED_ROUTE_WALK_DEPTH } from "./retired_routes";
 import {
    assertNoRetiredRouteMarkers,
    collectRetiredRouteMarkers,

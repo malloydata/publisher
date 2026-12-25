@@ -19,7 +19,7 @@ import type { Annotations, ModelDef } from "@malloydata/malloy";
 import {
    containsRetiredRouteTag,
    MAX_RETIRED_ROUTE_WALK_DEPTH,
-} from "./authorize_grammar";
+} from "./retired_routes";
 import { isSqlWithSegments } from "../model/ir/sql_embeds";
 
 type AnnotationsDef = NonNullable<ConstructorParameters<typeof Annotations>[0]>;
