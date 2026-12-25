@@ -167,11 +167,23 @@ export function isGone(message: string, read: "table" | "sql"): boolean {
    return (
       isTableAbsent(message) ||
       isContainerGone(message) ||
-      /does not exist or not authorized/i.test(message) ||
+      ABSENT_OR_DENIED.test(message) ||
       (read === "sql" &&
          (isMissingRelation(message) ||
             isTypeRejection(message) ||
             isDuckDBSqlRefused(message, true)))
+   );
+}
+
+/** Snowflake's one answer for a missing object and one the login has no right to. */
+const ABSENT_OR_DENIED = /does not exist or not authorized/i;
+
+/** Whether the database, in `message`, denies the login a table, or may be hiding it from the login. */
+export function isMaybeHidden(message: string): boolean {
+   return (
+      isAccessDenied(message) ||
+      isPostgresSchemaUnread(message) ||
+      ABSENT_OR_DENIED.test(message)
    );
 }
 

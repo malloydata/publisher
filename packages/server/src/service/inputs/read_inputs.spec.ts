@@ -130,7 +130,8 @@ describe("readInputs", () => {
       expect(await read({ unread: "not_found" }, columns)).toEqual(columns);
       expect(await read({ unread: "not_found" }, late)).toEqual({ gone: true });
       const refused = { ...failed("no"), refused: true } as Tables;
-      expect(await read(refused, columns)).toEqual({ notListable: "no" });
+      expect(await read(refused, columns)).toEqual(columns);
+      expect(await read(refused, late)).toEqual(late);
       expect(await read(failed("no"), columns)).toEqual({ notFinished: "no" });
    });
 
@@ -354,15 +355,22 @@ describe("nativeTypes", () => {
          new Error("Access Denied: Table p:d.INFORMATION_SCHEMA.COLUMNS"),
          { code: 403, errors: [{ reason: "accessDenied" }] },
       );
+      let table = "Access Denied: Table p:d.t: no bigquery.tables.get";
       const bigquery = {
          name: "bq",
          dialectName: "standardsql",
          runSQL: () => Promise.reject(denied),
+         uncachedSqlRead: () => {},
+         uncachedSchemaRead: async () => ({ schemas: {}, errors: { table } }),
       } as unknown as Connection;
       const types = nativeTypes(async () => bigquery, describeOutputTypes);
-      const table = { ...ORDERS, connectionName: "bq", asked: "p.d.t" };
-      expect(await readInputs(types, [table], 0)).toEqual([
-         { notListable: denied.message },
+      const input = { ...ORDERS, connectionName: "bq", asked: "p.d.t" };
+      expect(await readInputs(types, [input], 0)).toEqual([
+         { notFinished: table },
+      ]);
+      table = "Not found: Table p:d.t";
+      expect(await readInputs(types, [input], 0)).toEqual([
+         { gone: true, detail: table },
       ]);
    });
 

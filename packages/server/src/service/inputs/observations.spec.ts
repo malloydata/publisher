@@ -83,7 +83,7 @@ describe("InputObservations", () => {
       const before = seen();
       for (const [minute, reading, unfinished] of [
          [2, UNFINISHED, "timed out"],
-         [3, { notListable: "ambiguous" }, "ambiguous"],
+         [3, { notFinished: "no session free" }, "no session free"],
       ] as const) {
          await record(minute, reading);
          const lastAttempt = at(minute);

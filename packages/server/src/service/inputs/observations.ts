@@ -150,9 +150,7 @@ function after(
       lastAttempt: startedAt,
    };
    if (!("columns" in reading || "gone" in reading)) {
-      const unfinished =
-         "notListable" in reading ? reading.notListable : reading.notFinished;
-      return { ...last, ...attempt, unfinished };
+      return { ...last, ...attempt, unfinished: reading.notFinished };
    }
    const columns = "columns" in reading ? sorted(reading.columns) : undefined;
    if (

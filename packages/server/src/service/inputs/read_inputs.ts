@@ -10,11 +10,11 @@
  * for as many tables as the dialect allows; a relation that no catalog lists
  * under its own name (a file DuckDB reads, a BigQuery wildcard) is described,
  * which runs nothing. Where no catalog lists a table and nothing can be
- * described (behind a proxy), a check reads its schema as a compile does, and
+ * described (behind a proxy), or the login may not read the catalog, a check reads its schema as a compile does, and
  * has only Malloy's types.
  *
- * {@link readInputs} then says of each input whether it was read, is gone,
- * cannot be listed, or could not be read this time. "Gone" is the database's
+ * {@link readInputs} then says of each input whether it was read, is gone, or
+ * could not be read this time. "Gone" is the database's
  * own answer that it does not exist, and is believed only when a second read,
  * a few seconds later, says so too.
  */
@@ -227,11 +227,6 @@ export type Reading =
    | { columns: ObservedColumn[] }
    /** The database says that it does not exist, as some say of one closed to this login. */
    | { gone: true; detail?: string }
-   /**
-    * Its database refuses the login its catalog, and reading again changes
-    * nothing. It may well be there.
-    */
-   | { notListable: string }
    /** Nothing is known of it this time; the next read may tell. */
    | { notFinished: string }
    /** A `.sql()` text whose database can describe none: never read again. */
@@ -294,8 +289,10 @@ async function readOnce(
    return out;
 }
 
-/** No catalog lists the table, and reading it again says the same. */
-type Unlisted = { unlisted: "not_found" | "ambiguous" | "unparseable" };
+/** No catalog lists the table, or none that the login may read; reading it again says the same. */
+type Unlisted = {
+   unlisted: "not_found" | "ambiguous" | "unparseable" | "refused";
+};
 
 /** What one read of a table found. */
 function tableReading(
@@ -304,6 +301,7 @@ function tableReading(
    if (!read) return { notFinished: "not read" };
    if ("columns" in read) return { columns: read.columns };
    const { unread } = read;
+   if (read.refused) return { unlisted: "refused" };
    if (
       unread === "not_found" ||
       unread === "ambiguous" ||
@@ -312,7 +310,6 @@ function tableReading(
       return { unlisted: unread };
    }
    const why = read.detail ?? unread;
-   if (read.refused) return { notListable: redactSecrets(why) };
    return read.unread === "catalog_query_failed"
       ? failedReading(why, "table")
       : { notFinished: redactSecrets(why) };

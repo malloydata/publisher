@@ -24,6 +24,7 @@ import type {
    SQLSourceDef,
    TableSourceDef,
 } from "@malloydata/malloy";
+import { isMaybeHidden } from "../../relation_errors";
 import { columnNamed } from "../materialization/domain/column_diff";
 import { isFailedRead } from "../materialization/domain/types";
 import {
@@ -110,6 +111,7 @@ interface Asked {
    connectionName: string;
    kind: "table" | "sql";
    asked: string;
+   dialect: string;
    answer?: StoredSchema | { refused: string };
 }
 
@@ -126,9 +128,9 @@ export class Capture {
    constructor(lookup: (name?: string) => Promise<InfoConnection>) {
       this.source = new SchemaSource(
          lookup,
-         ({ name }) => ({
-            table: (path) => this.#answer<TableSourceDef>(name, "table", path),
-            sql: (text) => this.#answer<SQLSourceDef>(name, "sql", text),
+         (on) => ({
+            table: (path) => this.#answer<TableSourceDef>(on, "table", path),
+            sql: (text) => this.#answer<SQLSourceDef>(on, "sql", text),
          }),
          { capture: (read) => this.#store(read) },
       );
@@ -136,7 +138,7 @@ export class Capture {
 
    /** The stored answer, or undefined for the caller to read it and store it. */
    #answer<S extends TableSourceDef | SQLSourceDef>(
-      connectionName: string,
+      { name: connectionName, dialectName: dialect }: InfoConnection,
       kind: "table" | "sql",
       asked: string,
    ): { schema: S } | { refused: string } | undefined {
@@ -144,7 +146,9 @@ export class Capture {
       const held = this.#asked.get(key);
       if (!held?.answer) {
          if (this.#finished) return { refused: AFTER_FINISH };
-         if (!held) this.#asked.set(key, { connectionName, kind, asked });
+         if (!held) {
+            this.#asked.set(key, { connectionName, kind, asked, dialect });
+         }
          return undefined;
       }
       // A copy: a compile adds to the schema it is given.
@@ -184,9 +188,15 @@ export class Capture {
          const { answer } = from;
          if (!answer) missing.push(missingInput(from, "not_finished"));
          else if ("refused" in answer) {
-            const reason =
-               from.kind === "table" ? "table_unreadable" : "sql_refused";
-            missing.push(missingInput(from, reason, answer.refused));
+            missing.push(
+               from.kind === "table"
+                  ? missingInput(
+                       from,
+                       "table_unreadable",
+                       withGrant(answer.refused, from),
+                    )
+                  : missingInput(from, "sql_refused", answer.refused),
+            );
          } else read.push({ from, stored: answer });
       }
       const tables = read.flatMap(({ stored: { schema } }) =>
@@ -271,10 +281,13 @@ function tableTypes(
       // An earlier reading stands in for one that failed: not what is there now.
       return reading.standIn ? { reason: "not_finished" } : reading;
    }
-   // No catalog lists it, and the compile did read it: Malloy's types stand alone.
-   if (reading && !isFailedRead(reading.unread)) return { columns: undefined };
+   // No catalog lists it, or none that the login may read, and the compile did
+   // read it: Malloy's types stand alone.
+   if (reading && (reading.refused || !isFailedRead(reading.unread))) {
+      return { columns: undefined };
+   }
    return {
-      reason: reading?.refused ? "columns_not_listable" : "not_finished",
+      reason: "not_finished",
       ...(reading?.detail !== undefined ? { detail: reading.detail } : {}),
    };
 }
@@ -339,6 +352,16 @@ function inputOf(
          ? { wholeRelation: true as const, selectStr: schema.selectStr }
          : {}),
    };
+}
+
+/** `refused`, with the right to give where the database may have hidden the table from its login. */
+function withGrant(refused: string, { asked, dialect }: Asked): string {
+   if (!isMaybeHidden(refused)) return refused;
+   const right =
+      dialect === "standardsql"
+         ? "bigquery.tables.get (as roles/bigquery.dataViewer has)"
+         : "SELECT";
+   return `${refused} If the table is there, grant the connection's login ${right} on ${asked}.`;
 }
 
 const missingInput = (

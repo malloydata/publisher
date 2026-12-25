@@ -109,7 +109,7 @@ export function judge(
    const columns = diff.flatMap((d): BrokenColumn[] => {
       if (d.kind === "widened" || d.kind === "unknown") return [];
       const { name } = d.captured;
-      // The table is there, and its own list of columns never has these.
+      // The table is there, and its own list of columns may lack these.
       if (d.kind === "gone" && isPseudoColumn(now.dialect, name)) return [];
       const expected = typeText(d.captured);
       return d.kind === "gone"

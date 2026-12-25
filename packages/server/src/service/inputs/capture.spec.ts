@@ -313,10 +313,6 @@ describe("a capture that is not whole", () => {
       ]);
       const failed = { unread: "catalog_query_failed" as const };
       expect(await reasons({ [key]: failed })).toEqual(["not_finished"]);
-      // The catalog is closed to the login: a later read says the same.
-      expect(await reasons({ [key]: { ...failed, refused: true } })).toEqual(
-         notListable,
-      );
       expect(await reasons({})).toEqual(["not_finished"]);
    });
 
@@ -382,12 +378,44 @@ describe("a capture that is not whole", () => {
       ]);
    });
 
-   it("keeps Malloy's types of a table that no catalog lists", async () => {
+   it("names the grant to give for a table that the database may hide", async () => {
+      const detailOf = async (dialectName: string, refused: string) => {
+         const on = withSchemas({
+            dialectName,
+            fetchSchemaForTables: async (tables) => ({
+               schemas: {},
+               errors: Object.fromEntries(
+                  Object.keys(tables).map((key) => [key, refused]),
+               ),
+            }),
+         } as Partial<InfoConnection>);
+         const { finish } = await capture(SOURCE, on);
+         const [{ asked, reason, detail }] = (await finish()).missing;
+         expect([asked, reason]).toEqual(["t", "table_unreadable"]);
+         return detail;
+      };
+      expect(
+         await detailOf("standardsql", "Access Denied: Table p:d.t: no"),
+      ).toEndWith(
+         "grant the connection's login bigquery.tables.get (as roles/bigquery.dataViewer has) on t.",
+      );
+      expect(await detailOf("duckdb", "permission denied for t")).toEndWith(
+         "grant the connection's login SELECT on t.",
+      );
+      expect(await detailOf("duckdb", "timed out")).toBe("timed out");
+   });
+
+   it("keeps Malloy's types of a table that no catalog lists, or none that the login may read", async () => {
       const { finish } = await capture(SOURCE);
       const key = upstreamTableKey({ connectionName: "duckdb", table: "t" });
-      for (const unread of ["unparseable", "ambiguous", "not_found"] as const) {
+      for (const reading of [
+         { unread: "unparseable" },
+         { unread: "ambiguous" },
+         { unread: "not_found" },
+         { unread: "catalog_query_failed", refused: true },
+      ] as const) {
          const { inputs, missing } = await finish({
-            tables: async () => ({ [key]: { unread } }),
+            tables: async () => ({ [key]: reading }),
          });
          expect(missing).toEqual([]);
          expect(inputs[0].columns).toContainEqual({
