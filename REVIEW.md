@@ -218,6 +218,10 @@ mode runs at.
       so), labels stay low-cardinality, and a measurement inside a retry loop counts what it
       claims to.
 11. **A simpler or existing way.**
+    - A key, an address or another identity is hashed or framed → it is made in
+      `service/address/`, with its tag, a line in
+      [docs/design/hashing.md](docs/design/hashing.md) and a test that changes each part and
+      sees the value change. A new one made elsewhere is a blocker.
     - New code → the repository has one mechanism for each concern; code that goes around one,
       or rebuilds what already exists, says why.
     - A new setting, route, table or dependency, or a list kept in step by hand in several
