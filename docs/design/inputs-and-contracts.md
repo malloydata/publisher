@@ -56,7 +56,7 @@ are written once and named by their hash.
 | Input           | a table, or an author's `.sql()` query, that some compile of the version asked a connection about        |
 | Contract        | all inputs of one version: for each, the schema as it was read, and its watched columns. One file        |
 | Capture         | reading those schemas from the database, to make the contract                                            |
-| Whole           | said of a capture that read every table and every column type, and was not cut short                     |
+| Whole           | said of a capture that read the schema of every input, and was not cut short                             |
 | Watched columns | the columns of an input that may not change ([part 4](#which-columns-are-watched))                       |
 | Observation     | one reading of a table's schema, with its time. It belongs to a connection and a table, not to a version |
 | State           | bound, waiting or broken. It is worked out from the contract and the observation, and never stored       |
@@ -155,7 +155,8 @@ source: slim is base extend { except: ssn }
 
 Types are compared as the database writes them, so a `DECIMAL(18,2)` that becomes a `DOUBLE` is a break. This holds for
 the output of a `.sql()` source too ([#3244](https://github.com/malloydata/publisher/issues/3244)). A type that
-Publisher does not know is kept and compared as text.
+Publisher does not know is kept and compared as text. Where the database's catalog does not list a table's columns, only
+Malloy's types are compared ([part 13](#13-limits)).
 
 **A new release may write a type's name in another way.** Contracts never change, so the judge maps the names that
 earlier reader versions wrote to today's, through one table in the code. The table joins spellings of one type only,
@@ -282,6 +283,10 @@ old one. If it cannot finish, the run fails and can be tried again.
 This is a plan. Statements, bytes billed, time and whether compute wakes up are measured for each database before the
 release, and checks by age are on only where the result is good. For any other database they stay off, whatever interval
 is set, until a later release turns them on. Every check statement is logged for its connection.
+
+**Where the catalog does not list a table,** a check reads its schema as Malloy does, unless that could wake compute, as
+on Snowflake: then the check does not finish, and the input keeps its state. A reading that has only Malloy's types never
+replaces one that has the database's own.
 
 ## 7. The explanation
 
@@ -455,8 +460,11 @@ design. Hashes are made only in `packages/server/src/service/address/`, by the r
   `…/inputs` shows it as not rechecked, and a change shows as the database's own error.
 - **A change before the first capture is not seen.** For a version that has no contract yet, the tables as they are at
   its capture become the contract.
-- **A login that may query a table but not list its columns** cannot give a whole contract. A new publish with it is
-  refused.
+- **A table whose columns the catalog does not list** is checked by Malloy's types only. This is so for a login that may
+  query a table but not list its columns, and for a file or a BigQuery wildcard read through another Publisher. The
+  contract then takes the columns from the schema that Malloy reads, without the database's own types, so a change that
+  Malloy's types do not show is not seen, such as another precision of a decimal. A publish is refused only when Malloy
+  cannot read the table either.
 - **An unused column that a model still holds can break its source,** until a new version removes it with `accept:` or
   `except:`.
 - **The inner shape of a Snowflake `VARIANT`, `ARRAY` or `OBJECT`** is not watched, only the type's name, because Malloy
@@ -476,7 +484,8 @@ design. Hashes are made only in `packages/server/src/service/address/`, by the r
 | ---------------------------------------------------------------- | -------------------------------------------------------------------- | --------------------------------------------------- |
 | Every column that a compiled model holds is watched, used or not | a source refuses over a column nobody reads                          | refusals whose changed column was hidden and unread |
 | Nothing records which columns an access rule reads               | a source with a rule refuses over a column its rule does not use     | such refusals                                       |
-| A contract is whole, or there is none                            | a login that cannot list columns gives no contract                   | versions without a contract, and why                |
+| A contract is whole, or there is none                            | a table that cannot be read now gives no contract                    | versions without a contract, and why                |
+| Where the catalog lists no columns, Malloy's types are compared  | a change of precision is not seen there                              | inputs that are compared by Malloy's types          |
 | No daily limit on checks                                         | statements on a busy connection                                      | check statements for each connection                |
 | One wait of 5 seconds for every database                         | a 503 on a slow catalog                                              | `INPUT_CHECK_PENDING` for each database             |
 | A missing table is read twice, 3 seconds apart, and no more      | a table that is replaced slowly shows as broken until the next check | breaks that clear at the next check                 |

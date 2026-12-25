@@ -93,9 +93,10 @@ table compiles anything.
 
 **A text that Publisher writes from a file** has the same kind of key: a form, or the small model that reads a rollup, a
 stored view or a stored query. Its key covers the kind of text, the key of the file's own model, and each stored table it
-reads. It is made without writing the text, so a start or a bind works out these keys without reading a model. The model
-of a notebook cell or a report tile is keyed like a file, with one more part: the key of the model that its text extends.
-For a cell, that is the model of the cells before it; for a tile, the model of its report.
+reads. It is made without writing the text, so a start or a bind works out these keys without reading a model.
+
+**A notebook's cells and a report's tiles are in their file's one save.** They have no key of their own. The key of a
+notebook covers what each of its cells imports and names.
 
 **If one stored table makes a form fail to compile,** the maker leaves that source out and compiles again, in the same job.
 The save says which tables the form reads, which it left out, and why. One bad table never costs the file its form.
@@ -129,6 +130,10 @@ file is compiled.
 A version file is found by a hash of the version's content, its **inputs hash** and the compiler output digest. The inputs hash
 covers every schema the version's compiles were given: its contract and, for now, the predicted schema of each extract it
 reads. It is kept in the store beside the contract, so a start finds the version file without reading a model file.
+
+**A start must know which names a caller may reach, and it reads no save.** So the version file also holds, for each model
+file, the names that it exports and where each is declared; for a report, its layout; and the package's warnings, but only
+those that follow from its files and inputs alone.
 
 ### The capture list
 
@@ -489,6 +494,7 @@ inputs hash beside the contract, and the facts about the author's SQL in the ver
 | No retry after ready                                                                                                                          | a version stays down after a passing fault                          | how many, and for how long                                                              |
 | The capture list does not record why a schema was missing                                                                                     | one compile for each new set of missing tables                      | compiles of versions with no contract                                                   |
 | Every SQL input of a version is in the key of each of its files                                                                               | a new version that changes one compiles the whole package again     | files compiled only because of SQL that they do not read                                |
+| A notebook's cells and a report's tiles share their file's one save                                                                           | an edit of one cell or tile compiles the whole file again           | the time to save an edit in the report builder on a large report                        |
 | What a version adds to an entry is worked out again after each bind                                                                           | a slower first query after a bind                                   | that query's time against later ones                                                    |
 | Saves are read on the main thread, one file in one go                                                                                         | a much larger file holds up other requests longer                   | the longest time the main thread is held; other requests during one load and during two |
 | Each entry holds a copy of what it imports                                                                                                    | about 20% of a version's memory in the cache (measured on a laptop) | memory of the cache                                                                     |
@@ -498,14 +504,14 @@ inputs hash beside the contract, and the facts about the author's SQL in the ver
 
 Each key is `digest([tag, ...parts])`.
 
-| Tag                                                                        | Parts                                                                                                                                                                                                                                                                                                                                                |
-| -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `publisher-compiled-model/1`, for a file, a notebook cell or a report tile | path; hash of the text; keys of the direct imports; for a cell or a tile, the key of the model that its text extends; fixed name, dialect and schema of each table that the text names; text, dialect and schema of every SQL input of the version; connection names; hashes of the style files; whether queries are limited; compiler output digest |
-| `publisher-compiled-model/1`, for a text that Publisher writes             | its kind; the key of the file's own model; each stored table, with every field of the binding except a named list (table name, run, times, freshness, the identity of its connections); the block of joins it is made for, if any; compiler output digest                                                                                            |
-| `publisher-compiled-version/1`                                             | content hash; inputs hash; compiler output digest                                                                                                                                                                                                                                                                                                    |
-| `publisher-compile-inputs/1`                                               | every schema the version's compiles were given                                                                                                                                                                                                                                                                                                       |
-| `publisher-served-revision/1`                                              | version key; manifest digest, or a hash of the binding                                                                                                                                                                                                                                                                                               |
-| `publisher-build-place/1`                                                  | the files path and the store of the files (S3 endpoint or Azure account) that a build wrote to; no credential                                                                                                                                                                                                                                        |
+| Tag                                                                                   | Parts                                                                                                                                                                                                                                                                                                               |
+| ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `publisher-compiled-model/1`, for a file, with a notebook's cells or a report's tiles | path; hash of the text; keys of the direct imports, those of a notebook's cells too; fixed name, dialect and schema of each table that the text names; text, dialect and schema of every SQL input of the version; connection names; hashes of the style files; whether queries are limited; compiler output digest |
+| `publisher-compiled-model/1`, for a text that Publisher writes                        | its kind; the key of the file's own model; each stored table, with every field of the binding except a named list (table name, run, times, freshness, the identity of its connections); the block of joins it is made for, if any; compiler output digest                                                           |
+| `publisher-compiled-version/1`                                                        | content hash; inputs hash; compiler output digest                                                                                                                                                                                                                                                                   |
+| `publisher-compile-inputs/1`                                                          | every schema the version's compiles were given                                                                                                                                                                                                                                                                      |
+| `publisher-served-revision/1`                                                         | version key; manifest digest, or a hash of the binding                                                                                                                                                                                                                                                              |
+| `publisher-build-place/1`                                                             | the files path and the store of the files (S3 endpoint or Azure account) that a build wrote to; no credential                                                                                                                                                                                                       |
 
 - **A new field of a binding or of a compile request counts** until somebody lists it as "not in the key". A test fails until
   it is sorted.
