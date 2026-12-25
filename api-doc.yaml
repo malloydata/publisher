@@ -9703,7 +9703,7 @@ components:
             `source:` statement, a block `#|(filter) … |#`) fails the load
             instead.
             `deprecated-agent-hidden`: a `#(agent-hidden)` mark, which has
-            no effect and is ignored (one per mark; `warn`; 0.31.0 refuses
+            no effect and is ignored (one per mark; `warn`; 0.32.0 refuses
             a new publish with it, and a version already published keeps
             loading). Its 0.29.0 code is
             `agent-hidden-deprecated`, which follows it in `codes`; through
@@ -9740,7 +9740,7 @@ components:
             `#` route that it does not read: on a given, any key that is
             not a control's (`label`, `control`, `range_min`,
             `range_max`, `suggest` and its keys; `description` is
-            `description-deprecated`, which warns until 0.31.0); on
+            `description-deprecated`, which warns until 0.32.0); on
             `# drill`, any key but `to` and `given`; on the model's
             `## dashboard`, any key but `columns` (`warn`).
             `agent-hidden-invalid`: a `#(agent-hidden)` where it does not
@@ -9845,7 +9845,7 @@ components:
             `-invalid` code (`secure-invalid`, `index-invalid`,
             `classification-invalid`, `carries-invalid`,
             `markdown-invalid` (on a source, a query or a given it is
-            `markdown-misplaced`, which warns until 0.31.0),
+            `markdown-misplaced`, which warns until 0.32.0),
             `dbmeta-invalid`, `authorize-invalid`,
             `access-filter-invalid`, and `persist-invalid`,
             `materialize-invalid` and `rollup-invalid` there too), and on
@@ -12118,7 +12118,7 @@ components:
             Helper text from the declaration's `#(doc)`, the one description
             (each `#(doc)` note's text, joined by a newline). With no `#(doc)`,
             the deprecated `# description="…"` or `#(description="…")`,
-            which warn as `description-deprecated` from 0.30.0 until 0.31.0
+            which warn as `description-deprecated` from 0.30.0 until 0.32.0
             refuses a new publish with them.
         control:
           type: string
@@ -12623,7 +12623,7 @@ components:
             prose, so it is served even when `queryInfo` is withheld. Absent
             when the cell has none. Since 0.30.0 `#(markdown)` on a source, a
             query or a given warns (`markdown-misplaced`, write `#(doc)`), and
-            0.31.0 refuses a new publish with it.
+            0.32.0 refuses a new publish with it.
         proseLines:
           type: array
           description:
