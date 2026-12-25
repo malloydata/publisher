@@ -35,10 +35,15 @@ import {
    type CheckRead,
    type FindingDraft,
    type LiveRelation,
+   type SqlRead,
 } from "../../inputs/binding_check";
 import { REFUSED_STAND_IN_COLUMN } from "../../extracts/extract_binding";
 import { checkFileOf } from "../../inputs/check_file";
-import { alignDuckdbTypes } from "../../inputs/duckdb_contract_types";
+import {
+   alignDuckdbTypes,
+   ranDuckdb1,
+} from "../../inputs/duckdb_contract_types";
+import { inputKey } from "../../model/ir/column_reads";
 import { columnsRetypedByRelease } from "../../inputs/duckdb_release_reads";
 import type {
    ContractRelease,
@@ -80,6 +85,8 @@ export interface BindingCheckJob {
       path: string,
    ) => Promise<LiveRelation | undefined>;
    contractLargeColumns: number;
+   /** The inputs an earlier check of this contract read here, by `inputKey`. */
+   readBefore?: ReadonlySet<string>;
    /** A `performance.now()` instant: what is not read by it is incomplete. */
    deadline: number;
    /** For specs: how a refused read is read again. */
@@ -88,8 +95,8 @@ export interface BindingCheckJob {
 
 export interface BindingCheckResult {
    findings: FindingDraft[];
-   /** The inputs the check read; any other keeps the verdict it had. */
-   checked: { connectionName: string; handle: string }[];
+   /** The inputs the check tried, each `read` when it could; any other keeps the verdict it had. */
+   checked: { connectionName: string; handle: string; read?: true }[];
 }
 
 /** Every read is the check's own: past each schema cache, writing none. */
@@ -125,6 +132,9 @@ export async function runBindingCheck(
          checked.push({
             connectionName: input.connectionName,
             handle: input.handle,
+            ...(read.kind === "sql" && relation.schema !== undefined
+               ? { read: true }
+               : {}),
          });
          // An extract's target not built yet: awaiting its build, not drift.
          if (relation === AWAITING_BUILD) continue;
@@ -294,8 +304,22 @@ async function readLiveInputs(
    for (const [key, relation] of await read(targets.keys())) {
       live.set(key, relation);
    }
+   // SQL a check has read here has run on this DuckDB, whatever captured it.
+   const sqlReadOf = (key: string): SqlRead | undefined => {
+      const read = reads.get(key);
+      return read?.kind === "sql"
+         ? {
+              ranDuckdb1:
+                 ranDuckdb1(job.contract.capturedBy) &&
+                 !job.readBefore?.has(
+                    inputKey(read.connectionName, read.handle),
+                 ),
+           }
+         : undefined;
+   };
    for (const [key, relation] of live) {
-      if (relation !== AWAITING_BUILD) live.set(key, unreadForNow(relation));
+      if (relation !== AWAITING_BUILD)
+         live.set(key, unreadForNow(relation, sqlReadOf(key)));
    }
    // A table read as missing is refused only if a second read, a few seconds
    // later, still finds it missing: a deploy's create-or-replace is not a

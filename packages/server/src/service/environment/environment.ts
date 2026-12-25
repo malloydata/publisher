@@ -13852,13 +13852,15 @@ function heldUnbound(
 /**
  * The finding codes of a refusal the timed re-check retries: a table the
  * database said was missing, or a contract column it no longer has or has
- * retyped, which a later read can find back. Not `load-table-unreadable` or
+ * retyped, which a later read can find back; the types a `.sql()` reads can
+ * come back too. Not `load-table-unreadable` or
  * an extract the binder refused, which a reload does not change.
  */
 const TABLE_REFUSAL_CODES = new Set([
    "load-table-missing",
    "load-type-field-missing",
    "load-type-field-mismatch",
+   "load-sql-refused",
 ]);
 
 /**

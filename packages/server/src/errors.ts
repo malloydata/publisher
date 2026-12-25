@@ -5742,6 +5742,12 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
                   "Retry in a few seconds: Publisher checks it in the background, and again until it can. The rest of the package still answers.",
                ];
             }
+            if (error.finding.code === "load-sql-refused") {
+               return [
+                  "The query is fine. Do not rewrite it, and do not retry it: DuckDB refuses the SQL the model itself holds in `.sql()`.",
+                  "The package's author changes that SQL and publishes a new version. The rest of the package still answers.",
+               ];
+            }
             const hostManifest = HOST_MANIFEST_SUGGESTIONS[error.finding.code];
             if (hostManifest) {
                return [

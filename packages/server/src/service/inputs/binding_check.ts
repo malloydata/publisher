@@ -48,7 +48,11 @@ import {
 } from "../materialization/domain/column_diff";
 import { contractColumnOf, nativeTypeOf } from "./contract";
 import { alignDuckdbTypes, duckdb1TypeName } from "./duckdb_contract_types";
-import { isPostgresSchemaUnread, isTableAbsent } from "../../relation_errors";
+import {
+   isDuckDBSqlRefused,
+   isPostgresSchemaUnread,
+   isTableAbsent,
+} from "../../relation_errors";
 import { assertTestSeam } from "../../test_seam";
 import { canonicalJson, sha256Hex, short } from "../address/digest";
 
@@ -431,11 +435,17 @@ function postgresUnreadNote(error: string | undefined): string {
       : "";
 }
 
+/** A `.sql()` input's read, and whether its SQL is known to have run on DuckDB 1.x alone. */
+export interface SqlRead {
+   ranDuckdb1: boolean;
+}
+
 /**
  * The code of a failed read of a bound relation that says something of the
  * relation itself: `load-table-missing` when the database says that one
- * table is not there ({@link isTableAbsent}). Undefined for any other
- * failure: unreachable, timed out, rate-limited, resuming, a permission
+ * table is not there ({@link isTableAbsent}), and `load-sql-refused` when
+ * DuckDB says the SQL of a `.sql()` input is itself wrong
+ * ({@link isDuckDBSqlRefused}). Undefined for any other failure: unreachable, timed out, rate-limited, resuming, a permission
  * denied or "not authorized" at any level, a schema, dataset, database or
  * catalog missing, a credential, extension or download failure, or a
  * message this does not know. Such a read says nothing of the table, so it
@@ -443,8 +453,12 @@ function postgresUnreadNote(error: string | undefined): string {
  */
 export function affirmativeUnreadCode(
    error: string | undefined,
-): "load-table-missing" | undefined {
+   sql?: SqlRead,
+): "load-table-missing" | "load-sql-refused" | undefined {
    if (!error) return undefined;
+   if (sql && isDuckDBSqlRefused(error, sql.ranDuckdb1)) {
+      return "load-sql-refused";
+   }
    return isTableAbsent(error) ? "load-table-missing" : undefined;
 }
 
@@ -469,11 +483,13 @@ function drafts(
          cause:
             code === "load-type-field-remapped"
                ? "contract"
-               : code.startsWith("load-type") ||
-                   code === "load-table-missing" ||
-                   code === "load-input-columns-added"
-                 ? "origin"
-                 : "connection",
+               : code === "load-sql-refused"
+                 ? "model_text"
+                 : code.startsWith("load-type") ||
+                     code === "load-table-missing" ||
+                     code === "load-input-columns-added"
+                   ? "origin"
+                   : "connection",
          code,
          severity,
          message: words.message,
@@ -510,7 +526,11 @@ export function checkInferred(
    capturedBy?: ContractRelease,
 ): FindingDraft[] {
    if (live.schema === undefined) {
-      const code = affirmativeUnreadCode(live.error);
+      const code = affirmativeUnreadCode(
+         live.error,
+         // `unreadForNow` left only what it knows to be lasting.
+         input.kind === "sql" ? { ranDuckdb1: true } : undefined,
+      );
       // A failure that says nothing of the table is unknown, never a refusal.
       if (!code) {
          return checkIncomplete(input, ["structure"], sources, live.error);

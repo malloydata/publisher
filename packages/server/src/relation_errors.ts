@@ -316,6 +316,31 @@ const TYPE_REJECTION: readonly RegExp[] = [
 ];
 
 /**
+ * Whether `message` is DuckDB's answer that a query's own SQL is wrong: it
+ * does not parse, or, when it last ran on DuckDB 1.x (`ranDuckdb1`), it uses
+ * a function, or types with one, that this DuckDB does not take. SQL that ran
+ * on this DuckDB fails so only for its data (a CSV with no rows yet reads as
+ * text), which can come back, as can a table, a column or a catalog.
+ */
+export function isDuckDBSqlRefused(
+   message: string,
+   ranDuckdb1: boolean,
+): boolean {
+   return (
+      SQL_NOT_PARSED.test(message) ||
+      (ranDuckdb1 && SQL_NOT_BOUND.some((re) => re.test(message)))
+   );
+}
+
+const SQL_NOT_PARSED =
+   /^(Parser Error: |Binder Error: Deprecated lambda arrow )/;
+const SQL_NOT_BOUND: readonly RegExp[] = [
+   /^Binder Error: No function matches the given name and argument types /,
+   /^Binder Error: Cannot (compare|mix) values of type /,
+   /^Catalog Error: (\w+ )*Function with name \S+ does not exist!/,
+];
+
+/**
  * Whether a query's failure starts its version's input re-check: a table or
  * column gone ({@link isMissingRelation}), or a column whose type changed
  * ({@link isTypeRejection}).
