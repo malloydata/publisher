@@ -183,6 +183,32 @@ describe("textAddressesOf", () => {
       }
    });
 
+   it("names no signature of a link whose column the catalog hides", () => {
+      const handle = "https://h/f.csv?X-Amz-Signature=SEAL";
+      const out = textAddressesOf(
+         {
+            tables: TABLES,
+            addressReads: {
+               [ID]: {
+                  ...READS[ID],
+                  reads: [{ ...READS[ID].reads[0], handle }],
+               },
+            },
+            upstreamSchemas: {
+               [JSON.stringify(["duckdb", handle])]: {
+                  columns: [],
+                  unlisted: ["id"],
+               },
+            },
+         },
+         INPUTS,
+      )[ID];
+      expect(out).toMatchObject({
+         untextable: expect.stringContaining("the type of column id of"),
+      });
+      expect(JSON.stringify(out)).not.toContain("SEAL");
+   });
+
    it("addresses a table whose upstream the catalog holds no columns for, by that answer", () => {
       const key = JSON.stringify(["duckdb", "o"]);
       const at = (upstreamSchemas: object) =>

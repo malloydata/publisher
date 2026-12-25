@@ -12,6 +12,7 @@
  * package supplies the rest ({@link StoredAddressPort}).
  */
 
+import { redactSecrets } from "../../../redaction";
 import {
    materializeContent,
    type MaterializeContent,
@@ -427,7 +428,7 @@ export function textAddressesOf(
       })[0];
       if (hidden) {
          out[sourceID] = {
-            untextable: `the type of column ${hidden.column} of "${hidden.read.handle}" on connection ${hidden.read.connectionName}, which its build reads, is not in the database's catalog`,
+            untextable: `the type of column ${hidden.column} of "${redactSecrets(hidden.read.handle)}" on connection ${hidden.read.connectionName}, which its build reads, is not in the database's catalog`,
          };
          continue;
       }

@@ -196,36 +196,41 @@ function after(
       };
    }
    let columns = "columns" in reading ? sorted(reading.columns) : undefined;
-   // Of a table that the catalog no longer lists, what it said is past.
-   const keepsNative =
-      columns !== undefined &&
-      last?.columns?.some(isNative) === true &&
-      columns.length > 0 &&
-      !columns.some(isNative) &&
-      !("notInCatalog" in reading);
-   if (columns && keepsNative) {
-      columns = withNative(columns, stillSaid(last.columns!, columns));
-   }
-   // A column that the catalog never listed is not gone by its silence. It is
-   // kept where Malloy was to read it and could not, and else let go: nobody
-   // asked for it.
+   // A column that Malloy alone reads now keeps the native type that the catalog
+   // gave before. Of a table that it no longer lists, what it said is past.
+   const said =
+      columns && last?.columns && !("notInCatalog" in reading)
+         ? stillSaid(last.columns, columns)
+         : [];
+   const keepsNative = said.length > 0;
+   if (columns && keepsNative) columns = withNative(columns, said);
+   // A column that the catalog leaves out is kept where Malloy was to read it
+   // and could not: nothing new is known of it. Else it goes, and is a change
+   // only if the catalog did list it.
    const unseen =
       columns?.some(isNative) && !columns.some((c) => c.type !== undefined)
-         ? (last?.columns ?? []).filter(
-              (c) => !isNative(c) && !columnNamed(columns!, c.name),
+         ? (last?.columns ?? []).filter((c) => !columnNamed(columns!, c.name))
+         : [];
+   // One with a native type goes without Malloy's, which would say that Malloy
+   // read the table now.
+   const kept =
+      "unread" in reading
+         ? unseen.map((c) =>
+              isNative(c) ? { name: c.name, nativeType: c.nativeType! } : c,
            )
          : [];
-   const kept = "unread" in reading ? unseen : [];
    if (columns && kept.length > 0) columns = sorted([...columns, ...kept]);
    const unfinished = keepsNative
-      ? "only Malloy's types were read"
+      ? "the database's own type of a column was not read, only Malloy's"
       : columns?.some(isNative) && "unread" in reading
         ? "the database's catalog does not list a column, and the table's schema was not read"
         : undefined;
    const changed =
       last?.checkedAt !== undefined &&
       !sameColumns(
-         last.columns?.filter((c) => kept.includes(c) || !unseen.includes(c)),
+         last.columns?.filter(
+            (c) => kept.length > 0 || isNative(c) || !unseen.includes(c),
+         ),
          columns,
       );
    const changedAt = changed ? startedAt : last?.changedAt;
@@ -256,11 +261,12 @@ function believed(
 }
 
 /**
- * Those of `kept` whose native type still says something: where Malloy reads
- * another type than it did beside it, the column has changed since. With no
- * earlier type of Malloy's to compare, it stays: a column that was found
- * changed, and was put right before Malloy first read it, is broken until the
- * catalog can be read again.
+ * Those of `kept` whose native type still says something of a column of
+ * `now`: where Malloy reads another type than it did beside it, the column has
+ * changed since. With no earlier type of Malloy's to compare, it stays: a
+ * column that was found changed, and was put right before Malloy first read it,
+ * is broken until the catalog can be read again. And one that a check in
+ * between did not look for is no longer in `kept`, nor what was found of it.
  */
 const stillSaid = (
    kept: readonly ObservedColumn[],
@@ -269,8 +275,11 @@ const stillSaid = (
    kept.filter((c) => {
       const read = columnNamed(now, c.name);
       return (
-         c.type === undefined ||
-         (c.type === read?.type && c.numberKind === read.numberKind)
+         isNative(c) &&
+         read !== undefined &&
+         !isNative(read) &&
+         (c.type === undefined ||
+            (c.type === read.type && c.numberKind === read.numberKind))
       );
    });
 

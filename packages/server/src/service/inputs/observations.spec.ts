@@ -251,10 +251,56 @@ describe("InputObservations", () => {
       });
       expect(seen()?.unfinished).toBeUndefined();
       expect(states()).toEqual(["bound", "waiting"]);
-      // One that the catalog did list is gone by its silence.
+      // One that the catalog did list is gone once Malloy's read lacks it too.
       await record(7, { columns: TWO });
       await record(8, { columns: ID, unread: "late" });
-      expect(seen()).toMatchObject({ checkedAt: at(8), columns: ID });
+      expect(seen()).toMatchObject({ checkedAt: at(7), columns: TWO });
+      await record(9, { columns: [both] });
+      expect(seen()).toMatchObject({
+         checkedAt: at(9),
+         changedAt: at(9),
+         columns: [both],
+      });
+   });
+
+   it("keeps a changed column broken once the catalog hides it", async () => {
+      const input: InputContract = {
+         connectionName: "db",
+         handle: "orders",
+         kind: "table",
+         origin: "inferred",
+         columns: [
+            { ...ID[0], type: "number" },
+            { name: "tags", type: "array", nativeType: "integer[]" },
+         ],
+         schema: { dialect: "postgres" },
+      };
+      const now = { identity: "a", dialect: "postgres", readerVersion: 1 };
+      const tags = { name: "tags", nativeType: "text[]" };
+      await record(1, { columns: [...ID, tags] });
+      expect(judge(input, seen(), now).state).toBe("broken");
+      const both = { ...ID[0], type: "number" };
+      const byMalloy = { name: "tags", type: "array" };
+      for (const minute of [2, 3]) {
+         await record(minute, { columns: [both, byMalloy] });
+         expect(judge(input, seen(), now).state).toBe("broken");
+         expect(seen()).toMatchObject({
+            checkedAt: at(1),
+            lastAttempt: at(minute),
+            unfinished: expect.any(String),
+            columns: [both, { ...tags, type: "array" }],
+         });
+      }
+      // Nor does a check in which Malloy's read failed forget it.
+      await record(4, { columns: ID, unread: "late" });
+      expect(judge(input, seen(), now).state).toBe("broken");
+      await record(5, { columns: [both, byMalloy] });
+      expect(judge(input, seen(), now).state).toBe("broken");
+      // The catalog lists it again, and it was put right.
+      const right = { name: "tags", nativeType: "integer[]" };
+      await record(6, { columns: [...ID, right] });
+      expect(judge(input, seen(), now).state).toBe("bound");
+      expect(seen()?.unfinished).toBeUndefined();
    });
 
    it("lets go of a native type once Malloy sees the column change", async () => {
