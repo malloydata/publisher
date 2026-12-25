@@ -18,5 +18,228 @@
   "note": "window 267422.53 vs complement 267422.53; jun-aug for contrast 213939.34"
  },
  "derivedAt": "2026-09-21",
- "truthPackage": "storefront-tour-truth"
+ "truthPackage": "storefront-tour-truth",
+ "confirmation": {
+  "at": "2026-12-23T07:19:29Z",
+  "goldenSha": "f0f793baca2b4034",
+  "model": "e21b3803bc01250e973bc8d626670eaec82175562051e44dff5e5218035db575",
+  "query": "run: order_items -> { where: created_at >= @2025-05-25 and created_at < @2025-09-16; aggregate: summer_sales is total_sales }",
+  "costUsd": 0.2433908,
+  "verdict": "confirmed",
+  "why": "The filter covers exactly 25 May to 15 September 2025 inclusive, the defined summer season, and total_sales is the model's stated measure of total revenue. The value holds up: there are no duplicate ids, null prices or missing days, and the monthly parts add up to 267,422.53.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: order_items -> { where: created_at >= @2025-05-25 and created_at < @2025-09-16; group_by: status; aggregate: n is count(), ids is count(id), s is sale_price.sum(), raw is sum(sale_price), null_price is count() { where: sale_price is null }, mn is min(sale_price), mx is max(sale_price), first_at is min(created_at), last_at is max(created_at) }",
+    "shows": "In the window, row counts equal distinct ids in every status and no price is null. The dates run from 2025-05-25 to 2025-09-15, and the status sums add up to 267,422.53, including cancelled and returned lines, which the model's total revenue does not exclude.",
+    "rows": [
+     {
+      "status": "Complete",
+      "n": 2141,
+      "ids": 2141,
+      "s": 177606.5599999999,
+      "raw": 177606.5599999999,
+      "null_price": 0,
+      "mn": 11.96,
+      "mx": 298.07,
+      "first_at": "2025-05-25T00:00:00.000Z",
+      "last_at": "2025-09-15T00:00:00.000Z"
+     },
+     {
+      "status": "Shipped",
+      "n": 484,
+      "ids": 484,
+      "s": 41103.00000000003,
+      "raw": 41103.00000000003,
+      "null_price": 0,
+      "mn": 16.24,
+      "mx": 298.07,
+      "first_at": "2025-05-25T00:00:00.000Z",
+      "last_at": "2025-09-15T00:00:00.000Z"
+     },
+     {
+      "status": "Processing",
+      "n": 291,
+      "ids": 291,
+      "s": 24608.21,
+      "raw": 24608.21,
+      "null_price": 0,
+      "mn": 17.09,
+      "mx": 298.07,
+      "first_at": "2025-05-25T00:00:00.000Z",
+      "last_at": "2025-09-15T00:00:00.000Z"
+     },
+     {
+      "status": "Returned",
+      "n": 160,
+      "ids": 160,
+      "s": 14163.999999999993,
+      "raw": 14163.999999999993,
+      "null_price": 0,
+      "mn": 12.63,
+      "mx": 298.07,
+      "first_at": "2025-05-27T00:00:00.000Z",
+      "last_at": "2025-09-14T00:00:00.000Z"
+     },
+     {
+      "status": "Cancelled",
+      "n": 125,
+      "ids": 125,
+      "s": 9940.759999999997,
+      "raw": 9940.759999999997,
+      "null_price": 0,
+      "mn": 14.43,
+      "mx": 284.67,
+      "first_at": "2025-05-26T00:00:00.000Z",
+      "last_at": "2025-09-15T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: order_items -> { aggregate: n is count(), ids is count(id), null_dates is count() { where: created_at is null }, null_price is count() { where: sale_price is null }, with_time is count() { where: created_at != created_at.day }, first_at is min(created_at), last_at is max(created_at) }",
+    "shows": "Across the whole table, 25,356 rows have 25,356 distinct ids, with no null dates or prices. Every created_at falls at midnight, so the date boundaries drop no part of a day, and the data runs through 2025-12-31.",
+    "rows": [
+     {
+      "n": 25356,
+      "ids": 25356,
+      "null_dates": 0,
+      "null_price": 0,
+      "with_time": 0,
+      "first_at": "2023-01-01T00:00:00.000Z",
+      "last_at": "2025-12-31T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: order_items -> { where: created_at >= @2025-05-01 and created_at < @2025-10-01; group_by: in_season is created_at >= @2025-05-25 and created_at < @2025-09-16, m is created_at.month; aggregate: n is count(), day_count is count(created_at.day), s is sale_price.sum(), first_at is min(created_at), last_at is max(created_at); order_by: m, in_season }",
+    "shows": "Every day in the season has sales, and the in-season monthly parts (14,100.34 + 68,427.16 + 72,036.68 + 73,475.50 + 39,382.85) add up to 267,422.53, with 24 May and 16 September falling outside.",
+    "rows": [
+     {
+      "in_season": false,
+      "m": "2025-05-01T00:00:00.000Z",
+      "n": 646,
+      "day_count": 24,
+      "s": 53934.76000000001,
+      "first_at": "2025-05-01T00:00:00.000Z",
+      "last_at": "2025-05-24T00:00:00.000Z"
+     },
+     {
+      "in_season": true,
+      "m": "2025-05-01T00:00:00.000Z",
+      "n": 163,
+      "day_count": 7,
+      "s": 14100.339999999995,
+      "first_at": "2025-05-25T00:00:00.000Z",
+      "last_at": "2025-05-31T00:00:00.000Z"
+     },
+     {
+      "in_season": true,
+      "m": "2025-06-01T00:00:00.000Z",
+      "n": 822,
+      "day_count": 30,
+      "s": 68427.15999999995,
+      "first_at": "2025-06-01T00:00:00.000Z",
+      "last_at": "2025-06-30T00:00:00.000Z"
+     },
+     {
+      "in_season": true,
+      "m": "2025-07-01T00:00:00.000Z",
+      "n": 844,
+      "day_count": 31,
+      "s": 72036.68000000012,
+      "first_at": "2025-07-01T00:00:00.000Z",
+      "last_at": "2025-07-31T00:00:00.000Z"
+     },
+     {
+      "in_season": true,
+      "m": "2025-08-01T00:00:00.000Z",
+      "n": 896,
+      "day_count": 31,
+      "s": 73475.50000000004,
+      "first_at": "2025-08-01T00:00:00.000Z",
+      "last_at": "2025-08-31T00:00:00.000Z"
+     },
+     {
+      "in_season": false,
+      "m": "2025-09-01T00:00:00.000Z",
+      "n": 437,
+      "day_count": 15,
+      "s": 37108.44,
+      "first_at": "2025-09-16T00:00:00.000Z",
+      "last_at": "2025-09-30T00:00:00.000Z"
+     },
+     {
+      "in_season": true,
+      "m": "2025-09-01T00:00:00.000Z",
+      "n": 476,
+      "day_count": 15,
+      "s": 39382.85,
+      "first_at": "2025-09-01T00:00:00.000Z",
+      "last_at": "2025-09-15T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: order_items -> { group_by: order_id, product_id, created_at; aggregate: n is count(), prices is count(sale_price), id_gap is max(id) - min(id) } -> { group_by: n, yr is year(created_at); aggregate: combos is count(), max_prices is max(prices), min_gap is min(id_gap), max_gap is max(id_gap); order_by: yr, n }",
+    "shows": "Repeats of the same product on the same order are rare in every year, always have different line ids and sometimes have different prices, so they look like real separate lines rather than a duplicated load.",
+    "rows": [
+     {
+      "n": 1,
+      "yr": 2023,
+      "combos": 6114,
+      "max_prices": 1,
+      "min_gap": 0,
+      "max_gap": 0
+     },
+     {
+      "n": 2,
+      "yr": 2023,
+      "combos": 19,
+      "max_prices": 2,
+      "min_gap": 1,
+      "max_gap": 5
+     },
+     {
+      "n": 1,
+      "yr": 2024,
+      "combos": 8100,
+      "max_prices": 1,
+      "min_gap": 0,
+      "max_gap": 0
+     },
+     {
+      "n": 2,
+      "yr": 2024,
+      "combos": 43,
+      "max_prices": 2,
+      "min_gap": 1,
+      "max_gap": 5
+     },
+     {
+      "n": 1,
+      "yr": 2025,
+      "combos": 10918,
+      "max_prices": 1,
+      "min_gap": 0,
+      "max_gap": 0
+     },
+     {
+      "n": 2,
+      "yr": 2025,
+      "combos": 50,
+      "max_prices": 2,
+      "min_gap": 1,
+      "max_gap": 5
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

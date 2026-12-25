@@ -34,7 +34,7 @@ the seen-set.
 
 A group's skills only `skill:`-reference inside their own group (enforced by
 `packages/skills/src/manifest.spec.ts`), so this closure never leaves the group.
-Doctrine from another role -- `malloy-gotchas-modeling` for an improver,
+Doctrine from another role -- `malloy-gotchas-modeling` for a conductor,
 `malloy-analysis` for an answerer -- is supplied by passing that manifest
 group's skills in `names`, not by reference-following.
 
@@ -73,8 +73,8 @@ SKILL_REF = re.compile(r"skill:([a-z0-9][a-z0-9-]*)")
 #
 # This list, not a two-name one, is what every spawned agent gets. It used to
 # hold only the network pair while `BLOCKED_TOOLS` (below) held the real
-# fence, so the answerer was confined and the judge, the clustering agent and
-# the improver were not: measured 2026-09-08, the clustering agent was offered
+# fence, so the answerer was confined and the judge and the clustering agent
+# were not: measured 2026-09-08, the clustering agent was offered
 # `Bash`, `Task` and `ReportFindings` among 25 built-ins, which made its own
 # `blocked=NO_EDITS` decorative -- `bash -c` edits whatever Edit cannot.
 ALWAYS_BLOCKED = (
@@ -100,12 +100,24 @@ ALWAYS_BLOCKED = (
 )
 
 # The role-dependent half, and the reason it cannot join ALWAYS_BLOCKED:
-# `--disallowedTools` beats `--allowedTools`, and `skill:eval-improve` is the
-# one role that must edit the model and run its reload script, so naming `Bash`
-# globally would make its `Bash(bash ./sync_and_reload.sh)` unusable. Every
-# other role adds both groups.
+# `--disallowedTools` beats `--allowedTools`, and the conductor's roles
+# (optimize.py) must edit the model, so naming these globally would leave them
+# unable to. Every other role adds both groups.
 NO_EDITS = ("Edit", "Write", "NotebookEdit")
 NO_SHELL = ("Bash",)
+
+
+def set_denied(set_dir: pathlib.Path | None) -> tuple[str, ...]:
+    """Permission rules that keep an agent out of the set's folder, where
+    every case's key is. A set usually sits under the model package, the
+    diagnosing agent's working directory, so Read over the model would
+    otherwise reach them. `//` marks an absolute path in a Claude Code
+    permission rule, and the CLI applies a Read rule to Grep and Glob too, and
+    to the shell commands it knows to read files. A program the shell may
+    run is not held by it."""
+    if set_dir is None:
+        return ()
+    return (f"Read(/{pathlib.Path(set_dir).resolve()}/**)",)
 
 
 HERE_SKILLS = pathlib.Path(__file__).resolve().parent.parent.parent
@@ -116,8 +128,8 @@ HERE_REPO = HERE_SKILLS.parent
 # one (`eval-diagnose/reference/output-contract.md`); a `skill:` name inside a
 # file listed here installs nothing more. The `malloy-*` skills are the
 # modeling doctrine the role works with, taken from the modeling group the
-# diagnoser and the improver held before (a diagnoser needs a good model's
-# vocabulary to call a doc ambiguous or a measure missing). `optimize.py`'s
+# diagnoser held before (it needs a good model's vocabulary to call a doc
+# ambiguous or a measure missing). `optimize.py`'s
 # roles also read workflow files by path, through SKILLS_DIR. The judge's list
 # is run_baseline.JUDGE_SKILLS.
 ROLE_FILES: dict[str, tuple[str, ...]] = {
@@ -125,11 +137,8 @@ ROLE_FILES: dict[str, tuple[str, ...]] = {
                   "eval-loop/reference/query-performance.md",
                   "malloy-model", "malloy-gotchas-modeling", "malloy-queries", "malloy-analysis"),
     "cluster": ("eval-diagnose/SKILL.md", "eval-diagnose/reference/output-contract.md"),
-    "improver": ("eval-improve/SKILL.md", "eval-improve/reference/output-contract.md",
-                 "eval-loop/reference/latency-concepts.md", "eval-loop/reference/query-performance.md",
-                 "malloy-model", "malloy-document", "malloy-gotchas-modeling", "malloy-queries",
-                 "malloy-materialization"),
     "deriver": ("eval-import/reference/deriving-a-golden.md", "eval-loop/reference/framework.md", "malloy-queries"),
+    "confirmer": ("malloy-analysis", "malloy-queries"),
     "reviewer": ("eval-transcript-review/SKILL.md", "malloy-analysis"),
     "model_reader": ("malloy-review", "eval-loop/reference/framework.md", "malloy-queries"),
     "conductor-edit": ("eval-loop/workflows/improve-quality.md", "eval-loop/workflows/concepts.md",
@@ -210,7 +219,6 @@ def find_skill(name: str, roots: Iterable[pathlib.Path]) -> pathlib.Path | None:
 # one manifest per surface; Publisher ships one manifest with a group per role.
 ROLE_MANIFESTS = {
     "analysis": ("analysis-app", "publisher-local#analysis"),
-    "modeling": ("modeling-app", "publisher-local#modeling"),
 }
 
 
@@ -801,7 +809,8 @@ def spawn_agent(prompt: str, *, skills: Iterable[str],
                 files: Iterable[str] | None = None,
                 subagents: bool = False,
                 builtins: Iterable[str] | None = None,
-                estimate_usd: float = CUT_OFF_USD) -> AgentResult:
+                estimate_usd: float = CUT_OFF_USD,
+                max_usd: float | None = None) -> AgentResult:
     """Run one agent to completion, retrying while it returns no usable text.
 
     The retry and its reasoning live in `run_cli`, which the answerer in
@@ -825,6 +834,7 @@ def spawn_agent(prompt: str, *, skills: Iterable[str],
     role that holds only some passes `mcp_denied(...)` there.
 
     `estimate_usd` is what a call that reports no cost is counted at (run_cli).
+    `max_usd` is where the CLI stops a call for its cost (`--max-budget-usd`).
     """
     # The MCP server's NAME is part of the OAuth cache key and of every tool
     # name (mcp__<server>__<tool>), so a hosted target has to say what it is.
@@ -859,6 +869,8 @@ def spawn_agent(prompt: str, *, skills: Iterable[str],
     cmd += ["--strict-mcp-config"]
     if mcp_url:
         cmd += ["--mcp-config", str(work / "mcp.json")]
+    if max_usd:
+        cmd += ["--max-budget-usd", str(max_usd)]
     if builtins is not None:
         cmd += ["--tools", *(list(builtins) or [""])]
     if tools:

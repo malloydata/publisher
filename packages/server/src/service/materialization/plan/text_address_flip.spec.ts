@@ -70,6 +70,36 @@ describe("a stored table's address is its text address", () => {
    });
 });
 
+describe("what a plan asks of the text-address port", () => {
+   const askedBy = async (files: Record<string, string>) => {
+      const pkg = await packages.create(files);
+      const asked: (readonly string[] | undefined)[] = [];
+      await compilePackageBuildPlan({
+         ...pkg,
+         storedAddressPort: (models) => {
+            asked.push(models);
+            return pkg.storedAddressPort!(models);
+         },
+      });
+      return asked;
+   };
+
+   it("nothing, when it stores nothing", async () => {
+      expect(
+         await askedBy({ "m.malloy": `source: base is ${ROWS}\n` }),
+      ).toEqual([]);
+   });
+
+   it("the models that declare its tables", async () => {
+      expect(
+         await askedBy({
+            "m.malloy": MODEL,
+            "plain.malloy": `source: plain is ${ROWS}\n`,
+         }),
+      ).toEqual([["m.malloy"]]);
+   });
+});
+
 describe("a table with no text address fails closed", () => {
    it("is refused as address_unresolved, and has no address", async () => {
       // A package whose port reads no definition's text: nothing to hash.

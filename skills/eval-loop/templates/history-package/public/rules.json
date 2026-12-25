@@ -64,6 +64,11 @@
    "nobody": "Nobody"
   },
   "awaiting_signoff": "awaiting sign-off: its golden's fixed part changed since the run began",
+  "confirmed": {
+   "both": "a query on the model and one on the raw data gave the value, and another agent checked it",
+   "model": "a query on the model gave the value and another agent checked it; no raw data query gave it",
+   "raw": "a query on the raw data gave the value and another agent checked it; no query on the model gave it"
+  },
   "default_unclear_policy": "answer_and_state",
   "failure_groups": {
    "X1": "Search did not return a field that exists",
@@ -228,7 +233,7 @@
   "needs_review_because": {
    "disagreed": "two ways of working out the answer give different values; both are kept until someone says which is right, and why",
    "held": "the repair agent could not settle it during a run",
-   "unchecked": "no truth model checked it, or it rests on the model's definition and no route on the model gave its value"
+   "unchecked": "no query gave its value where it could be checked, or the agent that checked it called it wrong or could not tell (`confirmation` in its gold/ record says why)"
   },
   "scored": [
    "verified",
@@ -348,6 +353,10 @@
    "result": "undecided",
    "words": "the server did not say what answered the calls it was aimed at"
   },
+  "answers_decide": {
+   "result": "undecided",
+   "words": "it changes only descriptions and the replay of old searches cannot say whether it helps an answer: it waits for the answer phase"
+  },
   "answers_unchecked": {
    "result": "undecided",
    "words": "an answer could not be checked: a call was missing or cut off or hashed at another precision or answered by a stored table and never compared"
@@ -419,6 +428,10 @@
   "more_runs": {
    "result": "undecided",
    "words": "more tries are needed before the keep rule can say"
+  },
+  "needs_approval": {
+   "result": "undecided",
+   "words": "every rule held and a person must approve it: the edit changes the model's code and not only its annotations (or that could not be read) or its gain needs callers to change"
   },
   "needs_reason": {
    "result": "undecided",
@@ -615,7 +628,7 @@
   "no_gain_in_a_row": 2,
   "not_found_first_states": {
    "aimed": "a change not decided yet aims at it",
-   "left": "left: no cause of it is one a search change can act on, or the search phase was ended with a written reason",
+   "left": "left: no cause of it is one a search change can act on, an edit that aims at it waits for its answer check, or the search phase was ended with a written reason",
    "open": "open: no change still to be decided aims at it, and nothing says why it is left"
   },
   "outcome_order": [
@@ -688,7 +701,6 @@
    "semantic": "embeddings"
   },
   "sentence": {
-   "converted": "converted from an older record: one merged request a question, so it cannot show a second search or a listing",
    "main": "The first search put everything a right answer reads on one source for {first_search} of {of} question{s} ({rank1} on the first source returned). {later_search} more needed a second search, {listing} a listing, {never_said}. {no_route} question{s_no} {have} no field to search for.",
    "never": "{never} never got it",
    "never_named": "{never} never got it from a search or a listing ({named} of them read the field's name in a description or a package guide that came back)",
@@ -706,7 +718,8 @@
    "a_question_got_better",
    "aimed_items_improve",
    "no_question_got_worse",
-   "search_undecided"
+   "search_undecided",
+   "answers_decide"
   ],
   "statuses": {
    "first_search": {

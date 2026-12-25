@@ -89,6 +89,8 @@ Your first result is a draft, not an answer.
 - **Ask "what would make this wrong?"** and run the query that would expose it.
 - **Check common failure modes:**
   - **Fan-out / double-counting:** across joins, compare `count()` with `count(base_key)` (distinct). A large gap means repeated base rows and inflated aggregates. This check is one-way (`count(joined.field)` is normally smaller than `count()`). Measure coverage at the base grain: `count() { where: joined.field is null }`.
+  - **Duplicate keys:** compare `count()` with `count(key)` in each source you join or count by. A key that repeats counts its row twice, before any join.
+  - **One name under several codes:** group the name with its code. When one name has several, decide whether the question means the name or one code, and say which.
   - **Grouping by an array:** a `relationship: "many"` field (`lines.sku`, `tags.each`) puts each row in every matching group, so groups sum to more than the total. Print no total row across it, and count elements with `tags.count()`, not `count(tags.each)` (distinct).
   - **Broken filters:** verify filters narrow as expected with a quick count; watch case, spelling, and date formats. Read docs when similarly named fields exist ("brand", gross vs net revenue). List distinct values before a `pick` or categorical `where` so unlisted values don't silently hit `else`. Apply implied time filters ("last quarter"). Check views' built-in `where:` (`recent_orders`) and query the base source if it conflicts with the ask.
   - **Null-driven loss:** use `count() { where: the_field is null }` (`count() - count(the_field)` is not a null count because `count(the_field)` is distinct).

@@ -161,6 +161,9 @@ describe("revision (v1's ETag and If-Match)", () => {
          ),
       ).rejects.toBeInstanceOf(RevisionConflictError);
       const stored = await repo.getConnectionById(conn.id);
-      expect([stored?.config, stored?.revision]).toEqual([{ host: "a" }, 1]);
+      expect([stored?.config, stored?.revision]).toEqual([
+         { name: "c", type: "postgres", host: "a" },
+         1,
+      ]);
    });
 });

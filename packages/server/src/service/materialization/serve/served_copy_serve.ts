@@ -28,7 +28,12 @@ import { requireUnique, verdictOf } from "../domain/key_check";
 import {
    modelDefOf,
    primaryKeyOf,
-   queryStageZone,
+   holdsZonedQuery,
+   joinsZonedQuery,
+   anyTimezone,
+   dayCutZone,
+   overZonedQuery,
+   ownStageZone,
    queryTimezoneOf,
 } from "../../model/ir/compiled_model";
 import {
@@ -61,9 +66,14 @@ import {
    sqlEmbedReads,
 } from "./sql_embed_reads";
 import { createEventLoopYielder } from "../../core/event_loop_yield";
-import { type ModelConnectionInput } from "../../model/model_runtime";
+import {
+   makeHydrationRuntime,
+   type ModelConnectionInput,
+} from "../../model/model_runtime";
 import { servedCopyConfig } from "./served_copy_config";
 import { packageFiles } from "../text/package_files";
+import { cutZonesOf, oneZone } from "./cut_zones";
+import { fieldPathsIn } from "../reads/gate_paths";
 import { detachedNode, SourceMap } from "../text/source_map";
 import type { MaterializePlan } from "../domain/table_plans";
 import { rollingWindowsOf } from "../domain/read_time_terms";
@@ -73,7 +83,7 @@ import {
    readPreparedQuery,
    resolveStructRefSource,
 } from "../../model/ir/prepared_query";
-import { joinedDefinitionOf } from "../../model/ir/source_graph";
+import { joinedDefinitionOf, parametersOf } from "../../model/ir/source_graph";
 import { buildVirtualMap, optsOutOfPersist } from "./bindings";
 import {
    type Binding,
@@ -89,6 +99,7 @@ import {
 } from "../text/author_model";
 import { storedMalloyTypeFor } from "../stored_column_types";
 import {
+   type JoinedTruncations,
    buildServedCopy,
    declaredBaseName,
    type InlinedJoin,
@@ -136,9 +147,13 @@ import {
    readsOptOuts,
    SOURCE_ZONE_DECLINE,
    sourceZoneDiffers,
+   readersOf,
    readsInAnotherZone,
    readsRerootedTables,
    readZonesOf,
+   stageReadsOf,
+   checkArguments,
+   tablesReached,
    recordJoinsRead,
    ZONED_TRUNCATION_REASON,
 } from "./served_copy_checks";
@@ -336,6 +351,12 @@ interface ServedCopyHost {
       /** The pass's `virtualMap`, which a `.sql()` source's `%{}` reads. */
       virtualMap: VirtualMap;
    }): Promise<Awaited<ReturnType<CopyLoad>> | undefined>;
+   /**
+    * `config` with each schema read a published version's input contract
+    * holds answered from it, for a pass compiled inline; undefined when the
+    * model has no contract. The compiled model runs over `config` itself.
+    */
+   contractConfig?(config: MalloyConfig): MalloyConfig | undefined;
 }
 
 /** How many declined queries one compiled copy remembers before starting over. */
@@ -861,7 +882,8 @@ export class ServedCopyServe {
     *
     * The checks run in a fixed order, and the first that declines names the
     * decline code: a gate the copy cannot graft, an opted-out source, a query
-    * that reads no re-rooted table, the source's zone, the result's shape, a
+    * that reads no re-rooted table, a stored source read with other arguments
+    * than its defaults, the source's zone, the result's shape, a
     * pair table's block, an aggregate over a record join, a pair table, the
     * query's time zone, a zoned column.
     */
@@ -875,7 +897,9 @@ export class ServedCopyServe {
       const { runnable, virtualMap, prepared, decline } = attempt;
       await this.checkSourceDeclines(attempt, "chain");
       const { compiledSql, tablesRead } = await readsRerootedTables(attempt);
-      await checkGateColumnsKept(attempt, tablesRead);
+      const reached = await tablesReached(attempt, tablesRead);
+      await checkArguments(attempt, reached);
+      await checkGateColumnsKept(attempt, reached);
       await this.checkSourceDeclines(attempt, "zone");
       await this.checkResultShape(attempt, tablesRead);
       const pairsRead = await pairsReadPerTable(
@@ -902,14 +926,14 @@ export class ServedCopyServe {
          decline,
       });
       await checkPairTables(attempt, pairsRead);
-      await this.checkTimeZone(attempt, tablesRead);
-      await checkZonedColumns(attempt, tablesRead);
+      await this.checkTimeZone(attempt, reached);
+      await checkZonedColumns(attempt, reached);
       return {
          runnable,
          virtualMap,
          bindings: compiled.rerooted,
          tablesRead,
-         gateTablesRead: tablesRead,
+         gateTablesRead: reached,
          rerootedSourceIDs: compiled.rerootedSourceIDs ?? new Set(),
          graftScope: {
             modelDef: compiled.modelDef as ModelDef,
@@ -1101,7 +1125,9 @@ export class ServedCopyServe {
     * takes its offset in the zone's wall time, so across a daylight-saving
     * change a read at the build's own clock needs up to an hour older than
     * the build stored. A table's zone-dependent columns alone are decided
-    * per column (`checkZonedColumns`).
+    * per column (`checkZonedColumns`). Asked of the caller's query for
+    * every table, and of each query that reads the table
+    * ({@link stageReadsOf}); either declines.
     */
    private async checkTimeZone(
       attempt: AnswerAttempt,
@@ -1117,8 +1143,17 @@ export class ServedCopyServe {
       const computed = zoned.some((b) =>
          compiled.computedTables?.has(b.tablePath),
       );
-      const zones = readZonesOf(compiled, await prepared());
-      if (zoned.some((b) => readsInAnotherZone(compiled, zones, b))) {
+      const caller = readZonesOf(compiled, await prepared());
+      const stages = await stageReadsOf(attempt);
+      if (
+         zoned.some(
+            (b) =>
+               readsInAnotherZone(compiled, caller, b) ||
+               readersOf(stages, b).some((s) =>
+                  readsInAnotherZone(compiled, s.zones, b),
+               ),
+         )
+      ) {
          decline(
             computed
                ? "the query reads a table in another time zone than it was built in (its rows, or a joined source's stored fields, depend on it)"
@@ -1262,6 +1297,7 @@ export class ServedCopyServe {
       let inlinedJoins: InlinedJoin[] = [];
       let columnsLeftOut: string[] = [];
       let joinedLeftOut: string[] = [];
+      let joinedTruncations: JoinedTruncations[] = [];
       const leftOutWhy = new Map<string, string>();
       const subject: RerootSubject = {
          binding,
@@ -1276,9 +1312,19 @@ export class ServedCopyServe {
          leftOutWhy,
       };
       if (plan && !asWritten) {
-         const stored = materializedColumnsOf(subject, plan);
+         const stored = materializedColumnsOf(
+            subject,
+            plan,
+            restatesStageZoned,
+         );
          if (!stored) return undefined;
-         ({ columns, columnsLeftOut, inlinedJoins, joinedLeftOut } = stored);
+         ({
+            columns,
+            columnsLeftOut,
+            inlinedJoins,
+            joinedLeftOut,
+            joinedTruncations,
+         } = stored);
       } else {
          const stored = persistColumnsOf(subject);
          if (!stored) return undefined;
@@ -1297,6 +1343,10 @@ export class ServedCopyServe {
          chainZoneOf(map, def) ?? inlineBaseZoneOf(def),
          restatesStageZoned,
       );
+      joinedTruncations = [
+         ...joinedTruncations,
+         ...(zoned.joinedTruncations ?? []),
+      ];
       if (zoned.leftOut.length > 0) {
          // Left out like any column no read gives exactly, with its own
          // reason when a query reads it (`ZONED_TRUNCATION_REASON`).
@@ -1314,40 +1364,17 @@ export class ServedCopyServe {
       }
       let pair: PairReroot | undefined;
       if (plan?.pair) {
-         pair = pairRerootOf(
-            plan,
-            plan.pair,
-            def.fields ?? [],
-            new Map(binding.schema.map((c) => [c.name, c.type])),
-            map,
-            [...reservedNames, ...plan.columns.map((c) => c.column)],
-            readSourceClassifications(def.fields as IrField[] | undefined),
+         pair = this.pairOf(subject, plan, plan.pair, map, {
+            reservedNames,
             lane,
-            (field, column) =>
-               bigIntegerReadOf(
-                  field,
-                  column,
-                  bigIntegerOptionsOf(def, binding),
-               ),
-            // The leaf's key check, as the build that wrote the table
-            // recorded it in its contract (`pairLeafKeyChecksOf`), read only
-            // while it checked the key the leaf declares now: nothing
-            // re-addresses the table when the leaf's primary key moves.
-            (sourceID) =>
-               checkedKeyIs(
-                  binding.primaryKeyColumns,
-                  sourceID,
-                  primaryKeyOf(map.node(sourceID)?.def),
-               ) && requireUnique(verdictOf(binding.primaryKeys?.[sourceID])),
-         );
-         if (!pair) {
-            problems.push({
-               sourceName,
-               sourceID: node.sourceID,
-               reason: "column_types",
-            });
-            return undefined;
-         }
+            keepsZoned: restatesStageZoned,
+         });
+         if (!pair) return undefined;
+         joinedLeftOut = [...joinedLeftOut, ...(pair.leftOut ?? [])];
+         joinedTruncations = [
+            ...joinedTruncations,
+            ...(pair.joinedTruncations ?? []),
+         ];
       }
       return {
          url,
@@ -1363,7 +1390,15 @@ export class ServedCopyServe {
             : {}),
          columns,
          reservedNames,
-         ...(plan && !asWritten ? planDimensionsOf(plan, columnsLeftOut) : {}),
+         // A dimension over a joined source's day reads a field the inlined
+         // join leaves out too: its definition is dropped, like a stored
+         // one's, so the source's other fields still compile.
+         ...(plan && !asWritten
+            ? planDimensionsOf(
+                 plan,
+                 columnsLeftOut.filter((c) => !zoned.joined?.has(c)),
+              )
+            : {}),
          ...(zoned.restated.length > 0
             ? { restatedTruncations: zoned.restated }
             : {}),
@@ -1371,6 +1406,7 @@ export class ServedCopyServe {
          ...(zoned.stageZoned
             ? { stageZonedTruncations: zoned.stageZoned }
             : {}),
+         ...(joinedTruncations.length > 0 ? { joinedTruncations } : {}),
          ...(plan?.readTimeTerms?.length
             ? { readTimeTerms: plan.readTimeTerms }
             : {}),
@@ -1398,6 +1434,56 @@ export class ServedCopyServe {
          authorDef: node.def,
          ...(declared ? { declaredAncestor: declared } : {}),
       } as AuthorReroot;
+   }
+
+   /**
+    * The pair table's part of a re-root ({@link pairRerootOf}). Undefined,
+    * with a `column_types` problem, when the table does not hold a column its
+    * plan names or no read gives one exactly.
+    */
+   private pairOf(
+      subject: RerootSubject,
+      plan: MaterializePlan,
+      planned: NonNullable<MaterializePlan["pair"]>,
+      map: SourceMap,
+      read: {
+         reservedNames: readonly string[];
+         lane: number;
+         keepsZoned: boolean;
+      },
+   ): PairReroot | undefined {
+      const { binding, def, node, sourceName, problems } = subject;
+      const pair = pairRerootOf(
+         plan,
+         planned,
+         def.fields ?? [],
+         new Map(binding.schema.map((c) => [c.name, c.type])),
+         map,
+         [...read.reservedNames, ...plan.columns.map((c) => c.column)],
+         readSourceClassifications(def.fields as IrField[] | undefined),
+         read.lane,
+         (field, column) =>
+            bigIntegerReadOf(field, column, bigIntegerOptionsOf(def, binding)),
+         // The leaf's key check, as the build that wrote the table
+         // recorded it in its contract (`pairLeafKeyChecksOf`), read only
+         // while it checked the key the leaf declares now: nothing
+         // re-addresses the table when the leaf's primary key moves.
+         (sourceID) =>
+            checkedKeyIs(
+               binding.primaryKeyColumns,
+               sourceID,
+               primaryKeyOf(map.node(sourceID)?.def),
+            ) && requireUnique(verdictOf(binding.primaryKeys?.[sourceID])),
+         read.keepsZoned,
+      );
+      if (!pair) {
+         problems.push({
+            sourceName,
+            sourceID: node.sourceID,
+            reason: "column_types",
+         });
+      }
+      return pair;
    }
 
    /**
@@ -2139,7 +2225,12 @@ export class ServedCopyServe {
       // source: its handle must resolve at compile time too.
       const virtualMap = buildVirtualMap(rerooted);
       const modelPath = this.host.modelPath();
-      const compiler = packageFiles(packagePath, modelPath, config);
+      const answering = this.host.contractConfig?.(config);
+      const compiler = packageFiles(
+         packagePath,
+         modelPath,
+         answering ?? config,
+      );
       return async (files) => {
          const offThread = compileStarted("served");
          let elsewhere: Awaited<ReturnType<CopyLoad>> | undefined;
@@ -2166,9 +2257,20 @@ export class ServedCopyServe {
             });
             const model = await materializer.getModel();
             inline("inline", "compiled");
+            const def = modelDefOf(model as Parameters<typeof modelDefOf>[0]);
+            // Queries run on the copy's own connections, as after a compile
+            // on the load worker.
+            if (answering) {
+               const own = makeHydrationRuntime(packagePath, config);
+               return {
+                  materializer: own._loadModelFromModelDef(def as ModelDef),
+                  def,
+                  runtime: own,
+               };
+            }
             return {
                materializer,
-               def: modelDefOf(model as Parameters<typeof modelDefOf>[0]),
+               def,
                runtime: runtime as unknown as GraftRuntime,
             };
          } catch (err) {
@@ -2452,6 +2554,19 @@ export class ServedCopyServe {
                chainZoneOf(SourceMap.of(modelDef), c.reroot.authorDef),
             ]),
          ),
+         parameterized: new Map(
+            candidates
+               .filter(
+                  (c) => Object.keys(parametersOf(c.reroot.authorDef)).length,
+               )
+               .map((c) => [
+                  c.binding.tablePath,
+                  {
+                     sourceID: c.reroot.sourceID,
+                     authorDef: c.reroot.authorDef,
+                  },
+               ]),
+         ),
          // An inlined join's columns are the joined source's fields as the
          // build computed them, in its time zone, and a pair table's child
          // columns too: read only as records, so any read in another zone is
@@ -2502,6 +2617,13 @@ export class ServedCopyServe {
                     ]
                   : [];
             }),
+         ),
+         joinedTruncations: new Map(
+            candidates.flatMap((c) =>
+               c.reroot.joinedTruncations
+                  ? [[c.reroot.sourceID, c.reroot.joinedTruncations] as const]
+                  : [],
+            ),
          ),
          leftOutTables: new Set(
             candidates
@@ -2959,13 +3081,17 @@ export function staleOnChain(
  * than it was built in (its query's stage zone ends with the
  * query, and its own applies only at read, not to the query that built the
  * table). With `restatesStageZoned`, when its query's stages computed in one
- * zone ({@link queryStageZone}), each such column stays, restated
+ * zone ({@link ownStageZone}), each such column stays, restated
  * (`stageZoned`), and a query reads one only where it truncates it again in
  * that zone (`checkZonedColumns`): `DATE_TRUNC` of a value already truncated
  * in a zone, in that zone, is that value. Otherwise each is left out
- * (`leftOut`) and a query reading it answers live. A source with no zone
+ * (`leftOut`) and a query reading it answers live. One that may pass through a
+ * truncation a joined source's query cut is held to that query's zone as well
+ * (`joinedTruncations`), and with no read checks is left out. A source with no zone
  * keeps its columns (`restated`), built in the source's own zone, and a
  * query that reads one in another zone is declined (`checkZonedColumns`).
+ * A truncation inside a nest is none of these: it is stored whole, in its
+ * array, and read back as it is, so it needs no zone.
  */
 function zonedTruncations(
    columns: readonly ServedColumn[],
@@ -2979,6 +3105,10 @@ function zonedTruncations(
    leftOut: string[];
    restated: string[];
    stageZoned?: { zone: string | undefined; names: string[] };
+   /** Those of `leftOut` cut in a joined source's query. */
+   joined?: ReadonlySet<string>;
+   /** Those kept, restated, that a joined source's query cut. */
+   joinedTruncations?: JoinedTruncations[];
 } {
    const truncation = (c: ServedColumn) => {
       const type = (fieldsByName.get(c.name) as { type?: unknown } | undefined)
@@ -2991,26 +3121,104 @@ function zonedTruncations(
       );
    };
    const truncated = columns.filter(truncation).map((c) => c.name);
-   const queryShaped = (def as { query?: unknown } | undefined)?.query;
-   if (queryShaped === undefined || !(queryTimezoneOf(def) ?? chainZone)) {
-      return { columns: [...columns], leftOut: [], restated: truncated };
-   }
-   const stage = restatesStageZoned ? queryStageZone(def) : undefined;
-   if (stage !== undefined) {
+   const own = ownZonedTruncations(
+      truncated,
+      def,
+      chainZone,
+      restatesStageZoned,
+   );
+   // Its query may pass through a truncation a joined source's query cut.
+   const passesJoined =
+      (def as { query?: unknown } | undefined)?.query !== undefined &&
+      joinsZonedQuery(def);
+   if (!restatesStageZoned) {
+      const joined = new Set(
+         truncated.filter((name) => readsZonedJoin(name, fieldsByName)),
+      );
+      const out = new Set([
+         ...own.leftOut,
+         ...joined,
+         ...(passesJoined ? truncated : []),
+      ]);
       return {
-         columns: [...columns],
-         leftOut: [],
-         restated: [],
-         ...(truncated.length > 0
-            ? { stageZoned: { zone: stage.zone, names: truncated } }
-            : {}),
+         columns: columns.filter((c) => !out.has(c.name)),
+         leftOut: [...out],
+         restated: own.restated.filter((name) => !out.has(name)),
+         joined,
       };
    }
+   const kept = truncated.filter((name) => !own.leftOut.includes(name));
+   const { query } = (def ?? {}) as { query?: unknown };
+   const joinedTruncations = kept.flatMap((name): JoinedTruncations[] => {
+      const cut = cutZonesOf(def, [name], null);
+      if (cut.length > 0) return [{ names: [name], cutIn: oneZone(cut) }];
+      return query !== undefined && anyTimezone(query)
+         ? [{ names: [name], cutIn: dayCutZone(def) }]
+         : [];
+   });
    return {
-      columns: columns.filter((c) => !truncation(c)),
-      leftOut: truncated,
-      restated: [],
+      columns: columns.filter((c) => !own.leftOut.includes(c.name)),
+      ...own,
+      ...(joinedTruncations.length > 0 ? { joinedTruncations } : {}),
    };
+}
+
+/**
+ * {@link zonedTruncations} by the zone of the source's own query alone,
+ * whatever a source it joins cut: what each truncation's reader is held to
+ * first.
+ */
+function ownZonedTruncations(
+   truncated: string[],
+   def: unknown,
+   chainZone: string | undefined,
+   restatesStageZoned: boolean,
+): {
+   leftOut: string[];
+   restated: string[];
+   stageZoned?: { zone: string | undefined; names: string[] };
+} {
+   const queryShaped = (def as { query?: unknown } | undefined)?.query;
+   if (
+      queryShaped === undefined ||
+      (!(queryTimezoneOf(def) ?? chainZone) && !overZonedQuery(def))
+   ) {
+      return { leftOut: [], restated: truncated };
+   }
+   const stage = restatesStageZoned ? ownStageZone(def) : undefined;
+   if (stage === undefined) return { leftOut: truncated, restated: [] };
+   return {
+      leftOut: [],
+      restated: [],
+      ...(truncated.length > 0
+         ? { stageZoned: { zone: stage.zone, names: truncated } }
+         : {}),
+   };
+}
+
+/**
+ * Whether the field `name` reads, itself or through the source's other
+ * fields, a join to a source whose own query sets a zone
+ * ({@link holdsZonedQuery}).
+ */
+function readsZonedJoin(
+   name: string,
+   fieldsByName: ReadonlyMap<string, unknown>,
+   seen = new Set<string>(),
+): boolean {
+   if (seen.has(name)) return false;
+   seen.add(name);
+   const field = fieldsByName.get(name) as
+      | { e?: unknown; join?: unknown }
+      | undefined;
+   if (field?.join !== undefined) return holdsZonedQuery(field);
+   return (
+      field?.e !== undefined &&
+      fieldPathsIn(field.e).some(
+         ([first]) =>
+            first !== undefined && readsZonedJoin(first, fieldsByName, seen),
+      )
+   );
 }
 
 /** Per compile, as caller text sees it under the rule in force. */

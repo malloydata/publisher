@@ -155,6 +155,24 @@ const IDENT = String.raw`[A-Za-z_$][\w$]*`;
 // A declaration's optional type annotation, `const x: string = …`.
 const TYPED = String.raw`(?:\s*:\s*[^=]+?)?`;
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+// Built once, not for each line: that was over a quarter of the scan's time.
+const FUNCTION_HEADER = new RegExp(
+  String.raw`(?:\bfunction\s*\*?\s*(${IDENT})\s*\(|(?:const|let|var)\s+(${IDENT})\s*=\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*(?::[^=]+)?=>|${IDENT}\s*=>))`,
+);
+const PARAMS_OPEN = new RegExp(
+  String.raw`(?:\bfunction\b[^(]*|(?:const|let|var)\s+${IDENT}\s*=\s*(?:async\s*)?)\(([^)]*)(\)?)`,
+);
+const PARAM = new RegExp(
+  String.raw`(?:^|[(,])\s*(?:\.\.\.)?(${IDENT})\s*[?:,=)]?`,
+  "g",
+);
+const ASSIGNS_PATH = new RegExp(
+  String.raw`(?:const|let|var)\s+(${IDENT})${TYPED}\s*=\s*(?:await\s+)?${PATH_MAKER}`,
+);
+const DECLARES = new RegExp(
+  String.raw`(?:const|let|var)\s+(${IDENT})${TYPED}\s*=(?![=>])`,
+);
+const ASSIGNS = new RegExp(String.raw`(?:^|[^\w$.])(${IDENT})\s*=(?![=>])`);
 const OUTPUT =
   /readFileSync|readFile\(|\.stdout|\.stderr|execSync|execFileSync|spawnSync|\bexec\(|toString\(\)|\.text\(\)/;
 const TMP = /(["'`])\/tmp(?:\/[^"'`]*)?\1|`\/tmp\//;
@@ -185,13 +203,10 @@ function statementAt(lines, i) {
  */
 function outputHelpers(lines) {
   const helpers = new Set();
-  const HEADER = new RegExp(
-    String.raw`(?:\bfunction\s*\*?\s*(${IDENT})\s*\(|(?:const|let|var)\s+(${IDENT})\s*=\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*(?::[^=]+)?=>|${IDENT}\s*=>))`,
-  );
   let current = null;
   for (let i = 0; i < lines.length; i++) {
     const line = stripComment(lines[i]);
-    const header = line.match(HEADER);
+    const header = line.match(FUNCTION_HEADER);
     if (header) {
       current = header[1] ?? header[2];
       // A one-line arrow whose body is the read.
@@ -222,8 +237,9 @@ export function scan(text) {
   const hits = [];
   const add = (rule, i) =>
     hits.push({ rule, line: i + 1, text: lines[i].trim() });
-  // Names assigned straight from a path maker with no normalization.
-  const pathVars = new Set();
+  // Names assigned straight from a path maker with no normalization, each
+  // with the pattern of its comparison.
+  const pathVars = new Map();
   // Names last assigned file or process output, and the helpers that return it.
   const outputVars = new Set();
   const helpers = outputHelpers(lines);
@@ -239,17 +255,8 @@ export function scan(text) {
   // A function's parameter shadows a name assigned output outside it. Its
   // list may span lines: `params` is true until the list's ")".
   let params = false;
-  const PARAMS_OPEN = new RegExp(
-    String.raw`(?:\bfunction\b[^(]*|(?:const|let|var)\s+${IDENT}\s*=\s*(?:async\s*)?)\(([^)]*)(\)?)`,
-  );
   const shadow = (list) => {
-    for (const p of list.matchAll(
-      new RegExp(
-        String.raw`(?:^|[(,])\s*(?:\.\.\.)?(${IDENT})\s*[?:,=)]?`,
-        "g",
-      ),
-    ))
-      outputVars.delete(p[1]);
+    for (const p of list.matchAll(PARAM)) outputVars.delete(p[1]);
   };
   for (let i = 0; i < lines.length; i++) {
     const line = stripComment(lines[i]);
@@ -265,18 +272,19 @@ export function scan(text) {
         params = !open[2];
       }
     }
-    const assigned = line.match(
-      new RegExp(
-        String.raw`(?:const|let|var)\s+(${IDENT})${TYPED}\s*=\s*(?:await\s+)?${PATH_MAKER}`,
-      ),
-    );
+    const assigned = line.match(ASSIGNS_PATH);
     if (
       assigned &&
       !NORMALIZED.test(
         line.slice(line.indexOf("=") + 1).replace(MAKES_PATH, ""),
       )
     ) {
-      pathVars.add(assigned[1]);
+      pathVars.set(
+        assigned[1],
+        new RegExp(
+          `\\b${escapeRe(assigned[1])}\\s*(?:\\.(?:startsWith|endsWith|includes|indexOf|lastIndexOf|split)\\(|[!=]==)`,
+        ),
+      );
     }
     // path-slash: a chain that makes a path, then compares it within the next lines.
     if (MAKES_PATH.test(line)) {
@@ -297,10 +305,7 @@ export function scan(text) {
         add("path-slash", i + Math.max(0, at));
       }
     } else {
-      for (const v of pathVars) {
-        const use = new RegExp(
-          `\\b${v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*(?:\\.(?:startsWith|endsWith|includes|indexOf|lastIndexOf|split)\\(|[!=]==)`,
-        );
+      for (const use of pathVars.values()) {
         if (
           use.test(line) &&
           SLASH_COMPARE.test(line) &&
@@ -328,13 +333,7 @@ export function scan(text) {
       if (isOutput(context) || onVar) add("split-newline", i);
     }
     // A name assigned here holds output from now on, or stops holding it.
-    const set =
-      line.match(
-        new RegExp(
-          String.raw`(?:const|let|var)\s+(${IDENT})${TYPED}\s*=(?![=>])`,
-        ),
-      ) ??
-      line.match(new RegExp(String.raw`(?:^|[^\w$.])(${IDENT})\s*=(?![=>])`));
+    const set = line.match(DECLARES) ?? line.match(ASSIGNS);
     if (set && !/^\s*(?:if|while|for|return)\b/.test(line)) {
       const rhs = statementAt(lines, i).slice(set.index + set[0].length);
       // A transform of itself (`docs = docs.replace(…)`) still holds output.

@@ -62,7 +62,7 @@ record it as `run: <source> -> <view>`.
 and not by itself a reason to withhold a verdict. No verdict is issued
 (`verdict: null`, with the reason) when the attempt produced neither a query
 nor any answer text, when the golden is missing, provisional, invalid, ambiguous,
-or needs review (its two derivations disagreed, until a person accepts it), or
+or needs review (until a person accepts it), or
 when a verified golden that holds a value has no local artifact to compare.
 Which statuses a run scores is in eval-loop `reference/set-states.md`. A
 `criteria` golden needs no artifact: its clauses are the whole comparison. An
@@ -129,8 +129,8 @@ python3 check_coverage.py --set evals/ecommerce --model model.malloy --version 0
 ```
 
 Use `--model <file-or-dir>` for a local package or `--publisher <url>
---package <pkg>` for a served one. Hand the report to the run with
-`run_baseline.py --coverage <report>`: its verdict beats the case's authored
+--package <pkg>` for a served one. No run starts it. Hand the report to
+`score_retrieval.py --coverage <report>`: its verdict beats the case's authored
 `coverage` label in retrieval attribution, and each retrieval row says whether
 `measured`, `authored` or `none` charged the failure.
 

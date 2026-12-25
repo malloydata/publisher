@@ -507,6 +507,15 @@ export interface MaterializePlan {
     * moves this build's address too. Absent when it joins none.
     */
    joinedStored?: JoinedStoredSide[];
+   /**
+    * The source reads another stored source, by `extend`, query or join, and
+    * a time zone other than UTC is set in what it reads
+    * (`readsInATimeZone`), or it reads that source with an argument other
+    * than its default (`readsWithOtherArguments`), itself or through a source
+    * so marked: its build reads the original data, not that table, so `buildsOver`
+    * and `joinedStored` are absent. Hashed in its address.
+    */
+   readsOriginals?: true;
 }
 
 /**
@@ -1057,6 +1066,8 @@ export type TablePlan = TablePlanFacts &
             * and `materialize-query-*` codes.
             */
            spelling?: "materialize";
+           /** As `MaterializePlan.readsOriginals`, for a view or named query. */
+           readsOriginals?: true;
         }
       | {
            kind: Extract<TableKind, "materialize" | "pair">;
@@ -1078,6 +1089,13 @@ export type TablePlan = TablePlanFacts &
            overStoredBase?: OverStoredBase;
         }
    );
+
+/** Whether `table`'s build reads the original data (`MaterializePlan.readsOriginals`). */
+export function readsOriginals(
+   table: Pick<TablePlan, "materialize"> & { readsOriginals?: true },
+): boolean {
+   return (table.materialize ?? table).readsOriginals === true;
+}
 
 /**
  * A rollup compiled to build from its base's stored table (rollup_compile.ts).

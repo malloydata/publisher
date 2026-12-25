@@ -672,7 +672,22 @@ describe("a pull request's runs on the branch's commits", () => {
             .filter((c) => c.check_suite.id === Number(jobs[1]))
             .map((c) => ({ ...c, run_attempt: 1 })),
         );
-      if (url.includes("/check-runs")) return out(of!.checks);
+      // Without filter=all GitHub answers the newest attempt of each check.
+      if (url.includes("/check-runs"))
+        return out(
+          url.includes("filter=all")
+            ? of!.checks
+            : of!.checks.filter(
+                (c, i, all) =>
+                  !all
+                    .slice(i + 1)
+                    .some(
+                      (x) =>
+                        x.name === c.name &&
+                        x.check_suite.id === c.check_suite.id,
+                    ),
+              ),
+        );
       if (url.includes("/statuses")) return "";
       if (url.includes("/actions/runs?head_sha=")) {
         const status = /status=(\w+)/.exec(url)?.[1];
@@ -803,6 +818,26 @@ describe("a pull request's runs on the branch's commits", () => {
       failingAt: "tip",
       checks: [PLATFORM],
     });
+  });
+  it("keeps a red tip red while all its jobs are re-run", () => {
+    const failed = check(DOCS, "failure", 1);
+    const again = {
+      ...check(DOCS, "", 1, "2026-12-20T12:00:00Z"),
+      status: "in_progress",
+      conclusion: null,
+      completed_at: null,
+    };
+    const old = { sha: "old", checks: [check(DOCS, "success", 5)], runs: [] };
+    const tip = (...checks: unknown[]) =>
+      stateOf([{ sha: "tip", checks: checks as never, runs: [PUSH] }, old]);
+    expect(tip(failed, again)).toMatchObject({
+      state: "red",
+      failingAt: "tip",
+      checks: [DOCS],
+    });
+    expect(
+      tip(failed, check(DOCS, "success", 1, "2026-12-20T12:00:00Z")).state,
+    ).toBe("green");
   });
   it("does not count a PR's run still going as a pending fix", () => {
     const active = (r: Run) =>

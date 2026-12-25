@@ -63,22 +63,7 @@ class Rows(unittest.TestCase):
         self.assertFalse(k.rows_agree([{"a": 1}], [{"b": 1, "c": 2}]))
 
 
-class NoSecondCopy(unittest.TestCase):
-    """Each rule had a copy here before it had one home."""
-
-    def test_the_old_copies_are_gone(self):
-        gone = {
-            "record.py": ["def rows_agree(", "MAX_REPAIRS = 2", "AUTO_REPAIR_WHY"],
-            "set_store.py": ['GOLDEN_STATUSES = ("verified"'],
-            "../../eval-answer/scripts/verify_goldens.py": ["def close_enough(", "def as_number(",
-                                                            "def value_columns(", "0.011"],
-            "../../eval-import/scripts/import_cases.py": ['STATUSES = ("verified"'],
-        }
-        for f, names in gone.items():
-            text = (SCRIPTS / f).read_text()
-            for n in names:
-                self.assertNotIn(n, text, f"{f} keeps its own {n}")
-
+class JudgeSkill(unittest.TestCase):
     def test_the_judge_is_told_keys_tolerance(self):
         # The judge's rule 5 has to state the number in words; it states Golden's.
         rule5 = (SCRIPTS.parent.parent / "eval-judge" / "SKILL.md").read_text().split("5. **Tolerances.**")[1]
@@ -255,54 +240,43 @@ class Rubric(unittest.TestCase):
 
 
 class VerifiedByAuthority(unittest.TestCase):
-    """GO1: what verified takes depends on who has the authority."""
+    """GO1: what a person must settle before a golden can be verified depends on who has the authority."""
 
     def blocker(self, authority, **over):
-        ev = {"rederived": True, "derivations_agree": True, "route": None, "attestation": None,
-              "definition_problems": []}
-        ev.update(over)
+        ev = {"attestation": None, "definition_problems": [], **over}
         return k.verified_blocker({"authority": authority, "value": {"n": 1}} if authority else {"value": 1}, **ev)
 
-    def test_the_data_needs_two_agreeing_raw_derivations(self):
-        self.assertIsNone(self.blocker("data"))
-        self.assertIn("no second derivation", self.blocker("data", derivations_agree=False))
-
-    SETTLED = [{"term": "sales", "field": "measure:o:sales", "alsoFits": []}]
-
-    def test_the_models_definition_needs_a_route_and_settled_words_where_no_raw_data_agrees(self):
-        alone = {"rederived": None, "derivations_agree": False, "route": "reproduces"}
-        self.assertIsNone(self.blocker("model_definition", **alone, settled=self.SETTLED))
-        self.assertIn("has not said which field", self.blocker("model_definition", **alone))
-        rival = [{**self.SETTLED[0], "alsoFits": [{"field": "measure:o:net"}]}]
-        self.assertIn("fit its words equally well: sales", self.blocker("model_definition", **alone, settled=rival))
-        # A raw derivation that was run and agrees needs the route alone.
-        self.assertIsNone(self.blocker("model_definition", route="reproduces", rederived=True, derivations_agree=False))
-        self.assertIn("no stored route", self.blocker("model_definition", route=None))
-        self.assertIn("needs review (disagreed)", self.blocker("model_definition", route="differs"))
-        self.assertIn("did not give its value", self.blocker("model_definition", rederived=False,
-                                                              route="reproduces"))
-
-    def test_a_business_definition_needs_its_definitions_attested_and_two_derivations(self):
-        self.assertIsNone(self.blocker("business_definition"))
-        self.assertIn("not settled", self.blocker("business_definition", definition_problems=["no source"]))
-
-    def test_with_no_truth_package_only_an_attested_definition_may_rest_on_the_models_fields(self):
-        g = {"authority": "business_definition", "definitions": [{"term": "summer", "source": "attested"}]}
-        ev = {"rederived": None, "derivations_agree": False, "route": None, "attestation": None,
-              "definition_problems": [], "derivation": "reproduces"}
-        self.assertIsNone(k.verified_blocker(g, **ev))
-        for bad in ({**g, "authority": "data"}, {**g, "definitions": [*g["definitions"], {"term": "best", "source": "nobody"}]}):
-            self.assertIn("no truth package", k.verified_blocker(bad, **ev))
-        self.assertIn("no truth package", k.verified_blocker(g, **{**ev, "derivation": "differs"}))
-
-    def test_an_attested_value_needs_a_person_and_nothing_else(self):
-        self.assertIsNone(self.blocker("attested_value", rederived=False, derivations_agree=False,
-                                       attestation="Ana, 2026-12-13"))
+    def test_a_golden_waits_for_a_person_only_where_one_is_needed(self):
+        for a in ("data", "model_definition", "business_definition"):
+            self.assertIsNone(self.blocker(a))
+        self.assertIn("no source", self.blocker("business_definition", definition_problems=["no source"]))
+        self.assertIsNone(self.blocker("attested_value", attestation="Ana, 2026-12-13"))
         self.assertIn("--attest", self.blocker("attested_value"))
-
-    def test_nobody_and_no_authority_never_promote_a_value(self):
         self.assertIn("criteria", self.blocker("nobody"))
         self.assertEqual(self.blocker(None), k.NO_AUTHORITY)
+
+    def test_a_term_nobody_defines_stays_with_a_person(self):
+        g = {"authority": "business_definition", "definitions": [{"term": "best", "source": "nobody"}]}
+        self.assertIn("nobody defines best", k.verified_blocker(g, attestation=None, definition_problems=[]))
+
+
+class RestsOn(unittest.TestCase):
+    """What a score says its goldens rest on."""
+
+    def goldens(self, **n):
+        return [{"status": "verified", "verifiedBy": k.VERIFIED_BY_CONFIRMED[side]} for side, m in n.items() for _ in range(m)]
+
+    def test_the_sentence_a_score_prints(self):
+        self.assertEqual(
+            k.rests_on_counts(self.goldens(model=9, both=6)),
+            "9 of 15 goldens rest on the model's definition. For these the score shows the agent uses the model, "
+            "not that the model is right. 6 of 15 goldens rest on both the model and raw data.")
+
+    def test_only_goldens_that_count_and_only_where_one_says(self):
+        waiting = {"status": "needs_review", "verifiedBy": k.VERIFIED_BY_CONFIRMED["model"]}
+        self.assertIn("1 of 2 goldens rests on raw data only.",
+                      k.rests_on_counts([*self.goldens(raw=1), {"status": "verified"}, waiting]))
+        self.assertEqual(k.rests_on_counts([{"status": "verified"}, waiting, None]), "")
 
 
 class Routes(unittest.TestCase):
@@ -357,7 +331,8 @@ class Disagreement(unittest.TestCase):
     """GO2: model and raw disagree; both values kept; settled with a reason."""
 
     def test_marked_then_resolved_with_a_reason(self):
-        g = k.mark_disagreed({"value": {"n": 943}, "status": "verified"}, {"query": "run: o -> n"}, [{"n": 974}], "t0")
+        g = k.mark_disagreed({"value": {"n": 943}, "status": "verified"}, "run: o -> n", at="t0",
+                             model_value=[{"n": 974}])
         self.assertEqual((g["status"], g["needsReviewBecause"]), ("needs_review", "disagreed"))
         self.assertEqual((g["disagreement"]["rawValue"], g["disagreement"]["modelValue"]), ({"n": 943}, [{"n": 974}]))
         self.assertFalse(k.scorable(g["status"]))
@@ -367,6 +342,13 @@ class Disagreement(unittest.TestCase):
         self.assertEqual((done["status"], done["value"]), ("verified", {"n": 943}))
         self.assertEqual(done["disagreement"]["resolved"]["by"], "Ana")
         self.assertNotIn("needsReviewBecause", done)
+
+    def test_a_golden_written_on_the_model_keeps_what_raw_data_gave(self):
+        g = k.mark_disagreed({"value": {"n": 974}, "status": "provisional"}, "run: o -> n", at="t0", raw_value=[{"n": 943}])
+        d = g["disagreement"]
+        self.assertEqual((d["rawValue"], d["modelValue"], g["value"]), ([{"n": 943}], {"n": 974}, {"n": 974}))
+        for side, value in (("model", {"n": 974}), ("raw", {"n": 943})):
+            self.assertEqual(k.resolve_disagreement(g, side, "Ana", "she counted the slips", "t1")["value"], value)
 
 
 class Conventions(unittest.TestCase):

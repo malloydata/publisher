@@ -264,12 +264,14 @@ export function GivenInput({
    // that was cut off. Called for every given, as hooks must be; inert unless
    // the picker below renders with a search to run.
    const [typed, setTyped] = useState("");
+   // A closed list needs no search, so closing it cancels the one running.
+   const [listOpen, setListOpen] = useState(false);
    // The thumb(s) while the reader holds them; the value commits on release.
    const [drag, setDrag] = useState<number | number[] | null>(null);
    const gesture = useRef<number | number[] | null>(null);
    const search = useOptionSearch(
       pickerControl ? optionSearch : undefined,
-      typed,
+      listOpen ? typed : "",
    );
 
    if (
@@ -331,7 +333,11 @@ export function GivenInput({
                // MUI closes on select by default, which makes "and also Aurora"
                // cost a second click to reopen.
                disableCloseOnSelect={multiple}
-               onOpen={onOpen}
+               onOpen={() => {
+                  setListOpen(true);
+                  onOpen?.();
+               }}
+               onClose={() => setListOpen(false)}
                // Free text keeps the control from being a cage: the suggest query
                // returns the common values, not necessarily every legal one.
                freeSolo

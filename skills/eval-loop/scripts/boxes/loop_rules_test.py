@@ -48,6 +48,12 @@ class NotFoundFirst(unittest.TestCase):
                          ("left", "a person will define it"))
         # No cause named (the check was not diagnosed): open, never left by default.
         self.assertEqual(lr.not_found_first_state(aimed_by=[], cannot=[]), ("open", ""))
+        # An edit held for the answer phase aims at it: only answers can say whether that edit helps.
+        self.assertEqual(lr.not_found_first_state(aimed_by=[], cannot=[""], held=["c1"]),
+                         ("left", "c1, which aims at it, waits for its answer check"))
+        # Also once the answer candidate that makes it again is open: the search phase does not open again.
+        self.assertEqual(lr.not_found_first_state(aimed_by=["c2"], cannot=[""], held=["c1"])[0], "left")
+        self.assertEqual(lr.not_found_first_state(aimed_by=["c2"], cannot=["it is the server's"])[0], "left")
         self.assertEqual(set(lr.NOT_FOUND_FIRST_STATES), {"aimed", "left", "open"})
         # Aimed at is said of a change not decided yet: a decided one, kept or dropped, leaves the question open.
         self.assertIn("not decided yet", lr.NOT_FOUND_FIRST_STATES["aimed"])

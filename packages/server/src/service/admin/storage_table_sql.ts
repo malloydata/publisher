@@ -472,6 +472,15 @@ const NULL_TYPES = ["UNKNOWN", "NullType()"];
 const isNullTyped = (kind: string | null | undefined) =>
    NULL_TYPES.includes(kind ?? "");
 
+/** `parquet_schema`'s words for a timestamp in nanoseconds and in UTC. */
+const UTC_NANOSECONDS = /isAdjustedToUTC=1\b.*NANOS=NanoSeconds/;
+
+/** Whether no element, nested or not, has a type a load stores as another (ducklake_column_types.ts). */
+export const storedAsRead = (shapes: readonly SchemaShape[]): boolean =>
+   !shapes.some((s) =>
+      s.kinds.some((k) => isNullTyped(k) || UTC_NANOSECONDS.test(k ?? "")),
+   );
+
 /** The columns at the top of a schema, each with the elements it spans: a nested column spans its children. */
 function topLevelColumns(
    shape: SchemaShape,

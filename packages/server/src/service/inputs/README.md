@@ -14,24 +14,28 @@ the server's domain model the inputs are part of a version slot's state
 ([server-domain.md §1.5](../../../../../docs/design/server-domain.md#15-the-versionslots-runtime-state-and-the-binding)).
 
 In code, "binding" here means a handle's verdict, not a materialization
-binding.
+binding. The rule both follow is
+[`docs/design/bindings.md`](../../../../../docs/design/bindings.md).
 
 What it does not do:
 
 - Hold the per-version state. Verdicts, applied binding records and
   re-checks live on the version slot (`VersionSlot.inputs`,
   `environment/version_slot.ts`), written by `environment/environment.ts`.
-- Persist contracts. The store keeps them in `version_contracts` through
-  `storage/`'s `VersionContractStore`; a host may instead keep one at a
+- Persist contracts or checks. The store keeps them in `version_contracts`
+  and `version_input_checks` through `storage/`'s `VersionContractStore`; a host may instead keep one at a
   `contractLocation` that this directory only reads.
-- Run the package load. The check runs inside it (`package/load/`,
-  `package/package.ts`); this directory supplies the check.
+- Run the check. `package/load/run_binding_check.ts` does, as a job that
+  compiles no model, and `environment/environment.ts` starts it; this
+  directory supplies the comparisons.
 - Decide who owns a version's verdicts. That is the version owner's
   `inputAuthority` (`versions/version_owner.ts`).
 
 ## Interface
 
-**Public files:** `binding_check.ts` and `contract.ts`.
+**Public files:** `binding_check.ts`, `check_file.ts`, `check_state.ts`,
+`contract.ts`, `contract_config.ts`, `duckdb_contract_types.ts`,
+`duckdb_release_reads.ts` and `uncached_schema_read.ts`.
 
 The other outside imports below are ratchet entries in
 `MODULE_PUBLIC_ALLOWLIST`.
@@ -49,8 +53,12 @@ The other outside imports below are ratchet entries in
   `refusedSourcesOf`. `refusalOf` is the hook `query/model_serving.ts`
   calls before a query runs; `package/package.ts` computes verdicts.
 - [`verdict.ts`](./verdict.ts): `InputVerdict`, `BindingReason`,
-  `coverVerdict`, `refusesAnyNew`. Used by `environment/` (including
-  `version_slot.ts`) and `package/`.
+  `InputCheckState`, `coverVerdict`, `refusesAnyNew`. Used by
+  `environment/` (including `version_slot.ts`), `package/` and
+  `extracts/extract_binding.ts`.
+- [`check_state.ts`](./check_state.ts): `encodeCheckState`,
+  `decodeCheckState`, a version's last check as the store keeps it. Used by
+  `environment/` and `package/package.ts`.
 - [`binding_record.ts`](./binding_record.ts): `parseBindingRecord`,
   `recordVerdicts`. Used by `controller/` (package and version),
   `environment/`, and `versions/version_service.ts` (the type).
@@ -60,9 +68,22 @@ The other outside imports below are ratchet entries in
 - [`contract_schemas.ts`](./contract_schemas.ts), [`release.ts`](./release.ts):
   used by `package/load/package_load_worker.ts`.
 - [`check_file.ts`](./check_file.ts): `checkFileOf`, used by
+  `package/load/run_binding_check.ts`.
+- [`contract_config.ts`](./contract_config.ts): `contractConfig`, a package's
+  Malloy config whose compiles read their schemas from the version's contract. Used by `package/` for the main thread's compiles
+  (a served copy's, a run's plan). `contractAnswers`, one connection's
+  answers, for the extract binder's own.
+- [`duckdb_contract_types.ts`](./duckdb_contract_types.ts):
+  `alignDuckdbTypes`, a contract and a live schema with DuckDB's type names
+  read one way. Used by `package/load/`.
+- [`duckdb_release_reads.ts`](./duckdb_release_reads.ts):
+  `heldForFirstCheck`, `withHeld`, `refusedToBuilds`, the inputs this DuckDB
+  may type otherwise than the one the contract was captured on: held until a
+  check reads them, and never built from while refused. Used by
   `package/package.ts`.
 - [`uncached_schema_read.ts`](./uncached_schema_read.ts): used by
-  `package/load/package_load_pool.ts` and `extracts/extract_binding.ts`.
+  `package/load/package_load_pool.ts`, `extracts/extract_binding.ts` and
+  `materialization/run/live_upstream_types.ts`.
 - [`inputs_metrics.ts`](./inputs_metrics.ts): used by `environment/`,
   `package/`, `query/` and `server_root/environment_store.ts`.
 
@@ -99,7 +120,10 @@ The other outside imports below are ratchet entries in
 
 **Lifecycle.** Captured at publish (strict by default, from the
 `strictPublish` setting or a request's `strict`: an error finding rejects
-the version). Checked at every load. Re-checked on a timer while a refusal
+the version). A load of a published version starts from what its last check
+found, and is checked in the background once it serves; so is each version
+that reads a connection an edit changed, and a reload checks before it
+answers. Re-checked on a timer while a check has not finished or a refusal
 a missing table made stands, and when a query's warehouse rejection
 suggests drift (`refusesAnyNew` decides whether a re-check found anything
 new). Healed when a check passes or a host's record says so.
@@ -116,7 +140,9 @@ new). Healed when a check passes or a host's record says so.
 - **Check:** [`binding_check.ts`](./binding_check.ts) compares an inferred
   contract column by column with the live schema, read past the schema
   cache without writing it
-  ([`uncached_schema_read.ts`](./uncached_schema_read.ts)). A declared
+  ([`uncached_schema_read.ts`](./uncached_schema_read.ts)), after
+  [`duckdb_contract_types.ts`](./duckdb_contract_types.ts) reads a type that
+  DuckDB 2.0 names otherwise than 1.x as one type on both sides. A declared
   contract is checked by compiling one check file
   ([`check_file.ts`](./check_file.ts)).
 - **Verdicts and refusal:** [`refusal.ts`](./refusal.ts) turns findings
@@ -131,7 +157,8 @@ new). Healed when a check passes or a host's record says so.
 the version slot, which also carries the slot's locks (server-domain.md
 §1.5 says which guards what). This directory
 holds no state beyond `verdict.ts`'s `WeakMap` of verdicts set by a binding
-record, and test seams. Verdicts are in memory only.
+record, and test seams. What a version's last check found is stored per
+version and content (`version_input_checks`); a host's refusals are not.
 
 **Layering rules.** `verdict.ts` imports nothing of this directory, so the
 slot can import it. `schema_shape.ts` and `uncached_schema_read.ts` import

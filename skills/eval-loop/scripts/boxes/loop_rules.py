@@ -3,23 +3,17 @@
 The loop is not a box: it decides nothing about a candidate (that is
 Decide's, boxes/decide_rules.py). It counts what was decided and says when
 to stop trying. Every loop asks here: the search loop (boxes/search_loop.py),
-the attended improve run under optimize.py and R candidate, and the nightly
-routine's improve mode (improve_mode.py).
+and the improve run under optimize.py and R candidate.
 
 A loop stops at the first of these that holds (`stops`):
 
   candidates   the most candidates it may try (its budget of tries)
-  dropped      this many candidates dropped in a row
   no_gain      this many changes in a row gave no question a better search
                outcome (the search loop's: it is stalled)
-  cost         the money spent reached its cap
   nothing_left no open finding the model owns is left to aim at
   gain         the gain the paid answer check needs was reached (the
                search loop does not stop on it: it says whether the bar is
                reached, and its phase runs on while a finding is open)
-
-A kept candidate resets "dropped in a row". An undecided one counts as tried
-and neither resets nor adds to it: it is not a drop.
 """
 from __future__ import annotations
 
@@ -30,16 +24,12 @@ from typing import Any, Iterable
 from boxes import compare_rules, decide_rules, measure_rules
 from boxes.propose_rules import ACTIONABLE_OWNERS
 
-# Candidates that cost an answer check one attended improve run
+# Candidates that cost an answer check one improve run
 # (optimize.py, R candidate) tries before it stops; R candidate asks for
 # --why past it. A candidate decided at the search check is not
 # counted: the search loop has its own limits (SEARCH). Chosen by judgement:
 # three edits cover the largest clusters a run usually finds.
 MAX_CANDIDATES = 3
-# The nightly routine: edits a night tries (each costs two answer runs and
-# the reruns), and the drops in a row after which it stops.
-ROUTINE_MAX_EDITS = 1
-ROUTINE_MAX_DROPPED_IN_A_ROW = 3
 # The search loop (the search-first design, "Decided"; the owner's goal of 2026-12-15): up to ten
 # candidates, and stalled after two changes in a row that gave no question a better search outcome. The
 # bar: the share of working items search finds rose by at least five points and two items with no found
@@ -104,8 +94,8 @@ APP_PHASES = {"start": {"label": "Before any change",
 # settle this one, and it holds the search phase's gate shut like any open question.
 NOT_FOUND_FIRST_STATES = {
     "aimed": "a change not decided yet aims at it",
-    "left": "left: no cause of it is one a search change can act on, or the search phase was ended with a "
-            "written reason",
+    "left": "left: no cause of it is one a search change can act on, an edit that aims at it waits for its answer "
+            "check, or the search phase was ended with a written reason",
     "open": "open: no change still to be decided aims at it, and nothing says why it is left",
 }
 
@@ -121,22 +111,30 @@ def not_found_first(verdicts: Iterable[dict[str, Any]], working: Iterable[str]) 
             and v.get("status") not in score_rules.SEARCH_FOUND]
 
 
-def not_found_first_state(*, aimed_by: Iterable[str], cannot: Iterable[str], reason: str = "") -> tuple[str, str]:
+def not_found_first_state(*, aimed_by: Iterable[str], cannot: Iterable[str], reason: str = "",
+                          held: Iterable[str] = ()) -> tuple[str, str]:
     """(a NOT_FOUND_FIRST_STATES key, why) for one question the first search did not find.
 
       aimed_by  the changes not decided yet that aim at it (a change decided, kept or dropped, is not one)
       cannot    for each cause Diagnose named for it, why no search change acts on it
                 (diagnose_rules.search_fixable; "" when one can)
       reason    the written reason the search phase was ended with ("" while it was not)
+      held      the changes that aim at it and wait for the answer phase (decide.ANSWERS_DECIDE)
 
-    Aimed when a change not decided yet aims at it. Left when it has a cause and none is one a search change can act on
-    (the rule's own words say why), or a reason was written. Open otherwise: a question nobody named a
+    Left when a held change aims at it, or when it has a cause and none is one a search change can act on (the
+    rule's own words say why): also while an open change aims at it, since only answers decide that change, and the
+    search phase must not open again under it. Else aimed when a change not decided yet aims at it, and left when a
+    reason was written. Open otherwise: a question nobody named a
     cause for is open, never left by default."""
-    aimed, cannot = list(aimed_by), list(cannot)
-    if aimed:
-        return "aimed", f"{', '.join(aimed)} aim{'s' if len(aimed) == 1 else ''} at it"
+    aimed, cannot, held = list(aimed_by), list(cannot), list(held)
+    if held:
+        one = len(held) == 1
+        return "left", (f"{', '.join(held)}, which aim{'s' if one else ''} at it, wait{'s' if one else ''} for "
+                        f"{'its' if one else 'their'} answer check")
     if cannot and all(cannot):
         return "left", "; ".join(dict.fromkeys(cannot))
+    if aimed:
+        return "aimed", f"{', '.join(aimed)} aim{'s' if len(aimed) == 1 else ''} at it"
     if reason:
         return "left", reason
     return "open", ""
@@ -160,7 +158,7 @@ SEARCH_PHASE_VERSION = 1
 
 
 def search_phase(*, open_loop: bool, next_step: str, next_why: str, not_found: int, not_left: int, ended: str,
-                 reconfirm: int) -> tuple[str, str]:
+                 reconfirm: int, held: int = 0) -> tuple[str, str]:
     """(phase, why the search phase ended; "" while it is open).
 
     The search phase stays open while a question the first search did not find is not left, whatever
@@ -177,7 +175,8 @@ def search_phase(*, open_loop: bool, next_step: str, next_why: str, not_found: i
       not_left   those of them not in the state `left` (not_found_first_state): open, or aimed at by a
                  change not decided yet
       ended      why the conductor ended the search phase itself ("" when it did not)
-      reconfirm  edits reopened after a check dropped them with others, waiting for their own check"""
+      reconfirm  edits reopened after a check dropped them with others, waiting for their own check
+      held       those not found that an edit held for the answer phase aims at"""
     if reconfirm:
         return "confirm", "edits reopened after a check dropped them with others wait for their own answer check"
     if not open_loop:
@@ -191,28 +190,15 @@ def search_phase(*, open_loop: bool, next_step: str, next_why: str, not_found: i
     if not not_found:
         return "answer", "the first search finds every working question that has a route"
     return "answer", (f"stalled: each of the {not_found} question{'s' if not_found != 1 else ''} the first search "
-                      f"did not find is left, with a cause no search change can act on")
+                      f"did not find is left, with a cause no search change can act on"
+                      + (f" or, for {held}, an edit that waits for its answer check" if held else ""))
 
 
 STOP_WORDS = {"all_right": "every working question was right on every try of the newest check",
               "candidates": "the most candidates it may try were tried",
-              "dropped": "too many candidates were dropped in a row",
               "no_gain": "too many changes in a row gave no question a better search outcome",
-              "cost": "the money spent reached its cap",
               "nothing_left": "no open finding the model owns is left",
               "gain": "the gain the answer check needs was reached"}
-
-
-def dropped_in_a_row(results: Iterable[str | None]) -> int:
-    """Candidates dropped in a row at the end of `results` (kept, dropped,
-    undecided, oldest first). Kept resets the count; undecided is skipped."""
-    n = 0
-    for r in results:
-        if r == "kept":
-            n = 0
-        elif r == "dropped":
-            n += 1
-    return n
 
 
 def open_owned(findings: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -221,23 +207,18 @@ def open_owned(findings: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     return [f for f in findings if f.get("owner") in ACTIONABLE_OWNERS and f.get("status", "open") == "open"]
 
 
-def stops(*, tried: int, results: Iterable[str | None] = (), max_candidates: int | None = None,
-          max_dropped: int | None = None, spent: float | None = None, cap: float | None = None,
+def stops(*, tried: int, max_candidates: int | None = None,
           findings: Iterable[dict[str, Any]] | None = None, gain_reached: bool = False,
           gains: Iterable[int | None] = (), max_no_gain: int | None = None) -> list[str]:
     """Every stop that holds now, as codes (STOP_WORDS), in the order above.
-    A limit given as None (or 0 for `max_dropped` and `max_no_gain`) is not
+    A limit given as None (or 0 for `max_no_gain`) is not
     checked; with `findings` None the findings are not readable here and not
     checked. `gains` is no_gain_in_a_row's."""
     out = []
     if max_candidates is not None and tried >= max_candidates:
         out.append("candidates")
-    if max_dropped and dropped_in_a_row(results) >= max_dropped:
-        out.append("dropped")
     if max_no_gain and no_gain_in_a_row(gains) >= max_no_gain:
         out.append("no_gain")
-    if cap is not None and spent is not None and spent >= cap:
-        out.append("cost")
     if findings is not None and not open_owned(findings):
         out.append("nothing_left")
     if gain_reached:
@@ -624,7 +605,7 @@ def run_stop_reason(steps: Iterable[dict[str, Any]]) -> str | None:
     return max(reasons, default="") or None
 
 
-RUN_NUMBERS_VERSION = 2  # 2: a blocked workflow step counts as stopped
+RUN_NUMBERS_VERSION = 3  # 3: a question with no golden to score it by is in no total; 2: a blocked step is stopped
 
 
 def run_numbers(checks: Iterable[dict[str, Any]], replays: Iterable[dict[str, Any]],
@@ -634,7 +615,7 @@ def run_numbers(checks: Iterable[dict[str, Any]], replays: Iterable[dict[str, An
 
     `checks`: its checks that have no voided run, each with its `verdict`
     (VALID, INVALID, unverified), `role`, `selection` (of its first run),
-    `cases`, `passed_a`, `passed_b`, and its questions right on every try
+    `cases`, `no_golden`, `passed_a`, `passed_b`, and its questions right on every try
     and on some (`right_every`, `right_some`). A quality number counts only
     from a VALID check of every question; a focus check answered fewer. The
     baseline check is carried whatever its verdict.
@@ -644,7 +625,9 @@ def run_numbers(checks: Iterable[dict[str, Any]], replays: Iterable[dict[str, An
     (the step facts are read at the same time). A workflow step that stopped, is
     blocked or was lost counts as stopped; a command that failed inside a step that went
     on does not."""
-    checks = list(checks)
+    # A check's `cases` counts every question of it; its tries answered only those a golden can score.
+    checks = [c if c.get("cases") in (None, "") else {**c, "cases": int(c["cases"]) - int(c.get("no_golden") or 0)}
+              for c in checks]
     counted = [c for c in checks if c.get("verdict") == "VALID" and (c.get("selection") or "all") == "all"]
     base = [c for c in checks if c.get("role") == "baseline"]
 

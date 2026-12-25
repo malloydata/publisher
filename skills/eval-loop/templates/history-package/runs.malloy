@@ -161,11 +161,12 @@ source: timeline_steps is timeline_step_rows extend {
     measurement_label is pick m.label when measures else null
 }
 
-#(doc) A check as a timeline row: the two tries compared, how many each got right and how many flipped, and why it is not a valid number when it is not. Its first run is a confirm run when the check measured every kept change.
+#(doc) A check as a timeline row: the two tries compared, how many each got right of the questions that had a golden to score by, how many flipped and how many were left out, and why it is not a valid number when it is not. Its first run is a confirm run when the check measured every kept change.
 source: timeline_checks is check extend {
   join_one: r is check_run_lists on r.workflow_run_id = workflow_run_id and r.check_n = check_n
 } -> {
-  select: workflow_run_id, `at`, check_n, role, candidate_id, passed_a, passed_b, cases, flips, failed_test is reasons,
+  select: workflow_run_id, `at`, check_n, role, candidate_id, passed_a, passed_b,
+    scorable is cases - (no_golden ?? 0), left_out is no_golden ?? 0, flips, failed_test is reasons,
     verdict is pick 'VALID' when result = 'valid' pick 'INVALID' when result = 'invalid' else result, first_run is r.first_run
 } extend {
   join_one: kcn is candidate_named on kcn.candidate_id = candidate_id
@@ -179,14 +180,15 @@ source: timeline_checks is check extend {
       pick kcn.name ?? 'the change' when role = 'candidate'
       pick 'the published version' when role = 'confirm'
       else 'the model')
-    detail is concat(passed_a::string ?? '?', ' and ', passed_b::string ?? '?', ' of ', cases::string ?? '?', ' right',
-      pick concat(', ', flips::string, ' flipped') when (flips ?? 0) > 0 else '')
-    // why it is not a valid number, as codes (record.TEST_LABEL): the app adds them to the detail in words
+    detail is concat(passed_a::string ?? '?', ' and ', passed_b::string ?? '?', ' of ', scorable::string ?? '?', ' right',
+      pick concat(', ', flips::string, ' flipped') when (flips ?? 0) > 0 else '',
+      pick concat(', ', left_out::string, pick ' question' when left_out = 1 else ' questions', ' left out') when left_out > 0 else '')
+    // why it is not a valid number, as codes (record_schema.TEST_LABEL): the app adds them to the detail in words
     failed_test is pick failed_test when (failed_test ?? '') != '' else null
     verdict, first_run
 }
 
-#(doc) Each candidate event in its outcome's order: a candidate may be decided more than once (record.py EVENTS), and the latest outcome is its status, so an earlier outcome a later one overturned says so.
+#(doc) Each candidate event in its outcome's order: a candidate may be decided more than once (record_schema.EVENTS), and the latest outcome is its status, so an earlier outcome a later one overturned says so.
 source: candidate_event_order is workflow_event -> {
   where: from_table = 'candidate_event'
   where: event != 'serve_owed' and event != 'owed_served'

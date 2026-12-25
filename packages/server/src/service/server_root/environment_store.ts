@@ -143,7 +143,11 @@ import {
    PENDING_PLACEMENTS_DIR,
    VersionStore,
 } from "../versions/version_store";
-import { syncDirectory, writeFileDurably } from "../core/durable_file";
+import {
+   makeDirectoryDurably,
+   syncDirectory,
+   writeFileDurably,
+} from "../core/durable_file";
 import {
    keptTablesResolverFor,
    runStoreBindingResolverFor,
@@ -1446,6 +1450,27 @@ export class EnvironmentStore
                           )
                         : undefined;
                   if (local) {
+                     // Its folder, empty, is what tells the next boot that
+                     // its first publish failed, and that it was not deleted
+                     // (publishUnplacedConfigured).
+                     await fs.promises
+                        .mkdir(
+                           safeJoinUnderRoot(
+                              environment.getEnvironmentPath(),
+                              configured.name,
+                           ),
+                           { recursive: true },
+                        )
+                        .catch((mkdirError) =>
+                           logger.warn(
+                              "Could not keep a configured package's folder; if it is still not published at the next start, only --init publishes it",
+                              {
+                                 environmentName,
+                                 packageName: configured.name,
+                                 error: mkdirError,
+                              },
+                           ),
+                        );
                      environment.setConfiguredPublishRetry(
                         configured.name,
                         publish,
@@ -1793,7 +1818,8 @@ export class EnvironmentStore
          // In the map first, as a first boot's publish is (addEnvironment).
          await this.publishUnplacedConfigured(
             environmentInstance,
-            environmentConfig?.packages.filter((pkg) => stored.has(pkg.name)),
+            environmentConfig?.packages,
+            stored,
          );
 
          await environmentInstance.loadRegisteredPackages();
@@ -2883,7 +2909,9 @@ export class EnvironmentStore
             ...extractErrorDataFromError(listsFailed),
          },
       );
-      if (syncPath === "request") throw error;
+      if (syncPath === "request") {
+         throw listsFailed instanceof BadRequestError ? listsFailed : error;
+      }
    }
 
    /**
@@ -3082,7 +3110,18 @@ export class EnvironmentStore
       );
 
       if (!existingPackage) {
-         await purgeAlone();
+         // No row, but its first publish may have failed and be listed.
+         await this.deleteRowsWithPurge(
+            "package",
+            { environmentName, packageName },
+            purge,
+            (within) =>
+               repository.deleteFailedFirstPublish(
+                  dbEnvironment.id,
+                  packageName,
+                  within,
+               ),
+         );
          return [];
       }
       // The package's row and retrieval's rows for it go in one commit: a
@@ -3241,7 +3280,9 @@ export class EnvironmentStore
       }
 
       const uploadDocsPath = path.join(this.serverRootPath, PUBLISHER_DATA_DIR);
-      await fs.promises.mkdir(uploadDocsPath, { recursive: true });
+      // On disk in the server root: with a catalog on Postgres, a power loss
+      // would otherwise keep the rows and could lose the whole folder.
+      await makeDirectoryDurably(uploadDocsPath);
    }
 
    public async listEnvironments(
@@ -4054,7 +4095,10 @@ export class EnvironmentStore
 
       environment?.packages?.forEach((_package) => {
          if (_package.name) {
-            newEnvironment.registerConfiguredPackage(_package.name);
+            newEnvironment.registerConfiguredPackage(
+               _package.name,
+               _package.location ?? undefined,
+            );
          }
       });
 
@@ -4252,7 +4296,8 @@ export class EnvironmentStore
     * One environment request's change, written in one transaction, with the
     * request's syncs when `syncs` is its plan. A failure changes nothing, in the
     * database or (the caller has not applied it yet) in memory, and answers a
-    * ConnectionSaveError the caller can retry.
+    * ConnectionSaveError the caller can retry, or the store's own 400 for a
+    * request it refuses.
     */
    private async persistEnvironmentUpdate(
       environmentName: string,
@@ -4280,6 +4325,9 @@ export class EnvironmentStore
                ...(syncs ? { syncs: syncs.decide } : {}),
             });
       } catch (error) {
+         // The store refused what the request sent (a secret no key opens): a
+         // retry sends the same again.
+         if (error instanceof BadRequestError) throw error;
          connectionSaveFailureCounter().add(1, { path: "request" });
          logger.error(
             `Environment "${environmentName}" was not updated: its change could not be saved`,
@@ -4869,16 +4917,22 @@ export class EnvironmentStore
 
    /**
     * On a boot that does not watch the environment, publish each configured
-    * local package that only a watched boot ever served: it has a row, but
-    * no version and nothing under the environment's folder, since a watched
-    * package is read from its source directory. It is published as the
-    * version its publisher.json declares, as a first boot publishes it, so a
-    * boot without --watch-env serves it rather than failing to find its
-    * directory.
+    * local package that an earlier boot left with no version and no files
+    * under the environment's folder, as the version its publisher.json
+    * declares, as a first boot publishes it:
+    *
+    *  - One only a watched boot ever served has a row (in `stored`) and no
+    *    folder, since a watched package is read from its source directory.
+    *  - One whose first publish failed has an empty folder and, unless a
+    *    watched boot also served it, no row (#3092).
+    *
+    * One with neither a row nor a folder was deleted, or added to the config
+    * since the first boot, and stays absent.
     */
    private async publishUnplacedConfigured(
       environment: Environment,
       packages: ProcessedEnvironment["packages"] | undefined,
+      stored: ReadonlySet<string>,
    ): Promise<void> {
       const versions = environment.getVersionService();
       if (
@@ -4894,16 +4948,17 @@ export class EnvironmentStore
             continue;
          }
          // A placed package (versions, a copy, an older release's link)
-         // has its folder: only one without is read from the database.
-         const placed = await Promise.resolve()
+         // has files in its folder: only one without is read from the
+         // database.
+         const folder = await Promise.resolve()
             .then(() =>
-               fs.promises.lstat(
+               packageFolderState(
                   safeJoinUnderRoot(environment.getEnvironmentPath(), pkg.name),
                ),
             )
-            .then(() => true)
-            .catch(() => false);
-         if (placed) continue;
+            .catch(() => "missing" as const);
+         if (folder === "placed") continue;
+         if (folder === "missing" && !stored.has(pkg.name)) continue;
          try {
             if (await versions.hasVersionRecords(pkg.name)) continue;
          } catch (error) {
@@ -4927,7 +4982,7 @@ export class EnvironmentStore
       }
       if (unplaced.length === 0) return;
       logger.info(
-         "Publishing configured packages a watched boot served from their source, now that the environment is not watched",
+         "Publishing configured packages that have no published version and no files in the server root",
          {
             environmentName: environment.getEnvironmentName(),
             packages: unplaced.map((pkg) => pkg.name),
@@ -5293,9 +5348,29 @@ function versionContractStoreOf(
    return repository.getVersionContract &&
       repository.putCapturedVersionContract &&
       repository.setVersionContractLocation &&
-      repository.deleteVersionContract
+      repository.deleteVersionContract &&
+      repository.getVersionInputChecks &&
+      repository.putVersionInputChecks
       ? (repository as VersionContractStore)
       : undefined;
+}
+
+/**
+ * What is at a package's folder. `placed` is anything but nothing or an empty
+ * directory: version folders, a copy, or an older release's link, which is
+ * never followed. A directory that cannot be listed counts as placed, since
+ * what it holds is unknown.
+ */
+async function packageFolderState(
+   target: string,
+): Promise<"missing" | "empty" | "placed"> {
+   const stat = await fs.promises.lstat(target).catch(() => undefined);
+   if (!stat) return "missing";
+   if (!stat.isDirectory()) return "placed";
+   return fs.promises.readdir(target).then(
+      (entries) => (entries.length === 0 ? "empty" : "placed"),
+      () => "placed",
+   );
 }
 
 /** Whether anything, a dangling link included, is at `target`. */
@@ -5385,7 +5460,7 @@ async function refuseCaseVariantStorePackages(
  * Warn, code `store_environment_name_case_variant`, for each pair of
  * environments the store holds whose names differ only in letter case (rows
  * an earlier release wrote from a config pair). Both still restore and serve
- * in 0.29.0; 0.30.0 adds a remedy and refuses the boot.
+ * until 0.31.0 refuses the boot. A remedy ships before that.
  */
 async function warnOnCaseVariantStoreEnvironments(
    repository: ResourceRepository,
@@ -5395,7 +5470,7 @@ async function warnOnCaseVariantStoreEnvironments(
       const variant = caseVariantOf(row.name, seen);
       if (variant !== undefined) {
          logger.warn(
-            `The store holds two environments whose names differ only in letter case, ${variant} and ${row.name}. Both are served, but on a case-insensitive file system they share one directory. Remove or rename one in publisher.config.json and start once with --init, which resets the store, to clear the pair; 0.30.0 refuses to start with it.`,
+            `The store holds two environments whose names differ only in letter case, ${variant} and ${row.name}. Both are served, but on a case-insensitive file system they share one directory. Remove or rename one in publisher.config.json and start once with --init, which resets the store, to clear the pair; 0.31.0 refuses to start with it.`,
             {
                code: "store_environment_name_case_variant",
                environments: [variant, row.name],

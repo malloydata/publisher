@@ -4,9 +4,14 @@
 import type { PackageFetched } from "../package_sources";
 import { recordDeprecatedFindings } from "../../deprecations/deprecation_notes";
 import type { InputVerdict } from "../inputs/refusal";
-import { coverVerdict, ownRefusalOf, refusesAnyNew } from "../inputs/verdict";
+import { decodeCheckState, encodeCheckState } from "../inputs/check_state";
+import {
+   coverVerdict,
+   ownRefusalOf,
+   refusesAnyNew,
+   type InputCheckState,
+} from "../inputs/verdict";
 import { type BindingRecord, recordVerdicts } from "../inputs/binding_record";
-import { recordInputCheckDuration } from "../inputs/inputs_metrics";
 import { settings } from "../../settings";
 import {
    contractForms,
@@ -31,6 +36,9 @@ import {
 } from "../inputs/binding_check";
 import type {
    CapturedVersionContract,
+   LastCompile,
+   ReadOutcome,
+   ResourceRepository,
    StoredVersionContract,
    VersionContractStore,
 } from "../../storage/DatabaseInterface";
@@ -95,10 +103,7 @@ import { logger } from "../../logger";
 import { externalEnv } from "../../settings/external";
 import { errorCodeOf } from "../../error_code";
 import { syncDirectory, writeFileDurably } from "../core/durable_file";
-import {
-   withoutAbsolutePaths,
-   withPackageRelativeErrors,
-} from "../../package_relative_text";
+import { withPackageRelativeErrors } from "../../package_relative_text";
 import { redactLocation, redactSecrets } from "../../redaction";
 import {
    isTransientDatabaseError,
@@ -110,6 +115,7 @@ import {
 } from "../package/transient_retry";
 import {
    mergeConnectionUpdate,
+   toPublicConnection,
    toPublicConnections,
 } from "../connections/connection_public_view";
 import { recordManifestBind } from "../../materialization_metrics";
@@ -127,7 +133,6 @@ import {
 } from "../versions/version_owner";
 import { packageKeyOf, type PackageKey } from "../core/registry_keys";
 import { retireDuckDBFile } from "../duckdb/duckdb_instance_sharing";
-import { withheldFatalText } from "../../duckdb_fatal";
 import {
    assertSafeEnvironmentPath,
    assertSafePackageName,
@@ -177,7 +182,7 @@ import type { RunManifestLoad } from "../materialization/domain/types";
 import { BindingCoordinator } from "./binding/binding_coordinator";
 import { BindingSources } from "./binding/binding_sources";
 import type { KeptTable } from "../materialization/domain/types";
-import type { RegisteredManifest } from "../materialization";
+import type { ConnectionsAt, RegisteredManifest } from "../materialization";
 import { ApiConnection } from "../package/model";
 import {
    destinationOverlaps,
@@ -202,7 +207,7 @@ import {
    ownedDuckDBCallsInFlight,
    ownsUnopenedDuckDBConnection,
 } from "../duckdb/duckdb_hard_close";
-import { Package } from "../package/package";
+import { Package, type InputCheck } from "../package/package";
 import { applyLoadGates } from "../package/package_load_gates";
 import {
    declaredPackageScope,
@@ -222,6 +227,13 @@ import {
    refuseUnderSimulation,
    simulationActive,
 } from "../core/simulation";
+import {
+   callerVisibleMessage,
+   compileFailureOf,
+   type FailedCompile,
+   type UnreadCompile,
+} from "../core/last_compile";
+import { type PackageListEntry, packageListEntryOf } from "./package_list";
 import {
    PackageLifecycle,
    type PackageInfo,
@@ -249,6 +261,7 @@ import {
    backoffAfter,
    type ConfiguredPublishRetry,
 } from "../package/configured_publish_retry";
+import { InputCheckQueue } from "./input_check_queue";
 import {
    type PlanRefreshOutcome,
    PlanRefreshQueue,
@@ -294,6 +307,7 @@ import {
    enterLoadPhase,
    loadCancelledByClient,
    logLoadFailure,
+   outsideAnyLoad,
    outsideLoadSignal,
    packageLoadSignal,
    runExclusiveUnlessAborted,
@@ -309,6 +323,10 @@ import {
 } from "../materialization/domain/serving_line";
 import { assertTestSeam } from "../../test_seam";
 import { canonicalJson, sha256Hex } from "../address/digest";
+import {
+   storedIdentity,
+   UnknownConnectionKeys,
+} from "../address/stored_identity";
 
 /**
  * Sibling dirs under `environmentPath` that keep long downloads off the
@@ -784,6 +802,74 @@ export function changedConnectionNames(
 }
 
 /**
+ * The connections an edit changed so that a stored table's address on them
+ * moves: added, removed, or with another stored identity (its host, database,
+ * project or an attached database's name, say). A rotated credential, a
+ * changed user, timeout or `fingerprint`, and an edit to `setupSQL` alone
+ * move nothing.
+ */
+export function movedConnectionNames(
+   before: readonly ApiConnection[],
+   after: readonly ApiConnection[],
+): Set<string> {
+   const identities = (list: readonly ApiConnection[]) =>
+      new Map(list.map((c) => [c.name ?? "", comparedIdentity(c)]));
+   const previous = identities(before);
+   const next = identities(after);
+   const moved = new Set<string>();
+   for (const name of new Set([...previous.keys(), ...next.keys()])) {
+      if (name && previous.get(name) !== next.get(name)) moved.add(name);
+   }
+   return moved;
+}
+
+/** Nothing to say here: the load logs a key it does not know. */
+const quietUnknownKeys = new UnknownConnectionKeys(() => undefined);
+
+/**
+ * `config`'s stored identity (address/stored_identity.ts), to compare with
+ * another's. One with none of its own is addressed by its driver's digest,
+ * which only a constructed connection gives, so it is compared by what its
+ * configuration says instead: its identity without `setupSQL`, else what the
+ * API shows of it and the connection string no target could be read from.
+ */
+function comparedIdentity(config: ApiConnection): string {
+   const { fingerprint: _f, ...shown } = toPublicConnection(config);
+   const withoutSetup = {
+      ...config,
+      ...(config.duckdbConnection
+         ? {
+              duckdbConnection: {
+                 ...config.duckdbConnection,
+                 setupSQL: undefined,
+              },
+           }
+         : {}),
+      ...(config.databricksConnection
+         ? {
+              databricksConnection: {
+                 ...config.databricksConnection,
+                 setupSQL: undefined,
+              },
+           }
+         : {}),
+   };
+   const located = storedIdentity(config, {
+      unknownKeys: quietUnknownKeys,
+      driverDigest: () =>
+         storedIdentity(withoutSetup, {
+            unknownKeys: quietUnknownKeys,
+            driverDigest: () =>
+               canonicalJson([
+                  { ...shown, withheldFields: undefined },
+                  config.postgresConnection?.connectionString ?? null,
+               ]),
+         }),
+   });
+   return canonicalJson([config.type ?? null, located]);
+}
+
+/**
  * What makes two manifest binds the same bind: the manifest's location, the
  * version it binds, and a SHA-256 of every entry it holds as fetched, both
  * tiers, by source entity id (each entry whole: its table, destination,
@@ -872,6 +958,12 @@ export interface EnvironmentUpdate {
    /** The storage destination list's new state. */
    storageDestinations?: ApiConnection[];
 }
+
+/** What the package lists read and each compile's result writes. */
+type PackageListStore = Pick<
+   ResourceRepository,
+   "listPackageEntries" | "recordPackageCompile" | "recordVersionCompile"
+>;
 
 /** What only the store knows about an environment's row: {@link Environment.bindVersions}. */
 export interface VersionRowHooks {
@@ -997,6 +1089,17 @@ export class Environment {
       ownerExcludesRunStore: (pkg) =>
          !ownerPolicy(this.copyOwner(pkg)).bindingSources.has("run_store"),
       replan: (pkg) => this.replanIfContainersAppeared(pkg, { bind: true }),
+      // A load records its own copy's compile, once it serves.
+      recompiled: async (pkg) => {
+         if (pkg.getVersionId() !== undefined || !this.isLoadedCopy(pkg)) {
+            return;
+         }
+         await this.recordPackageCompile(
+            pkg.getPackageName(),
+            pkg.getLastCompile(),
+            pkg,
+         );
+      },
       simulationActive,
       logError: (message, fields) => logger.error(message, fields),
       strictSourceKinds: externalEnv("NODE_ENV") === "test",
@@ -1033,7 +1136,18 @@ export class Environment {
     * (see {@link connectionsChangedSince}); the newest
     * CONNECTION_CHANGES_KEPT only.
     */
-   private connectionChanges: { generation: number; names: string[] }[] = [];
+   private connectionChanges: {
+      generation: number;
+      names: string[];
+      /** Those whose stored tables' addresses it moved. */
+      moved: string[];
+   }[] = [];
+   /**
+    * The generation of each configured connection's last move, its creation
+    * included, by name; none for one never moved since the start. A deleted
+    * connection's goes with it.
+    */
+   private readonly lastMoves = new Map<string, number>();
    /** The names of the environment's syncs as the store last read them: none before it has. */
    private syncNames: readonly string[] = [];
    /** The schemas landed in each storage destination, under the destination's configuration at the time: a changed destination may be another catalog, so its schemas are landed again. */
@@ -2081,31 +2195,45 @@ export class Environment {
     * not touch a changed connection is left alone; one whose plan is
     * unavailable is re-derived, since its connections are unknown.
     */
-   private refreshBuildPlans(changed: ReadonlySet<string>): void {
+   private refreshBuildPlans(
+      changed: ReadonlySet<string>,
+      moved: ReadonlySet<string> = new Set(),
+   ): void {
       if (changed.size === 0) return;
       this.connectionGeneration++;
       this.connectionChanges.push({
          generation: this.connectionGeneration,
          names: [...changed].sort(),
+         moved: [...moved].sort(),
       });
       if (this.connectionChanges.length > CONNECTION_CHANGES_KEPT) {
          this.connectionChanges.shift();
       }
-      this.connectionsChanged(this.connectionGeneration, changed);
+      const configured = this.connectionNames();
+      for (const name of moved) {
+         if (configured.has(name)) {
+            this.lastMoves.set(name, this.connectionGeneration);
+         } else {
+            this.lastMoves.delete(name);
+         }
+      }
+      this.connectionsChanged(this.connectionGeneration, changed, moved);
    }
 
    /**
     * The connection-change event (docs/design/server-domain.md §3.2): the
     * edit that made `generation` changed `changed`. Each loaded copy whose
-    * plan builds on one is marked stale at once, so readers wait for it, and
-    * queued to re-derive its plan outside its package's lock and install it
-    * under that lock, only while `generation` is still current (see
+    * plan builds on one is marked stale at once, so readers wait for it, its
+    * stored tables on a connection in `moved` unbound, and queued to re-derive
+    * its plan outside its package's lock and install it under that lock, only
+    * while `generation` is still current (see
     * {@link refreshPlanOf}). Takes no lock: the edit calls it holding the
     * connection lock, and nothing here nests the package lock inside it.
     */
    private connectionsChanged(
       generation: number,
       changed: ReadonlySet<string>,
+      moved: ReadonlySet<string>,
    ): void {
       if (generation !== this.connectionGeneration) return;
       const loaded = [
@@ -2114,9 +2242,117 @@ export class Environment {
       ];
       for (const _package of loaded) {
          if (Environment.planUsesAny(_package, changed)) {
-            this.schedulePlanRefresh(_package, changed);
+            this.schedulePlanRefresh(_package, changed, moved);
          }
       }
+      // A version's inputs may resolve to other tables now (docs/inputs.md,
+      // §4, "After a connection edit").
+      for (const [
+         packageName,
+         versionId,
+         loaded,
+      ] of this.versionService?.cache.entries() ?? []) {
+         if (intersects(changed, loaded.checkedConnections())) {
+            this.startInputCheck(packageName, versionId);
+         }
+      }
+   }
+
+   /**
+    * Compile a copy of a package that may come to serve
+    * ({@link copyFindable}), with the generation of the connections it
+    * began at.
+    */
+   private async createCopy(
+      packageName: string,
+      packagePath: string,
+      cleanupOnFailure: boolean,
+      options: Parameters<typeof Package.create>[5],
+   ): Promise<Package> {
+      const generation = this.connectionGeneration;
+      const created = await Package.create(
+         this.environmentName,
+         packageName,
+         packagePath,
+         () => this.malloyConfig.malloyConfig,
+         cleanupOnFailure,
+         options,
+      );
+      this.connectionsKnownTo.set(created, generation);
+      return created;
+   }
+
+   /**
+    * The connection generation each copy was made at, or was last findable
+    * at: the edits after it are ones {@link connectionsChanged} did not tell
+    * the copy of.
+    */
+   private readonly connectionsKnownTo = new WeakMap<Package, number>();
+
+   /**
+    * Every copy a query can come to read becomes findable through here: the
+    * unversioned one as it enters `packages`, a version's as it enters the
+    * version cache. Synchronous with that step. {@link connectionsChanged}
+    * tells only the copies it can find, so a connection edit made while this
+    * one loaded, or waited to be swapped in, is applied to it now, as the
+    * edit would have.
+    */
+   private copyFindable(_package: Package): void {
+      const generation = this.connectionsKnownTo.get(_package);
+      this.connectionsKnownTo.set(_package, this.connectionGeneration);
+      if (generation === undefined) return;
+      this.applyConnectionEditsSince(generation, _package);
+   }
+
+   /** Mark `_package` with what the connection edits after `generation` did. */
+   private applyConnectionEditsSince(
+      generation: number,
+      _package: Package,
+   ): void {
+      if (this.connectionGeneration === generation) return;
+      const changed = this.connectionsChangedSince(generation);
+      if (!Environment.planUsesAny(_package, changed)) return;
+      const moved = this.connectionsChangedSince(generation, "moved");
+      const all = _package.materialization().plan.connectionNames() ?? [];
+      this.schedulePlanRefresh(_package, changed ?? all, moved ?? all);
+   }
+
+   /** The connections as they are now, for {@link connectionsMovedSince}. */
+   public connectionsNow(): ConnectionsAt {
+      return {
+         generation: this.connectionGeneration,
+         names: this.connectionNames(),
+      };
+   }
+
+   private connectionNames(): Set<string> {
+      return new Set(this.apiConnections.flatMap((c) => c.name ?? []));
+   }
+
+   /**
+    * Whether an edit after `start` pointed a connection `pkg` builds from
+    * elsewhere, or deleted it (created again since or not). Exact however
+    * many edits landed, unlike {@link connectionsChangedSince}.
+    */
+   public connectionsMovedSince(start: ConnectionsAt, pkg: Package): boolean {
+      const now = this.connectionNames();
+      const moved = new Set([
+         ...[...start.names].filter((name) => !now.has(name)),
+         ...[...this.lastMoves]
+            .filter(([, at]) => at > start.generation)
+            .map(([name]) => name),
+      ]);
+      if (moved.size === 0) return false;
+      return (
+         Environment.planUsesAny(pkg, moved) ||
+         pkg
+            .getExtractPlan()
+            .some(
+               (extract) =>
+                  moved.has(extract.originConnection) ||
+                  moved.has(extract.connection),
+            )
+      );
    }
 
    /**
@@ -2128,6 +2364,7 @@ export class Environment {
     */
    private connectionsChangedSince(
       generation: number,
+      which: "names" | "moved" = "names",
    ): Set<string> | undefined {
       if (generation >= this.connectionGeneration) return new Set();
       const since = this.connectionChanges.filter(
@@ -2136,7 +2373,7 @@ export class Environment {
       if (since.length < this.connectionGeneration - generation) {
          return undefined;
       }
-      return new Set(since.flatMap((c) => c.names));
+      return new Set(since.flatMap((c) => c[which]));
    }
 
    /** Whether `_package`'s plan builds on a connection in `changed` (undefined: any). */
@@ -2152,16 +2389,18 @@ export class Environment {
    }
 
    /**
-    * Mark `_package`'s plan stale at once, so readers wait for it, and queue
-    * its re-derivation (see {@link PlanRefreshQueue}).
+    * Mark `_package`'s plan stale at once, so readers wait for it, unbind its
+    * stored tables on `movedConnections`, and queue its re-derivation (see
+    * {@link PlanRefreshQueue}).
     */
    private schedulePlanRefresh(
       _package: Package,
       changedConnections: Iterable<string>,
+      movedConnections: Iterable<string>,
    ): void {
       if (this.planRefreshes.isClosed()) return;
       const changed = [...changedConnections];
-      _package.markBuildPlanStale(changed);
+      _package.markBuildPlanStale(changed, movedConnections);
       this.planRefreshes.enqueue(_package, changed);
    }
 
@@ -2524,6 +2763,37 @@ export class Environment {
    }
 
    /**
+    * Every package of this environment as the package lists answer it, by
+    * name: the stored record alone, whatever is in memory, a package that does
+    * not compile included. Empty for an environment with no row.
+    */
+   public async packageEntries(): Promise<PackageListEntry[]> {
+      return (await this.packageRecords()).map(({ entry }) => entry);
+   }
+
+   /**
+    * {@link packageEntries}, each with whether the package ever published: one
+    * that never did has nothing to serve.
+    */
+   public async packageRecords(): Promise<
+      { entry: PackageListEntry; neverPublished: boolean }[]
+   > {
+      const environmentId = this.boundEnvironmentId;
+      if (environmentId === null || !this.packageLists) return [];
+      // So an entry read after a load or a bind answered says what it left.
+      await Promise.all(this.failureDrops);
+      const records = await this.packageLists.listPackageEntries(environmentId);
+      return records.map((record) => ({
+         entry: packageListEntryOf(
+            this.environmentName,
+            record,
+            this.isLive(record.name),
+         ),
+         neverPublished: record.neverPublished,
+      }));
+   }
+
+   /**
     * Load every registered package that is not resident, as the boot does
     * for the packages the database holds. A failed load is recorded against
     * its package (see `recordLoadError`), never thrown.
@@ -2794,6 +3064,7 @@ export class Environment {
             loaded: loaded !== undefined,
             archived: row.archived,
             status: this.describePackageStatus(packageName, row.versionId),
+            ...this.contentHashField(row, loaded),
             ...this.notLoadedFields(row, loaded !== undefined),
             ...loaded?.getOperationalFields(),
             ...servingVerdicts(loaded),
@@ -2845,7 +3116,6 @@ export class Environment {
       const tracking = this.loadsInFlight.track(packageName, tracked, scope);
       return tracking.then((result) => {
          if (this.connectionGeneration !== generation) {
-            const changed = this.connectionsChangedSince(generation);
             const loaded = [
                ...(result instanceof Package ? [result] : []),
                ...[this.resident(packageName)],
@@ -2854,12 +3124,12 @@ export class Environment {
                   .map(([, , version]) => version),
             ];
             for (const _package of new Set(loaded)) {
-               if (_package && Environment.planUsesAny(_package, changed)) {
-                  this.schedulePlanRefresh(
+               if (_package) {
+                  // Those before it became findable were applied then.
+                  const known = this.connectionsKnownTo.get(_package) ?? 0;
+                  this.applyConnectionEditsSince(
+                     Math.max(generation, known),
                      _package,
-                     changed ??
-                        _package.materialization().plan.connectionNames() ??
-                        [],
                   );
                }
             }
@@ -2990,6 +3260,7 @@ export class Environment {
          recheck &&
          recheck.running === undefined &&
          recheck.previous === undefined &&
+         recheck.again === undefined &&
          recheck.byQuery === undefined
       ) {
          slot.inputs.recheck = undefined;
@@ -4565,7 +4836,7 @@ export class Environment {
    /**
     * A loaded package's metadata as a response carries it. For a published
     * version that adds the package's current `latestVersion` (it moves, so it
-    * is read now, not at load) and the version's own serving status, and the
+    * is read now, not at load) and the copy's `contentHash`, and the
     * description is the package's own when a request set one (the version's
     * publisher.json description otherwise).
     */
@@ -4582,6 +4853,7 @@ export class Environment {
          ...metadata,
          ...(description !== null ? { description } : {}),
          latestVersion: await this.versionService.latestOf(packageName),
+         ...this.contentHashField(undefined, pkg),
       };
    }
 
@@ -4676,6 +4948,7 @@ export class Environment {
             archived: row.archived,
             loaded: loaded !== undefined,
             status: this.describePackageStatus(row.packageName, row.versionId),
+            ...this.contentHashField(row, loaded),
             ...this.appliedGenerationField(row.packageName, row.versionId),
             ...this.notLoadedFields(row, loaded !== undefined),
          });
@@ -4951,6 +5224,7 @@ export class Environment {
             archived: row.archived,
             loaded: loaded !== undefined,
             status: this.describePackageStatus(row.packageName, row.versionId),
+            ...this.contentHashField(row, loaded),
             ...this.appliedGenerationField(row.packageName, row.versionId),
             ...this.notLoadedFields(row, loaded !== undefined),
          });
@@ -4986,6 +5260,7 @@ export class Environment {
                archived: false,
                loaded: true,
                status: this.describePackageStatus(packageName, versionId),
+               ...this.contentHashField(undefined, loaded),
                ...this.appliedGenerationField(packageName, versionId),
             });
             entries.set(packageName, list);
@@ -5084,6 +5359,7 @@ export class Environment {
          return this.versionService;
       }
       this.boundEnvironmentId = environmentId;
+      this.packageLists = registry;
       this.contractStore = hooks.contracts;
       this.versionHooks = hooks;
       if (this.versionService) {
@@ -5116,6 +5392,7 @@ export class Environment {
                         options?.contractLocation,
                         options?.accepted === true,
                         options?.aheadOfBind === true,
+                        options?.registered === true,
                      ),
                   { versionId: version.versionId },
                );
@@ -5273,6 +5550,17 @@ export class Environment {
                loaded.getInputContract() !== undefined &&
                loaded.getLoadedContractLocation() === undefined,
             capturedContractOf: (loaded) => this.capturedContractOf(loaded),
+            lastCompileOf: (loaded) => {
+               const compile = loaded.getLastCompile();
+               return loaded.compiledAgainstContract() &&
+                  compile?.result !== "unread"
+                  ? compile
+                  : undefined;
+            },
+            compileFailureOf: (error) =>
+               error instanceof Error
+                  ? this.failedVersionCompiles.get(error)
+                  : undefined,
             discardVersionContract: async (packageName, versionId) => {
                const store = this.contractStore;
                if (!store) return;
@@ -5366,6 +5654,7 @@ export class Environment {
             },
             recordsChanged: (packageName) =>
                this.refreshStatusVersions(packageName),
+            versionFindable: (loaded) => this.copyFindable(loaded),
             onVersionCached: (_packageName, _versionId, loaded) => {
                const earlier = this.failuresBeforeLoad.get(loaded);
                this.failuresBeforeLoad.delete(loaded);
@@ -5373,12 +5662,15 @@ export class Environment {
                // Served from here: its binds mark it as any copy's do.
                this.copiesAheadOfBind.delete(loaded);
             },
+            onVersionSettled: (packageName, _versionId, loaded) =>
+               this.dropEarlierFailure(packageName, loaded),
             latestMoved: async (packageName, versionId) => {
                await this.latestMovedHook?.(packageName, versionId);
             },
             onVersionLoaded: (packageName, loaded, isLatest) => {
                this.transition(packageName, { type: "versionServing" });
                this.reconcileRefusedRecheck(packageName, loaded);
+               this.checkInputsOnceServed(packageName, loaded);
                locks.detach(() =>
                   this.settleSharedBindings(packageName, loaded),
                );
@@ -5396,6 +5688,8 @@ export class Environment {
    }
 
    private boundEnvironmentId: string | null = null;
+   /** The rows the package lists read, and each compile's result writes. */
+   private packageLists: PackageListStore | undefined;
    /** The store's hooks for the bound row ({@link bindVersions}). */
    private versionHooks: VersionRowHooks | undefined;
    /** Where this server keeps its versions' input contracts; none without a store. */
@@ -5428,18 +5722,196 @@ export class Environment {
          : undefined;
    }
 
+   /** The content each version's copy was loaded for: what its check is stored for. */
+   private readonly contentOf = new WeakMap<Package, string>();
+
+   /** The background checks, by package and version: a connection edit starts one per loaded version. */
+   private readonly inputCheckQueue = new InputCheckQueue(
+      BACKGROUND_CHECK_LIMITS,
+   );
+
+   /**
+    * `loaded`, a version's copy, now serves: check its inputs in the
+    * background, or keep what a check found already.
+    */
+   private checkInputsOnceServed(packageName: string, loaded: Package): void {
+      const versionId = loaded.getVersionId();
+      if (versionId === undefined) return;
+      if (loaded.inputsAreChecked()) {
+         locks.detach(() =>
+            this.keepInputCheck(packageName, versionId, loaded),
+         );
+      } else {
+         this.startInputCheck(packageName, versionId);
+      }
+   }
+
+   /**
+    * Check the inputs of the copy served of a version in the background
+    * (docs/inputs.md, §4): after a load, a bind or a connection edit. One
+    * already running covers it, by checking again.
+    */
+   private startInputCheck(packageName: string, versionId: string): void {
+      if (this.closed) return;
+      const recheck = this.peekSlot(packageName, versionId)?.inputs.recheck;
+      if (recheck?.running) {
+         recheck.again = true;
+         return;
+      }
+      const served = () =>
+         this.versionService?.cache.peek(packageName, versionId);
+      const add = async () =>
+         this.inputCheckQueue.add(JSON.stringify([packageName, versionId]), {
+            connections: () => {
+               // Each package's sandbox is its own, so it is no shared limit.
+               const names = new Set(served()?.checkedConnections());
+               names.delete(PACKAGE_SANDBOX_CONNECTION);
+               return names;
+            },
+            run: async () => {
+               if (this.closed || !served()) return;
+               try {
+                  await this.recheckVersion(
+                     packageName,
+                     versionId,
+                     "background",
+                  );
+               } catch (error) {
+                  if (error instanceof StaleRecheckError || this.closed) return;
+                  logger.warn(
+                     "A background check of a version's inputs failed",
+                     { packageName, versionId, code: errorCodeOf(error) },
+                  );
+                  // Nobody waits for it, so the timer runs it again.
+                  const copy = served();
+                  copy?.noteInputCheckFailed();
+                  if (copy) this.reconcileRefusedRecheck(packageName, copy);
+               }
+            },
+         });
+      locks.detach(() => outsideAnyLoad(add));
+   }
+
+   /**
+    * What `version`'s last check found: the copy served of it, else the
+    * check the store could not take, else this server's store. A store that
+    * cannot be read has none, and the load starts from the verdicts in
+    * memory.
+    */
+   private async lastInputCheck(
+      packageName: string,
+      version: { versionId: string; contentHash?: string },
+   ): Promise<InputCheckState | undefined> {
+      const { versionId, contentHash } = version;
+      if (contentHash === undefined) return undefined;
+      const served = this.versionService?.cache.peek(packageName, versionId);
+      if (served && this.contentOf.get(served) === contentHash) {
+         const held = served.inputCheckState();
+         if (held) return held;
+      }
+      const unsaved = this.peekSlot(packageName, versionId)?.inputs
+         .unsavedCheck;
+      if (unsaved?.contentHash === contentHash) return unsaved.state;
+      const environmentId = this.boundEnvironmentId;
+      if (!this.contractStore || environmentId === null) return undefined;
+      try {
+         const stored = await this.contractStore.getVersionInputChecks(
+            environmentId,
+            packageName,
+            versionId,
+         );
+         return stored?.contentHash === contentHash
+            ? decodeCheckState(stored.checkState)
+            : undefined;
+      } catch (error) {
+         logger.warn("Could not read a version's last input check", {
+            packageName,
+            versionId,
+            code: errorCodeOf(error),
+         });
+         return undefined;
+      }
+   }
+
+   /**
+    * Keep what `loaded`'s last check found, for the version's next load. A
+    * failed write is logged, and that load starts from the check held in
+    * memory: the store still has the one before.
+    */
+   private async keepInputCheck(
+      packageName: string,
+      versionId: string,
+      loaded: Package,
+   ): Promise<void> {
+      const environmentId = this.boundEnvironmentId;
+      const contentHash = this.contentOf.get(loaded);
+      const state = loaded.inputCheckState();
+      if (
+         this.closed ||
+         !this.contractStore ||
+         environmentId === null ||
+         contentHash === undefined ||
+         !state
+      ) {
+         return;
+      }
+      // Read before the store until the write is in.
+      const unsavedCheck = { contentHash, state };
+      this.stateSlot(packageName, versionId).inputs.unsavedCheck = unsavedCheck;
+      try {
+         await this.contractStore.putVersionInputChecks(
+            environmentId,
+            packageName,
+            versionId,
+            { contentHash, checkState: encodeCheckState(state) },
+         );
+         const slot = this.peekSlot(packageName, versionId);
+         if (slot?.inputs.unsavedCheck === unsavedCheck) {
+            slot.inputs.unsavedCheck = undefined;
+         }
+         this.settleSlots(packageName);
+      } catch (error) {
+         logger.warn("Could not keep a version's input check", {
+            packageName,
+            versionId,
+            code: errorCodeOf(error),
+         });
+      }
+   }
+
+   /** Keep `loaded`'s verdicts past an eviction, for the same content. */
+   private keepVerdicts(
+      packageName: string,
+      versionId: string,
+      loaded: Package,
+   ): void {
+      const verdicts = loaded.getInputVerdicts();
+      const slot = verdicts
+         ? this.stateSlot(packageName, versionId)
+         : this.peekSlot(packageName, versionId);
+      if (!slot) return;
+      slot.inputs.lastVerdicts = verdicts
+         ? { contentHash: this.contentOf.get(loaded), verdicts }
+         : undefined;
+   }
+
    /**
     * Check a published version's inputs again (docs/inputs.md, §4, "On a
-    * re-check"): its copy is loaded again against its contract, which reads
-    * every input fresh, and takes the place of the one served. A handle whose
-    * check does not finish keeps its verdict; one that passes after a
-    * refusal is healed. Under the package's lock and then the version's, as a
-    * reload is. Returns the copy now served.
+    * re-check"), and its extracts' origins: read fresh, holding no lock and
+    * compiling no model, then installed on the copy served in one step. A
+    * handle whose check does not finish keeps its verdict; one that passes
+    * after a refusal is healed. A version not loaded is loaded first, and so
+    * is one whose copy no check settles ({@link recheckNeedsLoad}), under
+    * the package's lock and then the version's, as a reload is. Returns the
+    * copy now served. One runs at a time per version: a caller that waits for
+    * the answer gets one read after it asked, so while one runs it shares the
+    * next with any other such caller; the rest join the one running. Once
+    * the environment closes, whoever waits is refused with 404.
     */
    public recheckVersion(
       packageName: string,
       versionId: string,
-      trigger: "route" | "query" | "handles" | "timer" | "sweep",
+      trigger: RecheckTrigger,
       /**
        * The copy a timed re-check (`timer` or `sweep`) was scheduled for: if it is no longer the
        * one served once the locks are held, the re-check loads nothing and
@@ -5447,52 +5919,234 @@ export class Environment {
        */
       scheduledFor?: Package,
    ): Promise<Package> {
-      // One re-check of a version at a time: a second joins it.
-      const running = this.peekSlot(packageName, versionId)?.inputs.recheck
-         ?.running;
+      const recheck = this.peekSlot(packageName, versionId)?.inputs.recheck;
+      const running = recheck?.running;
       if (running) {
          if (scheduledFor !== undefined) return running;
+         if (AWAITED_TRIGGERS.has(trigger)) {
+            const next = () =>
+               this.recheckVersion(packageName, versionId, trigger);
+            recheck.next ??= running
+               .then(
+                  () => undefined,
+                  () => undefined,
+               )
+               .then(next);
+            return recheck.next;
+         }
          // A timed re-check it joined may find its copy gone and check
          // nothing: that is no answer to this caller, which then runs its
          // own (or joins the one started since).
-         return running.catch((error: unknown) => {
-            if (!(error instanceof StaleRecheckError)) throw error;
-            return this.recheckVersion(packageName, versionId, trigger);
-         });
+         const background = recheck.background === true;
+         return running.then(
+            // Nor is a background one, of a copy only a load settles.
+            (now) =>
+               background && this.recheckNeedsLoad(now, trigger)
+                  ? this.recheckVersion(packageName, versionId, trigger)
+                  : now,
+            (error: unknown) => {
+               if (!(error instanceof StaleRecheckError)) throw error;
+               return this.recheckVersion(packageName, versionId, trigger);
+            },
+         );
       }
-      const started = this.recheckVersionOnce(
-         packageName,
-         versionId,
-         trigger,
-         scheduledFor,
+      // Outside its caller's load: others share it, and its timer outlives it.
+      const started = outsideAnyLoad(() =>
+         this.recheckVersionOnce(packageName, versionId, trigger, scheduledFor),
       );
       const slot = this.stateSlot(packageName, versionId);
-      slot.inputs.recheck = { ...slot.inputs.recheck, running: started };
+      slot.inputs.recheck = {
+         ...slot.inputs.recheck,
+         running: started,
+         background: trigger === "background" ? true : undefined,
+         again: undefined,
+         next: undefined,
+      };
       const done = () => {
          const recheck = slot.inputs.recheck;
          if (recheck?.running !== started) return;
          recheck.running = undefined;
+         recheck.background = undefined;
+         const again = recheck.again === true;
+         recheck.again = undefined;
+         const next = recheck.next;
+         recheck.next = undefined;
          this.dropEmptyRecheck(slot);
+         this.settleSlots(packageName);
+         if (!again) return;
+         // The next one reads after what asked again; if it fails, a
+         // background one still does.
+         const start = () => this.startInputCheck(packageName, versionId);
+         if (next) next.catch(start);
+         else start();
       };
       void started.then(done, done);
       return started;
    }
 
+   /** 404 once closed: a check has no connections left to read. */
+   private assertOpenForChecks(): void {
+      if (!this.closed) return;
+      throw new EnvironmentNotFoundError(
+         `Environment ${this.environmentName} not found: it is closed`,
+      );
+   }
+
    private async recheckVersionOnce(
       packageName: string,
       versionId: string,
-      trigger: "route" | "query" | "handles" | "timer" | "sweep",
+      trigger: RecheckTrigger,
       scheduledFor?: Package,
    ): Promise<Package> {
+      this.assertOpenForChecks();
       const versions = this.versionService;
       if (!versions) {
          throw new BadRequestError(
             `Package ${packageName} has no published versions to check.`,
          );
       }
-      const started = performance.now();
       const before = versions.cache.peek(packageName, versionId);
-      const loaded = await this.withPackageLock(packageName, () =>
+      const verdictsBefore = before?.getInputVerdicts();
+      if (scheduledFor && before !== scheduledFor) {
+         throw new StaleRecheckError(packageName, versionId);
+      }
+      let loaded = before;
+      if (!loaded || this.recheckNeedsLoad(loaded, trigger)) {
+         loaded = await this.reloadForRecheck(
+            versions,
+            packageName,
+            versionId,
+            trigger,
+            scheduledFor,
+         );
+      }
+      if (loaded === before || !loaded.inputsAreChecked()) {
+         loaded = await this.checkServedInputs(
+            packageName,
+            versionId,
+            loaded,
+            trigger === "query" ? "query" : "load",
+         );
+      }
+      // A re-check that could not read all it checks backs the query trigger
+      // off, so a query failing for the whole of an incident does not reload
+      // the version every minute, as does a query-started re-check that
+      // refuses nothing the copy it replaced did not: the warehouse's
+      // rejection was not an input's drift (a typo, a type mistake, a table
+      // no input holds), and the next such query would reload the version
+      // for nothing again. One that completes and refuses something new, or
+      // any other trigger's that completes, resets it.
+      if (
+         (trigger === "query" &&
+            !refusesAnyNew(verdictsBefore, loaded.getInputVerdicts())) ||
+         loaded
+            .getInputFindings()
+            .some((f) => f.code === "load-check-incomplete")
+      ) {
+         const slot = this.stateSlot(packageName, versionId);
+         slot.inputs.queryRecheck = {
+            ...slot.inputs.queryRecheck,
+            interval: Math.min(
+               (slot.inputs.queryRecheck?.interval ??
+                  QUERY_RECHECK_INTERVAL_MS) * 2,
+               REFUSED_RECHECK_MAX_MS,
+            ),
+         };
+      } else {
+         const slot = this.peekSlot(packageName, versionId);
+         const queryRecheck = slot?.inputs.queryRecheck;
+         if (slot && queryRecheck) {
+            queryRecheck.interval = undefined;
+            if (queryRecheck.at === undefined)
+               slot.inputs.queryRecheck = undefined;
+         }
+      }
+      logger.info("Re-checked a published version's inputs", {
+         packageName,
+         versionId,
+         trigger,
+         refusedInputs: loaded.refusedInputCount(),
+      });
+      return loaded;
+   }
+
+   /**
+    * Whether a re-check loads the copy again first: it compiled inputs live,
+    * or left out what only a load reads (`Package.checkNeedsLoad`), or its
+    * contract could not be read. A background check never does: it follows a
+    * load, which would follow it.
+    */
+   private recheckNeedsLoad(loaded: Package, trigger: RecheckTrigger): boolean {
+      return (
+         trigger !== "background" &&
+         (loaded.checkNeedsLoad() ||
+            loaded.bindingFacts.storeUnread ||
+            holdsIncompleteUpstreamCheck(loaded))
+      );
+   }
+
+   /**
+    * Read what `first`'s inputs hold now and install it on the copy served.
+    * What was read for a copy, models or connections replaced meanwhile is
+    * dropped and read again, so a stale answer never decides.
+    */
+   private async checkServedInputs(
+      packageName: string,
+      versionId: string,
+      first: Package,
+      phase: "load" | "query",
+   ): Promise<Package> {
+      const served = () =>
+         this.versionService?.cache.peek(packageName, versionId);
+      let copy = first;
+      let check: InputCheck;
+      for (;;) {
+         const generation = this.connectionGeneration;
+         check = await copy.readInputCheck();
+         // Closing: its connections are going, so what it read says nothing.
+         this.assertOpenForChecks();
+         const now = served();
+         if (now && now !== copy) {
+            copy = now;
+            continue;
+         }
+         const changed = this.connectionsChangedSince(generation);
+         if (!changed || intersects(changed, copy.checkedConnections())) {
+            continue;
+         }
+         if (copy.applyInputCheck(check, new Date(), phase, "recheck")) break;
+      }
+      // What asked for another check until here is covered by this one.
+      const recheck = this.peekSlot(packageName, versionId)?.inputs.recheck;
+      if (recheck) recheck.again = undefined;
+      // A host's refusal stands over the server's own check.
+      this.reapplyHostRefusals(
+         packageName,
+         { versionId, contentHash: this.contentOf.get(copy) },
+         copy,
+      );
+      if (served() === copy) {
+         this.keepVerdicts(packageName, versionId, copy);
+         // A refusal or heal in place starts or stops its timer.
+         this.reconcileRefusedRecheck(packageName, copy);
+         await this.keepInputCheck(packageName, versionId, copy);
+      }
+      // The build plan and `/status` say what each extract's origin holds.
+      if (check.extracts && check.extracts !== "unread") {
+         await copy.refreshExtracts();
+      }
+      return copy;
+   }
+
+   /** Load a version's copy again for a re-check, or for the first time. */
+   private reloadForRecheck(
+      versions: VersionService<Package>,
+      packageName: string,
+      versionId: string,
+      trigger: RecheckTrigger,
+      scheduledFor: Package | undefined,
+   ): Promise<Package> {
+      return this.withPackageLock(packageName, () =>
          versions.withVersionLockForWrite(packageName, versionId, async () => {
             const resident = versions.cache.peek(packageName, versionId);
             // A timed re-check whose copy unloaded, or was replaced, while
@@ -5574,50 +6228,6 @@ export class Environment {
             }
          }),
       );
-      recordInputCheckDuration("recheck", (performance.now() - started) / 1000);
-      // A re-check that could not read all it checks backs the query trigger
-      // off, so a query failing for the whole of an incident does not reload
-      // the version every minute, as does a query-started re-check that
-      // refuses nothing the copy it replaced did not: the warehouse's
-      // rejection was not an input's drift (a typo, a type mistake, a table
-      // no input holds), and the next such query would reload the version
-      // for nothing again. One that completes and refuses something new, or
-      // any other trigger's that completes, resets it.
-      if (
-         (trigger === "query" &&
-            !refusesAnyNew(
-               before?.getInputVerdicts(),
-               loaded.getInputVerdicts(),
-            )) ||
-         loaded
-            .getInputFindings()
-            .some((f) => f.code === "load-check-incomplete")
-      ) {
-         const slot = this.stateSlot(packageName, versionId);
-         slot.inputs.queryRecheck = {
-            ...slot.inputs.queryRecheck,
-            interval: Math.min(
-               (slot.inputs.queryRecheck?.interval ??
-                  QUERY_RECHECK_INTERVAL_MS) * 2,
-               REFUSED_RECHECK_MAX_MS,
-            ),
-         };
-      } else {
-         const slot = this.peekSlot(packageName, versionId);
-         const queryRecheck = slot?.inputs.queryRecheck;
-         if (slot && queryRecheck) {
-            queryRecheck.interval = undefined;
-            if (queryRecheck.at === undefined)
-               slot.inputs.queryRecheck = undefined;
-         }
-      }
-      logger.info("Re-checked a published version's inputs", {
-         packageName,
-         versionId,
-         trigger,
-         refusedInputs: loaded.refusedInputCount(),
-      });
-      return loaded;
    }
 
    /**
@@ -5677,6 +6287,7 @@ export class Environment {
    private needsTimedRecheck(loaded: Package): boolean {
       return (
          holdsTableRefusal(loaded) ||
+         loaded.inputCheckUnfinished() ||
          loaded.bindingFacts.storeUnread ||
          holdsIncompleteUpstreamCheck(loaded)
       );
@@ -5773,8 +6384,9 @@ export class Environment {
    /**
     * Re-check `loaded`, a version's copy now served, on a timer while it
     * holds a refusal a missing table made, so the version
-    * heals with no host action once the table is back, or while it loaded
-    * unchecked because the contract store could not be read. Backed off: each
+    * heals with no host action once the table is back, or while its last
+    * check did not finish, or it loaded unchecked because the contract store
+    * could not be read. Backed off: each
     * re-check that finds it still refused doubles the wait, up to
     * {@link REFUSED_RECHECK_MAX_MS}. A copy with no such refusal stops it,
     * unless the opt-in sweep is on ({@link recheckSweepMs}): then it is
@@ -5821,7 +6433,7 @@ export class Environment {
               this.refusedRecheckMaxMs,
            );
       const copy = new WeakRef(loaded);
-      const timer = setTimeout(() => {
+      const due = () => {
          const served = copy.deref();
          // The version unloaded, or another copy took its place (which
          // schedules its own): nothing to re-check here.
@@ -5866,10 +6478,15 @@ export class Environment {
                // even if its served notice (which waits on reading
                // `latest`) never comes.
                if (
-                  now !== served &&
-                  this.versionService?.cache.peek(packageName, versionId) ===
-                     now
+                  this.versionService?.cache.peek(packageName, versionId) !==
+                  now
                ) {
+                  return;
+               }
+               if (now === served) {
+                  // Checked in place: still refused, it waits longer.
+                  this.scheduleRefusedRecheck(packageName, now);
+               } else {
                   this.reconcileRefusedRecheck(packageName, now);
                }
             },
@@ -5878,7 +6495,7 @@ export class Environment {
          void running.catch((error) => {
             // The copy it was scheduled for left service before the
             // re-check reached it: nothing to re-check.
-            if (error instanceof StaleRecheckError) return;
+            if (error instanceof StaleRecheckError || this.closed) return;
             logger.warn(
                sweep
                   ? "A sweep's re-check of a version's inputs failed"
@@ -5896,7 +6513,9 @@ export class Environment {
                this.scheduleRefusedRecheck(packageName, served);
             }
          });
-      }, delay);
+      };
+      // Not in the scope of the check or load that sets it, which may be cut.
+      const timer = outsideAnyLoad(() => setTimeout(due, delay));
       timer.unref?.();
       slot.inputs.refusedRecheck = { copy, attempt, timer, sweep };
    }
@@ -5965,7 +6584,28 @@ export class Environment {
       );
    }
 
-   /** A `/status` version entry's `appliedGeneration`, when one is applied. */
+   /**
+    * A version's `contentHash`, for its `/status` entry and its status read:
+    * the loaded copy's own (`contentOf`), never its row's, since a version
+    * deleted and published again can have a row for other content than the
+    * copy still in memory; the row's when no copy is loaded. Nothing for a
+    * loaded copy whose hash was not recorded: a guess would hide that case.
+    */
+   private contentHashField(
+      row: { contentHash: string } | undefined,
+      loaded: Package | undefined,
+   ): { contentHash?: string } {
+      const contentHash = loaded
+         ? this.contentHashOf(loaded)
+         : row?.contentHash;
+      return contentHash === undefined ? {} : { contentHash };
+   }
+
+   /** The `contentHash` a loaded version's copy was loaded from; undefined for a package without versions. */
+   public contentHashOf(loaded: Package): string | undefined {
+      return this.contentOf.get(loaded);
+   }
+
    /**
     * Why a published version is not loaded, for its `/status` entry and its
     * status read; nothing while it is. `archived`, which never loads, first;
@@ -6015,6 +6655,7 @@ export class Environment {
       }
    }
 
+   /** A `/status` version entry's `appliedGeneration`, when one is applied. */
    private appliedGenerationField(
       packageName: string,
       versionId: string,
@@ -6980,7 +7621,9 @@ export class Environment {
             return {
                load: {
                   contract,
-                  ...(skipped.length > 0 ? { skippedInputs: skipped } : {}),
+                  ...(skipped.length > 0
+                     ? { skippedInputs: skipped }
+                     : { completes: true }),
                },
             };
          } catch (error) {
@@ -7100,7 +7743,12 @@ export class Environment {
             return;
          }
          const contract = loaded.getInputContract();
-         if (!contract || !loaded.capturedInputContract()) return;
+         if (
+            !contract ||
+            !(loaded.capturedInputContract() || loaded.completedInputContract())
+         ) {
+            return;
+         }
          await store.putCapturedVersionContract(
             environmentId,
             packageName,
@@ -7145,6 +7793,8 @@ export class Environment {
       accepted = false,
       /** Loaded before a bind's lock: its manifest bind adopts nothing. */
       aheadOfBind = false,
+      /** Loaded from its row: its inputs are checked once it serves. */
+      registered = false,
    ): Promise<Package> {
       // A failed load names the version's files package-relative, as a
       // failed reload does, never this server's version folder.
@@ -7154,6 +7804,7 @@ export class Environment {
             version,
             contractLocation,
          );
+         const lastCheck = await this.lastInputCheck(packageName, version);
          // Read the manifest while the version compiles, and compile it
          // once: its models hydrate over the database entries, so the bind
          // below binds them without the reload a bind after a plain load
@@ -7211,26 +7862,34 @@ export class Environment {
             const startedUnder = this.peekSlot(packageName, version.versionId)
                ?.inputs.appliedGeneration;
             const ownerUnder = ownerOf();
-            const compiled = await this.compileVersionCopy(
+            const compiled = await this.recordingVersionCompile(
                packageName,
-               versionPath,
                version,
-               refreshSchemas,
-               {
-                  ...inputs.load,
-                  // An accepted version with no copy serving here (or a new
-                  // one a non-strict placement names) refuses a file that
-                  // does not compile, with its importers, and serves the
-                  // rest. A strict publish's load fails (docs/inputs.md, §5,
-                  // decided item 27).
-                  ...(accepted ? { refuseFailedModels: true } : {}),
-                  ...(this.peekSlot(packageName, version.versionId)?.inputs
-                     .recheck?.byQuery
-                     ? { phase: "query" as const }
-                     : {}),
-               },
-               manifest,
-               stored,
+               (onCompiled) =>
+                  this.compileVersionCopy(
+                     packageName,
+                     versionPath,
+                     version,
+                     refreshSchemas,
+                     {
+                        ...inputs.load,
+                        ...(registered ? { check: "later" as const } : {}),
+                        ...(lastCheck ? { lastCheck } : {}),
+                        // An accepted version with no copy serving here (or a new
+                        // one a non-strict placement names) refuses a file that
+                        // does not compile, with its importers, and serves the
+                        // rest. A strict publish's load fails (docs/inputs.md, §5,
+                        // decided item 27).
+                        ...(accepted ? { refuseFailedModels: true } : {}),
+                        ...(this.peekSlot(packageName, version.versionId)
+                           ?.inputs.recheck?.byQuery
+                           ? { phase: "query" as const }
+                           : {}),
+                        onCompiled,
+                     },
+                     manifest,
+                     stored,
+                  ),
             );
             const slot = this.stateSlot(packageName, version.versionId);
             const ownerChanged = ownerOf() !== ownerUnder;
@@ -7275,6 +7934,9 @@ export class Environment {
                },
             );
          }
+         if (version.contentHash !== undefined) {
+            this.contentOf.set(loaded, version.contentHash);
+         }
          loaded.setLoadedContractLocation(inputs.location);
          loaded.setFetchedRef(version.sourceLocation, version.gitRef ?? null);
          // A record passed over for this version, still standing: reported
@@ -7293,23 +7955,11 @@ export class Environment {
          this.reapplyHostRefusals(packageName, version, loaded);
          // Kept past an eviction, for the next load's check that does not
          // finish.
-         const keepVerdicts = (
-            verdicts: ReadonlyMap<string, InputVerdict> | undefined,
-         ) => {
-            const slot = verdicts
-               ? this.stateSlot(packageName, version.versionId)
-               : this.peekSlot(packageName, version.versionId);
-            if (slot) {
-               slot.inputs.lastVerdicts = verdicts
-                  ? { contentHash: version.contentHash, verdicts }
-                  : undefined;
-            }
-         };
-         keepVerdicts(loaded.getInputVerdicts());
-         // A manifest bind checks the copy's inputs again: what it reached is
-         // kept too, while this copy is the one served.
-         loaded.setInputVerdictsListener(() => {
-            // A host's refusal stands over the bind's check too.
+         this.keepVerdicts(packageName, version.versionId, loaded);
+         // A manifest bind installed new models, whose inputs are checked
+         // while this copy is the one served.
+         loaded.setInputReadsListener(() => {
+            // A host's refusal stands over what they start from too.
             this.reapplyHostRefusals(packageName, version, loaded);
             if (
                this.versionService?.cache.peek(
@@ -7317,9 +7967,7 @@ export class Environment {
                   version.versionId,
                ) === loaded
             ) {
-               keepVerdicts(loaded.getInputVerdicts());
-               // A refusal or heal in place starts or stops its timer.
-               this.reconcileRefusedRecheck(packageName, loaded);
+               this.startInputCheck(packageName, version.versionId);
             }
          });
          // A query the warehouse rejects (a column or table gone) checks the
@@ -7389,6 +8037,186 @@ export class Environment {
       });
    }
 
+   /**
+    * A version's failed compiles, by the error each threw, for a first publish
+    * to keep (VersionHost.compileFailureOf): an error thrown outside the
+    * compile, such as one that refuses the request, is not here.
+    */
+   private readonly failedVersionCompiles = new WeakMap<
+      Error,
+      FailedCompile | UnreadCompile
+   >();
+
+   /**
+    * `compile`, its result written to the version's row, when it compiled
+    * against the version's contract alone. Of any other, only whether it could
+    * read everything is written; one that compiled every file also takes away
+    * a failure recorded before, once its copy serves
+    * ({@link dropEarlierFailure}). A version being published has no row yet:
+    * its commit writes the result with it.
+    */
+   private async recordingVersionCompile(
+      packageName: string,
+      version: { versionId: string; contentHash?: string },
+      compile: (
+         onCompiled: (fromContract: boolean) => void,
+      ) => Promise<Package>,
+   ): Promise<Package> {
+      // Unset while nothing was compiled, which leaves the row as it is.
+      let fromContract: boolean | undefined;
+      try {
+         const compiled = await compile((alone) => {
+            fromContract = alone;
+         });
+         const ended = compiled.getLastCompile();
+         const live =
+            ended !== undefined &&
+            ended.result !== "unread" &&
+            !compiled.compiledAgainstContract();
+         await this.recordVersionCompile(
+            packageName,
+            version,
+            live
+               ? {
+                    result: "read",
+                    finishedAt: ended.finishedAt,
+                    compiled: false,
+                 }
+               : ended,
+         );
+         if (live && ended.result === "succeeded") {
+            this.compiledLive.set(compiled, {
+               version,
+               finishedAt: ended.finishedAt,
+            });
+         }
+         return compiled;
+      } catch (error) {
+         const failed = loadCancelledByClient()
+            ? undefined
+            : compileFailureOf(error);
+         if (failed && error instanceof Error) {
+            this.failedVersionCompiles.set(error, failed);
+            await this.recordVersionCompile(
+               packageName,
+               version,
+               fromContract || failed.result === "unread"
+                  ? failed
+                  : fromContract === false
+                    ? {
+                         result: "read",
+                         finishedAt: failed.finishedAt,
+                         compiled: false,
+                      }
+                    : undefined,
+            );
+         }
+         throw error;
+      }
+   }
+
+   /** Copies that compiled every file, though not from their version's contract. */
+   private readonly compiledLive = new WeakMap<
+      Package,
+      {
+         version: { versionId: string; contentHash?: string };
+         finishedAt: Date;
+      }
+   >();
+   /** Writes of {@link dropEarlierFailure} under way: a list waits for them. */
+   private readonly failureDrops = new Set<Promise<void>>();
+
+   /**
+    * `served` serves its version: when it compiled every file live, a failure
+    * recorded before is no longer so. Not written as it compiles, since a copy
+    * a refused bind loaded never serves and says nothing of the one that does.
+    */
+   private dropEarlierFailure(packageName: string, served: Package): void {
+      const live = this.compiledLive.get(served);
+      if (!live) return;
+      this.compiledLive.delete(served);
+      const drop = this.recordVersionCompile(packageName, live.version, {
+         result: "read",
+         finishedAt: live.finishedAt,
+         compiled: true,
+      });
+      this.failureDrops.add(drop);
+      void drop.then(() => this.failureDrops.delete(drop));
+   }
+
+   /** Never throws: a result that cannot be written is logged, and the next compile writes its own. */
+   private async recordVersionCompile(
+      packageName: string,
+      version: { versionId: string; contentHash?: string },
+      compile: LastCompile | ReadOutcome | undefined,
+   ): Promise<void> {
+      const environmentId = this.boundEnvironmentId;
+      const { versionId, contentHash } = version;
+      if (!compile || environmentId === null || contentHash === undefined) {
+         return;
+      }
+      try {
+         await this.packageLists!.recordVersionCompile(
+            environmentId,
+            packageName,
+            { versionId, contentHash },
+            compile,
+         );
+      } catch (error) {
+         logger.warn("Could not record how a version's compile ended", {
+            environmentName: this.environmentName,
+            packageName,
+            versionId,
+            code: errorCodeOf(error),
+            error: errMessage(error),
+         });
+      }
+   }
+
+   /**
+    * Record how a compile of a package with no version ended, with what its
+    * list entry names. The caller holds the package's lock, so a delete never
+    * finds the row written back. Never throws, as {@link recordVersionCompile}.
+    */
+   private async recordPackageCompile(
+      packageName: string,
+      compile: LastCompile | UnreadCompile | undefined,
+      loaded?: Package,
+      /** Where a failed install came from. */
+      installedFrom?: string | null,
+   ): Promise<void> {
+      const environmentId = this.boundEnvironmentId;
+      if (!compile || environmentId === null) return;
+      const metadata = loaded?.getPackageMetadata();
+      const location =
+         installedFrom ??
+         metadata?.location ??
+         this.liveRoots.get(packageName) ??
+         this.configuredLocations.get(packageName);
+      try {
+         await this.packageLists!.recordPackageCompile(
+            environmentId,
+            packageName,
+            compile,
+            {
+               ...(location
+                  ? { location: redactLocation(location, { recorded: true }) }
+                  : {}),
+               ...(metadata?.description
+                  ? { description: metadata.description }
+                  : {}),
+            },
+         );
+      } catch (error) {
+         logger.warn("Could not record how a package's compile ended", {
+            environmentName: this.environmentName,
+            packageName,
+            code: errorCodeOf(error),
+            error: errMessage(error),
+         });
+      }
+   }
+
    /** One compile of a published version's copy, for {@link loadVersionPackage}. */
    private compileVersionCopy(
       packageName: string,
@@ -7403,50 +8231,43 @@ export class Environment {
       manifest: Promise<FetchedManifest> | undefined,
       stored: Promise<readonly ManifestEntry[]> | undefined,
    ): Promise<Package> {
-      return Package.create(
-         this.environmentName,
-         packageName,
-         versionPath,
-         () => this.malloyConfig.malloyConfig,
-         false,
-         {
-            versionId: version.versionId,
-            extracts: {
-               ...this.extractEnvironment(),
-               ...(manifest
-                  ? {
-                       entriesAtLoad: manifest.then(
-                          (fetched) => extractEntriesOf(fetched.extractEntries),
-                          () => [],
-                       ),
-                    }
-                  : stored
-                    ? { entriesAtLoad: stored }
-                    : {}),
-            },
-            database: manifest?.then(
-               (fetched) => fetched.tableNameManifest,
-               () => undefined,
-            ),
-            ...(refreshSchemas ? { refreshSchemas } : {}),
-            inputs: {
-               ...inputs,
-               // What its stored tables' addresses fold for its files.
-               ...((files) => (files ? { versionFiles: files } : {}))(
-                  decodeVersionFiles(version.fileManifest),
-               ),
-               // A check that does not finish keeps the verdicts of the
-               // copy this load replaces.
-               previousVerdicts:
-                  this.versionService?.cache
-                     .peek(packageName, version.versionId)
-                     ?.getInputVerdicts() ??
-                  this.peekSlot(packageName, version.versionId)?.inputs.recheck
-                     ?.previous?.verdicts ??
-                  this.lastVerdictsFor(packageName, version),
-            },
+      return this.createCopy(packageName, versionPath, false, {
+         versionId: version.versionId,
+         extracts: {
+            ...this.extractEnvironment(),
+            ...(manifest
+               ? {
+                    entriesAtLoad: manifest.then(
+                       (fetched) => extractEntriesOf(fetched.extractEntries),
+                       () => [],
+                    ),
+                 }
+               : stored
+                 ? { entriesAtLoad: stored }
+                 : {}),
          },
-      );
+         database: manifest?.then(
+            (fetched) => fetched.tableNameManifest,
+            () => undefined,
+         ),
+         ...(refreshSchemas ? { refreshSchemas } : {}),
+         inputs: {
+            ...inputs,
+            // What its stored tables' addresses fold for its files.
+            ...((files) => (files ? { versionFiles: files } : {}))(
+               decodeVersionFiles(version.fileManifest),
+            ),
+            // A check that does not finish keeps the verdicts of the
+            // copy this load replaces.
+            previousVerdicts:
+               this.versionService?.cache
+                  .peek(packageName, version.versionId)
+                  ?.getInputVerdicts() ??
+               this.peekSlot(packageName, version.versionId)?.inputs.recheck
+                  ?.previous?.verdicts ??
+               this.lastVerdictsFor(packageName, version),
+         },
+      });
    }
 
    /**
@@ -8539,11 +9360,9 @@ export class Environment {
             const _package = await withPackageRelativeErrors(
                packagePath,
                async () => {
-                  const created = await Package.create(
-                     this.environmentName,
+                  const created = await this.createCopy(
                      packageName,
                      packagePath,
-                     () => this.malloyConfig.malloyConfig,
                      false,
                      {
                         extracts: {
@@ -8567,6 +9386,11 @@ export class Environment {
                },
             );
             logger.debug(`Successfully loaded package ${packageName}`);
+            await this.recordPackageCompile(
+               packageName,
+               _package.getLastCompile(),
+               _package,
+            );
 
             return _package;
          } catch (error) {
@@ -8594,6 +9418,7 @@ export class Environment {
                   this.transition(packageName, { type: "restored" });
                   throw error;
                }
+               await this.recordPackageCompileFailure(packageName, error);
                const message = redactSecrets(errMessage(error));
                // A reload that only ran out of time found nothing wrong with
                // the files: reported, but it refuses no build, unless an
@@ -8615,10 +9440,26 @@ export class Environment {
                this.dropResident(packageName);
                this.transition(packageName, { type: "unregister" });
                this.noteFirstLoadFailure(packageName, error);
+               await this.recordPackageCompileFailure(packageName, error);
             }
             throw error;
          }
       });
+   }
+
+   /** {@link recordPackageCompile} for a load that threw. */
+   private async recordPackageCompileFailure(
+      packageName: string,
+      error: unknown,
+      installedFrom?: string | null,
+   ): Promise<void> {
+      if (loadCancelledByClient()) return;
+      await this.recordPackageCompile(
+         packageName,
+         compileFailureOf(error),
+         undefined,
+         installedFrom,
+      );
    }
 
    /**
@@ -8722,6 +9563,7 @@ export class Environment {
          }
       }
       this.packages.set(packageKeyOf(packageName), pkg);
+      this.copyFindable(pkg);
       // Its bind's changes to the retry record, held until it was accepted.
       const bindRecord = this.deferredBindRecords.get(pkg) ?? [];
       this.deferredBindRecords.delete(pkg);
@@ -8852,11 +9694,9 @@ export class Environment {
       return this.trackPackageLoad(packageName, async () => {
          this.transition(packageName, { type: "beginLoad" });
          try {
-            const addedPackage = await Package.create(
-               this.environmentName,
+            const addedPackage = await this.createCopy(
                packageName,
                packagePath,
-               () => this.malloyConfig.malloyConfig,
                false,
                {
                   extracts: this.extractEnvironment(),
@@ -8876,9 +9716,15 @@ export class Environment {
             await this.commitLoadedPackage(packageName, addedPackage, {
                bindServeState: false,
             });
+            await this.recordPackageCompile(
+               packageName,
+               addedPackage.getLastCompile(),
+               addedPackage,
+            );
          } catch (error) {
             logLoadFailure("Error adding package", { error });
             this.transition(packageName, { type: "unregister" });
+            await this.recordPackageCompileFailure(packageName, error);
             throw error;
          }
          return this.resident(packageName);
@@ -9119,11 +9965,9 @@ export class Environment {
          inputs?: PackageLoadInputs;
       },
    ): Promise<Package> {
-      const pkg = await Package.create(
-         this.environmentName,
+      const pkg = await this.createCopy(
          packageName,
          treePath,
-         () => this.malloyConfig.malloyConfig,
          // Freshly staged, so a failed load's half-built tree is ours to
          // remove.
          true,
@@ -9416,6 +10260,11 @@ export class Environment {
          });
          // The package it would have replaced keeps serving, its stored
          // tables within their bound (docs/inputs.md, §5).
+         await this.recordPackageCompileFailure(
+            packageName,
+            err,
+            options.update?.location,
+         );
          throw err;
       }
 
@@ -9464,6 +10313,11 @@ export class Environment {
             );
          }
       }
+      await this.recordPackageCompile(
+         packageName,
+         newPackage.getLastCompile(),
+         newPackage,
+      );
 
       return newPackage;
    }
@@ -11366,6 +12220,12 @@ export class Environment {
          await _package.relintReports();
       }
 
+      // Its list entry names the description this may have changed.
+      await this.recordPackageCompile(
+         packageName,
+         _package.getLastCompile(),
+         _package,
+      );
       return _package.getPackageMetadata();
    }
 
@@ -11382,9 +12242,17 @@ export class Environment {
     * or the database) before it is loaded: it is listed, not serving, and its
     * first request loads it (listing never loads).
     */
-   public registerConfiguredPackage(packageName: string): void {
+   public registerConfiguredPackage(
+      packageName: string,
+      /** Where it was placed from, when the caller knows: what its list entry names. */
+      location?: string,
+   ): void {
+      if (location) this.configuredLocations.set(packageName, location);
       this.transition(packageName, { type: "configure" });
    }
+
+   /** See {@link registerConfiguredPackage}. */
+   private readonly configuredLocations = new Map<string, string>();
 
    /**
     * Package copies held in memory whose sandbox a lookup has built but whose
@@ -12374,6 +13242,16 @@ export class Environment {
                         })
                         .catch(() => {});
                   }
+                  if (!retiredPath) {
+                     // The empty folder of a configured package whose first
+                     // publish failed: left, the next boot would publish the
+                     // package again (#3092). Before the rows, so a delete
+                     // stopped between the two does not leave it. One with
+                     // files is kept.
+                     await new VersionStore(
+                        this.environmentPath,
+                     ).removeEmptyPackageFolder(packageName);
+                  }
                   // Not loaded, and no versions: its rows go under the lock too,
                   // so a first versioned publish cannot land between.
                   await options.removeRecords?.();
@@ -12594,8 +13472,21 @@ export class Environment {
       this.warnOnDestinationOverlap();
       this.forgetUnlandedPairs();
       if (previousMalloyConfig !== malloyConfig) {
+         const moved = movedConnectionNames(
+            previousConnections,
+            this.apiConnections,
+         );
+         // A host that kept its fingerprint over an edit that moves addresses
+         // still has the plan derived again.
          this.refreshBuildPlans(
-            changedConnectionNames(previousConnections, this.apiConnections),
+            new Set([
+               ...changedConnectionNames(
+                  previousConnections,
+                  this.apiConnections,
+               ),
+               ...moved,
+            ]),
+            moved,
          );
       }
       // Deliberately leaves connectionsAuthoritative alone: ConnectionService
@@ -12707,6 +13598,9 @@ export class Environment {
       // settles, and closed with the rest below.
       for (const node of this.packageNodes.allNodes()) {
          for (const slot of node.versionSlots()) {
+            // Kept for a next load, which there is none of.
+            slot.inputs.lastVerdicts = undefined;
+            slot.inputs.unsavedCheck = undefined;
             for (const copy of slot.copies.retired.splice(0)) {
                this.retireConnectionGeneration(
                   `package ${node.name} version ${slot.versionId}`,
@@ -12765,7 +13659,9 @@ export class Environment {
             name,
             type,
          })),
-         packages: await this.listPackages(options),
+         packages: options.operational
+            ? await this.listPackages(options)
+            : await this.packageEntries(),
       };
    }
 
@@ -12927,11 +13823,6 @@ function callerVisibleFindings(
    };
 }
 
-/** `text` naming no server path, with DuckDB's INTERNAL or FATAL text withheld. */
-function callerVisibleMessage(text: string): string {
-   return withoutAbsolutePaths(withheldFatalText(text) ?? text);
-}
-
 /** The finding codes of a stored table a host's bound manifest does not bind. */
 const BIND_ENTRY_CODES: ReadonlySet<string> = new Set([
    "load-table-entry-missing",
@@ -12961,13 +13852,15 @@ function heldUnbound(
 /**
  * The finding codes of a refusal the timed re-check retries: a table the
  * database said was missing, or a contract column it no longer has or has
- * retyped, which a later read can find back. Not `load-table-unreadable` or
+ * retyped, which a later read can find back; the types a `.sql()` reads can
+ * come back too. Not `load-table-unreadable` or
  * an extract the binder refused, which a reload does not change.
  */
 const TABLE_REFUSAL_CODES = new Set([
    "load-table-missing",
    "load-type-field-missing",
    "load-type-field-mismatch",
+   "load-sql-refused",
 ]);
 
 /**
@@ -12986,6 +13879,35 @@ export function holdsTableRefusal(
          return true;
       }
    }
+   return false;
+}
+
+/** What asked for a version's inputs to be checked again. */
+type RecheckTrigger =
+   | "background"
+   | "handles"
+   | "query"
+   | "reload"
+   | "route"
+   | "sweep"
+   | "timer";
+
+/** What waits for a re-check's answer, which must be read after it asked. */
+const AWAITED_TRIGGERS: ReadonlySet<RecheckTrigger> = new Set([
+   "handles",
+   "reload",
+   "route",
+]);
+
+/** The most background checks at once, per environment and per connection of it. */
+const BACKGROUND_CHECK_LIMITS = {
+   total: 4,
+   perConnection: 2,
+   overdueMs: 30_000,
+};
+
+function intersects(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+   for (const name of a) if (b.has(name)) return true;
    return false;
 }
 

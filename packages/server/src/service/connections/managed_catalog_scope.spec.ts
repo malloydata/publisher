@@ -274,4 +274,24 @@ describe("managed catalog scope", () => {
       const replaced = scrubCatalogSuggestions(frozen) as Error;
       expect(replaced.message).not.toContain("materialized");
    });
+
+   it.each([
+      [
+         "with the blanks before it, across one line break",
+         "a \t\n \tDid you mean b?\nc",
+         "a\nc",
+      ],
+      ["but no second line break", "a\n\nDid you mean b?", "a\n"],
+      ["each one", "a Did you mean b?\nDid you mean c?\nd", "a\nd"],
+      ["one to a line", "a Did you mean b? Did you mean c?", "a"],
+      ["nothing else", "a \n Did you meant", "a \n Did you meant"],
+   ])("drops a suggestion: %s", (_label, message, kept) => {
+      expect(withoutCatalogSuggestions(message)).toBe(kept);
+   });
+
+   it("reads a long message in linear time", () => {
+      const start = performance.now();
+      withoutCatalogSuggestions(" ".repeat(20_000));
+      expect(performance.now() - start).toBeLessThan(5_000);
+   });
 });

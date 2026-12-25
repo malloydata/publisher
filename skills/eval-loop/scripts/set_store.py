@@ -72,7 +72,7 @@ GOLDEN_COLUMNS = {"needsReviewBecause": "needs_review_because", "verifiedBy": "v
 # are columns.
 CASE_SKIP = {"golden", "goldenRevision", "caseRevision", "goldenSha", "caseSha"}
 # The derivation record's fields that have a column of their own, or are the
-# golden's own queries. The rest (truthRows, verifyRows) is `record_json`.
+# golden's own queries. The rest (truthRows, verifyRows, confirmation) is `record_json`.
 RECORD_SKIP = {"qid", "truthQuery", "verifyQuery", "agreement", "derivedAt", "truthPackage"}
 CASE_STATES = ("selected", "retired")
 # The golden statuses and the split rule are Golden's and Collect's
@@ -195,8 +195,7 @@ def rows_from_set(set_dir: pathlib.Path, target: str, wf: str, at: str,
         if keep is not None and c.get("qid") not in keep:
             continue
         out["case"].append(case_row(c, target, wf, at))
-        rec_path = ledger.gold_record(set_dir, c["qid"])
-        rec = json.loads(rec_path.read_text()) if rec_path.is_file() else None
+        rec = ledger.read_gold_record(set_dir, c["qid"])
         g = golden_row(c, rec, target, wf, at, (statuses or {}).get(c["qid"]), (because or {}).get(c["qid"]))
         if g:
             out["golden"].append(g)
@@ -246,8 +245,7 @@ def set_behind(set_dir: pathlib.Path, target: str, stored: dict[str, list[dict]]
         file_rows["case"].setdefault(c["qid"], case_row(c, target, "", ""))
     for c in cases:
         st = (c.get("golden") or {}).get("status") if isinstance(c.get("golden"), dict) else None
-        rec_path = ledger.gold_record(set_dir, c["qid"])
-        rec = json.loads(rec_path.read_text()) if rec_path.is_file() else None
+        rec = ledger.read_gold_record(set_dir, c["qid"])
         # A pulled set carries a reviewed golden's effective status (`invalid`),
         # which is never stored: that row is compared by its goldenSha stamp.
         # No status at all is golden_row's own default, as storage wrote it.

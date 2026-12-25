@@ -88,6 +88,7 @@ import {
   isTransient,
   TransientError,
 } from "./required-checks.mjs";
+import { isMacJob, neverStarted, runJobs } from "./unavailable-macs.mjs";
 import { fromCheckRun, fromStatus, newestByName } from "./watch-ci.mjs";
 
 /** Minutes from the culprit being named in which a fix-forward PR may land, before the revert. */
@@ -154,7 +155,9 @@ export const PATH_FILTERED_WORKFLOWS = [
  * that passed with that job skipped (cross-platform-nightly on a merge that is
  * not sensitive) says nothing about the suite: no verdict.
  */
-const SUITE_JOB = { "cross-platform-nightly.yml": "Cross Platform Tests" };
+export const SUITE_JOB = {
+  "cross-platform-nightly.yml": "Cross Platform Tests",
+};
 
 /** Minutes merges stay held (`held`) before the watcher opens an issue. */
 export const HELD_POST_MINUTES = 60;
@@ -238,23 +241,9 @@ export function withFirstFailure(runs) {
  * entries"). CodeQL's default setup runs on a PR with the event `dynamic`, on
  * the PR's ref.
  */
-const isPullRequestRun = (r) =>
+export const isPullRequestRun = (r) =>
   String(r.event ?? "").startsWith("pull_request") ||
   String(r.branch ?? "").startsWith("refs/pull/");
-
-/**
- * Whether a job never got a machine: cancelled with no runner and no step run.
- * One cancelled while running has both. GitHub's "was not acquired by Runner"
- * annotation is not used: a re-run's job can lack it (run 51180342479).
- */
-const neverStarted = (j) =>
-  j.conclusion === "cancelled" &&
-  !j.runner_id &&
-  Array.isArray(j.steps) &&
-  j.steps.length === 0;
-
-const isMacJob = (j) =>
-  (j.labels ?? []).some((l) => /^macos\b/i.test(String(l)));
 
 /**
  * Whether a run's platform roll-up failed only for want of Mac machines, from
@@ -299,30 +288,7 @@ export function jobResults(jobs) {
 
 /** Reads a branch's first-parent commits, a commit's checks and its files. */
 export function branchApi(gh = defaultGh) {
-  // The jobs of every attempt of a run. GitHub reports a job it stopped at its
-  // time limit as cancelled, told apart by an annotation: a hang is a failure.
-  const timedOut = (j) =>
-    j.conclusion === "cancelled" &&
-    !!j.runner_id &&
-    lines(
-      gh([
-        "api",
-        "--paginate",
-        `repos/{owner}/{repo}/check-runs/${j.id}/annotations?per_page=100`,
-        "--jq",
-        ".[].message | tojson",
-      ]),
-    ).some((m) => m.includes("exceeded the maximum execution time"));
-  const jobsOf = (run) =>
-    lines(
-      gh([
-        "api",
-        "--paginate",
-        `repos/{owner}/{repo}/actions/runs/${run}/jobs?filter=all&per_page=100`,
-        "--jq",
-        ".jobs[] | {id, name, status, conclusion, run_attempt, runner_id, labels, steps, html_url, started_at, completed_at} | tojson",
-      ]),
-    ).map((j) => (timedOut(j) ? { ...j, conclusion: "timed_out" } : j));
+  const jobsOf = (run) => runJobs(run, gh);
   // macsNeverStarted for a run. Jobs that cannot be read leave its failure
   // standing.
   const onlyMacsMissing = (run) => {
@@ -335,6 +301,7 @@ export function branchApi(gh = defaultGh) {
     }
   };
   return {
+    jobs: jobsOf,
     // The commits list is date-ordered over every parent, so a sync merge
     // of many main commits can push the first-parent line past a page: read
     // pages until the line reaches `depth`, or the history ends.
@@ -365,7 +332,9 @@ export function branchApi(gh = defaultGh) {
         `${branch}: the first-parent line did not fit in ${maxPages} pages of commits`,
       );
     },
-    // Every check on the commit but those of a pull request's runs, left out
+    // Every check on the commit, of every attempt (by default GitHub leaves out
+    // the ones a re-run replaced, so a red run being re-run would show no
+    // failure), but those of a pull request's runs, left out
     // before the newest of each name is taken, so a PR's pass never hides a
     // push run's failure. A check with no workflow run (an App's) counts. A
     // platform roll-up that failed only for want of Mac machines reads as
@@ -376,7 +345,7 @@ export function branchApi(gh = defaultGh) {
         gh([
           "api",
           "--paginate",
-          `repos/{owner}/{repo}/commits/${sha}/check-runs?per_page=100`,
+          `repos/{owner}/{repo}/commits/${sha}/check-runs?filter=all&per_page=100`,
           "--jq",
           ".check_runs[] | tojson",
         ]),

@@ -104,7 +104,7 @@ failures", where "None." is the point).
 
 <coverage N of M; entity recall N%; then the cascade block the run printed>
 
-## Search targets          <-- only when the set has golden `searchTargets`
+## Search targets          <-- only when a retrieval replay ran (the eval-loop skill's `reference/retrieval-replay.md`)
 
 ## Model failures
 
@@ -141,9 +141,9 @@ What coverage, recall, `never asked` and `not retrieved` mean is in eval-answer
 SKILL.md, step 4. What the writer must do:
 
 - **Coverage first.** Without it a pass rate cannot tell a bad model from an
-  unanswerable set. The run measures it unless given `--no-coverage`; if it is
-  missing, write `unmeasured`, never leave the row out, and list it under "Eval
-  failures".
+  unanswerable set. A run does not measure it: `check_coverage.py` does
+  (eval-answer skill, "Coverage"). If nobody ran it, write `unmeasured`, never
+  leave the row out, and list it under "Eval failures".
 - **Paste the cascade block the run printed** (`cascade_lines()` in
   `run_baseline.py`). Do not re-derive it. Every step is over all N cases, never
   over the survivors of the step above, and the passes include
@@ -219,9 +219,9 @@ command, so nothing is skipped silently:
 
 | If the run shows | Then the next step is |
 |---|---|
-| `coverage: unmeasured` | re-run without `--no-coverage`; until then the score cannot tell a model gap from a bad answer |
-| `goldenCheck: skipped`, or no `truthPackage` | build one with `init_truth_package.py`; until then the goldens certify themselves |
-| any golden still `provisional` | derive it and run `verify_goldens.py --promote` |
+| `coverage: unmeasured` | run `check_coverage.py` on the set; until then the score cannot tell a model gap from a bad answer |
+| `goldenCheck: skipped`, or no `truthPackage` | build one with `init_truth_package.py` where raw data exists; until then nothing checks the model's own definitions |
+| any golden still `provisional` | run `verify_goldens.py --set <set> --promote` |
 | a stale entity name warning | fix `expectedEntities` (here only, not as a section) |
 | a passing case with recall below 1.0 | check whether `required` over-specifies one path |
 | a golden search target never asked, or asked as the wrong type, on several cases | an `agent-skill` finding for `malloy-phrase-detection` |

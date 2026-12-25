@@ -12,6 +12,10 @@ for stored tables and [`docs/extracts.md`](../../../../../docs/extracts.md)
 for extracts. This file is the domain model of record and the map of the
 subdirectories.
 
+This module owns the bindings of stored tables and extracts: it alone decides
+whether a table still serves a source, and unbinds one that cannot. The rule
+is [`docs/design/bindings.md`](../../../../../docs/design/bindings.md).
+
 An author's positive `#@ persist` is retired: it fails the publish and the
 load as `persist-retired`, naming the `#(materialize)` line to write.
 `storage=` on a source or a rollup fails the load as `storage-retired`
@@ -251,6 +255,7 @@ setting (H6): the shell reads each once and passes it down.
 | `simulated_columns.ts`       | The columns, collations and contract a simulated table is predicted to hold                                                                                                                                         | `simulated_build.ts`, `simulation_facts.ts`                                                                    |
 | `simulation_facts.ts`        | What simulation states of each table it predicts, and its predicted key checks                                                                                                                                      | `simulated_build.ts`, `binding_lifecycle.ts`, `index.ts`                                                       |
 | `stored_column_types.ts`     | A stored column's type against the type Malloy declares, both directions. A shared leaf (R8)                                                                                                                        | `run/`, `serve/`, `plan/materialize_compile.ts`, `serve_verdicts.ts`, `simulated_columns.ts`                   |
+| `ducklake_column_types.ts`   | The type a DuckLake table stores for an untyped NULL and a UTC nanosecond timestamp, as DuckDB 1.5 stored them, and the SELECT that casts to it                                                                     | `run/` (builds, extracts, the DuckDB origin read), `index.ts`                                                  |
 | `subselect.ts`               | `FROM (<select>) AS <alias>`, safe for any SELECT a build produces                                                                                                                                                  | `run/` (origin reads, builds, `warehouse_sql.ts`), `index.ts`, `simulation_facts.ts`, `stored_column_types.ts` |
 | `sqlserver_subselect.ts`     | SQL Server's subselect: a `WITH` hoisted, its final statement one more CTE, since T-SQL refuses a `WITH` in a derived table                                                                                         | `subselect.ts`                                                                                                 |
 

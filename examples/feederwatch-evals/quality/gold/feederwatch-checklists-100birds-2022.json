@@ -17,5 +17,116 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-09",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:32:16Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "c52873b4db2a1983",
+  "query": "run: checklists -> { where: season = 2022 and birds_on_checklist > 100\n  aggregate: checklist_count }\n-> { select: `value` is `checklist_count` }",
+  "costUsd": 0.26307319999999995,
+  "verdict": "confirmed",
+  "why": "The model has one row per checklist and sums valid birds on each one. Rebuilding the count from observations gives the same 10,561 checklists strictly over 100 birds in season 2022 (2022-11-01 to 2023-04-29), with no duplicate species rows, null counts or repeated checklist ids.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: checklists -> { where: season = 2022; aggregate: n is count(), ids is count(checklist_id), birds is birds_on_checklist.sum(), d0 is observation_date.min(), d1 is observation_date.max() }",
+    "shows": "Season 2022 has 249,604 checklist rows and 249,604 distinct checklist ids, dated 2022-11-01 to 2023-04-29, so no checklist is counted twice.",
+    "rows": [
+     {
+      "n": 249604,
+      "ids": 249604,
+      "birds": 9974339,
+      "d0": "2022-11-01T00:00:00.000Z",
+      "d1": "2023-04-29T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2022; group_by: checklist_id; aggregate: b is bird_count.sum() } -> { aggregate: over100 is count() { where: b > 100 }, exactly100 is count() { where: b = 100 }, n is count(), birds is b.sum(), nullb is count() { where: b is null }, maxb is b.max() }",
+    "shows": "Summing bird counts per checklist directly from observations gives 10,561 over 100, with 365 at exactly 100 correctly left out, no null totals and a maximum of 2,114.",
+    "rows": [
+     {
+      "over100": 10561,
+      "exactly100": 365,
+      "n": 249604,
+      "birds": 9974339,
+      "nullb": 0,
+      "maxb": 2114
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2022; group_by: checklist_id, species_code; aggregate: n is count(), mx is bird_count.max() } -> { group_by: checklist_id; aggregate: b is mx.sum(), extra is n.sum() - count() } -> { aggregate: over100_dedup is count() { where: b > 100 }, extra_rows is extra.sum() }",
+    "shows": "No species appears twice on a checklist (0 extra rows), so neither duplicates nor joins inflate the totals, and the count stays 10,561.",
+    "rows": [
+     {
+      "over100_dedup": 10561,
+      "extra_rows": 0
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { group_by: season, season_label; aggregate: r is count(), checklist_count, d0 is observation_date.min(), d1 is observation_date.max(), nullcount is count() { where: bird_count is null } }",
+    "shows": "Season 2022 is labelled 2022-23, covers the expected dates and has no null bird counts.",
+    "rows": [
+     {
+      "season": 2020,
+      "season_label": "2020-21",
+      "r": 2940981,
+      "checklist_count": 253167,
+      "d0": "2020-11-07T00:00:00.000Z",
+      "d1": "2021-04-30T00:00:00.000Z",
+      "nullcount": 0
+     },
+     {
+      "season": 2022,
+      "season_label": "2022-23",
+      "r": 2842952,
+      "checklist_count": 249604,
+      "d0": "2022-11-01T00:00:00.000Z",
+      "d1": "2023-04-29T00:00:00.000Z",
+      "nullcount": 0
+     },
+     {
+      "season": 2021,
+      "season_label": "2021-22",
+      "r": 2635275,
+      "checklist_count": 234659,
+      "d0": "2021-11-12T00:00:00.000Z",
+      "d1": "2022-10-31T00:00:00.000Z",
+      "nullcount": 0
+     },
+     {
+      "season": 2023,
+      "season_label": "2023-24",
+      "r": 2566366,
+      "checklist_count": 233750,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z",
+      "nullcount": 0
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: checklists -> { where: season = 2022; group_by: site_id, observation_date; aggregate: c is count(), over is count() { where: birds_on_checklist > 100 }, lo is birds_on_checklist.min(), hi is birds_on_checklist.max() } -> { aggregate: over_total is over.sum(), site_dates_over is count() { where: over > 0 }, both_over is count() { where: over > 1 }, same_total_pairs is count() { where: c > 1 and lo = hi } }",
+    "shows": "The 10,561 checklists cover 10,559 distinct site-dates, so sites with two checklists on the same date barely affect the count.",
+    "rows": [
+     {
+      "over_total": 10561,
+      "site_dates_over": 10559,
+      "both_over": 2,
+      "same_total_pairs": 35
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

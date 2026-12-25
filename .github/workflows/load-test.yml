@@ -1,16 +1,19 @@
 # Copyright (c) Credible Data Inc.
 # SPDX-License-Identifier: MIT
 
-# The fleet load test (docs/load-test.md): the tenants, scale and churn
-# scenarios of packages/server/k6-tests/perf/fleet.ts, or the old-versus-new
+# The fleet load test (docs/load-test.md): the scenarios of
+# packages/server/k6-tests/perf/fleet.ts, or the old-versus-new
 # comparison (compare.ts), against this ref's build. The results directory,
 # report.md and m0.json included, is uploaded as an artifact.
 #
 # - workflow_dispatch, to run it by hand, and workflow_call, which is how
 #   nightly.yml's `load-test` and `soak` jobs run it. Neither of those runs on
-#   the nightly schedule yet: each waits on a decision about the runner it
-#   needs (#2903 step 3, #1897), and turning one on is its repository variable
-#   (see nightly.yml), not a change here.
+#   the nightly schedule until its repository variable is set (see nightly.yml).
+#
+# It runs on Credible's donated on-demand runners (CONTEXT.md), never GitHub's
+# hosted ones, which the whole organization shares: a run holds its machine for
+# hours. There is no fallback, and the machine is used again after the job, so
+# the last step takes away what the run made.
 
 name: load-test
 
@@ -40,7 +43,7 @@ on:
   workflow_dispatch:
     inputs:
       scenarios:
-        description: "tenants, scale, churn, a comma list, or all"
+        description: "tenants, scale, churn (all: those three), duckdb, storage, or a comma list"
         required: false
         default: "all"
       size:
@@ -48,7 +51,7 @@ on:
         required: false
         default: "smoke"
       compare:
-        description: "A released version to compare scale and tenants against (empty: no comparison)"
+        description: "A released version to compare against (empty: no comparison; all: scale and tenants)"
         required: false
         default: ""
       store_postgres:
@@ -79,7 +82,7 @@ concurrency:
 jobs:
   load-test:
     name: load test (${{ inputs.scenarios }}, ${{ inputs.size }})
-    runs-on: ubuntu-latest
+    runs-on: credible-ubuntu-24.04-ondemand
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
@@ -96,14 +99,6 @@ jobs:
         with:
           node-version: 24
 
-      - name: Cache Bun dependencies
-        uses: actions/cache@v4
-        with:
-          path: ~/.bun/install/cache
-          key: ${{ runner.os }}-bun-${{ env.BUN_VERSION }}-${{ hashFiles('**/bun.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-bun-${{ env.BUN_VERSION }}-
-
       - name: Install dependencies
         run: scripts/ci-install-with-retry.sh bun install --frozen-lockfile
 
@@ -112,7 +107,7 @@ jobs:
 
       - name: Install the harness's own dependencies
         working-directory: packages/server/k6-tests
-        run: bun install
+        run: '"$GITHUB_WORKSPACE/scripts/ci-install-with-retry.sh" bun install'
 
       - name: Install k6
         run: |
@@ -125,16 +120,21 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/k6-v${K6_VERSION}-linux-amd64" >> "$GITHUB_PATH"
 
-      - name: Start Postgres for the catalog
-        if: ${{ inputs.store_postgres && inputs.compare == '' }}
+      - name: Start Postgres for the catalog, and for the duckdb scenario's extract
+        if: ${{ (inputs.store_postgres && inputs.compare == '') || contains(inputs.scenarios, 'duckdb') }}
         run: |
           set -euo pipefail
-          docker run -d --name loadtest-pg -p 127.0.0.1:55432:5432 \
+          pg="publisher-load-pg-$GITHUB_RUN_ID"
+          docker run -d --name "$pg" --label "publisher-load=$GITHUB_RUN_ID" -p 127.0.0.1::5432 \
             -e POSTGRES_USER=pf -e POSTGRES_PASSWORD=pf postgres:16 \
             -c shared_preload_libraries=pg_stat_statements -c pg_stat_statements.max=20000 \
             -c max_connections=300
           for _ in $(seq 1 60); do
-            docker exec loadtest-pg pg_isready -U pf >/dev/null 2>&1 && exit 0
+            if docker exec "$pg" pg_isready -U pf >/dev/null 2>&1; then
+              # Any free port, so that one another run left cannot block this one.
+              echo "POSTGRES_URL=postgres://pf:pf@$(docker port "$pg" 5432/tcp)/postgres" >> "$GITHUB_ENV"
+              exit 0
+            fi
             sleep 1
           done
           echo "::error::Postgres did not become ready"
@@ -148,19 +148,26 @@ jobs:
           COMPARE: ${{ inputs.compare }}
           STORE_POSTGRES: ${{ inputs.store_postgres }}
           EXTRA: ${{ inputs.extra }}
+          # The runner empties this folder, also after a run that was killed.
+          TMPDIR: ${{ runner.temp }}
         run: |
           set -euo pipefail
-          args=(--size "$SIZE" --out results/run)
+          args=(--size "$SIZE" --out results/run --must-measure)
           # Not in a comparison: the release has no Postgres store, and both
           # sides must read the same kind of store.
           if [ "$STORE_POSTGRES" = "true" ] && [ -z "$COMPARE" ]; then
-            args+=(--store-postgres postgres://pf:pf@127.0.0.1:55432/postgres)
+            args+=(--store-postgres "$POSTGRES_URL")
+          fi
+          if [[ "$SCENARIOS" == *duckdb* ]]; then
+            args+=(--extract-postgres "$POSTGRES_URL")
           fi
           # EXTRA is a list of options: split it on whitespace, without
           # expanding globs.
           read -ra extra <<< "$EXTRA"
           if [ -n "$COMPARE" ]; then
-            bun perf/compare.ts --baseline "$COMPARE" --scenarios scale,tenants "${args[@]}" "${extra[@]}"
+            compared="$SCENARIOS"
+            if [ "$compared" = "all" ]; then compared=scale,tenants; fi
+            bun perf/compare.ts --baseline "$COMPARE" --scenarios "$compared" "${args[@]}" "${extra[@]}"
           else
             bun perf/fleet.ts "$SCENARIOS" "${args[@]}" "${extra[@]}"
           fi
@@ -182,3 +189,10 @@ jobs:
             packages/server/k6-tests/results/run
             !packages/server/k6-tests/results/run/data
           retention-days: 30
+
+      # The runner itself stops a process the run left, and empties RUNNER_TEMP.
+      - name: Leave nothing on the machine
+        if: ${{ always() }}
+        run: |
+          rm -rf packages/server/k6-tests/results
+          docker ps -aq --filter "label=publisher-load=$GITHUB_RUN_ID" | xargs -r docker rm -f -v

@@ -56,6 +56,7 @@ import {
    type MaterializationSummary,
    type MaterializationSummaryInput,
 } from "./materialization_summary";
+import type { VersionContract } from "../inputs/contract";
 import type { Model } from "../package/model";
 import type { PackageModelPolicy } from "../model/model_policy";
 import type { BuildPlanPackage } from "./domain/plan_input";
@@ -148,6 +149,8 @@ export interface PackageMaterializationOwner {
    /** The environment that holds the package, for the logs. */
    environmentName?(): string | undefined;
    versionId(): string | undefined;
+   /** The published version's input contract, which its compiles answer from. */
+   inputContract?(): VersionContract | undefined;
    metadata(): ApiPackage;
    /** The models in service now; replaced wholesale on a reload. */
    models(): Map<string, Model>;
@@ -337,7 +340,7 @@ export class PackageMaterialization {
    >();
 
    constructor(private readonly owner: PackageMaterializationOwner) {
-      this.plan = new PlanLifecycle(owner, () => this.binding.publish());
+      this.plan = new PlanLifecycle(owner, () => this.binding.planChanged());
       this.binding = new BindingLifecycle({
          owner,
          plan: this.plan,
@@ -583,6 +586,7 @@ export class PackageMaterialization {
          materializedTables: () => this.verdicts.tableCatalog(),
          reportIncompatible: (handles) => this.binding.onIncompatible(handles),
          versionId: () => this.owner.versionId(),
+         inputContract: () => this.owner.inputContract?.(),
       });
    }
 
@@ -936,6 +940,9 @@ export class PackageMaterialization {
       return latest === versionId ? undefined : "not_latest";
    }
 
+   /** The addresses built since this copy loaded: a target warning on one is over. */
+   private readonly builtSinceLoad = new Set<string>();
+
    /**
     * Record a run's outcome for the summary: the addresses it built clear
     * any failure or skip recorded for them, and its failures and skips are
@@ -949,6 +956,7 @@ export class PackageMaterialization {
       const next = { ...this.buildFailures };
       const skips = { ...this.skippedRefreshes, ...skipped };
       for (const sourceEntityId of built) {
+         this.builtSinceLoad.add(sourceEntityId);
          delete next[sourceEntityId];
          delete skips[sourceEntityId];
          this.extractFailureGenerations.delete(sourceEntityId);
@@ -1373,7 +1381,26 @@ export class PackageMaterialization {
    }
 
    annotationFindingWarnings(): ApiPackageWarning[] {
-      return warnings.annotationFindingWarnings(this.plan.annotationFindings);
+      const sources = this.plan.buildPlan?.sources ?? {};
+      return warnings.annotationFindingWarnings(
+         this.plan.annotationFindings.filter(({ plannedSourceID }) => {
+            const address = plannedSourceID
+               ? sources[plannedSourceID]?.sourceEntityId
+               : undefined;
+            return !address || !this.builtSinceLoad.has(address);
+         }),
+         this.extractPlanSoFar(),
+         sources,
+      );
+   }
+
+   /** The extract plan, or none while it is still being made. */
+   private extractPlanSoFar(): readonly PlannedExtract[] {
+      try {
+         return this.plan.extractPlan;
+      } catch {
+         return [];
+      }
    }
 
    /**
@@ -1382,12 +1409,7 @@ export class PackageMaterialization {
     * say, once made).
     */
    private extractRefusalWarnings(): ApiPackageWarning[] {
-      let extracts: readonly PlannedExtract[];
-      try {
-         extracts = this.plan.extractPlan;
-      } catch {
-         return [];
-      }
+      const extracts = this.extractPlanSoFar();
       // A refusal can quote the warehouse's error, which can name a place
       // the server keeps files: shown package-relative, as every caller
       // surface shows it.
@@ -1500,6 +1522,7 @@ export class PackageMaterialization {
             persistedQueries: this.plan.persistedQueries,
          },
          only,
+         this.plan.neverLiveUnknown,
       );
    }
 

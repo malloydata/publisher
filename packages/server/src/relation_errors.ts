@@ -87,6 +87,21 @@ function withoutRelationNames(message: string): string {
       .replace(/[\w$-]+(?:[.:][\w$-]+)+/g, " ");
 }
 
+/**
+ * Whether `message` is DuckDB 2.0's answer to a three-part name whose catalog
+ * is not attached: `Catalog Error: Table with name "c.s.t" does not exist
+ * because schema "c.s" does not exist.` A schema missing from an attached
+ * catalog is named alone (`schema "s"`), so a dotted schema says its catalog
+ * is the part missing. DuckDB 1.x worded it `Binder Error: Catalog "c" does
+ * not exist!`. A two-part name (`c.t`) cannot tell a catalog from a schema in
+ * either version.
+ */
+export function isDuckDBCatalogMissing(message: string): boolean {
+   return /does not exist because schema "[^"]+\.[^"]+" does not exist/.test(
+      message,
+   );
+}
+
 /** A permission denied, at any level. */
 const PERMISSION_DENIED =
    /permission denied|access denied|insufficient privileges|command denied|permission was denied|PERMISSION_DENIED|INSUFFICIENT_PERMISSIONS|does not have (\w+ )?permission/i;
@@ -127,6 +142,7 @@ export function isContainerGone(err: unknown): boolean {
    // DuckDB's missing catalog is an attach that did not happen (or failed),
    // not a database that is gone.
    if (/\bCatalog with name\b/i.test(message)) return false;
+   if (isDuckDBCatalogMissing(message)) return false;
    return CONTAINER_GONE.some((re) => re.test(message));
 }
 
@@ -240,7 +256,10 @@ export function isMissingRelation(err: unknown): boolean {
    ) {
       return true;
    }
-   return MISSING_RELATION.some((re) => re.test(errMessage(err)));
+   const message = errMessage(err);
+   // DuckDB 2.0 words a catalog that is not attached as a missing table.
+   if (isDuckDBCatalogMissing(message)) return false;
+   return MISSING_RELATION.some((re) => re.test(message));
 }
 
 const MISSING_RELATION: readonly RegExp[] = [
@@ -294,6 +313,31 @@ const TYPE_REJECTION: readonly RegExp[] = [
    /No matching signature for /,
    // Snowflake
    /Numeric value '[^']*' is not recognized/,
+];
+
+/**
+ * Whether `message` is DuckDB's answer that a query's own SQL is wrong: it
+ * does not parse, or, when it last ran on DuckDB 1.x (`ranDuckdb1`), it uses
+ * a function, or types with one, that this DuckDB does not take. SQL that ran
+ * on this DuckDB fails so only for its data (a CSV with no rows yet reads as
+ * text), which can come back, as can a table, a column or a catalog.
+ */
+export function isDuckDBSqlRefused(
+   message: string,
+   ranDuckdb1: boolean,
+): boolean {
+   return (
+      SQL_NOT_PARSED.test(message) ||
+      (ranDuckdb1 && SQL_NOT_BOUND.some((re) => re.test(message)))
+   );
+}
+
+const SQL_NOT_PARSED =
+   /^(Parser Error: |Binder Error: Deprecated lambda arrow )/;
+const SQL_NOT_BOUND: readonly RegExp[] = [
+   /^Binder Error: No function matches the given name and argument types /,
+   /^Binder Error: Cannot (compare|mix) values of type /,
+   /^Catalog Error: (\w+ )*Function with name \S+ does not exist!/,
 ];
 
 /**

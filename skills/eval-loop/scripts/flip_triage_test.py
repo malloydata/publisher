@@ -90,6 +90,9 @@ class ModelInThePromptTest(unittest.TestCase):
             (run / "events.jsonl").write_text(
                 json.dumps({"kind": "attempt", "qid": "q1", "final_query": "run: x"}) + "\n"
                 + json.dumps({"kind": "score", "qid": "q1", "verdict": verdict}) + "\n")
+        # A record that holds only what a confirming agent found does not stand in for the golden.
+        (self.set / "gold").mkdir()
+        (self.set / "gold" / "q1.json").write_text(json.dumps({"confirmation": {"why": "CONFIRMING"}}))
         seen = []
 
         def agent(prompt, **kw):
@@ -106,7 +109,8 @@ class ModelInThePromptTest(unittest.TestCase):
         (prompt, kw), = seen
         self.assertEqual(list(kw["skills"]), [])
         self.assertIn("- golden_wrong: the golden is wrong.", prompt)
-        self.assertIn('"golden": {', prompt)
+        self.assertIn('"value": {', prompt)
+        self.assertNotIn("CONFIRMING", prompt)
         self.assertNotIn("key_wrong", prompt)
         row = json.loads((self.tmp / "b" / "flips.jsonl").read_text())
         self.assertEqual((row["class"], row["owner"]), ("golden_wrong", "dataset"))

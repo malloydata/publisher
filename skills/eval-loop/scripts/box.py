@@ -76,6 +76,7 @@ from boxes import search_loop  # noqa: E402
 from boxes.store import Store  # noqa: E402
 
 import ledger  # noqa: E402
+import rules  # noqa: E402
 
 
 def short(x: str | None) -> str:
@@ -306,7 +307,7 @@ def compare_line(c: values.Comparison) -> str:
 
 def cmd_decide(a: argparse.Namespace) -> int:
     st = store_for(a)
-    c = st.comparison(a.comparison)
+    c = st.comparison_to_decide(a.comparison)
     cand = st.candidate(a.candidate)
     st.target = st.subject(c.base_subject_id).package
     if cand.base_subject_id != c.base_subject_id:
@@ -314,6 +315,9 @@ def cmd_decide(a: argparse.Namespace) -> int:
               f"comparison's base is {c.base_subject_id}.\nFix: compare the scorecard of the subject the "
               f"candidate was made on.")
         return 1
+    # Whether the stored edit changes more than annotations; None when the record does not hold it whole.
+    code = rules.code_in_edit(next(iter(st.rows("model_edit", candidate_id=a.candidate)[-1:]), None))
+    a.changes_code = None if code is None else bool(code)
     rule = instruments.get(c.instrument).keep_rule(a)
     try:
         d = decide_box.decide(c, rule, cand.aims, a.candidate, at=ledger.now())

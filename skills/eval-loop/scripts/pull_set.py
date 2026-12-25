@@ -10,7 +10,7 @@
     --publisher <url> --environment <env>
   # offline, from stored rows (a local store's Parquet files, record.py's CSVs, or a migration):
   python3 pull_set.py --target feederwatch --out /tmp/set --csv <dir>
-  # a workflow run's stored answers (its Scorecards), for `R begin --resume ... --rows`:
+  # every stored row of a workflow run (R begin --resume runs this):
   python3 pull_set.py --target feederwatch --publisher <url> --environment <env> \
     --answers <W> --rows-out /tmp/rows
 
@@ -20,7 +20,7 @@ is the only way in: this reads them through the history package's model
 (`optimization` by default, one per environment; `index.malloy`), over REST,
 with `Authorization: Bearer $EVAL_PUBLISHER_TOKEN` when it is set. It reads
 each table's own source, rows as stored (`stored_case`, `stored_golden`,
-`stored_review`, `stored_set_meta`: record.stored_source), and makes the set
+`stored_review`, `stored_set_meta`: record_schema.stored_source), and makes the set
 from them with the same code the offline `--csv` path uses
 (set_store.write_set). It never reads a derived source of the model: the
 model's `questions` is the set the latest run MEASURED (the members of the
@@ -80,16 +80,19 @@ sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 import golden_rows  # noqa: E402
 import ledger  # noqa: E402
 import set_store  # noqa: E402
-import record  # noqa: E402
+import record_io  # noqa: E402
+import record_schema  # noqa: E402
 from boxes.collect_rules import may_move  # noqa: E402
-from record import HISTORY_INDEX, HISTORY_PACKAGE, PREFIX, columns, slug  # noqa: E402
+from check_contamination import HISTORY_PACKAGE  # noqa: E402
+from record_io import slug  # noqa: E402
+from record_schema import HISTORY_INDEX, PREFIX, columns  # noqa: E402
 
 # Each stored table the set is made from, with its own source in the history model (rows as stored) and the
 # column a page of rows is ordered and cut by.
-SOURCES = {t: (record.stored_source(t), by) for t, by in (("case", "qid"), ("golden", "qid"), ("review", "key"),
+SOURCES = {t: (record_schema.stored_source(t), by) for t, by in (("case", "qid"), ("golden", "qid"), ("review", "key"),
                                                           ("set_meta", "key"))}
 # The stored routes, read the same way: each Routes value and its rows.
-ROUTE_SOURCES = {"routes": (record.stored_source("routes"), "key"), "route": (record.stored_source("route"), "key")}
+ROUTE_SOURCES = {"routes": (record_schema.stored_source("routes"), "key"), "route": (record_schema.stored_source("route"), "key")}
 PAGE = 500  # under the server's default row limit (1000)
 SAFE = re.compile(r"^[A-Za-z0-9_.:|-]{1,200}$")
 
@@ -355,6 +358,9 @@ def rest_runner(url: str, environment: str, package: str, model: str,
                 f"one, once, as `version = \"<v>\"` under [truth] in the set's eval.toml (or "
                 f"--version). A version whose search index failed to build is served but never made "
                 f"latest, so the newest model can sit behind an older one.") from None
+        except urllib.error.URLError as exc:
+            raise SystemExit(f"Cannot reach {url}: {exc.reason}\nFix: start that server, or name the one that serves "
+                             f"{package}.") from None
     return run
 
 
@@ -362,11 +368,11 @@ def from_csv(dirs: list[pathlib.Path], tables=SOURCES) -> dict[str, list[dict]]:
     out: dict[str, list[dict]] = {t: [] for t in tables}
     for d in dirs:
         for t in tables:
-            if t in record.ROW_KINDS:
-                # A kind of a shared table (record.ROW_KINDS): that table's rows of the kind, as the kind holds them.
+            if t in record_schema.ROW_KINDS:
+                # A kind of a shared table (record_schema.ROW_KINDS): that table's rows of the kind, as the kind holds them.
                 # A kind may share its table's name (`finding`), so the table is read as stored, never as a kind.
-                out[t] += [record.as_kind(t, r) for r in stored_table_rows(d, record.MERGED_INTO[t])
-                           if r.get(record.FROM_TABLE) == t]
+                out[t] += [record_schema.as_kind(t, r) for r in stored_table_rows(d, record_schema.MERGED_INTO[t])
+                           if r.get(record_schema.FROM_TABLE) == t]
                 continue
             out[t] += stored_table_rows(d, t)
     return out
@@ -377,7 +383,7 @@ def stored_table_rows(d: pathlib.Path, t: str) -> list[dict]:
     CSV batches."""
     rows: list[dict] = []
     if (d / f"{t}.parquet").is_file():
-        rows += record.parquet_rows(d / f"{t}.parquet")
+        rows += [dict(r) for r in record_io.file_rows(d / f"{t}.parquet", t)]
     for f in sorted(d.glob(f"{PREFIX}{t}__*.csv")):
         with f.open(newline="") as fh:
             rows += list(csv.DictReader(fh))
@@ -397,24 +403,31 @@ def cell(v: Any) -> Any:
 
 
 def write_answers(run: Callable[[str], list[dict]], target: str, workflow: str, rows_out: pathlib.Path) -> int:
-    """A workflow run's stored answers, as record.py's CSVs: its answer runs'
-    measurement rows, the Scorecards it made of them and their verdicts,
-    which is what record.stored_answers reads. Returns the verdicts read."""
+    """Every stored row a resume of a workflow run and its decisions read
+    (record_schema.RESUME_TABLES), as record.py's CSVs. It is all R needs of
+    a run on a machine that does not hold its folders. Of a golden only its
+    question, revision and status (record_schema.resume_source). Returns the
+    answer runs' verdicts read."""
     where = f"target = {literal(target)} and workflow_run_id = {literal(workflow)}"
-    # Each table's own source, rows as stored (record.stored_source), never a derived one.
-    got = {"measurement": paged(run, record.stored_source("measurement"), where + " and instrument = 'answer'", "run_id"),
-           "scorecard": paged(run, record.stored_source("scorecard"), where + " and instrument = 'answer'", "scorecard_id"),
-           "verdict": paged(run, record.stored_source("verdict"), where + " and instrument = 'answer'", "key")}
+    # Each table's own source, rows as stored, never a derived one.
+    got = {t: paged(run, record_schema.resume_source(t), where, *(("qid", "revision") if t == "golden" else ("key",)))
+           for t in record_schema.RESUME_TABLES}
     rows_out.mkdir(parents=True, exist_ok=True)
     for table, rows in got.items():
+        path = rows_out / f"{PREFIX}{table}__{slug(workflow)}.csv"
         if not rows:
+            path.unlink(missing_ok=True)  # an earlier fetch's
             continue
-        with (rows_out / f"{PREFIX}{table}__{slug(workflow)}.csv").open("w", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=columns(table), extrasaction="ignore")
+        # Written beside it, then renamed: a fetch stopped part way leaves no file that reads as the whole table.
+        part = path.with_name(f".{path.name}.part")
+        with part.open("w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=record_schema.table_columns(table), extrasaction="ignore")
             w.writeheader()
+            times = {c for c, kind, _ in record_schema.SCHEMA[table][1] if kind == "timestamp"}
             for r in rows:
-                w.writerow({k: cell(v) for k, v in r.items()})
-    return len(got["verdict"])
+                w.writerow({k: moment(v) if v and k in times else cell(v) for k, v in r.items()})
+        part.replace(path)
+    return sum(1 for r in got["verdict"] if r.get("instrument") == "answer")
 
 
 def eval_toml_version(set_dir: pathlib.Path) -> str | None:
@@ -450,7 +463,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--local", type=pathlib.Path, default=pathlib.Path("/tmp/opt"),
                     help="this run's CSVs, read last; skipped when the folder is not there")
     ap.add_argument("--answers", default=None, metavar="WORKFLOW",
-                    help="instead of the set: this workflow run's stored answer rows")
+                    help="instead of the set: every stored row R begin --resume and its decisions read "
+                         "of this workflow run")
     ap.add_argument("--rows-out", type=pathlib.Path, default=pathlib.Path("/tmp/rows"))
     a = ap.parse_args(argv)
     if bool(a.publisher) == bool(a.csv):

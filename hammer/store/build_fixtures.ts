@@ -23,10 +23,9 @@
 // the last release before native versions, 0.17.1 the first with versioning
 // on by default, and 0.18.10 the last release before the migration ledger.
 
-import { DuckDBInstance } from "@duckdb/node-api";
 import fs from "fs";
 import path from "path";
-import { ensureRelease, REPO, workDir } from "./lib";
+import { ensureRelease, RELEASES, REPO, workDir } from "./lib";
 import { layout, populate } from "./stores";
 
 const VERSIONS = process.argv.slice(2).length
@@ -54,14 +53,27 @@ for (const version of VERSIONS) {
    const result = await populate(l, { kind: "release", version }, version);
    const db = path.join(l.root, "publisher.db");
    // A release stops without a checkpoint, so its last writes sit in the
-   // WAL. Fold them in so the fixture is one file: every release here ships
-   // the same DuckDB engine as this checkout (@duckdb/node-api 1.5.5), so the
-   // checkpoint writes what the release's own engine would.
-   const instance = await DuckDBInstance.create(db);
-   const connection = await instance.connect();
-   await connection.run("CHECKPOINT");
-   connection.closeSync();
-   instance.closeSync();
+   // WAL. Fold them in so the fixture is one file, with the release's own
+   // DuckDB: this checkout's may be a newer engine.
+   const checkpoint = Bun.spawnSync(
+      [
+         "node",
+         "-e",
+         `(async () => {
+            const { DuckDBInstance } = require("@duckdb/node-api");
+            const instance = await DuckDBInstance.create(process.argv[1]);
+            const connection = await instance.connect();
+            await connection.run("CHECKPOINT");
+            connection.closeSync();
+            instance.closeSync();
+         })();`,
+         db,
+      ],
+      { cwd: path.join(RELEASES, version), stderr: "inherit" },
+   );
+   if (checkpoint.exitCode !== 0) {
+      throw new Error(`${version}: the checkpoint failed`);
+   }
    if (fs.existsSync(`${db}.wal`) && fs.statSync(`${db}.wal`).size > 0) {
       throw new Error(`${version}: the WAL survived a checkpoint`);
    }

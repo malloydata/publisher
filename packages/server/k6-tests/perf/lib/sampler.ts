@@ -13,6 +13,7 @@ import { serverRssBytes } from "./server.ts";
 export const SAMPLED_GAUGES = [
    "publisher_process_rss_bytes",
    "publisher_heap_used_bytes",
+   "publisher_load_worker_heap_used_bytes",
    "publisher_memory_native_bytes",
    "publisher_event_loop_lag_p99_ms",
    "publisher_event_loop_lag_max_ms",

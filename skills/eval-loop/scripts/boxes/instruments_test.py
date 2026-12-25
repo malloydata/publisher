@@ -1,6 +1,8 @@
 """Each instrument declares itself once, and box.py runs a box through that declaration alone."""
 import contextlib
+import dataclasses
 import io
+import json
 import pathlib
 import tempfile
 import unittest
@@ -60,18 +62,48 @@ class Registry(unittest.TestCase):
             self.assertEqual(code, 0, said)
 
 
+    def test_a_route_of_another_set_s_question_under_the_same_id_is_not_scored_from(self):
+        """The newest routes of the model version were read whichever set they were for: with the same id and the
+        same golden, a question was scored by the fields another question needs."""
+        import golden_routes
+        with tempfile.TemporaryDirectory() as t:
+            root, st = pathlib.Path(t), Store(pathlib.Path(t) / "record", "p")
+            set_dir = fixtures.write_set(root)
+            w = pin.workload(set_dir)
+            other = dataclasses.replace(w, set_name="other", items=[
+                {**it, "question": "Another?"} if it["qid"] == "missed" else {**it, "tags": ["b"]} for it in w.items])
+            theirs = fixtures.routes(other)
+            self.assertEqual({x["golden_sha"] for x in theirs.items} - {x["golden_sha"] for x in w.shas}, set())
+            st.write_subject(fixtures.SUBJECT)
+            st.write_routes(theirs)
+            read = lambda: {it["qid"] for it in pin.routes_now(st, set_dir, w, fixtures.SUBJECT).items}  # noqa: E731
+            # The record does not hold the set they are for: nothing says which questions they answer.
+            self.assertEqual(read(), set())
+            st.write_workload(other)
+            self.assertEqual(read(), set(fixtures.ROUTE_NEEDS) - {"missed"})
+            # The set's own line is read for the question the other set does not ask.
+            case = next(json.loads(x) for x in (set_dir / "cases.jsonl").read_text().splitlines() if '"missed"' in x)
+            (set_dir / golden_routes.ROUTES_FILE).write_text(json.dumps(
+                {"qid": "missed", "model": fixtures.SUBJECT.content_hash, "state": "reproduces",
+                 "routes": [{"query": "run: own", "state": "reproduces"}],
+                 "goldenSha": golden_routes.golden_sha(set_dir, case)}) + "\n")
+            got = {it["qid"]: it for it in pin.routes_now(st, set_dir, w, fixtures.SUBJECT).items}
+            self.assertEqual(got["missed"]["routes"][0]["query"], "run: own")
+
     def test_a_route_checked_against_a_golden_repaired_since_is_not_scored_from(self):
         """The stored routes were read by model version alone, so a repaired golden was scored by the fields
         the old one needed."""
+        import datetime
         import itertools
         import json
         from unittest import mock
         import golden_routes
-        import record
+        import record_io
         from boxes import chain, redo, score_search, values
         # Each write a second apart: written in one second, which Routes is the newest is chance.
-        clock = (f"2030-01-01T00:{n // 60:02d}:{n % 60:02d}Z" for n in itertools.count())
-        with tempfile.TemporaryDirectory() as t, mock.patch.object(record, "now", lambda: next(clock)):
+        start = datetime.datetime(2030, 1, 1, tzinfo=datetime.timezone.utc)
+        clock = (start + datetime.timedelta(seconds=n) for n in itertools.count())
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(record_io, "utcnow", lambda: next(clock)):
             set_dir, st = fixtures.write_set(pathlib.Path(t)), Store(pathlib.Path(t) / "record", "p")
             old = pin.workload(set_dir)
             m = measure_search.measure(old.items, fixtures.SUBJECT, old.id, fixtures.send)

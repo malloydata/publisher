@@ -31,6 +31,7 @@ import {
 } from "../../src/service/core/identity";
 import { QueryPrivileges } from "../../src/service/query/model_query_request";
 import type { Package } from "../../src/service/package/package";
+import { getPackageLoadPool } from "../../src/service/package/load/package_load_pool";
 import {
    PackageMemoryGovernor,
    RELEASE_INTERVAL_MS,
@@ -212,6 +213,8 @@ describe("memory pressure unloads an idle version, and the next query loads it",
          ({ unload }) =>
             releaseDuckDBMemory(
                {
+                  stopIdleLoadWorkers: () =>
+                     getPackageLoadPool().stopIdleWorkers(),
                   flush: flushDuckDBAllocator,
                   squeezeTargets: openSqueezeTargets,
                   unloadCandidates: () =>
@@ -232,10 +235,13 @@ describe("memory pressure unloads an idle version, and the next query loads it",
       // lasted SUSTAINED_PRESSURE_MS a pass flushes and squeezes, and
       // unloads nothing. Then it clears.
       clock += UNLOAD_IDLE_MS;
+      expect(getPackageLoadPool().size).toBeGreaterThan(0);
       governor.tick();
       expect(governor.isBackpressured()).toBe(true);
       await governor.whenReleased();
       expect(unloads).toEqual([]);
+      // The first pass stops the load workers, which have no job.
+      expect(getPackageLoadPool().size).toBe(0);
       rss = LOW_RSS;
       governor.tick();
       expect(governor.isBackpressured()).toBe(false);
@@ -288,8 +294,11 @@ describe("memory pressure unloads an idle version, and the next query loads it",
       expect(versions.cache.isLoaded("sales", "1.0.0")).toBe(false);
       expect(versions.cache.isLoaded("sales", "2.0.0")).toBe(true);
 
-      // (b) The next query to it loads it again and answers.
+      // (b) The next query to it loads it again and answers, on a load worker
+      // started for it.
+      expect(getPackageLoadPool().size).toBe(0);
       expect(await answer("1.0.0")).toEqual([{ answer: 1 }]);
+      expect(getPackageLoadPool().size).toBe(1);
       expect(await entryOf("1.0.0")).toMatchObject({ loaded: true });
       expect(await entryOf("1.0.0")).not.toHaveProperty("notLoadedReason");
 

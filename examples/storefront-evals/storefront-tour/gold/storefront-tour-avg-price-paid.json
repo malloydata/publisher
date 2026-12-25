@@ -17,5 +17,116 @@
   "note": "agree on avg_price_paid"
  },
  "derivedAt": "2026-12-12",
- "truthPackage": "storefront-tour-truth"
+ "truthPackage": "storefront-tour-truth",
+ "confirmation": {
+  "at": "2026-12-23T07:19:47Z",
+  "goldenSha": "b986bb64fcaa0420",
+  "model": "e21b3803bc01250e973bc8d626670eaec82175562051e44dff5e5218035db575",
+  "query": "run: order_items -> { aggregate: avg_price_paid is sale_price.avg() }",
+  "costUsd": 0.2842092,
+  "verdict": "confirmed",
+  "why": "Each row is one item sold, and its sale_price is the price of a single unit after any discount, so the plain average over all 25,356 lines (82.75) is the average price paid per item. There are no duplicate ids, null prices or join fan-out. The model's revenue and line-item measures count every status, and leaving out cancelled or returned lines moves the average by only about 1 to 3 cents.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: order_items -> { aggregate: n is count(), ids is count(id), orders is count(order_id), null_price is count() { where: sale_price is null }, nonpos is count() { where: sale_price <= 0 }, lo is min(sale_price), hi is max(sale_price), s is sale_price.sum(), manual is sale_price.sum()/count(), d0 is min(created_at), d1 is max(created_at), no_product is count() { where: products.product_id is null }, no_cust is count() { where: customers.customer_id is null } }",
+    "shows": "There are 25,356 rows with 25,356 distinct ids, no null or non-positive prices, no unmatched products or customers, and total sales divided by row count equals 82.7488.",
+    "rows": [
+     {
+      "n": 25356,
+      "ids": 25356,
+      "orders": 11000,
+      "null_price": 0,
+      "nonpos": 0,
+      "lo": 11.96,
+      "hi": 298.07,
+      "s": 2098177.9700000403,
+      "manual": 82.74877622653574,
+      "d0": "2023-01-01T00:00:00.000Z",
+      "d1": "2025-12-31T00:00:00.000Z",
+      "no_product": 0,
+      "no_cust": 0
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: order_items -> { group_by: status aggregate: n is count(), a is sale_price.avg(), s is sale_price.sum() }",
+    "shows": "The average price is between 82.54 and 83.49 for every order status, so no status distorts the overall figure.",
+    "rows": [
+     {
+      "status": "Complete",
+      "n": 16326,
+      "a": 82.62219404630781,
+      "s": 1348889.9400000214
+     },
+     {
+      "status": "Shipped",
+      "n": 3884,
+      "a": 83.16921472708528,
+      "s": 323029.2299999992
+     },
+     {
+      "status": "Processing",
+      "n": 2828,
+      "a": 82.65134016973127,
+      "s": 233737.99000000005
+     },
+     {
+      "status": "Returned",
+      "n": 1257,
+      "a": 83.4903182179794,
+      "s": 104947.3300000001
+     },
+     {
+      "status": "Cancelled",
+      "n": 1061,
+      "a": 82.53862393967954,
+      "s": 87573.48
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: order_items -> { aggregate: lo is min(sale_price/products.retail_price), hi is max(sale_price/products.retail_price), avg_ratio is avg(sale_price/products.retail_price), above_list is count() { where: sale_price > products.retail_price * 1.01 }, avg_not_cancelled is sale_price.avg() { where: status != \"Cancelled\" }, avg_kept is sale_price.avg() { where: status != \"Cancelled\" and status != \"Returned\" } }",
+    "shows": "sale_price is always between 0.70 and 1.00 times the product's retail price, so it is a discounted unit price and not a multi-quantity line total; excluding cancelled lines gives 82.76, and excluding cancelled and returned lines gives 82.72.",
+    "rows": [
+     {
+      "lo": 0.6998244587478057,
+      "hi": 1,
+      "avg_ratio": 0.9458560006425256,
+      "above_list": 0,
+      "avg_not_cancelled": 82.7579538999808,
+      "avg_kept": 82.71799461758974
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: order_items -> { group_by: order_id, product_id aggregate: n is count(), prices is count(sale_price) } -> { group_by: n, prices aggregate: g is count() }",
+    "shows": "Only 112 order and product pairs appear twice, and 61 of those have different prices, so repeated lines are too few to matter and do not look like systematic duplication.",
+    "rows": [
+     {
+      "n": 1,
+      "prices": 1,
+      "g": 25132
+     },
+     {
+      "n": 2,
+      "prices": 2,
+      "g": 61
+     },
+     {
+      "n": 2,
+      "prices": 1,
+      "g": 51
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

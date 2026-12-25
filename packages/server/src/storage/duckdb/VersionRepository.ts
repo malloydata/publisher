@@ -19,6 +19,10 @@ import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import { revisionOf } from "../revision";
 import { newId } from "./rows";
 import { retiredManifestPath } from "./PackageRepository";
+import {
+   compileColumns,
+   forgetFailedFirstPublish,
+} from "./PackageListRepository";
 import { pruneOrphanTargets } from "./MaterializationTargetRepository";
 
 type Row = Record<string, unknown>;
@@ -165,10 +169,10 @@ export class VersionRepository {
             row = await tx.get<Row>(
                // seq: the package's highest plus one (docs/publisher-v1.md,
                // Publish), in this transaction, under the package's lock.
-               `INSERT INTO versions (version_id, environment_id, package_name, dir_name, content_hash, source_location, manifest_path, host_owned, owner, archive_status, archived_at, promoted_at, demoted_at, description, git_ref, created_at, updated_at, seq, origin, parent_version, pinned, files)
+               `INSERT INTO versions (version_id, environment_id, package_name, dir_name, content_hash, source_location, manifest_path, host_owned, owner, archive_status, archived_at, promoted_at, demoted_at, description, git_ref, created_at, updated_at, seq, origin, parent_version, pinned, files, last_compile_result, last_compile_at, last_compile_error)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unarchive', NULL, ?, NULL, ?, ?, ?, ?,
                         (SELECT coalesce(max(seq), 0) + 1 FROM versions WHERE environment_id = ? AND package_name = ?),
-                        'publish', NULL, false, ?)
+                        'publish', NULL, false, ?, CAST(? AS VARCHAR), CAST(? AS TIMESTAMP), CAST(? AS VARCHAR))
                 RETURNING *`,
                [
                   versionId,
@@ -190,6 +194,9 @@ export class VersionRepository {
                   environmentId,
                   packageName,
                   version.fileManifest ?? null,
+                  ...(version.lastCompile
+                     ? compileColumns(version.lastCompile)
+                     : [null, null, null]),
                ],
             );
          } catch (err) {
@@ -284,6 +291,7 @@ export class VersionRepository {
          if (promoted && current !== null) {
             await stampDemoted(tx, environmentId, packageName, current, now);
          }
+         await forgetFailedFirstPublish(tx, environmentId, packageName);
          return { version: mapRow(row!), promoted };
       });
    }
@@ -424,12 +432,14 @@ export class VersionRepository {
             packageName,
             versionId,
          ]);
-         // Its input contract (migration 0022) goes in the same commit.
-         await tx.run(`DELETE FROM version_contracts WHERE ${KEY}`, [
-            environmentId,
-            packageName,
-            versionId,
-         ]);
+         // Its input contract and its last binding check go in the same commit.
+         for (const table of ["version_contracts", "version_input_checks"]) {
+            await tx.run(`DELETE FROM ${table} WHERE ${KEY}`, [
+               environmentId,
+               packageName,
+               versionId,
+            ]);
+         }
          // `allowed` is asked last, after the version's row is gone and with
          // no statement between it and the package's: a publish that started
          // meanwhile keeps the package.
@@ -501,8 +511,10 @@ export class VersionRepository {
          if (!pkg) return [];
          const byPackage = "WHERE environment_id = ? AND package_name = ?";
          const key = [pkg.environment_id, pkg.name];
-         // Its versions' input contracts (migration 0022) go in the same commit.
-         await tx.run(`DELETE FROM version_contracts ${byPackage}`, key);
+         // Its versions' input contracts and binding checks go in the same commit.
+         for (const table of ["version_contracts", "version_input_checks"]) {
+            await tx.run(`DELETE FROM ${table} ${byPackage}`, key);
+         }
          await tx.run(
             `DELETE FROM materializations ${byPackage} AND NOT (${OWED_RECLAIM_RUN}) AND NOT (${RUNNING_VERSION_RUN})`,
             key,
@@ -513,6 +525,7 @@ export class VersionRepository {
             key,
          );
          await tx.run("DELETE FROM packages WHERE id = ?", [id]);
+         await forgetFailedFirstPublish(tx, pkg.environment_id, pkg.name);
          // Last, in the same commit: what the caller keyed by this package
          // (retrieval's rows) goes with the row, or stays with it.
          await within?.(tx);
@@ -722,10 +735,12 @@ async function deletePackageRows(
    packageName: string,
 ): Promise<void> {
    const byPackage = "WHERE environment_id = ? AND package_name = ?";
-   await tx.run(`DELETE FROM version_contracts ${byPackage}`, [
-      environmentId,
-      packageName,
-   ]);
+   for (const table of ["version_contracts", "version_input_checks"]) {
+      await tx.run(`DELETE FROM ${table} ${byPackage}`, [
+         environmentId,
+         packageName,
+      ]);
+   }
    await tx.run(
       `DELETE FROM materializations ${byPackage} AND NOT (${OWED_RECLAIM_RUN}) AND NOT (${RUNNING_VERSION_RUN})`,
       [environmentId, packageName],
@@ -735,4 +750,5 @@ async function deletePackageRows(
       environmentId,
       packageName,
    ]);
+   await forgetFailedFirstPublish(tx, environmentId, packageName);
 }

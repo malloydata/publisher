@@ -2,8 +2,7 @@
 
 Propose makes one change to the model from the Findings. These are its rules:
 which findings may be acted on, and the checks every Candidate must pass,
-whichever path made it (improve.py's agents, `eval.py optimize`'s conductor,
-or a conductor in an agent session running `R candidate`):
+whichever path made it (`eval.py optimize`'s conductor, or a conductor in an agent session running `R candidate`):
 
   not_working     every target is a working question
   not_actionable  every target is in an open finding owned by the model or a
@@ -36,6 +35,7 @@ function, `golden_reads`, asked from both places.
 """
 from __future__ import annotations
 
+import json
 import pathlib
 import re
 import sys
@@ -64,7 +64,7 @@ NO_EDIT_CODES = ("TABLE-NOT-BUILT", "LIVE-FALLBACK")
 WORKING_SPLITS = ("dev", None, "")
 CHECKS = ("not_working", "not_actionable", "leaked_golden", "repeated_edit", "golden_read")
 # The checks an edit's kind adds once the edit is made (edit_refusals).
-KIND_CHECKS = ("kind_unstated", "source_missing", "signoff_changed", "define_outside_model", "curate_compile",
+KIND_CHECKS = ("source_missing", "signoff_changed", "define_outside_model", "curate_compile",
                "curate_workload", "curate_reports", "curate_apps", "search_unreached")
 
 # The kinds of edit (K1 to K5), as the framework names them (eval-loop
@@ -75,7 +75,7 @@ KIND_CHECKS = ("kind_unstated", "source_missing", "signoff_changed", "define_out
 # candidate states one of these names (`edit_kind`), kept with it in the record.
 KINDS_OF_EDIT = {
     "K1": {"name": "describe", "words": "Describe", "does": "Says what exists, in more or better words",
-           "source": "No", "checks": "The search check"},
+           "source": "No", "checks": "The search check; one it cannot settle waits for the answer run"},
     "K2": {"name": "structure", "words": "Structure",
            "does": "Builds from defined pieces: a measure over existing fields, a rule moved into a source",
            "source": "No, unless the rule itself is new",
@@ -352,33 +352,6 @@ def unattended_define(kind: str | None, source: str | None, conventions: Any = (
                    passable=False)
 
 
-def stated_edit(kind_said: str | None, source_said: str | None, conventions: Any = (), *,
-                unattended: bool = False, goldens: Iterable[dict[str, Any] | None] = (),
-                findings: Iterable[dict[str, Any]] = (), **found: Any) -> tuple[str, str, list[dict[str, Any]]]:
-    """(the kind, the attested source, every refusal) for an edit whose
-    author states both with the finished edit (improve.py's improver, in its
-    reply): `edit_kind`, `attested_source` and `edit_refusals` (`found` is
-    its arguments) in one call. An edit with no kind cannot be passed. A
-    define edit that names no source asks for a reason and is then flagged; a
-    source that names nobody is refused. `unattended`: nobody is here to give
-    a reason, so `unattended_define` holds it instead; `goldens` are those of
-    the questions it aims at, and `findings` their diagnosis."""
-    kind, why = edit_kind(kind_said)
-    if why:
-        return "", "", [refusal("kind_unstated", why + ".", "state `editKind` in the reply: one of "
-                                + ", ".join(k["name"] for k in KINDS_OF_EDIT.values()), passable=False)]
-    source, why = attested_source(kind, source_said, conventions)
-    held = unattended_define(kind, source, conventions, goldens=goldens, findings=findings,
-                             new_field=adds_field(found.get("diff"))) if unattended else None
-    if held:
-        return kind, source, [held, *edit_refusals(kind, **found)]
-    out = [refusal(UNATTESTED_GATE, why + ".", "state `attestedBy` in the reply: a convention id of the set, "
-                   "or the person or the document that says so; with none, the edit goes ahead only with a "
-                   "reason, and is flagged for a person to confirm",
-                   passable=not " ".join((source_said or "").split()))] if why else []
-    return kind, source, out + edit_refusals(kind, **found)
-
-
 def search_reach(kind: str | None, fields_changed: bool | None, only_removed: bool = False) -> tuple[bool, str]:
     """(does the search check run before this edit's answer run, why).
     `fields_changed`: whether the served edit's fields differ from those of
@@ -644,6 +617,9 @@ def golden_keys(cases: dict[str, Any], set_dir: pathlib.Path | None
         # `canonicalQuery` is the field the case format defines; there is no
         # `golden.query`, so reading that left every primary query unchecked.
         qs = [g.get("canonicalQuery"), (g.get("verification") or {}).get("verifyQuery")]
+        # And those an agent checked it with (confirm_golden.py), kept in its derivation record.
+        confirmed = ((ledger.read_gold_record(set_dir, qid) if set_dir else None) or {}).get("confirmation") or {}
+        qs += [confirmed.get("query"), *(x.get("query") for x in confirmed.get("checks") or [])]
         queries[qid] = [q for q in qs if isinstance(q, str)]
         accepted[qid] = golden_leak.accepted_text(g)
     return keys, queries, accepted
@@ -735,21 +711,28 @@ def one_line(text: Any) -> str:
 
 
 def undefined_terms(cases: Iterable[dict[str, Any]], findings: Iterable[dict[str, Any]], conventions: Any = (),
-                    fixed: Iterable[str] = ()) -> list[dict[str, Any]]:
+                    fixed: Iterable[str] = (), defined: Iterable[Iterable[str]] = ()) -> list[dict[str, Any]]:
     """The terms of this run nobody has defined: [{"term", "qids"}], working
     questions only. A golden says so (a definition whose source is `nobody`;
     its term is read and nothing else of it), or an open finding does
     (MISSING_DEFINITION, UNDEFINED_TERM). A term the set's conventions define
-    is left out. So is a missing definition whose questions are all in
-    `fixed`: a kept edit aimed at them and closed it."""
+    is left out, and so is one a kept define edit defined: `defined` holds the
+    questions each aimed at, and its term is the one missing definition found
+    on them (with several, nobody says which it wrote, so each is asked about).
+    A missing definition whose questions are all in `fixed` is left out too: a
+    kept edit aimed at them and closed it."""
     working = {c["qid"]: c for c in cases if c.get("split") in WORKING_SPLITS}
-    fixed = set(fixed)
-    defined = {one_line(c.get("term")).casefold() for c in conventions or () if isinstance(c, dict)}
+    fixed, findings = set(fixed), list(findings)
+    settled = {bare_term(c.get("term")) for c in conventions or () if isinstance(c, dict)}
+    for targets in map(set, defined):
+        wrote = {bare_term(undefined_by(f)) for f in findings
+                 if f.get("primary_code") == MISSING_DEFINITION and targets & set(f.get("qids") or [])}
+        settled |= wrote if len(wrote) == 1 else set()
     out: dict[str, dict[str, Any]] = {}
 
     def add(term: Any, qids: Iterable[str]) -> None:
         term, qids = one_line(term), [q for q in qids if q in working]
-        if term and qids and term.casefold() not in defined:
+        if term and qids and bare_term(term) not in settled:
             e = out.setdefault(term.casefold(), {"term": term, "qids": []})
             e["qids"] += [q for q in qids if q not in e["qids"]]
     for qid, c in working.items():
@@ -761,6 +744,12 @@ def undefined_terms(cases: Iterable[dict[str, Any]], findings: Iterable[dict[str
     return list(out.values())
 
 
+def bare_term(text: Any) -> str:
+    """A term as two texts that name it are compared: without the note in brackets a finding adds after it
+    ("summer (sales season dates)"), or the word "term:" before it."""
+    return re.sub(r"^term: *| *\([^()]*\)$", "", one_line(text).casefold())
+
+
 def undefined_by(finding: dict[str, Any], fixed: Iterable[str] = ()) -> str | None:
     """The term whose missing definition an open finding gives as the cause ("" when it names none), None when
     its cause is another. A missing definition whose questions are all in `fixed` is closed: a kept edit aimed
@@ -768,6 +757,8 @@ def undefined_by(finding: dict[str, Any], fixed: Iterable[str] = ()) -> str | No
     code, term = finding.get("primary_code"), one_line(finding.get("subject"))
     if code != UNDEFINED_TERM and not (code == MISSING_DEFINITION and set(finding.get("qids") or []) - set(fixed)):
         return None
+    # The judge names a term as "term, on source" (eval-judge's model_gap): the term is the part before the source.
+    term = re.sub(r", on [\w.]+$", "", term)
     if re.fullmatch(r"[\w:.]+", term):
         term = re.split(r"[:.]", term)[-1].replace("_", " ")  # a field's name (`orders:net_revenue`), in words
     return term
@@ -816,6 +807,81 @@ _SPANS_LINES = ("/*", "*/", "#|", "|#", '"""')
 def _code(text: str) -> str:
     """Malloy text with each string and quoted name as `x`, and no comment or annotation."""
     return _NOT_CODE.sub(lambda m: "x" if m.group(0)[0] in "'\"`@" else " ", text)
+
+
+# How a line that is only a description or a comment starts, how a block does (`#|(doc) ... |#`), and a string of
+# more than one line.
+_DOC_LINE = re.compile(r'##?(?:\(doc\)|")|//|--')
+_BLOCK_LINE = re.compile(r"(##?)\|")
+_TRIPLES = ("'''", '"""')
+_TRIPLE = re.compile(r"'{3}|\"{3}")
+_UNCLEAR = re.compile(r"\\['\"]{3}|'{4}|\"{4}|%\{")   # escaped, with a plain quote beside it, or Malloy inside SQL
+# A character some readers end a line at and others do not.
+_ODD_BREAK = re.compile("[\x0b\x0c\x1c-\x1e\x85\u2028\u2029]|\r(?!\n)")
+
+
+def _undescribed(text: str) -> list[str] | None:
+    """The lines of a model file without those that are nothing but a description (`#(doc)`, `#"`, for a field, a
+    source or the file, on a line or as a block) or a comment. Any other annotation stays: it can hide a field, index
+    its values or say who may query it. None when a line leaves unsure where a description or a string starts or ends:
+    this reads whole lines and is no parser, so what it cannot tell is never called a description."""
+    if _ODD_BREAK.search(text):
+        return None
+    out, closes, keep, indent = [], "", True, ""   # inside a block, a comment or a string: what ends it, whether it stays
+    for raw in text.splitlines(keepends=True):
+        line, at = raw.strip(), raw[:len(raw) - len(raw.lstrip())]
+        if closes:
+            if closes in _TRIPLES:
+                n = len(_TRIPLE.findall(line))
+                if n > 1 or n and closes not in line or _UNCLEAR.search(line):
+                    return None
+                ends = n == 1
+            else:
+                ends = line.startswith(closes) if closes != "*/" else closes in line
+                if ends and closes != "*/" and at != indent:
+                    return None   # Malloy ends a block only at the indent it began at
+                if ends and not (line == closes or closes == "*/" and line.index(closes) == len(line) - 2):
+                    return None
+            if keep:
+                out.append(raw)   # as it is written: a space in a string is part of it
+            closes = "" if ends else closes
+        elif not line or _DOC_LINE.match(line):
+            continue
+        elif block := _BLOCK_LINE.match(line):
+            if "|#" in line:
+                return None
+            indent, closes, keep = at, f"|{block.group(1)}", not line[block.end():].startswith(("(doc)", '"'))
+            if keep:
+                out.append(line)
+        elif line.startswith("/*"):
+            if "*/" not in line[2:]:
+                closes, keep = "*/", False
+            elif line.index("*/", 2) != len(line) - 2:
+                return None
+        else:
+            # A line of code stays as it is written, with any comment after it. One that may open something the lines
+            # after it are in, other than a string it plainly opens, is not read further.
+            marks = _TRIPLE.findall(line)
+            before = line[:_TRIPLE.search(line).start()] if marks else ""
+            if (re.search(r"/\*|#\||\|#|\\`", line) or line.count("`") % 2 or len(marks) > 2 or len(set(marks)) > 1 or _UNCLEAR.search(line)
+                    or re.search(r"['\"`#\\]|//|--", before)):
+                return None
+            out.append(raw.lstrip() if len(marks) == 1 else line)
+            if len(marks) == 1:
+                closes, keep = marks[0], True
+    return None if closes else out
+
+
+def only_describes(changed: Iterable[tuple[str, str | None, str | None]]) -> bool:
+    """Whether an edit changed nothing but descriptions, read from the text and never from the kind it was given.
+    `changed` holds each file that differs: (path, its text before, its text after), None where there is none. A
+    `.md` file (a guide) is a description. A `.malloy` file is one change of descriptions when all else in it is as it was;
+    any other file is more than a description, and so is one whose text leaves that unsure, or an edit no file of
+    which could be read."""
+    changed = list(changed)
+    return bool(changed) and all(
+        p.endswith(".md") or p.endswith(".malloy") and before is not None and after is not None
+        and _undescribed(before) is not None and _undescribed(before) == _undescribed(after) for p, before, after in changed)
 
 
 def _outside_brackets(code: str) -> str | None:

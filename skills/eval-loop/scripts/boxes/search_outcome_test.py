@@ -353,14 +353,6 @@ class TheHeadline(unittest.TestCase):
         self.assertTrue(R.search_sentence(R.search_counts([{"search_outcome": "first_search", "rank": 1, "ranked_by": "lexical"}]))
                         .endswith("Searches were ranked by: lexical."))
 
-    def test_a_check_converted_from_an_older_record_says_so(self):
-        rows = [{"search_outcome": "first_search", "rank": 1, "ranked_by": "lexical", "converted": True},
-                {"search_outcome": "never", "ranked_by": "lexical", "converted": True}]
-        said = R.search_sentence(R.search_counts(rows))
-        self.assertTrue(said.endswith("Searches were ranked by: lexical. Converted from an older record: one merged "
-                                      "request a question, so it cannot show a second search or a listing."), said)
-        self.assertNotIn("Converted", R.search_sentence(R.search_counts([{**r, "converted": False} for r in rows])))
-
     def test_a_question_that_could_not_be_judged_is_said_and_left_out(self):
         rows = [{"search_outcome": "first_search", "rank": 1, "ranked_by": "semantic"}, {"search_outcome": "undecided"},
                 {"search_outcome": "no_route"}]

@@ -16,6 +16,7 @@ import {
    ConnectionPoolExhaustedError,
    ContainerNotFoundError,
    MaterializationEligibilityError,
+   UnsupportedCatalogFormatError,
 } from "../../../errors";
 import {
    classifyBuildError,
@@ -62,11 +63,21 @@ describe("classifyBuildError", () => {
          "Failed to materialize chained source 'pairs' into storage destination 'lake': Out of Memory Error: could not allocate block of size 256.0 KiB (732.4 MiB/732.4 MiB used)",
       ],
       [
+         "a check short of the SQL parser's memory",
+         "Failed to materialize 's': The server could not check a SQL statement: its SQL parser had no memory left for it. Retry shortly; if it keeps failing, the statement is too large to check.",
+      ],
+      [
          "a partitioned write that cannot pin a block",
          "Out of Memory Error: failed to pin block of size 256.0 KiB",
       ],
    ])("reads %s as transient", (_label, message) => {
       expect(classifyBuildError(new Error(message))).toBe(true);
+   });
+
+   it("reads a type the catalog's format does not hold as deterministic", () => {
+      expect(
+         classifyBuildError(new UnsupportedCatalogFormatError("format 1.0")),
+      ).toBe(false);
    });
 
    it("reads DuckDB's read-only crypto refusal as transient only when its connection marked it a spill", () => {
@@ -122,7 +133,10 @@ describe("classifyBuildError", () => {
          "a BigQuery name-resolution error",
          "Unrecognized name: order_tot at [3:5]",
       ],
-      ["a detached catalog", "Binder Error: Catalog 'lake' does not exist"],
+      [
+         "a detached catalog",
+         'Catalog Error: Table with name "lake.main.t" does not exist because schema "lake.main" does not exist.',
+      ],
    ])(
       "leaves %s unclassified: a reclaimed upstream reads the same as a defect",
       (_label, message) => {
