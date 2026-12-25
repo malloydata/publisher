@@ -194,6 +194,27 @@ describe("a near miss", () => {
       }
    });
 
+   it("of `secure` is one slip away, and in brackets unless it is the word itself", () => {
+      for (const text of [
+         "#(secur)",
+         "#(scure)",
+         "#(secrue)",
+         "#(secuer)",
+         "# (secur)",
+         "##(secur)",
+         "#secure",
+         "#Secure",
+      ]) {
+         expect({
+            text,
+            found: scan(text).map((f) => [f.route, f.code, f.outcome]),
+         }).toEqual({
+            text,
+            found: [["secure", ANNOTATION_ACCESS_NEAR_MISS_CODE, "malformed"]],
+         });
+      }
+   });
+
    it("is not another tool's ordinary word, which loads", () => {
       for (const word of ["score", "secret", "sure", "cure", "scare"]) {
          for (const text of [
@@ -216,27 +237,21 @@ describe("a near miss", () => {
       }
    });
 
-   it("fails the load on exactly the access notes 0.30.x warned it would", () => {
-      const says = (text: string) => {
-         const found = scan(text);
-         if (
-            found.some(
-               (f) =>
-                  f.code === ANNOTATION_ACCESS_NEAR_MISS_CODE &&
-                  f.outcome === "malformed",
-            )
-         ) {
-            return "refused";
-         }
-         return found.some((f) =>
-            f.codes?.includes(ANNOTATION_ACCESS_NEAR_MISS_CODE),
-         )
-            ? "classification"
-            : "other";
+   it("fails the load on exactly what 0.30.x warned of", () => {
+      const does = (text: string) => {
+         const access = scan(text).filter((f) =>
+            [f.code, ...(f.codes ?? [])].includes(
+               ANNOTATION_ACCESS_NEAR_MISS_CODE,
+            ),
+         );
+         if (access.length === 0) return "other";
+         return access.some((f) => f.outcome === "malformed")
+            ? "refused"
+            : "classification";
       };
       for (const [kind, notes] of Object.entries(ACCESS_NOTE_TABLE)) {
          for (const text of notes) {
-            expect([text, says(text)]).toEqual([text, kind]);
+            expect([text, does(text)]).toEqual([text, kind]);
          }
       }
    });

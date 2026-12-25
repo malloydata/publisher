@@ -717,8 +717,9 @@ export function containsAuthorizeAnnotationTag(texts: string[]): boolean {
  *  - `undefined` (malformed prefix) — a near miss if the text was reaching for
  *    the route ({@link malformedAuthorizeAttemptPattern}).
  *  - any other NAME — somebody else's route (`#(authorize-v2)`,
- *    `#(authorized)`), left alone, EXCEPT the case, hyphenation and
- *    word-order variants {@link nearMissRouteNames} lists.
+ *    `#(authorized)`), left alone here, EXCEPT the case, hyphenation and
+ *    word-order variants {@link nearMissRouteNames} lists. The near-miss scan
+ *    refuses `#(authorized)` itself (`annotation-access-near-miss`).
  *
  * `route` is REQUIRED so a caller cannot sweep one spelling believing it swept
  * all; {@link collectAuthorizeNearMissesAllRoutes} sweeps all.

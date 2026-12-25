@@ -375,7 +375,7 @@ export function governancePayloads(
  * or case variant included. The one reader of the route, so the given's
  * `secure` flag, the package's secure givens, the discovery lock, the access
  * record, the report manifest and retrieval's keying cannot disagree, and a
- * misspelt note fails closed (the near-miss scan warns about it).
+ * misspelt note fails closed (the near-miss scan refuses the load for it).
  */
 export function marksSecure(texts: Iterable<string>): boolean {
    for (const text of texts) {
