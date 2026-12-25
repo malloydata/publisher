@@ -306,9 +306,6 @@ describe("a capture that is not whole", () => {
             (m) => m.reason,
          );
       const notListable = ["columns_not_listable" as const];
-      expect(await reasons({ [key]: { unread: "not_found" } })).toEqual(
-         notListable,
-      );
       const some = { columns: [{ name: "id", nativeType: "INTEGER" }] };
       expect(await reasons({ [key]: some })).toEqual(notListable);
       expect(await reasons({ [key]: { unread: "timed_out" } })).toEqual([
@@ -383,6 +380,22 @@ describe("a capture that is not whole", () => {
       expect(none.inputs[0].columns).toEqual([
          { name: "one", type: "number", numberKind: "integer" },
       ]);
+   });
+
+   it("keeps Malloy's types of a table that no catalog lists", async () => {
+      const { finish } = await capture(SOURCE);
+      const key = upstreamTableKey({ connectionName: "duckdb", table: "t" });
+      for (const unread of ["unparseable", "ambiguous", "not_found"] as const) {
+         const { inputs, missing } = await finish({
+            tables: async () => ({ [key]: { unread } }),
+         });
+         expect(missing).toEqual([]);
+         expect(inputs[0].columns).toContainEqual({
+            name: "id",
+            type: "number",
+            numberKind: "integer",
+         });
+      }
    });
 
    it("counts a table that is still being read", async () => {

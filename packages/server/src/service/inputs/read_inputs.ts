@@ -9,7 +9,9 @@
  * the same words for one type. It asks each database's catalog, one statement
  * for as many tables as the dialect allows; a relation that no catalog lists
  * under its own name (a file DuckDB reads, a BigQuery wildcard) is described,
- * which runs nothing.
+ * which runs nothing. Where no catalog lists a table and nothing can be
+ * described (behind a proxy), a check reads its schema as a compile does, and
+ * has only Malloy's types.
  *
  * {@link readInputs} then says of each input whether it was read, is gone,
  * cannot be listed, or could not be read this time. "Gone" is the database's
@@ -17,7 +19,7 @@
  * a few seconds later, says so too.
  */
 
-import type { Connection } from "@malloydata/malloy";
+import type { Connection, TableSourceDef } from "@malloydata/malloy";
 import { databaseBusyMarker } from "../../errors";
 import { redactSecrets } from "../../redaction";
 import { readTableColumns } from "../materialization";
@@ -29,7 +31,16 @@ import {
    upstreamTableKey,
 } from "../materialization/domain/upstream_schemas";
 import { isTableHandle } from "../duckdb/duckdb_file_names";
-import type { NativeTypeReader, OutputTypes } from "./capture";
+import { inMetadataLane } from "../sessions/scope";
+import { within } from "../core/deadline";
+import { runBounded } from "../materialization/domain/bounded_pool";
+import {
+   capturedColumn,
+   type NativeTypeReader,
+   type OutputTypes,
+} from "./capture";
+import { defShape, takeUnnamedTypes } from "./schema_shape";
+import { hasUncachedSchemaRead, uncachedReader } from "./uncached_schema_read";
 import type { ObservedColumn } from "./judge";
 
 /** Describes a SELECT and runs nothing. */
@@ -38,11 +49,22 @@ type DescribeOutput = (
    sql: string,
 ) => Promise<OutputTypes>;
 
+/** Reads what an input holds now, never an earlier reading. */
+interface InputReader extends NativeTypeReader {
+   /** A table's columns as Malloy types them, read as a compile reads them but past its cache. */
+   schema(table: UpstreamTable): Promise<Reading>;
+}
+
+/** How long Malloy's read of one table's schema may take. */
+const SCHEMA_READ_MS = 15_000;
+/** How many of them run at once. */
+const SCHEMA_READS = 4;
+
 /** The types that `connection`'s databases give; it never throws for one input. */
 export function nativeTypes(
    connection: (name: string) => Promise<Connection>,
    describe: DescribeOutput,
-): NativeTypeReader {
+): InputReader {
    const output = async (name: string, sql: string): Promise<OutputTypes> => {
       let opened: Connection;
       try {
@@ -92,6 +114,42 @@ export function nativeTypes(
    };
    return {
       output,
+      async schema({ connectionName, table }) {
+         let opened: Connection;
+         try {
+            opened = await connection(connectionName);
+         } catch (error) {
+            return { notFinished: redactSecrets(messageOf(error)) };
+         }
+         // Malloy samples rows there, which can start a warehouse.
+         if (opened.dialectName === "snowflake") {
+            return {
+               notFinished: "No check reads this table's schema on Snowflake.",
+            };
+         }
+         const reads = uncachedReader(opened);
+         const read = (tables: Record<string, string>) => {
+            if (reads) return reads.tables(tables);
+            if (hasUncachedSchemaRead(opened)) {
+               return opened.uncachedSchemaRead(tables);
+            }
+            throw new Error("The connection reads no schema past its cache.");
+         };
+         try {
+            const { schemas, errors } = await within(
+               inMetadataLane("upstream", async () => read({ table })),
+               SCHEMA_READ_MS,
+               () => {
+                  throw new Error("The table's schema was not read in time.");
+               },
+            );
+            return schemas.table
+               ? { columns: malloyColumns(schemas.table) }
+               : failedReading(errors.table ?? "no schema", "table");
+         } catch (error) {
+            return { notFinished: redactSecrets(messageOf(error)) };
+         }
+      },
       async tables(tables) {
          const out: Record<string, UpstreamSchemaReading> = {};
          const listed: UpstreamTable[] = [];
@@ -136,6 +194,23 @@ export function nativeTypes(
    };
 }
 
+/** The columns of `schema`, in the words that a capture with no native types has for them. */
+function malloyColumns(schema: unknown): ObservedColumn[] {
+   const { fields } = structuredClone(
+      defShape(schema, "table"),
+   ) as TableSourceDef;
+   return fields.map((field): ObservedColumn => {
+      const texts = takeUnnamedTypes(field);
+      const column = capturedColumn(field, texts.join("; ") || undefined);
+      if (!column)
+         throw new Error("A column of the schema has no name or type.");
+      const { name, type, numberKind } = column;
+      const nativeType = column.nativeType ?? column.nativeText;
+      if (nativeType !== undefined) return { name, nativeType };
+      return { name, type, ...(numberKind ? { numberKind } : {}) };
+   });
+}
+
 /** Whether `path` is a BigQuery wildcard table, by the rule Malloy's driver has. */
 const isWildcard = (path: string, dialect: string): boolean =>
    dialect === "standardsql" && /\*`?$/.test(path);
@@ -153,9 +228,8 @@ export type Reading =
    /** The database says that it does not exist, as some say of one closed to this login. */
    | { gone: true; detail?: string }
    /**
-    * Its database does not list its columns, and reading again changes
-    * nothing: its name is in more than one schema, or gives no catalog to
-    * ask, or the login may not read the catalog. It may well be there.
+    * Its database refuses the login its catalog, and reading again changes
+    * nothing. It may well be there.
     */
    | { notListable: string }
    /** Nothing is known of it this time; the next read may tell. */
@@ -168,7 +242,7 @@ const SECOND_READ_MS = 3_000;
 
 /** What each of `inputs` holds now, in their order. Compiles nothing. */
 export async function readInputs(
-   types: NativeTypeReader,
+   types: InputReader,
    inputs: readonly InputName[],
    secondReadMs = SECOND_READ_MS,
 ): Promise<Reading[]> {
@@ -185,7 +259,7 @@ export async function readInputs(
 }
 
 async function readOnce(
-   types: NativeTypeReader,
+   types: InputReader,
    inputs: readonly InputName[],
 ): Promise<Reading[]> {
    const tableOf = ({ connectionName, asked }: InputName): UpstreamTable => ({
@@ -195,7 +269,7 @@ async function readOnce(
    const tables = await types.tables(
       inputs.filter((i) => i.kind === "table").map(tableOf),
    );
-   return Promise.all(
+   const readings = await Promise.all(
       inputs.map(async (input) =>
          input.kind === "table"
             ? tableReading(tables[upstreamTableKey(tableOf(input))])
@@ -204,21 +278,41 @@ async function readOnce(
               ),
       ),
    );
+   const unlisted = readings.flatMap((r, i) => ("unlisted" in r ? [i] : []));
+   const schemas = await runBounded(
+      unlisted.map((i) => () => types.schema(tableOf(inputs[i]))),
+      SCHEMA_READS,
+   );
+   const out = readings as Reading[];
+   unlisted.forEach((i, n) => {
+      const read = schemas[n];
+      // A catalog that has no such table has said that it is gone, unless
+      // Malloy reads it all the same.
+      const absent = (readings[i] as Unlisted).unlisted === "not_found";
+      out[i] = absent && !("columns" in read) ? { gone: true } : read;
+   });
+   return out;
 }
 
+/** No catalog lists the table, and reading it again says the same. */
+type Unlisted = { unlisted: "not_found" | "ambiguous" | "unparseable" };
+
 /** What one read of a table found. */
-export function tableReading(read: UpstreamSchemaReading | undefined): Reading {
+function tableReading(
+   read: UpstreamSchemaReading | undefined,
+): Reading | Unlisted {
    if (!read) return { notFinished: "not read" };
    if ("columns" in read) return { columns: read.columns };
-   if (read.unread === "not_found") return { gone: true };
-   const why = read.detail ?? read.unread;
+   const { unread } = read;
    if (
-      read.refused ||
-      read.unread === "ambiguous" ||
-      read.unread === "unparseable"
+      unread === "not_found" ||
+      unread === "ambiguous" ||
+      unread === "unparseable"
    ) {
-      return { notListable: redactSecrets(why) };
+      return { unlisted: unread };
    }
+   const why = read.detail ?? unread;
+   if (read.refused) return { notListable: redactSecrets(why) };
    return read.unread === "catalog_query_failed"
       ? failedReading(why, "table")
       : { notFinished: redactSecrets(why) };

@@ -136,6 +136,26 @@ describe("InputObservations", () => {
       expect(changed).toEqual([undefined, undefined, 3, 3, 3, 6, 7]);
    });
 
+   it("puts Malloy's types over none of the database's own", async () => {
+      const malloy = [{ name: "id", type: "number" }];
+      await record(1, { columns: malloy });
+      await restart();
+      expect(seen()?.columns).toEqual(malloy);
+      await record(2, { columns: ID });
+      expect(seen()).toMatchObject({ checkedAt: at(2), columns: ID });
+      expect(seen()?.changedAt).toBeUndefined();
+      await record(3, { columns: malloy });
+      expect(seen()).toMatchObject({
+         checkedAt: at(2),
+         lastAttempt: at(3),
+         columns: ID,
+         unfinished: expect.any(String),
+      });
+      await record(4, GONE);
+      await record(5, { columns: malloy });
+      expect(seen()).toMatchObject({ columns: malloy, changedAt: at(5) });
+   });
+
    it("begins again under another identity or reader", async () => {
       for (const over of [{ value: "b" }, { readerVersion: 2 }]) {
          await record(1, { columns: ID });

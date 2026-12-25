@@ -271,11 +271,10 @@ function tableTypes(
       // An earlier reading stands in for one that failed: not what is there now.
       return reading.standIn ? { reason: "not_finished" } : reading;
    }
+   // No catalog lists it, and the compile did read it: Malloy's types stand alone.
+   if (reading && !isFailedRead(reading.unread)) return { columns: undefined };
    return {
-      reason:
-         !reading || (isFailedRead(reading.unread) && !reading.refused)
-            ? "not_finished"
-            : "columns_not_listable",
+      reason: reading?.refused ? "columns_not_listable" : "not_finished",
       ...(reading?.detail !== undefined ? { detail: reading.detail } : {}),
    };
 }
@@ -289,6 +288,17 @@ async function outputTypes(
       return { reason: "not_finished", detail: output.failed };
    }
    return { columns: "columns" in output ? output.columns : undefined };
+}
+
+/** `field` as a contract column of native type `type`, which may be no type name. */
+export function capturedColumn(
+   field: Parameters<typeof contractColumnOf>[0],
+   type: string | undefined,
+): ContractColumn | undefined {
+   const column = contractColumnOf(field, type);
+   return column && type !== undefined && rawTypeRefusal(type) !== undefined
+      ? { ...column, nativeText: type }
+      : column;
 }
 
 /** The input `stored` is, or undefined when `native` lacks a column that it watches. */
@@ -314,13 +324,9 @@ function inputOf(
          return undefined;
       }
       const type = asDuckdb1Named(said, handle) ?? unnamed.get(field.name);
-      const column = contractColumnOf(field, type);
+      const column = capturedColumn(field, type);
       if (!column) return undefined;
-      columns.push(
-         type !== undefined && rawTypeRefusal(type) !== undefined
-            ? { ...column, nativeText: type }
-            : column,
-      );
+      columns.push(column);
    }
    return {
       connectionName: schema.connection,

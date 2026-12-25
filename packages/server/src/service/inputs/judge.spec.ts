@@ -3,7 +3,12 @@
 
 import { describe, expect, it } from "bun:test";
 import type { ContractColumn, InputContract } from "./contract";
-import { type ConnectionNow, judge, type Observation } from "./judge";
+import {
+   type ConnectionNow,
+   judge,
+   type Observation,
+   type ObservedColumn,
+} from "./judge";
 
 const ID: ContractColumn = {
    name: "id",
@@ -161,6 +166,35 @@ describe("judge", () => {
             kind: "columns",
             columns: [{ name: "total", expected: "integer", found: "VARCHAR" }],
          },
+      });
+   });
+
+   it("compares Malloy's types with Malloy's, and waits where only the contract has native ones", () => {
+      const read = (...columns: ObservedColumn[]): Observation => ({
+         ...seen({}),
+         columns,
+      });
+      const id = (numberKind: "integer" | "bigint" | "float") =>
+         read({ name: "id", type: "number", numberKind });
+      const plain = inputOf({ ...ID, nativeType: undefined });
+      expect(judge(plain, id("integer"), NOW)).toEqual(BOUND);
+      expect(judge(plain, id("bigint"), NOW)).toEqual({
+         state: "bound",
+         widened: ["id"],
+      });
+      expect(judge(plain, id("float"), NOW)).toEqual({
+         state: "broken",
+         finding: {
+            kind: "columns",
+            columns: [{ name: "id", expected: "integer", found: "float" }],
+         },
+      });
+      expect(judge(inputOf(ID), id("integer"), NOW)).toEqual(WAITING);
+      const text = { ...ID, nativeType: undefined, nativeText: "ENUM('a')" };
+      expect(judge(inputOf(text), id("integer"), NOW)).toEqual(WAITING);
+      // A column that is not there is gone, whatever types were read.
+      expect(judge(inputOf(ID, DAY), id("integer"), NOW)).toMatchObject({
+         finding: { columns: [{ name: "day", expected: "DATE" }] },
       });
    });
 

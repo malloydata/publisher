@@ -4,6 +4,9 @@
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { type Connection, Runtime } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
 import { describeOutputTypes } from "../extracts/describe_extract";
 import { upstreamTableKey } from "../materialization/domain/upstream_schemas";
 import { Capture, type NativeTypeReader } from "./capture";
@@ -11,8 +14,8 @@ import { judge } from "./judge";
 import {
    type InputName,
    nativeTypes,
+   type Reading,
    readInputs,
-   tableReading,
 } from "./read_inputs";
 
 const ORDERS: InputName = {
@@ -26,11 +29,16 @@ const ABSENT = "Catalog Error: Table with name orders does not exist!";
 
 type Tables = Awaited<ReturnType<NativeTypeReader["tables"]>>[string];
 type Output = Awaited<ReturnType<NativeTypeReader["output"]>>;
+type Reader = Parameters<typeof readInputs>[0];
 
 /** Answers each read of `orders`, or of the text, with the next of `answers`. */
-function answering(answers: { tables?: Tables[]; output?: Output[] }) {
+function answering(answers: {
+   tables?: Tables[];
+   output?: Output[];
+   schema?: Reading;
+}) {
    const asked: number[] = [];
-   const types: NativeTypeReader = {
+   const types: Reader = {
       tables: async (tables) => {
          if (tables.length > 0) asked.push(tables.length);
          return Object.fromEntries(
@@ -38,6 +46,7 @@ function answering(answers: { tables?: Tables[]; output?: Output[] }) {
          );
       },
       output: async () => answers.output!.shift()!,
+      schema: async () => answers.schema ?? { notFinished: "no answer" },
    };
    return { types, asked };
 }
@@ -106,15 +115,23 @@ describe("readInputs", () => {
       }
    });
 
-   it("tells a table that cannot be listed from one to read again", () => {
-      for (const reading of [
-         { unread: "ambiguous" },
-         { unread: "unparseable" },
-         { unread: "catalog_query_failed", detail: "no", refused: true },
-      ] satisfies Tables[]) {
-         expect(tableReading(reading)).toHaveProperty("notListable");
+   it("reads the schema of a table that no catalog lists, and of no other", async () => {
+      const read = async (reading: Tables, schema: Reading) => {
+         const { types } = answering({ tables: [reading, reading], schema });
+         return (await readInputs(types, [ORDERS], 0))[0];
+      };
+      const columns = { columns: [{ name: "id", type: "number" }] };
+      const late = { notFinished: "late" };
+      for (const unread of ["ambiguous", "unparseable"] as const) {
+         for (const schema of [columns, late, { gone: true } as const]) {
+            expect(await read({ unread }, schema)).toEqual(schema);
+         }
       }
-      expect(tableReading(failed("no"))).toHaveProperty("notFinished");
+      expect(await read({ unread: "not_found" }, columns)).toEqual(columns);
+      expect(await read({ unread: "not_found" }, late)).toEqual({ gone: true });
+      const refused = { ...failed("no"), refused: true } as Tables;
+      expect(await read(refused, columns)).toEqual({ notListable: "no" });
+      expect(await read(failed("no"), columns)).toEqual({ notFinished: "no" });
    });
 
    it("finds a text gone when its describe says that it no longer holds", async () => {
@@ -208,6 +225,69 @@ describe("nativeTypes", () => {
       expect(await state()).toBe("broken");
    });
 
+   it("binds a file that nothing describes by Malloy's types", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "read-inputs-"));
+      const asked = path.join(dir, "rows.csv");
+      try {
+         fs.writeFileSync(asked, "id,day\n1,2026-01-01\n");
+         const types = nativeTypes(
+            async () => duckdb,
+            async () => ({ unsupported: true }),
+         );
+         const capture = new Capture(async () => duckdb);
+         const model = await new Runtime({
+            urlReader: { readURL: async () => "" },
+            connections: capture.source.connections,
+         })
+            .loadModel(`source: f is db.table('${asked}')`)
+            .getModel();
+         const { inputs, missing } = await capture.finish(
+            [model._modelDef],
+            types,
+         );
+         expect(missing).toEqual([]);
+         const read = () =>
+            readInputs(types, [{ ...ORDERS, asked: inputs[0].handle }], 0);
+         const state = async () => {
+            const [reading] = await read();
+            const seen = {
+               connectionIdentity: "a",
+               readerVersion: 1,
+               checkedAt: new Date(0),
+               ...("columns" in reading ? { columns: reading.columns } : {}),
+            };
+            const now = { identity: "a", dialect: "duckdb", readerVersion: 1 };
+            return judge(inputs[0], seen, now).state;
+         };
+         expect(await read()).toEqual([
+            {
+               columns: [
+                  { name: "id", type: "number", numberKind: "bigint" },
+                  { name: "day", type: "date" },
+               ],
+            },
+         ]);
+         expect(await state()).toBe("bound");
+         fs.writeFileSync(asked, "id,day\n1,no day\n");
+         expect(await state()).toBe("broken");
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   it("reads no schema on Snowflake, where that can start a warehouse", async () => {
+      let read = 0;
+      const snowflake = {
+         dialectName: "snowflake",
+         fetchTableSchema: async () => void read++,
+      } as unknown as Connection;
+      const types = nativeTypes(async () => snowflake, describeOutputTypes);
+      expect(
+         await types.schema({ connectionName: "sf", table: "a.b.c" }),
+      ).toHaveProperty("notFinished");
+      expect(read).toBe(0);
+   });
+
    it("asks the catalog for a table where nothing can be described, and not for a file", async () => {
       const types = nativeTypes(
          async () => duckdb,
@@ -224,7 +304,7 @@ describe("nativeTypes", () => {
       expect(read.map((r) => Object.keys(r)[0])).toEqual([
          "columns",
          "gone",
-         "notListable",
+         "gone",
       ]);
    });
 

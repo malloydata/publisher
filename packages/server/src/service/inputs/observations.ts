@@ -155,8 +155,26 @@ function after(
       return { ...last, ...attempt, unfinished };
    }
    const columns = "columns" in reading ? sorted(reading.columns) : undefined;
+   if (
+      last?.columns &&
+      columns &&
+      allNative(last.columns) &&
+      !allNative(columns)
+   ) {
+      // It says less than what is kept, and would hide a change that only the
+      // database's own types show.
+      return {
+         ...last,
+         ...attempt,
+         unfinished: "only Malloy's types were read",
+      };
+   }
    const changed =
       last?.checkedAt !== undefined &&
+      // The database's own types in place of Malloy's are no change.
+      (!last.columns ||
+         !columns ||
+         allNative(last.columns) === allNative(columns)) &&
       canonicalJson(last.columns) !== canonicalJson(columns);
    const changedAt = changed ? startedAt : last?.changedAt;
    return {
@@ -167,10 +185,19 @@ function after(
    };
 }
 
-/** By name, since a catalog may list columns in any order; and nothing but the two fields. */
+const allNative = (columns: readonly ObservedColumn[]): boolean =>
+   columns.every((c) => c.nativeType !== undefined);
+
+/** By name, since a catalog may list columns in any order; and nothing but the name and the type. */
 const sorted = (columns: readonly ObservedColumn[]): ObservedColumn[] =>
    columns
-      .map(({ name, nativeType }) => ({ name, nativeType }))
+      .map((c): ObservedColumn => {
+         const { name } = c;
+         if (c.nativeType !== undefined)
+            return { name, nativeType: c.nativeType };
+         const { type, numberKind } = c;
+         return { name, type, ...(numberKind ? { numberKind } : {}) };
+      })
       .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 
 const holdsCredential = (text: string): boolean =>

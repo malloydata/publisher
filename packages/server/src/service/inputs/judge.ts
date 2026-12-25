@@ -19,14 +19,22 @@ import {
    asDuckdb1Named,
    type ContractColumn,
    type InputContract,
+   type NumberKind,
    isPseudoColumn,
 } from "./contract";
 import { nativeRelation } from "./native_relation";
 
-/** One column, with its type as the database writes it. */
-export interface ObservedColumn {
+/** One column, with its type as the database writes it, or Malloy's where it does not say. */
+export type ObservedColumn =
+   | { name: string; nativeType: string }
+   | MalloyColumn;
+
+/** One column, with only the type that Malloy reads it as. */
+interface MalloyColumn {
    name: string;
-   nativeType: string;
+   type: string;
+   numberKind?: NumberKind;
+   nativeType?: undefined;
 }
 
 /** What checks have found of one input, under one connection identity and one reader. */
@@ -95,58 +103,82 @@ export function judge(
    const diff = diffColumns(
       input.columns,
       seen.columns,
-      (want, got) => changeOf(want, got.nativeType, now.dialect, input.handle),
+      (want, got) => changeOf(want, got, now.dialect, input.handle),
       "unmatched",
    );
    const columns = diff.flatMap((d): BrokenColumn[] => {
-      if (d.kind === "widened") return [];
+      if (d.kind === "widened" || d.kind === "unknown") return [];
       const { name } = d.captured;
       // The table is there, and its own list of columns never has these.
       if (d.kind === "gone" && isPseudoColumn(now.dialect, name)) return [];
-      const expected = expectedType(d.captured);
+      const expected = typeText(d.captured);
       return d.kind === "gone"
          ? [{ name, expected }]
-         : [{ name, expected, found: d.observed.nativeType }];
+         : [{ name, expected, found: typeText(d.observed) }];
    });
-   return columns.length > 0
-      ? broken({ kind: "columns", columns })
+   if (columns.length > 0) return broken({ kind: "columns", columns });
+   return namesOf(diff, "unknown").length > 0
+      ? { state: "waiting" }
       : { state: "bound", widened: namesOf(diff, "widened") };
 }
 
 const broken = (finding: Finding): Verdict => ({ state: "broken", finding });
 
-const expectedType = (column: ContractColumn): string =>
-   column.nativeType ?? column.nativeText ?? column.numberKind ?? column.type;
+function typeText(column: ContractColumn | ObservedColumn): string {
+   if (column.nativeType !== undefined) return column.nativeType;
+   const { nativeText, numberKind, type } = column as ContractColumn;
+   return nativeText ?? numberKind ?? type;
+}
 
-/** How a column of native type `found` differs from `want`; undefined when it does not. */
+/**
+ * How `found` differs from `want`; undefined when it does not, and
+ * `unknown` where the contract has a native type and the observation none.
+ */
 function changeOf(
    want: ContractColumn,
-   found: string,
+   found: ObservedColumn,
    dialect: string,
    handle: string,
-): "changed" | "widened" | undefined {
+): "changed" | "widened" | "unknown" | undefined {
+   if (found.nativeType === undefined) {
+      return want.nativeType !== undefined || want.nativeText !== undefined
+         ? "unknown"
+         : malloyChange(want, found);
+   }
+   const text = found.nativeType;
    if (want.nativeText !== undefined) {
       // It is no type name, so nothing says that two texts mean one type. The
       // capture renamed it so.
-      return asDuckdb1Named(found, handle) === want.nativeText
+      return asDuckdb1Named(text, handle) === want.nativeText
          ? undefined
          : "changed";
    }
    if (want.nativeType !== undefined) {
-      const relation = nativeRelation(want.nativeType, found, dialect);
+      const relation = nativeRelation(want.nativeType, text, dialect);
       return relation === "changed" || relation === "widened"
          ? relation
          : undefined;
    }
-   // A contract with no native type (an older release's `.sql()` output) has
-   // only Malloy's reading of it, so what is found is read the same way.
-   const got = getDialect(dialect).sqlTypeToMalloyType(found);
+   // A contract with no native type has only Malloy's reading of it, so what
+   // is found is read the same way.
+   const got = getDialect(dialect).sqlTypeToMalloyType(text);
    // A contract that says too little refuses nothing. Malloy may read a list
    // as its element, so a nested type is told by its text.
-   const nested = /[[<(]/.test(found.replace(/\([\d, ]*\)/g, ""));
+   const nested = /[[<(]/.test(text.replace(/\([\d, ]*\)/g, ""));
    if (nested || !PLAIN.has(got.type)) return undefined;
-   if (family(got.type) !== family(want.type)) return "changed";
-   const kind = got.type === "number" ? got.numberType : undefined;
+   return malloyChange(want, {
+      type: got.type,
+      ...(got.type === "number" && got.numberType
+         ? { numberKind: got.numberType }
+         : {}),
+   });
+}
+
+function malloyChange(
+   want: ContractColumn,
+   { type, numberKind: kind }: Pick<MalloyColumn, "type" | "numberKind">,
+): "changed" | "widened" | undefined {
+   if (family(type) !== family(want.type)) return "changed";
    if (
       want.numberKind === undefined ||
       kind === undefined ||
