@@ -26,7 +26,12 @@ import {
    type RunInput,
    type RunRequest,
 } from "./child_protocol";
-import { emptyStaging, reopenWorkDir, type RunDirs } from "./work_dir";
+import {
+   emptyStaging,
+   reopenWorkDir,
+   WorkDirUnsafeError,
+   type RunDirs,
+} from "./work_dir";
 
 /** How long a cancelled child may take to leave before it is killed. */
 export const CANCEL_GRACE_MS = 10_000;
@@ -49,10 +54,10 @@ const CHILD_ENVIRONMENT = [
 /**
  * How a run ended.
  * `done`: the child reported it, and every stream the run asked for either failed on its own (a `stream_failed` event) or completed exactly the ranges it planned.
- * `failed`: the child's own code; `ingest-child-protocol-mismatch`, its `started` line named another version; `ingest-plan-rejected`, its `planned` broke the protocol: a field, its ranges, or a second plan for a stream; `pipeline-protocol-error`, a line was not one JSON object with a known `type`.
- * `lost`: it left without a `finished` line, an abort or a shutdown that killed it included, or broke the protocol any other way: a line over MAX_LINE_BYTES, a bad field, completed ranges that are not the ones it planned, or a `done` with some left. The ranges `onEvent` was already given are valid: a merge may commit them as a partial, a replace or a reseed only if its stream completed every range it planned.
- * `cancelled`: it reported that it left on a cancel.
- * `unavailable`: no child ran, since no `dlt.command` is set, or the run was aborted or the server shut down while it waited; or the child sent no `started` line.
+ * `failed`: the child's own code; `ingest-staging-unreadable`, no child ran while what an earlier one left cannot be removed; `ingest-child-protocol-mismatch`, its `started` line named another version; `ingest-plan-rejected`, its `planned` broke the protocol: a field, its ranges, or a second plan for a stream; `pipeline-protocol-error`, a line was not one JSON object with a known `type`.
+ * `lost`: it left without a `finished` line, with no line at all and an abort or a shutdown that killed it included, or could not start for lack of resources, or the server shut down while the run waited, or it broke the protocol any other way: a line over MAX_LINE_BYTES, a bad field, completed ranges that are not the ones it planned, or a `done` with some left. The ranges `onEvent` was already given are valid: a merge may commit them as a partial, a replace or a reseed only if its stream completed every range it planned.
+ * `cancelled`: it reported that it left on a cancel, or the run was aborted before the child sent its `started` line.
+ * `unavailable`: the setup is bad, which no retry changes: no `dlt.command` is set, it names no program, the first line of the one it names is not `started`, or the work directory is not safe to run a child in.
  */
 export type ChildOutcome =
    | { kind: "done" }
@@ -61,6 +66,7 @@ export type ChildOutcome =
         code:
            | MappedChildCode
            | "ingest-plan-rejected"
+           | "ingest-staging-unreadable"
            | "pipeline-protocol-error"
            | "ingest-child-protocol-mismatch";
         /** With `ingest-plan-rejected`: the declared stream whose `planned` broke the protocol; absent when it named none, which fails every stream the child ran. */
@@ -70,6 +76,7 @@ export type ChildOutcome =
    | { kind: "lost" }
    | { kind: "cancelled" };
 
+/** What a caller sets for one run. A run has no time limit; one, when it is added, is a field here whose clock starts once the gate is held, so waiting for another run does not spend it. */
 export interface RunChildOptions {
    /** Cancels the run: the child is sent SIGTERM, then killed after the grace. */
    signal: AbortSignal;
@@ -213,15 +220,11 @@ function startChild(
       child.stdout.destroy();
       child.stdin.destroy();
    };
-   const closed = new Promise<void>((resolve) => {
-      child.once("close", () => resolve());
+   const closed = new Promise<{ spawnError?: unknown }>((resolve) => {
+      child.once("close", () => resolve({}));
       // A spawn that failed has no pid and never closes.
       child.once("error", (error) => {
-         if (child.pid !== undefined) return;
-         logger.warn("A sync's child could not be started", {
-            code: errorCodeOf(error),
-         });
-         resolve();
+         if (child.pid === undefined) resolve({ spawnError: error });
       });
       child.once("exit", (code, signal) => {
          // For operators: the outcome is the child's `finished` event, never this, and nothing of what the child printed goes in it.
@@ -257,6 +260,7 @@ function startChild(
          }
       },
       terminate,
+      /** Resolves once the child and its pipes are gone, with the error of a spawn that failed. */
       closed,
       onExit: (listener: () => void) => {
          if (exited) listener();
@@ -265,18 +269,57 @@ function startChild(
    };
 }
 
-/** Runs one child per docs/dlt-child-protocol.yaml; the caller checks its own signal before acting, even on `done`. In the gate it refuses the run (no child) while what a failed cleanup left cannot be removed, and once the child is gone and its last event handled it empties the run's staging, so the next child (any sync's, the same uid) reaches none of it. */
+/** The errors of a spawn whose command names no program this system runs; any other is a lack of resources. */
+const NO_PROGRAM: ReadonlySet<unknown> = new Set([
+   "ENOENT",
+   "EACCES",
+   "ENOEXEC",
+]);
+
+/** How a run that got no `started` line ends, with nothing to say its setup is bad. */
+const neverStarted = (signal: AbortSignal): ChildOutcome => ({
+   kind: signal.aborted ? "cancelled" : "lost",
+});
+
+/** How a run whose child could not be spawned ends. */
+function notSpawned(error: unknown, signal: AbortSignal): ChildOutcome {
+   logger.warn("A sync's child could not be started", {
+      code: errorCodeOf(error),
+   });
+   return NO_PROGRAM.has((error as NodeJS.ErrnoException).code)
+      ? { kind: "unavailable" }
+      : neverStarted(signal);
+}
+
+/** Why the work directory cannot take a child now, once what failed cleanups left has been tried again; undefined when it can. */
+async function workDirRefusal(): Promise<ChildOutcome | undefined> {
+   try {
+      await reopenWorkDir();
+      return undefined;
+   } catch (error) {
+      if (!(error instanceof WorkDirUnsafeError)) throw error;
+      logger.warn("A sync's work directory cannot take a child", {
+         code: error.code,
+      });
+      return error.code === "ingest-child-unavailable"
+         ? { kind: "unavailable" }
+         : { kind: "failed", code: error.code };
+   }
+}
+
+/** Runs one child per docs/dlt-child-protocol.yaml; the caller checks its own signal before acting, even on `done`. In the gate it refuses the run (no child) while the work directory is not safe or what a failed cleanup left cannot be removed, and once the child is gone and its last event handled it empties the run's staging, so the next child (any sync's, the same uid) reaches none of it. Every refusal is an outcome; it rejects only with what `onEvent` threw, or on a bug. */
 export async function runChild(
    input: RunRequest,
    dirs: RunDirs,
    options: RunChildOptions,
 ): Promise<ChildOutcome> {
    const release = await runs.acquire(options.signal);
-   if (!release) return { kind: "unavailable" };
+   if (!release) return neverStarted(options.signal);
    try {
-      await reopenWorkDir();
+      const refusal = await workDirRefusal();
+      if (refusal) return refusal;
       // A cancel or a shutdown during the retry found no child to stop.
-      if (!runs.admits(options.signal)) return { kind: "unavailable" };
+      if (!runs.admits(options.signal)) return neverStarted(options.signal);
       return await runs.holding(() => converse(input, dirs, options));
    } finally {
       release();
@@ -295,21 +338,20 @@ async function converse(
       secrets: names,
       staging: { ...request.staging, dir: dirs.staging },
    };
+   // A failure closes the work directory to the next run; this one has ended as it ended.
+   const empty = () => emptyStaging(dirs).catch(() => undefined);
    const command = settings.get("dlt.command") ?? [];
    if (command.length === 0) {
       logger.warn("A sync ran with no dlt.command set");
-      await emptyStaging(dirs);
+      await empty();
       return { kind: "unavailable" };
    }
    let link: Child;
    try {
       link = startChild(command, env, `${JSON.stringify(input)}\n`);
    } catch (error) {
-      logger.warn("A sync's child could not be started", {
-         code: errorCodeOf(error),
-      });
-      await emptyStaging(dirs);
-      return { kind: "unavailable" };
+      await empty();
+      return notSpawned(error, signal);
    }
    runs.live.add(link);
 
@@ -465,14 +507,14 @@ async function converse(
    }
    // Its output is over, so whatever it still says is lost: a child that closed stdout and stays alive must not hold the gate.
    settle();
-   await link.closed;
+   const { spawnError } = await link.closed;
    clearTimeout(grace);
    signal.removeEventListener("abort", stop);
    runs.live.delete(link);
-   // A failure closes the work directory to the next run; this one has ended as it ended.
-   await emptyStaging(dirs).catch(() => undefined);
+   await empty();
    if (thrown) throw thrown.error;
-   return outcome ?? { kind: handshaken ? "lost" : "unavailable" };
+   if (spawnError !== undefined) return notSpawned(spawnError, signal);
+   return outcome ?? (handshaken ? { kind: "lost" } : neverStarted(signal));
 }
 
 /** Refuses `dlt.command` at startup where a child cannot run: win32 has no process groups. */

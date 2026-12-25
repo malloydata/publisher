@@ -39,6 +39,7 @@ import {
    emptyStaging,
    prepareWorkDir,
    StagedObjectError,
+   WorkDirUnsafeError,
    type RunDirs,
 } from "./work_dir";
 
@@ -256,6 +257,43 @@ describe("runChild over a command", () => {
       } finally {
          warn.mockRestore();
       }
+   });
+
+   it("is unavailable for a command that is no program: not executable, or in no format the system runs", async () => {
+      for (const [name, mode] of [
+         ["not-executable", 0o600],
+         ["not-a-program", 0o700],
+      ] as const) {
+         const file = path.join(scratch, name);
+         fs.writeFileSync(file, "\0\0 no program\n", { mode });
+         useCommand(file);
+         expect((await run()).outcome).toEqual({ kind: "unavailable" });
+         restore();
+      }
+   });
+
+   it("is lost when a child that started ends with no line, whatever its exit: nothing says the setup is bad", async () => {
+      for (const script of [
+         "",
+         "process.exit(3)",
+         "process.kill(process.pid, 'SIGKILL')",
+         "process.stdout.write('no newline')",
+      ]) {
+         useScript(script);
+         const { outcome, events } = await run();
+         expect([script, outcome]).toEqual([script, { kind: "lost" }]);
+         expect(events).toEqual([]);
+         restore();
+      }
+   });
+
+   it("is lost when the relay finds no supervisor, which may only not be up yet", async () => {
+      useCommand(
+         process.execPath,
+         path.join(__dirname, "dlt_relay.ts"),
+         scratchFile("no-supervisor.sock"),
+      );
+      expect((await run()).outcome).toEqual({ kind: "lost" });
    });
 
    it("is unavailable when the first line is not the protocol line", async () => {
@@ -965,33 +1003,37 @@ describe("cancel", () => {
       const [pid] = await lines(pids);
       controller.abort();
       const { outcome, ms } = await running;
-      expect(outcome).toEqual({ kind: "unavailable" });
+      expect(outcome).toEqual({ kind: "cancelled" });
       expect(ms).toBeLessThan(5_000);
       await expectDead(pid);
    });
 
-   it("is unavailable without spawning when already aborted", async () => {
+   it("is cancelled without spawning when already aborted", async () => {
       const trace = scratchFile("already.trace");
       useFixture("child_good", `--trace=${trace}`);
       const controller = new AbortController();
       controller.abort();
       const { outcome } = await run(inputFor(), { signal: controller.signal });
-      expect(outcome).toEqual({ kind: "unavailable" });
+      expect(outcome).toEqual({ kind: "cancelled" });
       expect(fs.existsSync(trace)).toBe(false);
    });
 
-   it("rejects with the error onEvent threw, and frees the gate", async () => {
+   it("rejects with the error onEvent threw, one about the work directory included, and frees the gate", async () => {
       useFixture("child_good");
-      const failure = new Error("the handler broke");
-      await expect(
-         runChild(inputFor(), await dirsFor(), {
-            signal: new AbortController().signal,
-            graceMs: 400,
-            onEvent: async () => {
-               throw failure;
-            },
-         }),
-      ).rejects.toBe(failure);
+      for (const failure of [
+         new Error("the handler broke"),
+         new WorkDirUnsafeError("a claim found two file systems"),
+      ]) {
+         await expect(
+            runChild(inputFor(), await dirsFor(), {
+               signal: new AbortController().signal,
+               graceMs: 400,
+               onEvent: async () => {
+                  throw failure;
+               },
+            }),
+         ).rejects.toBe(failure);
+      }
       expect((await run()).outcome).toEqual({ kind: "done" });
    });
 });
@@ -1168,7 +1210,9 @@ describe("one child at a time", () => {
          });
       try {
          expect(await send(stuck)).toEqual({ kind: "done" });
-         await expect(send(await dirsFor())).rejects.toMatchObject({
+         // Retryable: what the first child left may be cleared by then.
+         expect(await send(await dirsFor())).toEqual({
+            kind: "failed",
             code: "ingest-staging-unreadable",
          });
          expect(starts()).toBe(1);
@@ -1178,6 +1222,35 @@ describe("one child at a time", () => {
       expect((await run()).outcome).toEqual({ kind: "done" });
       expect(starts()).toBe(2);
       expect(fs.readdirSync(stuck.out)).toEqual([]);
+   });
+
+   it("is unavailable, logged with its code and with no child, while the work directory is not safe", async () => {
+      const trace = scratchFile("unsafe.trace");
+      useFixture("child_good", `--trace=${trace}`);
+      const dirs = await dirsFor();
+      const host = path.dirname(dirs.host);
+      const warn = spyOn(logger, "warn");
+      const send = () =>
+         runChild(inputFor(), dirs, {
+            signal: new AbortController().signal,
+            onEvent: async () => undefined,
+         });
+      fs.chmodSync(host, 0o755);
+      try {
+         await prepareWorkDir();
+         warn.mockClear();
+         expect(await send()).toEqual({ kind: "unavailable" });
+         expect(
+            warn.mock.calls.some((args) =>
+               mentions(args, "ingest-child-unavailable"),
+            ),
+         ).toBe(true);
+         expect(fs.existsSync(trace)).toBe(false);
+      } finally {
+         warn.mockRestore();
+         fs.chmodSync(host, 0o700);
+      }
+      expect(await send()).toEqual({ kind: "done" });
    });
 
    it("lets the server's timers run while a child writes without a pause, so a cancel stops it", async () => {
@@ -1241,7 +1314,7 @@ describe("one child at a time", () => {
    });
 
    it.skipIf(process.platform === "win32")(
-      "survives a spawn with no descriptors left: the run is unavailable and the server stays up",
+      "survives a spawn with no descriptors left: the run is lost, not a bad setup, and the server stays up",
       async () => {
          const script = path.join(scratch, "no-descriptors.ts");
          fs.writeFileSync(
@@ -1267,7 +1340,7 @@ describe("one child at a time", () => {
             for (let i = 0; i < Number(process.argv[3]); i += 1) fs.closeSync(held.pop());
             const starved = await first();
             for (const fd of held) fs.closeSync(fd);
-            // A child that says nothing is \`unavailable\` too, but only if the work directory opened again.
+            // A child that says nothing is \`lost\` too, but only if the work directory opened again.
             fs.writeSync(1, "RESULT " + starved + " " + (await second()) + "\\n");
             process.exit(0);
             }
@@ -1290,12 +1363,7 @@ describe("one child at a time", () => {
             expect([
                child.exitCode,
                /RESULT .*/.exec(child.stdout.toString())?.[0],
-            ]).toEqual([
-               0,
-               expect.stringMatching(
-                  /^RESULT (unavailable|ingest-staging-unreadable) unavailable$/,
-               ),
-            ]);
+            ]).toEqual([0, "RESULT lost lost"]);
          }
       },
       60_000,
@@ -1351,9 +1419,9 @@ describe("one child at a time", () => {
          const waiting = run(inputFor(), { graceMs: 5_000 });
          await Bun.sleep(100);
          killChildren();
-         expect((await waiting).outcome).toEqual({ kind: "unavailable" });
+         expect((await waiting).outcome).toEqual({ kind: "lost" });
          expect((await holding).outcome).toEqual({ kind: "lost" });
-         expect((await run()).outcome).toEqual({ kind: "unavailable" });
+         expect((await run()).outcome).toEqual({ kind: "lost" });
          expect(
             fs
                .readFileSync(trace, "utf8")
@@ -1362,9 +1430,12 @@ describe("one child at a time", () => {
          ).toHaveLength(1);
       });
 
-      it.each(["shutdown", "cancel"])(
+      it.each([
+         ["shutdown", "lost"],
+         ["cancel", "cancelled"],
+      ] as const)(
          "starts no child when a %s comes while a failed cleanup is retried",
-         async (what) => {
+         async (what, kind) => {
             const trace = scratchFile(`retry-${what}.trace`);
             useFixture("child_good", `--trace=${trace}`);
             const stuck = await dirsFor();
@@ -1387,7 +1458,7 @@ describe("one child at a time", () => {
             try {
                expect(
                   (await run(inputFor(), { signal: cancel.signal })).outcome,
-               ).toEqual({ kind: "unavailable" });
+               ).toEqual({ kind });
                expect(during).toHaveBeenCalled();
                // A cancelled child dies before it can write its trace; its exit is what shows it started.
                expect(warn).not.toHaveBeenCalled();
@@ -1402,7 +1473,7 @@ describe("one child at a time", () => {
       it("admits runs again once reopened", async () => {
          useFixture("child_good");
          killChildren();
-         expect((await run()).outcome).toEqual({ kind: "unavailable" });
+         expect((await run()).outcome).toEqual({ kind: "lost" });
          reopenChildRunsForTests();
          expect((await run()).outcome).toEqual({ kind: "done" });
       });
@@ -1440,7 +1511,7 @@ describe("one child at a time", () => {
       const waiting = run(inputFor(), { signal: waiter.signal });
       await Bun.sleep(100);
       waiter.abort();
-      expect((await waiting).outcome).toEqual({ kind: "unavailable" });
+      expect((await waiting).outcome).toEqual({ kind: "cancelled" });
       holder.abort();
       await holding;
    });
