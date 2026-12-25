@@ -374,10 +374,12 @@ release (section 3).
    `gh workflow run release-gates.yml --ref release/<minor>` and
    `gh workflow run hammer-nightly.yml --ref release/<minor>` (the hammer's scenario suite; the
    gates' upgrade check runs only its upgrade scenario).
-8. **Load test early, on what ships** (from 0.31.0). The first full load test of a minor runs when
-   half of its plan's PR rows have merged, not at the end, so there is time to fix what it finds.
+8. **Load test early, on what ships** (from 0.31.0). Publisher's own [load test](load-test.md) first
+   runs in full when half of the plan's PR rows have merged, not at the end, so there is time to fix
+   what it finds. The consumer's load test stays at the last heavy run.
    Every load test runs on the release image, or at least on that image's exact runtime version,
-   never on whatever runtime the machine has. A result names the image, the runtime and its version,
+   never on whatever runtime the machine has. Before the release, that image is built from the
+   release branch's tip, the way a release builds it. A result names the image, the runtime and its version,
    the number of runs and the machine's state (its cores and memory, and what else was running). A
    result without all four does not count. The plan has the first run as a step (part 16).
 
@@ -579,7 +581,7 @@ describes, never on a release branch.
 | Branch   | Full Linux CI, Playwright, the security scans, path-filtered suites     | Pushes to a release branch, coalesced: every merge covered, never cancelled | about 135 Linux minutes                              |
 | Dry run  | The landing report against `main`, advisory; no suite and no gate       | Each push to a release branch                                               | a few Linux minutes                                  |
 | Heavy    | Windows and macOS, the upgrade test, the hammer                         | After a risky PR merges, and at release (by hand)                           | about 150 Windows and macOS minutes, plus the hammer |
-| Consumer | The consumer's load test and plan-diff against the release branch       | The load test first halfway (step 8); both at the last heavy run            | about 20 minutes on a dev box                        |
+| Consumer | The consumer's load test and plan-diff against the release branch       | At the last heavy run before release                                        | about 20 minutes on a Linux test machine             |
 | Release  | The release gates on the branch's tip, reused on `main` for the landing | At release                                                                  | the gates' own run                                   |
 
 `build.yml`, `app-playwright.yml` and the scans run nothing for a PR into `release/**`, and run on
@@ -830,8 +832,9 @@ at its time limit. When two jobs want the same machine or runners, the higher pr
 3. work for later releases.
 
 Start a job on a shared machine through
-[`scripts/dev/spec-slot.sh`](../scripts/dev/spec-slot.sh). It stops what the job leaves behind, and
-its header says how.
+[`scripts/dev/spec-slot.sh`](../scripts/dev/spec-slot.sh). It stops the
+processes the job leaves in its process group. Containers the job started are the owner's to stop.
+The script's header has the details.
 
 ## 3. Release
 

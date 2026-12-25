@@ -301,8 +301,8 @@ The steps that are not PR rows (kickoff, checkpoints, the landing, the release, 
 stage), each with its dependencies, inputs and done check. Each PR row of part 4 is a step already,
 `pr-<order>`, generated with it. The consumer's rollout steps are rows here too. A step id is one
 token (`kickoff`, `checkpoint-storage`); Depends on names step ids or PR rows (`PR M0`), comma
-separated, or `none`. From 0.31.0 one step is the first full load test (`load-test-halfway`), which
-depends on the first half of the PR rows. With part 4 this table seeds the ledger
+separated, or `none`. From 0.31.0 one step is the first full load test (`load-test-halfway`). Its
+Depends on names the rows expected to be the first half; run it once any half of the rows have merged. With part 4 this table seeds the ledger
 (`plan-check.mjs --generate`); status, leases, outputs and evidence are kept there, not here.
 
 | Step | Depends on | Inputs | Done check |

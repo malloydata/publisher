@@ -313,8 +313,8 @@ landing report and open the landing PR while the gates run on the final tip.
   paths, storage or locks merges, and once at release on the tip the landing will merge. On a
   failure, bisect the branch's first-parent squashes since the last green run (`git bisect
 start --first-parent <bad> <good>`) and revert the PR that broke it with a PR into the branch.
-- Load test and heavy jobs, from 0.31.0: run the first full load test halfway through the minor, and
-  order heavy jobs by priority, as the process doc's
+- Load test and heavy jobs, from 0.31.0: run Publisher's own first full load test halfway through the
+  minor, and order heavy jobs by priority, as the process doc's
   [section 2](../../../docs/release-process.md#2-build-the-release-branch), step 8, and
   [Heavy test jobs](../../../docs/release-process.md#heavy-test-jobs) say.
 - Consumer tier: before release, at the last heavy run, the downstream consumer runs its own checks
