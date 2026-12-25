@@ -481,8 +481,7 @@ describe("a version published on an earlier DuckDB, loaded before its check runs
          expect(slots.active).toBe(0);
          release();
          expect(await asked).toEqual(["rows", "rows", "rows"]);
-         // The held inputs' own, and the whole one.
-         expect(spy.mock.calls).toHaveLength(2);
+         expect(spy.mock.calls).toHaveLength(1);
          expect(slots.active).toBe(0);
       } finally {
          release();
@@ -605,7 +604,13 @@ describe("a version published on an earlier DuckDB, loaded before its check runs
          });
          recorded("refused");
          expect((await answer(loaded))[2]).toBe("load-table-missing");
+         const contents = loaded.getModel("model.malloy")!.getModelDef()!
+            .contents;
+         const build = () =>
+            loaded.buildRefusal("t", contents.t, { contents })?.finding.code;
+         expect(build()).toBe("load-check-incomplete");
          recorded("bound");
+         expect(build()).toBe("load-check-incomplete");
          expect(await answer(loaded)).toEqual(HELD);
          release();
          await inputChecksSettled(env, PKG, V);
@@ -616,24 +621,23 @@ describe("a version published on an earlier DuckDB, loaded before its check runs
       }
    });
 
-   it("answers once its own input is read, whatever else the check still reads", async () => {
+   it("judges once more when the wait runs out", async () => {
       await publishedOnDuckdb1();
       const env = await server();
-      const whole = Promise.withResolvers<void>();
-      const run = bindingCheck.runBindingCheck;
-      const spy = spyOn(bindingCheck, "runBindingCheck").mockImplementation(
-         async (job) => {
-            if (!job.unconfirmed) await whole.promise;
-            return run(job);
-         },
-      );
+      const { spy, release } = heldChecks();
       try {
          const loaded = await load(env);
+         const wait = spyOn(loaded, "firstInputCheck").mockImplementation(
+            async () => {
+               release();
+               await inputChecksSettled(env, PKG, V);
+               return false;
+            },
+         );
          expect(await asking(env).ask()).toBe("rows");
-         expect(loaded.inputsAreChecked()).toBe(false);
+         expect(wait).toHaveBeenCalledTimes(1);
       } finally {
-         whole.resolve();
-         await inputChecksSettled(env, PKG, V);
+         release();
          spy.mockRestore();
       }
    });

@@ -562,11 +562,12 @@ no stored table satisfies. The freshness keys follow the annotation pass
   file; and any column of a file that is none
   of these and not Excel. The sources over such an input, and what joins or
   extends them, answer 409 `SOURCE_REFUSED` with `load-check-incomplete` and `retry: same_target`
-  until a check has read it. These inputs are read on their own, each connection's apart, so the wait is for
-  their reads alone, not for the version's other connections or its extracts; it is as long as DuckDB takes to
-  read the columns of those files. A query, a value read or a build that reaches one
+  until a check has read it. One check reads all of the version's inputs
+  and its extracts' origins, so the wait is as long as the slowest of its connections, and 3 seconds longer when
+  a table is missing. A query, a value read or a build that reaches one
   while the version's first check runs waits for it, up to 5 seconds and within the query's own time limit,
-  holding no query slot, so most callers never see that answer. While no check can read it they stay
+  holding no query slot, and is judged again after it, so a version that reads only files
+  seldom gives that answer. While no check can read it they stay
   refused, and the check runs again on the timer below. The rest of the version answers at once, and
   so does everything under `refuseOnDrift` off. The next load starts from the stored check. A version whose publish captured its contract is checked again after it too. A bind that
   names the same tables and moves only their freshness reuses the compiled models and starts no

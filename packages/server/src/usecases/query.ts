@@ -402,7 +402,8 @@ export class QueryUseCase {
             return await answer(command.timeoutMs);
          } catch (error) {
             // An input it reads waits for its first check: with the slot
-            // given back, wait for that check, then judge once more.
+            // given back, wait for that check, then judge once more, also
+            // when the wait ran out.
             if (
                !(error instanceof SourceRefusedError) ||
                error.finding.code !== "load-check-incomplete"
@@ -414,12 +415,14 @@ export class QueryUseCase {
                limitMs > 0
                   ? Math.floor(limitMs - (performance.now() - started))
                   : undefined;
-            const checked = await pkg.firstInputCheck(
-               command.clientSignal,
-               leftMs(),
-            );
+            await pkg.firstInputCheck(command.clientSignal, leftMs());
             const left = leftMs();
-            if (!checked || (left !== undefined && left <= 0)) throw error;
+            if (
+               command.clientSignal?.aborted ||
+               (left !== undefined && left <= 0)
+            ) {
+               throw error;
+            }
             return answer(left ?? command.timeoutMs);
          }
       });

@@ -48,7 +48,6 @@ import {
 import type { LoadInputsResult } from "./load/protocol";
 import {
    runBindingCheck,
-   type BindingCheckJob,
    type BindingCheckResult,
 } from "./load/run_binding_check";
 import {
@@ -3163,31 +3162,37 @@ export class Package implements LoadGatedPackage {
       const contract = this.inputs?.contract;
       const binder = extractBinderOf(this.malloyConfig);
       const started = performance.now();
-      const job: BindingCheckJob | undefined = contract && {
-         packageName: this.packageName,
-         contract,
-         reads,
-         connections: this.malloyConfig.connections,
-         nativeTypes: (tables) => this.readUpstreamSchemasNow(tables),
-         ...(binder
-            ? {
-                 extractTarget: async (name, path) => {
-                    const schema = await binder.boundGenerationSchema(
-                       name,
-                       path,
-                    );
-                    return schema && { schema };
-                 },
-              }
-            : {}),
-         contractLargeColumns: settings.get("contractLargeColumns"),
-         deadline: started + settings.get("packageLoad.jobTimeoutMs"),
-      };
       const [inputs, extracts] = await withPackageSandboxUse(
          { upkeep: true },
          () =>
             Promise.all([
-               job && runBindingCheck(job),
+               contract
+                  ? runBindingCheck({
+                       packageName: this.packageName,
+                       contract,
+                       reads,
+                       connections: this.malloyConfig.connections,
+                       nativeTypes: (tables) =>
+                          this.readUpstreamSchemasNow(tables),
+                       ...(binder
+                          ? {
+                               extractTarget: async (name, path) => {
+                                  const schema =
+                                     await binder.boundGenerationSchema(
+                                        name,
+                                        path,
+                                     );
+                                  return schema && { schema };
+                               },
+                            }
+                          : {}),
+                       contractLargeColumns: settings.get(
+                          "contractLargeColumns",
+                       ),
+                       deadline:
+                          started + settings.get("packageLoad.jobTimeoutMs"),
+                    })
+                  : undefined,
                options.extracts === false
                   ? undefined
                   : // Apart from the tables, whose results stand without it.
@@ -3199,7 +3204,6 @@ export class Package implements LoadGatedPackage {
                        });
                        return "unread" as const;
                     }),
-               job && this.checkHeldInputs(job),
             ]),
       );
       return { reads, inputs, extracts, started };
@@ -3300,7 +3304,7 @@ export class Package implements LoadGatedPackage {
          this.inputCheckFailed ||
          signal?.aborted ||
          limitMs <= 0 ||
-         this.heldInputs().size === 0
+         !this.holdsAnInput()
       ) {
          return false;
       }
@@ -3320,49 +3324,12 @@ export class Package implements LoadGatedPackage {
       }
    }
 
-   /** The inputs refused only until a check reads them, by handle key; a host's refusal over one hides none. */
-   private heldInputs(): Set<string> {
-      const held = new Set<string>();
-      for (const [key, verdict] of this.inputVerdicts ?? []) {
+   /** Whether an input is refused only until a check reads it; a host's refusal over it hides none. */
+   private holdsAnInput(): boolean {
+      return [...(this.inputVerdicts?.values() ?? [])].some((verdict) => {
          const own = ownRefusalOf(verdict);
-         if (own && awaitsCheck(own)) held.add(key);
-      }
-      return held;
-   }
-
-   /**
-    * Check the held inputs on their own, each connection's apart, and set
-    * their verdicts as each ends: no other input's read, no extract and no
-    * wait for a missing table keeps them held. The whole check, beside this
-    * one, reads them again.
-    */
-   private async checkHeldInputs(job: BindingCheckJob): Promise<void> {
-      const held = this.heldInputs();
-      const byConnection = Map.groupBy(
-         job.reads.filter((r) =>
-            held.has(inputKey(r.connectionName, r.handle)),
-         ),
-         (r) => r.connectionName,
-      );
-      await Promise.all(
-         [...byConnection.values()].map(async (reads) => {
-            const found = await runBindingCheck({
-               ...job,
-               reads,
-               unconfirmed: true,
-            });
-            if (job.reads !== this.inputReads || !this.inputVerdicts) return;
-            const at = new Date();
-            this.inputVerdicts = verdictsOf(
-               job.contract,
-               found.findings.map((draft) => this.finished(draft, at)),
-               this.inputVerdicts,
-               at,
-               checkedInputsOf(found.checked),
-            );
-            if (this.heldInputs().size === 0) this.endInputCheckWait();
-         }),
-      );
+         return own !== undefined && awaitsCheck(own);
+      });
    }
 
    /** Let go whoever waits in {@link firstInputCheck}. */

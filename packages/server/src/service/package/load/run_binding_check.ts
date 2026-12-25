@@ -82,8 +82,6 @@ export interface BindingCheckJob {
    contractLargeColumns: number;
    /** A `performance.now()` instant: what is not read by it is incomplete. */
    deadline: number;
-   /** Leave a missing table unread, not waiting to confirm it: a later check does. */
-   unconfirmed?: boolean;
    /** For specs: how a refused read is read again. */
    retry?: RefusedReadRetry;
 }
@@ -304,7 +302,7 @@ async function readLiveInputs(
    // drop (docs/inputs.md, §4).
    const awaiting = [...live].filter(([, r]) => r === AWAITING_BUILD);
    for (const [key] of awaiting) live.delete(key);
-   await confirmMissing(live, read, job.unconfirmed ? 0 : job.deadline);
+   await confirmMissing(live, read, job.deadline);
    for (const [key, relation] of awaiting) live.set(key, relation);
    // Native types, read fresh: a failed read, or one past the deadline, is
    // unknown, never the last one and never taken as unchanged.
