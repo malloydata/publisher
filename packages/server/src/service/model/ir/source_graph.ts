@@ -770,6 +770,32 @@ export function ownArgumentsOtherThanDefaults(
    return argumentsOtherThanDefaults(args, declared).filter((p) => p in own);
 }
 
+/**
+ * The parameters `structs` bind to other than what `base` is read at, each
+ * once: a source over `base` and every definition between the two
+ * (`SourceMap.definitionsAbove`), since the compiler keeps no argument over a
+ * second definition (`y is s(k is 'q') extend { … }`, `z is y`). `base` is read
+ * at its own defaults, and, where it extends a call and has no parameter of
+ * the name, at what that call binds.
+ */
+export function argumentsBoundOver(
+   structs: readonly unknown[],
+   base: unknown,
+): string[] {
+   const def = base as { parameters?: object; arguments?: object } | undefined;
+   const atRows = { parameters: { ...def?.arguments, ...def?.parameters } };
+   return [
+      ...new Set(
+         structs.flatMap((struct) =>
+            argumentsOtherThanDefaults(
+               (struct as { arguments?: unknown } | undefined)?.arguments,
+               atRows,
+            ),
+         ),
+      ),
+   ];
+}
+
 /** The parameters a source declares, by name; empty for one with none. */
 export function parametersOf(def: unknown): Readonly<Record<string, unknown>> {
    const parameters = (def as { parameters?: unknown } | undefined)?.parameters;

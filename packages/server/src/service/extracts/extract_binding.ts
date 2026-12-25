@@ -250,7 +250,7 @@ import { argumentReadsOf, viewReadsOf } from "../model/ir/extract_view_reads";
 import {
    type PreparedQueryView,
    readPreparedQuery,
-   structRefName,
+   viewRunTarget,
 } from "../model/ir/prepared_query";
 import { modelDefOf } from "../model/ir/compiled_model";
 import {
@@ -3060,6 +3060,30 @@ function keptModel(
 }
 
 /**
+ * The sources an extract's compiled query reads with an argument other than
+ * their default, by file.
+ */
+function argumentReadsIn(
+   d: ExtractDeclaration,
+   view: PreparedQueryView,
+): Pick<PlannedExtract, "argumentReads"> {
+   const reads = view.modelDef ? argumentReadsOf(view, view.modelDef) : [];
+   if (reads.length === 0) return {};
+   const fileOf = new Map(d.ancestors.map((a) => [a.name, a.modelPath]));
+   const placed = (source: string) => ({
+      source,
+      modelPath: fileOf.get(source) ?? d.modelPath,
+   });
+   return {
+      argumentReads: reads.map((r) => ({
+         ...placed(r.source),
+         arguments: r.arguments,
+         within: r.within.map(placed),
+      })),
+   };
+}
+
+/**
  * A package's extract bindings: which targets it declares, read at each
  * compile, and the bound connection each set of targets compiles against.
  */
@@ -5214,9 +5238,7 @@ export class ExtractBinder {
                ? { queryExpression: queryExpressionOf(d) }
                : {}),
             ...(compiled ? await this.viewReadsOf(d, scan) : {}),
-            ...(compiled?.view
-               ? await this.argumentReadsOf(d, compiled.view, scan)
-               : {}),
+            ...(compiled?.view ? argumentReadsIn(d, compiled.view) : {}),
             ...(d.incrementalBuild
                ? {
                     incremental: plannedIncremental(
@@ -5299,37 +5321,6 @@ export class ExtractBinder {
       }
    }
 
-   /**
-    * The sources its compiled query reads with an argument other than their
-    * default, by file; none when it cannot be read here (its build then
-    * fails, since no stored table answers such a read).
-    */
-   private async argumentReadsOf(
-      d: ExtractDeclaration,
-      view: PreparedQueryView,
-      scan: ExtractScan,
-   ): Promise<Pick<PlannedExtract, "argumentReads">> {
-      const reads = await this.ownTextModel(d, scan)
-         .getModel()
-         .then(
-            (model) => argumentReadsOf(view, modelDefOf(model)),
-            () => [],
-         );
-      if (reads.length === 0) return {};
-      const fileOf = new Map(d.ancestors.map((a) => [a.name, a.modelPath]));
-      const placed = (source: string) => ({
-         source,
-         modelPath: fileOf.get(source) ?? d.modelPath,
-      });
-      return {
-         argumentReads: reads.map((r) => ({
-            ...placed(r.source),
-            arguments: r.arguments,
-            within: r.within.map(placed),
-         })),
-      };
-   }
-
    private async compile(
       d: ExtractDeclaration,
       scan: ExtractScan,
@@ -5340,7 +5331,7 @@ export class ExtractBinder {
       // The extract's build query: an author declaration, no caller.
       const prepared = await buildPrepared(declaredBuild(query));
       const view = await readPreparedQuery(query);
-      const runTargetSource = structRefName(view.structRef);
+      const runTargetSource = viewRunTarget(view);
       const structDef = prepared.resultExplore.structDef as {
          fields: readonly FieldDef[];
          queryTimezone?: string;

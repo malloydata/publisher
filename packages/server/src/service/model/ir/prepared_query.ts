@@ -84,7 +84,12 @@ export async function readPreparedQuery(runnable: {
 export async function runTargetSourceOf(runnable: {
    getPreparedQuery(): Promise<unknown>;
 }): Promise<string | undefined> {
-   return structRefName((await readPreparedQuery(runnable)).structRef);
+   return viewRunTarget(await readPreparedQuery(runnable));
+}
+
+/** {@link runTargetSourceOf} of a query already prepared. */
+export function viewRunTarget(view: PreparedQueryView): string | undefined {
+   return structRefName(view.structRef);
 }
 
 /**

@@ -45,6 +45,9 @@ source: maybe(cat::string is null) is raw extend { where: category = (cat ?? 'A'
 #(materialize) freshness.fallback="refuse"
 source: strict(cat::string is 'A') is raw extend { where: category = cat }
 
+#(materialize)
+source: own_name(cat::string is 'C') is by_cat(cat is 'B') extend { dimension: c is cat }
+
 source: y is by_cat(cat is 'B') extend { dimension: twice is amount * 2 }
 source: y_default is by_cat extend { dimension: twice is amount * 2 }
 source: y_renamed is by_cat(cat is 'B')
@@ -53,6 +56,12 @@ source: y_nested is raw extend { join_one: j is y_joined on j.id = id }
 source: y_query is by_cat(cat is 'B') -> { group_by: category; aggregate: total }
 source: own_param(q::number is 0) is by_cat extend { where: amount > q }
 source: same_name(cat::string is 'A') is by_cat(cat is 'B') extend { dimension: c is cat }
+source: y_twice is y extend { dimension: thrice is amount * 3 }
+source: y_again is y
+source: y_twice_joined is raw extend { join_one: b is y_twice on b.id = id }
+source: passes(q::string is 'A') is by_cat(cat is q) extend { dimension: k is id }
+source: passes_joined is raw extend { join_one: b is passes(q is 'B') on b.id = id }
+source: passes_b is passes(q is 'B') extend { dimension: kk is id }
 query: named is by_cat(cat is 'B') -> { aggregate: total }
 `;
 
@@ -73,6 +82,8 @@ const LIVE: [model: string, query: string][] = [
    ],
    ["base.malloy", "run: over(least is 5) -> { group_by: id }"],
    ["base.malloy", "run: maybe(cat is 'B') -> { group_by: id }"],
+   ["base.malloy", "run: own_name -> { group_by: id, c }"],
+   ["base.malloy", "run: own_name(cat is 'B') -> { group_by: id, c }"],
    ["base.malloy", "run: y -> { group_by: id, twice, is_cat }"],
    ["base.malloy", "run: y_renamed -> { group_by: id }"],
    [
@@ -102,6 +113,18 @@ const LIVE: [model: string, query: string][] = [
  * two are not known to be equal: live, with the same rows.
  */
 LIVE.push(["base.malloy", "run: maybe(cat is null) -> { group_by: id }"]);
+
+/**
+ * The compiler keeps no argument over a second definition, so these fail when
+ * answered live. The table must not answer them with its default's rows.
+ */
+const FAILS = [
+   "run: y_twice -> { group_by: id }",
+   "run: y_again -> { group_by: id }",
+   "run: y_twice_joined -> { group_by: b.id }",
+   "run: passes_joined -> { group_by: b.id }",
+   "run: passes_b -> { group_by: id }",
+];
 
 const STORED: [model: string, query: string][] = [
    ["base.malloy", "run: by_cat -> { group_by: id }"],
@@ -158,6 +181,18 @@ describe("a stored source read with an argument", () => {
       });
    }
 
+   for (const query of FAILS) {
+      it(`fails as live does: ${query}`, async () => {
+         const errorOf = async (on: Pick<typeof bound, "run">) => {
+            const o = await on.run("base.malloy", query);
+            return "error" in o ? String(o.error) : o.answer.rows;
+         };
+         const live = await errorOf(loader);
+         expect(live).toContain("has no value supplied");
+         expect(await errorOf(bound)).toEqual(live);
+      });
+   }
+
    it("answers live over a fresh table whose fallback is refuse", async () => {
       const at = async (query: string) => {
          const a = await ask(bound, "base.malloy", query);
@@ -172,12 +207,12 @@ describe("a stored source read with an argument", () => {
       ).toEqual({ rows: [{ n: 1 }], servedBy: "live" });
    });
 
-   it("names the source and the argument in the path report", async () => {
+   it("says why in the path report", async () => {
       const a = await ask(bound, "base.malloy", "run: y -> { group_by: id }");
       expect(a.servedSkip).toEqual({
          reason: "GRAIN_TOO_COARSE",
          detail:
-            "The query reads `by_cat` with arguments (`cat`), and its table holds the rows of its default arguments, so it is answered live.",
+            "The query reads a stored source with arguments other than its defaults, whose rows its table holds, so it is answered live.",
       } as never);
    });
 });
