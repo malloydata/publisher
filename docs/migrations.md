@@ -54,8 +54,8 @@ plane places packages again) can set `store.onUnusable: recreate` (`PUBLISHER_ST
 new for this release (a rollback), or one DuckDB cannot read, is then set aside under `<root>/.unusable/<time>/`
 (`publisher.db`, its `.wal` and the entries of `publisher_data/`), and the boot starts on an empty store. It
 logs why the store was unusable and where it was set aside (`store_recreated`), and counts
-`publisher_store_recreations_total{reason}`. The move is journalled, so a boot that stops partway is finished by
-the next. A changed migration or a schema mismatch are refused under either setting: they mean this release
+`publisher_store_recreations_total{reason}`; `publisher_store_set_aside` is how many are there now. The move is
+journalled, so a boot that stops partway is finished by the next. A changed migration or a schema mismatch are refused under either setting: they mean this release
 disagrees with the store, and recreating would hide a broken release. A store another process holds or has
 replaced is never set aside (`store_recreate_refused`), and the boot refuses. What was created through the API
 is gone from the running server, so a standalone server keeps `refuse` ([configuration.md](configuration.md)).

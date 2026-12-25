@@ -14,8 +14,10 @@
  * `stored`), takes its `dataAsOf` from the run that built them, and waits
  * on them in the build graph. One whose stored upstream the build plan
  * refused is refused alone, answering 409 naming it, and the package
- * loads; one no stored table answers fails its build; and a host's run
- * that names an extract without its stored upstream's table fails it.
+ * loads; one whose stored upstream's target schema does not exist is
+ * planned, awaits its build, and is built once the schema is there; one no
+ * stored table answers fails its build; and a host's run that names an
+ * extract without its stored upstream's table fails it.
  *
  * Opt-in: set PUBLISHER_TEST_POSTGRES_URL to a Postgres server the test may
  * create and drop databases on.
@@ -218,15 +220,33 @@ query: e_md_extract is m__x -> { group_by: id; aggregate: total }
 source: e_md is credible.table('e_md') extend { measure: n is count() }
 `,
    },
-   // Its stored upstream is refused: its name= names no schema.
+   // Its stored upstream is refused from the text: an incremental refresh
+   // cannot keep a window function's values. The extract copies no numeric:
+   // Postgres gives one computed over that stage no scale, and the origin's
+   // own finding on it would be reported in place of the upstream's.
    refused: {
-      text: `${H}#(materialize) name="no_such_schema.gone"
-source: g is pg.table('public.orders') extend { measure: total is amount.sum() }
+      text: `${H}#(materialize) refresh="incremental" watermark="updated_at"
+source: g is pg.table('public.orders') -> {
+  group_by: id, updated_at, amount
+  calculate: prev is lag(amount)
+} extend { measure: total is amount.sum() }
 
 #(extract) into="credible.e_gone" freshness.window="1h"
-query: e_gone_extract is g -> { group_by: id; aggregate: total }
+query: e_gone_extract is g -> { group_by: id }
 
 source: e_gone is credible.table('e_gone') extend { measure: n is count() }
+`,
+   },
+   // Its stored upstream's name= names a schema that does not exist yet: a
+   // published version plans it, and only its build checks the schema.
+   no_schema: {
+      text: `${H}#(materialize) name="later_schema.placed"
+source: g is pg.table('public.orders') extend { measure: total is amount.sum() }
+
+#(extract) into="credible.e_later" freshness.window="1h"
+query: e_later_extract is g -> { group_by: id; aggregate: total }
+
+source: e_later is credible.table('e_later') extend { measure: n is count() }
 `,
    },
    // Two views whose build sources share a name: both refused, and the
@@ -638,7 +658,7 @@ describe.skipIf(!url)("an extract over a stored source", () => {
          sources: Record<string, PlanSource>;
          refusedSources?: Record<
             string,
-            { extractFinding?: { code?: string } }
+            { reason?: string; extractFinding?: { code?: string } }
          >;
          graphs: {
             connectionName: string;
@@ -944,10 +964,71 @@ describe.skipIf(!url)("an extract over a stored source", () => {
       ).toBe("EXTRACT_REFUSED");
       expect(
          String((answer as { body: Record<string, unknown> }).body.message),
-      ).toContain("reads g, a stored source the build plan refused");
+      ).toContain(
+         "reads g, a stored source the build plan refused (incremental_unsupported)",
+      );
       // The rest of the package serves.
       const live = await query("refused", "run: g -> { aggregate: total }");
       expect(live.status).toBe(200);
+   });
+
+   it("plans an extract whose stored upstream's schema does not exist, never reads the origin for it, and builds it once the schema does", async () => {
+      const p = await plan("no_schema");
+      expect(p.refusedSources ?? {}).toEqual({});
+      // The extract is a named query's, so its entry's origin is `query`;
+      // its `extract` block is what says it is an extract.
+      expect(
+         Object.values(p.sources)
+            .map((s) => [s.origin, s.extract !== undefined])
+            .sort(),
+      ).toEqual([
+         ["materialize", false],
+         ["query", true],
+      ]);
+      const reader = "run: e_later -> { aggregate: n }";
+      const awaiting = async () => {
+         const answer = await query("no_schema", reader);
+         expect(answer.status).toBe(409);
+         const { body } = answer as { body: Record<string, unknown> };
+         expect(extractReasonOf(body)).toBe("EXTRACT_AWAITING_BUILD");
+         expect(body.retry).toBe("same_target");
+      };
+      await awaiting();
+      const live = await query("no_schema", "run: g -> { aggregate: total }");
+      expect(live.status).toBe(200);
+
+      // The table's build stops on the schema, and the extract over it stops
+      // for want of the table: neither falls back to the origin's rows.
+      const failed = await run("no_schema");
+      expect(failed.status).toBe("FAILED");
+      expect(
+         Object.values(failed.manifest?.failures ?? {})
+            .map((f) => f.reason)
+            .sort(),
+      ).toEqual([
+         expect.stringContaining('its table in schema "later_schema"'),
+         expect.stringContaining(
+            "its stored upstream g has no table built or carried in this run",
+         ),
+      ]);
+      await awaiting();
+
+      await origin.runSQL("CREATE SCHEMA later_schema");
+      const built = await run("no_schema");
+      expect([built.status, built.manifest?.failures ?? {}]).toEqual([
+         "MANIFEST_FILE_READY",
+         {},
+      ]);
+      const extract = Object.values(built.manifest!.entries!).find(
+         (e) => e.extract,
+      );
+      expect(extract?.extract?.upstreams).toEqual([
+         expect.objectContaining({ kind: "stored" }),
+      ]);
+      await pollUntil(
+         async () => (await query("no_schema", reader)).status === 200,
+         60_000,
+      );
    });
 
    it("refuses, alone, an extract that reads a stored source with another argument than its default", async () => {

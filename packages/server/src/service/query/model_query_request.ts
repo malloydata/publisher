@@ -39,6 +39,8 @@ export interface QueryRequest {
     * result, the default). Every production caller passes it.
     */
    responseShape?: "full" | "compact";
+   /** Read the zone each timestamp column reads in, for MCP's `_columns`. */
+   columnTimezones?: boolean;
 }
 
 /**

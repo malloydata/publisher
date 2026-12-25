@@ -77,5 +77,8 @@ export function toApiTarget(
          ? { owes: target.owes }
          : {}),
       updatedAt: target.updatedAt.toISOString(),
+      ...(target.startedAt !== null
+         ? { startedAt: target.startedAt.toISOString() }
+         : {}),
    };
 }

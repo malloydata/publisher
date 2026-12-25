@@ -126,20 +126,20 @@ type Rule = { id: string; from: (f: string) => boolean };
  * same pull request, saying which; a file that moved out of a rule's reach is
  * the bug this catches, fixed by widening the rule's `from`. R18, R21 (`from`
  * is every file) and R19 (every file outside service/locks/) have none; R10's
- * `from` is every file outside service/materialization/, 653 of 938 today, so
+ * `from` is every file outside service/materialization/, 652 of 937 today, so
  * it has one.
  */
 const FROM_FLOORS: Record<string, number> = {
-  R1: 728,
+  R1: 727,
   R2: 31,
   R3: 45,
-  R4: 666,
+  R4: 665,
   R5: 65,
   R6: 15,
   R7: 45,
   R8: 138,
   R9: 45,
-  R10: 653,
+  R10: 652,
   R11: 8,
   R12: 285,
   R13: 33,

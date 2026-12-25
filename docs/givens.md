@@ -103,27 +103,25 @@ with a `#(doc)` note above the declaration:
 given: report_after :: date is @2024-01-01
 ```
 
-The Console's given control, the report builder and the model viewer show it as the control's helper
-text. The note reaches the API in `Given.annotations` as written, which is also where `get_context`
-shows a given's notes to an agent. The control tags (`label`, `control`, `range_min`, `range_max`,
-`suggest`) stay plain `#` tags beside it.
+The server returns the `#(doc)` text as `Given.description`, and the Console's given control, the report
+builder and the model viewer show it as the control's helper text. The note also stays in
+`Given.annotations` as written, which is where `get_context` shows a given's notes to an agent. The
+control tags (`label`, `control`, `range_min`, `range_max`, `suggest`) stay plain `#` tags beside it.
+A `#|(doc)` block keeps its lines.
 
-Two older spellings are still read, after `#(doc)`:
+Since 0.30.0 the older spellings warn as `description-deprecated`, each with the exact `#(doc)` line to
+write, and are still read when the given has no `#(doc)`. 0.31.0 refuses a new publish
+with them (a version already published keeps loading):
 
-| Spelling                                           | Compiles                | Helper text                                             |
-| -------------------------------------------------- | ----------------------- | ------------------------------------------------------- |
-| `#(doc) Earliest report date to include`           | clean                   | shown; preferred                                        |
-| `# description="Earliest report date to include"`  | clean                   | shown when no `#(doc)`; returned as `Given.description` |
-| `#(description="Earliest report date to include")` | warns `malformed-route` | shown when neither of the above                         |
+| Written on a given | Outcome |
+| --- | --- |
+| `#(doc) Earliest report date to include` | read: the helper text |
+| `# description="Earliest report date to include"` | `description-deprecated`: still read; write the `#(doc)` line in its place |
+| `#(description="Earliest report date to include")`, `#(description) Earliest …` | `description-deprecated`: still read; write the `#(doc)` line in its place |
+| `#(markdown) Earliest report date to include` | `markdown-misplaced` (warns; 0.31.0 refuses a new publish with it): write the `#(doc)` line; `#(markdown)` is report prose, read only on the model |
 
-`#(description="…")` is deprecated ([publisher-v1.md](publisher-v1.md#model-annotations)). Malloy
-reads an annotation's route from the sigil to the first whitespace, so a description of more than one
-word makes the route `#(description="Earliest`, and the compiler warns `malformed-route` on every
-compile. Rewrite it as `#(doc)`.
-
-`Given.description` carries only the `# description=` tag. An HTML data app that draws its own
-controls from it, such as the storefront app, reads that field; to show a `#(doc)` note there, read
-it from `Given.annotations`.
+Malloy reads an annotation's route from the sigil to the first whitespace, so `#(description="…")` with
+more than one word also draws the compiler's own `malformed-route` warning.
 
 ## How It Works
 
@@ -187,6 +185,7 @@ Givens declared on a model appear on `CompiledModel.givens` and on each `Source.
     {
       "name": "REGION",
       "type": "filter<string>",
+      "description": "Region to focus on — leave empty for all regions",
       "annotations": [
         "#(doc) Region to focus on — leave empty for all regions"
       ]
@@ -194,6 +193,7 @@ Givens declared on a model appear on `CompiledModel.givens` and on each `Source.
     {
       "name": "MIN_AMOUNT",
       "type": "number",
+      "description": "Only include orders at or above this amount (USD)",
       "annotations": [
         "#(doc) Only include orders at or above this amount (USD)"
       ]
@@ -305,7 +305,7 @@ server's 1,000-row cap, the dropdown says the list is partial and that a value
 not listed can still be typed.
 
 A given's `#(doc)` note renders as helper text beneath the input (the older `# description="…"`
-and `#(description="…")` spellings still do; see [Annotations](#annotations)). A
+and `#(description="…")` spellings do too, and warn; see [Annotations](#annotations)). A
 **Reset** button appears next to the "Filters" heading whenever the controls
 differ from where the document starts them: a value typed, picked, or carried in
 by the URL, or a starting value cleared. A value the document itself starts with

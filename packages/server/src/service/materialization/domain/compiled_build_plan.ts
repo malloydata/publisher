@@ -135,6 +135,8 @@ export interface CompiledBuildPlan<Finding = unknown> {
                   {
                      columns: readonly { name: string; nativeType: string }[];
                      dialect?: string;
+                     /** Its SQL, which a run describes again. */
+                     selectStr?: string;
                   }
                >
             >;
@@ -192,6 +194,19 @@ export interface CompiledBuildPlan<Finding = unknown> {
     * them (`freshness-key-on-follower`). Absent: none.
     */
    servedThroughFreshness?: Readonly<Record<string, ServedThroughFreshness>>;
+   /**
+    * What each declaration refused before its table was planned writes of its
+    * freshness, by its refusal record's sourceID. Absent, or one not in it:
+    * not known.
+    */
+   refusedDeclarations?: Readonly<Record<string, RefusedDeclaration>>;
+}
+
+/** One {@link CompiledBuildPlan.refusedDeclarations} entry. */
+export interface RefusedDeclaration {
+   freshness: DeclaredFreshness;
+   /** A rollup's base, whose table's freshness it follows when it has one. */
+   baseSourceID?: string;
 }
 
 /** One {@link CompiledBuildPlan.servedThroughFreshness} entry. */
@@ -296,3 +311,8 @@ export function materializePlansOf(
       ),
    );
 }
+
+/** What one planned table's build reads ({@link CompiledBuildPlan.addressReads}). */
+export type PlannedReads = NonNullable<
+   CompiledBuildPlan["addressReads"]
+>[string];

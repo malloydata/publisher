@@ -536,6 +536,7 @@ describe("the check is in force", () => {
                compiles.test(fs.readFileSync(path.join(src, file), "utf8")),
          );
       expect(files).toContain("service/package/load/package_load_worker.ts");
+      expect(files).toContain("service/package/load/run_binding_check.ts");
       expect(
          files.filter(
             (file) =>

@@ -166,6 +166,8 @@ export interface WriteRecord {
    generation?: number;
    /** Recorded just before a full rebuild of an incremental table swapped in. */
    rebuilt?: true;
+   /** A later release's mark of a table its ingest fills ({@link isIngestedTable}). */
+   dlt?: unknown;
 }
 
 /** A target {@link WriteRecord}: no `rebuilt` mark. */

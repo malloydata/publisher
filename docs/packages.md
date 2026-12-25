@@ -311,6 +311,78 @@ A package cannot declare its own warehouse connection. Connections to BigQuery, 
 Postgres, and the rest are defined per environment, in the server's config; the name `duckdb` is
 reserved for the per-package sandbox. See [connections.md](connections.md).
 
+### DuckDB SQL that a later release reads otherwise
+
+DuckDB 2, which Publisher runs since 0.30.0, reads three forms of SQL otherwise than DuckDB 1.5.
+Publisher keeps the old reading with DuckDB's own settings, which DuckDB marks as deprecated. A later
+release of Publisher drops them. Until then each use gets a package warning that says what to write:
+
+| In your SQL                                    | Now                               | In a later release                   | Write                                  | Warning                      |
+| ---------------------------------------------- | --------------------------------- | ------------------------------------ | -------------------------------------- | ---------------------------- |
+| `text ~ pattern`                               | true when the whole text matches  | true when any part matches, no error | `regexp_full_match(text, pattern)`     | `duckdb-regex-partial-match` |
+| `text !~ pattern`                              | true when the whole text does not | true when no part matches, no error  | `NOT regexp_full_match(text, pattern)` | `duckdb-regex-partial-match` |
+| `list_transform(l, x -> x + 1)`                | a lambda                          | the SQL is refused                   | `list_transform(l, lambda x: x + 1)`   | `duckdb-arrow-lambda`        |
+| `a // d`, `a % d`, `mod(a, d)`, `divide(a, d)` | null when `d` is zero             | the query fails when `d` is zero     | `a // nullif(d, 0)`, and so on         | `duckdb-division-by-zero`    |
+
+For a match of any part of the text, write `regexp_matches(text, pattern)`. `~*` and `!~*`, new in
+DuckDB 2, follow `~` and `!~`: write the functions with `'i'` as a third argument. A divisor that is a
+number other than zero, `nullif(…)`, or anything inside `TRY(…)` gets no warning. `/` does not change, and
+neither do `SIMILAR TO` of a text, the `LIKE` operators (`~~`, `!~~`), the bitwise `~5` and JSON's `->`.
+
+The load, a publish, a `package`-scope compile and `--check` report them (each a `warn` in the
+package's `warnings`) for the package's own SQL that DuckDB runs, with the file, line and column:
+`.sql()` on a DuckDB-backed connection, and the `sql_*` functions (`sql_boolean("…")`) on its sources.
+A use in a `.malloynb` cell has no line. A warning refuses nothing. At most 20 uses of
+each warning are listed for a package; one more counts the rest and names their files.
+
+Search these yourself, because no warning covers them:
+
+- a connection's `setupSQL`, which belongs to the server's config
+- SQL inside a string, as in `query('SELECT …')`, and the views and macros stored in a database
+- Malloy's own `%` on a DuckDB source. In a later release it fails when the right side is zero: write
+  `x % nullif(d, 0)`. Malloy's own `~` and `/` do not change.
+
+#### Columns picked by a pattern
+
+`SELECT * ~ 'x'`, `t.* ~ 'x'` and `* SIMILAR TO 'x'` take the columns whose name matches. **This one
+changed in 0.30.0:** 0.29.x took a name with a match in any part, and 0.30.0 takes only a name that
+matches as a whole, so columns can be missing with no error from the query. Each use gets a
+`duckdb-star-regex-match` warning that names the source. A model that uses a missing column does not load,
+and the error says what to write. A version published on 0.29.x answers 409 `SOURCE_REFUSED` for that source,
+which says only that a column is missing. Write:
+
+| In your SQL                                        | Write, for a match in any part as in 0.29.x                                |
+| -------------------------------------------------- | -------------------------------------------------------------------------- |
+| `* ~ 'x'`, `* SIMILAR TO 'x'`                      | `COLUMNS('x')`                                                             |
+| `t.* ~ 'x'`, when the query reads other tables too | `COLUMNS('x')` in a subquery of `t` alone, since it picks from every table |
+
+`* !~ 'x'` and `* EXCLUDE (a) ~ 'x'` still match the whole name, as in 0.29.x, and a later release will
+match any part of it. They get the same warning. Write `COLUMNS(lambda c: NOT regexp_full_match(c, 'x'))`
+and `COLUMNS(lambda c: c <> 'a' AND regexp_full_match(c, 'x'))`.
+
+#### Operators read in another order
+
+**This changed in 0.30.0.** DuckDB 2 reads some operators in another order than DuckDB 1.5 when no brackets
+say which part belongs together, and no setting brings the old order back. The answer, and the rows a filter
+keeps, can change with no error. Each such expression gets a `duckdb-operator-order` warning:
+
+| In your SQL                                                                                                          | Read in 0.29.x      | Read since 0.30.0   | Write                                         |
+| -------------------------------------------------------------------------------------------------------------------- | ------------------- | ------------------- | --------------------------------------------- |
+| `a = j ->> 'k'`, and `->` or `->>` after any comparison, `AND`, `OR`, `NOT`, `LIKE`, `~`, `IN` or `BETWEEN` | `(a = j) ->> 'k'`   | `a = (j ->> 'k')`   | `a = (j ->> 'k')`                             |
+| `a == b IN (c)`, and `==` before `BETWEEN`, `LIKE`, `~`, `\|\|` and most other operators                         | `(a == b) IN (c)`   | `a == (b IN (c))`   | the one you mean, or `=`, read alike on both  |
+| `a LIKE b == c`                                                                                                      | `a LIKE (b == c)`   | `(a LIKE b) == c`   | the one you mean                              |
+| `a ~ b \|\| c`                                                                                                       | `(a ~ b) \|\| c`    | `a ~ (b \|\| c)`    | the one you mean                              |
+| `a IN l \|\| m`, `a IN l::INT[]`                                                                                    | `(a IN l) \|\| m`   | `a IN` all of it    | `list_contains(l, a)`                         |
+
+Brackets are read alike on both.
+
+#### Expressions without a name
+
+DuckDB makes up a name for an expression that the SQL does not name, and since 0.30.0 it makes up some
+others: `SELECT trim(name)` gave a column `main."trim"("name")`, and now gives `"trim"("name")`. A model
+that uses the old name does not load, and a version published on 0.29.x answers 409 `SOURCE_REFUSED` for
+that source. Give the expression a name, `SELECT trim(name) AS name`, and use that name in the model.
+
 ### Symbolic links in a package
 
 A published version holds only regular files and directories. When a version is published (or
@@ -408,7 +480,20 @@ with the line and the spelling it meant:
 
 - `annotation-near-miss` (a `warn` in the package's `warnings`): an annotation that reads as an
   attempt at a route Publisher reads (`#(doc)`, `#(markdown)`, `#(classification)`, `#(carries)`,
-  `#(secure)`, `#(dbmeta)`) but does not reach it.
+  `#(secure)`, `#(dbmeta)`) but does not reach it. 0.31.0 refuses a new publish with it, and a version
+  already published keeps loading.
+- `annotation-access-near-miss`, after `annotation-near-miss` in the warning's `codes`: the near miss
+  is of a route that governs access or classification (`#(authorize)`, `#(access_filter)`,
+  `#(secure)`, `#(classification)`, `#(carries)`), or the note is a word that sounds like one:
+  `private`, `restricted`, `row_filter`, `pii`, `mask` or another of the words listed in
+  [annotation-rules.md](annotation-rules.md). The warning names the annotation to use. Find these first: 0.31.0 fails the
+  load on them, versions already published included. An annotation another tool reads keeps its word
+  with the tool's name in it, as `#(acme/private)`, which never warns. These warn on what a
+  model declares, on a query's output, and on a `run:` statement, a notebook cell's included. One of
+  those five routes spelled right has these codes too when it is written inside a query, where
+  annotations of its kind do not go (`#(secure)` in a view's stage): the warning names the place to put it.
+- `annotation-rule-in-text` (a `warn`): one of those five routes, with a payload that would work, inside
+  the text of another annotation (`#(doc) Orders. #(authorize) false`). Put it on a line of its own. Text that only names a rule keeps it in backticks and does not warn.
 - `materialization-near-miss` (a load failure): a near miss of a materialization route or directive,
   `#@ persist`, `#(materialize)`, `#(rollup)`, `#(extract)` and `#(column)`, so `#(materialise)`, `#(Materialize)`, `#(rollups)` and `#(colum)` are caught, and so is one of these routes with its payload glued on (`#(extract)into="…"`), which Malloy routes nowhere: put a space after the route. A
   declaration that silently builds nothing is a mistake in the model, so it fails the publish and
@@ -459,9 +544,10 @@ are the exceptions, because a declaration loaded inert builds nothing, and a gat
 leaves the source open. The spellings Publisher already refused (`#(AUTHORIZE)`, `# (authorize)`,
 `#(access-filter)` and the like, see [authorize.md](authorize.md)) still fail the load, and so now
 does a misspelled gate: `#(authorise)`, `#(autorize)`, `#(acess_filter)`, any route word within two
-edits of `authorize` or `access_filter`, on a source, a field or a named query. A word that contains
-a gate's name, such as `#(authorized)` or `#(reauthorize)`, reads as another application's route and
-only warns. Each model reports only the annotations in its own file, so a file several models import
+edits of `authorize` or `access_filter`, on a source, a field or a named query. On a field a view
+or a named query outputs, where no gate goes, it warns. A longer
+word is not refused: `#(authorized)` is one of the words that sound like an access rule, so it warns,
+and 0.31.0 fails the load on it, and `#(reauthorize)` reads as another application's route. Each model reports only the annotations in its own file, so a file several models import
 is reported once. `compile_model` at `file` scope returns the near misses as `warn` diagnostics at
 their line, and a misspelled gate or materialization route as an `error` (code
 `annotation-gate-near-miss` or `materialization-near-miss`), so an editor sees the refusal before a

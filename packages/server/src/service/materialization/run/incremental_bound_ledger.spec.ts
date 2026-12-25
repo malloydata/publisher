@@ -493,3 +493,100 @@ describe("every full rebuild stays staging + swap, on every database tier", () =
       });
    }
 });
+
+describe("the record a refresh compares the live upstream types with", () => {
+   const live = [["wh", "table", "public.base", [["amt", "int4"]]]];
+   /** The step for a table whose ledger entry and bound entry record `own` and `bound`. */
+   const stepWith = (record: {
+      own?: unknown;
+      bound?: unknown;
+      boundAdvancedBy?: string;
+      read?: () => Promise<unknown[]>;
+   }) => {
+      const ledger = {
+         ...ledgerOf("v1"),
+         advancedBy: "run-1",
+         ...(record.own !== undefined ? { upstreamTypes: record.own } : {}),
+      } as LedgerEntry;
+      return planSourceRefresh({
+         context: {
+            environmentId: "env",
+            packageName: "pkg",
+            materializationId: "this-run",
+            reseed: false,
+            now: NOW,
+            declarations: {},
+            parentSteps: new Map(),
+            callerLedger: indexCallerLedger([ledger]),
+            boundEntries: new Map([
+               [
+                  "v1",
+                  {
+                     ledger: {
+                        ...ledger,
+                        advancedBy: record.boundAdvancedBy ?? "run-1",
+                     },
+                     // What the fake below answers for it.
+                     upstreamSchemas: record.bound as never,
+                  },
+               ],
+            ]),
+            upstreamTypes: {
+               live: record.read ?? (async () => live),
+               ofEntry: (_id, schemas) => schemas as never,
+            },
+         },
+         lineage: lineageOf("v1"),
+         target: warehouseDeltaTarget({
+            dialect: "postgres",
+            runner: runner(),
+            quotedTablePath: `"analytics"."daily"`,
+            lineage: lineageOf("v1"),
+            sourceSQL: "SELECT * FROM base",
+         }),
+         columns: COLUMNS,
+         sourceID: "daily@m",
+      });
+   };
+   const other = [["wh", "table", "public.base", [["amt", "numeric"]]]];
+
+   it("is the ledger entry's own, before the bound entry's", async () => {
+      expect(await stepWith({ own: live, bound: other })).toMatchObject({
+         mode: "delta",
+      });
+      expect(await stepWith({ own: other, bound: live })).toMatchObject({
+         mode: "seed",
+         reasonCode: "upstream_types_changed",
+      });
+   });
+
+   it("is the bound entry's only while that entry is the build the boundary names", async () => {
+      expect(await stepWith({ bound: live })).toMatchObject({ mode: "delta" });
+      expect(
+         await stepWith({ bound: live, boundAdvancedBy: "run-0" }),
+      ).toMatchObject({
+         mode: "seed",
+         reasonCode: "upstream_types_unrecorded",
+      });
+   });
+
+   it("absent, or not a list, is one full rebuild, never an unchecked delta", async () => {
+      expect(await stepWith({})).toMatchObject({
+         mode: "seed",
+         reasonCode: "upstream_types_unrecorded",
+      });
+      expect(await stepWith({ own: "int4" })).toMatchObject({
+         mode: "seed",
+         reasonCode: "upstream_types_unrecorded",
+      });
+   });
+
+   it("fails the refresh when the live types cannot be read", async () => {
+      await expect(
+         stepWith({
+            own: live,
+            read: () => Promise.reject(new Error("catalog down")),
+         }),
+      ).rejects.toThrow("catalog down");
+   });
+});

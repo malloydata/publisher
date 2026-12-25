@@ -24,7 +24,15 @@ import os from "os";
 import path from "path";
 import { DuckDBInstance } from "@duckdb/node-api";
 import snowflakeSdk from "snowflake-sdk";
+import type { Connection } from "@malloydata/malloy";
 import { components } from "../../api";
+import { UnknownConnectionKeys } from "../address/stored_identity";
+import { connectionStoredIdentity } from "../package/stored_address_port";
+import {
+   connectionAsConfigured,
+   connectionTypeOf,
+   managedSchemasOf,
+} from "./connection_type";
 import {
    applyConnectionFingerprint,
    buildDuckDBConnection,
@@ -263,6 +271,117 @@ describe("a connection's digest read without opening it", () => {
          expect(Object.keys(read).sort()).toEqual(
             CONNECTIONS.map((c) => c.name!).sort(),
          );
+      } finally {
+         await cleanup(() => live.releaseConnections());
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   it("is one of the facts a connection's settings give as its lookup does, none opened", async () => {
+      const { calls, spy } = stubSnowflakePool();
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "as-configured-"));
+      const tunneled = {
+         ...CONNECTIONS[0],
+         name: "pg_tunnel",
+         proxy: {
+            type: "ssh",
+            ssh: { host: "bastion", port: 22, username: "u", privateKey: "k" },
+         },
+      } as ApiConnection;
+      const all = [...CONNECTIONS, tunneled];
+      const live = buildEnvironmentMalloyConfig(all, dir, false, {
+         openProxy: (async () => ({
+            host: "127.0.0.1",
+            port: 6543,
+            close: async () => undefined,
+            onClose: () => undefined,
+         })) as never,
+      });
+      const factsOf = async (connection: Connection) => ({
+         dialect: connection.dialectName,
+         type: connectionTypeOf(connection),
+         managed: managedSchemasOf(connection),
+         digest: await connection.getDigest(),
+         stored: connectionStoredIdentity(
+            connection.name,
+            connection,
+            new UnknownConnectionKeys(() => {}),
+         ),
+      });
+      const create = spyOn(DuckDBInstance, "create");
+      restore = () => {
+         create.mockRestore();
+         spy.mockRestore();
+      };
+      try {
+         const configured = new Map<string, Connection>();
+         for (const { name } of all) {
+            const connection = await connectionAsConfigured(
+               live.malloyConfig,
+               name!,
+            );
+            expect(connection?.name).toBe(name!);
+            configured.set(name!, connection!);
+         }
+         expect(create).not.toHaveBeenCalled();
+         expect(calls).toEqual([{ min: 0 }]);
+         // The same object each time: what is cached against it stays good.
+         expect(await connectionAsConfigured(live.malloyConfig, "bq")).toBe(
+            configured.get("bq")!,
+         );
+         expect(
+            await connectionAsConfigured(live.malloyConfig, "nope"),
+         ).toBeUndefined();
+         // A lookup of the rest dials a host this spec does not have; their
+         // digests are compared above.
+         const opens = ["dk", "md", "az", "lake"];
+         for (const { name } of all.filter((c) => !opens.includes(c.name!))) {
+            const looked =
+               await live.malloyConfig.connections.lookupConnection(name);
+            expect(await factsOf(configured.get(name!)!)).toEqual(
+               await factsOf(looked),
+            );
+         }
+         expect(connectionTypeOf(configured.get("lake")!)).toBe("ducklake");
+         expect(connectionTypeOf(configured.get("md")!)).toBe("motherduck");
+      } finally {
+         await cleanup(() => live.releaseConnections());
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   it("fails with the configured credentials masked when its driver does", async () => {
+      const password = "hunter2-not-a-shape";
+      const spy = spyOn(snowflakeSdk, "createPool").mockImplementation((() => {
+         throw new Error(`cannot create a pool for u:${password}`);
+      }) as never);
+      restore = () => spy.mockRestore();
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "as-configured-"));
+      const live = buildEnvironmentMalloyConfig(
+         [
+            {
+               name: "sf",
+               type: "snowflake",
+               snowflakeConnection: {
+                  account: "a",
+                  username: "u",
+                  password,
+                  warehouse: "w",
+               },
+            },
+         ],
+         dir,
+      );
+      try {
+         const error = await connectionAsConfigured(
+            live.malloyConfig,
+            "sf",
+         ).then(
+            () => undefined,
+            (e: unknown) => e as Error,
+         );
+         expect(error?.message).toContain("cannot create a pool for u:***");
+         expect(error?.message).not.toContain(password);
       } finally {
          await cleanup(() => live.releaseConnections());
          fs.rmSync(dir, { recursive: true, force: true });

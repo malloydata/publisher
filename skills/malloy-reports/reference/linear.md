@@ -22,7 +22,7 @@ A report with `layout="linear"` renders its tiles one column wide, top to bottom
 |##
 import { order_items, products } from "storefront.malloy"
 
-#(description="Narrow to one product category")
+#(doc) Narrow to one product category
 # label="Category" control="select" suggest { source="products" dimension="category" }
 given: CATEGORY :: filter<string> is f''
 
@@ -53,7 +53,7 @@ source: category_tiles is order_items extend {
 An older linear form was a file of `run:` statements with `(markdown)` notes between them, under a tag with no `tiles`. Publisher no longer reads it: such a file is not a report, and the package warnings name it (`report-cells-removed`). Never write one. To bring one back, rewrite it as tiles:
 
 1. Each floating `##(markdown)` note or `##|(markdown)` block becomes a named `##|(markdown) name` block, listed as `"name" { kind="text" }`.
-2. Each `run: <source> -> <query>` becomes a `view:` on a `<source>_tiles` extension the report declares, listed as `"<source>_tiles -> <view>"`. The render tags above the `run:` move to the view; a `#"` caption becomes `# label="…"`. A `run:` of a named `query:` is listed by the query's name.
+2. Each `run: <source> -> <query>` becomes a `view:` on a `<source>_tiles` extension the report declares, listed as `"<source>_tiles -> <view>"`. The render tags above the `run:` move to the view; a `#"` caption becomes `# label="…"`; a `#(markdown)` note attached to the `run:` becomes a text tile, or the view's `#(doc)` (`#(markdown)` on a view fails the load). A `run:` of a named `query:` is listed by the query's name.
 3. List the entries in `tiles=[…]` in reading order, keep `layout="linear"`, and delete every `run:`.
 
 ## Multiple models and cross-model joins

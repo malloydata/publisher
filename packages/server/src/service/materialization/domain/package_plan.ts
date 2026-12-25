@@ -205,6 +205,12 @@ export interface PackagePlan<Finding = unknown> {
    /** Each persisted named query's build source, by its sourceID. */
    persistedQueries: Record<string, PersistedQueryName>;
    refusalNotices: RefusalNotices;
+   /**
+    * The refused sources, by sourceID, whose freshness the plan could not
+    * resolve, so whether each is never live is not known. Their warnings say
+    * so (`PackageWarning.neverLive: null`). Absent: none.
+    */
+   neverLiveUnknown?: readonly string[];
    /** The base and grain of each rollup in `plan.refusedSources`, by sourceID. */
    refusedRollups: Record<string, RefusedRollup>;
    databaseSourceEligibility: DatabaseSourceEligibility;

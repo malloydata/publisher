@@ -198,7 +198,11 @@ A phase that cannot be written stops the build before its step: the build fails,
 dropped and the previous table keeps serving. A delta also records the range it applies
 (`deltaRange`) and its generation in `building`. `swapped` and `failed` are written best-effort,
 since the step they follow has already happened. `get-materialization` answers the run's rows as
-`targets` (a host-only field). A run's rows go with its record.
+`targets` (a host-only field). A run's rows go with its record. A row's `started_at` is written on its
+first `building` and never again. Its `updated_at` also moves on each renewal of the run's lease while
+the row is `building`, `built`, `swapping` or `parked`. That renewal is a heartbeat: it shows the process
+is alive and holds the run, not that the statement is advancing
+([materialization.md](materialization.md#telling-a-slow-build-from-a-stuck-one)).
 
 Each target's `statementHandles` say where its statements run: its connection, the run's tag
 (`publisherRun`, which every build statement carries as a BigQuery job label, a Snowflake
@@ -225,6 +229,14 @@ in its target's `owes`, until an operator drops it or a build of that generation
 before 0.28.0 reads a mark with a stamp as no mark at all; 0.28.0 is a release you do not roll back
 from ([upgrading-to-0.28.md](upgrading-to-0.28.md)).
 
+**Generation marks.** From 0.30.0, `publisher.db` (or the catalog on Postgres) also keeps, in
+`stored_generation_marks`, the highest generation any run of a package recorded at each address,
+written with the run record that names it. Deleting a run, archiving a version or deleting a
+package removes run records but not the tables they wrote, so a standalone run mints its next
+generation past the mark and past the stamp on the table it is about to build, as well as past its
+run records ([stored-generations.md](design/stored-generations.md), W5). Only an environment delete
+removes marks. A release before 0.30.0 ignores the table.
+
 **One actor per table.** Only one actor ever changes a stored table, its backup or its staging
 table, so no two runners settle the same table at once:
 
@@ -249,6 +261,12 @@ settle left recorded as parked is finished first, [below](#a-settle-stopped-betw
   cancel that cannot be confirmed (MySQL, Trino, Databricks or SQL Server, a BigQuery connection
   with no location, a read that fails) leaves the target owed, and the next load or run tries
   again. A cancel stops only that run's own statements, so it is done for either kind of run.
+  On BigQuery the connection's account needs `bigquery.jobs.listAll` on the project its jobs run in
+  (`roles/bigquery.resourceViewer` grants it; `roles/bigquery.user` does not), because the lookup
+  reads `INFORMATION_SCHEMA.JOBS_BY_PROJECT`. It reads the jobs created since a day before the run,
+  and at most the last 7 days, and that read counts against the connection's `maximumBytesBilled`. A
+  refused lookup is logged with BigQuery's `reason` (`accessDenied`, say), and until one succeeds
+  the run stays `FAILED` and is not resumed.
 - **A host-instructed run**: nothing else. No table is renamed, parked, restored or dropped. What
   the run left (its staging table, its backup, a table under the shared pre-0.28.0 backup name) is
   recorded in the target's `owes`, for the host's re-send to settle.
@@ -342,12 +360,29 @@ A configured package's folder is not counted on a boot that publishes it again f
 unless it holds more than one version folder: that publish places one and takes over the folder, so
 any other version in it was published through the API and its row is what the store lost.
 
+A publish answers only once its version is flushed to disk. Each file and folder of the version is flushed
+where it was staged, then renamed into place, and the folders that name it are flushed before the row's
+transaction, so a power loss after the answer does not leave a version with files cut short. A flush
+that fails (a disk error, a full disk) fails the publish, with nothing committed. On Windows, and on a
+file system that flushes files but not folders, only the files are flushed: a power loss just after the
+answer can still take the version's folder or a file's name, and the version is then missing, or missing
+files, though its row is there. The flush counts toward
+`packageLoad.timeoutMs`. On macOS under Node it reaches the platter, which takes about 1 to 2 ms a file, so
+a package of thousands of files publishes seconds slower there. A `.git` folder in the package is not
+flushed: nothing reads it.
+
+This covers published versions only. The packages an environment is created with (the `packages` of a
+`POST /environments`), and a reload of such a package from its location, are not flushed. A power loss
+soon after either answered can leave a file of theirs cut short, a CSV with fewer rows for example, and the
+next boot serves it without an error. Reload the package from its location after such a loss, or publish
+it as a version.
+
 Ordinary writes are ordered so that a crash part way through one never reads as a loss. A publish
 marks the version folder it places (`<env>/.staging/.placing/<pkg>/<version>`) until its row commits.
 The marker reads `placing` until just before the row's transaction and `committing` from then on.
-Each record a boot reads this way (the `committing` marker, a create's `.create.json`, a package
+Each record a boot reads this way (both states of the marker, a create's `.create.json`, a package
 delete's intent) is written to a temporary file, flushed, renamed into place and its folder flushed,
-all before the transaction it guards. A
+all before the transaction it guards; the `placing` marker, before the folder is renamed into place. A
 `placing` folder is provably uncommitted, so the boot removes it. A `committing` folder with no row is
 removed only after an open that replayed a `.wal`, whose rows say what committed; after an open with
 no `.wal` it may be a commit the store lost, so the boot is refused (`recovery_unsettled`, a
@@ -589,6 +624,65 @@ and package files stay under `publisher_data/`, so a server on a Postgres catalo
 - **Backups** of the records are the database's own (a dump or snapshot of that schema). `publisher.db` then holds
   only what the models rebuild.
 
+## Secrets at rest
+
+Encrypting the secrets the store holds (passwords, tokens, keys, service-account JSON, every value
+of a connection, storage destination or sync under a secret's name) ships in two steps, so that
+each release's store opens on the release before it:
+
+- **This release reads encrypted secrets, and writes none.** With `store.secretsKey` set (and, while
+  a key rotates, `store.secretsKeyPrevious`), a value a later release encrypted is decrypted when it
+  is read. Every write stores plaintext, and a boot with a key set writes any encrypted value it
+  finds back as plaintext, logging how many, so this release's store also opens on the release
+  before it.
+- **0.32.0 encrypts** what it writes under `store.secretsKey`. Since the releases before it, from
+  this one on, read what it writes, rolling back from it needs only the key, still set.
+
+`store.secretsKey` (`PUBLISHER_STORE_SECRETS_KEY`, or a whole `${VAR}` reference in
+`publisher.config.json`) is 32 random bytes, as 64 hex digits or base64 (`openssl rand -base64 32`).
+It is a key, not a passphrase: nothing slows down a guess, and the key's id, which is in every
+encrypted value, lets one be checked. Startup refuses a key that is a repeated byte or short pattern,
+but it cannot recognize a passphrase, so generate the key.
+Setting it now, before upgrading to the release that encrypts, changes nothing this release stores.
+Keep the key outside the server root and its backups. If you may roll back past this release, set it
+as the environment variable rather than in `publisher.config.json`: a release before this one does not
+know the key and refuses to start on a config file that names it.
+
+Each encrypted value is a versioned envelope that names its key by an id derived from the key
+(`$pubsec$v1$<key id>$…`), so the key id appears in the store and in errors and the key never does.
+AES-256-GCM binds it to where it is stored: the table, the row's id and the field's full path. A
+value copied to another row or field, by someone who can write the store but not read the key, does
+not decrypt, and a row made to name another row's secret is not read: like one no key opens, only its
+own entry fails, until its secret is sent again. A rename keeps a row's id, so it changes nothing.
+
+- **A wrong or missing key.** A value no configured key opens is never read as text. Only its
+  connection or storage destination fails: each package that uses the connection reports a
+  `loadErrors` entry naming the connection, the field and `store.secretsKey`, never the value, and
+  the rest of its environment serves. A build, drop, listing or load on such a destination is refused
+  the same way, before anything is sent to its catalog. A sync whose secret no key opens reads as
+  having none; a write that sends it no new secret, for the same source, keeps the stored one. The
+  boot logs one error naming every entry it could not open, and leaves that entry encrypted, every
+  value in it, until its key is set. Set the key it was encrypted with, or write the secret again.
+  An update to an entry with secrets that cannot be read must send a new value for each of them, or
+  `null` for one it no longer needs, such as the password when it changes to a connection string.
+  One that leaves any out answers 400 naming the fields it must send, and changes nothing, so the
+  only copy of a secret is never lost by accident. Deleting the connection still deletes its secrets.
+- **A value that only looks encrypted.** Any value that starts with `$pubsec$`, in any field, is
+  read as an envelope: one that is damaged, or of a format this release does not read, is refused the
+  same way, never sent as a credential, and a write that sends one answers 400. A real credential
+  cannot start with `$pubsec$`.
+- **A field a later release encrypts.** This release decrypts an envelope under any field name, so
+  it reads a field a later release adds to the encrypted set. Once decrypted, such a field is treated
+  as this release treats it: if it is not a secret field here, it appears in plaintext where this
+  release shows that field.
+
+**What is not a secret field.** Encryption covers the values the store keeps under a secret's name
+(`password`, `token`, `privateKey`, `serviceAccountKeyJson`, `secretAccessKey`, `sasUrl`,
+`connectionString`, and the rest). A credential written into another field is stored as written: a
+`setupSQL` statement that carries one inline, or a URL with a user and password or a signed query
+string in a field such as `connectionUri`, `fileUrl` or `bucketUrl`. Use the secret fields for
+credentials.
+
 ## What a backup must include
 
 Stop the server, then copy, as one set:
@@ -599,6 +693,8 @@ Stop the server, then copy, as one set:
   (an entry can be the only tree of a package whose delete failed, which the next start puts back),
   every version folder and every `<connection>.duckdb` with its `.wal` are in it;
 - `publisher.config.json`;
+- with `store.secretsKey` set, the key, kept apart from the backup: without it the backup's secrets
+  cannot be read ([secrets at rest](#secrets-at-rest));
 - for a DuckLake destination: its catalog database and its data bucket, which live outside the root.
 - with `store.backend=postgres`: a dump of the store's Postgres schema, taken while the server is stopped. Its records
   name the version folders under `publisher_data/`, so restore the dump and the root together: a root

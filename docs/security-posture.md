@@ -117,6 +117,9 @@ stands in front of Publisher and does all of the following:
      relation the connection can see exists (404 `TABLE_NOT_FOUND` against a 409), for any name
      it asks about; it never names another table's owner. Both are acceptable only because the
      gateway admits the operator alone.
+   - the input check (`POST …/packages/{packageName}/versions/{versionId}/checks`) and the package
+     read with `?reload=true`. From 0.30.0 each reads the schema of every table the version reads
+     from the warehouse and answers after it, so allow them only to operators.
 5. Forwards who is asking in the caller header (`x-publisher-caller`, renamed with
    `PUBLISHER_CALLER_HEADER`) and a `traceparent`, so
    the [access record](access-record.md) names the caller.
@@ -294,6 +297,16 @@ Concretely:
   warehouse, its literals, physical table and schema names, and the warehouse's error; only
   credentials (and, on `/status`, storage URLs) are redacted. Restrict `/status` and refusals to
   operators at the gateway ([extracts](extracts.md#findings)).
+- **A package list carries how each package's last compile ended.** `lastCompile.error` (the REST
+  [package lists](api-overview.md#package-lists) and MCP `list_packages`) is the error of the last
+  compile that failed: credentials, storage URLs and server paths are removed, but it can name tables
+  and quote the model. It is usually the text the failed request was answered with. Binding or
+  clearing a build manifest also compiles an unversioned package's models again, so an error can
+  appear though no request failed. When the package has a published surface, that error is fixed
+  words that name no file, as is the one for a load that refuses some model files and serves the
+  rest. A gateway whose users may query a package but not read its models withholds
+  `lastCompile.error` from them. `lastReadFailure` is fixed words: what a database answered to a
+  failed read, which can name users and hosts, is never in a list.
 - **The API is unauthenticated by default.** Unless
   [bearer-token authentication](#bearer-token-authentication) is on, REST on `:4000` and MCP on
   `:4040` ask a caller for nothing: anyone who can reach the port can list packages, compile Malloy,
@@ -479,10 +492,16 @@ Concretely:
   itself. The full text, bucket and path included, is in the server
   log.
 - **A package's warnings can quote its model source.** Some `warnings` on the package read carry a
-  compile error's text, which can quote the line of the model it is about. The warning that the build
-  plan could not be derived is one of them; when a model file was refused, it uses fixed words instead.
+  compile error's text, which can quote the line of the model it is about. The finding that the
+  build plan could not be derived is one of them; when the package has a published surface, it uses
+  fixed words instead and names no file the package does not publish. The one for a model file a
+  version refused always uses fixed words.
   A gateway that lets a user query a package but not read its models should withhold the package's
   `warnings` from that user.
+- **A build plan names files and sources the package does not publish.** A host needs every name to
+  decide which stored tables to keep, so the plan, and its `omittedFiles`, list them by file URL, server
+  path included, whatever `index.malloy` publishes. A gateway should give the build plan to the
+  host that builds the tables, not to a user who only queries the package.
 - **A storage destination keeps signed request headers in DuckDB's in-memory log by default.** To
   measure what each extract read fetched, every storage destination's DuckDB instance logs its HTTP
   requests, URL and headers included, so a signed request's `Authorization` signature and session
@@ -659,6 +678,21 @@ a source that should not answer schema questions to outsiders wants a lock as we
   joined source's fields. See
   [materialization.md](materialization.md#a-gate-reached-through-a-join-is-never-frozen).
 
+- **A version's tables are checked after it starts to answer** (0.30.0). A published version compiles
+  from the column types its input contract holds, and a check then compares them with the tables
+  ([inputs.md](inputs.md#4-the-binding-check)). Until the first check after a load ends, a gate, an
+  `#(access_filter)` or a classification over a column that changed type while the version was not
+  loaded is applied as the contract describes the column. Drift an earlier check found is refused
+  from the first answer. The check normally takes one schema read per table, after a wait for its turn.
+  At most four checks run at once in an environment, and two that read one connection, so after a restart
+  the wait grows with the number of versions loaded, most of all when many read the same connection.
+  One that cannot finish is stopped, its tables after `packageLoad.jobTimeoutMs` (two minutes by
+  default) and its extracts after that or 30 seconds for each four of them, whichever is longer. It runs
+  again, first about two minutes later and then less often, up to every 30 minutes. To admit no query
+  before the check, have an operator call `POST …/versions/{versionId}/checks`, or reload the version,
+  before the gateway routes queries to it, and see that no input is reported as
+  `load-check-incomplete`.
+
 - **Inlined rows are not files.** A DuckLake catalog that records a `data_inlining_row_limit` above 0
   keeps a small table as rows in its catalog database, where a read-only view or storage secret
   scoped to the catalog's files does not reach to keep a reader out, so a stored copy of a gated
@@ -718,6 +752,17 @@ OAuth client credentials, to the token address the credential itself names. Stan
 own user and is not a sandbox.
 
 **Process backstop.** An unhandled promise rejection, whether from a connection driver (a fire-and-forget cancel, for one) or from Publisher's own code, is logged at error and counted on `publisher_unhandled_rejection_total`, and the server keeps running, including a rejection inside a package-load worker. An uncaught synchronous exception still ends the process, because it can leave state half-written.
+
+## Secrets in the store
+
+Connection, storage-destination and sync secrets are kept in the store (`publisher.db`, or the
+Postgres store) as plaintext, so anyone who can read the server root, the Postgres schema or a
+backup of either can read them. Encryption at rest with AES-256-GCM ships in 0.32.0; this
+release already reads values it encrypted, with `store.secretsKey` set, so a rollback from it works:
+see [local-state.md](local-state.md#secrets-at-rest). Keep the server root and its backups as
+private as the credentials in them. Encryption protects secrets from someone who can read the store,
+not from someone who can write it: such a writer can still replace a secret with a plaintext value
+of their own.
 
 ## Known gaps
 
@@ -792,6 +837,10 @@ of two policies, chosen by what the instance legitimately needs
 | A `ducklake` connection, and a storage destination served from one        | Its catalog ATTACH and scoped secret, then an allowlist of exactly its data path, external access off, and the lock          |
 | A `motherduck` connection                                                 | Locked after open, like the networked readers                                                                                |
 | A build session, or an admin table load                                   | Its own attaches, then the allowlist and external access off; not configuration-locked, and no caller or author SQL runs in DuckDB on it |
+
+An allowlist that holds a URL also holds one file, never its directory: the CA bundle DuckDB
+verifies HTTPS storage against ([`SSL_CERT_FILE`](configuration.md)). Model and caller SQL can read
+that file, so it must hold certificates only, never a private key.
 
 Under every policy: no file outside the allowlist (`..` and symlinks included), no ambient `AWS_*`
 credentials (httpfs's env-seeded settings are blanked and its global S3 fallback is off), no
