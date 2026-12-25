@@ -184,14 +184,23 @@ async function attach(
    return true;
 }
 
-/** The contract the first load of `text` as a version captures. */
-async function contractOf(
+/** `text` loaded as a version. */
+async function load(
    text: string,
-   index?: string,
-): Promise<VersionContract> {
+   {
+      index,
+      data,
+      inputs,
+   }: {
+      index?: string;
+      data?: Record<string, string>;
+      inputs?: NonNullable<Parameters<typeof Package.create>[5]>["inputs"];
+   } = {},
+): Promise<Package> {
    const temp = writeTempPackage(
       {
          ...DATA,
+         ...data,
          "m.malloy": text,
          ...(index !== undefined ? { "index.malloy": index } : {}),
       },
@@ -218,6 +227,7 @@ async function contractOf(
       false,
       {
          versionId: "1.0.0",
+         ...(inputs ? { inputs } : {}),
          extracts: {
             environmentName: "env",
             destinations: () => destinations,
@@ -228,6 +238,15 @@ async function contractOf(
       },
    );
    cleanups.unshift(() => pkg.releaseConnections());
+   return pkg;
+}
+
+/** The contract the first load of `text` as a version captures. */
+async function contractOf(
+   text: string,
+   index?: string,
+): Promise<VersionContract> {
+   const pkg = await load(text, index === undefined ? {} : { index });
    const contract = pkg.getInputContract();
    expect(contract).toBeDefined();
    return contract!;
@@ -292,4 +311,48 @@ source: orders_x is duckdb.sql("""SELECT id, amount, status FROM 'data/orders.cs
 `);
    const sql = contract.inputs.find((i) => i.kind === "sql");
    expect(sql?.columns.map((c) => c.name)).toEqual(["id", "amount", "status"]);
+});
+
+/** An extract over a table no source of the package reads. */
+const IN_PLACE =
+   FORMS["a source written as a query over a table in place"].text;
+
+it("refuses a table only an extract's query reads, once a column it filters on changes type", async () => {
+   const contract = await contractOf(IN_PLACE);
+   const pkg = await load(IN_PLACE, {
+      inputs: { contract },
+      data: {
+         "data/orders.csv":
+            "id,account_id,amount,tax,status,placed,unread\n1,7,2.5,0.5,3,2026-01-01,z\n",
+      },
+   });
+   expect(
+      pkg.getInputFindings().map((f) => ({
+         code: f.code,
+         source: f.location?.sourceName,
+         names: JSON.stringify(f).includes("status"),
+      })),
+   ).toEqual([
+      {
+         code: "load-type-field-mismatch",
+         source: "orders_x",
+         names: true,
+      },
+   ]);
+});
+
+it("loads against a contract that lacks an extract's tables, and says nothing of them", async () => {
+   const contract = await contractOf(IN_PLACE);
+   const older = {
+      ...contract,
+      inputs: contract.inputs.filter((i) => i.connectionName !== "duckdb"),
+   };
+   expect(older.inputs.length).toBeLessThan(contract.inputs.length);
+   const fromContract: boolean[] = [];
+   const pkg = await load(IN_PLACE, {
+      inputs: { contract: older, onCompiled: (is) => fromContract.push(is) },
+   });
+   expect(fromContract).toEqual([true]);
+   expect(pkg.getInputContract()).toEqual(older);
+   expect(pkg.getInputFindings()).toEqual([]);
 });

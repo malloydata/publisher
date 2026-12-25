@@ -4123,14 +4123,7 @@ export class Package implements LoadGatedPackage {
          root,
          (modelDef as { contents?: Record<string, unknown> } | undefined)
             ?.contents,
-         refusedToBuilds(
-            this.inputVerdicts,
-            new Set(
-               this.inputReads
-                  .filter((r) => r.extractTarget)
-                  .map((r) => inputKey(r.connectionName, r.handle)),
-            ),
-         ),
+         this.refusedToBuilds(this.inputVerdicts),
       );
       if (!refusal) return undefined;
       const named = refusalFindingFor(refusal.verdict, name);
@@ -4150,11 +4143,55 @@ export class Package implements LoadGatedPackage {
       const contents = modelDef?.contents;
       const name =
          planned.sourceName ?? planned.runTargetSource ?? planned.queryName;
-      return this.buildRefusal(
-         name,
-         [contents?.[planned.queryName], contents?.[name]],
-         modelDef,
+      return (
+         this.buildRefusal(
+            name,
+            [contents?.[planned.queryName], contents?.[name]],
+            modelDef,
+         ) ?? this.extractInputRefusal(name, planned.inputs ?? [])
       );
+   }
+
+   /** The refusals of `verdicts` no build may read past, this version's extract targets told apart. */
+   private refusedToBuilds(
+      verdicts: ReadonlyMap<string, InputVerdict>,
+   ): Map<string, InputVerdict> {
+      return refusedToBuilds(
+         verdicts,
+         new Set(
+            this.inputReads
+               .filter((r) => r.extractTarget)
+               .map((r) => inputKey(r.connectionName, r.handle)),
+         ),
+      );
+   }
+
+   /**
+    * The refusal of the first of `inputs` that no build may read past: what
+    * the extract `name`'s own query reads, which no served model says.
+    */
+   private extractInputRefusal(
+      name: string,
+      inputs: readonly string[],
+   ): SourceRefusedError | undefined {
+      if (
+         !this.inputs?.contract ||
+         !this.inputVerdicts ||
+         inputs.length === 0
+      ) {
+         return undefined;
+      }
+      const refused = this.refusedToBuilds(this.inputVerdicts);
+      const verdict = inputs.map((key) => refused.get(key)).find((v) => v);
+      const named = verdict && refusalFindingFor(verdict, name);
+      return named
+         ? new SourceRefusedError(
+              name,
+              named.finding,
+              undefined,
+              named.readThrough,
+           )
+         : undefined;
    }
 
    /** See {@link MaterializationPackage.extractPackageFilesChanged}. */

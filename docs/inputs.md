@@ -137,7 +137,9 @@ fetches live schemas), then reads which columns it depends on:
 - the columns an exported source exposes after `accept:` and `except:`, since an ad-hoc query can
   use any of them. In a curated package only the exports of `index.malloy` count, and a source it
   does not export contributes only what exported things reach through it;
-- the columns builds (`#(materialize)`, rollups, extracts) read from their origin.
+- the columns builds (`#(materialize)`, rollups, extracts) read from their origin. An extract's
+  readers compile against its target, so its own query is compiled for this too; a table only that
+  query reads is an input like any other (from 0.30.1).
 
 The contract holds those columns, in the names and case the connection reports, each with its
 Malloy type (number kind included: integer, float or bigint) and its **native type**

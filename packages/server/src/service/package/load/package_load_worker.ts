@@ -204,6 +204,7 @@ import {
 } from "../../inputs/contract";
 import { getDialect } from "@malloydata/malloy";
 import { errorCodeOf } from "../../../error_code";
+import type { ExtractInputQuery } from "../../extracts/extract_binding";
 import { ContractSchemas } from "../../inputs/contract_schemas";
 import { currentRelease } from "../../inputs/release";
 
@@ -381,6 +382,11 @@ class JobInputs {
    readError?: string;
    /** A read the load's contract does not hold, or refused to answer. */
    readPastContract = false;
+   /**
+    * Set once the models compiled against a contract: a read it does not
+    * hold is then refused, neither fetched nor noted as read past it.
+    */
+   contractOnly = false;
 
    /** Add one compiled model's reads; a failure is recorded, never thrown. */
    addModel(...args: Parameters<ColumnReads["addModel"]>): void {
@@ -393,6 +399,15 @@ class JobInputs {
          });
       }
    }
+
+   /**
+    * Add what an extract's own query reads. Its build reads those tables, and
+    * no compiled model names them: the models read its target.
+    */
+   addExtract(modelDef: unknown, query: ExtractInputQuery): void {
+      this.reads.addSource(modelDef, query.queryName, query.declaredBy);
+   }
+
    /**
     * The table paths a connection answered for an extract's target, at one
     * of its extract addresses ({@link ConnectionMetadata.extractAddresses}):
@@ -494,6 +509,9 @@ class JobInputs {
    }
 }
 
+/** Why a read is refused once only the contract answers ({@link JobInputs.contractOnly}). */
+const NOT_HELD = "the version's contract does not hold it";
+
 class ProxyConnection {
    public readonly name: string;
    public readonly dialectName: string;
@@ -588,7 +606,8 @@ class ProxyConnection {
       const toFetch = Object.fromEntries(
          Object.entries(tables).filter(([key]) => !heldKeys.has(key)),
       );
-      const pastContract = Object.keys(toFetch).length > 0;
+      const contractOnly = this.inputs?.contractOnly === true;
+      const pastContract = !contractOnly && Object.keys(toFetch).length > 0;
       if (pastContract && this.inputs) this.inputs.readPastContract = true;
       const answer = pastContract
          ? await this.fetchTables(toFetch, options)
@@ -601,6 +620,9 @@ class ProxyConnection {
       );
       const schemas: Record<string, TableSourceDef> = { ...answer.schemas };
       const errors: Record<string, string> = { ...answer.errors };
+      if (contractOnly) {
+         for (const key of Object.keys(toFetch)) errors[key] = NOT_HELD;
+      }
       for (const [key, path, { handle, extractTarget }] of held) {
          this.inputs?.noteAnsweredAt(this.name, handle, path, extractTarget);
          const stored = contract.answerTable(
@@ -780,6 +802,7 @@ class ProxyConnection {
    > {
       const contract = this.contract;
       if (!contract?.holdsSql(this.name, sentence.selectStr)) {
+         if (contract && this.inputs?.contractOnly) return { error: NOT_HELD };
          if (contract && this.inputs) this.inputs.readPastContract = true;
          const answer = await this.fetchSql(sentence, options);
          if (answer.structDef) {
@@ -2116,6 +2139,12 @@ async function loadPackage(
    const schemaFetchDurationMs = schemaWait.waitMs;
    const schemaFetchCount = schemaWait.fetches;
    const schemaCacheHits = schemaCache.hits - schemaCacheHitsAtStart;
+   // The counters above are the models'. An extract's own query is compiled
+   // after them, so none of its reads counts as a model's.
+   if (jobInputs && job.extractQueries) {
+      jobInputs.contractOnly = job.inputs?.contract !== undefined;
+      await addExtractInputs(job, malloyConfig, jobInputs, job.extractQueries);
+   }
    // After the compile's counters are read: the check's own reads are not
    // the compile's. A capture shares the plan's catalog reads, so it runs
    // first.
@@ -2241,6 +2270,47 @@ async function loadPackage(
       ...(inputs ? { inputs } : {}),
       ...(compiledFromContract ? { compiledFromContract: true } : {}),
    };
+}
+
+/**
+ * Add to `jobInputs` what each extract's own query reads of its origin
+ * (docs/inputs.md, §2). A query that does not compile here adds nothing: its
+ * origin cannot be read, which refuses that extract alone, or the version's
+ * contract does not hold it.
+ */
+async function addExtractInputs(
+   job: LoadPackageRequest,
+   malloyConfig: MalloyConfig,
+   jobInputs: JobInputs,
+   queries: readonly ExtractInputQuery[],
+): Promise<void> {
+   const runtime = jobRuntime(job, malloyConfig, {
+      readURL: async () => {
+         throw new Error("an extract query compiles from its own text");
+      },
+   });
+   const shared = new Map<string, ModelMaterializer>();
+   const modelOf = ({ definitions, text }: ExtractInputQuery) => {
+      if (definitions === undefined) return runtime.loadModel(text);
+      let model = shared.get(definitions);
+      if (!model) {
+         model = runtime.loadModel(definitions);
+         shared.set(definitions, model);
+      }
+      return model.extendModel(text);
+   };
+   for (const query of queries) {
+      try {
+         const model = await modelOf(query).getModel();
+         jobInputs.addExtract(model._modelDef, query);
+      } catch (error) {
+         logger.info("An extract's inputs could not be read", {
+            packageName: job.packageName,
+            extract: query.declaredBy,
+            code: errorCodeOf(error),
+         });
+      }
+   }
 }
 
 /**

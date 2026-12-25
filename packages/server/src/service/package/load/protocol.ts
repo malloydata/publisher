@@ -37,6 +37,7 @@
 
 import type { VersionFiles } from "../../versions/package_content_hash";
 import type { IndexFreshnessFact } from "../../materialization/domain/freshness_facts";
+import type { ExtractInputQuery } from "../../extracts/extract_binding";
 import type { VersionContract } from "../../inputs/contract";
 import type { CheckRead, FindingDraft } from "../../inputs/binding_check";
 import type { SerializedNotebookCell } from "./notebook_cell_wire";
@@ -149,8 +150,11 @@ import type { PackageWorkflowsWire } from "../../skills/package_workflows";
  * returns what each input is bound to (`LoadInputsResult.reads`), and
  * `LoadInputsRequest.unchecked` and `checkFile` and
  * `LoadInputsResult.checked` are gone.
+ *
+ * 25: a version's load is told each extract's own query
+ * ({@link LoadPackageRequest.extractQueries}).
  */
-export const PACKAGE_LOAD_PROTOCOL_VERSION = 24;
+export const PACKAGE_LOAD_PROTOCOL_VERSION = 25;
 
 /**
  * What a load does about a published version's input contracts
@@ -288,6 +292,12 @@ export interface LoadPackageRequest {
     * holds an extract note.
     */
    extractBound?: { modelPath: string; sha256: string }[];
+   /**
+    * Each extract the package declares, as its own query compiles: what a
+    * version's load adds to its inputs (docs/inputs.md, §2). The models read
+    * an extract's target, so the tables its query reads are in none of them.
+    */
+   extractQueries?: ExtractInputQuery[];
    /**
     * The stored sources over extract readers the package's extract scan
     * found (reason `extract_reader_stored`): the worker's plan refuses each
