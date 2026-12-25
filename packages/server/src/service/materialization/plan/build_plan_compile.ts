@@ -20,20 +20,27 @@ import type { PlanDiagnostic } from "../domain/plan_diagnostic";
 import { modelDefOf, primaryKeyOf } from "../../model/ir/compiled_model";
 import { MODEL_FILE_SUFFIX } from "../../../constants";
 import type { PackageAnnotationFinding } from "../../core/annotations/annotation_reader";
+import * as path from "path";
+import { pathToFileURL } from "url";
 import {
    collectModelBuildPlan,
    modelPlanArgs,
    derivePackagePlan,
    emptyBuildPlanParts,
    finishPackagePlan,
+   refusedFileOmissions,
    type BuildPlanParts,
    type FinishedBuildPlan,
    type TargetContainerPlanReader,
    type UpstreamSchemaReader,
 } from "./build_plan";
-import { collectPlanDiagnostics } from "./plan_diagnostics";
+import {
+   collectPlanDiagnostics,
+   reportPlanFailedOnModel,
+} from "./plan_diagnostics";
 import {
    type BuildPlanPackage,
+   modelsOfTables,
    type StoredAddressPort,
 } from "../domain/plan_input";
 import { loadGateText } from "./load_gate_text";
@@ -184,7 +191,11 @@ async function compileRunKeyChecks(
 
 /**
  * Collect every `.malloy` model's plan parts on this thread, in model order;
- * with `keyChecks`, also what a run's key checks read.
+ * with `keyChecks`, also what a run's key checks read. A file the package
+ * refused is never served, nor is any that imports it, so it is left out
+ * without being compiled. Any other file that does not compile or cannot be
+ * planned fails the whole plan, naming it: it is still served, and what the
+ * rest of the plan depends on in it is not known.
  */
 async function collectPackageParts(
    pkg: BuildPlanPackage,
@@ -195,11 +206,21 @@ async function collectPackageParts(
    const yielder = createEventLoopYielder();
    // One compile of each cross-file parent's file for the whole plan.
    const crossFileCompanions = newCrossFileCompanions();
+   const refused = pkg.refusedModelPaths?.();
    for (const modelPath of pkg.getModelPaths()) {
       // Only `.malloy` models declare persist sources. A `.malloynb` notebook
       // parses as a flat model and throws on its `>>>` cell delimiter, which
       // would abort the whole plan.
       if (!modelPath.endsWith(MODEL_FILE_SUFFIX)) continue;
+      if (refused?.has(modelPath)) {
+         parts.omittedSources.push(
+            ...refusedFileOmissions(
+               pathToFileURL(path.resolve(pkg.getPackagePath(), modelPath))
+                  .href,
+            ),
+         );
+         continue;
+      }
       // Each compile below is a long synchronous stretch; give the event loop
       // a turn between models so requests are not held for the whole plan.
       // Checked after the yield, so a cancel that lands during it is seen.
@@ -209,32 +230,39 @@ async function collectPackageParts(
       const authorFiles = packageFiles(
          pkg.getPackagePath(),
          modelPath,
-         pkg.getMalloyConfig(),
+         pkg.getCompileConfig?.() ?? pkg.getMalloyConfig(),
       );
-      // The gate classification needs the SAME live materializer that
-      // compiled this model (see `classifyPersistSourceGate`).
-      const { runtime, materializer } = await authorFiles.loadModel();
-      const malloyModel = await materializer.getModel();
-      if (keyChecks) addKeyCheckInputs(keyChecks, malloyModel, materializer);
-      await collectModelBuildPlan(
-         parts,
-         modelPlanArgs(
-            {
-               modelPath,
-               packagePath: pkg.getPackagePath(),
-               materializer,
-               malloyModel,
-               runtime,
-               getRuntime: (overlay, written) =>
-                  authorFiles.runtime(overlay, written),
-            },
-            pkg,
-            {
-               crossFileCompanions,
-               keyCheckCompilers: keyChecks?.keyCheckCompilers,
-            },
-         ),
-      );
+      try {
+         // The gate classification needs the SAME live materializer that
+         // compiled this model (see `classifyPersistSourceGate`).
+         const { runtime, materializer } = await authorFiles.loadModel();
+         const malloyModel = await materializer.getModel();
+         if (keyChecks) addKeyCheckInputs(keyChecks, malloyModel, materializer);
+         await collectModelBuildPlan(
+            parts,
+            modelPlanArgs(
+               {
+                  modelPath,
+                  packagePath: pkg.getPackagePath(),
+                  materializer,
+                  malloyModel,
+                  runtime,
+                  getRuntime: (overlay, written) =>
+                     authorFiles.runtime(overlay, written),
+               },
+               pkg,
+               {
+                  crossFileCompanions,
+                  keyCheckCompilers: keyChecks?.keyCheckCompilers,
+               },
+            ),
+         );
+      } catch (error) {
+         if (!(error instanceof BuildCancelledError)) {
+            reportPlanFailedOnModel(modelPath);
+         }
+         throw error;
+      }
    }
    return parts;
 }
@@ -245,12 +273,20 @@ function upstreamReaderOf(
 ): {
    readUpstreamSchemas?: UpstreamSchemaReader;
    readTargetContainers?: TargetContainerPlanReader;
+   warnOfTargets: boolean;
 } {
    const read = pkg.readUpstreamSchemas?.bind(pkg);
-   const containers = pkg.readTargetContainers?.bind(pkg);
+   const versioned = pkg.getVersionId() !== undefined;
+   // A version's run leaves the check to the build, which stops before it
+   // writes; its load only warns.
+   const containers =
+      versioned && use === "run"
+         ? undefined
+         : pkg.readTargetContainers?.bind(pkg);
    return {
       ...(read ? { readUpstreamSchemas: (tables) => read(tables, use) } : {}),
       ...(containers ? { readTargetContainers: containers } : {}),
+      warnOfTargets: versioned,
    };
 }
 
@@ -289,7 +325,7 @@ export async function compilePackageBuildPlan(
       keepIncrementalUnbuildable,
       ...upstreamReaderOf(pkg, "run"),
       // Each table's text address, from the connections as built.
-      ...(await storedAddressPortOf(pkg)),
+      ...(await storedAddressPortOf(pkg, parts)),
    });
 }
 
@@ -321,7 +357,7 @@ export async function computeLoadPlan(
          extractReaderStored: (await pkg.extractReaderStored?.()) ?? [],
          ...upstreamReaderOf(pkg, "load"),
          // The load's plan addresses each table as the run that builds it.
-         ...(await storedAddressPortOf(pkg)),
+         ...(await storedAddressPortOf(pkg, parts)),
       });
       return derivePackagePlan(compiled, pkg.getMaterializationConfig());
    });
@@ -349,11 +385,16 @@ export function runLoadGateText(
    return loadGateText(packagePlan, judgement);
 }
 
-/** The package's answers for its tables' text addresses, when it gives them. */
+/**
+ * The package's answers for its tables' text addresses, when it gives them;
+ * none when the plan stores nothing ({@link modelsOfTables}).
+ */
 async function storedAddressPortOf(
    pkg: BuildPlanPackage,
+   parts: Pick<BuildPlanParts, "tables">,
 ): Promise<{ storedAddressPort?: StoredAddressPort }> {
-   const port = await pkg.storedAddressPort?.();
+   const models = modelsOfTables(parts.tables);
+   const port = models && (await pkg.storedAddressPort?.(models));
    return port ? { storedAddressPort: port } : {};
 }
 

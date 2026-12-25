@@ -168,7 +168,7 @@ export function buildControls(host, { modelPath, contracts, values, onChange }) 
    const widgets = [];
 
    for (const contract of contracts) {
-      // The server parses `# description="…"` off the declaration and returns
+      // The server reads the given's `#(doc)` off the declaration and returns
       // it as a field. The page used to pick it out of the raw annotation
       // strings with a regex, which was this page keeping its own copy of an
       // annotation grammar the server already parses.

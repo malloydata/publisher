@@ -18,6 +18,7 @@
  * reads: the proxy's dialect is the remote's, and does not tell its type.
  */
 
+import type { Connection } from "@malloydata/malloy";
 import { assertTestSeam } from "../../test_seam";
 import {
    CONNECTION_TYPE_DIALECTS,
@@ -253,18 +254,32 @@ export function connectionConfigOf(
    return connection ? configs.get(connection) : undefined;
 }
 
-/** Each config's connection configurations, by name ({@link connectionConfigNamed}). */
-const configsByName = new WeakMap<
-   object,
-   (connectionName: string) => object | undefined
->();
+/** What a config's connections are read from by name, without a lookup. */
+interface ByName {
+   /** {@link connectionConfigNamed}. */
+   config?: (connectionName: string) => object | undefined;
+   /** {@link connectionAsConfigured}. */
+   asConfigured?: AsConfiguredReader;
+}
+type AsConfiguredReader = (
+   connectionName: string,
+) => Promise<Connection | undefined>;
+
+const configsByName = new WeakMap<object, ByName>();
+
+function recordByName(malloyConfig: object, readers: ByName): void {
+   configsByName.set(malloyConfig, {
+      ...configsByName.get(malloyConfig),
+      ...readers,
+   });
+}
 
 /** Record the configuration of each of `malloyConfig`'s connections, by name. */
 export function recordConnectionConfigs(
    malloyConfig: object,
    configOf: (connectionName: string) => object | undefined,
 ): void {
-   configsByName.set(malloyConfig, configOf);
+   recordByName(malloyConfig, { config: configOf });
 }
 
 /** `child` (a package's config) answers as `parent` (its environment's). */
@@ -272,7 +287,9 @@ export function inheritConnectionConfigs(
    child: object,
    parent: () => object,
 ): void {
-   configsByName.set(child, (name) => connectionConfigNamed(parent(), name));
+   recordByName(child, {
+      config: (name) => connectionConfigNamed(parent(), name),
+   });
 }
 
 /**
@@ -286,10 +303,33 @@ export function connectionConfigNamed(
 ): object | undefined {
    if (!malloyConfig) return undefined;
    try {
-      return configsByName.get(malloyConfig)?.(connectionName);
+      return configsByName.get(malloyConfig)?.config?.(connectionName);
    } catch {
       return undefined;
    }
+}
+
+/** Record how each of `malloyConfig`'s connections is read as configured. */
+export function recordConnectionsAsConfigured(
+   malloyConfig: object,
+   read: AsConfiguredReader,
+): void {
+   recordByName(malloyConfig, { asConfigured: read });
+}
+
+/**
+ * Connection `connectionName` of `malloyConfig` as its settings alone
+ * describe it: its dialect, digest, recorded type and managed schemas are
+ * those a lookup's carry, and nothing was opened, attached or set up to
+ * read them. For those facts only: it runs no statement. Undefined when the
+ * settings do not hold them all (a `publisher` proxy, whose dialect is its
+ * remote's; a package's own sandbox) or none was recorded: look it up.
+ */
+export async function connectionAsConfigured(
+   malloyConfig: object,
+   connectionName: string,
+): Promise<Connection | undefined> {
+   return configsByName.get(malloyConfig)?.asConfigured?.(connectionName);
 }
 
 /**

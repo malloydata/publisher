@@ -47,7 +47,7 @@ import {
 import { runInternalSQL } from "../../duckdb/duckdb_lockdown";
 import { duckdbLiteral, quoteIdentifier, TablePath } from "../../core/quoting";
 import { fileOutsideScope } from "../../connections/same_catalog_tables";
-import { serializeSQL } from "../../duckdb/single_select";
+import { judgeSQL } from "../../duckdb/single_select";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import { isSameCatalog, onSameCatalog } from "../domain/same_catalog_build";
 import {
@@ -426,7 +426,7 @@ async function namesReadIn(
    selectSQL: string,
    alias: string,
 ): Promise<[string, string][] | undefined> {
-   const parsed = await serializeSQL(selectSQL);
+   const parsed = await judgeSQL(selectSQL);
    if (parsed.error || !Array.isArray(parsed.statements)) return undefined;
    const catalog = alias.toLowerCase();
    const names: [string, string][] = [];

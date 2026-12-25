@@ -33,7 +33,8 @@ STATUS of an item, best first (STATUSES), and its `score`:
   unverifiable  rows_capped, rows_unverifiable
   changed       rows_changed: a wrong answer
   failed        broke
-  missing       the golden has it and the measurement does not
+  missing       the golden has it and the measurement does not, or its row
+                says `not_measured` (its command was ended first)
   undecided     no key to judge it by: the base query errored, the query
                 is not the golden's, or the base replay did not run it.
 
@@ -217,7 +218,7 @@ def goldens(base: values.Measurement | None, workload_id: str) -> values.Golden:
                          f"not {workload_id}.")
     return values.Golden(workload_id=workload_id, items=[
         {**{k: it["event"].get(k) for k in KEY_FIELDS if k in it["event"]}, "qid": it["qid"],
-         "measurement_id": base.id} for it in base.items])
+         "measurement_id": base.id} for it in base.items if not it["event"].get("not_measured")])
 
 
 def calls_spread(row: dict[str, Any]) -> float | None:
@@ -246,7 +247,7 @@ def verdict(row: dict[str, Any] | None, key: dict[str, Any] | None, moved: dict[
                     "why": "this replay was narrowed to other queries, so it did not set out to run this one"}
         return {"qid": qid, "status": "missing", "score": None, "answer": None, "median_ms": None,
                 "finished": False, "error": None, "answered": None,
-                "why": "the golden has this query and the measurement does not"}
+                "why": "the golden has this query and the replay did not run it, or was ended before it finished"}
     base = {"qid": qid, "median_ms": row.get("median_ms"), "spread_ms": calls_spread(row),
             "finished": not row.get("error"),
             "error": row.get("error"), "served_by": (row.get("served_by") or {}).get("kind"),
@@ -315,7 +316,7 @@ def totals(verdicts: list[dict[str, Any]], rows: list[dict[str, Any]], k: values
             # Measure's run status over these rows (too many errors: incomplete),
             # and whether a table answered in simulated mode (none exists): the
             # keep rule's first two tests, as R reads them off the run.
-            "status": measure_rules.run_status(stopped=False, moved=False, items=len(rows), void=summary["errors"]),
+            "status": measure_rules.run_status(stopped=False, moved=False, items=len(rows), void=summary["errors"] + len(summary["not_measured"])),
             "simulated": measure_replay.simulated(settings, rows),
             # How the Measurement was made (cold or warm, how many timed calls, the cut-off): what Compare
             # holds two sides to before it pairs them (compare_rules.SETTING_RULES).
@@ -361,8 +362,10 @@ def score(m: values.Measurement, k: values.Golden, workload: values.Workload,
     rows = [it["event"] for it in m.items]
     moved = data_moved(counts(k.items), counts(rows))
     by_qid = {x["qid"]: x for x in k.items}
-    measured = {it["qid"] for it in m.items}
-    verdicts = [verdict(it["event"], by_qid.get(it["qid"]), moved, touched, rewritten) for it in m.items]
+    # A query its command was ended on, each time, has no answer: it is missing here, never failed.
+    ran = [it for it in m.items if not it["event"].get("not_measured")]
+    measured = {it["qid"] for it in ran}
+    verdicts = [verdict(it["event"], by_qid.get(it["qid"]), moved, touched, rewritten) for it in ran]
     verdicts += [verdict(None, x, moved, touched, rewritten, expected) for x in k.items if x["qid"] not in measured]
     t = totals(verdicts, rows, k, m.settings)
     t["moved_sources"] = moved
@@ -426,7 +429,7 @@ def stored(v: dict[str, Any]) -> str:
 
 def keep_rule(a: Any) -> dict[str, Any]:
     from boxes import decide
-    return decide.replay_rule(a.latency_band, a.min_delta_ms)
+    return decide.replay_rule(a.latency_band, a.min_delta_ms, getattr(a, "changes_code", None))
 
 
 def with_noise(c: values.Comparison, base: values.Scorecard, others: list[values.Scorecard],

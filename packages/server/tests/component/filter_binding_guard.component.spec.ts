@@ -41,7 +41,7 @@ import { describe, expect, it, spyOn } from "bun:test";
 import { AccessDeniedError } from "../../src/errors";
 import { logger } from "../../src/logger";
 import {
-   malloyGivenToApi,
+   malloyGivensToApi,
    type MalloyGiven,
 } from "../../src/service/governance/given";
 import { Model, ModelPolicy } from "../../src/service/package/model";
@@ -271,7 +271,7 @@ async function buildGatedModel(
       compiled.givens.values(),
    ) as unknown as MalloyGiven[];
    const givens =
-      malloyGivens.length > 0 ? malloyGivens.map(malloyGivenToApi) : undefined;
+      malloyGivens.length > 0 ? malloyGivensToApi(malloyGivens) : undefined;
    const model = new Model({
       packageName: "test-pkg",
       modelPath,

@@ -289,17 +289,19 @@ describe("reload_package tool", () => {
       // A version is immutable, so a reload answers it as it is, and still as
       // a success: the message is the only thing that tells an agent its
       // saved edit went nowhere. (The recompiled cases above pin its absence.)
+      const version = {
+         getVersionId: () => "1.0.0",
+         getOperationalFields: () => ({}),
+         materialization: materializationOf(),
+      } as never;
       const handler = captureHandler({
          getEnvironment: async () =>
             ({
                getVersionService: () => ({
                   resolve: async () => ({ versionId: "1.0.0" }),
                }),
-               getPackage: async () =>
-                  ({
-                     getOperationalFields: () => ({}),
-                     materialization: materializationOf(),
-                  }) as never,
+               getPackage: async () => version,
+               recheckVersion: async () => version,
                describePackage: async () => ({
                   name: "ecommerce",
                   versionId: "1.0.0",

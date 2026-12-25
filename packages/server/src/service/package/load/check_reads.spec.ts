@@ -106,6 +106,18 @@ describe("a check read the database turned away", () => {
       }
    });
 
+   it("stays a failed read when DuckDB refuses a .sql()'s own SQL, and only then", () => {
+      const error =
+         "Catalog Error: Scalar Function with name f does not exist!";
+      expect(unreadForNow({ error }, { ranDuckdb1: true })).toEqual({ error });
+      for (const sql of [undefined, { ranDuckdb1: false }]) {
+         expect(unreadForNow({ error }, sql)).toEqual({
+            incomplete: ["structure"],
+            error,
+         });
+      }
+   });
+
    it("refuses each dialect's missing table, in the driver's own words", () => {
       for (const error of [
          // db-postgres: postgres_connection.js:291 throws it when

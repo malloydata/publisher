@@ -1,7 +1,16 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import type { ModelDef } from "@malloydata/malloy";
 import { parseSourceID } from "../../core/source_identity";
+import { queriesRun, type PreparedQueryView } from "./prepared_query";
+import {
+   mayExtendTable,
+   modelSources,
+   nextSourceInChain,
+   ownArgumentsOtherThanDefaults,
+   parametersOf,
+} from "./source_graph";
 
 /**
  * Which views an extract's compiled query reaches, read from the compiled
@@ -300,4 +309,71 @@ export function viewReadsOf(
       }
    }
    return reads;
+}
+
+/**
+ * Each source the compiled query `view` reads with an argument other than
+ * its default (`s(cat is 'B')`), itself, through an extension or in a join
+ * it uses, with the parameters bound so. `within` names the query-shaped
+ * sources the read is inside, extensions of one by it too: a stored table of
+ * one of those answers in that read's place.
+ *
+ * A read carries the value its SQL has for each parameter, or its query does
+ * not compile: its arguments, and the defaults of the parameters it declares,
+ * which a source it is built on reads by name. Which source declares the
+ * parameter is read from the chain and, since that is no proof for a table
+ * ({@link mayExtendTable}), from every source over the same table.
+ */
+export function argumentReadsOf(
+   view: PreparedQueryView,
+   modelDef: ModelDef,
+): { source: string; arguments: string[]; within: string[] }[] {
+   const contents = modelDef.contents as Record<string, unknown>;
+   const nameOf = (id: unknown) =>
+      typeof id === "string" ? (parseSourceID(id)?.name ?? id) : undefined;
+   // The sources `def` is, or extends or renames; never what its query reads.
+   const isA = (def: Json | undefined, out: string[] = []): string[] => {
+      const { sourceID, extends: base, referenceID } = def ?? {};
+      for (const name of [sourceID, base, referenceID].map(nameOf)) {
+         if (name === undefined || out.includes(name)) continue;
+         out.push(name);
+         isA(contents[name] as Json | undefined, out);
+      }
+      return out;
+   };
+   const declared = modelSources(modelDef);
+   return queriesRun(view, modelDef, new Set()).flatMap((query) =>
+      query.reads.flatMap(({ source, arguments: calls }) => {
+         const found: ReturnType<typeof argumentReadsOf> = [];
+         const boundOn = (def: unknown) => {
+            const name = nameOf((def as Json).sourceID);
+            const bound = [...calls, parametersOf(source)].flatMap((args) =>
+               ownArgumentsOtherThanDefaults(args, def),
+            );
+            if (name !== undefined && bound.length > 0) {
+               found.push({
+                  source: name,
+                  arguments: [...new Set(bound)],
+                  within: query.within.flatMap((w) => isA(w)),
+               });
+            }
+         };
+         const chain = new Set<unknown>();
+         for (
+            let def: unknown = source;
+            def && !chain.has(def);
+            def = nextSourceInChain(def, modelDef)
+         ) {
+            chain.add(def);
+            // A read's own copy of a source has its call's arguments.
+            const id = (def as Json).sourceID;
+            const own = id && declared.find((d) => d.sourceID === id);
+            if (own) chain.add(own);
+         }
+         for (const def of declared) {
+            if (chain.has(def) || mayExtendTable(source, def)) boundOn(def);
+         }
+         return found;
+      }),
+   );
 }

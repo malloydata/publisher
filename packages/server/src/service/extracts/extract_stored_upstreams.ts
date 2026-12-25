@@ -30,6 +30,10 @@
  * refuses the extract too: it may read that table, so it is never built
  * from the origin.
  *
+ * An extract that reads a stored source with an argument other than its
+ * default (`s(cat is 'B')`) is refused alone as well: the table holds the
+ * rows of the default. So is each extract built from that one's copy.
+ *
  * Pure.
  */
 
@@ -84,25 +88,94 @@ export function withStoredUpstreams(
    buildPlan: Pick<BuildPlan, "sources" | "refusedSources"> | null | undefined,
    names: PlanNames = {},
 ): PlannedExtract[] {
-   return plan.map((p) => {
+   const joined = plan.flatMap((p): PlannedExtract[] => {
       const found = storedUpstreamsOf(p, buildPlan, names);
       if (found.upstreams.length === 0 && !found.refused) {
          const { storedUpstreams: _none, ...rest } = p;
-         return rest;
+         return p.argumentsUnread ? [] : [rest];
       }
       // An extract reading both another extract and a stored table is
       // refused at plan time: no build reads both.
       const refused =
          found.refused ??
+         (p.argumentsUnread
+            ? unreadArgumentRefusal(p.target, found.upstreams[0].label)
+            : undefined) ??
          (found.upstreams.length > 0 && (p.upstreams ?? []).length > 0
             ? mixedChainRefusal(p.target, p.upstreams, found.upstreams)
             : undefined);
-      return {
-         ...p,
-         storedUpstreams: found.upstreams,
-         ...(refused && !p.refusal ? { refusal: refused } : {}),
-      };
+      return [
+         {
+            ...p,
+            storedUpstreams: found.upstreams,
+            ...(refused && !p.refusal ? { refusal: refused } : {}),
+         },
+      ];
    });
+   return withArgumentsPassedOn(joined);
+}
+
+/**
+ * `plan` with each extract built from one refused for an argument
+ * ({@link argumentRefusal}) refused too, through a chain of any length: its
+ * copy may hold what the refused one's did.
+ */
+function withArgumentsPassedOn(plan: PlannedExtract[]): PlannedExtract[] {
+   const refused = new Set(
+      plan
+         .filter((p) => p.refusal?.why === ARGUMENT_WHY)
+         .map((p) => p.target.toLowerCase()),
+   );
+   const out = [...plan];
+   for (let grew = refused.size > 0; grew; ) {
+      grew = false;
+      out.forEach((p, i) => {
+         const from = p.upstreams?.find((u) => refused.has(u));
+         if (!from || p.refusal) return;
+         out[i] = {
+            ...p,
+            refusal: {
+               code: EXTRACT_UPSTREAM_REFUSED,
+               message: `${p.target} reads the extract ${from}, which is refused because it reads a stored source with an argument other than its default: an extract is built from the copy of the extract it reads, so it is not built. Correct ${from}, as its own finding says`,
+               why: ARGUMENT_WHY,
+               fix: [],
+            },
+         };
+         refused.add(p.target.toLowerCase());
+         grew = true;
+      });
+   }
+   return out;
+}
+
+const ARGUMENT_WHY =
+   "a stored table holds the rows of its source's default arguments, so no table holds the rows this query reads";
+
+/** The refusal of an extract that passes an argument and does not compile, over the stored `source`. */
+function unreadArgumentRefusal(
+   target: string,
+   source: string,
+): NonNullable<PlannedExtract["refusal"]> {
+   return {
+      code: EXTRACT_UPSTREAM_REFUSED,
+      message: `${target} reads ${source}, a source or one built on it with an argument, and its query does not compile, so it cannot be told whether it asks for the rows of the default, which the stored table of ${source} holds. Correct the query; Malloy keeps no argument past a second definition over the call`,
+      why: ARGUMENT_WHY,
+      fix: [],
+   };
+}
+
+/** The refusal of an extract that reads the stored `source` with other arguments than its defaults. */
+function argumentRefusal(
+   target: string,
+   source: string,
+   params: readonly string[],
+): NonNullable<PlannedExtract["refusal"]> {
+   return {
+      code: EXTRACT_UPSTREAM_REFUSED,
+      message: `${target} reads ${source} with an argument other than its default (${params.join(", ")}), and the stored table of ${source} holds the rows of the default: an extract is built over the stored table its query reads, never from the origin's raw rows, so it is not built. Write the extract over what ${source} is built from, with a \`where:\` for the rows it needs, or read ${source} at its default`,
+      why: ARGUMENT_WHY,
+      fix: [],
+   };
 }
 
 /**
@@ -135,7 +208,7 @@ function mixedChainRefusal(
 export function storedUpstreamsOf(
    p: Pick<
       PlannedExtract,
-      "reads" | "queryExpression" | "target" | "viewReads"
+      "reads" | "queryExpression" | "target" | "viewReads" | "argumentReads"
    >,
    buildPlan: Pick<BuildPlan, "sources" | "refusedSources"> | null | undefined,
    names: PlanNames = {},
@@ -220,6 +293,8 @@ export function storedUpstreamsOf(
       if (through) return { refuse: { kind: "through", name: through.head } };
       return { refuse: { kind: "other" } };
    };
+   /** The stored definitions whose tables the query is read from. */
+   const answering = new Set<string>();
    const refusedViews: { label: string; why: Refusal }[] = [];
    const readsStored = (modelPath: string | undefined, s: Stored): boolean => {
       switch (s.origin) {
@@ -281,6 +356,14 @@ export function storedUpstreamsOf(
          rollupBases.add(keyOf(source.modelPath ?? "", stored.base));
       }
       noteRefined(stored);
+      if (stored.origin !== "query") {
+         answering.add(
+            keyOf(
+               source.modelPath ?? "",
+               stored.origin === "rollup" ? stored.base : stored.source,
+            ),
+         );
+      }
       upstreams.push({
          sourceEntityId: source.sourceEntityId,
          sourceID: source.sourceID,
@@ -333,6 +416,25 @@ export function storedUpstreamsOf(
             why: `the build plan does not say which definition ${name} stores, so it cannot tell whether ${p.target} reads it`,
             fix: [],
          },
+      };
+   }
+   // A read inside another stored source, or a stored query as written, is
+   // answered from that one's table; a join a later stage adds is not in it.
+   const otherwise = p.argumentReads?.find(
+      (r) =>
+         (heldByStoredQuery.size === 0 ||
+            /\bjoin_(?:one|many|cross)\b/i.test(p.queryExpression ?? "")) &&
+         answering.has(keyOf(r.modelPath, r.source)) &&
+         !r.within.some((w) => answering.has(keyOf(w.modelPath, w.source))),
+   );
+   if (otherwise) {
+      return {
+         upstreams,
+         refused: argumentRefusal(
+            p.target,
+            otherwise.source,
+            otherwise.arguments,
+         ),
       };
    }
    refusedViews.sort((a, b) =>
@@ -470,6 +572,7 @@ const HEAD = new RegExp(`^\\s*${IDENTIFIER}\\s*(?:->\\s*${IDENTIFIER})?`);
 const REFINED = /^\s*\+\s*\{/;
 const DEFINED = new RegExp(
    `^\\s*(?:(?:source|query)\\s*:\\s*)?${IDENTIFIER}\\s+is\\s+`,
+   "i",
 );
 
 function unquoted(name: string): string {
@@ -517,7 +620,7 @@ function mentionsOf(text: string, view: string): number {
    const token = `(?:\`${name}\`|(?<![A-Za-z0-9_])${name}(?![A-Za-z0-9_]))`;
    const all = text.match(new RegExp(token, "g"))?.length ?? 0;
    const declared =
-      text.match(new RegExp(`\\bview\\s*:\\s*${token}\\s+is\\b`, "g"))
+      text.match(new RegExp(`\\bview\\s*:\\s*${token}\\s+is\\b`, "gi"))
          ?.length ?? 0;
    return all - declared;
 }

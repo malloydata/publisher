@@ -368,6 +368,11 @@ behaviour (`plan/addressing.ts` l.331–348, the upstream fold), and it is kept.
 - A retyped column changes what the build writes even though the text and SQL do not, so the table
   rebuilds.
 - Hosts see it as a new address and a new table. Incrementals reseed.
+- From 0.30.0 this holds for a new version, and for a package that is not versioned. A published
+  version folds the types its input contract holds, so its addresses do not move while it is
+  served. Before each incremental refresh the run compares the live types, in this same fold, with
+  those the table's last full build recorded (`LedgerEntry.upstreamTypes`), and rebuilds in full
+  when they differ.
 - `addressSpelling/1` stops a mere respelling of the same type (`TIMESTAMPTZ` against
   `TIMESTAMP WITH TIME ZONE`) from counting as a retype.
 - A column added or dropped beside the columns the source reads moves nothing. A table-shaped

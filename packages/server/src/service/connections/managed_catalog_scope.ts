@@ -37,7 +37,7 @@
  */
 
 import { MAIN_ONLY, type BoundCatalogScope } from "./connection_type";
-import { serializeSQL } from "../duckdb/single_select";
+import { judgeSQL } from "../duckdb/single_select";
 
 /**
  * The prefixes every relation in DuckDB's `system` catalog (its `main` and
@@ -329,16 +329,25 @@ export function boundCatalogReadsInParse(
          // the extract schema (another package's extract, a stored table, a
          // generation at another version) is refused. A table of the managed connection's
          // is read at no version, since the destination's credential reaches
-         // files its scope does not.
+         // files its scope does not. DuckDB 2.0 serializes a constant as
+         // `literal: { kind, text }`.
          const at = record.at_clause as
-            | { unit?: unknown; expr?: { value?: { value?: unknown } } }
+            | {
+                 unit?: unknown;
+                 expr?: { literal?: { kind?: unknown; text?: unknown } };
+              }
             | null
             | undefined;
          const inExtractSchema =
             c === scope.catalog && s === scope.extractSchema;
          const bound = scope.snapshots?.get(t);
+         const literal = at?.expr?.literal;
          const version =
-            at && at.unit === "VERSION" ? Number(at.expr?.value?.value) : NaN;
+            at?.unit === "VERSION" &&
+            literal?.kind === "INTEGER" &&
+            typeof literal.text === "string"
+               ? Number(literal.text)
+               : NaN;
          const isExtract =
             inExtractSchema &&
             scope.extracts.has(t) &&
@@ -420,7 +429,7 @@ export async function modelTextOutOfScope(
    alias: string,
    publisherSchemas: ReadonlySet<string>,
 ): Promise<string | undefined> {
-   const parsed = await serializeSQL(sql);
+   const parsed = await judgeSQL(sql);
    if (parsed.error || !Array.isArray(parsed.statements)) return undefined;
    return modelTextOutOfScopeInParse(
       parsed.statements,
@@ -437,7 +446,7 @@ export async function boundCatalogReads(
    sql: string,
    scope: BoundCatalogScope,
 ): Promise<{ refused: string; outOfScope?: true } | { reads: BoundReads }> {
-   const parsed = await serializeSQL(sql);
+   const parsed = await judgeSQL(sql);
    if (parsed.error || !Array.isArray(parsed.statements)) {
       return { refused: "SQL it cannot read as a SELECT" };
    }
@@ -465,7 +474,7 @@ export async function moveTableReferences(
    sql: string,
    place: (parts: string[]) => TableMove,
 ): Promise<{ sql: string } | { refused: string }> {
-   const parsed = await serializeSQL(sql);
+   const parsed = await judgeSQL(sql);
    if (parsed.error || !Array.isArray(parsed.statements)) {
       return { refused: "SQL it cannot read as a SELECT" };
    }
@@ -563,7 +572,7 @@ export async function managedCatalogRefusal(
    alias: string,
    schemas: ReadonlySet<string> = MAIN_ONLY,
 ): Promise<string | undefined> {
-   const parsed = await serializeSQL(sql);
+   const parsed = await judgeSQL(sql);
    if (parsed.error || !Array.isArray(parsed.statements)) {
       return "SQL it cannot read as a SELECT";
    }

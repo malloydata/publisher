@@ -195,7 +195,11 @@ describe("the deprecation register", () => {
    it("names every property the API spec marks deprecated", () => {
       const spec = Bun.YAML.parse(
          fs.readFileSync(path.join(REPO, "api-doc.yaml"), "utf8"),
-      );
+      ) as { components: { schemas: Record<string, unknown> } };
+      // The register is of old forms the server still reads. These are fields
+      // a package list stopped sending in 0.30.0, kept in the schema so that a
+      // client reading one is told where it went.
+      delete spec.components.schemas.PackageListEntry;
       const unnamed = deprecatedProperties(spec).filter(
          (name) => !ENTRIES.some((e) => namesForm(e.oldForm, name)),
       );

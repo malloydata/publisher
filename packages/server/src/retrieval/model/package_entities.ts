@@ -12,6 +12,7 @@ import {
    hasEnvReference,
    warnEnvReferenceDropped,
 } from "../../service/core/annotations/motly";
+import "../../service/core/annotations/tag_copies";
 import path from "path";
 import { fileURLToPath } from "url";
 import { parseAnnotation } from "@malloydata/malloy-tag";

@@ -1,0 +1,749 @@
+{
+   "formatVersion": 1,
+   "capturedAt": "2026-12-24T21:05:06.542Z",
+   "capturedBy": {
+      "publisher": "0.29.6",
+      "malloy": "0.0.442"
+   },
+   "inputs": [
+      {
+         "connectionName": "duckdb",
+         "handle": "'data/calls.json'",
+         "kind": "table",
+         "origin": "inferred",
+         "columns": [
+            {
+               "name": "at",
+               "type": "timestamp",
+               "nativeType": "TIMESTAMP"
+            },
+            {
+               "name": "none",
+               "type": "sql native",
+               "nativeType": "JSON"
+            },
+            {
+               "name": "nones",
+               "type": "array",
+               "nativeType": "JSON[]"
+            },
+            {
+               "name": "part",
+               "type": "record",
+               "nativeType": "STRUCT(a JSON, b STRUCT(c JSON))"
+            },
+            {
+               "name": "rows",
+               "type": "array",
+               "nativeType": "STRUCT(x BIGINT, n JSON)[]"
+            },
+            {
+               "name": "NULL",
+               "type": "sql native",
+               "nativeType": "JSON"
+            }
+         ],
+         "schema": {
+            "type": "table",
+            "name": "duckdb:'data/calls.json'",
+            "dialect": "duckdb",
+            "tablePath": "'data/calls.json'",
+            "connection": "duckdb",
+            "fields": [
+               {
+                  "name": "at",
+                  "type": "timestamp"
+               },
+               {
+                  "name": "none",
+                  "type": "sql native",
+                  "rawType": "JSON"
+               },
+               {
+                  "name": "nones",
+                  "type": "array",
+                  "fields": [
+                     {
+                        "name": "value",
+                        "type": "sql native",
+                        "rawType": "JSON"
+                     },
+                     {
+                        "name": "each",
+                        "type": "sql native",
+                        "rawType": "JSON",
+                        "e": {
+                           "node": "field",
+                           "path": ["value"]
+                        }
+                     }
+                  ],
+                  "join": "many",
+                  "elementTypeDef": {
+                     "type": "sql native",
+                     "rawType": "JSON"
+                  }
+               },
+               {
+                  "name": "part",
+                  "type": "record",
+                  "fields": [
+                     {
+                        "name": "a",
+                        "type": "sql native",
+                        "rawType": "JSON"
+                     },
+                     {
+                        "name": "b",
+                        "type": "record",
+                        "fields": [
+                           {
+                              "name": "c",
+                              "type": "sql native",
+                              "rawType": "JSON"
+                           }
+                        ],
+                        "join": "one"
+                     }
+                  ],
+                  "join": "one"
+               },
+               {
+                  "name": "rows",
+                  "type": "array",
+                  "fields": [
+                     {
+                        "name": "x",
+                        "type": "number",
+                        "numberType": "bigint"
+                     },
+                     {
+                        "name": "n",
+                        "type": "sql native",
+                        "rawType": "JSON"
+                     }
+                  ],
+                  "join": "many",
+                  "elementTypeDef": {
+                     "type": "record_element"
+                  }
+               },
+               {
+                  "name": "NULL",
+                  "type": "sql native",
+                  "rawType": "JSON"
+               }
+            ]
+         }
+      },
+      {
+         "connectionName": "duckdb",
+         "handle": "'data/events.parquet'",
+         "kind": "table",
+         "origin": "inferred",
+         "columns": [
+            {
+               "name": "id",
+               "type": "number",
+               "numberKind": "integer",
+               "nativeType": "INTEGER"
+            },
+            {
+               "name": "at",
+               "type": "timestamptz",
+               "nativeType": "TIMESTAMP WITH TIME ZONE"
+            },
+            {
+               "name": "ats",
+               "type": "array",
+               "nativeType": "TIMESTAMP WITH TIME ZONE[]"
+            },
+            {
+               "name": "s",
+               "type": "record",
+               "nativeType": "STRUCT(\"at\" TIMESTAMP WITH TIME ZONE, TIMESTAMPTZ_NS INTEGER)"
+            },
+            {
+               "name": "m",
+               "type": "sql native",
+               "nativeType": "MAP(VARCHAR, TIMESTAMP WITH TIME ZONE)"
+            },
+            {
+               "name": "clock",
+               "type": "string",
+               "nativeType": "TIME"
+            },
+            {
+               "name": "none",
+               "type": "number",
+               "numberKind": "integer",
+               "nativeType": "INTEGER"
+            },
+            {
+               "name": "nones",
+               "type": "array",
+               "nativeType": "INTEGER[]"
+            },
+            {
+               "name": "part",
+               "type": "record",
+               "nativeType": "STRUCT(a INTEGER, b INTEGER)"
+            }
+         ],
+         "schema": {
+            "type": "table",
+            "name": "duckdb:'data/events.parquet'",
+            "dialect": "duckdb",
+            "tablePath": "'data/events.parquet'",
+            "connection": "duckdb",
+            "fields": [
+               {
+                  "name": "id",
+                  "type": "number",
+                  "numberType": "integer"
+               },
+               {
+                  "name": "at",
+                  "type": "timestamptz"
+               },
+               {
+                  "name": "ats",
+                  "type": "array",
+                  "fields": [
+                     {
+                        "name": "value",
+                        "type": "timestamptz"
+                     },
+                     {
+                        "name": "each",
+                        "type": "timestamptz",
+                        "e": {
+                           "node": "field",
+                           "path": ["value"]
+                        }
+                     }
+                  ],
+                  "join": "many",
+                  "elementTypeDef": {
+                     "type": "timestamptz"
+                  }
+               },
+               {
+                  "name": "s",
+                  "type": "record",
+                  "fields": [
+                     {
+                        "name": "at",
+                        "type": "timestamptz"
+                     },
+                     {
+                        "name": "TIMESTAMPTZ_NS",
+                        "type": "number",
+                        "numberType": "integer"
+                     }
+                  ],
+                  "join": "one"
+               },
+               {
+                  "name": "m",
+                  "type": "sql native",
+                  "rawType": "MAP"
+               },
+               {
+                  "name": "clock",
+                  "type": "string"
+               },
+               {
+                  "name": "none",
+                  "type": "number",
+                  "numberType": "integer"
+               },
+               {
+                  "name": "nones",
+                  "type": "array",
+                  "fields": [
+                     {
+                        "name": "value",
+                        "type": "number",
+                        "numberType": "integer"
+                     },
+                     {
+                        "name": "each",
+                        "type": "number",
+                        "numberType": "integer",
+                        "e": {
+                           "node": "field",
+                           "path": ["value"]
+                        }
+                     }
+                  ],
+                  "join": "many",
+                  "elementTypeDef": {
+                     "type": "number",
+                     "numberType": "integer"
+                  }
+               },
+               {
+                  "name": "part",
+                  "type": "record",
+                  "fields": [
+                     {
+                        "name": "a",
+                        "type": "number",
+                        "numberType": "integer"
+                     },
+                     {
+                        "name": "b",
+                        "type": "number",
+                        "numberType": "integer"
+                     }
+                  ],
+                  "join": "one"
+               }
+            ]
+         }
+      },
+      {
+         "connectionName": "duckdb",
+         "handle": "sql:sql://duckdb/0891c88d-636f-55db-88f2-16ae6fad10db",
+         "kind": "sql",
+         "origin": "inferred",
+         "columns": [
+            {
+               "name": "id",
+               "type": "number",
+               "numberKind": "integer"
+            },
+            {
+               "name": "at",
+               "type": "timestamptz"
+            },
+            {
+               "name": "ats",
+               "type": "array"
+            },
+            {
+               "name": "s",
+               "type": "record"
+            },
+            {
+               "name": "m",
+               "type": "sql native",
+               "nativeType": "MAP"
+            },
+            {
+               "name": "clock",
+               "type": "string"
+            },
+            {
+               "name": "none",
+               "type": "number",
+               "numberKind": "integer"
+            },
+            {
+               "name": "nones",
+               "type": "array"
+            },
+            {
+               "name": "part",
+               "type": "record"
+            }
+         ],
+         "wholeRelation": true,
+         "schema": {
+            "type": "sql_select",
+            "name": "sql://duckdb/0891c88d-636f-55db-88f2-16ae6fad10db",
+            "dialect": "duckdb",
+            "connection": "duckdb",
+            "selectStr": "SELECT * FROM read_parquet('data/events.parquet')",
+            "fields": [
+               {
+                  "name": "id",
+                  "type": "number",
+                  "numberType": "integer"
+               },
+               {
+                  "name": "at",
+                  "type": "timestamptz"
+               },
+               {
+                  "name": "ats",
+                  "type": "array",
+                  "fields": [
+                     {
+                        "name": "value",
+                        "type": "timestamptz"
+                     },
+                     {
+                        "name": "each",
+                        "type": "timestamptz",
+                        "e": {
+                           "node": "field",
+                           "path": ["value"]
+                        }
+                     }
+                  ],
+                  "join": "many",
+                  "elementTypeDef": {
+                     "type": "timestamptz"
+                  }
+               },
+               {
+                  "name": "s",
+                  "type": "record",
+                  "fields": [
+                     {
+                        "name": "at",
+                        "type": "timestamptz"
+                     },
+                     {
+                        "name": "TIMESTAMPTZ_NS",
+                        "type": "number",
+                        "numberType": "integer"
+                     }
+                  ],
+                  "join": "one"
+               },
+               {
+                  "name": "m",
+                  "type": "sql native",
+                  "rawType": "MAP"
+               },
+               {
+                  "name": "clock",
+                  "type": "string"
+               },
+               {
+                  "name": "none",
+                  "type": "number",
+                  "numberType": "integer"
+               },
+               {
+                  "name": "nones",
+                  "type": "array",
+                  "fields": [
+                     {
+                        "name": "value",
+                        "type": "number",
+                        "numberType": "integer"
+                     },
+                     {
+                        "name": "each",
+                        "type": "number",
+                        "numberType": "integer",
+                        "e": {
+                           "node": "field",
+                           "path": ["value"]
+                        }
+                     }
+                  ],
+                  "join": "many",
+                  "elementTypeDef": {
+                     "type": "number",
+                     "numberType": "integer"
+                  }
+               },
+               {
+                  "name": "part",
+                  "type": "record",
+                  "fields": [
+                     {
+                        "name": "a",
+                        "type": "number",
+                        "numberType": "integer"
+                     },
+                     {
+                        "name": "b",
+                        "type": "number",
+                        "numberType": "integer"
+                     }
+                  ],
+                  "join": "one"
+               }
+            ]
+         },
+         "selectStr": "SELECT * FROM read_parquet('data/events.parquet')"
+      },
+      {
+         "connectionName": "duckdb",
+         "handle": "sql:sql://duckdb/d0580ee5-128c-5e52-a701-75328a3be842",
+         "kind": "sql",
+         "origin": "inferred",
+         "columns": [
+            {
+               "name": "n",
+               "type": "number",
+               "numberKind": "integer"
+            },
+            {
+               "name": "e",
+               "type": "array"
+            },
+            {
+               "name": "l",
+               "type": "array"
+            },
+            {
+               "name": "s",
+               "type": "record"
+            },
+            {
+               "name": "p",
+               "type": "record"
+            },
+            {
+               "name": "r",
+               "type": "array"
+            },
+            {
+               "name": "m",
+               "type": "sql native",
+               "nativeType": "MAP"
+            }
+         ],
+         "wholeRelation": true,
+         "schema": {
+            "type": "sql_select",
+            "name": "sql://duckdb/d0580ee5-128c-5e52-a701-75328a3be842",
+            "dialect": "duckdb",
+            "connection": "duckdb",
+            "selectStr": "\n   SELECT NULL AS n, [] AS e, [NULL] AS l, {'a': NULL} AS s, {'a': NULL, 'b': 1} AS p,\n      [{'a': NULL}] AS r, MAP([], []) AS m\n",
+            "fields": [
+               {
+                  "name": "n",
+                  "type": "number",
+                  "numberType": "integer"
+               },
+               {
+                  "name": "e",
+                  "type": "array",
+                  "fields": [
+                     {
+                        "name": "value",
+                        "type": "number",
+                        "numberType": "integer"
+                     },
+                     {
+                        "name": "each",
+                        "type": "number",
+                        "numberType": "integer",
+                        "e": {
+                           "node": "field",
+                           "path": ["value"]
+                        }
+                     }
+                  ],
+                  "join": "many",
+                  "elementTypeDef": {
+                     "type": "number",
+                     "numberType": "integer"
+                  }
+               },
+               {
+                  "name": "l",
+                  "type": "array",
+                  "fields": [
+                     {
+                        "name": "value",
+                        "type": "number",
+                        "numberType": "integer"
+                     },
+                     {
+                        "name": "each",
+                        "type": "number",
+                        "numberType": "integer",
+                        "e": {
+                           "node": "field",
+                           "path": ["value"]
+                        }
+                     }
+                  ],
+                  "join": "many",
+                  "elementTypeDef": {
+                     "type": "number",
+                     "numberType": "integer"
+                  }
+               },
+               {
+                  "name": "s",
+                  "type": "record",
+                  "fields": [
+                     {
+                        "name": "a",
+                        "type": "number",
+                        "numberType": "integer"
+                     }
+                  ],
+                  "join": "one"
+               },
+               {
+                  "name": "p",
+                  "type": "record",
+                  "fields": [
+                     {
+                        "name": "a",
+                        "type": "number",
+                        "numberType": "integer"
+                     },
+                     {
+                        "name": "b",
+                        "type": "number",
+                        "numberType": "integer"
+                     }
+                  ],
+                  "join": "one"
+               },
+               {
+                  "name": "r",
+                  "type": "array",
+                  "fields": [
+                     {
+                        "name": "a",
+                        "type": "number",
+                        "numberType": "integer"
+                     }
+                  ],
+                  "join": "many",
+                  "elementTypeDef": {
+                     "type": "record_element"
+                  }
+               },
+               {
+                  "name": "m",
+                  "type": "sql native",
+                  "rawType": "MAP"
+               }
+            ]
+         },
+         "selectStr": "\n   SELECT NULL AS n, [] AS e, [NULL] AS l, {'a': NULL} AS s, {'a': NULL, 'b': 1} AS p,\n      [{'a': NULL}] AS r, MAP([], []) AS m\n"
+      },
+      {
+         "connectionName": "duckdb",
+         "handle": "sql:sql://duckdb/d39f497f-058b-56b8-9285-052d9d441ff9",
+         "kind": "sql",
+         "origin": "inferred",
+         "columns": [
+            {
+               "name": "at",
+               "type": "timestamp"
+            },
+            {
+               "name": "none",
+               "type": "sql native",
+               "nativeType": "JSON"
+            },
+            {
+               "name": "nones",
+               "type": "array"
+            },
+            {
+               "name": "part",
+               "type": "record"
+            },
+            {
+               "name": "rows",
+               "type": "array"
+            },
+            {
+               "name": "NULL",
+               "type": "sql native",
+               "nativeType": "JSON"
+            }
+         ],
+         "wholeRelation": true,
+         "schema": {
+            "type": "sql_select",
+            "name": "sql://duckdb/d39f497f-058b-56b8-9285-052d9d441ff9",
+            "dialect": "duckdb",
+            "connection": "duckdb",
+            "selectStr": "SELECT * FROM read_json('data/calls.json')",
+            "fields": [
+               {
+                  "name": "at",
+                  "type": "timestamp"
+               },
+               {
+                  "name": "none",
+                  "type": "sql native",
+                  "rawType": "JSON"
+               },
+               {
+                  "name": "nones",
+                  "type": "array",
+                  "fields": [
+                     {
+                        "name": "value",
+                        "type": "sql native",
+                        "rawType": "JSON"
+                     },
+                     {
+                        "name": "each",
+                        "type": "sql native",
+                        "rawType": "JSON",
+                        "e": {
+                           "node": "field",
+                           "path": ["value"]
+                        }
+                     }
+                  ],
+                  "join": "many",
+                  "elementTypeDef": {
+                     "type": "sql native",
+                     "rawType": "JSON"
+                  }
+               },
+               {
+                  "name": "part",
+                  "type": "record",
+                  "fields": [
+                     {
+                        "name": "a",
+                        "type": "sql native",
+                        "rawType": "JSON"
+                     },
+                     {
+                        "name": "b",
+                        "type": "record",
+                        "fields": [
+                           {
+                              "name": "c",
+                              "type": "sql native",
+                              "rawType": "JSON"
+                           }
+                        ],
+                        "join": "one"
+                     }
+                  ],
+                  "join": "one"
+               },
+               {
+                  "name": "rows",
+                  "type": "array",
+                  "fields": [
+                     {
+                        "name": "x",
+                        "type": "number",
+                        "numberType": "bigint"
+                     },
+                     {
+                        "name": "n",
+                        "type": "sql native",
+                        "rawType": "JSON"
+                     }
+                  ],
+                  "join": "many",
+                  "elementTypeDef": {
+                     "type": "record_element"
+                  }
+               },
+               {
+                  "name": "NULL",
+                  "type": "sql native",
+                  "rawType": "JSON"
+               }
+            ]
+         },
+         "selectStr": "SELECT * FROM read_json('data/calls.json')"
+      }
+   ]
+}

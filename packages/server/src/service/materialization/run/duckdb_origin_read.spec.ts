@@ -114,6 +114,34 @@ describe("a DuckDB origin's exact read", () => {
       });
    });
 
+   it("cuts a TIMESTAMPTZ_NS to the microsecond as DuckDB 1.5.5's Parquet reader did, and fails an infinite one", async () => {
+      const zoned = `SELECT '2023-11-14 22:13:20.123456999+00'::TIMESTAMPTZ_NS AS t, ['1969-12-31 23:59:59.999998999+00'::TIMESTAMPTZ_NS] AS l`;
+      const { columns, findings } = await describeExtractColumns(
+         duck,
+         { sql: zoned, columns: [] },
+         { exactCompare: [] },
+      );
+      expect(findings).toEqual([]);
+      expect(columns.map((c) => c.duckdbType)).toEqual([
+         "TIMESTAMP WITH TIME ZONE",
+         "TIMESTAMP WITH TIME ZONE[]",
+      ]);
+      const read = duckdbOriginRead(planned, columns);
+      expect(
+         await rows(
+            `SELECT epoch_us(t)::VARCHAR AS t, epoch_us(l[1])::VARCHAR AS l FROM (${read.wrap(zoned)})`,
+         ),
+      ).toEqual([{ t: "1700000000123456", l: "-1" }]);
+      expect(read.findings(await verdictRow(read, zoned))).toEqual([]);
+      const infinite =
+         "SELECT 'infinity'::TIMESTAMPTZ_NS AS t, []::TIMESTAMPTZ_NS[] AS l";
+      expect(
+         read
+            .findings(await verdictRow(read, infinite))
+            .map((f) => f.location.column),
+      ).toEqual(["t"]);
+   });
+
    it("passes values held to the microsecond, read as the stored types", async () => {
       const read = await readOf();
       // A TIMESTAMP_NS digit check per column, an infinity check per

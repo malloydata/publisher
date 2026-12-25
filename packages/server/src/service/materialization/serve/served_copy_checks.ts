@@ -21,6 +21,7 @@ import {
    sameZone,
 } from "../../model/ir/compiled_model";
 import { activeName } from "../../model/ir/fields";
+import { argumentsBoundOver, parametersOf } from "../../model/ir/source_graph";
 import { annotatedJoinedOutput } from "../../model/ir/joined_field_output";
 import {
    joinGrainAggregatePaths,
@@ -368,6 +369,60 @@ export async function tablesReached(
          .map((r) => r.name),
    );
    return [...tablesRead, ...rest.filter((b) => reached.has(b.virtualHandle))];
+}
+
+/**
+ * Declines a query that reads a stored source with an argument other than its
+ * default (`s(cat is 'B')`), itself, through an extension or a join, however
+ * deep: the table holds the rows of the defaults. The rule rollups apply
+ * (`argumentsBoundOver`), over every definition between the read and the stored
+ * source. A chain or an argument that cannot be read, or a table no read
+ * accounts for, declines too.
+ */
+export async function checkArguments(
+   attempt: AnswerAttempt,
+   reached: readonly Binding[],
+): Promise<void> {
+   const { compiled } = attempt;
+   const tables = reached.filter((b) =>
+      compiled.parameterized?.has(b.tablePath),
+   );
+   if (tables.length === 0) return;
+   const map = SourceMap.of(compiled.modelDef);
+   const maps = [map, SourceMap.of(compiled.authorModelDef)];
+   const reads = (await stageReadsOf(attempt)).flatMap((s) => s.reads);
+   for (const table of tables) {
+      const { sourceID, authorDef } = compiled.parameterized!.get(
+         table.tablePath,
+      )!;
+      const own = reads.filter(
+         ({ source }) =>
+            (source.type === "virtual" &&
+               source.name === table.virtualHandle) ||
+            map.chainOf(source).includes(sourceID),
+      );
+      const declared = parametersOf(authorDef);
+      const atDefaults = own.every((read) => {
+         const chains = maps
+            .map((m) => m.definitionsAbove(read.source, sourceID))
+            .filter((chain) => chain !== undefined);
+         const structs = [
+            ...read.arguments.map((args) => ({ arguments: args })),
+            ...chains.flat(),
+         ];
+         return (
+            chains.length > 0 &&
+            !argumentsBoundOver(structs, authorDef).some((p) => p in declared)
+         );
+      });
+      if (own.length > 0 && atDefaults) continue;
+      attempt.decline(
+         "the query reads a stored source with arguments other than its defaults",
+         "served_copy_other_arguments",
+         "The query reads a stored source with arguments other than its defaults, whose rows its table holds, so it is answered live.",
+         [table.virtualHandle],
+      );
+   }
 }
 
 /**

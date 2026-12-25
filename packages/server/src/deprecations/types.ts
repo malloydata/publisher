@@ -45,6 +45,7 @@ type Surface =
    | "api-field"
    | "api-value"
    | "annotation"
+   | "sql"
    | "manifest"
    | "console"
    | "log-code";

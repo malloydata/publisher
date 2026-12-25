@@ -19,8 +19,15 @@
  */
 
 import type { FieldDef } from "@malloydata/malloy";
+import type { PreparedQueryView } from "../model/ir/prepared_query";
 import type { ExtractDeclaration } from "./extract_scan";
 import { quoteIdentifier } from "../core/quoting";
+import {
+   changed,
+   storedText,
+   type UntypedAs,
+   untypedAs,
+} from "../materialization/domain/ducklake_type";
 
 /** One column of an extract's table, as DuckDB declares it. */
 export interface ExtractColumn {
@@ -46,6 +53,8 @@ export interface CompiledExtractQuery {
     * name.
     */
    runTargetSource?: string;
+   /** The query as compiled, which tells the arguments it reads a source with. */
+   view?: PreparedQueryView;
 }
 
 /**
@@ -96,10 +105,12 @@ interface TypeDef {
 /**
  * A Malloy type's DuckDB column type, or undefined when none holds it: a
  * scalar, an array, a record or an array of records at any depth, and a
- * DuckDB `TIMESTAMP_NS`, which Malloy reads as `sql native` and the copy
- * stores as `TIMESTAMP` (duckdb_describe.ts maps each the same).
+ * DuckDB `TIMESTAMP_NS`, `TIMESTAMPTZ_NS`, untyped `NULL` or a JSON file's
+ * `JSON` (a field null in every row reads as one), which Malloy reads as
+ * `sql native` and the copy stores as `TIMESTAMP`, as `TIMESTAMP WITH TIME
+ * ZONE`, as `untyped` and as `JSON` (duckdb_describe.ts maps each the same).
  */
-function duckdbTypeOf(def: TypeDef): string | undefined {
+function duckdbTypeOf(def: TypeDef, untyped: UntypedAs): string | undefined {
    switch (def.type) {
       case "number":
          return def.numberType === "integer" || def.numberType === "bigint"
@@ -117,20 +128,28 @@ function duckdbTypeOf(def: TypeDef): string | undefined {
          return "TIMESTAMPTZ";
       case "json":
          return "JSON";
-      case "sql native":
-         return def.rawType?.toUpperCase() === "TIMESTAMP_NS"
-            ? "TIMESTAMP"
-            : undefined;
+      case "sql native": {
+         const raw = def.rawType;
+         if (raw === undefined) return undefined;
+         if (raw.toUpperCase() === "TIMESTAMP_NS") return "TIMESTAMP";
+         if (raw === "JSON" && untyped === "JSON") return "JSON";
+         const type = changed(raw);
+         return (
+            type &&
+            storedText(type, untyped, (name) => quoteIdentifier(name, "duckdb"))
+         );
+      }
       case "array": {
          const element =
             def.elementTypeDef?.type === "record_element"
-               ? duckdbTypeOf({ type: "record", fields: def.fields })
-               : def.elementTypeDef && duckdbTypeOf(def.elementTypeDef);
+               ? duckdbTypeOf({ type: "record", fields: def.fields }, untyped)
+               : def.elementTypeDef &&
+                 duckdbTypeOf(def.elementTypeDef, untyped);
          return element === undefined ? undefined : `${element}[]`;
       }
       case "record": {
          const members = (def.fields ?? []).map((f) => {
-            const t = duckdbTypeOf(f);
+            const t = duckdbTypeOf(f, untyped);
             return t === undefined
                ? undefined
                : `${quoteIdentifier(f.name, "duckdb")} ${t}`;
@@ -168,8 +187,9 @@ export const malloyTypePredictor: ExtractColumnPredictor = {
    async predict(query, declaration) {
       const columns: ExtractColumn[] = [];
       const unmapped: { name: string; type: string }[] = [];
+      const untyped = untypedAs(query.sql);
       for (const field of query.fields) {
-         const duckdbType = duckdbTypeOf(field as unknown as TypeDef);
+         const duckdbType = duckdbTypeOf(field as unknown as TypeDef, untyped);
          // A nest: result is refused, but its stand-in keeps its record
          // type, so a reader through its rows compiles and is refused.
          if (duckdbType === undefined || isNestResult(field)) {

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import pathlib
 import time
 from typing import Any, Callable, Iterable
@@ -563,14 +564,20 @@ def write_pins(out: pathlib.Path, pins: dict[str, Any], indent: int = 1) -> dict
     """Write a run's pins to `<out>/run.json` and return what was written.
 
     Refuses a runner that left a PIN_KEYS key out, so no runner can drop a pin
-    the others write. The record itself is ledger.run_config's."""
+    the others write. The record itself is ledger.run_config's. Written whole
+    or not at all: a run.json is what makes a folder a run."""
     import ledger  # noqa: E402
     missing = [k for k in PIN_KEYS if k not in pins]
     if missing:
         raise ValueError(f"write_pins: run.json would lack {', '.join(missing)}. Fix: pass each, "
                          f"None when it cannot be known")
     record = ledger.run_config(**pins)
-    (pathlib.Path(out) / "run.json").write_text(json.dumps(record, indent=indent) + "\n")
+    tmp = pathlib.Path(out) / f".run.json.{os.getpid()}.tmp"
+    try:
+        tmp.write_text(json.dumps(record, indent=indent) + "\n")
+        tmp.replace(pathlib.Path(out) / "run.json")
+    finally:
+        tmp.unlink(missing_ok=True)
     return record
 
 

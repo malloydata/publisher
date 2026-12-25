@@ -14,29 +14,41 @@ import { logger } from "../../logger";
 import { markStoreUnrecoverable } from "../../liveness";
 import { DUCKDB_FATAL_ERROR, fatalErrorType } from "../../duckdb_fatal";
 import {
+   DUCKDB_STORAGE_COMPATIBILITY_VERSION,
    getDuckDBBulkDeallocationFlushThreshold,
    getDuckDBMemoryLimit,
    getDuckDBTempDirectory,
    getDuckDBThreads,
+   withAsyncThreadsCap,
+   withDisabledOptimizers,
 } from "../../config";
-import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
+import {
+   StoreTransactionAbortedError,
+   type CatalogDriver,
+   type CatalogQueries,
+} from "../catalog_driver";
 
 /**
- * The `memory_limit` / `temp_directory` / `threads` instance options, when
- * configured, each one unset leaving DuckDB's default; and the allocator's
- * flush threshold, which the session funnel sets on every other session and
- * this store, opened outside it and held open for the server's lifetime, takes
- * here (see docs/performance.md).
+ * The `memory_limit` / `temp_directory` / `threads` (and with it
+ * `async_threads`) instance options, when configured, each one unset leaving
+ * DuckDB's default; the allocator's flush threshold, which the session funnel
+ * sets on every other session and this store, opened outside it and held open
+ * for the server's lifetime, takes here (see docs/performance.md); the
+ * storage format a rollback can still read; and the optimizers every instance
+ * runs without.
  */
 function duckDBInstanceResourceOptions(): Record<string, string> {
    const options: Record<string, string> = {
       allocator_bulk_deallocation_flush_threshold:
          getDuckDBBulkDeallocationFlushThreshold(),
+      storage_compatibility_version: DUCKDB_STORAGE_COMPATIBILITY_VERSION,
+      disabled_optimizers: withDisabledOptimizers(),
    };
    const threads = getDuckDBThreads();
    if (threads !== undefined) {
       options["threads"] = threads;
    }
+   withAsyncThreadsCap(options);
    const memoryLimit = getDuckDBMemoryLimit();
    if (memoryLimit !== undefined) {
       options["memory_limit"] = memoryLimit;
@@ -289,23 +301,36 @@ export class DuckDBConnection implements CatalogDriver {
     *
     * `fn` must issue its statements through `tx`. Calling this connection's own
     * `run`/`all`/`get` from inside it waits for the mutex `fn` holds, forever.
-    * A throw from `fn` rolls back and is rethrown unchanged.
+    * A throw from `fn` rolls back and is rethrown unchanged. A failed statement
+    * whose error `fn` catches still ends the transaction, and this throws
+    * {@link StoreTransactionAbortedError}.
     */
    async transaction<T>(
       fn: (tx: TransactionQueries) => Promise<T>,
    ): Promise<T> {
       return this.mutex.run(async () => {
          const connection = await this.liveConnection();
+         let firstFailure: unknown;
+         const all = async <R>(query: string, params?: unknown[]) => {
+            try {
+               return await this.allUnlocked<R>(connection, query, params);
+            } catch (err) {
+               firstFailure ??= err;
+               throw err;
+            }
+         };
          const tx: TransactionQueries = {
-            run: (query, params) => this.runUnlocked(connection, query, params),
-            all: <R>(query: string, params?: unknown[]) =>
-               this.allUnlocked<R>(connection, query, params),
+            run: async (query, params) => {
+               try {
+                  await this.runUnlocked(connection, query, params);
+               } catch (err) {
+                  firstFailure ??= err;
+                  throw err;
+               }
+            },
+            all,
             get: async <R>(query: string, params?: unknown[]) => {
-               const rows = await this.allUnlocked<R>(
-                  connection,
-                  query,
-                  params,
-               );
+               const rows = await all<R>(query, params);
                return rows.length > 0 ? rows[0] : null;
             },
          };
@@ -313,6 +338,15 @@ export class DuckDBConnection implements CatalogDriver {
             await this.runUnlocked(connection, "BEGIN TRANSACTION");
             try {
                const result = await fn(tx);
+               // DuckDB answers the COMMIT of an aborted transaction as a
+               // success and rolls it back; any other statement in it fails.
+               try {
+                  await this.runUnlocked(connection, "SELECT 1");
+               } catch (err) {
+                  throw firstFailure === undefined
+                     ? err
+                     : new StoreTransactionAbortedError(firstFailure);
+               }
                await this.runUnlocked(connection, "COMMIT");
                return result;
             } catch (err) {

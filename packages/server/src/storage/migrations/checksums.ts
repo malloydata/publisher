@@ -56,7 +56,7 @@ export const MIGRATION_CHECKSUMS: Readonly<Record<string, string>> = {
    "0024_rows_without_api_json":
       "042132e0e3ca933f72402e7166fff1b383b8a0f1bd9f870f6f3c62771eeec011",
    "0025_version_lineage":
-      "12aab7841a047a64dc21089b6f4de8187e8eeaf4a5019ef25f8e067ea15edf34",
+      "e43fb1eaf2ce9f657d42721f689c4af43fdec6ef8e24f4a3e012a2d0e3713d82",
    "0026_version_seq_unique":
       "c46b59a9458e7d9398509a36014f0a6f79f37c98a3d6a83b1b33d0faf36e1901",
    "0027_run_control_columns":
@@ -79,6 +79,14 @@ export const MIGRATION_CHECKSUMS: Readonly<Record<string, string>> = {
       "b7790511bc4582fa8eb2d0e95e4ffadb2277dd03631d199837b9b981643660f7",
    "0036_owner_and_run_columns":
       "1f47e9624327b6e389ef1b4da78181dafcb6914c7f356b59e45c865f844187f5",
+   "0037_stored_generation_marks":
+      "95e66ec9646276dde1e5032d7ea171490651561c2e69e63163162a85ad89c0ea",
+   "0038_package_list_columns":
+      "25fa6fd33baff1b5fcea95f69a79ba4bea1b3183e285e275ea671aeb95f9faec",
+   "0039_version_input_checks":
+      "394b4fe15ddaa9e75e5e136c944837745c1d46fa33d422b1d971644892c486bf",
+   "0040_materialization_target_started_at":
+      "7aa00155a960d337d9534f310f629c83d608799be228a407501e18b65a7f7853",
 };
 
 // Checksums of earlier copies of a shipped migration that was rewritten on
@@ -102,5 +110,8 @@ export const MIGRATION_PREVIOUS_CHECKSUMS: Readonly<
    ],
    "0016_versions_host_owned": [
       "359c649a48872ae6b32674b4a408376dc7e26c8f1381a93a46db016c0251bfce",
+   ],
+   "0025_version_lineage": [
+      "12aab7841a047a64dc21089b6f4de8187e8eeaf4a5019ef25f8e067ea15edf34",
    ],
 };

@@ -3,8 +3,8 @@
 
 /**
  * The extract outcome rule (`docs/extracts.md`, Findings), for a
- * hand-written extract and a generated one alike, decided at load the same
- * way standalone and hosted. Every code an extract's load reports is about
+ * hand-written extract and a generated one alike, decided the same way
+ * standalone and hosted, by a load or by the check after one. Every code an extract's load reports is about
  * one of two things ({@link LOAD_CODE_SUBJECTS}):
  *
  * - `text`: what the author wrote, or the configuration. It fails the load,
@@ -20,7 +20,7 @@
  *   when its origin still cannot be reached or described. A host's manifest
  *   keeps naming the generation; a standalone run of every source that
  *   does not build it writes no entry for it, so it is refused once that
- *   manifest binds while a load still finds the finding, while one of named sources carries its entry forward
+ *   manifest binds while a check still finds the finding, while one of named sources carries its entry forward
  *   unless it builds it. Only a prediction's refusal makes it a build
  *   plan `refusedSources` entry.
  *

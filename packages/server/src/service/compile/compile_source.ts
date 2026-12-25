@@ -1,6 +1,9 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import "../core/native_type_names";
+import "../core/annotations/tag_copies";
+import { notePositionKey } from "../core/annotations/annotations";
 import { compileFacts } from "../model/compile_facts";
 import { compiledSQL } from "../query/query_execution";
 import type { CheckedRunnable } from "../governance/governed_runnable";
@@ -76,7 +79,8 @@ import {
    annotationNearMisses,
    indexRuleFindings,
    authoredNotes,
-   gateBeforeRunFindings,
+   givenNotes,
+   withRunFindings,
 } from "../model/annotation_near_miss";
 import {
    findingSeverity,
@@ -96,7 +100,7 @@ import {
    assertNoRestrictedConstructs,
    exceedsDocumentBudget,
 } from "./compile_restriction";
-import { malloyGivenToApi, type MalloyGiven } from "../governance/given";
+import { malloyGivensToApi, type MalloyGiven } from "../governance/given";
 import { GivenBinder, isRuntimeGivenError } from "../governance/givens";
 import { VersionRef } from "../core/identity";
 import { Model, RENDER_TAG_CODE } from "../package/model";
@@ -1737,9 +1741,7 @@ async function compileVirtualFile(
       // place /compile binds values.
       if (includeSql && givens) {
          GivenBinder.of(
-            Array.from(model.givens.values()).map((g) =>
-               malloyGivenToApi(g as MalloyGiven),
-            ),
+            malloyGivensToApi(model.givens.values() as Iterable<MalloyGiven>),
          ).assertBound(givens);
       }
       // `loadFinalQuery()` is lazy, so a model with no `run:` still yields a
@@ -2224,6 +2226,7 @@ function appendedIndexProblems(
    if (region?.kind !== "span") return [];
    const appended = authoredNotes(modelDef).filter(
       (note) =>
+         !note.accessOnly &&
          note.at?.url === region.url &&
          note.at.range.start.line >= region.fromLine,
    );
@@ -2250,7 +2253,8 @@ function appendedIndexProblems(
 export function nearMissLogMessages(modelDef: ModelDef): LogMessage[] {
    const notes = authoredNotes(modelDef);
    const gates: LogMessage[] = notes.flatMap((note) => {
-      const message = note.output ? undefined : gateNearMissOf(note.text);
+      const message =
+         note.output || note.accessOnly ? undefined : gateNearMissOf(note.text);
       return message === undefined
          ? []
          : [
@@ -2266,11 +2270,18 @@ export function nearMissLogMessages(modelDef: ModelDef): LogMessage[] {
    // an invalid `#(column)`, a misplaced or unparseable note on an owned
    // route) is the error it is; any other near miss is a warning. A prefix
    // Malloy cannot route is Malloy's own compile warning already.
-   const warnings = [
-      ...annotationNearMisses(notes),
-      ...gateBeforeRunFindings(modelDef),
-   ]
-      .filter((finding) => finding.code !== ANNOTATION_MALFORMED_ROUTE_CODE)
+   const refused = new Set(
+      gates.flatMap(({ at }) => (at ? [notePositionKey(at)] : [])),
+   );
+   const warnings = withRunFindings(
+      annotationNearMisses(notes, { givens: givenNotes(modelDef) }),
+      modelDef,
+   )
+      .filter(
+         (finding) =>
+            finding.code !== ANNOTATION_MALFORMED_ROUTE_CODE &&
+            !(finding.at && refused.has(notePositionKey(finding.at))),
+      )
       .map((finding) => ({
          message: `${finding.message}; ${finding.rewrite}`,
          severity: findingSeverity(finding),

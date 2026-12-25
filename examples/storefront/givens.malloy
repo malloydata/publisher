@@ -16,40 +16,39 @@
 // Declaration order below is control order for anything that reads the model's
 // given list: a notebook's Parameters panel and the data app's control row.
 //
-// A given's description is normally a `#(doc)` note, which the Console and
-// reports show as helper text and which reaches the API in `annotations`. This
-// model writes the older `# description="…"` tag instead, which the Console
-// still reads, because its reader is public/index.html, an HTML data app that
-// takes the parsed `Given.description` field, and only that tag fills it. Do not
-// write `#(description="…")`: a description of more than one word makes the
-// compiler warn `malformed-route`, because a route runs to the first space. See
-// docs/givens.md §Annotations.
+// A given's helper text is its `#(doc)`, the one description Publisher reads on
+// anything: the server returns it as `Given.description`, and every control
+// (the report builder, a notebook's Parameters panel, public/index.html) shows
+// it under the input. The older `# description="…"` and `#(description="…")`
+// spellings warn from 0.30.0, each naming the `#(doc)` line to write, and 0.31.0
+// fails the load on them.
+// See docs/givens.md §Annotations.
 ##! experimental.givens
 
 // `control="select"` with a `suggest` renders a picker whose options come from
 // the data. A `source=`/`dimension=` pair reads distinct values off a source.
-# description="Narrow to one product category. Leave empty for all"
+#(doc) Narrow to one product category. Leave empty for all
 # label="Category" control="select" suggest { source="products" dimension="category" }
 given: CATEGORY :: filter<string> is f''
 
 // `multiselect` lets a reader pick several at once. Here the options come from
 // a named query rather than a source, which is the form to reach for when the
 // list needs its own ordering or filtering.
-# description="One or more brands. Leave empty for all"
+#(doc) One or more brands. Leave empty for all
 # label="Brand" control="multiselect" suggest { query="brand_suggest" dimension="brand" }
 given: BRAND :: filter<string> is f''
 
-# description="Narrow to one US sales region. Leave empty for all"
+#(doc) Narrow to one US sales region. Leave empty for all
 # label="Region" control="select" suggest { source="regions" dimension="region" }
 given: REGION :: filter<string> is f''
 
 // A plain (non-filter) `date` renders as a date picker. The storefront data
 // runs 2023-01-01 through 2025-12-31, so this default takes in all of it.
-# description="Only count orders placed on or after this date"
+#(doc) Only count orders placed on or after this date
 # label="Ordered since"
 given: SINCE :: date is @2023-01-01
 
 // Numeric bounds turn a `filter<number>` into a slider instead of a text box.
-# description="Ignore line items below this sale price"
+#(doc) Ignore line items below this sale price
 # label="Minimum line total" range_min=0 range_max=250
 given: MIN_SALE :: filter<number> is f''

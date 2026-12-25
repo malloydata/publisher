@@ -393,15 +393,18 @@ export function declareControl(
    const at = (draft.localGivens ?? []).findIndex((g) => g.name === given.name);
    // A retag replaces the contract the builder writes, never the notes it does
    // not (`#(doc)`, `#(secure)`): they stay in the file, so they stay here.
-   const notes = at >= 0 ? draft.localGivens?.[at].annotations : undefined;
+   // Nor its helper text in a deprecated tag, which the save writes as `#(doc)`.
+   const was = at >= 0 ? draft.localGivens?.[at] : undefined;
    const next = [...rest];
-   next.splice(
-      at >= 0 ? at : next.length,
-      0,
-      notes && given.annotations === undefined
-         ? { ...given, annotations: notes }
-         : given,
-   );
+   next.splice(at >= 0 ? at : next.length, 0, {
+      ...given,
+      ...(was?.annotations && given.annotations === undefined
+         ? { annotations: was.annotations }
+         : {}),
+      ...(was?.description && given.description === undefined
+         ? { description: was.description }
+         : {}),
+   });
    draft.localGivens = next;
 }
 

@@ -57,6 +57,14 @@ def rescore(st: Any, old: values.Scorecard, scorer_for: Callable[..., values.Sco
     return by, inst.score(st, m, w, by, ctx), note
 
 
+def rule_for(old: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
+    """`new`, with what the old Decision's rule knew of the edit: whether it changes the model's code is a fact no
+    setting of a new rule says. An old rule that does not say leaves it not known (None): then a person approves."""
+    said = {x["name"]: x.get("changes_code") for x in old.get("conditions") or []}
+    return {**new, "conditions": [{**x, "changes_code": said.get(x["name"])} if "changes_code" in x else x
+                                  for x in new["conditions"]]}
+
+
 def redo(st: Any, scorecard_id: str, scorer_for: Callable[..., values.Scorer],
          rule: dict[str, Any] | None = None, at: str = "") -> list[Step]:
     """Make again every value downstream of a Scorecard (see the module doc). Writes them, and returns them."""
@@ -104,7 +112,7 @@ def redo(st: Any, scorecard_id: str, scorer_for: Callable[..., values.Scorer],
             if t != "decision":
                 continue
             d = st.decision(did)
-            d2 = decide.decide(c2, rule or d.rule, d.aims, d.candidate_id, at=at)
+            d2 = decide.decide(c2, rule_for(d.rule, rule) if rule else d.rule, d.aims, d.candidate_id, at=at)
             st.write_decision(d2, c2)
             steps.append(Step("decision", d2, d.id))
     return steps

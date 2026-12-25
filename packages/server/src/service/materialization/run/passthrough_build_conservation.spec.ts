@@ -72,7 +72,9 @@ const MACROS = [
    "CREATE OR REPLACE TEMP MACRO bigquery_query(p, q) AS TABLE SELECT * FROM query(q)",
    "CREATE OR REPLACE TEMP MACRO snowflake_query(q, s) AS TABLE SELECT * FROM query(q)",
    "CREATE OR REPLACE TEMP MACRO postgres_query(a, q) AS TABLE SELECT * FROM query(q)",
-   `CREATE OR REPLACE TEMP MACRO bigquery_scan(p) AS TABLE ${BUILD_SQL}`,
+   // A labelled build scans its job's result table through the attachment:
+   // that read returns what the build's SELECT returned.
+   `CREATE OR REPLACE TEMP MACRO bigquery_scan(p, t) AS TABLE ${BUILD_SQL}`,
 ];
 
 interface Case {

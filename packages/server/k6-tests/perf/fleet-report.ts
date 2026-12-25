@@ -12,8 +12,9 @@
 import { existsSync, readFileSync, writeFileSync } from "fs";
 import path from "path";
 import type { FleetContext, FleetEntry } from "./fleet.ts";
-import { D2_BUDGETS, versionsWithin, type M0Result } from "./lib/m0.ts";
+import { BUDGETS, versionsWithin, type M0Result } from "./lib/m0.ts";
 import type { FingerprintResult } from "./lib/fingerprint.ts";
+import type { Check } from "./lib/drive.ts";
 import { ms, opRows, pct, table, type OpRow, type Summary } from "./report.ts";
 
 /** docs/load-test.md S1, S5, C1: largest over smallest (or churn over baseline). */
@@ -49,6 +50,8 @@ export interface LoadedRun {
    m0: M0Result[];
    /** scale's entity fingerprint probe (fingerprints.json, #1727). */
    fingerprints: FingerprintResult[];
+   /** The duckdb and storage scenarios' checks (checks.json). */
+   checks: Check[];
 }
 
 const readJson = <T>(p: string): T => JSON.parse(readFileSync(p, "utf8")) as T;
@@ -76,7 +79,9 @@ export function loadRun(dir: string): LoadedRun {
    const fingerprints = existsSync(fpPath)
       ? readJson<FingerprintResult[]>(fpPath)
       : [];
-   return { dir, context, entries, ops, summaries, m0, fingerprints };
+   const checksPath = path.join(dir, "checks.json");
+   const checks = existsSync(checksPath) ? readJson<Check[]>(checksPath) : [];
+   return { dir, context, entries, ops, summaries, m0, fingerprints, checks };
 }
 
 export const mib = (b: number | undefined): string =>
@@ -299,8 +304,12 @@ function tenantsSection(run: LoadedRun, e: FleetEntry): string[] {
 
 function scaleSection(run: LoadedRun): string[] {
    const steps = run.entries.filter((e) => e.scenario === "scale");
-   if (steps.length === 0) return [];
    const out = ["## Scenario: scale", ""];
+   if (steps.length === 0) {
+      // --steps none: only the probes ran.
+      const probes = [...fingerprintSection(run), ...m0Section(run)];
+      return probes.length === 0 ? [] : [...out, ...probes];
+   }
    out.push(
       table(
          [
@@ -551,20 +560,20 @@ const mibOf = (b: number | undefined): string =>
    b === undefined || !Number.isFinite(b) ? "–" : (b / 2 ** 20).toFixed(2);
 
 /**
- * The 0.30.0 plan's M0: memory per loaded version, and the cap on loaded
- * versions (D2) each budget would allow at that cost.
+ * The 0.31.0 plan's M0: memory per loaded version, and the versions a byte
+ * budget (D27) of each size would hold at that cost.
  */
 function m0Section(run: LoadedRun): string[] {
    if (run.m0.length === 0) return [];
    const out = [
       "### M0: memory per loaded version",
       "",
-      "One package published as many versions, the server restarted warm, then versions loaded one by one (a query names each). Memory is the median of three samples a second after each step. RSS is from ps; heap is `publisher_heap_used_bytes`; external is RSS less the heap (what `publisher_memory_native_bytes` reports: native allocations, and under Bun also Buffer and ArrayBuffer memory). The loaded count is what `/status` reports; a warm start may already hold the `latest` version. Under Bun the heap gauge does not count the load threads' heaps (#2454), so read RSS first.",
+      "One package published as many versions, the server restarted warm, then versions loaded one by one (a query names each). Memory is the median of three samples a second after each step. RSS is from ps; heap is `publisher_heap_used_bytes`; external is RSS less the heap (what `publisher_memory_native_bytes` reports). The retained columns are the main thread's after a full garbage collection: its heap, and the part of it that is memory outside the heap its objects own. The loaded count is what `/status` reports; a warm start may already hold the `latest` version. The last two rows are the same server once every loaded version has answered eight more queries, and once every version but one is deleted.",
       "",
    ];
    for (const m of run.m0) {
       out.push(
-         `**${m.preset}, ${m.shape}** (published ${m.points.at(-1)?.versions ?? 0} versions in ${m.publishMs} ms${m.failures.length ? `; ${m.failures.length} failures: ${m.failures.slice(0, 3).join("; ")}` : ""})`,
+         `**${m.preset}, ${m.shape}** (up to ${m.points.at(-1)?.versions ?? 0} versions; published in ${m.publishMs} ms${m.failures.length ? `; ${m.failures.length} failures: ${m.failures.slice(0, 3).join("; ")}` : ""}${m.stopped ? `; stopped early: ${m.stopped}` : ""})`,
          "",
          table(
             [
@@ -572,33 +581,46 @@ function m0Section(run: LoadedRun): string[] {
                "loaded",
                "RSS MiB",
                "heap MiB",
+               "load workers' heap MiB",
                "external MiB",
+               "retained heap MiB",
+               "of it, external MiB",
                "load ms",
             ],
-            [
+            (
                [
-                  "0 (warm start)",
-                  String(m.idle.loaded),
-                  mibOf(m.idle.rssBytes),
-                  mibOf(m.idle.heapBytes),
-                  mibOf(m.idle.externalBytes),
-                  "–",
-               ],
-               ...m.points.map((p) => [
-                  String(p.versions),
-                  String(p.loaded),
-                  mibOf(p.rssBytes),
-                  mibOf(p.heapBytes),
-                  mibOf(p.externalBytes),
-                  String(p.loadMs),
-               ]),
-            ],
+                  ["0 (warm start)", m.idle, "–"],
+                  ...m.points.map((p) => [
+                     String(p.versions),
+                     p,
+                     String(p.loadMs),
+                  ]),
+                  ["then queried", m.queried, "–"],
+                  ["then all but one deleted", m.freed, "–"],
+               ] as Array<[string, M0Result["idle"] | undefined, string]>
+            ).flatMap(([label, p, loadMs]) =>
+               p
+                  ? [
+                       [
+                          label,
+                          String(p.loaded),
+                          mibOf(p.rssBytes),
+                          mibOf(p.heapBytes),
+                          mibOf(p.loadWorkerHeapBytes),
+                          mibOf(p.externalBytes),
+                          mibOf(p.retained?.heapBytes),
+                          mibOf(p.retained?.externalBytes),
+                          loadMs,
+                       ],
+                    ]
+                  : [],
+            ),
          ),
          "",
       );
    }
    out.push(
-      "Per loaded version (least-squares slope of memory over versions loaded), and the loaded versions a memory budget holds at that cost, which is what a default for `packageLoad.maxLoadedVersions` (0.30.0 plan, D2) is read from:",
+      "Per loaded version (least-squares slope of memory over versions loaded), and the loaded versions a memory budget holds at that cost, which is what a default for `packageLoad.loadedVersionsMaxBytes` (0.31.0 plan, D27) is read from:",
       "",
       table(
          [
@@ -606,20 +628,22 @@ function m0Section(run: LoadedRun): string[] {
             "RSS MiB/version",
             "heap MiB/version",
             "external MiB/version",
-            ...D2_BUDGETS.map((b) => `versions in ${b / 2 ** 20} MiB`),
+            "retained heap MiB/version",
+            ...BUDGETS.map((b) => `versions in ${b / 2 ** 20} MiB`),
          ],
          run.m0.map((m) => [
             `${m.preset}, ${m.shape}`,
             mibOf(m.perVersion.rss),
             mibOf(m.perVersion.heap),
             mibOf(m.perVersion.external),
-            ...D2_BUDGETS.map((b) =>
+            mibOf(m.perVersion.retainedHeap),
+            ...BUDGETS.map((b) =>
                String(versionsWithin(b, m.perVersion.rss) ?? "–"),
             ),
          ]),
       ),
       "",
-      "A slope at or below zero (–) means the steps were too small for the allocator to show growth: run at a larger `--version-steps`. Not measured: a version with a manifest bound (the generated packages declare no materialization), and the encoded size of a compiled-model entry (no such entry exists before the 0.30.0 cache).",
+      "A slope at or below zero (–) means the steps were too small for the allocator to show growth: run at a larger `--version-steps`. The encoded size of a saved compiled model is measured apart (tests/perf/compiled-model-size.ts).",
       "",
    );
    return out;
@@ -696,6 +720,46 @@ function churnSection(run: LoadedRun, e: FleetEntry): string[] {
    return out;
 }
 
+/** The duckdb and storage scenarios: every check, then every figure. */
+function checksSection(run: LoadedRun): string[] {
+   const out: string[] = [];
+   for (const scenario of ["duckdb", "storage"] as const) {
+      const checks = run.checks.filter((c) => c.scenario === scenario);
+      if (checks.length === 0) continue;
+      const cell = (s: string): string => s.replace(/[|\n]/g, " ");
+      const tally = new Map<string, number>();
+      for (const c of checks) {
+         tally.set(c.outcome, (tally.get(c.outcome) ?? 0) + 1);
+      }
+      out.push(
+         `## Scenario: ${scenario}`,
+         "",
+         `${[...tally].map(([outcome, n]) => `${n} ${outcome}`).join(", ")}. "pending" waits for work that has not landed; "not judged" is a question this run or this machine cannot answer; "not measured" is a check whose reading did not come; "reported" is a figure with no bar. None of the four is a pass. Memory is judged on Linux only.`,
+         "",
+         table(
+            ["", "check", "outcome", "answered", "refused", "measured"],
+            checks.map((c) => [
+               c.id,
+               cell(c.claim),
+               c.outcome,
+               String(c.answered ?? "–"),
+               String(c.refused ?? "–"),
+               cell(c.detail),
+            ]),
+         ),
+         "",
+         table(
+            ["figure", "value"],
+            checks.flatMap((c) =>
+               Object.entries(c.figures).map(([k, v]) => [k, num(v, 2)]),
+            ),
+         ),
+         "",
+      );
+   }
+   return out;
+}
+
 export function buildFleetReport(dir: string): string {
    const run = loadRun(dir);
    const c = run.context;
@@ -733,17 +797,21 @@ export function buildFleetReport(dir: string): string {
       ),
       "",
    );
-   out.push("## Resources", "", resourcesTable(run), "");
-   out.push(
-      "RSS is the server process's (ps: the largest process the runner started, so an npx wrapper is not counted), sampled each second. Heap, event-loop delay, query slots, database sessions and DuckDB instances are the server's own /metrics gauges: – where the server does not export one (0.25.5 exports none of the event-loop or session gauges). Rejections are counter deltas over the run. Catalog statements per request (and, in brackets, the store's peak open connections) are counted only when the run put the catalog on Postgres (`--store-postgres`): Publisher exports no such metric, so the harness reads pg_stat_statements; k6 requests include setup and warm-up.",
-      "",
-   );
+   if (run.entries.length > 0)
+      out.push(
+         "## Resources",
+         "",
+         resourcesTable(run),
+         "",
+         "RSS is the server process's (ps: the largest process the runner started, so an npx wrapper is not counted), sampled each second. Heap, event-loop delay, query slots, database sessions and DuckDB instances are the server's own /metrics gauges: – where the server does not export one (0.25.5 exports none of the event-loop or session gauges). Rejections are counter deltas over the run. Catalog statements per request (and, in brackets, the store's peak open connections) are counted only when the run put the catalog on Postgres (`--store-postgres`): Publisher exports no such metric, so the harness reads pg_stat_statements; k6 requests include setup and warm-up.",
+         "",
+      );
    const tenants = run.entries.filter((e) => e.scenario === "tenants");
    if (tenants.length > 0) {
       out.push("## Scenario: tenants", "");
       for (const e of tenants) out.push(...tenantsSection(run, e));
    }
-   out.push(...scaleSection(run));
+   out.push(...scaleSection(run), ...checksSection(run));
    const churn = run.entries.filter((e) => e.scenario === "churn");
    if (churn.length > 0) {
       out.push("## Scenario: churn", "");

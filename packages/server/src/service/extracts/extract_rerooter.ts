@@ -30,6 +30,8 @@ export interface ExtractRerooter {
     * files asks it (a served copy).
     */
    unboundGuard?(): ExtractRerooter;
+   /** Whether the served models declare an extract into connection `name`. */
+   bindsConnection?(name: string): Promise<boolean>;
 }
 
 /** The binder of each package config that has one. */

@@ -13,6 +13,10 @@
  *   outside BIGINT's range is lost;
  * - an infinite date or timestamp, which a build cannot stage.
  *
+ * A `TIMESTAMPTZ_NS` is cut to the microsecond and not checked: DuckDB 2.0
+ * reads a Parquet file's UTC nanoseconds as one, where 1.x cut them as it
+ * read them (ducklake_column_types.ts).
+ *
  * Each such column is read as the type the copy stores (`TRY_CAST`: a value
  * it cannot hold reads NULL, and its check fails the build), and each
  * column and kind adds a check, 0 on a flagged row and 1 otherwise, with a
@@ -22,6 +26,7 @@
 
 import type { components } from "../../../api";
 import { type DuckdbType, parseDuckdbType } from "../domain/duckdb_type";
+import { ducklakeColumnValue } from "../ducklake_column_types";
 import {
    castHead,
    type ExtractDescribedColumn,
@@ -86,7 +91,12 @@ const NARROWED: readonly Narrowed[] = [
       why: "an extract must hold every value exactly, and a BIGINT holds the signed 64-bit range",
    },
    {
-      lost: (e, name) => (INFINITE.has(name) ? `isinf(${e})` : undefined),
+      lost: (e, name) =>
+         name === "TIMESTAMPTZ_NS"
+            ? `isinf(CAST(${e} AS TIMESTAMP WITH TIME ZONE))`
+            : INFINITE.has(name)
+              ? `isinf(${e})`
+              : undefined,
       says: "that is infinite; the extract stores finite dates and timestamps",
       why: "an extract must hold every value exactly, and a build stages only finite dates and timestamps",
    },
@@ -181,8 +191,11 @@ export function duckdbOriginRead(
          // A flagged row's value is never staged (an infinite date would
          // not even read back): it reads NULL, and its check fails the
          // build. TRY_CAST, for a value the type cannot hold all the same.
+         const value =
+            ducklakeColumnValue(`__o.${q}`, c.originType, "INTEGER") ??
+            `__o.${q}`;
          return flags && c.duckdbType !== undefined
-            ? `CASE WHEN ${flags.join(" OR ")} THEN NULL ELSE TRY_CAST(__o.${q} AS ${c.duckdbType}) END AS ${q}`
+            ? `CASE WHEN ${flags.join(" OR ")} THEN NULL ELSE TRY_CAST(${value} AS ${c.duckdbType}) END AS ${q}`
             : `__o.${q}`;
       })
       .join(", ");

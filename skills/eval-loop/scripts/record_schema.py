@@ -692,7 +692,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
     "domain_result": (("simulation_id", "option", "domain", "recorded_from"), [
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("run_id", "varchar", V),
         ("simulation_id", "varchar", V), ("option", "varchar", V), ("domain", "varchar", V),
-        ("recorded_from", "varchar", DOMAIN_FROM), ("serving", "varchar", (rules.LAKE, rules.WAREHOUSE, "")),
+        ("recorded_from", "varchar", DOMAIN_FROM), ("serving", "varchar", (rules.LAKE, rules.WAREHOUSE, "either", "")),
         ("freshness_hours", "double", V), ("tail_ms", "double", V),
         ("staleness_hours", "double", V), ("refreshes_per_day", "double", V),
         ("p95_ms", "double", V), ("p95_basis", "varchar", ("measured", "forecast", "")),
@@ -1348,6 +1348,11 @@ def stored_source(table: str) -> str:
     return STORED_SOURCE.format(table)
 
 
+# The stored tables a resumed workflow run and its decisions read: pull_set.py --answers fetches each one. A test
+# resumes and decides from what it fetched alone, and fails when a table that is not here is read.
+RESUME_TABLES = ("workflow", "workflow_event", "measurement", "check", "candidate", "decision", "golden",
+                 "log_sample", "option", "candidate_target", "scorecard", "verdict", "comparison", "comparison_item",
+                 "workload", "workload_item", "subject", "finding", "finding_item")
 # A table a resume reads that also holds a golden's content (golden_audit.CONTENT_COLUMNS): the columns the
 # resume reads of it, and nothing else of it is fetched. A golden: which question, which revision, its
 # status (what the run repaired, what it holds for a person), and the run that stored the row.

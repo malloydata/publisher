@@ -34,6 +34,7 @@ from typing import Any
 
 import history_server
 import record
+from boxes import fixtures  # noqa: F401  (quiet_git)
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parents[2]

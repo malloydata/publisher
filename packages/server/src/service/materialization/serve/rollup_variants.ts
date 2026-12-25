@@ -126,7 +126,7 @@ import {
    identifier,
 } from "../../core/malloy_text";
 import {
-   argumentsOtherThanDefaults,
+   argumentsBoundOver,
    fieldNameReads,
    sourceDelta,
    type SourceDelta,
@@ -602,7 +602,10 @@ export class RollupVariantServe {
             ? verdict.decline
             : plans.length > 0
               ? boundArgumentsDecline(
-                   [struct, ...chainBelow(modelDef, sourceID, plans[0])],
+                   SourceMap.of(modelDef).definitionsAbove(
+                      struct,
+                      plans[0].baseSourceID,
+                   ),
                    SourceMap.of(modelDef).node(plans[0].baseSourceID)?.def,
                    plans[0].baseSourceName,
                 )
@@ -2210,56 +2213,27 @@ function pipelineSignature(pipeline: unknown): string {
 }
 
 /**
- * The definitions of the sources from `sourceID` down to, not including,
- * `plan`'s base, along the extend and rename hops its rollups are read
- * through (`rollupTarget`).
- */
-function chainBelow(
-   modelDef: unknown,
-   sourceID: string,
-   plan: RollupVariantPlan,
-): unknown[] {
-   const map = SourceMap.of(modelDef);
-   const chain = map.refinementChain(sourceID);
-   const at = chain.indexOf(plan.baseSourceID);
-   return (at < 0 ? chain : chain.slice(0, at)).map((id) => map.node(id)?.def);
-}
-
-/**
  * Why a query on a source cannot read the rollups of `baseDef`, the source
  * they aggregate, because the source, or any source between it and the base
  * (`structs`, the query's own first), invokes the base with other arguments
  * (`segs(k is 'q')`, `source: segq is segs(k is 'q') extend { … }`, or an
- * extension or rename of `segq` at any depth), or undefined. The rollups were built over the base as declared: at its own
- * parameters' defaults, or, for a base that extends an invocation, the
- * arguments it binds. Any other argument reads other rows, as a `where:`
- * does (`checkExtension`), so `GRAIN_TOO_COARSE`. The rule `inline=` and
- * the join branch apply (`argumentsOtherThanDefaults`).
+ * extension or rename of `segq` at any depth), or undefined. `structs`
+ * undefined, a chain that could not be read, declines too. The rollups were
+ * built over the base as declared. Any other argument reads other rows, as a
+ * `where:` does (`checkExtension`), so `GRAIN_TOO_COARSE`. The served copy
+ * applies the same rule (`argumentsBoundOver`).
  */
 function boundArgumentsDecline(
-   structs: readonly unknown[],
+   structs: readonly unknown[] | undefined,
    baseDef: unknown,
    baseName: string,
 ): LegDecline | undefined {
-   const base = baseDef as
-      | { parameters?: object; arguments?: object }
-      | undefined;
-   const atRows = { parameters: { ...base?.parameters, ...base?.arguments } };
-   const bound = [
-      ...new Set(
-         structs.flatMap((struct) =>
-            argumentsOtherThanDefaults(
-               (struct as { arguments?: unknown } | undefined)?.arguments,
-               atRows,
-            ),
-         ),
-      ),
-   ];
-   if (bound.length === 0) return undefined;
-   const params = bound.map(backtickedName).join(", ");
+   const bound = structs && argumentsBoundOver(structs, baseDef);
+   if (bound?.length === 0) return undefined;
+   const params = bound ? ` (${bound.map(backtickedName).join(", ")})` : "";
    return new LegDecline(
       "rollup_grain_too_coarse",
-      `the query's source invokes \`${baseName}\` with arguments (${params}), ` +
+      `the query's source invokes \`${baseName}\` with arguments${params}, ` +
          `and its rollup was built over \`${baseName}\` as declared, at its ` +
          "default arguments, so its rows are not the rows the query reads; " +
          "the query answers live. Query the source without the arguments to " +

@@ -7,13 +7,18 @@ import { boolean, Mismatch } from "../../../settings/types";
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { components } from "../../../api";
 import { logger } from "../../../logger";
-import { runInternalSQL } from "../../duckdb/duckdb_lockdown";
+import {
+   allowFileForLockdown,
+   hostCaBundlePath,
+   runInternalSQL,
+} from "../../duckdb/duckdb_lockdown";
 import {
    escapeSQL,
    installAndLoadExtension,
    sanitizeSecretName,
 } from "../../duckdb/duckdb_session_setup";
-import { quoteIdentifier } from "../../core/quoting";
+import { duckdbLiteral, quoteIdentifier } from "../../core/quoting";
+import { federatedSourceAlias } from "./postgres";
 import { BigQuery } from "@google-cloud/bigquery";
 import type { Connection, TableSourceDef } from "@malloydata/malloy";
 import { getImpersonatedAuthClient } from "../gcp_impersonation";
@@ -243,6 +248,32 @@ function parseBigQueryServiceAccount(
    );
 }
 
+/**
+ * Point the bigquery extension at the host's CA bundle before an ATTACH, and
+ * allow that one file through the lockdown that follows. An attachment keeps
+ * the HTTP settings it was made with, and under the lockdown the extension
+ * neither looks for a CA bundle itself (it does that only while external
+ * access is on) nor opens one DuckDB's file policy refuses. With none set,
+ * its HTTP client looks where it was built to look, no file on a Debian or
+ * Ubuntu host, and every call through the attachment fails with "Problem with
+ * the SSL CA cert". A host where no bundle is found is left as it is.
+ */
+async function pinBigQueryCaBundle(
+   connection: DuckDBConnection,
+): Promise<void> {
+   const bundle = hostCaBundlePath();
+   if (bundle === undefined) {
+      logger.warn(
+         'No CA bundle found for the bigquery extension: its calls under the lockdown will fail with "Problem with the SSL CA cert". Set SSL_CERT_FILE to the host\'s CA bundle.',
+      );
+      return;
+   }
+   await connection.runSQL(
+      `SET bq_curl_ca_bundle_path = ${duckdbLiteral(bundle)}`,
+   );
+   allowFileForLockdown(connection, bundle);
+}
+
 /** Load the bigquery extension and create the secret scoped to the project. */
 async function createBigQuerySecret(
    connection: DuckDBConnection,
@@ -264,12 +295,40 @@ async function createBigQuerySecret(
 }
 
 /**
- * The ATTACH of a BigQuery project under `name`. The alias is quoted as a
- * DuckDB identifier and the project as a string literal, so neither can end
- * the statement, whatever validation the name passed.
+ * The ATTACH of a BigQuery project under `name`, authenticated by
+ * `secretName`. The alias is quoted as a DuckDB identifier and the project as
+ * a string literal, so neither can end the statement, whatever validation the
+ * name passed.
+ *
+ * Made before the lockdown sets `enable_external_access` false, it keeps
+ * working after: the extension (v0.15.0 on, hafenkran/duckdb-bigquery#244)
+ * answers `bigquery_query`, `bigquery_execute`, `bigquery_jobs` and
+ * `bigquery_scan` through an attachment that bound its credentials at ATTACH,
+ * as Postgres and MySQL keep theirs. A new ATTACH, or a call that names a
+ * project rather than an attachment, is refused once external access is off.
+ * The credentials bound are the named SECRET's: a service account key, which
+ * the extension keeps (Application Default Credentials would not be).
+ *
+ * `readOnly: false` only for a build session's federation, whose labelled
+ * read runs `bigquery_execute`, which the extension refuses on a read-only
+ * attachment.
  */
-export function bigQueryAttachSQL(name: string, projectId: string): string {
-   return `ATTACH '${escapeSQL(`project=${projectId}`)}' AS ${quoteIdentifier(name, "duckdb")} (TYPE bigquery, READ_ONLY);`;
+export function bigQueryAttachSQL(
+   name: string,
+   projectId: string,
+   secretName: string,
+   { readOnly = true }: { readOnly?: boolean } = {},
+): string {
+   // Named as CREATE SECRET named it (sanitizeSecretName), unquoted, so the
+   // lookup resolves the same secret; the shape check keeps it a bare word.
+   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(secretName)) {
+      throw new Error(`Not a BigQuery secret name: ${secretName}`);
+   }
+   const mode = readOnly ? ", READ_ONLY" : "";
+   return (
+      `ATTACH '${escapeSQL(`project=${projectId}`)}' AS ${quoteIdentifier(name, "duckdb")} ` +
+      `(TYPE bigquery${mode}, SECRET ${secretName});`
+   );
 }
 
 async function attachBigQuery(
@@ -297,7 +356,10 @@ async function attachBigQuery(
       `Created BigQuery secret: ${secretName} for project: ${projectId}`,
    );
 
-   await connection.runSQL(bigQueryAttachSQL(attachedDb.name ?? "", projectId));
+   await pinBigQueryCaBundle(connection);
+   await connection.runSQL(
+      bigQueryAttachSQL(attachedDb.name ?? "", projectId, secretName),
+   );
    logger.info(`Successfully attached BigQuery database: ${attachedDb.name}`);
 }
 
@@ -343,20 +405,27 @@ async function federateBigQuery(
    }
    const key = parseBigQueryServiceAccount(config.name, bq);
    const { projectId } = key;
-   await createBigQuerySecret(connection, config.name, key);
+   const secretName = await createBigQuerySecret(connection, config.name, key);
+   // The source attached under an alias of its own, before the lockdown
+   // that follows (bigQueryAttachSQL): a call by bare project id is refused
+   // once external access is off, a call through this attachment is not.
+   // Read-write, because the labelled read runs bigquery_execute.
+   const alias = federatedSourceAlias();
+   await pinBigQueryCaBundle(connection);
+   await connection.runSQL(
+      bigQueryAttachSQL(alias, projectId, secretName, { readOnly: false }),
+   );
    logger.info(
       `Federated BigQuery source for passthrough: project ${projectId}`,
    );
-   // bigquery_query finds the secret scoped to bq://<project>, so the project id
-   // is the handle.
-   return { handle: projectId, sourceType: "bigquery" };
+   return { handle: alias, sourceType: "bigquery", privateAlias: alias };
 }
 
-/** A SELECT as a bigquery_query call: the project, then the SQL. */
+/** A SELECT as a bigquery_query call: the attachment, then the SQL. */
 function wrapBigQuery(handle: string, innerSQL: string): string {
    const sql = `'${escapeSQL(innerSQL)}'`;
    const h = `'${escapeSQL(handle)}'`;
-   // bigquery_query(<project/db>, <sql>) — secret resolved by bq:// scope.
+   // bigquery_query(<attached db>, <sql>): the attachment's own credentials.
    return `SELECT * FROM bigquery_query(${h}, ${sql})`;
 }
 

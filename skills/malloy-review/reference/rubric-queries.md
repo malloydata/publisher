@@ -53,7 +53,7 @@ When a source defines a row-level ratio as a dimension (often with a docstring l
 
 1. Check whether the source ALREADY has a volume-weighted measure that does the math correctly: `measure: cm3_percentage is attributed_cm3 / nullif(attributed_revenue, 0)`. If yes, replace each inline `avg_X is avg(rate)` with `avg_X is cm3_percentage` (or whatever the correct source measure is). This preserves the public column name `avg_X` for backward compatibility while fixing the math.
 2. If no source-level measure exists, define one: `measure: X_weighted is sum_of_numerator / nullif(sum_of_denominator, 0)`.
-3. Mark the row-level ratio dimensions `# (doc) DEPRECATED, per-row ratio, do not average. Use X_weighted instead.` so future readers don't re-introduce the pattern.
+3. Mark the row-level ratio dimensions `#(doc) DEPRECATED, per-row ratio, do not average. Use X_weighted instead.` so future readers don't re-introduce the pattern.
 
 **Magnitude check:** switching `avg_roas` from `avg(roas_value)` to volume-weighted `roas` (`attributed_revenue / attributed_marketing_spend`) corrected a **4.5× overstatement** of marketing ROI (0.289 reported vs 0.063 actual) in a real model. Inline avg-of-rate is rarely off by less than 10%; the rule is worth promoting to `blocking` once you see the pattern.
 

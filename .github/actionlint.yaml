@@ -1,0 +1,9 @@
+# Copyright (c) Credible Data Inc.
+# SPDX-License-Identifier: MIT
+
+# The labels of Credible's donated runners (workflows/CONTEXT.md), which
+# actionlint does not know.
+self-hosted-runner:
+  labels:
+    - credible-ubuntu-24.04
+    - credible-ubuntu-24.04-ondemand

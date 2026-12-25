@@ -18,8 +18,10 @@ patches defined here. It is not the catalog store's DuckDB driver, which is
 
 ## Interface
 
-**Public files:** `duckdb_instance_sharing.ts`, `duckdb_lockdown.ts` and
-`duckdb_session_setup.ts`.
+**Public files:** `duckdb_file_names.ts`, `duckdb_instance_sharing.ts`,
+`duckdb_lockdown.ts`, `duckdb_old_sql_forms.ts`, `duckdb_schema_names.ts`,
+`duckdb_session_setup.ts`, `duckdb_star_pattern.ts` and
+`duckdb_type_names.ts`.
 
 Other files are imported from outside only on allowlisted edges.
 
@@ -30,6 +32,13 @@ Other files are imported from outside only on allowlisted edges.
   `connections/` and `connections/types/`, `admin/`, `extracts/`,
   `logs/`, `materialization/run/`, `materialization/serve/collation/` and
   `boot/`.
+- [`duckdb_old_sql_forms.ts`](./duckdb_old_sql_forms.ts): `duckDBOldForms`,
+  where SQL uses a form that DuckDB 2 reads as 1.5 did only under Publisher's
+  options. Used by `model/` for its warnings.
+- [`duckdb_star_pattern.ts`](./duckdb_star_pattern.ts): `fewerColumnsNote`
+  and `unnamedColumnNote`, what a load error adds for SQL that picks columns
+  by a pattern or leaves an expression unnamed. Used by `model/` and
+  `inputs/`.
 - [`duckdb_session_setup.ts`](./duckdb_session_setup.ts):
   `applySessionResourceLimits`, `applyExtensionSessionSettings`,
   `installAndLoadExtension`, `escapeSQL`, `runSQLRows`. Used by
@@ -40,6 +49,15 @@ Other files are imported from outside only on allowlisted edges.
   `retireDuckDBFile`, `canonicalDuckDBFile`. Used by `connections/`,
   `package/`, `environment/`, `server_root/`, `materialization/run/` and
   `boot/`.
+- [`duckdb_type_names.ts`](./duckdb_type_names.ts): `renamedTypes`,
+  `renamedColumnsOf`, the column types DuckDB 2.0 names otherwise than 1.x.
+  Used by `inputs/`.
+- [`duckdb_schema_names.ts`](./duckdb_schema_names.ts):
+  `installDuckDBTypeNames`, a schema read's types as 1.x named them. Used by
+  `connections/`.
+- [`duckdb_file_names.ts`](./duckdb_file_names.ts): `namesFile`,
+  `isTableHandle`, `hasUrlScheme`. Used by `extracts/`, `inputs/` and
+  `materialization/run/`.
 - Also imported from outside (directories, production code):
    - `single_select.ts` (`assertSingleSelect`): `admin/`, `connections/`,
      `controller/`, `extracts/`, `materialization/run/`.
@@ -77,8 +95,9 @@ Other files are imported from outside only on allowlisted edges.
   one storage destination's instance, so reads over it run side by side.
 - **Memory**: each instance's `memory_limit` cap
   ([`duckdb_instance_caps.ts`](./duckdb_instance_caps.ts)), their sum against
-  the ceiling (`DuckDBMemoryCommitment`, `DuckDBMemoryOvercommit`), and the
-  buffer manager's own reading (`DuckDBMemorySnapshot`).
+  the ceiling (`DuckDBMemoryCommitment`, `DuckDBMemoryOvercommit`), the
+  buffer manager's own reading (`DuckDBMemorySnapshot`), and the allocator's
+  flush while queries run (`startPeriodicDuckDBFlush`).
 - **Statement timing** and **storage read** (`StatementTiming`,
   `StorageRead`): where a metered statement's time went, and the bytes, files
   and row groups a query read from a destination, for the
@@ -90,7 +109,7 @@ Other files are imported from outside only on allowlisted edges.
 
 | Group                | Files                                                                                                                                                                                                                                  |
 | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Instances            | [`duckdb_instance_sharing.ts`](./duckdb_instance_sharing.ts), [`duckdb_hard_close.ts`](./duckdb_hard_close.ts), [`duckdb_open_transaction.ts`](./duckdb_open_transaction.ts)                                                           |
+| Instances            | [`duckdb_instance_sharing.ts`](./duckdb_instance_sharing.ts), [`duckdb_hard_close.ts`](./duckdb_hard_close.ts)                                                                                                                         |
 | Security             | [`duckdb_lockdown.ts`](./duckdb_lockdown.ts), [`duckdb_introspection.ts`](./duckdb_introspection.ts) (names caller SQL may not use), [`single_select.ts`](./single_select.ts)                                                          |
 | Sessions             | [`duckdb_session_setup.ts`](./duckdb_session_setup.ts), [`duckdb_statement_gate.ts`](./duckdb_statement_gate.ts), [`duckdb_spill.ts`](./duckdb_spill.ts), [`statement_timing.ts`](./statement_timing.ts)                               |
 | Storage destinations | [`destination_session_pool.ts`](./destination_session_pool.ts), [`destination_sessions.ts`](./destination_sessions.ts), [`storage_read.ts`](./storage_read.ts), [`ducklake_catalog_unavailable.ts`](./ducklake_catalog_unavailable.ts) |

@@ -157,6 +157,7 @@ describe("rollup-not-built", () => {
       expect(warning).toEqual({
          code: "rollup-not-built",
          reason: "connection_cannot_hold_table",
+         neverLive: false,
          severity: "warn",
          model: "m.malloy",
          subject: "orders",
@@ -186,6 +187,7 @@ describe("rollup-not-built", () => {
             ...expected,
             code: "persist-not-built",
             reason: "connection_cannot_hold_table",
+            neverLive: false,
          },
       ]);
    });

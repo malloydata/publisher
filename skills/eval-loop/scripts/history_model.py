@@ -313,13 +313,13 @@ import "boxes.malloy"
 
 // Every stored table as stored: the record file's own source for it, one source a table, exported under
 // stored_<table> (record_schema.stored_source). A reader that rebuilds state in Python from rows reads these and no
-// derived source: a resume from another machine (R begin --resume W --print-queries) and pull_set.py.
+// derived source: pull_set.py, for a set and for a run resumed on another machine.
 import {{
 {stored}
 }} from "record.malloy"
 
 // What a resume reads of a stored table that also holds a golden's content: the named columns, each row as
-// stored (record_schema.RESUME_COLUMNS). The rows of a resume's queries land in a folder the conductor's session
+// stored (record_schema.RESUME_COLUMNS). The rows a resume reads land in a folder the conductor's session
 // reads, so they never hold a golden's value, query or rows.
 {resume}
 

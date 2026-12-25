@@ -66,7 +66,10 @@ import {
    sqlEmbedReads,
 } from "./sql_embed_reads";
 import { createEventLoopYielder } from "../../core/event_loop_yield";
-import { type ModelConnectionInput } from "../../model/model_runtime";
+import {
+   makeHydrationRuntime,
+   type ModelConnectionInput,
+} from "../../model/model_runtime";
 import { servedCopyConfig } from "./served_copy_config";
 import { packageFiles } from "../text/package_files";
 import { cutZonesOf, oneZone } from "./cut_zones";
@@ -80,7 +83,7 @@ import {
    readPreparedQuery,
    resolveStructRefSource,
 } from "../../model/ir/prepared_query";
-import { joinedDefinitionOf } from "../../model/ir/source_graph";
+import { joinedDefinitionOf, parametersOf } from "../../model/ir/source_graph";
 import { buildVirtualMap, optsOutOfPersist } from "./bindings";
 import {
    type Binding,
@@ -149,6 +152,7 @@ import {
    readsRerootedTables,
    readZonesOf,
    stageReadsOf,
+   checkArguments,
    tablesReached,
    recordJoinsRead,
    ZONED_TRUNCATION_REASON,
@@ -347,6 +351,12 @@ interface ServedCopyHost {
       /** The pass's `virtualMap`, which a `.sql()` source's `%{}` reads. */
       virtualMap: VirtualMap;
    }): Promise<Awaited<ReturnType<CopyLoad>> | undefined>;
+   /**
+    * `config` with each schema read a published version's input contract
+    * holds answered from it, for a pass compiled inline; undefined when the
+    * model has no contract. The compiled model runs over `config` itself.
+    */
+   contractConfig?(config: MalloyConfig): MalloyConfig | undefined;
 }
 
 /** How many declined queries one compiled copy remembers before starting over. */
@@ -872,7 +882,8 @@ export class ServedCopyServe {
     *
     * The checks run in a fixed order, and the first that declines names the
     * decline code: a gate the copy cannot graft, an opted-out source, a query
-    * that reads no re-rooted table, the source's zone, the result's shape, a
+    * that reads no re-rooted table, a stored source read with other arguments
+    * than its defaults, the source's zone, the result's shape, a
     * pair table's block, an aggregate over a record join, a pair table, the
     * query's time zone, a zoned column.
     */
@@ -887,6 +898,7 @@ export class ServedCopyServe {
       await this.checkSourceDeclines(attempt, "chain");
       const { compiledSql, tablesRead } = await readsRerootedTables(attempt);
       const reached = await tablesReached(attempt, tablesRead);
+      await checkArguments(attempt, reached);
       await checkGateColumnsKept(attempt, reached);
       await this.checkSourceDeclines(attempt, "zone");
       await this.checkResultShape(attempt, tablesRead);
@@ -2213,7 +2225,12 @@ export class ServedCopyServe {
       // source: its handle must resolve at compile time too.
       const virtualMap = buildVirtualMap(rerooted);
       const modelPath = this.host.modelPath();
-      const compiler = packageFiles(packagePath, modelPath, config);
+      const answering = this.host.contractConfig?.(config);
+      const compiler = packageFiles(
+         packagePath,
+         modelPath,
+         answering ?? config,
+      );
       return async (files) => {
          const offThread = compileStarted("served");
          let elsewhere: Awaited<ReturnType<CopyLoad>> | undefined;
@@ -2240,9 +2257,20 @@ export class ServedCopyServe {
             });
             const model = await materializer.getModel();
             inline("inline", "compiled");
+            const def = modelDefOf(model as Parameters<typeof modelDefOf>[0]);
+            // Queries run on the copy's own connections, as after a compile
+            // on the load worker.
+            if (answering) {
+               const own = makeHydrationRuntime(packagePath, config);
+               return {
+                  materializer: own._loadModelFromModelDef(def as ModelDef),
+                  def,
+                  runtime: own,
+               };
+            }
             return {
                materializer,
-               def: modelDefOf(model as Parameters<typeof modelDefOf>[0]),
+               def,
                runtime: runtime as unknown as GraftRuntime,
             };
          } catch (err) {
@@ -2525,6 +2553,19 @@ export class ServedCopyServe {
                c.reroot.sourceID,
                chainZoneOf(SourceMap.of(modelDef), c.reroot.authorDef),
             ]),
+         ),
+         parameterized: new Map(
+            candidates
+               .filter(
+                  (c) => Object.keys(parametersOf(c.reroot.authorDef)).length,
+               )
+               .map((c) => [
+                  c.binding.tablePath,
+                  {
+                     sourceID: c.reroot.sourceID,
+                     authorDef: c.reroot.authorDef,
+                  },
+               ]),
          ),
          // An inlined join's columns are the joined source's fields as the
          // build computed them, in its time zone, and a pair table's child

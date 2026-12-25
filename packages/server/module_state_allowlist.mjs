@@ -63,7 +63,6 @@ export const MODULE_STATE_ALLOWLIST = {
    "service/duckdb/duckdb_hard_close.ts -> failedDisconnects": "SD-P8",
    "service/duckdb/duckdb_hard_close.ts -> handleInstance": "SD-P8",
    "service/duckdb/duckdb_hard_close.ts -> inFlight": "SD-P8",
-   "service/duckdb/duckdb_hard_close.ts -> invalidationOff": "SD-P8",
    "service/duckdb/duckdb_hard_close.ts -> lastDetachedHandle": "SD-P8",
    "service/duckdb/duckdb_hard_close.ts -> liveStreams": "SD-P8",
    "service/duckdb/duckdb_hard_close.ts -> onDrained": "SD-P8",
@@ -155,7 +154,7 @@ export const MODULE_STATE_ALLOWLIST = {
    "service/model/ir/source_graph.ts -> renamedSignatures": "SD-P8",
    "service/model/ir/source_graph.ts -> sourcesMemo": "SD-P8",
    "service/package/join_bypass.ts -> gatesMemo": "SD-P8",
-   "service/package/load/package_load_pool.ts -> cachedCheckLogged": "SD-P8",
+   "service/package/load/check_reads.ts -> cachedCheckLogged": "SD-P8",
    "service/package/load/package_load_pool.ts -> connectionGenerations":
       "SD-P8",
    "service/package/load/package_load_pool.ts -> pendingExtractAdoptions":

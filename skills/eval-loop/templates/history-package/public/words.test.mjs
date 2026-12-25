@@ -882,6 +882,16 @@ test('each page leads with one plain sentence of at most about 25 words', async 
     assert.equal(t.split(/(?<=[.!?]) /).length, 1, `one sentence: ${t}`)
   }
 })
+test('an option with no forecast gain says why, for the workload and for one query', async () => {
+  const { noForecastGain } = await import('./words.js')
+  assert.match(noForecastGain({ covered: 2, faster_queries: null }), /is not known/)
+  assert.match(noForecastGain({ covered: 2, faster_queries: 0 }), /any query faster/)
+  assert.equal(noForecastGain({ covered: 2, faster_queries: 1 }), null)
+  // One query's row holds its own forecast and no faster_queries. A saving inside the noise band is no gain.
+  assert.match(noForecastGain({ covered: true, before_ms: 1000, predicted_ms: null }), /is not known/)
+  assert.match(noForecastGain({ covered: true, before_ms: 1000, predicted_ms: 900 }), /this query faster/)
+  assert.equal(noForecastGain({ covered: true, before_ms: 1000, predicted_ms: 100 }), null)
+})
 test('a recording says so, dated from its runs; a live install says nothing', async () => {
   const { recordingLine } = await import('./words.js')
   assert.equal(recordingLine(['2026-12-09T07:24:12.000Z', '2026-12-09T19:13:28.000Z']), 'This is a recording of runs on Dec 9; nothing here runs live.')
@@ -2800,6 +2810,7 @@ test("a change's status, reason, kind and stop are said from its stored codes, i
   assert.equal(dropped.stop_reason_label, null)
   assert.equal(candidateWords({ status: 'kept', kind: 'latency', confirm_run_id: 'r1', undecided: false }).status_label, RULES_FILE.kept_replayed)
   assert.equal(candidateWords({ status: 'kept', kind: 'latency', undecided: false }).status_label, RULES_FILE.status_words.kept)
+  assert.match(candidateWords({ status: 'undecided', reason: 'needs_approval', kind: 'latency', undecided: false }).status_label, /^waiting for a person: every rule held/)
   const stopped = candidateWords({ status: 'open', kind: 'quality', undecided: true, stop_reason: 'check_invalid' })
   assert.equal(stopped.status_label, 'stopped before it was decided')
   assert.equal(stopped.stop_reason_label, RULES_FILE.stop_reasons.check_invalid)

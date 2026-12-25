@@ -96,9 +96,10 @@ describe("get_context listings are alphabetical, ignoring case", () => {
             })) as never,
          getEnvironment: async () =>
             ({
-               listPackages: async () => [{ name: "a" }, { name: "b" }],
-               getFailedPackages: () => new Map(),
-               getStaleCompileErrors: () => new Map(),
+               packageRecords: async () => [
+                  { entry: { name: "a" }, neverPublished: false },
+                  { entry: { name: "b" }, neverPublished: false },
+               ],
             }) as never,
       });
       const payload = await payloadOf(handlerOver(store), {});
@@ -115,12 +116,10 @@ describe("get_context listings are alphabetical, ignoring case", () => {
          listEnvironments: async () => [{ name: "prod" }] as never,
          getEnvironment: async () =>
             ({
-               listPackages: async () =>
+               packageRecords: async () =>
                   ["sales", "Zebra", "apps", "Sales", "Finance"].map(
-                     (name) => ({ name }),
+                     (name) => ({ entry: { name }, neverPublished: false }),
                   ),
-               getFailedPackages: () => new Map(),
-               getStaleCompileErrors: () => new Map(),
             }) as never,
       });
       const payload = await payloadOf(handlerOver(store), {

@@ -68,6 +68,16 @@ async function load(inputs?: PackageLoadInputs): Promise<Package> {
    return pkg;
 }
 
+/** Check `pkg`'s inputs as its environment does after a load or a bind. */
+async function check(pkg: Package): Promise<void> {
+   pkg.applyInputCheck(
+      await pkg.readInputCheck(),
+      new Date(),
+      "load",
+      "recheck",
+   );
+}
+
 function run(pkg: Package, query: string, roles: string[] = ["admin"]) {
    return pkg.getModel("shop.malloy")!.runQuery(unrecordedAudit(), {
       query,
@@ -256,27 +266,28 @@ describe("what a refused version reports", () => {
    it("keeps the finding that explains a refusal an unfinished check carried over", async () => {
       setInputCheckModeForTests("enforce");
       await writeOrders(false);
-      const refused = await load({ contract });
-      const previous = refused.getInputVerdicts()!;
-      const carried = [...previous.values()].find(
+      const next = await load({ contract });
+      const carried = [...next.getInputVerdicts()!.values()].find(
          (v) => v.verdict === "refused",
       )!;
       const explains = carried.findings[0];
       // The next check could not finish for that input.
-      const next = await load({ contract });
-      const internals = next as unknown as {
-         inputFindings: unknown[];
-         applyInputVerdicts(p: unknown, at: Date): void;
-      };
-      internals.inputFindings = [
+      const { id: _id, detectedAt: _at, phase: _phase, ...draft } = explains;
+      const unfinished = await next.readInputCheck();
+      next.applyInputCheck(
          {
-            ...explains,
-            id: "incomplete",
-            code: "load-check-incomplete",
-            severity: "warn",
+            ...unfinished,
+            inputs: {
+               findings: [
+                  { ...draft, code: "load-check-incomplete", severity: "warn" },
+               ],
+               checked: unfinished.inputs!.checked,
+            },
          },
-      ];
-      internals.applyInputVerdicts(previous, new Date());
+         new Date(),
+         "load",
+         "recheck",
+      );
       expect(next.refusedInputCount()).toBe(1);
       const ids = next.getInputFindings().map((f) => f.id);
       expect(ids).toContain(explains.id);
@@ -294,6 +305,7 @@ describe("what a refused version reports", () => {
       expect(pkg.refusedInputCount()).toBe(0);
       await writeOrders(false);
       await pkg.reloadAllModels({});
+      await check(pkg);
       // Compiled from the contract, not the live table: the file still
       // compiles, and the drifted input is refused.
       expect(pkg.refusedInputCount()).toBe(1);
@@ -312,6 +324,7 @@ describe("what a refused version reports", () => {
       expect(captured.capturedInputContract()).toBe(true);
       await writeOrders(false);
       await captured.reloadAllModels({});
+      await check(captured);
       expect(captured.refusedInputCount()).toBe(1);
       const error = await run(
          captured,
@@ -385,6 +398,7 @@ source: orders is duckdb.table('data/orders.parquet')
             `COPY (SELECT 1 AS id) TO '${file}' (FORMAT PARQUET)`,
          );
          await requeried.reloadAllModels({});
+         await check(requeried);
          const nothing = requeried
             .getInputFindings()
             .find((f) => f.code === "load-nothing-servable");
@@ -396,15 +410,23 @@ source: orders is duckdb.table('data/orders.parquet')
 });
 
 describe("observe mode", () => {
-   it("refuses nothing, and compiles live as before refusal shipped", async () => {
+   it("reports the drift and refuses nothing: the version compiles from its contract", async () => {
       setInputCheckModeForTests("observe");
       await writeOrders(false);
-      // Live, the file no longer compiles (revenue reads the dropped
-      // column): today's compile error fails the load, never a refusal.
-      const outcome = await load({ contract }).catch((e: unknown) => e);
+      const pkg = await load({ contract });
+      expect(pkg.getInputFindings().map((f) => f.code)).toContain(
+         "load-type-field-missing",
+      );
+      expect(pkg.refusedInputCount()).toBe(0);
+      expect(pkg.refusedSources()).toEqual([]);
+      // Reading the dropped column fails as the database fails it, never as
+      // a refusal.
+      const outcome = await run(
+         pkg,
+         "run: orders -> { aggregate: x is sum(amount) }",
+      ).catch((e: unknown) => e);
       expect(outcome).toBeInstanceOf(Error);
       expect(outcome).not.toBeInstanceOf(SourceRefusedError);
-      expect(String((outcome as Error).message)).toContain("amount");
    });
 });
 

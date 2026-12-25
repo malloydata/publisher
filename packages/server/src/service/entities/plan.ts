@@ -19,6 +19,8 @@
  * resolves the plan, once per file it serves.
  */
 
+import "../core/native_type_names";
+import "../core/annotations/tag_copies";
 import { compileFactsNow } from "../model/compile_facts";
 import { pathToFileURL } from "node:url";
 import {
