@@ -12,15 +12,16 @@
  * which runs nothing.
  *
  * {@link readInputs} then says of each input whether it was read, is gone,
- * cannot be listed, or could not be read this time. "Gone" also means "closed to this login", and
- * is believed only when a second read, a few seconds later, says so too.
+ * cannot be listed, or could not be read this time. "Gone" is the database's
+ * own answer that it does not exist, and is believed only when a second read,
+ * a few seconds later, says so too.
  */
 
 import type { Connection } from "@malloydata/malloy";
 import { databaseBusyMarker } from "../../errors";
 import { redactSecrets } from "../../redaction";
 import { readTableColumns } from "../materialization";
-import { isGoneOrClosed } from "../../relation_errors";
+import { isGone } from "../../relation_errors";
 import { isTransientDatabaseMessage } from "../../transient_database_errors";
 import {
    type UpstreamSchemaReading,
@@ -37,7 +38,8 @@ import type { ObservedColumn } from "./judge";
 type OutputTypes =
    | { columns: ObservedColumn[] }
    | { unsupported: true }
-   | { failed: string };
+   /** `unopened`: the connection itself did not open, so nothing was asked. */
+   | { failed: string; unopened?: true };
 
 /** Describes a SELECT and runs nothing. */
 type DescribeOutput = (
@@ -58,8 +60,14 @@ export function nativeTypes(
    describe: DescribeOutput,
 ): NativeTypes {
    const output = async (name: string, sql: string): Promise<OutputTypes> => {
+      let opened: Connection;
       try {
-         return await describe(await connection(name), sql);
+         opened = await connection(name);
+      } catch (error) {
+         return { failed: messageOf(error), unopened: true };
+      }
+      try {
+         return await describe(opened, sql);
       } catch (error) {
          return { failed: messageOf(error) };
       }
@@ -83,7 +91,12 @@ export function nativeTypes(
          `SELECT * FROM ${table.table}`,
       );
       if ("failed" in read) {
-         return { unread: "catalog_query_failed", detail: read.failed };
+         return {
+            unread: read.unopened
+               ? "connection_failed"
+               : "catalog_query_failed",
+            detail: read.failed,
+         };
       }
       if ("unsupported" in read) return { unread: "unparseable" };
       return {
@@ -154,7 +167,7 @@ export interface InputName {
 /** What one read, or two, found of an input. */
 type Reading =
    | { columns: ObservedColumn[] }
-   /** Gone, or closed to this login. */
+   /** The database says that it does not exist, as some say of one closed to this login. */
    | { gone: true; detail?: string }
    /**
     * Its database does not list its columns, and reading again changes
@@ -231,13 +244,15 @@ export function tableReading(read: UpstreamSchemaReading | undefined): Reading {
 function outputReading(read: OutputTypes): Reading {
    if ("columns" in read) return { columns: read.columns };
    if ("unsupported" in read) return { notRechecked: true };
-   return failedReading(read.failed, "sql");
+   return read.unopened
+      ? { notFinished: redactSecrets(read.failed) }
+      : failedReading(read.failed, "sql");
 }
 
 function failedReading(why: string, kind: InputName["kind"]): Reading {
    const forNow =
       databaseBusyMarker(why) !== undefined || isTransientDatabaseMessage(why);
-   return !forNow && isGoneOrClosed(why, kind)
+   return !forNow && isGone(why, kind)
       ? { gone: true, detail: redactSecrets(why) }
       : { notFinished: redactSecrets(why) };
 }

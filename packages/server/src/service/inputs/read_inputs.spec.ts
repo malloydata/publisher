@@ -232,7 +232,10 @@ describe("nativeTypes", () => {
 
    it("says why a connection that does not open read nothing, with no secret", async () => {
       const types = nativeTypes(async () => {
-         throw new Error("no answer from postgres://u:hunter2@h/d");
+         // Words that would say "gone" of a file that a statement reads.
+         throw new Error(
+            'no answer from postgres://u:hunter2@h/d: Cannot open file "w.duckdb": No such file or directory',
+         );
       }, describeDuckdb);
       const read = await readInputs(types, [ORDERS, TEXT], 0);
       expect(read.map((r) => Object.keys(r))).toEqual([

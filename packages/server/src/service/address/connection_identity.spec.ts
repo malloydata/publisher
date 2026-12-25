@@ -185,7 +185,7 @@ describe("connectionIdentity", () => {
          "4df2b69257ca90037628ec37b440d2adb7a50d6f1036fd3734228d26e3ef1066",
       );
       expect(lasting(LAKE, [LAKE])).toBe(
-         "9769720107658b572ef0b12f34de9dd2989535534136675fbeb198b35dbed977",
+         "6a99e1acb7e569c8dc989d221659cb8d1841d4b93a4bedcf8dee0dbc7c42d12d",
       );
    });
 
@@ -308,6 +308,8 @@ describe("sameDestination", () => {
       for (const [path, value] of [
          [files, "s3://lake/other"],
          [files, undefined],
+         ["ducklakeConnection.storage.s3Connection.endpoint", "minio:9000"],
+         ["ducklakeConnection.storage.azureConnection", { accountName: "a" }],
          [`${catalog}.postgresConnection.databaseName`, "other"],
          [`${catalog}.metadataSchema`, "other"],
          ["ducklakeConnection.destinationSchema", "other"],

@@ -147,13 +147,11 @@ export function isContainerGone(err: unknown): boolean {
 }
 
 /**
- * Whether a failed read says that what it names is gone, or closed to this
- * login: a table, or the schema or database that holds it, not there, or a
- * right to it denied. Some databases answer all of these alike, so they are
- * one answer. False where the failure is of the connection as a whole (a
- * login refused or expired, no right to run a statement or to use a
- * warehouse), of the server for now, or not understood: nothing is then known
- * of the table.
+ * Whether a failed read is the database's own answer that what it names does
+ * not exist: a table, or the schema or database that holds it. Some databases
+ * say so of a table that the login may not see, too. A right denied is not
+ * that answer, nor is a login refused, a failure of the server for now, or
+ * anything not understood: nothing is then known of the table.
  *
  * For a `sql` text it is also true where the text itself no longer holds: a
  * column it uses is gone or has another type.
@@ -161,16 +159,14 @@ export function isContainerGone(err: unknown): boolean {
  * One such answer proves little, since a table that is being replaced reads
  * as gone for a moment: ask again before believing it (`readInputs`).
  */
-export function isGoneOrClosed(
-   message: string,
-   read: "table" | "sql",
-): boolean {
-   if (isConnectionLevelFailure(message)) return false;
-   if (NOT_THE_OBJECT.some((re) => re.test(message))) return false;
+export function isGone(message: string, read: "table" | "sql"): boolean {
+   if (isConnectionLevelFailure(message) || isNotOfTheObject(message)) {
+      return false;
+   }
+   if (PERMISSION_DENIED.test(message)) return false;
    return (
       isTableAbsent(message) ||
       isContainerGone(message) ||
-      PERMISSION_DENIED.test(message) ||
       /does not exist or not authorized/i.test(message) ||
       (read === "sql" &&
          (isMissingRelation(message) ||
@@ -187,8 +183,9 @@ export function isGoneOrClosed(
  */
 export function isAccessDenied(err: unknown): boolean {
    const message = errMessage(err);
-   if (isConnectionLevelFailure(message)) return false;
-   if (NOT_THE_OBJECT.some((re) => re.test(message))) return false;
+   if (isConnectionLevelFailure(message) || isNotOfTheObject(message)) {
+      return false;
+   }
    const e = err as {
       code?: unknown;
       sqlState?: unknown;
@@ -210,11 +207,30 @@ export function isAccessDenied(err: unknown): boolean {
    return PERMISSION_DENIED.test(message);
 }
 
-/** A right the login lacks to run anything, and a dataset asked for in the wrong place. */
+/**
+ * Whether `message` is of something a statement needs besides what it reads:
+ * the right to act as another account or to run any statement, the compute,
+ * or the location a job runs in.
+ */
+function isNotOfTheObject(message: string): boolean {
+   return (
+      NOT_THE_OBJECT.some((re) => re.test(message)) ||
+      // Outside a name: a schema may be called `warehouse`.
+      /\bwarehouse\b/i.test(withoutRelationNames(message))
+   );
+}
+
 const NOT_THE_OBJECT: readonly RegExp[] = [
+   // BigQuery: running a job, impersonating an account, another location.
    /\bbigquery\.jobs\./i,
-   /\bon warehouse\b/i,
+   /\biam\.serviceAccounts\./i,
    /\bnot found in location\b/i,
+   // Google's own and Trino's.
+   /\bimpersonate\b/i,
+   /\bcannot become user\b/i,
+   /\bCannot execute query\b/i,
+   // Snowflake, of a warehouse among others.
+   /\bObject does not exist, or operation cannot be performed\b/i,
 ];
 
 /** Failures that say nothing of one table, whatever else they say. */

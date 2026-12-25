@@ -9,7 +9,7 @@ import {
    isDuckDBRelationMissing,
    isMissingRelation,
    isAccessDenied,
-   isGoneOrClosed,
+   isGone,
    isTableAbsent,
    isTypeRejection,
    startsInputRecheck,
@@ -417,27 +417,34 @@ describe("isDuckDBCatalogMissing", () => {
    });
 });
 
-describe("isGoneOrClosed", () => {
-   it("is true for an object missing or denied, in each database's words", () => {
+describe("isGone", () => {
+   it("is true for an object that does not exist, in each database's words", () => {
       for (const message of [
          "Catalog Error: Table with name orders does not exist!",
          "Not found: Table p:d.t",
          "Not found: Dataset p:d",
-         "Access Denied: Table p:d.t: User does not have permission to query table p:d.t",
          "SQL compilation error: Object 'D.S.T' does not exist or not authorized.",
-         "permission denied for schema sales",
          'schema "sales" does not exist',
          "[TABLE_OR_VIEW_NOT_FOUND] The table or view cannot be found",
          "Table 'db.t' doesn't exist",
+         "Table 'warehouse.t' doesn't exist",
       ]) {
-         expect(`${message}: ${isGoneOrClosed(message, "table")}`).toBe(
+         expect(`${message}: ${isGone(message, "table")}`).toBe(
             `${message}: true`,
          );
       }
    });
 
-   it("is false for the connection, the login and what it does not know", () => {
+   it("is false for the connection, the login, a right denied and what it does not know", () => {
       for (const message of [
+         "Access Denied: Table p:d.t: User does not have permission to query table p:d.t, or perhaps it does not exist.",
+         "permission denied for schema sales",
+         "PERMISSION_DENIED: unable to impersonate: Permission 'iam.serviceAccounts.getAccessToken' denied on resource (or it may not exist).",
+         "Access Denied: Cannot execute query",
+         "Access Denied: User a cannot impersonate user b",
+         "HTTP Error: HTTP GET error on 's3://b/x.parquet' (HTTP 403 Access Denied)",
+         "Object does not exist, or operation cannot be performed.",
+         "The SQL warehouse 12ab does not exist",
          'password authentication failed for user "u"',
          "Access denied for user 'u'@'h' (using password: YES)",
          'permission denied for database "d"',
@@ -449,7 +456,7 @@ describe("isGoneOrClosed", () => {
          "ECONNREFUSED",
       ]) {
          for (const read of ["table", "sql"] as const) {
-            expect(`${message}: ${isGoneOrClosed(message, read)}`).toBe(
+            expect(`${message}: ${isGone(message, read)}`).toBe(
                `${message}: false`,
             );
          }
@@ -496,6 +503,11 @@ describe("isAccessDenied", () => {
    it("is false for the login, and for the right to run a statement", () => {
       for (const err of [
          error("Access denied for user 'u'@'h' (using password: YES)"),
+         error(
+            "PERMISSION_DENIED: unable to impersonate: Permission 'iam.serviceAccounts.getAccessToken' denied on resource (or it may not exist).",
+         ),
+         error("Access Denied: Cannot execute query"),
+         error("Access Denied: User a cannot impersonate user b"),
          error("User does not have bigquery.jobs.create permission", {
             code: 403,
             errors: [{ reason: "accessDenied" }],

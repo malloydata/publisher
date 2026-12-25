@@ -17,7 +17,12 @@
  * Some settings do not tell where they point (`storedIdentity` then has only
  * the driver's digest) or who logs in (only a secret does). Such a connection
  * is told apart from an edited one by all of its settings, in this process
- * alone: that identity is never stored.
+ * alone: that identity is never stored, and never logged, since it covers the
+ * secrets.
+ *
+ * A login that the server's own environment gives (Google's default
+ * credentials, an S3 provider chain, a `PGUSER`) is in no setting. Another one
+ * after a restart is not seen here, only by the next check.
  *
  * Also here, as the identity reads it: which settings make a storage
  * destination the same one ({@link destinationPlace}).
@@ -125,9 +130,19 @@ function holdsLoginSecret(value: unknown): boolean {
    );
 }
 
+interface Files {
+   bucketUrl?: string;
+   s3Connection?: { endpoint?: string };
+   azureConnection?: { accountName?: string };
+}
+
 /** Where a storage destination's tables are. Two with equal places are the same destination. */
 interface DestinationPlace {
-   filesPath?: string;
+   /**
+    * Its files path, with what says whose that path is: a custom S3 endpoint,
+    * an Azure account. Absent where the settings name none of them.
+    */
+   files?: Files;
    /** The catalog's database, and the schema in it that holds the catalog. */
    database?: string;
    metadataSchema: string;
@@ -148,7 +163,7 @@ export function destinationPlace(
    destination: ApiConnection,
 ): DestinationPlace | undefined {
    type Lake = {
-      storage?: { bucketUrl?: string };
+      storage?: Files;
       catalog?: {
          postgresConnection?: {
             host?: string;
@@ -163,14 +178,13 @@ export function destinationPlace(
    )?.ducklakeConnection as Lake | undefined;
    if (lake === undefined) return undefined;
    const catalog = lake.catalog?.postgresConnection;
-   const filesPath = lake.storage?.bucketUrl;
    return {
-      filesPath,
+      files: lake.storage,
       database: catalog?.databaseName,
       metadataSchema: lake.catalog?.metadataSchema ?? "public",
       destinationSchema:
          destination.ducklakeConnection?.destinationSchema?.trim() || "main",
-      ...(filesPath === undefined
+      ...(lake.storage?.bucketUrl === undefined
          ? { server: { host: catalog?.host, port: catalog?.port } }
          : {}),
    };
