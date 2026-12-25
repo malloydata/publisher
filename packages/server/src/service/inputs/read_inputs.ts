@@ -5,7 +5,7 @@
  * The Reader's read of many inputs, outside any compile: each table's columns
  * and each `.sql()` output's, with their types as the database writes them.
  *
- * A check and a capture read through the same {@link NativeTypes}, so both get
+ * A check and a capture read through the same {@link nativeTypes}, so both get
  * the same words for one type. It asks each database's catalog, one statement
  * for as many tables as the dialect allows; a relation that no catalog lists
  * under its own name (a file DuckDB reads, a BigQuery wildcard) is described,
@@ -25,21 +25,12 @@ import { isGone } from "../../relation_errors";
 import { isTransientDatabaseMessage } from "../../transient_database_errors";
 import {
    type UpstreamSchemaReading,
-   type UpstreamSchemaReadings,
    type UpstreamTable,
    upstreamTableKey,
 } from "../materialization/domain/upstream_schemas";
+import { isTableHandle } from "../duckdb/duckdb_file_names";
+import type { NativeTypeReader, OutputTypes } from "./capture";
 import type { ObservedColumn } from "./judge";
-
-/**
- * A SELECT's output as its database types it; `unsupported` where the
- * database has no describe that runs nothing; or why it failed this time.
- */
-type OutputTypes =
-   | { columns: ObservedColumn[] }
-   | { unsupported: true }
-   /** `unopened`: the connection itself did not open, so nothing was asked. */
-   | { failed: string; unopened?: true };
 
 /** Describes a SELECT and runs nothing. */
 type DescribeOutput = (
@@ -47,18 +38,11 @@ type DescribeOutput = (
    sql: string,
 ) => Promise<OutputTypes>;
 
-/** Reads the types of tables and of `.sql()` outputs, now: never an earlier reading. */
-export interface NativeTypes {
-   /** Each table's reading, by `upstreamTableKey`. */
-   tables(tables: readonly UpstreamTable[]): Promise<UpstreamSchemaReadings>;
-   output(connectionName: string, selectStr: string): Promise<OutputTypes>;
-}
-
 /** The types that `connection`'s databases give; it never throws for one input. */
 export function nativeTypes(
    connection: (name: string) => Promise<Connection>,
    describe: DescribeOutput,
-): NativeTypes {
+): NativeTypeReader {
    const output = async (name: string, sql: string): Promise<OutputTypes> => {
       let opened: Connection;
       try {
@@ -98,14 +82,13 @@ export function nativeTypes(
             detail: read.failed,
          };
       }
-      if ("unsupported" in read) return { unread: "unparseable" };
-      return {
-         // Malloy's driver gives a wildcard this column; `SELECT *` does not.
-         columns: wildcard
-            ? [...read.columns, { name: "_TABLE_SUFFIX", nativeType: "STRING" }]
-            : read.columns,
-         dialect,
-      };
+      if ("unsupported" in read) {
+         // Its catalog lists a table, and neither a file nor a wildcard.
+         return !wildcard && isTableHandle(table.table)
+            ? undefined
+            : { unread: "unparseable" };
+      }
+      return { columns: read.columns, dialect };
    };
    return {
       output,
@@ -185,7 +168,7 @@ const SECOND_READ_MS = 3_000;
 
 /** What each of `inputs` holds now, in their order. Compiles nothing. */
 export async function readInputs(
-   types: NativeTypes,
+   types: NativeTypeReader,
    inputs: readonly InputName[],
    secondReadMs = SECOND_READ_MS,
 ): Promise<Reading[]> {
@@ -202,7 +185,7 @@ export async function readInputs(
 }
 
 async function readOnce(
-   types: NativeTypes,
+   types: NativeTypeReader,
    inputs: readonly InputName[],
 ): Promise<Reading[]> {
    const tableOf = ({ connectionName, asked }: InputName): UpstreamTable => ({

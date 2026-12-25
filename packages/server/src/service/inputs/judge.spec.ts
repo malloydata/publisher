@@ -114,6 +114,37 @@ describe("judge", () => {
       });
    });
 
+   it("compares as text a type whose text is no type name", () => {
+      const nativeText = "ENUM('it''s', 'b')";
+      const mood = inputOf({ name: "mood", type: "string", nativeText });
+      const found = "ENUM('it''s', 'B')";
+      expect(judge(mood, seen({ mood: nativeText }), NOW)).toEqual(BOUND);
+      expect(judge(mood, seen({ mood: found }), NOW)).toEqual({
+         state: "broken",
+         finding: {
+            kind: "columns",
+            columns: [{ name: "mood", expected: nativeText, found }],
+         },
+      });
+   });
+
+   it("misses no column that Malloy adds to a BigQuery table", () => {
+      const added = ["_TABLE_SUFFIX", "_PARTITIONTIME", "_PARTITIONDATE"].map(
+         (name) => ({ name, type: "string" }),
+      );
+      const on = (dialect: string) =>
+         judge(
+            {
+               ...inputOf({ name: "id", type: "number" }, ...added),
+               schema: { dialect },
+            },
+            seen({ id: "INT64" }),
+            { ...NOW, dialect },
+         );
+      expect(on("standardsql")).toEqual(BOUND);
+      expect(on("duckdb").state).toBe("broken");
+   });
+
    it("compares Malloy's types where the contract has no native one", () => {
       const total = (numberKind: "integer" | "float") =>
          inputOf({ name: "total", type: "number", numberKind });

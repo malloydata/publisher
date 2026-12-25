@@ -62,7 +62,8 @@ interface NativeColumn {
 export type OutputTypes =
    | { columns: NativeColumn[] }
    | { unsupported: true }
-   | { failed: string };
+   /** `unopened`: the connection itself did not open, so nothing was asked. */
+   | { failed: string; unopened?: true };
 
 /** Reads the types that a schema for Malloy does not carry. */
 export interface NativeTypeReader {
@@ -272,7 +273,7 @@ function tableTypes(
    }
    return {
       reason:
-         !reading || isFailedRead(reading.unread)
+         !reading || (isFailedRead(reading.unread) && !reading.refused)
             ? "not_finished"
             : "columns_not_listable",
       ...(reading?.detail !== undefined ? { detail: reading.detail } : {}),

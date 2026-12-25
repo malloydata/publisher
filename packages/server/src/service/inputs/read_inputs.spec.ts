@@ -2,13 +2,15 @@
 // SPDX-License-Identifier: MIT
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import type { Connection } from "@malloydata/malloy";
+import { type Connection, Runtime } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { describeOutputTypes } from "../extracts/describe_extract";
 import { upstreamTableKey } from "../materialization/domain/upstream_schemas";
+import { Capture, type NativeTypeReader } from "./capture";
+import { judge } from "./judge";
 import {
    type InputName,
    nativeTypes,
-   type NativeTypes,
    readInputs,
    tableReading,
 } from "./read_inputs";
@@ -22,13 +24,13 @@ const TEXT: InputName = { ...ORDERS, kind: "sql", asked: "SELECT 1 AS one" };
 const COLUMNS = [{ name: "id", nativeType: "INTEGER" }];
 const ABSENT = "Catalog Error: Table with name orders does not exist!";
 
-type Tables = Awaited<ReturnType<NativeTypes["tables"]>>[string];
-type Output = Awaited<ReturnType<NativeTypes["output"]>>;
+type Tables = Awaited<ReturnType<NativeTypeReader["tables"]>>[string];
+type Output = Awaited<ReturnType<NativeTypeReader["output"]>>;
 
 /** Answers each read of `orders`, or of the text, with the next of `answers`. */
 function answering(answers: { tables?: Tables[]; output?: Output[] }) {
    const asked: number[] = [];
-   const types: NativeTypes = {
+   const types: NativeTypeReader = {
       tables: async (tables) => {
          if (tables.length > 0) asked.push(tables.length);
          return Object.fromEntries(
@@ -127,17 +129,6 @@ describe("readInputs", () => {
    });
 });
 
-/** DuckDB's own describe, as the extracts' describer sends it. */
-const describeDuckdb = async (connection: Connection, sql: string) => {
-   const { rows } = await connection.runSQL(`DESCRIBE ${sql}`);
-   return {
-      columns: rows.map((r) => ({
-         name: String(r.column_name),
-         nativeType: String(r.column_type),
-      })),
-   };
-};
-
 describe("nativeTypes", () => {
    let duckdb: DuckDBConnection;
    beforeAll(async () => {
@@ -149,7 +140,7 @@ describe("nativeTypes", () => {
    afterAll(() => duckdb.close());
 
    it("reads a table and a text that DuckDB describes, and finds one gone", async () => {
-      const types = nativeTypes(async () => duckdb, describeDuckdb);
+      const types = nativeTypes(async () => duckdb, describeOutputTypes);
       expect(
          await readInputs(
             types,
@@ -169,6 +160,71 @@ describe("nativeTypes", () => {
          },
          { columns: [{ name: "n", nativeType: "HUGEINT" }] },
          { gone: true, detail: expect.stringContaining("nothing") },
+      ]);
+   });
+
+   it("reads what a capture read, so the judge binds it", async () => {
+      await duckdb.runSQL(
+         `CREATE TABLE moods (id INTEGER, mood ENUM('it''s', 'b'), tags VARCHAR[])`,
+      );
+      const types = nativeTypes(async () => duckdb, describeOutputTypes);
+      const capture = new Capture(async () => duckdb);
+      const model = await new Runtime({
+         urlReader: { readURL: async () => "" },
+         connections: capture.source.connections,
+      })
+         .loadModel("source: moods is db.table('moods')")
+         .getModel();
+      const { inputs, missing } = await capture.finish(
+         [model._modelDef],
+         types,
+      );
+      expect(missing).toEqual([]);
+      const [input] = inputs;
+      expect(input.columns.map((c) => c.nativeType ?? c.nativeText)).toEqual([
+         "INTEGER",
+         "ENUM('it''s', 'b')",
+         "VARCHAR[]",
+      ]);
+      const state = async () => {
+         const [read] = await readInputs(
+            types,
+            [{ ...ORDERS, asked: input.handle }],
+            0,
+         );
+         const seen = {
+            connectionIdentity: "a",
+            readerVersion: 1,
+            checkedAt: new Date(0),
+            ...("columns" in read ? { columns: read.columns } : {}),
+         };
+         const now = { identity: "a", dialect: "duckdb", readerVersion: 1 };
+         return judge(input, seen, now).state;
+      };
+      expect(await state()).toBe("bound");
+      await duckdb.runSQL(
+         "ALTER TABLE moods ALTER mood TYPE ENUM('it''s', 'b', 'c')",
+      );
+      expect(await state()).toBe("broken");
+   });
+
+   it("asks the catalog for a table where nothing can be described, and not for a file", async () => {
+      const types = nativeTypes(
+         async () => duckdb,
+         async () => ({ unsupported: true }),
+      );
+      const read = await readInputs(
+         types,
+         ["orders", "nothing", "orders.csv"].map((asked) => ({
+            ...ORDERS,
+            asked,
+         })),
+         0,
+      );
+      expect(read.map((r) => Object.keys(r)[0])).toEqual([
+         "columns",
+         "gone",
+         "notListable",
       ]);
    });
 
@@ -207,7 +263,7 @@ describe("nativeTypes", () => {
       expect(read).toEqual([
          { columns: [id] },
          { columns: [id] },
-         { columns: [id, { name: "_TABLE_SUFFIX", nativeType: "STRING" }] },
+         { columns: [id] },
       ]);
       expect(sent).toHaveLength(1);
       expect(described).toEqual(["SELECT * FROM `p.d.events_*`"]);
@@ -223,7 +279,7 @@ describe("nativeTypes", () => {
          dialectName: "standardsql",
          runSQL: () => Promise.reject(denied),
       } as unknown as Connection;
-      const types = nativeTypes(async () => bigquery, describeDuckdb);
+      const types = nativeTypes(async () => bigquery, describeOutputTypes);
       const table = { ...ORDERS, connectionName: "bq", asked: "p.d.t" };
       expect(await readInputs(types, [table], 0)).toEqual([
          { notListable: denied.message },
@@ -236,7 +292,7 @@ describe("nativeTypes", () => {
          throw new Error(
             'no answer from postgres://u:hunter2@h/d: Cannot open file "w.duckdb": No such file or directory',
          );
-      }, describeDuckdb);
+      }, describeOutputTypes);
       const read = await readInputs(types, [ORDERS, TEXT], 0);
       expect(read.map((r) => Object.keys(r))).toEqual([
          ["notFinished"],

@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { InputObservationStore } from "../../storage/DatabaseInterface";
+import { describeOutputTypes } from "../extracts/describe_extract";
 import {
    disposeTempStorage,
    openTempStorage,
@@ -174,17 +175,7 @@ describe("InputObservations", () => {
          const own = new DuckDBConnection("duckdb", ":memory:");
          try {
             await own.runSQL(`CREATE OR REPLACE TABLE orders ${ddl}`);
-            const types = nativeTypes(
-               async () => own,
-               async (_, sql) => ({
-                  columns: (await own.runSQL(`DESCRIBE ${sql}`)).rows.map(
-                     (row) => ({
-                        name: String(row.column_name),
-                        nativeType: String(row.column_type),
-                     }),
-                  ),
-               }),
-            );
+            const types = nativeTypes(async () => own, describeOutputTypes);
             const [reading] = await readInputs(types, [table], 0);
             if (!("columns" in reading))
                throw new Error(JSON.stringify(reading));

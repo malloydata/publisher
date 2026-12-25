@@ -314,6 +314,12 @@ describe("a capture that is not whole", () => {
       expect(await reasons({ [key]: { unread: "timed_out" } })).toEqual([
          "not_finished",
       ]);
+      const failed = { unread: "catalog_query_failed" as const };
+      expect(await reasons({ [key]: failed })).toEqual(["not_finished"]);
+      // The catalog is closed to the login: a later read says the same.
+      expect(await reasons({ [key]: { ...failed, refused: true } })).toEqual(
+         notListable,
+      );
       expect(await reasons({})).toEqual(["not_finished"]);
    });
 

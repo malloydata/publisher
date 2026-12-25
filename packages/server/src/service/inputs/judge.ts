@@ -14,8 +14,13 @@
  */
 
 import { getDialect } from "@malloydata/malloy";
-import { diffColumns } from "../materialization/domain/column_diff";
-import type { ContractColumn, InputContract } from "./contract";
+import { diffColumns, namesOf } from "../materialization/domain/column_diff";
+import {
+   asDuckdb1Named,
+   type ContractColumn,
+   type InputContract,
+   isPseudoColumn,
+} from "./contract";
 import { nativeRelation } from "./native_relation";
 
 /** One column, with its type as the database writes it. */
@@ -90,12 +95,14 @@ export function judge(
    const diff = diffColumns(
       input.columns,
       seen.columns,
-      (want, got) => changeOf(want, got.nativeType, now.dialect),
+      (want, got) => changeOf(want, got.nativeType, now.dialect, input.handle),
       "unmatched",
    );
    const columns = diff.flatMap((d): BrokenColumn[] => {
       if (d.kind === "widened") return [];
       const { name } = d.captured;
+      // The table is there, and its own list of columns never has these.
+      if (d.kind === "gone" && isPseudoColumn(now.dialect, name)) return [];
       const expected = expectedType(d.captured);
       return d.kind === "gone"
          ? [{ name, expected }]
@@ -103,20 +110,28 @@ export function judge(
    });
    return columns.length > 0
       ? broken({ kind: "columns", columns })
-      : { state: "bound", widened: diff.map((d) => d.captured.name) };
+      : { state: "bound", widened: namesOf(diff, "widened") };
 }
 
 const broken = (finding: Finding): Verdict => ({ state: "broken", finding });
 
 const expectedType = (column: ContractColumn): string =>
-   column.nativeType ?? column.numberKind ?? column.type;
+   column.nativeType ?? column.nativeText ?? column.numberKind ?? column.type;
 
 /** How a column of native type `found` differs from `want`; undefined when it does not. */
 function changeOf(
    want: ContractColumn,
    found: string,
    dialect: string,
+   handle: string,
 ): "changed" | "widened" | undefined {
+   if (want.nativeText !== undefined) {
+      // It is no type name, so nothing says that two texts mean one type. The
+      // capture renamed it so.
+      return asDuckdb1Named(found, handle) === want.nativeText
+         ? undefined
+         : "changed";
+   }
    if (want.nativeType !== undefined) {
       const relation = nativeRelation(want.nativeType, found, dialect);
       return relation === "changed" || relation === "widened"
