@@ -24,6 +24,7 @@ import {
    optedOutBeyond,
    reachedSourceIDsOf,
    readsInATimeZone,
+   readsWithOtherArguments,
 } from "./downstream_upstreams";
 import { overlayKey } from "../../core/overlay_key";
 import {
@@ -287,8 +288,9 @@ function relativeImport(from: string, to: string): string {
  * qualify, when it reaches a pair table beside another, or when a stage
  * between reads one in another time zone than its table was built in (its
  * stored truncations would be truncated again). `readsOriginals` when each
- * qualifies but a time zone is set in what it reads ({@link readsInATimeZone}):
- * its build reads the original data.
+ * qualifies but a time zone is set in what it reads ({@link readsInATimeZone}),
+ * or it reads one with an argument other than its default
+ * ({@link readsWithOtherArguments}): its build reads the original data.
  */
 export function storedMaterializeUpstreams(
    map: SourceMap,
@@ -461,7 +463,14 @@ export function storedMaterializeUpstreams(
       };
    }
    if (
-      bases.some((b) => b.plan.readsOriginals) ||
+      bases.some(
+         (b) =>
+            b.plan.readsOriginals ||
+            readsWithOtherArguments(root, modelDef, map, {
+               sourceID: b.plan.sourceID,
+               def: map.node(b.plan.sourceID)?.def,
+            }),
+      ) ||
       readsInATimeZone(root, modelDef, map)
    ) {
       return { readsOriginals: true };

@@ -100,7 +100,12 @@ import {
    type ExtractManifestEntry,
 } from "../materialization/domain/extract_resolution";
 import { snapshotsChangingTables } from "../materialization/run/extract_catalog";
+import { extractRefusalWarnings } from "../materialization/package_warnings";
 import { NO_EXTRACTS, type ExtractScan } from "./extract_scan";
+import {
+   EXTRACT_UPSTREAM_REFUSED,
+   withStoredUpstreams,
+} from "./extract_stored_upstreams";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "extract-binding-"));
 const lake = path.join(tmp, "data") + "/";
@@ -4232,6 +4237,167 @@ query: p_down is pg.table('main.src_orders') -> { select: id }
    });
 });
 
+describe("the extracts of a version accepted before", () => {
+   const CI = `#(extract) into="credible.a_ci"
+query: a_ci is pg.table('main.src_ci') -> { select: id, name }
+`;
+   const UNACKNOWLEDGED = "extract-collation-unacknowledged";
+   let dir: string;
+   let address: string;
+
+   beforeAll(async () => {
+      await origin.runSQL(
+         "CREATE OR REPLACE TABLE src_ci AS SELECT 1::BIGINT AS id, 'Acme' COLLATE NOCASE AS name",
+      );
+      dir = writePackage("accepted", { "p.malloy": CI });
+      const bound = (await mappingBinderFor("accepted", dir).lookup(
+         "credible",
+      )) as ExtractBoundConnection;
+      address = [...bound.addresses][0];
+      await generation(address, 1, "SELECT 1::BIGINT AS id, 'Acme' AS name");
+   });
+
+   /** A load of the version, its compile answered as its contract answers it, and its origin `pg`. */
+   async function accepted(
+      pg: () => Connection,
+      last: ExtractEnvironment["lastOriginFindings"] = {},
+      entries: ExtractManifestEntry[] = [],
+   ) {
+      const binder = new ExtractBinder(
+         { packageName: "accepted", packagePath: dir },
+         {
+            ...env,
+            describe: describeExtractColumns,
+            lastOriginFindings: last,
+            answered: (c) => (c.name === "pg" ? origin : c),
+            entriesAtLoad: Promise.resolve(entries),
+         },
+         async (n) => {
+            if (n === "credible") return managed;
+            if (n === "pg") return pg();
+            throw new UnconfiguredConnectionError(n ?? "");
+         },
+      );
+      await binder.adopt(await binder.scan());
+      const status = async () => {
+         const bound = (await binder.lookup(
+            "credible",
+         )) as ExtractBoundConnection;
+         const [s] = await bound.statuses();
+         return [s.state, s.finding?.code];
+      };
+      const check = async () =>
+         binder.holdOriginFindings((await binder.describeOrigins())!);
+      return { binder, status, check };
+   }
+
+   it("are described by the check after the load, never by the load", async () => {
+      const asked: string[] = [];
+      const pg = new Proxy(origin, {
+         get(target, prop) {
+            const value = Reflect.get(target, prop, target) as unknown;
+            if (typeof value !== "function") return value;
+            return (...args: unknown[]) => {
+               if (/^(runSQL|fetchSchema)/.test(String(prop))) {
+                  asked.push(String(prop));
+               }
+               return (value as (...a: unknown[]) => unknown).apply(
+                  target,
+                  args,
+               );
+            };
+         },
+      }) as Connection;
+      const { binder, status, check } = await accepted(() => pg);
+      expect(await status()).toEqual(["awaiting_build", undefined]);
+      expect(asked).toEqual([]);
+      expect(binder.originsUnchecked()).toBe(true);
+      await check();
+      expect(asked).not.toEqual([]);
+      expect(binder.originsUnchecked()).toBe(false);
+      expect(await status()).toEqual(["refused", UNACKNOWLEDGED]);
+   });
+
+   it("start from what the last check found: refused with nothing bound, warned over a bound generation", async () => {
+      const first = await accepted(() => origin);
+      await first.check();
+      const found = first.binder.originFindingsByAddress();
+      expect(found[address]?.map((f) => f.code)).toEqual([UNACKNOWLEDGED]);
+      // A restart, with the origin down.
+      const again = await accepted(() => refusesReads, found);
+      expect(await again.status()).toEqual(["refused", UNACKNOWLEDGED]);
+      const held = await accepted(() => refusesReads, found, [
+         entryOf("credible.a_ci", address, 1),
+      ]);
+      expect(await held.status()).toEqual(["bound", UNACKNOWLEDGED]);
+   });
+
+   it("keep an earlier finding while the origin cannot be read, and store none that says only that", async () => {
+      const { [address]: findings } = await (async () => {
+         const first = await accepted(() => origin);
+         await first.check();
+         return first.binder.originFindingsByAddress();
+      })();
+      const kept = await accepted(() => refusesReads, { [address]: findings });
+      await kept.check();
+      expect(kept.binder.originsUnread()).toBe(true);
+      expect(await kept.status()).toEqual(["refused", UNACKNOWLEDGED]);
+
+      const never = await accepted(() => refusesReads);
+      await never.check();
+      expect(never.binder.originsUnread()).toBe(true);
+      expect(await never.status()).toEqual([
+         "refused",
+         "extract-origin-unreachable",
+      ]);
+      expect(never.binder.originFindingsByAddress()).toEqual({});
+   });
+
+   it("are healed by a check that finds nothing", async () => {
+      const { binder, status, check } = await accepted(() => origin);
+      await check();
+      expect(await status()).toEqual(["refused", UNACKNOWLEDGED]);
+      await origin.runSQL(
+         "CREATE OR REPLACE TABLE src_ci AS SELECT 1::BIGINT AS id, 'Acme' AS name",
+      );
+      try {
+         await check();
+         expect(await status()).toEqual(["awaiting_build", undefined]);
+         expect(binder.originFindingsByAddress()).toEqual({ [address]: [] });
+      } finally {
+         await origin.runSQL(
+            "CREATE OR REPLACE TABLE src_ci AS SELECT 1::BIGINT AS id, 'Acme' COLLATE NOCASE AS name",
+         );
+      }
+   });
+
+   it("answer the check with the generation bound to a target, and nothing before its build", async () => {
+      const unbuilt = await accepted(() => refusesReads);
+      expect(
+         await unbuilt.binder.boundGenerationSchema("credible", "a_ci"),
+      ).toBeUndefined();
+      const built = await accepted(() => refusesReads, {}, [
+         entryOf("credible.a_ci", address, 1),
+      ]);
+      const schema = await built.binder.boundGenerationSchema(
+         "credible",
+         "a_ci",
+      );
+      expect(schema?.fields.map((f) => [f.name, f.type])).toEqual([
+         ["id", "number"],
+         ["name", "string"],
+      ]);
+      // What its readers compiled against before the build says the same.
+      const { schemas } = await (
+         (await unbuilt.binder.lookup("credible")) as ExtractBoundConnection
+      ).fetchSchemaForTables({ a_ci: "a_ci" }, {});
+      expect(schemas.a_ci.fields.map((f) => [f.name, f.type])).toEqual([
+         ["id", "number"],
+         ["name", "string"],
+      ]);
+   });
+});
+
 describe("a compile check of a package's extracts", () => {
    it("reports an origin whose connection never opens as unreachable within the short timeout", async () => {
       const text = (select: string) => `#(extract) into="credible.w_hang"
@@ -4722,4 +4888,159 @@ source: after is pg.table('main.src_orders')
       });
       expect(kept.source).toBe("line one\nline two\nquery: x\n");
    });
+});
+
+describe("an extract over a stored source with a parameter default", () => {
+   /** Sources with a parameter of the stored one's name, that drop or hide a column of it. */
+   const OWN = Object.fromEntries(
+      Object.entries({
+         except: "except: id",
+         include: "",
+         again: "except: id dimension: id is 1",
+      }).flatMap(([name, block]) =>
+         ["Acme", "Other"].map((at) => [
+            `own_${name}_${at}`.toLowerCase(),
+            `(who::string is '${at}') is s(who is 'Other')${name === "include" ? " include { public: name; private: id }" : ` extend { ${block} }`}`,
+         ]),
+      ),
+   );
+   const STORED = `##! experimental { parameters access_modifiers }
+source: raw is pg.table('main.src_orders')
+#(materialize)
+source: s(who::string is 'Acme') is raw extend { where: name = who }
+source: dj is raw extend { join_cross: b is s(who is 'Other') extend { dimension: q1 is 1 } }
+source: dq is s(who is 'Other') extend { dimension: q1 is 1 } -> { group_by: id }
+source: dn is s(who is 'Other') extend { dimension: q1 is 1 }
+source: dn1 is s(who IS 'Other') extend { dimension: q1 is 1 }
+source: dn2 is dn1 extend { dimension: q2 is 1 }
+source: u(größe::string is 'Acme') is s extend { dimension: q1 is 1 }
+${Object.entries(OWN)
+   .map(([name, is]) => `source: ${name}${is}\n`)
+   .join("")}`;
+   const QUERIES = {
+      at_default: "s -> { group_by: id }",
+      equal: "s(who is 'Acme') -> { group_by: id }",
+      other: "s(who is 'Other') -> { group_by: id }",
+      joined:
+         "s extend { join_cross: b is s(who is 'Other') } -> { group_by: id, k is b.id }",
+      chained: "other_copy -> { group_by: id }",
+      at_default_inline:
+         "s extend { dimension: q1 is 1 } -> { group_by: q1, id }",
+      inline:
+         "s(who is 'Other') extend { dimension: q1 is 1 } -> { group_by: q1, id }",
+      inline_join:
+         "raw extend { join_cross: b is s(who is 'Other') extend { dimension: q1 is 1 } } -> { group_by: id, k is b.id }",
+      named_join: "dj -> { group_by: id, k is b.id }",
+      named_query: "dq -> { group_by: id }",
+      named: "dn -> { group_by: id }",
+      twice: "dn2 -> { group_by: id }",
+      // Malloy reads a keyword in any case; these do not compile.
+      upper_argument: "s(who IS 'Other') -> { group_by: nosuch }",
+      non_ascii: "u(größe is 'Other') -> { group_by: nosuch }",
+      ...Object.fromEntries(
+         Object.keys(OWN).flatMap((name) => [
+            [name, `${name} -> { group_by: name }`],
+            [`${name}_called`, `${name}(who is 'Acme') -> { group_by: name }`],
+         ]),
+      ),
+   };
+   const SERVED = ["at_default", "at_default_inline", "equal"];
+   const REFUSED = Object.keys(QUERIES)
+      .filter((name) => !SERVED.includes(name))
+      .sort();
+
+   /** The package's extracts, joined to a build plan that stores `s`. */
+   async function load(dir: string, files: Record<string, string>) {
+      const binder = binderFor(dir, writePackage(dir, files));
+      const manifest = manifestOf(binder);
+      const s = files["b.malloy"] ? "b.malloy" : "m.malloy";
+      const planned = withStoredUpstreams(await binder.planExtracts(), {
+         sources: {
+            [`s@${s}`]: {
+               name: "s",
+               sourceID: `s@${s}`,
+               connectionName: "pg",
+               sourceEntityId: "s_address",
+               sql: "",
+               columns: [],
+               modelPath: s,
+               origin: "materialize",
+            },
+         },
+      });
+      const refusalOf = (address: string) =>
+         planned.find((p) => p.address === address)?.refusal;
+      binder.setUpstreamRefusals(refusalOf);
+      return { binder, manifest, planned };
+   }
+   const extracts = Object.entries(QUERIES)
+      .map(
+         ([name, query]) =>
+            `#(extract) into="credible.${name}"\nquery: ${name}_extract ${name === "non_ascii" ? "IS" : "is"} ${query}\n`,
+      )
+      .join("");
+   const copy = "source: other_copy is credible.table('other')\n";
+
+   for (const [where, files] of [
+      ["in its own file", { "m.malloy": STORED + copy + extracts }],
+      [
+         "in a file that imports it",
+         {
+            "b.malloy": STORED,
+            "m.malloy": `##! experimental { parameters }\nimport "b.malloy"\n${copy}${extracts}`,
+         },
+      ],
+      [
+         "in a file that imports it by name",
+         {
+            "b.malloy": STORED,
+            "m.malloy": `##! experimental { parameters }\nimport { s, raw, dj, dq, dn, dn2, u, ${Object.keys(OWN).join(", ")} } from "b.malloy"\n${copy}${extracts}`,
+         },
+      ],
+   ] as const) {
+      it(`refuses one that passes another argument, alone, ${where}`, async () => {
+         const { binder, manifest, planned } = await load(
+            `argument_${where.length}`,
+            files,
+         );
+         const names = (refused: boolean) =>
+            planned
+               .filter((p) => (p.refusal !== undefined) === refused)
+               .map((p) => p.table);
+         expect(names(true)).toEqual(REFUSED);
+         expect(names(false)).toEqual(SERVED);
+         for (const p of planned.filter((q) => q.refusal)) {
+            expect(p.refusal?.code).toBe(EXTRACT_UPSTREAM_REFUSED);
+         }
+         const warnings = extractRefusalWarnings(planned);
+         expect(warnings.map((w) => w.subject).sort()).toEqual(
+            REFUSED.map((name) => `${name}_extract`).sort(),
+         );
+         // A copy an earlier build left is not read; the others' are.
+         for (const p of planned) {
+            await generation(p.address, 1, "SELECT 1::BIGINT AS id");
+            manifest.push(entryOf(p.target, p.address, 1));
+         }
+         const bound = (await binder.lookup(
+            "credible",
+         )) as ExtractBoundConnection;
+         const read = (address: string) =>
+            bound.runSQL(`SELECT id FROM credible.extracts.${address}`);
+         for (const p of planned) {
+            if (p.refusal) {
+               expect(extractReasonOf(await failureOf(read(p.address)))).toBe(
+                  "EXTRACT_REFUSED",
+               );
+            } else {
+               expect((await read(p.address)).rows).toEqual([{ id: "1" }]);
+            }
+         }
+         expect(
+            (await bound.statuses())
+               .filter((status) => status.state === "refused")
+               .map((status) => status.target)
+               .sort(),
+         ).toEqual(REFUSED.map((name) => `credible.${name}`));
+      });
+   }
 });

@@ -24,7 +24,7 @@
 import { inputKey } from "../model/ir/column_reads";
 import type { InputContract, VersionContract } from "./contract";
 import { statusFinding, type LoadFinding } from "./binding_check";
-import type { InputVerdict } from "./verdict";
+import { awaitsCheck, type InputVerdict } from "./verdict";
 
 export type { BindingReason, InputVerdict } from "./verdict";
 
@@ -101,7 +101,9 @@ export function verdictsOf(
             handle: input.handle,
             verdict: "bound",
             reason:
-               before?.verdict === "refused" && !incomplete.has(key)
+               before?.verdict === "refused" &&
+               !awaitsCheck(before) &&
+               !incomplete.has(key)
                   ? "healed"
                   : "runtime-default",
             findings: [],

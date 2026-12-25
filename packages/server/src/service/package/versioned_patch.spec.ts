@@ -58,6 +58,7 @@ describe("changedFields", () => {
             reloadMode: "recompiled",
             servedRevision: 3,
             sourceContentSha: "abc",
+            contentHash: "the hash of the version read before",
             materializationSummary: { mode: "off", counts: {}, items: [] },
             boundManifestDigest: "def",
             classification: { classes: [] },

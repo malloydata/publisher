@@ -50,35 +50,41 @@ const pkgFiles = (name: string, n: number) => ({
    "model.malloy": `source: base is duckdb.sql("SELECT ${n} as n")\n`,
 });
 
-/** The header DuckDB writes before a WAL's first entry. */
-const WAL_HEADER_BYTES = 8;
+/** The entries from `at` when they chain to the end of `data`, else undefined. */
+function chainFrom(
+   data: Buffer,
+   at: number,
+): { start: number; payload: number; size: number }[] | undefined {
+   const entries: { start: number; payload: number; size: number }[] = [];
+   while (at < data.length) {
+      if (at + 16 > data.length) return undefined;
+      const size = Number(data.readBigUInt64LE(at));
+      if (size === 0 || at + 16 + size > data.length) return undefined;
+      entries.push({ start: at, payload: at + 16, size });
+      at += 16 + size;
+   }
+   return entries;
+}
 
 /**
  * The entries of a DuckDB WAL: after its header, each is a `uint64` payload
- * size, a `uint64` checksum of the payload, then the payload. Throws when
- * the file does not read as that chain end to end, so a change to DuckDB's
- * format fails here rather than damaging something else.
+ * size, a `uint64` checksum of the payload, then the payload. The header is a
+ * serialized object ending in the `0xFFFF` end marker: 8 bytes on DuckDB 1.5,
+ * longer on 2.0, which adds the database's identifier. It ends at the first
+ * marker after which the entries chain to the end of the file. Throws when no
+ * marker does, so a change to DuckDB's format fails here rather than damaging
+ * something else.
  */
 function walEntries(
    file: string,
 ): { start: number; payload: number; size: number }[] {
    const data = fs.readFileSync(file);
-   const entries: { start: number; payload: number; size: number }[] = [];
-   let at = WAL_HEADER_BYTES;
-   while (at < data.length) {
-      if (at + 16 > data.length) {
-         throw new Error(`${file}: a partial entry header at ${at}`);
-      }
-      const size = Number(data.readBigUInt64LE(at));
-      if (size === 0 || at + 16 + size > data.length) {
-         throw new Error(
-            `${file}: an entry at ${at} of ${size} bytes overruns the file`,
-         );
-      }
-      entries.push({ start: at, payload: at + 16, size });
-      at += 16 + size;
+   for (let end = 2; end <= Math.min(data.length, 256); end++) {
+      if (data[end - 2] !== 0xff || data[end - 1] !== 0xff) continue;
+      const entries = chainFrom(data, end);
+      if (entries && entries.length > 0) return entries;
    }
-   return entries;
+   throw new Error(`${file}: does not read as a WAL header and entry chain`);
 }
 
 /** The WAL entry nearest the middle of the file whose payload holds 32 bytes or more. */
@@ -138,7 +144,8 @@ const DAMAGES: Damage[] = [
    },
    {
       name: "a checksummed data block flipped after CHECKPOINT",
-      reason: /IO Error: Corrupt database file: computed checksum/,
+      reason:
+         /(IO|Data Corruption) Error: Corrupt database file: computed checksum/,
       prepare: checkpoint,
       // A 4 KiB main header and two 4 KiB database headers, then the first block.
       apply: (db) => flip(db, 12 * 1024 + 64),

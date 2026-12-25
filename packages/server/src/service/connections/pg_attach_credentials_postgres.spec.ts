@@ -219,7 +219,7 @@ describe.skipIf(!PG_URL)(
             for (const sql of [
                "SELECT * FROM duckdb_settings()",
                "SELECT * FROM postgres_query('app', 'SELECT 1')",
-               "SELECT * FROM postgres_scan('dbname=x', 'public', 't')",
+               "SELECT postgres_pin_connection('app') AS p",
             ]) {
                expect(await refused(connection, sql)).toContain("locked down");
             }

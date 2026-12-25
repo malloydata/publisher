@@ -120,6 +120,7 @@ describe("a versioned package's sub-resources", () => {
             // What confirms a bind: the slim entry keeps it.
             "boundManifestDigest",
             "boundManifestUri",
+            "contentHash",
             "latestVersion",
             "loaded",
             "manifestBindingStatus",
@@ -128,6 +129,9 @@ describe("a versioned package's sub-resources", () => {
             "status",
             "versionId",
          ]);
+         expect(entry.contentHash).toMatch(/^[0-9a-f]{64}$/);
       }
+      // The two versions hold different models.
+      expect(new Set(entries.map((e) => e.contentHash)).size).toBe(2);
    }, 60_000);
 });

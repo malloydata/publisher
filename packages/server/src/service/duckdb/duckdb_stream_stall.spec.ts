@@ -140,9 +140,9 @@ describe("a DuckDB stream whose fetch stalls", () => {
          "SELECT i FROM range(300000) r(i)",
       ).catch((e: unknown) => e);
       expect(failure).toBeInstanceOf(DuckDBStreamStalledError);
-      // The watchdog's, then the drain's: this fetch returned a buffered
-      // chunk as the interrupt landed, so the result was still open.
-      expect(probe.interrupts()).toBe(2);
+      // The watchdog's only: this fetch returned a buffered chunk as the
+      // interrupt landed, and the stream's close frees the result.
+      expect(probe.interrupts()).toBe(1);
       expect(Date.now() - started).toBeLessThan(10_000);
       const next = await connection.runSQL("SELECT 42 AS x");
       expect(next.rows).toEqual([{ x: 42 }]);

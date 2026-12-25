@@ -90,6 +90,7 @@ const STATUS_ENTRY_FIELDS = new Set([
    "name",
    "versionId",
    "latestVersion",
+   "contentHash",
    "loaded",
    "archived",
    "status",
@@ -97,6 +98,9 @@ const STATUS_ENTRY_FIELDS = new Set([
    "boundManifestUri",
    "boundManifestDigest",
 ]);
+
+/** A version's `contentHash`: its shape, never its value. */
+const CONTENT_HASH = /^[0-9a-f]{64}$/;
 
 describe("the package resource and its sub-resources", () => {
    let r: ResourcesEnv;
@@ -298,6 +302,7 @@ source: shown is ${ROWS} extend {
       expect(json.status).toMatchObject({ serving: true, loading: false });
       expect(json.servedRevision).toBeString();
       expect(json.sourceContentSha).toBeString();
+      expect(json.contentHash).toMatch(CONTENT_HASH);
       expect(json.manifestBindingStatus).toBe("unbound");
       expect(json.manifestEntryCount).toBe(0);
       // A serving state, never the package's own fields.
@@ -340,6 +345,7 @@ source: shown is ${ROWS} extend {
          expect(status).toBe(200);
          const pkg = json as ApiPackage;
          expect(pkg.name).toBe("shop");
+         expect(json.contentHash).toMatch(CONTENT_HASH);
          for (const field of MOVED) expect(field in pkg).toBe(false);
          expect("entities" in pkg).toBe(false);
 
@@ -351,6 +357,8 @@ source: shown is ${ROWS} extend {
          const entry = await statusEntry("shop");
          expect(entry.status).toMatchObject({ serving: true });
          expect(entry.manifestBindingStatus).toBe("unbound");
+         // The same hash the package read answers.
+         expect(entry.contentHash).toBe(json.contentHash);
          for (const field of Object.keys(entry)) {
             expect(STATUS_ENTRY_FIELDS.has(field)).toBe(true);
          }
