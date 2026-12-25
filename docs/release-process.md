@@ -179,8 +179,8 @@ tokens and agents default to the [Costs](#costs) rules unless the plan sets them
 
 **How features ship.** A feature that changes no surface the [patch gates](#limits) check ships as a
 patch, like a fix. A feature that adds or changes the API (an endpoint, a wire field, an MCP tool, a
-setting or its default, an error code, a reason value or a message text) waits for the next minor's
-plan, as a PR row. Triage routes it there.
+setting or its default, an error code, a reason value or a message text), a store migration or a
+deprecation waits for the next minor's plan, as a PR row. Triage routes it there.
 
 ### The brief and the simplification review
 
@@ -1110,12 +1110,12 @@ A triage agent runs daily over new issues. It labels each one, removes duplicate
 the report on the reported version and on `main`. When something is missing, it asks the reporter
 once, labels the issue `needs-info`, and closes it after 14 days without a reply.
 
-| Finding                                              | What happens                                                              |
-| ---------------------------------------------------- | ------------------------------------------------------------------------- |
-| Reproduces, and the fix passes the patch gates below | The agent fixes it in a patch                                             |
-| The fix changes behavior or API, or is breaking      | It goes into the next minor's plan                                        |
-| A security problem                                   | A person handles it privately, as [SECURITY.md](../SECURITY.md) describes |
-| Does not reproduce                                   | `needs-info`, then closed if no reply comes                               |
+Before a patch plan is written for an issue, the agent answers four questions on it, with evidence:
+does it really happen, who does it hurt, what is the case against fixing it, and is the fix safe on
+the versions we still support. When it judges an issue not worth fixing, it recommends closing or
+holding it, and a person decides. Step 5 of the
+[`patch-triage` skill](../.claude/skills/patch-triage/SKILL.md) has the questions and where each
+finding goes.
 
 ### The patch flow
 
@@ -1132,9 +1132,7 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
    branch it merges into; into `main`, that includes Windows and macOS if it is platform-sensitive.
 3. **Merge.** A fix PR merges into the patch's branch under the rules of
    [section 2](#2-build-the-release-branch), and its changeset is a patch. A security fix needs its code
-   review and its separate security review there, like any other. PRs merge one at a time. The fixes
-   written for 0.28.8 are a recorded exception: they merge to `main`, and no release is cut for them
-   ([decision of 2026-12-22](process-decisions/accepted/2026-12-22-the-0-28-8-fixes-merge-to-main.md)).
+   review and its separate security review there, like any other. PRs merge one at a time.
    If a minor's release branch is open,
    `main` is synced into it after the patch releases (section 2).
 4. **Land, announce, then release.** The patch's branch lands on `main` as a minor's does
@@ -1251,10 +1249,8 @@ or not.
   consumer's plan-diff against the patch is clean. A consumer may classify some failures by message
   text and forward only known reason values, so a change that looks harmless here can break it. A
   fix that fails a gate goes to the next minor. An automatic patch's scope is limited further, as
-  [Issues, labels and states](#issues-labels-and-states) says. A feature passes the same gates: one
-  that changes none of these surfaces ships in a patch, and one that adds or changes API waits for
-  the next minor's plan ([How features ship](#1-plan-the-release)). A named exception is for a fix
-  that needs an additive surface, never a feature. It is not asked about, and is listed with the notable choices: it is additive and opt-in (such as an optional request field and one new
+  [Issues, labels and states](#issues-labels-and-states) says. A feature passes the same gates
+  ([How features ship](#1-plan-the-release)). A named exception is for a fix that needs an additive surface, never a feature. It is not asked about, and is listed with the notable choices: it is additive and opt-in (such as an optional request field and one new
   error code, off unless the host sends it), named in the plan, and carries a consumer row showing
   the consumer tolerates it.
 - At most five user-visible fixes in one patch. The limit of one patch a day is relaxed while the
