@@ -27,6 +27,7 @@ answer. Write the argument as the default is written, or leave it out.
 **What is built again.** Each stored source, view or named query that reads another stored source with another
 argument, and each table built on one of them, once. Until then a query on it is answered live, or 409
 `SOURCE_REFUSED` (`load-table-unbuilt`) with `freshness.fallback="refuse"`. No other table is built again.
+An extract over one of them can keep its old copy until its own next build ([known problems](#5-known-problems)).
 
 **Rollups.** A `#(rollup)` on a source that reads one this way is no longer built (`upstream_table_unusable`). Its
 measures are answered from the source's own table, when it has one, or live.
