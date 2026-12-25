@@ -7,6 +7,7 @@
 // not its origin, so nothing else in the version need read the origin: a
 // column missing here is one whose type can change with nothing said.
 import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { BaseConnection } from "@malloydata/malloy/connection";
 import { afterAll, afterEach, beforeAll, expect, it, spyOn } from "bun:test";
 import { mkdirSync } from "fs";
 import { join } from "path";
@@ -412,13 +413,14 @@ it("refuses the build of an extract whose inputs could not be read", async () =>
 });
 
 it("warns at a publish that could not read an extract's table, and refuses its build once the table answers", async () => {
-   const fetch = DuckDBConnection.prototype.fetchSchemaForTables;
+   const fetch = BaseConnection.prototype.fetchSchemaForTables;
    let reads = 0;
    const unreachable = spyOn(
-      DuckDBConnection.prototype,
+      // The prototype that defines it, so that the restore leaves no copy.
+      BaseConnection.prototype,
       "fetchSchemaForTables",
    ).mockImplementation(async function (
-      this: DuckDBConnection,
+      this: BaseConnection,
       ...[tables, options]: Parameters<typeof fetch>
    ) {
       const answer = await fetch.call(this, tables, options);
@@ -448,12 +450,13 @@ it("warns at a publish that could not read an extract's table, and refuses its b
 
 /** Runs `fn` while column `unread` of the orders file reads as a type no contract stores. */
 async function withOddColumn<T>(fn: () => Promise<T>): Promise<T> {
-   const fetch = DuckDBConnection.prototype.fetchSchemaForTables;
+   const fetch = BaseConnection.prototype.fetchSchemaForTables;
    const odd = spyOn(
-      DuckDBConnection.prototype,
+      // The prototype that defines it, so that the restore leaves no copy.
+      BaseConnection.prototype,
       "fetchSchemaForTables",
    ).mockImplementation(async function (
-      this: DuckDBConnection,
+      this: BaseConnection,
       ...[tables, options]: Parameters<typeof fetch>
    ) {
       const answer = await fetch.call(this, tables, options);
