@@ -5,7 +5,8 @@
 The server's hash primitives, and the names and addresses derived with them
 that must stay stable across releases: a stored table's text address
 (`publisher-stored/1`), a connection's stored identity (`storedIdentity/1`),
-an extract's physical table name, and a column contract's digest. The design
+an extract's physical table name, a column contract's digest, and the keys of
+saved compiled models. The design
 of record is [`docs/addressing-design.md`](../../../../../docs/addressing-design.md);
 the hashing rules are [`docs/design/hashing.md`](../../../../../docs/design/hashing.md).
 
@@ -49,6 +50,10 @@ naming is called from `service/extracts/extract_binding.ts`
 - [`contract_digest.ts`](./contract_digest.ts): `contractDigest`, recorded
   per upstream as `builtFrom[].contractDigest`. Called by
   `materialization/run/run_instructions.ts`.
+- [`compiled_model_key.ts`](./compiled_model_key.ts): `compiledModelKey`,
+  `compileInputsHash`, `compiledVersionKey` and `servedRevisionKey`, the keys of
+  saved compiled models ([`service/compile/saves/`](../compile/saves/README.md)).
+  Nothing calls them yet.
 - [`address_spelling.ts`](./address_spelling.ts): `addressSpelling`, the one
   speller of a native type in every persisted hash.
 

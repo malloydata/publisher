@@ -178,6 +178,8 @@ export const UNIMPORTED_EXPORTS = {
 };
 
 const SPEC_ONLY = "imported only by test code, and unused in its own file";
+const SAVES =
+   "the code that compiles and saves models, a later change, imports it";
 
 /**
  * "<path under src/>#<name>": why. An export only test code imports and its
@@ -220,6 +222,11 @@ export const SPEC_ONLY_EXPORTS = {
       SPEC_ONLY,
    "service/address/annotation_key_classes.ts#PERSIST_KEY_CLASSES": SPEC_ONLY,
    "service/address/annotation_key_classes.ts#ROLLUP_KEY_CLASSES": SPEC_ONLY,
+   "service/address/compiled_model_key.ts#compileInputsHash": SAVES,
+   "service/address/compiled_model_key.ts#compiledModelKey": SAVES,
+   "service/address/compiled_model_key.ts#compiledVersionKey": SAVES,
+   "service/address/compiled_model_key.ts#servedRevisionKey": SAVES,
+   "service/compile/saves/save_store.ts#SaveStore": SAVES,
    "service/connections/connection_public_view.ts#PUBLIC_FIELDS_BY_INLINE_PATH":
       SPEC_ONLY,
    "service/connections/connection_public_view.ts#PUBLIC_FIELDS_BY_SCHEMA":
