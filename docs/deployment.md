@@ -557,8 +557,9 @@ event, and a child that ends without one fails its own run as `ingest-child-lost
 supervisor ends so.
 
 **What the pod template gives the child container.**
-- The `-dlt` container starts first: a native sidecar (an init container with `restartPolicy: Always`) with a startup probe
-  that passes once the supervisor listens, so the `publisher` container's first run finds it.
+- The `-dlt` container starts before the `publisher` container: a native sidecar (an init container with `restartPolicy: Always`)
+  with a startup probe that passes once the supervisor listens, so the first run finds it. Init containers run in the order
+  listed, so list the one that prepares the work directory (below) before it.
 - A shared network namespace (one pod), which is all the socket needs.
 - Two variables, `DLT_SOCKET_NAME` (`@publisher-dlt-child`) and `DLT_PARENT_UID` (1000, the `publisher` container's). The
   supervisor exits at start if either is missing or malformed, and keeps both out of the child's environment.
@@ -574,8 +575,9 @@ supervisor ends so.
   work directory belong to the parent alone and are not mounted in the child container. The child's group is 2000, and
   the `publisher` container's user must also be in group 2000, so it can read and remove what the child stages.
 - `PUBLISHER_DLT_WORK_DIR` set outside `publisher_data`, where it is by default: `staging` is
-  mounted into the child container, so it must not sit in Publisher's own data volume, and what a dead supervisor leaves in
-  it goes only with a volume that is removed with the pod (below).
+  mounted into the child container, so it must not sit in Publisher's own data volume, where `--init` also fails with `EBUSY`
+  on the mount as it deletes `publisher_data`; and what a dead supervisor leaves in it goes only with a volume that is removed
+  with the pod (below).
 - The image carries `iptables` for the pod's init container, which runs it from this image to limit egress per user.
 - No proxy or CA settings: the relay forwards only the secrets' variables, and the supervisor gives the child a fixed
   `PATH` and `LANG`, so `HTTPS_PROXY`, `SSL_CERT_FILE` or `REQUESTS_CA_BUNDLE` set on either container does not reach it. The
