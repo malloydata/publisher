@@ -129,7 +129,7 @@ import {
 } from "./materialize_result";
 
 /** The generated build source's name for `source -> view`. */
-function persistedViewBuildName(source: string, view: string): string {
+export function persistedViewBuildName(source: string, view: string): string {
    return `${source}__${view}__view`;
 }
 
@@ -462,7 +462,10 @@ export const READS_A_GIVEN =
    "its result reads a given, so it differs per caller and a table holds one caller's result";
 
 /** A persisted result's generated build source's `sourceID`. */
-function resultSourceID(buildSourceName: string, declaringURL: string): string {
+export function resultSourceID(
+   buildSourceName: string,
+   declaringURL: string,
+): string {
    return mkSourceID(buildSourceName, persistedViewCompanionHref(declaringURL));
 }
 
@@ -484,7 +487,7 @@ function resultRefusalKey(
 }
 
 /** The generated build source's name for query `q`. */
-function persistedQueryBuildName(query: string): string {
+export function persistedQueryBuildName(query: string): string {
    return `${query}__query`;
 }
 

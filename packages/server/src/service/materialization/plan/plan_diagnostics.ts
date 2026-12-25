@@ -33,6 +33,16 @@ export function reportPlanDiagnostic(
    else unscoped?.(diagnostic);
 }
 
+/** Name the one model file a whole plan failed on, for the log and the caller. */
+export function reportPlanFailedOnModel(modelPath: string): void {
+   reportPlanDiagnostic(
+      "error",
+      "plan_failed_on_model",
+      "The build plan could not be derived because of one model file",
+      { modelPath },
+   );
+}
+
 /**
  * Run `fn`, gathering every finding it reports into `into` (in order),
  * whether it returns, resolves or throws.

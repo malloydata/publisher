@@ -346,6 +346,23 @@ describe("ownership", () => {
       ]);
    });
 
+   it("refuses an ingest's table, though the named run records it with no destination", async () => {
+      const h = harness(table(null), {
+         runs: [
+            run("r1", "FAILED", [
+               entry(TABLE, {
+                  dlt: { load: "l1", digest: "d1" },
+               } as Partial<ManifestEntry>),
+            ]),
+         ],
+      });
+      await expectReason(
+         h.drop({ materializationId: "r1" }),
+         "TABLE_OWNERSHIP_UNVERIFIED",
+      );
+      expect(h.statements).toEqual([]);
+   });
+
    it("refuses an unmarked table the named run records on another connection", async () => {
       const h = harness(table(null), {
          runs: [

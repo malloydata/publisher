@@ -106,7 +106,7 @@ describe("ducklake_version", () => {
       });
       it("returns null (drift signal) for an engine with no matrix row", () => {
          expect(catalogFormatRangeForEngine("1.6.0")).toBeNull();
-         expect(catalogFormatRangeForEngine("2.0.0")).toBeNull();
+         expect(catalogFormatRangeForEngine("2.1.0")).toBeNull();
          expect(catalogFormatRangeForEngine("garbage")).toBeNull();
       });
    });
@@ -135,6 +135,20 @@ describe("ducklake_version", () => {
       });
       it("rejects everything when the engine is unknown (no matrix row)", () => {
          expect(isCatalogFormatSupportedByEngine("1.0", "1.6.0")).toBe(false);
+      });
+   });
+
+   describe("isCatalogFormatSupportedByEngine (engine 2.0.x)", () => {
+      it("accepts the 1.0 format 1.5 wrote and the 1.1 format 2.0 creates, and nothing newer", () => {
+         expect(catalogFormatRangeForEngine("2.0.1")).toEqual({
+            min: "1.0",
+            max: "1.1",
+            engineVersion: "2.0",
+         });
+         expect(isCatalogFormatSupportedByEngine("1.0", "2.0.1")).toBe(true);
+         expect(isCatalogFormatSupportedByEngine("1.1", "2.0.1")).toBe(true);
+         expect(isCatalogFormatSupportedByEngine("1.2", "2.0.1")).toBe(false);
+         expect(isCatalogFormatSupportedByEngine("0.3", "2.0.1")).toBe(false);
       });
    });
 

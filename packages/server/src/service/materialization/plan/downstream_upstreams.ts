@@ -17,6 +17,13 @@ import { reachableSourceIDs, type SourceMap } from "../text/source_map";
 import { tableOwnerOf } from "./declaration";
 import { routeDeletesKey } from "../../core/annotations/annotation_reader";
 import type { NotedSourceDef } from "../../model/ir/declared_notes";
+import {
+   mayExtendTable,
+   ownArgumentsOtherThanDefaults,
+   parametersOf,
+   SOURCE_NAMES,
+   sourceCallsFrom,
+} from "../../model/ir/source_graph";
 
 function contentsOf(modelDef: unknown): Readonly<Record<string, unknown>> {
    const contents = (modelDef as { contents?: unknown } | undefined)?.contents;
@@ -153,13 +160,46 @@ export function readsInATimeZone(
    return false;
 }
 
-/** The keys a compiled definition names another source by. */
-const SOURCE_NAMES = [
-   "sourceID",
-   "referenceID",
-   "extends",
-   "structRef",
-] as const;
+/**
+ * Whether `root` reads the stored source `stored` with an argument other
+ * than its default (`d is s(cat is 'B') -> { … }`), itself, through the
+ * sources between them or a join. The stored table holds the rows of the
+ * defaults, and a build copy re-roots `stored` for every read of it, so such
+ * a build reads the original data instead (`MaterializePlan.readsOriginals`).
+ * True too when it cannot be told: an argument that cannot be read, or, where
+ * `root` reaches `stored` only through another file, which this model's
+ * compile does not show, no argument for its parameters.
+ */
+export function readsWithOtherArguments(
+   root: unknown,
+   modelDef: unknown,
+   map: SourceMap,
+   stored: { sourceID: string; def: unknown },
+): boolean {
+   const own = Object.keys(parametersOf(stored.def));
+   if (own.length === 0) return false;
+   const contents = contentsOf(modelDef);
+   const { calls, named } = sourceCallsFrom(root, (id) => {
+      const node = map.node(id);
+      return [node?.def ?? contents[id], node?.base];
+   });
+   // An argument of the same name to a source that is not `stored` is no
+   // argument of it, where the compile shows which source each call reads.
+   const shown = named.has(stored.sourceID);
+   const reads = calls.filter(({ source, args }) => {
+      if (!own.some((p) => p in args)) return false;
+      if (!shown || mayExtendTable(source, stored.def)) return true;
+      const chain = map.chainOf(source);
+      return chain.length === 0 || chain.includes(stored.sourceID);
+   });
+   return (
+      (!shown && reads.length === 0) ||
+      reads.some(
+         ({ args }) =>
+            ownArgumentsOtherThanDefaults(args, stored.def).length > 0,
+      )
+   );
+}
 
 /** Whether `id`'s own notes opt it out of a stored table (`#@ -persist`). */
 export function optsOutOwn(map: SourceMap, id: string): boolean {

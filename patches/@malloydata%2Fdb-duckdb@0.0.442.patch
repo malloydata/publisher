@@ -1,0 +1,39 @@
+diff --git a/dist/duckdb_connection.js b/dist/duckdb_connection.js
+index f27d688d4e3a7b5f9e69be030ad6ba6a39054e4a..cec227eb553dbb738bd9250cb33d2d93d7cd556e 100644
+--- a/dist/duckdb_connection.js
++++ b/dist/duckdb_connection.js
+@@ -318,17 +318,26 @@ class DuckDBConnection extends duckdb_common_1.DuckDBCommon {
+             statements.shift();
+         }
+         const result = await this.connection.stream(this.sqlWithQueryMetadata(statements[0], queryMetadata));
+-        let index = 0;
+-        for await (const chunk of result.yieldRowObjectJson()) {
+-            for (const row of chunk) {
+-                if ((rowLimit !== undefined && index >= rowLimit) ||
+-                    (abortSignal === null || abortSignal === void 0 ? void 0 : abortSignal.aborted)) {
+-                    return;
++        // Publisher patch, from malloydata/malloy#3316: DuckDB 2.0 refuses the
++        // next statement on a connection whose streamed result is still open,
++        // so close it however iteration ends. Drop this patch once a Malloy
++        // release ships #3316.
++        try {
++            let index = 0;
++            for await (const chunk of result.yieldRowObjectJson()) {
++                for (const row of chunk) {
++                    if ((rowLimit !== undefined && index >= rowLimit) ||
++                        (abortSignal === null || abortSignal === void 0 ? void 0 : abortSignal.aborted)) {
++                        return;
++                    }
++                    index++;
++                    yield row;
+                 }
+-                index++;
+-                yield row;
+             }
+         }
++        finally {
++            result.closeSync();
++        }
+     }
+     async close() {
+         if (this.normalized.effectiveShareable) {

@@ -405,6 +405,9 @@ export function incrementalEntriesOf(
          ...(typeof entry.builtAddress === "string"
             ? { builtAddress: entry.builtAddress }
             : {}),
+         ...(entry.upstreamSchemas
+            ? { upstreamSchemas: entry.upstreamSchemas }
+            : {}),
       });
    }
    return out;

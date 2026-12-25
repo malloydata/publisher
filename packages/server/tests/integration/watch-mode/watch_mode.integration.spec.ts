@@ -201,6 +201,28 @@ describe("Watch-mode source-edit live reload via --watch-env (E2E)", () => {
       expect(linked).toBe(false);
    });
 
+   it("answers no contentHash for a package served from its source, which has no version", async () => {
+      const read = async (url: string) => {
+         const res = await fetch(url);
+         expect(res.status).toBe(200);
+         return (await res.json()) as Record<string, unknown>;
+      };
+      const pkg = await read(apiUrl(baseUrl, ""));
+      expect(pkg.name).toBe(PKG_NAME);
+      expect("contentHash" in pkg).toBe(false);
+      const state = await read(apiUrl(baseUrl, "/status"));
+      expect(state.sourceContentSha).toBeString();
+      expect("contentHash" in state).toBe(false);
+      const status = (await read(`${baseUrl}/api/v0/status`)) as {
+         environments: { name: string; packages: { name: string }[] }[];
+      };
+      const entries = status.environments
+         .find((e) => e.name === ENV_NAME)!
+         .packages.filter((p) => p.name === PKG_NAME);
+      expect(entries).toHaveLength(1);
+      expect("contentHash" in entries[0]!).toBe(false);
+   });
+
    // ── status lifecycle / validation ─────────────────────────────────
 
    it("auto-starts watching the configured env and reports enabled", async () => {

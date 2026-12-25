@@ -17,6 +17,8 @@ import * as os from "os";
 import * as path from "path";
 import sinon from "sinon";
 import { PackageController } from "../../controller/package.controller";
+import type { ResourceRepository } from "../../storage/DatabaseInterface";
+import { inMemoryVersionRegistry } from "../../test_helpers/in_memory_version_registry";
 import { fakeOf } from "../../test_helpers/store_fakes";
 import { testRetrieval } from "../../test_helpers/test_retrieval";
 import { writePackageFiles } from "../../test_helpers/temp_package";
@@ -168,10 +170,14 @@ describe("a package write reads one row and loads one package", () => {
       expect([...environment.getFailedPackages().keys()]).toEqual(["gamma"]);
    });
 
-   it("the list route loads no package and answers a resident one as before", async () => {
+   it("the list route loads no package", async () => {
       environment = await restoredEnvironment();
+      environment.bindVersions(
+         inMemoryVersionRegistry() as unknown as ResourceRepository,
+         "env-1",
+         { downloaderFor: () => async () => {} },
+      );
       await environment.getPackage("beta" as never, false);
-      const resident = environment.peekPackage("beta")!;
       created.length = 0;
       const controller = new PackageController(
          fakeOf({ getEnvironment: async () => environment }) as never,
@@ -181,19 +187,18 @@ describe("a package write reads one row and loads one package", () => {
       const listed = await controller.listPackages("testEnv");
 
       expect(created).toEqual([]);
-      expect(listed.find((p) => p.name === "beta")).toEqual({
-         ...resident.getPackageMetadata(),
-         name: "beta",
-      });
-      // Its serving state, off the listing with inline fields off, is where
-      // `…/packages/{pkg}/status` reads it.
-      expect(environment.describePackageStatus("beta")).toEqual({
-         serving: true,
-         loading: false,
-      });
-      const notLoaded = listed.find((p) => p.name === "alpha");
-      expect(notLoaded?.name).toBe("alpha");
-      expect(notLoaded?.status).toEqual({ serving: false, loading: false });
+      // Listed from its row, which its load wrote; the others have none yet.
+      expect(listed).toEqual([
+         {
+            name: "beta",
+            resource: "/api/v0/environments/testEnv/packages/beta",
+            description: "the beta package",
+            lastCompile: {
+               result: "succeeded",
+               finishedAt: expect.any(String),
+            },
+         },
+      ]);
       expect(environment.hasLoadedPackage("alpha")).toBe(false);
    });
 });

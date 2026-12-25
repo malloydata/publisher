@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import type { InputVerdict } from "../inputs/verdict";
+import type { InputCheckState, InputVerdict } from "../inputs/verdict";
 import { Lock } from "../locks";
 import { logger } from "../../logger";
 import { externalEnv } from "../../settings/external";
@@ -174,6 +174,8 @@ interface VersionSlotInputs<C extends object = object> {
       contentHash: string | undefined;
       verdicts: ReadonlyMap<string, InputVerdict>;
    };
+   /** What its last check found, until the store has it. */
+   unsavedCheck?: { contentHash: string; state: InputCheckState };
    /** The refusals its applied records set, for that content only. */
    hostRefusals?: {
       contentHash: string | undefined;
@@ -185,8 +187,14 @@ interface VersionSlotInputs<C extends object = object> {
    refusedCarried?: number;
    /** A re-check under way. */
    recheck?: {
-      /** The re-check a second joins. */
+      /** The one running now. */
       running?: Promise<C>;
+      /** The one after it, shared by all who asked while it ran and need reads newer than that. */
+      next?: Promise<C>;
+      /** The running one is a background check, which never loads the version. */
+      background?: true;
+      /** Something asked for a check since the running one read. */
+      again?: true;
       /** The verdicts of the copy it replaces, kept by the load. */
       previous?: { verdicts: ReadonlyMap<string, InputVerdict> | undefined };
       /** A query's warehouse rejection started it. */
@@ -304,6 +312,7 @@ export class VersionSlot<C extends object = object> {
          i.appliedRecordDigest !== undefined ||
          i.passedOverGeneration !== undefined ||
          i.lastVerdicts !== undefined ||
+         i.unsavedCheck !== undefined ||
          i.hostRefusals !== undefined ||
          i.queryRecheck !== undefined ||
          i.refusedCarried !== undefined ||
@@ -387,6 +396,7 @@ export class VersionSlot<C extends object = object> {
       i.passedOverGeneration = undefined;
       i.hostRefusals = undefined;
       i.lastVerdicts = undefined;
+      i.unsavedCheck = undefined;
       this.copies.accepted = undefined;
    }
 

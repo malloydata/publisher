@@ -508,7 +508,7 @@ source: secured is duckdb.sql("SELECT 'acme' AS tenant, 1 AS x") extend {
 
       it("blanks a restricted cell together with its annotations", async () => {
          const result = await compile(
-            `## artifact { layout="linear" tiles=["open_src -> { aggregate: c }"] }\n#(markdown) About the gated total\n# label="Gated"\nsource: d is gated extend { dimension: bad is no_such_column_in_gated }\n`,
+            `## artifact { layout="linear" tiles=["open_src -> { aggregate: c }"] }\n#(doc) About the gated total\n# label="Gated"\nsource: d is gated extend { dimension: bad is no_such_column_in_gated }\n`,
             { ROLE: "nobody" },
          );
          expect(result.problems).toEqual([]);

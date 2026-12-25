@@ -1,6 +1,11 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import {
+   UNREADABLE_UNNAMED,
+   unreadableSecretField,
+   withoutSealedValues,
+} from "../../storage/sealed_values";
 import { settings } from "../../settings";
 import path from "path";
 import { components } from "../../api";
@@ -236,12 +241,16 @@ export function validateDuckdbApiSurface(connection: ApiConnection): void {
    validateConnectionSqlFields(connection);
    if (connection.type !== "duckdb" || !connection.duckdbConnection) return;
 
-   const unsupportedFields = Object.keys(connection.duckdbConnection).filter(
-      (field) =>
-         !PUBLISHER_DUCKDB_API_FIELDS.has(field) &&
-         (connection.duckdbConnection as Record<string, unknown>)[field] !==
-            undefined,
-   );
+   const unsupportedFields = Object.entries(connection.duckdbConnection)
+      .filter(
+         ([field, value]) =>
+            !PUBLISHER_DUCKDB_API_FIELDS.has(field) &&
+            value !== undefined &&
+            // The store's mark on an entry it could not decrypt, not a field
+            // the author sent: a lookup refuses that connection alone.
+            value !== UNREADABLE_UNNAMED,
+      )
+      .map(([field]) => field);
 
    if (unsupportedFields.length > 0) {
       throw new Error(
@@ -796,6 +805,13 @@ export function validateStorageDestinations(
       }
 
       try {
+         // As for a connection: a secret the store could not decrypt is not
+         // judged here, so the destination stays and its own lookup refuses.
+         if (unreadableSecretField(destination) !== undefined) {
+            seen.add(name);
+            accepted.push(asDestination(destination));
+            continue;
+         }
          validateConnectionShape(destination, "storage-destination");
          // The full credential check, which validateConnectionShape cannot
          // afford (its throw fails a whole environment): a destination is only
@@ -838,14 +854,20 @@ export function validateStorageDestinations(
       }
 
       seen.add(name);
-      // `resource` addresses a connection endpoint. A destination has none, and
-      // carrying the field would make it look addressable to anything that
-      // reads one.
-      const { resource: _resource, ...body } = destination;
-      accepted.push(body);
+      accepted.push(asDestination(destination));
    }
 
    return { accepted, rejected };
+}
+
+/**
+ * `resource` addresses a connection endpoint. A destination has none, and
+ * carrying the field would make it look addressable to anything that reads
+ * one.
+ */
+function asDestination(destination: ApiConnection): ApiConnection {
+   const { resource: _resource, ...body } = destination;
+   return body;
 }
 
 /** One rejection, as a phrase that reads inside a longer sentence. */
@@ -1029,7 +1051,14 @@ export function assembleEnvironmentConnections(
          : undefined;
       // A file Publisher owns (the logs store) needs no setup to be useful:
       // the server writes it. Every other DuckDB connection must declare one.
-      if (!(databasePath && publisherOwnedDuckDBFiles.has(databasePath))) {
+      // A secret the store could not decrypt is still its envelope, which
+      // no shape check should judge: the connection's lookup refuses it,
+      // naming the field, and the rest of the environment loads.
+      const unreadable = unreadableSecretField(connection) !== undefined;
+      if (
+         !(databasePath && publisherOwnedDuckDBFiles.has(databasePath)) &&
+         !unreadable
+      ) {
          validateConnectionShape(connection, origin);
       }
       warnOnConnectionQueryMetadata(connection);
@@ -1051,8 +1080,14 @@ export function assembleEnvironmentConnections(
          proxy: connection.proxy,
       });
 
+      // An envelope is no key to parse (BigQuery's key is JSON), so an
+      // unreadable connection's entry is built without it. The entry says
+      // which driver the name has and is never opened: its lookup refuses
+      // before the driver is reached.
       pojo.connections[connection.name] = buildCoreEntry(
-         connection as NamedConnection,
+         (unreadable
+            ? withoutSealedValues(connection)
+            : connection) as NamedConnection,
          environmentPath,
       );
 

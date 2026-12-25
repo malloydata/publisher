@@ -74,6 +74,7 @@ import { allowUnverifiedHostKey } from "../service/connections/proxy";
 import { brokerLimitsFromSettings } from "../service/sessions/instance";
 import { laneSettingsSQL } from "../service/sessions/postgres_sessions";
 import { settings } from "../settings";
+import { keyring } from "../storage/secret_cipher";
 import type { SettingsContext } from "./settings_env";
 
 /**
@@ -230,6 +231,8 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "store.backend": () => settings.get("store.backend"),
    // As EnvironmentStore reads it: blank keeps the catalog in publisher.db.
    "store.postgresUrl": () => settings.get("store.postgresUrl") || undefined,
+   "store.secretsKey": () => keyring().current?.id,
+   "store.secretsKeyPrevious": () => [...keyring().byId.keys()].sort(),
    "duckdb.tempDirectory": () => {
       assertDuckDBResourceConfig();
       return getDuckDBTempDirectory();
@@ -242,6 +245,7 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       assertDuckDBResourceConfig();
       return getDuckLakeTargetFileSizeBytes();
    },
+   "ducklake.newCatalogFormat": () => settings.get("ducklake.newCatalogFormat"),
    "duckdb.storageReadStats": () => settings.get("duckdb.storageReadStats"),
    "duckdb.streamStallTimeoutMs": () =>
       settings.get("duckdb.streamStallTimeoutMs"),

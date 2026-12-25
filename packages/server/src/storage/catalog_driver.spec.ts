@@ -4,7 +4,10 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import type { CatalogDriver } from "./catalog_driver";
+import {
+   StoreTransactionAbortedError,
+   type CatalogDriver,
+} from "./catalog_driver";
 import { DuckDBConnection } from "./duckdb/DuckDBConnection";
 
 // The catalog's repositories, the migration runner and the migration type,
@@ -104,6 +107,30 @@ describe("the catalog driver", () => {
                await driver.all<{ id: number }>("SELECT id FROM t ORDER BY id")
             ).map((r) => r.id),
          ).toEqual([1, 2]);
+      });
+
+      it("fails a transaction whose failed statement was swallowed, and keeps nothing of it", async () => {
+         db = new DuckDBConnection(":memory:");
+         await db.initialize();
+         const driver: CatalogDriver = db;
+         await driver.run("CREATE TABLE t (id INTEGER PRIMARY KEY)");
+         let swallowed: unknown;
+         const outcome = await driver
+            .transaction(async (tx) => {
+               await tx.run("INSERT INTO t VALUES (1)");
+               await tx.run("INSERT INTO t VALUES (1)").catch((e: unknown) => {
+                  swallowed = e;
+               });
+            })
+            .catch((e: unknown) => e);
+         expect(outcome).toBeInstanceOf(StoreTransactionAbortedError);
+         expect((outcome as Error).cause).toBe(swallowed);
+         expect(await driver.all("SELECT id FROM t")).toEqual([]);
+         // The driver's next transaction is not left inside the aborted one.
+         await driver.transaction((tx) => tx.run("INSERT INTO t VALUES (2)"));
+         expect(await driver.all<{ id: number }>("SELECT id FROM t")).toEqual([
+            { id: 2 },
+         ]);
       });
    });
 });

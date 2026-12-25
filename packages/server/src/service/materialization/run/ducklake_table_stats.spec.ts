@@ -6,7 +6,6 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { withRolledBackTransaction } from "../../../test_helpers/rolled_back_transaction";
 import { recordConnectionType } from "../../connections/connection_type";
 import { postgresLiteral } from "./ducklake_metadata";
 import { inlinedSnapshotColumns } from "./ducklake_table_stats";
@@ -686,15 +685,12 @@ describe("DuckLake stats from a real catalog", () => {
          "CREATE TABLE lake.main.in_tx AS SELECT range AS i FROM range(1000)",
       );
       sent.length = 0;
-      const stats = await withRolledBackTransaction(
-         (sql) => duckdb.runSQL(sql),
-         () =>
-            readTableStats({
-               connection: recording,
-               connectionType: "ducklake",
-               tablePath: "lake.main.in_tx",
-            }),
-      );
+      await duckdb.runSQL("BEGIN TRANSACTION");
+      const stats = await readTableStats({
+         connection: recording,
+         connectionType: "ducklake",
+         tablePath: "lake.main.in_tx",
+      }).finally(() => duckdb.runSQL("ROLLBACK"));
       expect(stats).toMatchObject({
          status: "answered",
          rowCount: 1000,

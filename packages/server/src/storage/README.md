@@ -16,7 +16,8 @@ serves a source: [`docs/design/bindings.md`](../../../../docs/design/bindings.md
 
 ## Interface
 
-**Public files:** `DatabaseInterface.ts`, `StorageManager.ts`, `catalog_driver.ts` and `mappers/`.
+**Public files:** `DatabaseInterface.ts`, `StorageManager.ts`, `catalog_driver.ts`,
+`root_disk_metrics.ts`, `sealed_values.ts` and `mappers/`.
 
 - [`DatabaseInterface.ts`](./DatabaseInterface.ts): the port. `ResourceRepository` and the
   materialization, version-contract and statement-handle interfaces, and their records.
@@ -24,6 +25,12 @@ serves a source: [`docs/design/bindings.md`](../../../../docs/design/bindings.md
   migrations, and sweeps interrupted materialization runs.
 - [`catalog_driver.ts`](./catalog_driver.ts): `CatalogDriver` and `CatalogQueries`, the statements
   a driver runs.
+- [`root_disk_metrics.ts`](./root_disk_metrics.ts): `RootDiskSampler`, the gauges of the server
+  root's free space and of the stores set aside under `.unusable/`. Constructed in
+  `boot/main_server.ts`.
+- [`sealed_values.ts`](./sealed_values.ts): `unreadableSecretField`, which finds a secret the store
+  could not open, so that a connection's lookup refuses it. No key and no cipher: those are
+  `secret_cipher.ts`, the store's own.
 - [`mappers/`](./mappers): a record turned into the API's shape, the only part controllers and
   routes may read (R13).
 
@@ -31,8 +38,12 @@ serves a source: [`docs/design/bindings.md`](../../../../docs/design/bindings.md
 
 A **record** ([`records/`](./records)) is the store's own shape of a row, not the API's (R14).
 Rows that carry a secret keep it in the `secrets` table ([`secrets.ts`](./secrets.ts)) as plain
-JSON, in a column named `ciphertext` with a null `key_id`: nothing is encrypted yet, so protect the
-catalog as you would the credentials it holds. Rows that change concurrently carry a `revision` ([`revision.ts`](./revision.ts)).
+JSON, in a column named `ciphertext` with a null `key_id`. This release opens a value a later one
+sealed ([`secret_cipher.ts`](./secret_cipher.ts)) but writes only plaintext, so protect the catalog
+as you would the credentials it holds. A connection or
+storage destination is read from its `settings` and that secret; `settings` also names the secret's
+fields (`secretFields`, never a value), so an entry whose key is lost can still say what it needs. Its `config` is written for the
+release before and never read. Rows that change concurrently carry a `revision` ([`revision.ts`](./revision.ts)).
 
 ## Architecture
 

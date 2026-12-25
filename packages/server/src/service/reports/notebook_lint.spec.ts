@@ -54,7 +54,7 @@ const lint = (text: string, modelPath = "notebooks/n.malloy") =>
 
 describe("notebook lint", () => {
    it.each(["#|markdown", "#| markdown"])(
-      "suggests the attached form for the slip %s",
+      "suggests #|(doc) for the slip %s",
       (opener) => {
          expect(
             lint(`${HEADER}${SOURCE}${opener}\nhi\n|#\n${SOURCE2}`),
@@ -62,7 +62,7 @@ describe("notebook lint", () => {
             {
                line: 3,
                code: "report-markdown-opener",
-               message: `Line 3: \`${opener}\` opens a block that is not on the \`(markdown)\` route, so its body is not the statement's prose. Did you mean \`#|(markdown)\`?`,
+               message: `Line 3: \`${opener}\` opens a block that is not on the \`(markdown)\` route, so its body is not the statement's prose. Fix: to describe a source, a query or a given, write \`#|(doc)\` in its place, with a space or a new line after it; for prose the notebook shows, write \`##|(markdown) name\` and list \`"name" { kind="text" }\` in \`tiles\`, with the text as its body.`,
             },
          ]);
       },
@@ -155,7 +155,7 @@ describe("notebook lint", () => {
             line: 2,
             code: "report-block-opener-spacing",
             message:
-               "Line 2: `#|(markdown)Summary` has no space after the route, so Malloy drops the note. Fix: write `#|(markdown)` and put `Summary` on the line below it.",
+               "Line 2: `#|(markdown)Summary` has no space after the route, so Malloy drops the note. Fix: write `#|(doc)` and put `Summary` on the line below it.",
          },
       ]);
    });
@@ -1038,26 +1038,25 @@ describe("notebook lint: attached #| blocks and one-line slips", () => {
       ).toEqual([]);
    });
 
-   it.each([
-      ["#(Markdown) text", "#(Markdown) text", "#(markdown)"],
-      ["#markdown text", "#markdown text", "#(markdown)"],
-   ])("suggests the route for the attached slip %s", (_name, note, fix) => {
-      expect(lint(`${HEADER}${note}\n${SOURCE2}`)).toEqual([
-         {
-            line: 2,
-            code: "report-markdown-opener",
-            message: `Line 2: \`${note}\` is not on the \`(markdown)\` route, so it is not shown as prose. Did you mean \`${fix}\`?`,
-         },
-      ]);
-   });
+   it.each([["#(Markdown) text"], ["#markdown text"]])(
+      "suggests #(doc) for the attached slip %s",
+      (note) => {
+         expect(lint(`${HEADER}${note}\n${SOURCE2}`)).toEqual([
+            {
+               line: 2,
+               code: "report-markdown-opener",
+               message: `Line 2: \`${note}\` is not on the \`(markdown)\` route, so it is not shown as prose. Fix: to describe a source, a query or a given, write \`#(doc)\` in its place, with a space or a new line after it; for prose the notebook shows, write \`##|(markdown) name\` and list \`"name" { kind="text" }\` in \`tiles\`, with the text as its body.`,
+            },
+         ]);
+      },
+   );
 
    it("says to put a space after #(markdown) and ##(markdown)", () => {
       expect(lint(`${HEADER}#(markdown)text\n${SOURCE2}`)).toEqual([
          {
             line: 2,
             code: "report-block-opener-spacing",
-            message:
-               "Line 2: `#(markdown)text` has no space after the route, so Malloy drops the note. Did you mean `#(markdown) text`?",
+            message: `Line 2: \`#(markdown)text\` has no space after the route, so Malloy drops the note. Fix: to describe a source, a query or a given, write \`#(doc)\` in its place, with a space or a new line after it; for prose the notebook shows, write \`##|(markdown) name\` and list \`"name" { kind="text" }\` in \`tiles\`, with the text as its body.`,
          },
       ]);
       expect(lint(`${HEADER}##(markdown)word\n${SOURCE2}`)).toEqual([
@@ -1160,24 +1159,24 @@ describe("notebook lint: a fix lints clean when applied literally", () => {
          path: NB,
          text: `${HEADER}#(markdown)text\n${SOURCE2}`,
          code: "report-block-opener-spacing",
-         fix: "Did you mean `#(markdown) text`?",
-         apply: sub("#(markdown)text", "#(markdown) text"),
+         fix: "write `#(doc)` in its place",
+         apply: sub("#(markdown)text", "#(doc) text"),
       },
       {
          name: "a #(Markdown) line",
          path: NB,
          text: `${HEADER}#(Markdown) text\n${SOURCE2}`,
          code: "report-markdown-opener",
-         fix: "Did you mean `#(markdown)`?",
-         apply: sub("#(Markdown)", "#(markdown)"),
+         fix: "write `#(doc)` in its place",
+         apply: sub("#(Markdown)", "#(doc)"),
       },
       {
          name: "a #markdown line",
          path: NB,
          text: `${HEADER}#markdown text\n${SOURCE2}`,
          code: "report-markdown-opener",
-         fix: "Did you mean `#(markdown)`?",
-         apply: sub("#markdown", "#(markdown)"),
+         fix: "write `#(doc)` in its place",
+         apply: sub("#markdown", "#(doc)"),
       },
       {
          name: "a heading line above a notebook tag",
@@ -1209,8 +1208,8 @@ describe("notebook lint: a fix lints clean when applied literally", () => {
          path: NB,
          text: `${HEADER}#|(markdown)Summary\nhi\n|#\n${SOURCE2}`,
          code: "report-block-opener-spacing",
-         fix: "write `#|(markdown)` and put `Summary` on the line below it",
-         apply: sub("#|(markdown)Summary", "#|(markdown)\nSummary"),
+         fix: "write `#|(doc)` and put `Summary` on the line below it",
+         apply: sub("#|(markdown)Summary", "#|(doc)\nSummary"),
       },
       {
          name: 'a glued ##|"intro block above the tag',

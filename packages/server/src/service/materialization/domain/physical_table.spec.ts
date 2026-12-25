@@ -7,6 +7,7 @@ import {
    entryTable,
    recordedTableKey,
    referencedTableKey,
+   schemaTableKey,
 } from "./physical_table";
 
 describe("entryTable", () => {
@@ -64,6 +65,20 @@ describe("referencedTableKey", () => {
       ).not.toBe(
          referencedTableKey({ connectionName: "pg", physicalTableName: "t" }),
       );
+   });
+});
+
+describe("schemaTableKey", () => {
+   it("is one key for a schema's table, however quoted, cased or catalogued", () => {
+      for (const name of ['"Shop"."Orders"', "lake.shop.orders"]) {
+         expect(schemaTableKey(name)).toBe(schemaTableKey("shop.orders"));
+      }
+   });
+
+   it("tells a bare name, or one in another schema, from it", () => {
+      for (const name of ["orders", "main.orders"]) {
+         expect(schemaTableKey(name)).not.toBe(schemaTableKey("shop.orders"));
+      }
    });
 });
 

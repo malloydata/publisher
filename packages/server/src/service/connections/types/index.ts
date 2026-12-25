@@ -24,6 +24,7 @@ import { PUBLISHER } from "./publisher";
 import { SNOWFLAKE } from "./snowflake";
 import { SQLSERVER } from "./sqlserver";
 import { TRINO } from "./trino";
+import { refuseUnreadableSecret } from "../unreadable_secret";
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type {
    ConnectionDialect,
@@ -100,5 +101,7 @@ export async function federateSourceForPassthrough(
          `No native query-passthrough for source type '${String(sourceType)}'`,
       );
    }
+   // Read from the stored config, not through the source's lookup.
+   refuseUnreadableSecret(config.name, config);
    return passthrough.federate(connection, config, deps);
 }

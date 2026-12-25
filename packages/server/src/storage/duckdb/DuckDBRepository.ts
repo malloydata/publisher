@@ -10,7 +10,8 @@ import { StorageDestinationRepository } from "./StorageDestinationRepository";
 import { SyncRepository } from "./SyncRepository";
 import { MaterializationTargetRepository } from "./MaterializationTargetRepository";
 import { MaterializationRepository } from "./MaterializationRepository";
-import type { RunLeasePolicy } from "./run_lease";
+import { createRunLeasePolicy, type RunLeasePolicy } from "./run_lease";
+import { PackageListRepository } from "./PackageListRepository";
 import { PackageRepository } from "./PackageRepository";
 import { RunHistoryCache } from "./RunHistoryCache";
 import { VersionContractRepository } from "./VersionContractRepository";
@@ -29,13 +30,17 @@ export function createDuckDBRepository(
 ): ResourceRepository {
    const environments = new EnvironmentRepository(db);
    const packages = new PackageRepository(db);
+   const packageLists = new PackageListRepository(db);
    const versions = new VersionRepository(db);
    const contracts = new VersionContractRepository(db);
    const connections = new ConnectionRepository(db);
    const syncs = new SyncRepository(db);
    const destinations = new StorageDestinationRepository(db);
-   const materializations = new MaterializationRepository(db, lease);
-   const targets = new MaterializationTargetRepository(db);
+   const leasePolicy = lease ?? createRunLeasePolicy();
+   const materializations = new MaterializationRepository(db, leasePolicy);
+   const targets = new MaterializationTargetRepository(db, () =>
+      leasePolicy.now(),
+   );
    const history = new RunHistoryCache();
 
    /**
@@ -88,6 +93,40 @@ export function createDuckDBRepository(
          ),
       ensurePackage: (environmentId, name) =>
          writing(() => packages.ensurePackage(environmentId, name)),
+
+      listPackageEntries: (environmentId) => packageLists.list(environmentId),
+      recordVersionCompile: (environmentId, packageName, version, compile) =>
+         packageLists.recordVersionCompile(
+            environmentId,
+            packageName,
+            version,
+            compile,
+         ),
+      recordPackageCompile: (environmentId, packageName, compile, facts) =>
+         packageLists.recordPackageCompile(
+            environmentId,
+            packageName,
+            compile,
+            facts,
+         ),
+      recordFailedFirstPublish: (
+         environmentId,
+         packageName,
+         compile,
+         location,
+      ) =>
+         packageLists.recordFailedFirstPublish(
+            environmentId,
+            packageName,
+            compile,
+            location,
+         ),
+      deleteFailedFirstPublish: (environmentId, packageName, within) =>
+         packageLists.deleteFailedFirstPublish(
+            environmentId,
+            packageName,
+            within,
+         ),
 
       listPackages: (environmentId) => packages.listPackages(environmentId),
       getPackageById: (id) => packages.getPackageById(id),
@@ -160,6 +199,10 @@ export function createDuckDBRepository(
          ),
       deleteVersionContract: (environmentId, packageName, versionId) =>
          contracts.delete(environmentId, packageName, versionId),
+      getVersionInputChecks: (environmentId, packageName, versionId) =>
+         contracts.getChecks(environmentId, packageName, versionId),
+      putVersionInputChecks: (environmentId, packageName, versionId, checks) =>
+         contracts.putChecks(environmentId, packageName, versionId, checks),
       markVersionHostOwned: (environmentId, packageName, versionId) =>
          versions.markHostOwned(environmentId, packageName, versionId),
       setVersionFiles: (environmentId, packageName, versionId, fileManifest) =>
@@ -292,10 +335,13 @@ export function createDuckDBRepository(
             (run) => run ?? undefined,
          ),
       forgetRunHistory: () => history.invalidateAll(),
-      // A lease renewal changes no field a run-history reader folds.
+      // A lease renewal changes no field a run-history reader folds; the
+      // target rows it touches are not part of that history.
       renewMaterializationLease: (id) => materializations.renewLease(id),
       deleteMaterialization: (id) =>
          writing(() => materializations.deleteById(id)),
+      listStoredGenerationMarks: (environmentId, packageName) =>
+         materializations.generationMarks(environmentId, packageName),
       // A target's row is not part of the run history the cache folds.
       writeMaterializationTarget: (write) => targets.write(write),
       writeMaterializationTargets: (writes) => targets.writeAll(writes),

@@ -6,8 +6,10 @@ SPDX-License-Identifier: MIT
 # Load test: multitenant workload, storage architecture
 
 The [performance harness](performance.md) measures one package at a time. This page covers its
-fleet scenarios, `tenants`, `scale` and `churn`, which measure many packages across many
-environments. They answer two questions:
+fleet scenarios. `duckdb` and `storage` put DuckDB and package versions under load and check every
+answer; [their section](#duckdb-and-storage-every-answer-checked) says what they claim. `tenants`,
+`scale` and `churn` measure many packages across many environments. Those three answer two
+questions:
 
 - Does the storage architecture that made the catalog the system of record (0.26.0, step 3 of
   [publisher-v1.md](publisher-v1.md)) serve one package without loading, fetching or reading a
@@ -84,22 +86,86 @@ that package?
 
 #### M0: memory per loaded version
 
-The 0.30.0 plan's first item (M0, from [#2454](https://github.com/malloydata/publisher/issues/2454)
+The first measurement of the storage work planned for 0.31.0 (M0, from [#2454](https://github.com/malloydata/publisher/issues/2454)
 "Measure first") is measured in `scale` too. One package of the `--m0-preset` is published as V
-versions. The server restarts warm and loads versions one by one, a query naming each. At each step
-(`--version-steps`, default 1, 10, 50, 100) the runner records RSS, heap and external memory (RSS
-less the heap). The least-squares slope over the steps is the memory one more loaded version
+versions. The server restarts warm and loads versions one by one, a query naming each
+(`--m0-load read` loads them with a package read, which queries nothing). At each step
+(`--version-steps`, default 1, 10, 50, 100) the runner records RSS, every thread's heap, the
+package-load workers' part of it, and external memory (RSS less the heap). For the local build it
+also forces a full garbage collection on the server's main thread (`perf/lib/heap-probe.ts`) and
+records what is left. The least-squares slope over the steps is the memory one more loaded version
 costs. The report then gives the number of loaded versions that 512 MiB, 1, 2 and 4 GiB would
 hold at that cost. The default of the loaded versions' byte budget (the plan's D27, proposed
-`packageLoad.loadedVersionsMaxBytes`) starts from that
-table. The budget counts a version's serialized size times a factor, which this section does not measure
-yet; M0 has to add it. `m0.json` in the results directory holds the raw points.
+`packageLoad.loadedVersionsMaxBytes`) starts from that table. The budget counts a version's
+serialized size times a factor, which is the live heap per version over the size the script below
+measures. After the last step it queries every loaded version on eight more sources, for what use
+adds to a load, and then deletes every version but one, for what an unload does not give back.
+`m0.json` in the results directory holds the raw points.
 
-Two of #2454's three shapes are measured. `identical` versions differ only in `publisher.json`'s
-`version`. In `changed` versions, one model file also differs: each adds a source to `model_01`.
-The third shape, a version with a manifest bound, is not measured, because the generated packages
-declare no materialization. Under Bun the heap gauge does not count the load threads' heaps, so
-read RSS first. An honest heap gauge is part of the 0.30.0 work.
+The shapes (`--m0-shapes`):
+
+- `identical`: the versions differ only in `publisher.json`'s `version`.
+- `changed`: one model file also differs. Each version adds a source to `model_01`.
+- `unbound`: identical versions that also declare four materialized rollups, none built.
+- `bound`: the same, with a manifest bound to each version that names the four rollups' tables. The
+  difference from `unbound` is the cost of a binding.
+
+To run M0 alone, pass `--steps none --fingerprint-loads 0`. `--m0-max-rss-mib` loads no further
+version once the server passes that size and reports the steps it reached. `--m0-roots DIR` keeps the
+published versions, so a repeat, or a run that was interrupted, does not publish them again.
+
+The size of a compiled package once encoded, raw and compressed, is measured by a separate script
+that starts no server: `bun tests/perf/compiled-model-size.ts DIR…` in `packages/server`.
+
+##### Checking the budget on Linux
+
+M0 measures a server that fills up. `perf/loaded-version-memory.ts` measures what a byte budget on
+loaded versions depends on besides, on the system it runs on:
+
+| Check      | Question                                                                                                                                 |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `steps`    | Live heap and RSS per loaded version, bound and unbound. Under Node, also how near the heap comes to its ceiling                         |
+| `replace`  | Where RSS settles while versions are loaded and unloaded at the budget, one every 10 seconds and one every 2                             |
+| `unload`   | Whether the runtime collects on its own after an unload, what a collection returns, and whether the process's RSS and the kernel's agree |
+| `governor` | Whether the memory governor, over its high-water mark with idle versions loaded, unloads more than it needs                              |
+| `saved`    | Versions loaded from a save. Skipped until saved compiled models exist                                                                   |
+
+In the Docker image, which has the server but not the harness, mount the harness beside it. `/m0`
+must be writable by uid 1000, the image's user. On a machine only you use, `chmod 777 "$OUT"` does it
+without `sudo`; not on a shared one, where any account could then change the packages and server
+roots a later run reads:
+
+```bash
+OUT="$PWD/packages/server/k6-tests/results/m0-linux"   # git-ignored
+mkdir -p "$OUT" && sudo chown 1000 "$OUT"
+docker run --rm --init --memory 8g --memory-swap 8g \
+  -v "$PWD/packages/server/k6-tests:/publisher/packages/server/k6-tests:ro" \
+  -v "$OUT:/m0" \
+  <image> bun packages/server/k6-tests/perf/loaded-version-memory.ts --out /m0
+```
+
+On a Linux machine or a CI runner, after `bun run build`, in `packages/server`. Repeat with
+`--runtime node` for Node 24, which the image does not have:
+
+```bash
+bun k6-tests/perf/loaded-version-memory.ts --out DIR
+bun k6-tests/perf/loaded-version-memory.ts --out DIR-node --runtime node
+```
+
+Each `replace` check runs until every version held has been replaced twice (`--turnovers`), and for
+at least `--minutes`. At 1 GiB that is 162 replacements of the small package, about half an hour at
+the slow pace.
+
+`--checks`, `--presets` and `--budgets-mib` narrow a run, and one that is repeated with the same
+`--out` reuses the versions it published. Loading stops at 85% of the container's memory limit
+(`--max-rss-mib`), so a limit that is too small cuts the larger packages short. The script prints one
+summary per check and writes every sample to `loaded-version-memory.json`. A server that exits on its
+own is recorded there with its exit code, signal and last sample, since one that is killed logs
+nothing. A check that could not reach what it measures, such as a `governor` run in which back-pressure
+never set in, says `NOT ANSWERED`, and the script then exits 1, as it does for a failure. Stopped
+with Ctrl+C or SIGTERM, the script stops its server first; killed with SIGKILL, it leaves the server
+running (in the container, both end with it). Until the budget itself exists, the script holds the number of versions the budget would
+allow and unloads with `DELETE`.
 
 #### Entity fingerprints per load (#1727)
 
@@ -140,6 +206,83 @@ leak.
 | C3    | No growth that does not come back. RSS, heap and DuckDB instances return to a plateau once churn stops.                    | multi-hour soak: RSS slope over the last hour ≈ 0                                                                                          |
 | C4    | Session pools and query slots do not saturate at the nominal rate.                                                         | `publisher_db_sessions_waiting` max 0; `publisher_db_sessions_exhausted_total` and `publisher_query_concurrency_rejections_total` deltas 0 |
 
+### `duckdb` and `storage`: every answer checked
+
+These two measure memory, CPU and latency, and compare every answer by value, so a run that is fast
+and wrong fails. The harness writes data that is integer arithmetic on the row number and works out
+each expected answer in JavaScript from that arithmetic, using neither Malloy nor DuckDB
+(`perf/lib/answers.ts`). Every package and version has a number of its own, in a constant of its model
+and again in every row of its files, so an answer proves whose model and whose files gave it. One wrong
+answer fails the run at any size; so does an error where an answer was due, which is counted apart.
+
+A refusal proves nothing, so a check on answers also needs answers: at least 20, at least one to every
+kind of question asked, and at most 1% refused with a 503 where no memory limit is set (5% in S3, whose
+load is short), 90% under one.
+The report prints how many were answered and how many refused. Under a memory limit a package's sandbox
+may be too small for the largest aggregate, and says so (D5); those are counted apart, and that
+aggregate alone may go unanswered.
+
+Each sample splits memory into the main heap, the load workers' heaps, DuckDB's own count and, on
+Linux, the process's private memory. Memory is judged on Linux only: on macOS a process's size does
+not fall when it frees memory.
+
+A check's outcome is `holds`, `FAILS`, or one of four that are not a pass:
+`pending` (it waits for storage work planned for 0.31.0, and names the plan's row), `not judged`
+(this run or machine cannot answer it), `not measured` (a reading it needs did not come) and
+`reported` (a figure with no bar). With `--must-measure`, which `load-test.yml` passes, one check
+`not measured` fails the run. So does a check named in `--checks` that is `not measured` or gives no
+verdict. "vs" marks a bar
+against the comparison baseline, which `compare.md` judges. A comparison fails when this checkout fails a
+check, is over one of those bars or has no figure for one. What the baseline fails is listed and fails
+nothing.
+
+| `duckdb` | What it does                                                                                                   | Holds when                                                                                                                                                                                                |
+| -------- | -------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| D1       | Many packages, each with its own sandbox, asked in turn and then together                                      | right; no more sandboxes than loaded versions; private memory per package, after a flush, ≤ 1.5 × (vs): DuckDB 2.0's sandbox is larger than 1.5's                                                         |
+| D2       | The same rows as Parquet, CSV and JSON                                                                         | right; p95 ≤ 1.25 × (vs)                                                                                                                                                                                  |
+| D3       | Results at the row and byte limits, and past them                                                              | 200 and complete at the limit, 413 past it, right after ten refusals                                                                                                                                      |
+| D4       | Scans, joins, large aggregates, sorts and pages from many clients                                              | right; the only refusal is a 503; p95 ≤ 1.25 × (vs)                                                                                                                                                       |
+| D5       | An aggregate that outgrows a low `duckdb.memoryLimit`, in a package's sandbox and through a connection         | the sandbox, which may not spill, says it ran out and answers the next query; the connection spills and is right, alone and three at once; no spill file is left                                          |
+| D6       | Idle after the load, a collection, then one flush of DuckDB's allocator                                        | idle private memory ≤ 1.15 × what the flush leaves: the server gave freed memory back by itself. What the flush leaves ≤ 1.3 × what one left before the load, and ≤ 1.25 × (vs): nothing is kept for good |
+| D6b      | The same load over the memory governor's high-water mark                                                       | reported: what the governor's own releases give back. Answers stay right, or `not judged` when too few came or the mark was not crossed                                                                   |
+| D7       | A stored table, a rollup and an extract rebuilt while they are read                                            | right before, during and after; then `servedFrom` names the table or the extract; p95 during builds ≤ 2 × before, judged from the default size up                                                         |
+| D8       | Versions published and deleted under query load                                                                | an answer from `latest` is from a version that was `latest` during the request, one from a named version is that version's; replaced sandboxes close                                                      |
+| D9       | Clients that hang up, and queries past their `timeoutMs`                                                       | the query stops and its slot is free within 30 s; 504 within 2 s of the limit                                                                                                                             |
+| D10      | The whole mix, steady, with rebuilds                                                                           | every rebuild succeeds; over the last half: private memory ≤ 1% a minute; open files and threads flat. Judged at 5 minutes or longer                                                                      |
+| D10b     | Queries, loads and replacements in a memory limit the kernel enforces, governor on, default load workers and 4 | right; memory the kernel cannot take back stays under the limit from when the server is ready; nothing is killed                                                                                          |
+
+| `storage` | What it does                                                                                            | Holds when                                                                                                |
+| --------- | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| S1        | Restart with many versions: time and CPU to ready, to every `latest`'s first answer, to every version's | right; time and CPU to ready ≤ 1.25 × (vs). Pending: a restart compiles nothing (C2a, C2b)                |
+| S2        | Restart with the saves deleted                                                                          | pending saved compiled models (C2a, C2b)                                                                  |
+| S3        | Kill the server under queries and publishes, then restart                                               | every version whose publish answered is there and right; the one cut off is whole or absent               |
+| S4        | Replace versions under load, then delete all but one of each package                                    | right; the deleted ones unload and their sandboxes close                                                  |
+| S5        | Versions that change no model file, one, or the file all others import                                  | reported: memory and disk per version. Pending: sharing (C2a, M4)                                         |
+| S6        | A build plan asked for once, again, and by eight clients at once                                        | the same plan each time. Pending: computed only when asked for, and once (C2d)                            |
+| S7        | Reads over every version, and replacements, in the memory limit of D10b                                 | as D10b                                                                                                   |
+| S7b       | More versions than the byte budget on loaded versions holds                                             | pending the budget (M4)                                                                                   |
+| S8        | A manifest bound under load                                                                             | pending a bind that recompiles nothing (C5, [#2745](https://github.com/malloydata/publisher/issues/2745)) |
+| S9        | Damaged saves, and a full disk                                                                          | pending saved compiled models (C2a, C2d)                                                                  |
+| S10       | A server root an earlier release made (`--upgrade-from`), opened by this build                          | every version answers right                                                                               |
+
+D10b and S7 run the server in a container to set the limit, so their memory is `not measured` without
+Docker on Linux with cgroup v2, and the outcome names what is missing. The container has the harness's
+version of Bun and the host's network, and its data, databases and spill files are on the host's disk.
+The page cache fills any limit and is given back on demand, so they count what cannot be given back.
+D7's extract needs `--extract-postgres`, a Postgres to make the managed database in.
+
+What one run does not settle: a difference near a bar (runs on GitHub's hosted machines varied by 10
+to 20%; other machines have not been measured, so repeat it), a leak slower than about 1% a minute
+(use `--duration 14400`, without a comparison: one build takes over four hours, and the CI job stops
+at six), and a fault that shows once in thousands of queries.
+
+Two checks say less than their names:
+
+- **D6b** has given no verdict on answers at the default size: past the governor's high-water mark
+  every request was refused with a 503, so there was no answer to check.
+- **D10** reads memory's slope over the last half of the run only. The first half, where a server
+  still fills up, is neither judged nor reported.
+
 ## Run it
 
 From `packages/server/k6-tests`, after `bun install && bun run build` at the repository root and
@@ -149,9 +292,14 @@ with `k6` on your `PATH`:
 bun run perf:tenants --size smoke     # many environments, mixed sizes, skewed traffic
 bun run perf:scale   --size smoke     # one environment grown, then M0's loaded versions
 bun run perf:churn   --size smoke     # publishes, version archive/delete, reloads under query load
-bun run perf:fleet all                # all three at the default size
+bun run perf:duckdb  --size smoke     # DuckDB under load, every answer checked
+bun run perf:storage --size smoke     # restarts, replacements, a crash, an upgrade
+bun run perf:fleet all                # tenants, scale and churn at the default size
 bun run perf:compare --size smoke     # scale + tenants against 0.25.5, then this checkout
 ```
+
+`--checks D1,S3` runs only those phases of `duckdb` and `storage`; an unknown name is an error. To compare them with a release,
+name both: `bun run perf:compare --baseline 0.29.1 --scenarios duckdb,storage`.
 
 Each is `bun perf/fleet.ts <scenario> [options]`; `--help` lists every option. `--size smoke`
 finishes each scenario in a few minutes on a laptop. `--size default` is the regular run, with
@@ -186,7 +334,7 @@ with the Postgres catalog (except in a comparison), by hand or from
 ([#1897](https://github.com/malloydata/publisher/issues/1897)). There its `load-test` job (the
 regression profile: all three scenarios at `default`) and its `soak` job (an hour of `churn` after an hour's baseline) are
 off on the schedule until the repository variables `NIGHTLY_LOAD_TEST` and `NIGHTLY_SOAK` are
-`'true'`. That waits on a decision about the runner they need; turning them on changes no file.
+`'true'`; turning them on changes no file. `load-test.yml` runs on Credible's on-demand runners only.
 
 ## Not measured yet
 
@@ -194,10 +342,9 @@ off on the schedule until the repository variables `NIGHTLY_LOAD_TEST` and `NIGH
   DuckDB, S7 is inferred from latency and memory.
 - **Environment PATCH and create as N grows** (A, still loading every package). A `scale` op for
   each is the next addition.
-- **Builds, reclaim and GC.** The generated templates declare no materializations, so the
+- **Builds, reclaim and GC**, outside `duckdb`'s D7 and D10. The other scenarios' templates declare no materializations, so the
   scheduler sweeps find nothing due and no build or reclaim runs. The only reclaim exercised is a
-  version delete. Old failure D has no claim until a materializing template exists. M0's third
-  shape, a version with a manifest bound, waits on the same template.
+  version delete. Old failure D has no claim until a materializing template exists.
 - **Recompiles.** Every fleet package is published from a location, so it is an immutable version,
   and `?reload=true` answers it unchanged. Reloads in `tenants` and `churn` exercise the route,
   not a recompile. Old failure F waits on a watch-mode or unversioned fleet.

@@ -14,7 +14,7 @@ import {
    Runtime,
 } from "@malloydata/malloy";
 import { beforeAll, describe, expect, it } from "bun:test";
-import { malloyGivenToApi, type MalloyGiven } from "./given";
+import { malloyGivensToApi, type MalloyGiven } from "./given";
 import { readReportModelFacts } from "../reports/report_manifest";
 
 const ROOT = "file:///given-required/";
@@ -51,9 +51,9 @@ describe("a published given's required flag", () => {
    it("is set on the model surface only for a given with no default", async () => {
       const model = await compile();
       const api = Object.fromEntries(
-         (Array.from(model.givens.values()) as unknown as MalloyGiven[])
-            .map(malloyGivenToApi)
-            .map((given) => [given.name, given]),
+         malloyGivensToApi(
+            model.givens.values() as Iterable<unknown> as Iterable<MalloyGiven>,
+         ).map((given) => [given.name, given]),
       );
       expect(api.RECALL_YEAR?.required).toBe(true);
       // An empty filter default is a default: it filters nothing.

@@ -96,3 +96,11 @@ export function updateRowSql(
       ],
    };
 }
+
+/** A JSON column's value: text from DuckDB, possibly parsed already from Postgres. */
+export function storedJson(value: unknown): Record<string, unknown> {
+   return (typeof value === "string" ? JSON.parse(value) : value) as Record<
+      string,
+      unknown
+   >;
+}

@@ -49,7 +49,16 @@ export const MODULE_PUBLIC = {
       "query_request_timeout",
    ],
    "service/extracts": ["extract_types", "extract_binding", "extract_scan"],
-   "service/inputs": ["contract", "binding_check"],
+   "service/inputs": [
+      "contract",
+      "contract_config",
+      "binding_check",
+      "check_file",
+      "check_state",
+      "duckdb_contract_types",
+      "duckdb_release_reads",
+      "uncached_schema_read",
+   ],
    "service/entities": ["plan", "extract", "to_api"],
    "service/versions": ["version_service"],
    // skill_sets joins when skills/package_workflows.ts is split (plan §4.2).
@@ -65,9 +74,14 @@ export const MODULE_PUBLIC = {
       "types",
    ],
    "service/duckdb": [
+      "duckdb_file_names",
       "duckdb_lockdown",
+      "duckdb_old_sql_forms",
       "duckdb_session_setup",
       "duckdb_instance_sharing",
+      "duckdb_schema_names",
+      "duckdb_star_pattern",
+      "duckdb_type_names",
    ],
    "service/sessions": ["broker", "scope", "package_load_deadline"],
    "service/syncs": ["sync_service", "sync_schemas", "sync_names"],
@@ -83,6 +97,8 @@ export const MODULE_PUBLIC = {
       "DatabaseInterface",
       "StorageManager",
       "catalog_driver",
+      "root_disk_metrics",
+      "sealed_values",
       "mappers/",
    ],
    settings: [
@@ -332,8 +348,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
       "reorg",
    "service/environment/environment.ts -> service/inputs/contract_location":
       "reorg",
-   "service/environment/environment.ts -> service/inputs/inputs_metrics":
-      "reorg",
    "service/environment/environment.ts -> service/inputs/refusal": "reorg",
    "service/environment/environment.ts -> service/inputs/verdict": "reorg",
    "service/environment/environment.ts -> service/package/configured_publish_retry":
@@ -374,8 +388,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
    "service/extracts/extract_binding.ts -> service/connections/managed_catalog_scope":
       "reorg",
    "service/extracts/extract_binding.ts -> service/connections/same_catalog_tables":
-      "reorg",
-   "service/extracts/extract_binding.ts -> service/inputs/uncached_schema_read":
       "reorg",
    "service/extracts/extract_connection_identity.ts -> service/connections/connection_public_view":
       "reorg",
@@ -453,8 +465,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
       "reorg",
    "service/materialization/run/materialization_build_session.ts -> service/duckdb/duckdb_instance_caps":
       "reorg",
-   "service/materialization/run/materialization_build_session.ts -> service/duckdb/duckdb_open_transaction":
-      "reorg",
    "service/materialization/run/materialization_build_session.ts -> service/duckdb/duckdb_statement_gate":
       "reorg",
    "service/materialization/run/materialization_service.ts -> storage/duckdb/MaterializationRepository":
@@ -527,8 +537,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
       "reorg",
    "service/package/load/package_load_pool.ts -> service/duckdb/package_sandbox_use":
       "reorg",
-   "service/package/load/package_load_pool.ts -> service/inputs/uncached_schema_read":
-      "reorg",
    "service/package/load/package_load_pool.ts -> service/package_sources/types":
       "reorg",
    "service/package/load/package_load_worker.ts -> service/inputs/contract_schemas":
@@ -570,7 +578,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
       "reorg",
    "service/package/package.ts -> service/extracts/extract_stored_upstreams":
       "reorg",
-   "service/package/package.ts -> service/inputs/check_file": "reorg",
    "service/package/package.ts -> service/inputs/inputs_metrics": "reorg",
    "service/package/package.ts -> service/inputs/refusal": "reorg",
    "service/package/package.ts -> service/inputs/verdict": "reorg",

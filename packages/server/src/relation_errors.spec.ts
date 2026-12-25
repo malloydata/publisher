@@ -4,6 +4,8 @@
 import { describe, expect, it } from "bun:test";
 import {
    isContainerGone,
+   isDuckDBCatalogMissing,
+   isDuckDBSqlRefused,
    isDuckDBRelationMissing,
    isMissingRelation,
    isTableAbsent,
@@ -325,6 +327,7 @@ describe("isContainerGone: a reclaim's drop whose dataset or schema is gone", ()
       for (const message of [
          "Not found: Dataset proj:analytics",
          "Catalog Error: Schema with name analytics does not exist!",
+         'Catalog Error: Table with name "s.t" does not exist because schema "s" does not exist.',
          'ERROR: schema "analytics" does not exist',
          "Unknown database 'analytics'",
          "[SCHEMA_NOT_FOUND] The schema `analytics` cannot be found.",
@@ -345,11 +348,69 @@ describe("isContainerGone: a reclaim's drop whose dataset or schema is gone", ()
          "Not found: Dataset proj:analytics was not found in location US",
          // DuckDB's missing attach, not a database that is gone.
          "Catalog Error: Catalog with name lake does not exist!",
+         // The same as DuckDB 2.0 words it, for a three-part name.
+         'Catalog Error: Table with name "lake.s.t" does not exist because schema "lake.s" does not exist.',
          "ECONNREFUSED",
       ]) {
          expect({ message, gone: isContainerGone(new Error(message)) }).toEqual(
             { message, gone: false },
          );
+      }
+   });
+});
+
+describe("isDuckDBSqlRefused: an error of the SQL itself", () => {
+   it.each([
+      'Parser Error: syntax error at or near "WHERE"',
+      "Binder Error: Deprecated lambda arrow (->) detected. Please transition to the new lambda syntax",
+   ])("is one, wherever the SQL ran: %s", (message) => {
+      expect(isDuckDBSqlRefused(message, true)).toBe(true);
+      expect(isDuckDBSqlRefused(message, false)).toBe(true);
+   });
+
+   it.each([
+      "Binder Error: No function matches the given name and argument types '~~(TIMESTAMP WITH TIME ZONE, STRING_LITERAL)'. You might need to add explicit type casts.",
+      "Binder Error: Cannot compare values of type INTEGER and type INTEGER[] - an explicit cast is required",
+      "Catalog Error: Table Function with name nofn does not exist!",
+   ])("is one only of SQL that ran on DuckDB 1.x: %s", (message) => {
+      expect(isDuckDBSqlRefused(message, true)).toBe(true);
+      expect(isDuckDBSqlRefused(message, false)).toBe(false);
+   });
+
+   it.each([
+      'Binder Error: Referenced column "c" not found in FROM clause!',
+      'Binder Error: Catalog "c" does not exist!',
+      "Catalog Error: Table with name t does not exist!",
+      'Catalog Error: Scalar Function with name "st_point" is not in the catalog, but it exists in the spatial extension.',
+      "IO Error: Permission denied",
+      "HTTP Error: HTTP GET error (HTTP 403 Forbidden)",
+      "Out of Memory Error: failed to allocate data",
+   ])("may pass: %s", (message) => {
+      expect(isDuckDBSqlRefused(message, true)).toBe(false);
+   });
+});
+
+describe("isDuckDBCatalogMissing", () => {
+   it("is not a missing relation, so it starts no input re-check", () => {
+      const error = new Error(
+         'Catalog Error: Table with name "lost.main.t" does not exist because schema "lost.main" does not exist.',
+      );
+      expect(isMissingRelation(error)).toBe(false);
+      expect(startsInputRecheck(error)).toBe(false);
+   });
+
+   it("reads DuckDB 2.0's dotted schema as a missing catalog, and a bare one as a missing schema", () => {
+      expect(
+         isDuckDBCatalogMissing(
+            'Catalog Error: Table with name "lost.main.t" does not exist because schema "lost.main" does not exist.',
+         ),
+      ).toBe(true);
+      for (const message of [
+         'Catalog Error: Table with name "nos.t" does not exist because schema "nos" does not exist.',
+         "Catalog Error: Table with name t does not exist!",
+         'Binder Error: Referenced column "x" not found in FROM clause!',
+      ]) {
+         expect(isDuckDBCatalogMissing(message)).toBe(false);
       }
    });
 });

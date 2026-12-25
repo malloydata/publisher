@@ -1215,7 +1215,8 @@ describe("MaterializationController responses", () => {
                entry: null,
                deltaRange: null,
                owes: null,
-               updatedAt: new Date(0),
+               updatedAt: new Date(60_000),
+               startedAt: new Date(0),
             },
          ]),
       } as unknown as MaterializationService;
@@ -1232,7 +1233,8 @@ describe("MaterializationController responses", () => {
             stagingTableName: "t_a_g2",
             phase: "building",
             statementHandles: { connectionName: "w" },
-            updatedAt: new Date(0).toISOString(),
+            updatedAt: new Date(60_000).toISOString(),
+            startedAt: new Date(0).toISOString(),
          },
       ]);
    });

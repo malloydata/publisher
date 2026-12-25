@@ -3,8 +3,27 @@
 
 import fs from "fs";
 import os from "os";
+import { STORE_SECRETS_KEY_PATTERN } from "../../constants";
 import { setting } from "../setting";
 import { boolean, integer, oneOf, string } from "../types";
+
+/**
+ * How many of a store secrets key's 32 bytes must differ. Random bytes have
+ * about 30 distinct values, and fewer than 16 less than once in 10^15 keys, so
+ * this refuses a repeated byte or short pattern and never a generated key. It
+ * cannot tell a passphrase from a key.
+ */
+const MIN_DISTINCT_KEY_BYTES = 16;
+
+/** The type of `store.secretsKey` and `store.secretsKeyPrevious`. */
+const storeSecretsKey = string({
+   pattern: STORE_SECRETS_KEY_PATTERN,
+   expected:
+      "32 random bytes, as 64 hex digits or base64, not a repeated byte or pattern (make one with: openssl rand -base64 32)",
+   accepts: (raw) =>
+      new Set(Buffer.from(raw, raw.length === 64 ? "hex" : "base64")).size >=
+      MIN_DISTINCT_KEY_BYTES,
+});
 
 /**
  * The CPUs a cgroup CPU quota allows, unrounded (`250000 100000` is 2.5), from
@@ -119,7 +138,7 @@ export const storage = [
       defaultText: "`4`, or the CPUs available when fewer",
       description:
          "Threads each DuckDB instance starts with, unless its connection sets threads, or off.",
-      notes: "The size of the thread pool each DuckDB instance Publisher opens starts with, unless the connection sets its own `threads`; a storage destination's instance is resized to `duckdb.destinationThreads` when that is set. DuckDB's own default is one thread per core **per instance**, and Publisher opens many instances in one process: one sandbox per loaded package (and per version), one per file-backed DuckDB, DuckLake or Azure connection, one per in-flight materialization build, plus the metadata store. Measured on an 18-core host: about 15 threads per loaded package. The pools are fixed when each instance opens, so they add up, and the process fails when they reach the thread limit (`kern.num_taskthreads`, 12,288 per process on macOS; on Linux the cgroup `pids.max`, which Kubernetes and `docker run --pids-limit` often set to a few thousand): DuckDB reports `thread constructor failed: Resource temporarily unavailable`, and under Bun the process aborts with `panic: A C++ exception occurred`, taking every package with it. **Sizing:** count the instances as for `PUBLISHER_DUCKDB_MEMORY_LIMIT` and keep (instances × this) well under the limit. A higher value buys parallelism within one large local query (a scan of package-local Parquet or CSV); a dashboard's small queries rarely use more than a few threads. The default is `4`, or the CPUs the process may use when fewer (the host's, bounded by a cgroup v1 or v2 CPU quota), so it never starts a larger pool than DuckDB itself would. `off` restores DuckDB's one-per-core default, the behaviour before this setting existed. Applies at instance open, so a change takes effect for instances opened after a restart. Validated at startup.",
+      notes: "The size of the thread pool each DuckDB instance Publisher opens starts with, unless the connection sets its own `threads`; a storage destination's instance is resized to `duckdb.destinationThreads` when that is set. DuckDB's own default is one thread per core **per instance**, and Publisher opens many instances in one process: one sandbox per loaded package (and per version), one per file-backed DuckDB, DuckLake or Azure connection, one per in-flight materialization build, plus the metadata store. Measured on an 18-core host: about 15 threads per loaded package. The pools are fixed when each instance opens, so they add up, and the process fails when they reach the thread limit (`kern.num_taskthreads`, 12,288 per process on macOS; on Linux the cgroup `pids.max`, which Kubernetes and `docker run --pids-limit` often set to a few thousand): DuckDB reports `thread constructor failed: Resource temporarily unavailable`, and under Bun the process aborts with `panic: A C++ exception occurred`, taking every package with it. **Sizing:** count the instances as for `PUBLISHER_DUCKDB_MEMORY_LIMIT` and keep (instances × this) well under the limit. A higher value buys parallelism within one large local query (a scan of package-local Parquet or CSV); a dashboard's small queries rarely use more than a few threads. The default is `4`, or the CPUs the process may use when fewer (the host's, bounded by a cgroup v1 or v2 CPU quota), so it never starts a larger pool than DuckDB itself would. **Async I/O threads:** DuckDB 2.0 also starts a pool of async I/O threads per instance, four per CPU by default (72 on an 18-core host), beside this one. Each instance takes as many async threads as it has threads (`async_threads`), so this setting bounds both; measured on DuckDB 2.0.1 with two threads, an instance that reads a Parquet file grew the process by about 73 threads under DuckDB's default and about 3 with the cap. `off` restores DuckDB's one-per-core default, and its four-per-CPU async pool, the behaviour before this setting existed. Applies at instance open, so a change takes effect for instances opened after a restart. Validated at startup.",
       aliases: { env: ["PUBLISHER_DUCKDB_THREADS"] },
    }),
    setting({
@@ -189,7 +208,7 @@ export const storage = [
       defaultText: "`600000` (10 min)",
       description:
          "How long a DuckDB stream may wait for its next rows before its statement is interrupted and fails retryably; 0 turns it off.",
-      notes: "A watchdog on every streamed DuckDB read: a raw SQL query, an extract build staging a DuckDB origin, a materialization build's read. When one fetch of the stream's next rows returns nothing for this long, the statement is interrupted through DuckDB's own interrupt, it fails with a 503 `DUCKDB_STREAM_STALLED` that a caller retries (a build reports it `retryable`), and its connection serves the next statement. **Why:** DuckDB 1.5.5 can spin forever inside a streaming fetch, holding the connection so every later statement on it queues behind; measured at about 2 in 12,000 streams of 300,000 rows under a 1-CPU quota, and none at 4 CPUs. **What it cannot end:** DuckDB reads the interrupt only in its simple stream buffer. A stream it serves through its batched buffer (an order-preserving plan whose sources support a batch index, on an instance with more than one thread, such as an extract's staged read at the default `duckdb.threads` on a host with several CPUs) does not end on the interrupt, so a stall there still holds the connection until DuckDB fixes it upstream. At one thread, the default on a one-CPU host, every stream uses the simple buffer. **What it times:** each fetch on its own, so a slow stream that keeps returning rows is never cut. A blocking step (a sort, an aggregate, a join's build) finishes when the statement starts, before any fetch; but the plan's last step, a scan and its filter, runs during the fetches, so a selective scan of a large remote table can go minutes between rows. That is why the default is generous. Bounded by time because DuckDB exposes no progress for a streaming result. Read at each fetch; an integer from 0 to 2147483647 (about 24.8 days, the longest timer the runtime keeps).",
+      notes: "A watchdog on every streamed DuckDB read: a raw SQL query, an extract build staging a DuckDB origin, a materialization build's read. When one fetch of the stream's next rows returns nothing for this long, the statement is interrupted through DuckDB's own interrupt, it fails with a 503 `DUCKDB_STREAM_STALLED` that a caller retries (a build reports it `retryable`), and its connection serves the next statement. **Why:** DuckDB can spin forever inside a streaming fetch, holding the connection so every later statement on it queues behind; measured on DuckDB 1.5.5 at about 2 in 12,000 streams of 300,000 rows under a 1-CPU quota, and none at 4 CPUs. DuckDB 2.0 made it rarer without fixing it (duckdb#27721, open). **What it cannot end:** DuckDB reads the interrupt only in its simple stream buffer. A stream it serves through its batched buffer (an order-preserving plan whose sources support a batch index, on an instance with more than one thread, such as an extract's staged read at the default `duckdb.threads` on a host with several CPUs) does not end on the interrupt, so a stall there still holds the connection until DuckDB fixes it upstream. At one thread, the default on a one-CPU host, every stream uses the simple buffer. **What it times:** each fetch on its own, so a slow stream that keeps returning rows is never cut. A blocking step (a sort, an aggregate, a join's build) finishes when the statement starts, before any fetch; but the plan's last step, a scan and its filter, runs during the fetches, so a selective scan of a large remote table can go minutes between rows. That is why the default is generous. Bounded by time because DuckDB exposes no progress for a streaming result. Read at each fetch; an integer from 0 to 2147483647 (about 24.8 days, the longest timer the runtime keeps).",
    }),
    setting({
       key: "ducklake.rowGroupSizeBytes",
@@ -208,6 +227,14 @@ export const storage = [
       aliases: { env: ["PUBLISHER_DUCKLAKE_TARGET_FILE_SIZE_BYTES"] },
    }),
    setting({
+      key: "ducklake.newCatalogFormat",
+      type: oneOf(["1.0", "1.1"]),
+      default: "1.0",
+      description:
+         "The DuckLake format of a catalog Publisher creates: 1.0 or 1.1. An existing catalog keeps its own.",
+      notes: "The format of a DuckLake catalog that Publisher **creates**: at a storage destination's or a read-write `ducklake` connection's first attach, and at the admin API's `POST /catalogs`. A server on 0.29.x or older cannot attach a `1.1` catalog, so choose `1.1` only once you will not roll back past 0.30.0. A `1.0` catalog takes fewer column types: see [ducklake.md](ducklake.md#what-a-10-catalog-does-not-hold). An existing catalog keeps its format whatever this says, and an `ATTACH` in SQL of your own is not affected. Any other value fails startup.",
+   }),
+   setting({
       key: "store.onUnusable",
       type: oneOf(["refuse", "recreate"]),
       default: "refuse",
@@ -222,6 +249,22 @@ export const storage = [
       description:
          "Where the store's records live: duckdb (publisher.db under the server root) or postgres (the database at store.postgresUrl).",
       notes: "`duckdb` (the default) or `postgres`: where the store's records (environments, connections, packages, versions, runs, the theme) live. `duckdb` keeps them in `publisher.db` under the server root, as before, and ignores `store.postgresUrl` if it is set, with a `store_postgres_url_ignored` warning at boot. `postgres` keeps them in the database `store.postgresUrl` names, and startup fails if that is not set. The switch is explicit so that setting a URL alone never moves where the records live. It moves no records: each backend keeps its own, and a server root is meant for one backend for its life (see [local-state.md](local-state.md)). Any other value fails startup.",
+   }),
+   setting({
+      key: "store.secretsKey",
+      type: storeSecretsKey,
+      secret: true,
+      description:
+         "Key that reads connection and destination secrets a later release encrypts in the store (AES-256-GCM); this release stores them as plaintext.",
+      notes: "Reads the secrets a connection, storage destination or sync holds (passwords, tokens, keys, service-account JSON, every value the store keeps under a secret's name) where 0.32.0 encrypts them at rest in the store. This release writes every secret as plaintext, and a boot with a key set writes any encrypted value it finds back as plaintext, so its store opens on the release before it too. Setting the key before upgrading to the release that encrypts lets a rollback from that release read what it encrypted. AES-256-GCM, in a versioned envelope that names the key by an id derived from it, bound to the table, row and field it was written for. A value no configured key opens, or one moved to another row or field, fails only its connection or storage destination, with an error naming the field and this setting, never the value; the rest of its environment serves. Must be 32 random bytes, as 64 hex digits or base64 (`openssl rand -base64 32` makes one), or startup fails; so does a key that is a repeated byte or short pattern. A secret, so it has no flag. See [local-state.md](local-state.md#secrets-at-rest).",
+   }),
+   setting({
+      key: "store.secretsKeyPrevious",
+      type: storeSecretsKey,
+      secret: true,
+      description:
+         "A previous store secrets key, also read: secrets encrypted under it are read while store.secretsKey rotates.",
+      notes: "A second key that encrypted values are read with, for while `store.secretsKey` rotates. This release writes secrets as plaintext, so a boot with either key set writes every value it opens back as plaintext. Same format as `store.secretsKey`. A secret, so it has no flag. See [local-state.md](local-state.md#secrets-at-rest).",
    }),
    setting({
       key: "store.postgresUrl",

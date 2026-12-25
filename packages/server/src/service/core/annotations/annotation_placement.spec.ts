@@ -133,7 +133,7 @@ query: q is raw -> { group_by: a }
 #(materialize) name="q2"
 query: q2 is raw -> { group_by: a }
 ##(markdown) prose
-#(markdown) prose
+#(doc) prose
 source: s2 is raw
 `),
       ).toEqual([]);

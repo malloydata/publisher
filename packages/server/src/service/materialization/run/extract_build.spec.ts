@@ -14,6 +14,8 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { spyOnDuckDB } from "../../../test_helpers/duckdb_prototype_spy";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { components } from "../../../api";
+import { SourceRefusedError } from "../../../errors";
+import type { LoadFinding } from "../../inputs/binding_check";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
 import {
    extractIntoOf,
@@ -228,6 +230,38 @@ describe("what an extract build reports", () => {
       expect(failed.failure?.reason).toContain(
          "its query outputs __publisher_sub_us_0, a name the build's read reserves for the columns it adds (__publisher_…): give the output another name",
       );
+   });
+
+   it("fails source_refused, retryable until the input's first check, and reads nothing", async () => {
+      for (const [code, retryable] of [
+         ["load-type-field-mismatch", false],
+         ["load-check-incomplete", true],
+      ] as const) {
+         const failed = await build(
+            planned(),
+            1,
+            context(
+               () => {
+                  throw new Error("the origin was read");
+               },
+               {
+                  refusedInput: ({ queryName }) =>
+                     new SourceRefusedError(queryName, {
+                        code,
+                        message: "refused",
+                     } as LoadFinding),
+               },
+            ),
+         );
+         expect(failed.entry).toBeUndefined();
+         expect(failed.failure).toMatchObject({
+            code: "source_refused",
+            retryable,
+            sourceName: "orders_extract",
+         });
+         expect(failed.failure).not.toHaveProperty("refused");
+         expect(failed.failure!.reason).not.toContain("origin was read");
+      }
    });
 
    it("refuses an origin no extract build reads", async () => {

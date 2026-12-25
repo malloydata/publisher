@@ -88,6 +88,7 @@ import {
    currentPackageLoadPool,
    deserializeError,
 } from "./load/package_load_pool";
+import { contractConfig } from "../inputs/contract_config";
 import { compileServedCopyOnWorker } from "./load/served_copy_compile";
 import type { SerializedModel } from "./load/protocol";
 import { decodeSerializedModel } from "./load/protocol_decode";
@@ -235,6 +236,7 @@ import { type QueryTarget, queryTargetOf } from "../query/query_target";
 import {
    atFileLine,
    modelAnnotationFindings,
+   notebookAnnotationFindings,
 } from "../model/model_annotation_findings";
 import {
    authorSqlInventory,
@@ -242,6 +244,10 @@ import {
 } from "../model/author_sql_inventory";
 import { extractBinderOf } from "../extracts/extract_binding";
 import { scrubPhysicalNames } from "../extracts/extract_name";
+import {
+   duckDBOldSqlUses,
+   type DuckDBOldSqlUses,
+} from "../model/duckdb_old_sql";
 import {
    physicalTableReads,
    type PhysicalTableRead,
@@ -1528,9 +1534,14 @@ export class Model {
          const findings =
             this.workerAnnotationFindings ??
             (this.modelDef
-               ? modelAnnotationFindings(this.modelDef, {
-                    notebook: this.isNotebook(),
-                 })
+               ? this.isNotebook()
+                  ? notebookAnnotationFindings(
+                       this.modelDef,
+                       (this.runnableNotebookCells ?? []).map(
+                          (cell) => cell.modelDef,
+                       ),
+                    )
+                  : modelAnnotationFindings(this.modelDef)
                : []);
          this.nearMissFindings = findings.map((finding) =>
             atFileLine(finding, this.runnableNotebookCells),
@@ -1549,6 +1560,18 @@ export class Model {
          this.runnableNotebookCells?.map((cell) => cell.modelDef?.queryList),
       );
       return this.authorSql;
+   }
+
+   /** {@link duckDBOldSqlUses}'s memo; a model's IR and text never change. */
+   private oldSqlUses: DuckDBOldSqlUses | undefined;
+
+   /** Where this model's hand-written DuckDB SQL uses a form a later release changes (duckdb_old_sql.ts); none when it did not compile. */
+   public duckDBOldSqlUses(): DuckDBOldSqlUses {
+      this.oldSqlUses ??= duckDBOldSqlUses(
+         this.authorSqlInventory(),
+         this.compiledSourceText,
+      );
+      return this.oldSqlUses;
    }
 
    /** The 1-based line of this file a compiled location starts on: a notebook cell's own, shifted to its cell. */
@@ -3368,8 +3391,17 @@ export class Model {
          siblingModelDef: (url) => this.siblingModelDefResolver?.(url),
          pinned,
          // Off this thread when a load worker is free; inline otherwise.
-         compileElsewhere: (args) =>
-            compileServedCopyOnWorker(currentPackageLoadPool(), args),
+         compileElsewhere: (args) => {
+            const contract = this.policy.inputContract?.();
+            return compileServedCopyOnWorker(currentPackageLoadPool(), {
+               ...args,
+               ...(contract ? { contract } : {}),
+            });
+         },
+         contractConfig: (config) => {
+            const contract = this.policy.inputContract?.();
+            return contract && contractConfig(config, contract);
+         },
       });
    }
 

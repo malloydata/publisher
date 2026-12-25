@@ -197,6 +197,7 @@ describe("persistRefusalWarnings", () => {
             message: "refused",
             code: "rollup-not-built",
             reason: "authorize",
+            neverLive: false,
             severity: "warn",
          },
       ]);

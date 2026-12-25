@@ -54,6 +54,9 @@ const MODEL = [
    `source: base is warehouse.sql("SELECT 'fresh' AS who")`,
    "#(materialize)",
    "query: top is base -> { group_by: who }",
+   `source: raw is warehouse.sql("SELECT 'x' AS c, TIMESTAMP '2025-12-25 05:00:00' AS ts")`,
+   "#(materialize)",
+   "source: nested is raw -> { timezone: 'Europe/Paris'; group_by: c; nest: k is { group_by: dy is ts.day } }",
    "#(authorize) 'admin' in $ROLES",
    "source: locked is base extend { measure: n is count() }",
    "",
@@ -234,6 +237,26 @@ describe("execute_query's servedFrom and path", () => {
       const full = await rest("run: top", undefined, false);
       expect(full.path?.servedBy.tableSql).toEqual(expect.any(String));
       expectNoTableSql(envelope);
+   });
+
+   it("states no zone for a stored day that lost its timeframe", async () => {
+      const day = async () => {
+         const envelope = envelopeOf(await mcp("run: nested -> { select: k }"));
+         return {
+            servedFrom: envelope.servedFrom,
+            column: envelope._columns[0].fields[0],
+         };
+      };
+      expect(await day()).toEqual({
+         servedFrom: null,
+         column: { name: "dy", type: "timestamp", timeframe: "day" },
+      });
+      expect((await build()).status).toBe("MANIFEST_FILE_READY");
+      await rebind();
+      expect(await day()).toEqual({
+         servedFrom: "database",
+         column: { name: "dy", type: "timestamp" },
+      });
    });
 
    it("answers live before the build, with the first skip's reason and message", async () => {

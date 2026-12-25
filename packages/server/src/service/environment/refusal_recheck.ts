@@ -18,7 +18,7 @@ export const REFUSED_RECHECK_MAX_MS = 30 * 60_000;
 /** Each timed re-check's delay is spread by up to this fraction either way. */
 const REFUSED_RECHECK_JITTER = 0.2;
 /**
- * The most timed re-checks that reload versions at once, per environment;
+ * The most timed re-checks at once, per environment;
  * the opt-in sweep's take at most one less, leaving one to a refusal's.
  */
 export const REFUSED_RECHECK_CONCURRENCY = 2;

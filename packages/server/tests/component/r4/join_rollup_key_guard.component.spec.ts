@@ -100,6 +100,13 @@ source: segq_r is segq
 source: segq_inc is segq extend {}
 source: segq_base is segs(k is 'q') extend { dimension: base_one is 1 }
 source: segq_base_ext is segq_base extend { dimension: two is 2 }
+
+// A parameter is read by its name: these read k = 'q'.
+source: segown(k::string is 'q') is segd extend { dimension: own_one is 1 }
+source: own_flights is duckdb.table('flights_raw') extend {
+  primary_key: id
+  join_many: segments is segown on segments.flight_id = id
+}
 `,
          },
          seedSql: [
@@ -156,6 +163,18 @@ source: segq_base_ext is segq_base extend { dimension: two is 2 }
       const [reason] = await reasonsOf(fixture, malloy);
       expect(reason?.reason).toBe("GRAIN_TOO_COARSE");
    });
+
+   for (const malloy of [
+      "run: segown -> { aggregate: seg_miles }",
+      "run: segown extend { dimension: z is 1 } -> { aggregate: seg_miles }",
+      "run: own_flights -> { aggregate: seg_miles is segments.seg_miles }",
+   ]) {
+      it(`answers live, at the default a source above declares: ${malloy}`, async () => {
+         const run = await fixture.run({ name: malloy, malloy });
+         expectLive(run);
+         expect(run.live.map((r) => Number(r.seg_miles))).toEqual([7]);
+      });
+   }
 
    // Live, on the base as at head: the query does not compile against the
    // rollup, whose source declares no parameter.

@@ -28,7 +28,8 @@ means: gates are `service/governance/`, materialization is
 - [`annotation_reader.ts`](./annotation_reader.ts): the registry and the
   route readers. `PUBLISHER_ROUTES`, `RouteSpec`, `Placement`, `routeOfNote`,
   `payloadOfNote`, `payloadsOnRoute`, `isOnRoute`, `readRouteTag`,
-  `governanceRouteOf`, `marksSecure`, `marksAgentHidden`, the closed key sets
+  `governanceRouteOf`, `isGovernanceRoute`, `accessWordAdvice`, `marksSecure`,
+  `marksAgentHidden`, the closed key sets
   (`MATERIALIZE_KEYS`, `ROLLUP_ROUTE_KEYS`, `EXTRACT_KEYS`, `INDEX_KEY_PATHS`
   and others), `AnnotationFinding`, and the finding codes. The most imported
   file here: `service/materialization/`, `governance/`, `model/`, `reports/`,

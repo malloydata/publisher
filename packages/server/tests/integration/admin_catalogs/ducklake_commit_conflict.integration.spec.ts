@@ -3,8 +3,9 @@
 
 /**
  * What the pinned DuckLake does when two instances (two replicas) commit
- * against one catalog database: the reason a table load takes an advisory lock
- * instead of trusting the engine. Same environment as the admin integration
+ * against one catalog database: why a table load takes an advisory lock
+ * instead of trusting the engine (DuckDB 1.5's let two loads of one new key
+ * both land; 2.0's refuses the later, which a lock still turns into a wait). Same environment as the admin integration
  * spec; skipped without it.
  */
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -119,38 +120,32 @@ describe.skipIf(!SUPERUSER)(
          await superuser(`DROP DATABASE IF EXISTS ${DB} WITH (FORCE)`);
       });
 
-      it("with the engine's retry on (its default), both commits of the same new key succeed and the key is duplicated", async () => {
+      // DuckDB 1.5's DuckLake let both commits land (the key duplicated) with its retry on, and failed the later on the snapshot id with it off; 2.0's refuses the later as a conflict either way.
+      it("with the engine's retry on (its default), the later of two commits of the same new key fails as a conflict, and the key is written once", async () => {
          const { second, rows } = await sameNewKey(10, DEFAULT_RETRIES);
-         // Observed: the engine's conflict check is per table and operation, not per key.
-         expect(second).toBe("committed");
-         expect(rows).toBe(2);
+         expect(second).toContain("another transaction has inserted into it");
+         expect(rows).toBe(1);
       });
 
-      it("keeps a commit's extra_info when the engine retries the commit", async () => {
+      it("records only the commit that landed, with its extra_info", async () => {
          const { second } = await sameNewKey(30, DEFAULT_RETRIES, true);
-         expect(second).toBe("committed");
-         // Observed: the retried commit lands as a later snapshot carrying the message and extra_info it set.
+         expect(second).toContain("Transaction conflict");
          const rows = await superuser(
             `select snapshot_id::int as id, author, commit_message, commit_extra_info from ${CATALOG}.ducklake_snapshot_changes where commit_extra_info like '%"id":30}' order by 1`,
             DB,
          );
-         expect(rows).toHaveLength(2);
          expect(
             rows.map((r) => [
                r.author,
                r.commit_message,
                JSON.parse(String(r.commit_extra_info)).label,
             ]),
-         ).toEqual([
-            ["publisher-admin", "from_a", "from_a"],
-            ["publisher-admin", "from_b", "from_b"],
-         ]);
+         ).toEqual([["publisher-admin", "from_a", "from_a"]]);
       });
 
-      it("with retry off, the later commit fails only on the snapshot id the earlier one took", async () => {
+      it("with retry off, the later commit fails as the same conflict", async () => {
          const { second, rows } = await sameNewKey(20, 0);
-         // Observed: not a key check; any two overlapping commits collide, so retry off would refuse every concurrent load.
-         expect(second).toContain("ducklake_snapshot_pkey");
+         expect(second).toContain("another transaction has inserted into it");
          expect(rows).toBe(1);
       });
 
