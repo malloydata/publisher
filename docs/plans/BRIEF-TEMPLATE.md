@@ -36,8 +36,8 @@ once it is ready.
 
 ## Out
 
-What this minor explicitly does not do, by name, and where each item goes instead (a patch, a later
-minor, nowhere).
+What this minor explicitly does not do, by name, and where each item goes instead (`main`, when it is
+ready; a later minor; nowhere).
 
 -
 

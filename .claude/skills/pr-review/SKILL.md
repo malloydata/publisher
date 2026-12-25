@@ -78,7 +78,8 @@ diff needs ([Review depth](../../../docs/release-process.md#review-depth)).
    ([Batches of PRs that share files](../../../docs/release-process.md#batches-of-prs-that-share-files)).
 4. **The cap.** A PR gets at most two counted delta reviews. If fixes need a third, stop and hand the
    PR to the maintainer with the open findings: a third round means the change or the review went
-   wrong, which a person decides. A round counts unless every changed line is docs, comments or
+   wrong, which a person decides. A patch's fix stops after
+   [two failed rounds](../../../docs/release-process.md#4-patch-releases). A round counts unless every changed line is docs, comments or
    specs, or you name each code change and why it only narrows behavior (it fails closed). A change
    to a gate's decision (what passes, holds or merges) always counts. Every round still gets its
    delta review, and every delta summary classifies it in one line: `Round counts: yes|no (<why>)`;

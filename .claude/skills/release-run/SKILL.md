@@ -108,7 +108,8 @@ report to you is not the record.
 ## The ledger's schema
 
 Its files and lease are set in the process doc's
-[ledger section](../../../docs/release-process.md#the-ledger). A patch ledger, as on
+[ledger section](../../../docs/release-process.md#the-ledger). A patch ledger, started only when
+[a patch is cut](../../../docs/release-process.md#4-patch-releases), as on
 `release-state/0281` and `release-state/0282`:
 
 ```json
@@ -205,7 +206,7 @@ Finish everything you can before you ask anything.
 - **Decide and log** (in the step's evidence): anything reversible inside one PR: names, wording,
   test fixes, refactors, conflict resolutions, CI flakes. A flake is diagnosed before a rerun:
   open or update a `ci:flake` issue with the run link, the failing test and the error excerpt; a
-  second sighting appends its link; two within 7 days make it a patch fix, owned by the test's
+  second sighting appends its link; two within 7 days make it a fix to start at once, owned by the test's
   owner. A run that failed while `main` or the branch was red is rerun with a link to the fix
   instead (docs/release-process.md, "Flakes are diagnosed before a rerun").
 - **Ask:** only what is on [the asked list](../../../docs/release-process.md#what-the-agent-decides-and-what-it-asks),

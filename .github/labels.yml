@@ -54,10 +54,10 @@ type:
 priority:
   - name: "priority:p0"
     color: "B60205"
-    description: "Production is down or answers are wrong: fix now, in a patch"
+    description: "Production is down or answers are wrong: fix now"
   - name: "priority:p1"
     color: "D93F0B"
-    description: "Serious, with no workaround: the next patch"
+    description: "Serious, with no workaround: the next release"
   - name: "priority:p2"
     color: "FBCA04"
     description: "Has a workaround: the next minor's plan"
@@ -145,7 +145,7 @@ working:
     description: "Admitted for an agent fix: set at creation on our own main/release CI issues, else by a maintainer"
   - name: ci:flake
     color: "FBCA04"
-    description: "A CI failure believed flaky: run links + failing test; 2 sightings in 7 days = patch fix"
+    description: "A CI failure believed flaky: run links + failing test; 2 sightings in 7 days = fix at once"
   - name: ci:red-run
     color: "D93F0B"
     description: "A scheduled or main run is red: one issue per workflow, closed when it is green (red-run-issue.yml)"

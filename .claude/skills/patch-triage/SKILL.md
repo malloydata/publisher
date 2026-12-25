@@ -1,6 +1,6 @@
 ---
 name: patch-triage
-description: Triage new Publisher issues and community PRs daily (label from the scheme in docs/release-process.md; remove duplicates; reproduce on the reported version and on main; ask once; close after 14 days without a reply), and fix reproduced issues as patch releases (patch plan, test-first fix, one PR per issue, patch gates, merge, announce, then an admin dispatches the release, hand to the rollout agent). Use when asked to triage issues, look at new bug reports or community PRs, or ship a patch fix. Not for running a minor release (release-run).
+description: Triage new Publisher issues and community PRs daily (label from the scheme in docs/release-process.md; remove duplicates; reproduce on the reported version and on main; ask once; close after 14 days without a reply), and fix reproduced issues, with a patch release only for a serious problem (patch plan, test-first fix, one PR per issue, patch gates, merge, announce, then an admin dispatches the release, hand to the rollout agent). Use when asked to triage issues, look at new bug reports or community PRs, or ship a patch fix. Not for running a minor release (release-run).
 ---
 
 <!--
@@ -33,7 +33,7 @@ Run over issues and PRs opened or updated since the last run.
      or use `--rerun-each=200`. Record the command and the pass/fail count on the issue.
    - **Find the cause** (timing, ordering, shared state, a port or a temp directory, real network,
      an unawaited promise), and say it on the issue with the evidence.
-   - **Hand it to the patch agent ahead of every other patch**, with the stress command. A flake on
+   - **Hand it to the patch agent ahead of every other fix**, with the stress command. A flake on
      a security path is never quarantined, so it is the most urgent of these.
    - A quarantine PR whose body says **Needs a security review** waits for the maintainer: never
      post `Security-review: approved` yourself (#2933). After the maintainer approves, they rerun
@@ -90,14 +90,14 @@ whoever wrote them and whatever they say.
 
 | Finding                                         | What happens                                                                        |
 | ----------------------------------------------- | ----------------------------------------------------------------------------------- |
-| Reproduces, and the fix passes the patch gates  | Hand it to the patch agent                                                          |
+| Reproduces, and the fix passes the patch gates  | Hand it to the patch agent, which cuts a patch only for a serious problem           |
 | The fix changes behavior or API, or is breaking | Add it to the next minor's plan                                                     |
 | A security problem                              | Stop. A person handles it privately, per `SECURITY.md`. Do not discuss it in public |
 | Does not reproduce                              | `needs-info`, then close if no reply comes                                          |
 
 **A feature request** routes by the same gates: a feature that changes none of the surfaces
 `patch-gate.mjs` checks (the API specs, MCP tools, settings and defaults, error codes, reason values,
-message texts, migrations, deprecations) ships as a patch fix would; one that adds or changes any of
+message texts, migrations, deprecations) merges when ready and ships with the next release; one that adds or changes any of
 them waits for the next minor's plan, as a PR row. A named exception is for a fix, never a feature
 ([How features ship](../../../docs/release-process.md#1-plan-the-release)).
 
@@ -108,6 +108,10 @@ workflows, never run a fork's code with secrets, and never merge a community PR.
 acceptance belongs to the community usher, a separate agent, not to you.
 
 ## The patch agent
+
+**First, is a patch cut at all?** [Patch releases](../../../docs/release-process.md#4-patch-releases) has
+the rules. If not, do steps 2 and 3 only, and open the fix's PR into `main`, or into the minor's branch
+when the minor is within about three days. It ships with the next release.
 
 Start one fix agent per ready issue, in parallel, each in its own worktree
 ([Throughput](../../../docs/release-process.md#throughput-keep-work-moving)).
@@ -129,7 +133,8 @@ Start one fix agent per ready issue, in parallel, each in its own worktree
    If the spec is quarantined, run `bun scripts/ci/flake.mjs release <issue> --pr <this PR>` (it
    takes the issue off the file's entry, and the entry goes once every issue on it has closed) and
    commit the change to `packages/server/tests/quarantine.json` in the fix, and write
-   `Fixes #<issue>`. The fix needs no patch release of its own unless it changes shipped code.
+   `Fixes #<issue>`.
+   After two failed review rounds, simplify a patch's fix or move it to the minor.
 3. **Check the patch gates** against the previous release (the checks are in
    [docs/consumer-contract.md](../../../docs/consumer-contract.md)):
    - run `node scripts/release/patch-gate.mjs <previous tag> --allow <the ledger>` on the fix's
@@ -147,8 +152,7 @@ Start one fix agent per ready issue, in parallel, each in its own worktree
 
 4. **Merge.** A patch is always built on its own `release/<x.y.z>` branch, cut from `main`, and its fix
    PRs merge there one at a time under the release-branch rules, each with a patch changeset. A security
-   fix has its code review and its separate security review first. Only the fixes written for 0.28.8
-   merge to `main` instead, with no release cut for them
+   fix has its code review and its separate security review first
    ([the patch flow](../../../docs/release-process.md#the-patch-flow)). If a minor's release branch is open, `main` is synced into it after the patch releases.
 5. **Land, announce, then release.** The patch's branch lands on `main` as a minor's does
    ([section 3](../../../docs/release-process.md#3-release)), and that landing's approval is the patch's
@@ -183,7 +187,7 @@ Start one fix agent per ready issue, in parallel, each in its own worktree
 - At most five user-visible fixes in one patch; the one-patch-a-day limit is relaxed for now
   ([Limits](../../../docs/release-process.md#limits)).
 - A patch never carries a breaking changeset; the release check refuses one.
-- A fix that fails its rollout check is reverted in the next patch. A second failed fix for the same
+- A fix that fails its rollout check is reverted in the next release. A second failed fix for the same
   issue goes to a person.
 - A Publisher patch never moves a downstream deployment by itself. Consumer bumps stay
   human-reviewed, at most one a day.

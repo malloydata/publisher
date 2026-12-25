@@ -6,8 +6,8 @@ SPDX-License-Identifier: MIT
 # The release process: plan, release branch, patch
 
 A minor release runs end to end from one reviewed plan. Agents build it on a release branch, test it
-in tiers, and roll it out. They ask people only in batched rounds. Problems found after a release
-ship as patch releases, with the same pieces at a smaller scale.
+in tiers, and roll it out. They ask people only in batched rounds. A serious problem found
+after a release ships as [a patch](#4-patch-releases), with the same pieces at a smaller scale.
 
 This page is the maintainers' process. [RELEASING.md](../RELEASING.md) covers the release machinery
 itself: PR titles, changesets, the release gates, the `hold-release` label and recovering a failed
@@ -34,8 +34,8 @@ At a glance:
    `hold-release`; lifting the hold and dispatching the release by commit cuts it.
 4. **Roll out.** The release moves through the downstream deployment's stages, each checked against
    the plan's signals.
-5. **Close out.** Costs, a short retrospective, and follow-ups. Problems found later ship as patch
-   releases.
+5. **Close out.** Costs, a short retrospective, and follow-ups. Serious problems found later ship
+   as a patch.
 
 People review in three places: the plan and design docs up front (section 1), one review of the
 whole minor when its release branch lands on `main` (section 3), and the few PRs in
@@ -106,19 +106,19 @@ Every label and its meaning is in [.github/labels.yml](../.github/labels.yml), w
 | --------------- | ---------------------------------------------------------------------- | ----------------------------------------------------------------------- |
 | New             | Filed, unread                                                          | The triage agent                                                        |
 | Triaged         | Labelled, deduplicated, reproduced or marked `needs-info`              | The triage agent routes it; a person for security or a product decision |
-| Ready for agent | Reproduced, admitted to a patch or a minor's plan, labelled `agent-ok` | The fix agent claims it                                                 |
+| Ready for agent | Reproduced, routed, labelled `agent-ok`                                | The fix agent claims it                                                 |
 | In fix          | One PR open, with the failing test first                               | The reviewer, then whoever may merge it                                 |
 | In release      | Merged to `main` or a release branch; a row in a release ledger        | The release coordinator                                                 |
 | Rolling out     | The release carrying it is moving through the downstream stages        | The rollout agent                                                       |
 | Verified        | Its rollout check passed in production                                 | The rollout agent closes it and tells the reporter                      |
 | Closed          | Done, declined, duplicate or stale                                     |                                                                         |
 
-Routing decides the vehicle: a patch (section 4) or the next minor's plan. A security problem leaves
+Routing decides where a fix goes: `main`, a patch or the next minor ([section 4](#4-patch-releases)). A security problem leaves
 this flow and is handled privately by a person, as [SECURITY.md](../SECURITY.md) describes.
 
 **`agent-ok` is set when an issue is created**, by its source, so the daily triage surfaces only
 outside issues and those that fail the bar. The bar: the cause is known or can be reproduced; the fix
-is patch-safe; it changes no API, annotation or stored state; and it touches no dependency, lockfile,
+is patch-safe (it passes the [patch gates](#limits), whether or not a patch is cut); it changes no API, annotation or stored state; and it touches no dependency, lockfile,
 workflow, or build and publish configuration. The automatic-patch limits below still hold.
 
 | Source                                                                                                                                                                                | Who sets `agent-ok`, and when                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -178,8 +178,8 @@ release trigger instead: the conditions that must hold to cut the release, with 
 scope (a row not landed when the rest of the trigger holds moves to the next minor). Caps on CI,
 tokens and agents default to the [Costs](#costs) rules unless the plan sets them.
 
-**How features ship.** A feature that changes no surface the [patch gates](#limits) check ships as a
-patch, like a fix. A feature that adds or changes the API (an endpoint, a wire field, an MCP tool, a
+**How features ship.** A feature that changes no surface the [patch gates](#limits) check merges when
+it is ready and ships with the next release, like a fix. No patch is cut for it. A feature that adds or changes the API (an endpoint, a wire field, an MCP tool, a
 setting or its default, an error code, a reason value or a message text) waits for the next minor's
 plan, as a PR row. Triage routes it there.
 
@@ -192,8 +192,8 @@ A minor starts with a one-page brief, never with its plan. In order:
    (one line per future PR row), what is out, the breaking changes, the "People do" steps, at most
    five open questions with a recommendation each, and what would reopen it.
 2. **Simplification review.** A fresh agent reads the brief, and nothing else first, and proposes
-   cuts and merges, one comment on the brief PR: each row that can drop, fold into another, or move
-   to a patch ([How features ship](#1-plan-the-release)), with the reason. It proposes; it does not
+   cuts and merges, one comment on the brief PR: each row that can drop, fold into another, or ship
+   from `main` when ready ([How features ship](#1-plan-the-release)), with the reason. It proposes; it does not
    edit the brief.
 3. **The maintainer's go.** The maintainer decides each proposal, one at a time, in their own words,
    and the author writes each answer, dated, under the brief's Decisions. The brief PR merges on
@@ -403,10 +403,10 @@ afterwards.
 A PR that opened against `main` before its minor's release branch existed is retargeted with
 `gh pr edit <n> --base release/<minor>`; its review markers must then name its head again after the
 rebase, if any. A patch-sized fix found while building a minor goes to `main` and arrives on the
-release branch by the next sync merge, never the other way round. It needs no patch release of its own:
-with none planned, it ships in the minor.
+release branch by the next sync merge, never the other way round. When the minor is
+[within about three days](#4-patch-releases), it goes to the release branch instead.
 
-**Red first, for a fix.** A `fix:` PR, into a release branch or into `main` as a patch, shows its
+**Red first, for a fix.** A `fix:` PR, into a release branch or into `main`, shows its
 bug before it fixes it: the PR body has a "Red first" section with the new or changed test failing
 at the base commit, the command and the failing output. Its independent reviewer runs that test
 again in its scratch worktree, failing at the base and passing at the head, and records both in its
@@ -690,7 +690,7 @@ cut until it lands.
 - **Before rerunning a failure an agent believes is unrelated to the change**, it opens or updates
   a `ci:flake` issue with the run link, the failing test and the error excerpt.
 - **A second sighting** of the same test appends its link to that issue.
-- **Two sightings within 7 days** make it a patch fix, owned by the test's owner.
+- **Two sightings within 7 days** make it a fix to start at once, owned by the test's owner.
 - **The exception:** a run that failed while `main` or the branch was red is rerun with a link to
   the fix that turned it green, and needs no flake issue.
 
@@ -762,8 +762,8 @@ Runners are shared by every PR, `main` and the gates, so CI spends them only on 
 
 ### For PR authors
 
-- Open the PR against `release/<minor>`, not `main`. A patch fix goes to the patch's own
-  branch ([the patch flow](#the-patch-flow)).
+- Open the PR against `release/<minor>`, not `main`. A fix for a patch goes to the
+  patch's own branch ([the patch flow](#the-patch-flow)).
 - Give a new store migration the next number you see. It is settled when the PR merges
   ([section 2](#2-build-the-release-branch)).
 - From 0.30, add your upgrade note as your own file under `docs/upgrading/<minor>/`, never to the
@@ -1070,9 +1070,19 @@ control of its own.
 
 ## 4. Patch releases
 
-Problems found after a release are fixed by agents and shipped as patches: a short plan, a fix PR
-with its review, the release gates, and rollout checks. A person can stop any patch, but does not
-have to start one.
+A fix or a small addition merges when it is ready and ships with the next release, whichever that is.
+No patch is cut for it alone. The rules for cutting one
+([decision of 2026-12-25](process-decisions/accepted/2026-12-25-patches-only-for-serious-problems.md)):
+
+- **While a minor is within about three days, no patches.** Fixes go to the minor's branch. The only
+  exception is one the maintainer asks for by name.
+- **Otherwise, only for a serious problem:** wrong data, an access hole, or a server that crashes or
+  won't start.
+- **After two failed review rounds,** the author simplifies the fix or it moves to the minor. A round
+  fails when it finds a must-fix.
+
+They do not change the level of a title or changeset. A person can stop any patch, but does not have
+to start one.
 
 ### Where issues come from
 
@@ -1088,7 +1098,8 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
 
 | Finding                                              | What happens                                                              |
 | ---------------------------------------------------- | ------------------------------------------------------------------------- |
-| Reproduces, and the fix passes the patch gates below | The agent fixes it in a patch                                             |
+| Serious (above), and the fix passes the patch gates  | The agent fixes it in a patch, or on the minor's branch in its last days  |
+| Not serious, and the fix passes the patch gates      | The agent fixes it, and it ships with the next release                    |
 | The fix changes behavior or API, or is breaking      | It goes into the next minor's plan                                        |
 | A security problem                                   | A person handles it privately, as [SECURITY.md](../SECURITY.md) describes |
 | Does not reproduce                                   | `needs-info`, then closed if no reply comes                               |
@@ -1108,9 +1119,7 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
    branch it merges into; into `main`, that includes Windows and macOS if it is platform-sensitive.
 3. **Merge.** A fix PR merges into the patch's branch under the rules of
    [section 2](#2-build-the-release-branch), and its changeset is a patch. A security fix needs its code
-   review and its separate security review there, like any other. PRs merge one at a time. The fixes
-   written for 0.28.8 are a recorded exception: they merge to `main`, and no release is cut for them
-   ([decision of 2026-12-22](process-decisions/accepted/2026-12-22-the-0-28-8-fixes-merge-to-main.md)).
+   review and its separate security review there, like any other. PRs merge one at a time.
    If a minor's release branch is open,
    `main` is synced into it after the patch releases (section 2).
 4. **Land, announce, then release.** The patch's branch lands on `main` as a minor's does
@@ -1140,7 +1149,7 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
    the three gate marks (unless `skip_gates`); a dispatch while `hold-release` is set, or while an
    older tagged release is unfinished, fails rather than releasing something else. The patch's
    notes and version count only the changes up to that commit, and a later merge waits for the
-   next patch or minor. There is no separate read before publishing.
+   next patch or minor.
 5. **Confirm.** The rollout checks for the fixed issues run as for a minor. When they pass, the
    patch agent hands each issue to the rollout agent, which closes it with a link to the release and
    tells the reporter.
@@ -1227,9 +1236,8 @@ or not.
   consumer's plan-diff against the patch is clean. A consumer may classify some failures by message
   text and forward only known reason values, so a change that looks harmless here can break it. A
   fix that fails a gate goes to the next minor. An automatic patch's scope is limited further, as
-  [Issues, labels and states](#issues-labels-and-states) says. A feature passes the same gates: one
-  that changes none of these surfaces ships in a patch, and one that adds or changes API waits for
-  the next minor's plan ([How features ship](#1-plan-the-release)). A named exception is for a fix
+  [Issues, labels and states](#issues-labels-and-states) says. A feature passes the same gates
+  ([How features ship](#1-plan-the-release)). A named exception is for a fix
   that needs an additive surface, never a feature. It is not asked about, and is listed with the notable choices: it is additive and opt-in (such as an optional request field and one new
   error code, off unless the host sends it), named in the plan, and carries a consumer row showing
   the consumer tolerates it.
@@ -1239,13 +1247,11 @@ or not.
   patch gates above rides without a slot: its ledger `fix-` step (the id prefix is what the count reads) carries `"userVisible": false`, and once
   done it records the patch-gate pass in its evidence, or `ledger.mjs validate` fails. A change that
   fails a patch gate is not behaviour-preserving, whatever its author calls it.
-- A fix that fails its rollout check is reverted in the next patch. A second failed fix for the same
+- A fix that fails its rollout check is reverted in the next release. A second failed fix for the same
   issue goes to a person.
 - A patch never carries a breaking changeset; the release check refuses one.
 - A Publisher patch never moves a downstream deployment by itself. Consumer bumps stay
   human-reviewed, at most one a day.
-
-Done: the label scheme exists on the repository ([.github/labels.yml](../.github/labels.yml)).
 
 To set up: the scheduled triage agent and the patch agent it
 hands reproduced issues to (until then `patch-triage` is run by hand each morning); rollout checks that open issues when they breach. A bad release is
@@ -1295,8 +1301,8 @@ in and into which release. Labelling and the review request are automatic
 Two agents work around it, and neither decides it. The triage agent does the intake (section 6).
 The community usher, a separate agent, does the process work after acceptance: the changeset, the
 upgrade row, extra tests, docs, and the comment naming the release
-that carries the change. Accepted contributions then go into the minor's release branch or ship in
-a patch like any other PR. No agent merges a community PR without the reviewer's acceptance, or runs a fork's code
+that carries the change. Accepted contributions then go into the minor's release branch or
+`main` like any other PR. No agent merges a community PR without the reviewer's acceptance, or runs a fork's code
 with secrets.
 
 ## 6. How agents run it
@@ -1513,30 +1519,19 @@ Most of the cost was in waiting and in re-running work nobody needed.
 - **CI runners.** A PR's CI runs once on its own head; a merge into the release branch runs the
   branch tier once. Windows and macOS, the scarcest runners, run in the heavy tier only. The
   `cross-platform` label goes only on platform-sensitive PRs, and runs them once, on the reviewed head. Rerun failed jobs only, and only after
-  the flake is recorded ([Flakes](#flakes-are-diagnosed-before-a-rerun)). A flake (a failure that
-  passes on a rerun of the same commit) is a sighting, recorded with
-  `bun scripts/ci/flake.mjs sighting`, which opens or updates the test's `ci:flake` issue. The
-  daily triage agent fixes every open `ci:flake` issue first, overnight. A second sighting within 7
-  days labels the issue `bug` and opens a PR that quarantines the spec, owned by `patch-agent` and
-  expiring 7 days out: it still runs and reports, but no longer fails required CI, while the fix
-  lands. A security test is never quarantined; it stays blocking and is fixed first. A spec that
-  imports a security-path module is quarantined only after a `Security-review: approved` comment,
-  which only the maintainer's main session posts; the approver then reruns the failed
-  `Release` check (`gh run rerun <run id> --failed`). On
-  expiry the spec blocks again and the drift tier fails naming the issue, so quarantine is the
-  backstop, not the plan. The fix PR runs `flake.mjs release <issue>`
-  ([Flake quarantine](../.github/workflows/CONTEXT.md#flake-quarantine)).
+  the flake is recorded ([Flakes](#flakes-are-diagnosed-before-a-rerun)). A second sighting within
+  7 days quarantines the spec, never a security test, for at most 7 days while the fix lands
+  ([Flake quarantine](../.github/workflows/CONTEXT.md#flake-quarantine) has every rule).
 - **AI tokens.** Agents never wait on CI; a shell watcher resumes them on a failure. Each PR gets one
   full review, then delta reviews of its fixes. After two counted delta reviews of a PR, a third
-  goes to the maintainer instead of another agent round (`pr-review`). A round counts unless every
+  goes to the maintainer instead of another agent round (`pr-review`); a patch's fix stops after
+  [two failed rounds](#4-patch-releases). A round counts unless every
   changed line is docs, comments or specs, or the reviewer names each code change and why it only
   narrows behavior (fails closed); a change to a gate's decision (what passes, holds or merges)
   always counts. Every round still gets a delta review, and each delta summary says
   `Round counts: yes|no (<why>)`, a `no` listing the code changes it relies on. CodeRabbit is advisory: it is never
   requested or waited for, and its threads need no answer before a merge; a real defect it reports
   is fixed like any other finding ([CLAUDE.md](../CLAUDE.md#coderabbit)).
-- **Model tiers.** Each agent runs on the model its kind of work names in [Models](#models); scripts
-  with no model run the watchers, gate checks and merges.
 
 ### Models
 

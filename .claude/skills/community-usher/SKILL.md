@@ -22,7 +22,7 @@ when you write tests or change code, as a fix agent does.
 
 ## Trigger
 
-A maintainer accepts a PR labelled `community`, for a patch or for the next minor. The triage agent
+A maintainer accepts a PR labelled `community`, for the next release or for the next minor. The triage agent
 did the intake before that; a PR not yet accepted is not yours.
 
 ## Least access

@@ -88,7 +88,7 @@ that finishes after a newer one is published without moving the tag, under the `
 since npm sets a tag on every publish. A release publishes no canary,
 so after a release `@canary` keeps naming the last canary until a maintainer builds a newer one.
 
-The canary is on demand, not hourly or per push, because patches ship near-daily, nothing downstream uses it, and every npm version is permanent (npm allows an
+The canary is on demand, not hourly or per push, because nothing downstream uses it, and every npm version is permanent (npm allows an
 unpublish only within 72 hours) and every install reads a package's whole version list, and because
 the image, a multi-arch build and a signature, is the expensive part. One run publishes both, so the
 npm canary and the image share one version string, and the image's `canary` tag moves only when
@@ -126,7 +126,7 @@ breaking, and where its entry goes in the notes.
 
 **Which release a feature rides.** The level is the same either way; the vehicle is not. A feature
 that changes no surface the [patch gates](docs/release-process.md#limits) check ships in the next
-patch. One that adds or changes API (an endpoint, a wire field, an MCP tool, a setting or its
+release, whichever that is; no patch is cut for it. One that adds or changes API (an endpoint, a wire field, an MCP tool, a setting or its
 default, an error code, a reason value, a message text) waits for the next minor's plan, as one of
 its PR rows, and ships in that minor with its `feat:` title
 ([How features ship](docs/release-process.md#1-plan-the-release)).
@@ -636,7 +636,8 @@ last good one: the change is among the PRs merged between the two, each of which
 naming that canary's version.
 
 **I need a release now.**
-Run the `Release` workflow by hand with the task `release`: it releases the newest commit that
+A patch is cut only for a serious problem
+([Patch releases](docs/release-process.md#4-patch-releases)). For one, run the `Release` workflow by hand with the task `release`: it releases the newest commit that
 already passed the gates. If that commit is older than the change you need, gate the commit you
 need (`gh workflow run release-gates.yml --ref main -f commit=<sha>`), then release it with
 `-f commit=<sha>`.
@@ -679,7 +680,7 @@ anything (a version on npm, or the image's version tag), naming what shipped: th
 not abandoned.
 
 **A fix has to ship today.**
-Merge it, then dispatch the release gates on its commit
+When [the rules for a patch](docs/release-process.md#4-patch-releases) allow it, merge it, then dispatch the release gates on its commit
 (`gh workflow run release-gates.yml --ref main -f commit=<sha>`). Once they pass, run the `Release`
 workflow with the task `release` and the fix's commit as `commit`, which releases it now. A
 dispatch with no `commit` before the gates pass releases the newest earlier commit that passed,
