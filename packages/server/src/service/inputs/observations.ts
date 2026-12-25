@@ -9,9 +9,11 @@
  * Reads answer from memory, which holds every row from the start on, since
  * each query asks. A check writes once, when it ends.
  *
- * A package's own DuckDB (the connection every package has under one name) has
- * no observations: the key could not tell two packages apart, so a caller
- * passes none.
+ * A connection deleted and made again under its name at another place has
+ * another identity, so what was read at the old place judges nothing there.
+ *
+ * A package's own DuckDB is refused: every package has one, under one name, so
+ * two packages would share an observation. Its inputs are never checked.
  *
  * Some observations stay in memory: those of a connection whose identity
  * holds in this process alone, and those whose path, text or column names
@@ -24,6 +26,7 @@ import type {
 } from "../../storage/DatabaseInterface";
 import { redactSecrets } from "../../redaction";
 import { inputKey } from "../address/input_key";
+import { PACKAGE_SANDBOX_CONNECTION } from "../connections/connection_config";
 import { canonicalJson } from "../address/digest";
 import type { ConnectionIdentity } from "../address/connection_identity";
 import type { Observation, ObservedColumn } from "./judge";
@@ -78,6 +81,7 @@ export class InputObservations {
       connectionName: string,
       { kind, asked }: Asked,
    ): Readonly<Kept> | undefined {
+      refusePackageOwn(connectionName);
       return this.kept.get(
          keyOf(environmentId, connectionName, inputKey(kind, asked)),
       );
@@ -93,6 +97,7 @@ export class InputObservations {
       check: Check,
       readings: readonly { input: Asked; reading: Reading }[],
    ): Promise<void> {
+      refusePackageOwn(connectionName);
       const rows: StoredInputObservation[] = [];
       for (const { input, reading } of readings) {
          if ("notRechecked" in reading) continue;
@@ -116,6 +121,14 @@ export class InputObservations {
 }
 
 const keyOf = (...parts: string[]): string => JSON.stringify(parts);
+
+function refusePackageOwn(connectionName: string): void {
+   if (connectionName === PACKAGE_SANDBOX_CONNECTION) {
+      throw new Error(
+         `No observation is kept of a package's own "${connectionName}"`,
+      );
+   }
+}
 
 function after(
    before: Kept | undefined,

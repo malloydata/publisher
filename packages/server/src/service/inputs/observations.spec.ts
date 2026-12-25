@@ -2,14 +2,17 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { InputObservationStore } from "../../storage/DatabaseInterface";
 import {
    disposeTempStorage,
    openTempStorage,
    type TempStorage,
 } from "../../test_helpers/temp_storage";
+import type { InputContract } from "./contract";
+import { judge } from "./judge";
 import { InputObservations } from "./observations";
-import type { Reading } from "./read_inputs";
+import { nativeTypes, readInputs, type Reading } from "./read_inputs";
 
 const ORDERS = { kind: "table", asked: "sales.orders" } as const;
 const ID = [{ name: "id", nativeType: "INTEGER" }];
@@ -143,6 +146,68 @@ describe("InputObservations", () => {
          await storage.db.run("DELETE FROM input_observations");
          await restart();
       }
+   });
+
+   it("judges nothing by an observation of the place a connection had before", async () => {
+      await record(1, { columns: ID });
+      const input: InputContract = {
+         connectionName: "db",
+         handle: "orders",
+         kind: "table",
+         origin: "inferred",
+         columns: [{ ...ID[0], type: "number" }],
+         schema: { dialect: "duckdb" },
+      };
+      const now = { identity: "a", dialect: "duckdb", readerVersion: 1 };
+      const state = (identity: string) =>
+         judge(input, seen(), { ...now, identity }).state;
+      expect([state("a"), state("another place")]).toEqual([
+         "bound",
+         "waiting",
+      ]);
+   });
+
+   it("refuses a package's own duckdb, whose name every package shares", async () => {
+      const table = { connectionName: "duckdb", ...ORDERS, asked: "orders" };
+      const columnsRead: string[][] = [];
+      for (const ddl of ["(id INTEGER)", "(day DATE)"]) {
+         const own = new DuckDBConnection("duckdb", ":memory:");
+         try {
+            await own.runSQL(`CREATE OR REPLACE TABLE orders ${ddl}`);
+            const types = nativeTypes(
+               async () => own,
+               async (_, sql) => ({
+                  columns: (await own.runSQL(`DESCRIBE ${sql}`)).rows.map(
+                     (row) => ({
+                        name: String(row.column_name),
+                        nativeType: String(row.column_type),
+                     }),
+                  ),
+               }),
+            );
+            const [reading] = await readInputs(types, [table], 0);
+            if (!("columns" in reading))
+               throw new Error(JSON.stringify(reading));
+            columnsRead.push(reading.columns.map(({ name }) => name));
+            const check = {
+               startedAt: at(1),
+               identity: { value: "a", lasting: true },
+               readerVersion: 1,
+            };
+            await expect(
+               observations.record("e", "duckdb", check, [
+                  { input: table, reading },
+               ]),
+            ).rejects.toThrow("a package's own");
+         } finally {
+            await own.close();
+         }
+      }
+      expect(columnsRead).toEqual([["id"], ["day"]]);
+      expect(() => observations.seen("e", "duckdb", table)).toThrow(
+         "a package's own",
+      );
+      expect(await rows()).toEqual([]);
    });
 
    it("ignores a check older than what it holds", async () => {
