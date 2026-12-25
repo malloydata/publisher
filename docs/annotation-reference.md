@@ -129,7 +129,7 @@ Deprecated: any note on it where it attaches is `deprecated-agent-hidden`, which
 ### `#(carries)`
 
 - **Governs:** classification. A near miss of it that is not refused warns as `annotation-near-miss`, with `annotation-access-near-miss` after it in `codes`.
-- **Attaches to:** A source or a join. Anywhere else: `carries-invalid`, which fails the load; inside a query, on its output or on a `type:`, where annotations of its kind do not go, if the load is not refused, the `annotation-near-miss` warning above, and 0.31.0 fails the load on it, versions already published included.
+- **Attaches to:** A source or a join. Anywhere else: `carries-invalid`, which fails the load; inside a query, on its output or on a `type:`, where annotations of its kind do not go, if the load is not refused, the `annotation-near-miss` warning above, and 0.32.0 fails the load on it, versions already published included.
 - **Payload:** A quoted, comma-separated list of the classes the source may expose: `["phi.clinical", "none"]`.
 - **Keys:** None: the payload is not a tag.
 - **Before a statement that declares two or more fields:** `carries-invalid`, which fails the load.
@@ -137,7 +137,7 @@ Deprecated: any note on it where it attaches is `deprecated-agent-hidden`, which
 ### `#(classification)`
 
 - **Governs:** classification. A near miss of it that is not refused warns as `annotation-near-miss`, with `annotation-access-near-miss` after it in `codes`.
-- **Attaches to:** A dimension, a measure, a view or a join. Anywhere else: `classification-invalid`, which fails the load; inside a query, on its output or on a `type:`, where annotations of its kind do not go, if the load is not refused, the `annotation-near-miss` warning above, and 0.31.0 fails the load on it, versions already published included.
+- **Attaches to:** A dimension, a measure, a view or a join. Anywhere else: `classification-invalid`, which fails the load; inside a query, on its output or on a `type:`, where annotations of its kind do not go, if the load is not refused, the `annotation-near-miss` warning above, and 0.32.0 fails the load on it, versions already published included.
 - **Payload:** A quoted class or a quoted, comma-separated list of classes: `"phi.direct_identifier"`, `["phi.direct_identifier", "gdpr.personal"]`.
 - **Keys:** None: the payload is not a tag.
 - **Cannot be read:** a payload that is not a quoted class or a quoted list is `classification-unparseable`, and a second note on one field `classification-multi-declaration`, which fails the load. A field with no class only warns (`classification-coverage`).

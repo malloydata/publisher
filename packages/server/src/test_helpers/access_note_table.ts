@@ -1,0 +1,81 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * What 0.31.0 does with a note that may be taken for an access rule. One
+ * table for two releases: 0.30.x warns that 0.31.0 fails the load on exactly
+ * the notes under `refused`, and 0.31.0 fails the load on exactly those.
+ */
+export const ACCESS_NOTE_TABLE = {
+   refused: [
+      "#(authorizes) x",
+      "#(access_filters) x",
+      "#(secures)",
+      "#(secur)",
+      "#(scure)",
+      "#(secrue)",
+      "#(secuer)",
+      "#(SECURE)",
+      "#( secure )",
+      "#(secure)x",
+      "# (secur)",
+      "##(secur)",
+      "#secure",
+      "#Secure",
+      "#(access)",
+      "#(allow)",
+      "#(auth)",
+      "#(authorization)",
+      "#(authorized)",
+      "#(authz)",
+      "#(deny)",
+      "#(mask)",
+      "#(masked)",
+      "#(permission)",
+      "#(permissions)",
+      "#(private)",
+      "#(protected)",
+      "#(redact)",
+      "#(restrict)",
+      "#(restricted)",
+      "#(rls)",
+      "#(row_access)",
+      "#(row_filter)",
+      "#(row_level_security)",
+      "#(secured)",
+      "#(security)",
+      "##(private)",
+      "#(Private)",
+      "# (mask) ssn",
+   ],
+   /** About classification: a warning in both releases. */
+   classification: [
+      '#(clasification) "x"',
+      '#(Classification) "x"',
+      '#(carry) ["x"]',
+      "#(classified)",
+      "#(classify)",
+      "#(confidential)",
+      "#(phi)",
+      "#(pii)",
+      "#(sensitive)",
+   ],
+   /** Not taken for an access rule in either release, whatever else is said of it. */
+   other: [
+      "#(score) x",
+      "#(secret) x",
+      "#(sure) x",
+      "#(cure) x",
+      "#(scare) x",
+      "# (score) x",
+      "##(score) x",
+      "#score",
+      "#secret",
+      "#sure",
+      "#secured",
+      "# private",
+      "#(acme/private)",
+      "#(docs) x",
+      "#(internal)",
+   ],
+} as const;
