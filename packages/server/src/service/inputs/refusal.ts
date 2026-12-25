@@ -23,7 +23,11 @@
 
 import { inputKey } from "../model/ir/column_reads";
 import type { InputContract, VersionContract } from "./contract";
-import { statusFinding, type LoadFinding } from "./binding_check";
+import {
+   statusFinding,
+   type CheckRead,
+   type LoadFinding,
+} from "./binding_check";
 import { awaitsCheck, type InputVerdict } from "./verdict";
 
 export type { BindingReason, InputVerdict } from "./verdict";
@@ -113,6 +117,52 @@ export function verdictsOf(
       verdicts.set(key, verdict);
    }
    return verdicts;
+}
+
+/** The findings that are about the columns they name, and nothing else. */
+const COLUMN_CODES = new Set([
+   "load-type-field-missing",
+   "load-type-field-mismatch",
+]);
+
+/**
+ * `verdicts` as a model's own sources meet them, a live query's or a stored
+ * table's: without a refusal that is only about columns no model reads,
+ * which an extract's own query alone put in the contract
+ * ({@link CheckRead.extractOnlyColumns}). A finding of another code, one
+ * that names no column, and a handle two inputs share keep the refusal.
+ */
+export function refusedToModels(
+   verdicts: ReadonlyMap<string, InputVerdict>,
+   reads: readonly CheckRead[],
+): ReadonlyMap<string, InputVerdict> {
+   if (![...verdicts.values()].some((v) => v.verdict === "refused")) {
+      return verdicts;
+   }
+   const extractOnly = new Map<string, ReadonlySet<string>>();
+   for (const read of reads) {
+      const key = inputKey(read.connectionName, read.handle);
+      extractOnly.set(
+         key,
+         new Set(extractOnly.has(key) ? [] : read.extractOnlyColumns),
+      );
+   }
+   const met = new Map(verdicts);
+   for (const [key, { verdict, findings }] of verdicts) {
+      const columns = extractOnly.get(key);
+      if (verdict !== "refused" || !columns?.size || !findings.length) continue;
+      const spares = findings.every((finding) => {
+         const named = finding.detail?.tableColumns;
+         return (
+            COLUMN_CODES.has(finding.code) &&
+            Array.isArray(named) &&
+            named.length > 0 &&
+            named.every((c) => typeof c === "string" && columns.has(c))
+         );
+      });
+      if (spares) met.delete(key);
+   }
+   return met;
 }
 
 type Obj = Record<string, unknown>;

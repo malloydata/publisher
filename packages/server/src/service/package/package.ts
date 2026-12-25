@@ -54,6 +54,7 @@ import {
    refusalFindingFor,
    refusalOf,
    refusedSourcesOf,
+   refusedToModels,
    verdictsOf,
    type InputVerdict,
 } from "../inputs/refusal";
@@ -212,6 +213,7 @@ import type { LoadPackageRequest } from "./load/protocol";
 import { modelReadKeys } from "./load/job_files";
 import type { StaleCompileError } from "./package_lifecycle";
 import { queryBoundaryActive } from "../core/package_manifest";
+import { findingWording } from "../../finding_wording";
 import {
    DEFAULT_PACKAGE_RETRIEVAL,
    type PackageRetrievalSettings,
@@ -533,6 +535,9 @@ export type ApiPackage = components["schemas"]["Package"];
 type ApiPackageServingState = components["schemas"]["PackageServingState"];
 type ApiModelEntities = components["schemas"]["ModelEntities"];
 type ApiPackageWarning = NonNullable<ApiPackage["warnings"]>[number];
+
+/** The code of an extract that reads a table its version's contract does not hold. */
+const EXTRACT_UNCHECKED = "load-extract-unchecked";
 
 /** A GitHub `/tree/<ref>` location served from another ref (#2225). */
 export const LOCATION_REF_NOT_FOUND = "location-ref-not-found";
@@ -987,6 +992,8 @@ export class Package implements LoadGatedPackage {
     * told from one of the models served now.
     */
    private inputReads: readonly CheckRead[] = [];
+   /** See {@link LoadInputsResult.uncheckedExtracts}: this load's. */
+   private uncheckedExtracts: readonly string[] = [];
    /** What is reported of the version's inputs: {@link standingFindings}, then {@link checkFindings}. */
    private inputFindings: LoadFinding[] = [];
    /** What the load itself found (a refused model file, a contract it could not read), which no check re-reads. */
@@ -1683,7 +1690,11 @@ export class Package implements LoadGatedPackage {
    private applyInputRefusalsToModels(): void {
       for (const model of this.models.values()) {
          // A model built outside a load (a spec's double) may not take them.
-         model.setInputRefusals?.(() => this.inputVerdicts);
+         model.setInputRefusals?.(
+            () =>
+               this.inputVerdicts &&
+               refusedToModels(this.inputVerdicts, this.inputReads),
+         );
          model.setInputRecheck?.(() => {
             if (this.rechecksOnWarehouseRejection()) this.inputRecheck?.();
          });
@@ -2687,6 +2698,7 @@ export class Package implements LoadGatedPackage {
          ? { contract: inputs.contract }
          : outcome.inputs;
       pkg.inputReads = outcome.inputs?.reads ?? [];
+      pkg.uncheckedExtracts = outcome.inputs?.uncheckedExtracts ?? [];
       pkg.capturedContract = outcome.inputs?.contract !== undefined;
       pkg.compile = failedRead
          ? { result: "unread", finishedAt: detectedAt }
@@ -3621,8 +3633,8 @@ export class Package implements LoadGatedPackage {
       code: string;
       findingId: string;
    }[] {
-      const verdicts = this.inputVerdicts;
-      if (!verdicts) return [];
+      if (!this.inputVerdicts) return [];
+      const verdicts = refusedToModels(this.inputVerdicts, this.inputReads);
       const out: {
          modelPath: string;
          sourceName: string;
@@ -4111,19 +4123,24 @@ export class Package implements LoadGatedPackage {
       return refusal?.code === EXTRACT_UPSTREAM_REFUSED ? refusal : undefined;
    }
 
-   /** See {@link MaterializationPackage.buildRefusal}. */
+   /**
+    * See {@link MaterializationPackage.buildRefusal}. `verdicts` is what the
+    * root's build meets: a stored table's, unless an extract asks.
+    */
    public buildRefusal(
       name: string,
       root: unknown,
       modelDef: unknown,
+      verdicts = this.inputVerdicts &&
+         refusedToModels(this.inputVerdicts, this.inputReads),
    ): SourceRefusedError | undefined {
       const contract = this.inputs?.contract;
-      if (!contract || !this.inputVerdicts) return undefined;
+      if (!contract || !verdicts) return undefined;
       const refusal = refusalOf(
          root,
          (modelDef as { contents?: Record<string, unknown> } | undefined)
             ?.contents,
-         this.refusedToBuilds(this.inputVerdicts),
+         this.refusedToBuilds(verdicts),
       );
       if (!refusal) return undefined;
       const named = refusalFindingFor(refusal.verdict, name);
@@ -4148,7 +4165,26 @@ export class Package implements LoadGatedPackage {
             name,
             [contents?.[planned.queryName], contents?.[name]],
             modelDef,
-         ) ?? this.extractInputRefusal(name, planned.inputs ?? [])
+            this.inputVerdicts,
+         ) ?? this.extractInputRefusal(name, planned)
+      );
+   }
+
+   /**
+    * Whether `planned`'s own query reads a table the version's contract does
+    * not hold, or what it reads is not known: nothing checks that table. An
+    * extract it reads is its binder's to check.
+    */
+   private readsUnchecked({ inputs }: PlannedExtract): boolean {
+      const held = new Set(
+         this.inputs?.contract?.inputs.map((i) =>
+            inputKey(i.connectionName, i.handle),
+         ),
+      );
+      return !inputs?.every(
+         (key) =>
+            held.has(key) ||
+            namesExtractAddress((JSON.parse(key) as [string, string])[1]),
       );
    }
 
@@ -4167,31 +4203,52 @@ export class Package implements LoadGatedPackage {
    }
 
    /**
-    * The refusal of the first of `inputs` that no build may read past: what
-    * the extract `name`'s own query reads, which no served model says.
+    * The refusal of what the extract `name`'s own query reads, which no
+    * served model says: the first input no build may read past, or, under a
+    * contract that should hold them all, one it lacks.
     */
    private extractInputRefusal(
       name: string,
-      inputs: readonly string[],
+      planned: PlannedExtract,
    ): SourceRefusedError | undefined {
-      if (
-         !this.inputs?.contract ||
-         !this.inputVerdicts ||
-         inputs.length === 0
-      ) {
+      const contract = this.inputs?.contract;
+      if (!contract || inputCheckMode() !== "enforce") return undefined;
+      const refused = this.refusedToBuilds(this.inputVerdicts ?? new Map());
+      const verdict = planned.inputs
+         ?.map((key) => refused.get(key))
+         .find((v) => v);
+      const named = verdict && refusalFindingFor(verdict, name);
+      if (named) {
+         return new SourceRefusedError(
+            name,
+            named.finding,
+            undefined,
+            named.readThrough,
+         );
+      }
+      if (!contract.holdsExtractInputs || !this.readsUnchecked(planned)) {
          return undefined;
       }
-      const refused = this.refusedToBuilds(this.inputVerdicts);
-      const verdict = inputs.map((key) => refused.get(key)).find((v) => v);
-      const named = verdict && refusalFindingFor(verdict, name);
-      return named
-         ? new SourceRefusedError(
-              name,
-              named.finding,
-              undefined,
-              named.readThrough,
-           )
-         : undefined;
+      return new SourceRefusedError(
+         name,
+         finishFinding(
+            {
+               scope: "extract",
+               cause: "contract",
+               code: EXTRACT_UNCHECKED,
+               severity: "error",
+               ...findingWording(EXTRACT_UNCHECKED),
+               location: { sourceName: name },
+            },
+            {
+               environment: this.environmentName,
+               package: this.packageName,
+               versionId: this.getVersionId(),
+            },
+            new Date(),
+            this.findingPhase,
+         ),
+      );
    }
 
    /** See {@link MaterializationPackage.extractPackageFilesChanged}. */
@@ -5614,7 +5671,30 @@ export class Package implements LoadGatedPackage {
             message: upstreamTypesUnreadMessage(this.upstreamTypesUnread),
          });
       }
-      return warnings;
+      return [...warnings, ...this.uncheckedExtractWarnings()];
+   }
+
+   /**
+    * `load-extract-unchecked` for each extract that reads a table the
+    * version's contract does not hold: a build of it stops, or, under a
+    * contract captured before 0.30.1, runs unchecked.
+    */
+   private uncheckedExtractWarnings(): ApiPackageWarning[] {
+      const contract = this.inputs?.contract;
+      if (!contract) return [];
+      const outcome =
+         contract.holdsExtractInputs && inputCheckMode() === "enforce"
+            ? "Its builds are refused, and the copy it has keeps answering."
+            : "Its builds run without that check.";
+      return this.uncheckedExtracts.map((name) => {
+         const { message, why } = findingWording(EXTRACT_UNCHECKED, name);
+         return {
+            subject: name,
+            code: EXTRACT_UNCHECKED,
+            severity: "warn",
+            message: `${message} ${outcome} ${why}`,
+         };
+      });
    }
 
    private gateLoadWarnings(): ApiPackageWarning[] {
@@ -6427,6 +6507,7 @@ export class Package implements LoadGatedPackage {
          this.inputsCheckedNow = false;
          if (this.inputs?.contract) {
             this.inputReads = outcome.inputs?.reads ?? [];
+            this.uncheckedExtracts = outcome.inputs?.uncheckedExtracts ?? [];
             this.standingFindings = [
                // A model file still refused (kept by keepLastGoodModels)
                // keeps its finding.

@@ -20,6 +20,8 @@ import { DUCKLAKE } from "../connections/types/ducklake";
 import { recordManagedScope } from "../connections/types/ducklake_catalog";
 import * as lockdown from "../duckdb/duckdb_lockdown";
 import { snapshotsChangingTables } from "../materialization";
+import { unrecordedAudit } from "../governance/access_record";
+import { SourceRefusedError } from "../../errors";
 import { Package } from "../package/package";
 import type { VersionContract } from "./contract";
 
@@ -139,6 +141,10 @@ source: orders_x is duckdb.table('data/orders.csv') -> { select: * }
    },
 };
 
+/** An extract over a table no source of the package reads. */
+const IN_PLACE =
+   FORMS["a source written as a query over a table in place"].text;
+
 const lakeConnection = {
    name: "lake",
    type: "ducklake",
@@ -252,6 +258,24 @@ async function contractOf(
    return contract!;
 }
 
+/** The extracts `pkg` warns are not checked. */
+const uncheckedExtracts = (pkg: Package) =>
+   (pkg.getPackageMetadata().warnings ?? [])
+      .filter((w) => w.code === "load-extract-unchecked")
+      .map((w) => w.subject);
+
+/** What refuses each extract's build, by code. */
+const buildRefusals = (pkg: Package) =>
+   pkg
+      .getExtractPlan()
+      .map((planned) => pkg.extractBuildRefusal(planned)?.finding.code);
+
+/** `contract` without the origin tables an extract reads. */
+const withoutOrigin = (contract: VersionContract): VersionContract => ({
+   ...contract,
+   inputs: contract.inputs.filter((i) => i.connectionName !== "duckdb"),
+});
+
 /** The columns the contract holds of each origin table. */
 const originColumns = (contract: VersionContract) =>
    Object.fromEntries(
@@ -291,7 +315,11 @@ afterAll(() => {
 
 for (const [form, { text, index, needed }] of Object.entries(FORMS)) {
    it(`holds what an extract declared as ${form} reads of its origin`, async () => {
-      const held = originColumns(await contractOf(text, index));
+      const pkg = await load(text, index === undefined ? {} : { index });
+      // Nothing it reads is missing, so its build runs.
+      expect(uncheckedExtracts(pkg)).toEqual([]);
+      expect(buildRefusals(pkg)).toEqual([undefined]);
+      const held = originColumns(pkg.getInputContract()!);
       for (const [table, columns] of Object.entries(needed)) {
          // More may be held (a source read whole), never less.
          expect({ table, columns: held[table] }).toEqual({
@@ -313,9 +341,19 @@ source: orders_x is duckdb.sql("""SELECT id, amount, status FROM 'data/orders.cs
    expect(sql?.columns.map((c) => c.name)).toEqual(["id", "amount", "status"]);
 });
 
-/** An extract over a table no source of the package reads. */
-const IN_PLACE =
-   FORMS["a source written as a query over a table in place"].text;
+it("finds an extract another extract reads, at the publish and on a later load", async () => {
+   const chained = `${IN_PLACE}
+#(extract) into="lake.gross_x"
+source: gross_x is orders_x -> { select: gross }
+`;
+   const published = await load(chained);
+   expect(uncheckedExtracts(published)).toEqual([]);
+   expect(buildRefusals(published)).toEqual([undefined, undefined]);
+   const contract = published.getInputContract()!;
+   const later = await load(chained, { inputs: { contract } });
+   expect(uncheckedExtracts(later)).toEqual([]);
+   expect(buildRefusals(later)).toEqual([undefined, undefined]);
+});
 
 it("refuses a table only an extract's query reads, once a column it filters on changes type", async () => {
    const contract = await contractOf(IN_PLACE);
@@ -341,12 +379,10 @@ it("refuses a table only an extract's query reads, once a column it filters on c
    ]);
 });
 
-it("loads against a contract that lacks an extract's tables, and says nothing of them", async () => {
+it("warns of an extract whose tables a contract captured before 0.30.1 lacks, and builds it", async () => {
    const contract = await contractOf(IN_PLACE);
-   const older = {
-      ...contract,
-      inputs: contract.inputs.filter((i) => i.connectionName !== "duckdb"),
-   };
+   const { holdsExtractInputs, ...older } = withoutOrigin(contract);
+   expect(holdsExtractInputs).toBe(true);
    expect(older.inputs.length).toBeLessThan(contract.inputs.length);
    const fromContract: boolean[] = [];
    const pkg = await load(IN_PLACE, {
@@ -355,4 +391,151 @@ it("loads against a contract that lacks an extract's tables, and says nothing of
    expect(fromContract).toEqual([true]);
    expect(pkg.getInputContract()).toEqual(older);
    expect(pkg.getInputFindings()).toEqual([]);
+   expect(uncheckedExtracts(pkg)).toEqual(["orders_x"]);
+   expect(buildRefusals(pkg)).toEqual([undefined]);
 });
+
+it("refuses the build of an extract whose tables this release's contract lacks", async () => {
+   const contract = withoutOrigin(await contractOf(IN_PLACE));
+   const pkg = await load(IN_PLACE, { inputs: { contract } });
+   expect(uncheckedExtracts(pkg)).toEqual(["orders_x"]);
+   expect(buildRefusals(pkg)).toEqual(["load-extract-unchecked"]);
+});
+
+it("refuses the build of an extract whose inputs could not be read", async () => {
+   const pkg = await load(IN_PLACE);
+   const { inputs, ...planned } = pkg.getExtractPlan()[0];
+   expect(inputs).toHaveLength(1);
+   expect(pkg.extractBuildRefusal(planned)?.finding.code).toBe(
+      "load-extract-unchecked",
+   );
+});
+
+it("warns at a publish that could not read an extract's table, and refuses its build once the table answers", async () => {
+   const fetch = DuckDBConnection.prototype.fetchSchemaForTables;
+   let reads = 0;
+   const unreachable = spyOn(
+      DuckDBConnection.prototype,
+      "fetchSchemaForTables",
+   ).mockImplementation(async function (
+      this: DuckDBConnection,
+      ...[tables, options]: Parameters<typeof fetch>
+   ) {
+      const answer = await fetch.call(this, tables, options);
+      // The binder reads it first; the load that captures the contract cannot.
+      if (Object.values(tables).some((t) => t.startsWith("'data/orders")))
+         reads++;
+      if (reads <= 1) return answer;
+      for (const [key, table] of Object.entries(tables)) {
+         if (!table.startsWith("'data/orders")) continue;
+         delete answer.schemas[key];
+         answer.errors[key] = "no answer";
+      }
+      return answer;
+   });
+   let contract: VersionContract;
+   try {
+      const published = await load(IN_PLACE);
+      expect(uncheckedExtracts(published)).toEqual(["orders_x"]);
+      contract = published.getInputContract()!;
+   } finally {
+      unreachable.mockRestore();
+   }
+   const pkg = await load(IN_PLACE, { inputs: { contract } });
+   expect(uncheckedExtracts(pkg)).toEqual(["orders_x"]);
+   expect(buildRefusals(pkg)).toEqual(["load-extract-unchecked"]);
+});
+
+// Text that no longer compiles over the table as it is now.
+for (const [change, csv] of [
+   ["gone", "id,account_id,tax,status\n1,7,0.5,open\n"],
+   ["text", "id,account_id,amount,tax,status\n1,7,x,0.5,open\n"],
+] as const) {
+   it(`plans an extract whose operand is ${change}, and refuses its build`, async () => {
+      const contract = await contractOf(IN_PLACE);
+      const pkg = await load(IN_PLACE, {
+         inputs: { contract },
+         data: { "data/orders.csv": csv },
+      });
+      expect(pkg.getExtractPlan().map((p) => p.refusal)).toEqual([undefined]);
+      expect(buildRefusals(pkg)).toEqual([
+         change === "gone"
+            ? "load-type-field-missing"
+            : "load-type-field-mismatch",
+      ]);
+   });
+}
+
+// A live source over the extract's table, which never reads `status`.
+const WITH_LIVE = `${IN_PLACE}
+source: live is duckdb.table('data/orders.csv') extend { except: status }
+`;
+const RETYPED = {
+   "data/orders.csv":
+      "id,account_id,amount,tax,status,placed,unread\n1,7,2.5,0.5,3,2026-01-01,z\n",
+};
+const LIVE_QUERY = "run: live -> { select: id }";
+
+/** `text` published, then loaded over `data`. */
+async function drifted(text: string, data: Record<string, string>) {
+   return load(text, { inputs: { contract: await contractOf(text) }, data });
+}
+
+async function answers(pkg: Package, query: string) {
+   await pkg.getModel("m.malloy")!.runQuery(unrecordedAudit(), {
+      query,
+      filterParams: {},
+      responseShape: "compact",
+   });
+   return true;
+}
+
+it("answers a live source that does not read the column only the extract reads", async () => {
+   const pkg = await drifted(WITH_LIVE, RETYPED);
+   expect(await answers(pkg, LIVE_QUERY)).toBe(true);
+   expect(pkg.refusedSources()).toEqual([]);
+   expect(buildRefusals(pkg)).toEqual(["load-type-field-mismatch"]);
+});
+
+it("refuses a live source while a model file does not compile, since what that one reads is not known", async () => {
+   const pkg = await load(WITH_LIVE, {
+      inputs: {
+         contract: await contractOf(WITH_LIVE),
+         refuseFailedModels: true,
+      },
+      data: { ...RETYPED, "broken.malloy": "source: broken is nowhere\n" },
+   });
+   await expect(answers(pkg, LIVE_QUERY)).rejects.toBeInstanceOf(
+      SourceRefusedError,
+   );
+});
+
+for (const [why, text, data] of [
+   [
+      "that reads the changed column in a filter alone",
+      WITH_LIVE.replace(
+         "extend { except: status }",
+         "extend { where: status = 'open' } extend { except: status }",
+      ),
+      RETYPED,
+   ],
+   [
+      "that shows the changed column",
+      WITH_LIVE.replace(" extend { except: status }", ""),
+      RETYPED,
+   ],
+   [
+      "one of whose own columns changed too",
+      WITH_LIVE,
+      {
+         "data/orders.csv": RETYPED["data/orders.csv"].replace("1,7", "a,7"),
+      },
+   ],
+] as const) {
+   it(`refuses a live source ${why}`, async () => {
+      const pkg = await drifted(text, data);
+      await expect(answers(pkg, LIVE_QUERY)).rejects.toBeInstanceOf(
+         SourceRefusedError,
+      );
+   });
+}

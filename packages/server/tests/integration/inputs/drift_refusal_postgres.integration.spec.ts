@@ -79,6 +79,12 @@ source: above is pg.table('public.levels') -> {
    where: ${level("qty")} > ${level("min_qty")}
    select: id
 }
+// Over text it does not compile, so nothing but the contract can plan it.
+#(extract) into="credible.summed"
+source: summed is pg.table('public.levels') -> {
+   where: id != 2
+   select: total is ${level("qty")} + ${level("min_qty")}
+}
 `;
 
 describe.skipIf(!url)("drift to refusal, on Postgres", () => {
@@ -405,7 +411,7 @@ describe.skipIf(!url)("drift to refusal, on Postgres", () => {
                status: string;
                error?: string | null;
             };
-            if (/READY|FAILED|CANCELLED/.test(run.status)) return run;
+            if (/FILE_READY|FAILED|CANCELLED/.test(run.status)) return run;
             await Bun.sleep(200);
          }
       };
@@ -439,9 +445,19 @@ describe.skipIf(!url)("drift to refusal, on Postgres", () => {
          }
          expect(last).toEqual([200, rows]);
       };
+      const summed = async () => {
+         const { status, body } = await query(
+            "leveled",
+            "leveled.malloy",
+            "run: summed -> { select: total }",
+         );
+         return [status, body.result ?? body.message];
+      };
       const right = JSON.stringify([{ id: 1 }]);
+      const sum = JSON.stringify([{ total: 19 }]);
       expect((await build()).status).toBe("MANIFEST_FILE_READY");
       await answers(right);
+      expect(await summed()).toEqual([200, sum]);
       const age = await asOf();
       expect(age).toBeString();
 
@@ -460,6 +476,16 @@ describe.skipIf(!url)("drift to refusal, on Postgres", () => {
       await boot();
       await answers(right);
       expect(await asOf()).toBe(age);
+      expect(await summed()).toEqual([200, sum]);
+
+      // So do both over a build after it, though `summed` no longer compiles
+      // over the table as it is.
+      const again = await build();
+      expect(again.status).toBe("FAILED");
+      expect(again.error).toContain("summed");
+      expect(again.error).toContain("above");
+      expect([await above(), await asOf()]).toEqual([[200, right], age]);
+      expect(await summed()).toEqual([200, sum]);
 
       const cast = tempDir("inputs-leveled-");
       cleanups.push(cast.cleanup);

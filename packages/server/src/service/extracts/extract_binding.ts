@@ -5781,7 +5781,7 @@ export class ExtractBinder {
       }
    }
 
-   /** The inputs an extract's own query reaches; none when its model cannot be read here. */
+   /** The inputs an extract's own query reaches; absent when its model cannot be read here, so a build counts them as unchecked. */
    private async inputsOf(
       d: ExtractDeclaration,
       scan: ExtractScan,

@@ -152,7 +152,8 @@ import type { PackageWorkflowsWire } from "../../skills/package_workflows";
  * `LoadInputsResult.checked` are gone.
  *
  * 25: a version's load is told each extract's own query
- * ({@link LoadPackageRequest.extractQueries}).
+ * ({@link LoadPackageRequest.extractQueries}), and returns those it could
+ * not read ({@link LoadInputsResult.uncheckedExtracts}).
  */
 export const PACKAGE_LOAD_PROTOCOL_VERSION = 25;
 
@@ -187,6 +188,12 @@ export interface LoadInputsResult {
    findings?: FindingDraft[];
    /** Each input the compiled models read: what the binding check reads. */
    reads?: CheckRead[];
+   /**
+    * The extracts whose own query reads a table that could not be read, or
+    * that the version's contract does not hold, by the source or query that
+    * declares each.
+    */
+   uncheckedExtracts?: string[];
 }
 
 // ──────────────────────────────────────────────────────────────────────

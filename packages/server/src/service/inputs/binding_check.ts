@@ -126,6 +126,11 @@ export interface CheckRead {
    plainSources?: string[];
    /** See `InputRead.typeConflicts`. */
    typeConflicts?: string[];
+   /**
+    * For a table a model reads too, the columns only an extract's own query
+    * reads. Absent when there are none, or when it is not certain.
+    */
+   extractOnlyColumns?: string[];
 }
 
 /** What the check read of one input's bound relation. */

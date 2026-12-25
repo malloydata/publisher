@@ -125,6 +125,13 @@ export interface VersionContract {
     * ({@link withUpstreamReadings}).
     */
    upstreamSchemas?: UpstreamSchemaReadings;
+   /**
+    * Captured by a release that adds what each extract's own query reads
+    * (from 0.30.1): such a table missing from `inputs` could not be read at
+    * the capture, so no build may read it unchecked. Earlier releases
+    * ignore it.
+    */
+   holdsExtractInputs?: true;
 }
 
 /** One field of a Malloy schema, as far as this module reads it. */
