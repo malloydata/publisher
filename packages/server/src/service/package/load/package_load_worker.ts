@@ -190,6 +190,7 @@ import type {
 import { type DestinationMove } from "../../materialization/domain/destination_table_path";
 import { answeredElsewhere } from "./answered_elsewhere";
 import { PACKAGE_LOAD_PROTOCOL_VERSION } from "./protocol";
+import { modelDefOfModel } from "../../model/ir/compiled_model";
 import {
    ColumnReads,
    inputKey,
@@ -2368,7 +2369,7 @@ async function addExtractInputs(
    for (const query of queries) {
       try {
          const model = await modelOf(query).getModel();
-         jobInputs.addExtract(model._modelDef, query);
+         jobInputs.addExtract(modelDefOfModel(model), query);
       } catch (error) {
          unchecked.push(query.declaredBy);
          logger.info("An extract's inputs could not be read", {
