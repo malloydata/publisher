@@ -32,7 +32,8 @@ queries and reports for them first. `--check` does not find them:
   shorter text or an empty one. Search for `substr(` with a negative second argument. Write
   `substr(s, greatest(-5, -length(s)), 3)` ([below](#1-package-authors-models)).
 - **A time with a zone, cast to text and compared with a text that is not a full time,** such as
-  `tz::string > '2024-03'`, now matches rows, where it matched none. Search for `::string` and `::varchar`
+  `tz::string > '2024-03'`, now matches rows, where it matched none. In
+  hand-written SQL, `NOT (tz::varchar = 'x')` now keeps rows too. Search for `::string` and `::varchar`
   on such a time. Compare the time itself: `tz >= @2024-03-01 00:00:00[UTC]`
   ([below](#1-package-authors-models)).
 - **SQL that filters on a file's time with a zone, or makes a text of it, and does not return the time,** in a
@@ -80,7 +81,7 @@ Package authors:
   functions, such as `bigquery_query`. 0.29.6 refuses them too.
 - `enable_peg_parser` and `disable_peg_parser` do not exist in DuckDB 2.0.1. 0.29.6 refuses them too.
 - Raw SQL on a DuckDB, DuckLake or MotherDuck connection can no longer call a function whose name starts
-  with `s3_`, `s3tables_`, `aws_` or `cloudformation_`, your own macros included, or hold
+  with `s3_`, `s3tables_`, `aws_`, `__aws__` or `cloudformation_`, your own macros included, or hold
   [some new DuckDB function names](#duckdb-function-names-raw-sql-may-not-use).
 - A `#(materialize)` source whose target schema does not exist, or whose BigQuery datasets are in two
   locations, is no longer refused at each load: the publish warns, and the build fails.
