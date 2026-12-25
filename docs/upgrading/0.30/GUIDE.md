@@ -89,7 +89,7 @@ Package authors:
 - A stored source with a parameter that has a default answers from its table only at that default. A query with
   another argument is answered live, or 409 with `freshness.fallback="refuse"` where it reads a table that has
   to be built again. An `#(extract)` that reads such a source with another argument is refused alone, and
-  queries on it answer 409. 0.29.7 already does both.
+  queries on it answer 409.
 
 API clients and hosts:
 
@@ -113,8 +113,6 @@ API clients and hosts:
 
 Operators:
 
-- A busy server that keeps about 60 package versions open in 4 GiB may refuse requests more often than on
-  0.29.6, with default settings too. Give it more memory before you upgrade ([below](#3-operators)).
 - A CI step that runs `--check` now fails on a package whose build plan cannot be made.
 - A model file that a published version refused stays refused until the version loads again, even when
   it compiles.
@@ -216,7 +214,7 @@ models on 0.27.4, before you upgrade.
 | DuckDB SQL that picks columns by a pattern, such as `* ~ 'x'` or `* SIMILAR TO 'x'`, in a model that uses a column whose name matches only in part | loads | `field-not-found`; the message says to write `COLUMNS('x')`. A version that is already published answers 409 `SOURCE_REFUSED` with `load-type-field-missing`, for that source | 0.30.0 | write `COLUMNS('x')` and publish a new version | [row below](#1-package-authors-models) |
 | A version that is already published, with a DuckDB column that DuckDB 2.0.1 reads as another type, such as `x'00'`, `row(1, 2)` or a 42-digit integer literal in `duckdb.sql()`, or a JSON file's time with a zone | answers | 409 `SOURCE_REFUSED` with `load-type-field-mismatch`, for that source only | 0.30.0 | write the type you want, check the filters over a JSON file's times, and publish a new version | [which ones](#duckdb-columns-that-change-type) |
 | An environment with a stored connection or storage destination whose secret is missing | loads | no code; `loadErrors` names the row | 0.30.0 | send the environment again with the secret | [row below](#3-operators) |
-| An `#(extract)` that reads a stored source with an argument other than its default, such as `sales(region is 'EU')` | answers, with the default's rows or none | the package loads with an `extract-refused` warning; queries on that extract answer 409 `SOURCE_REFUSED` with `extract-upstream-refused` | 0.29.7 | write the extract over what the stored source is built from, with a `where:` | [what to know](#a-stored-source-read-with-another-argument) |
+| An `#(extract)` that reads a stored source with an argument other than its default, such as `sales(region is 'EU')` | answers, with the default's rows or none | the package loads with an `extract-refused` warning; queries on that extract answer 409 `SOURCE_REFUSED` with `extract-upstream-refused` | 0.30.0 | write the extract over what the stored source is built from, with a `where:` | [what to know](#a-stored-source-read-with-another-argument) |
 
 ### What loads but answers differently
 
@@ -235,7 +233,7 @@ Stored tables:
 - A stored source with a parameter default is read from its table only at that default. A query with
   another argument is answered live, and a stored table built on such a read is built once more. An
   `#(extract)` that reads one with another argument is refused
-  ([0.29](../../upgrading-to-0.29.md#1-package-authors-models), 0.29.7).
+  ([what to know](#a-stored-source-read-with-another-argument)).
 - A published version answers before its tables are checked for drift ([below](#2-api-clients-and-hosts)).
 - A `#(materialize)` source whose target schema does not exist is reported by the publish and by the
   build, not at each load ([below](#1-package-authors-models)).
@@ -407,3 +405,26 @@ reads a JSON or a Parquet file with times in it, check these two. `--check` find
 Then read the rows above that apply to you, and check:
 
 <!-- checks -->
+
+## 5. Known problems
+
+These problems are in earlier releases too, except that we have not checked earlier releases for the fourth.
+
+- **A power loss can cut short the files of packages created with an environment.** If the machine loses power
+  within seconds of `POST /environments`, or of a reload of such a package from its location, a CSV can come
+  back with fewer rows, with no error. Published versions are safe. After a power loss, reload the package
+  from its location. ([#3203](https://github.com/malloydata/publisher/issues/3203))
+- **An incremental table can hold values from before and after a column's type change.** This happens when a
+  `.sql()` source on BigQuery or Snowflake changes a column to a type that Malloy reads the same way, such as
+  `FLOAT64` to `NUMERIC`. Rebuild the table once with `--reseed` after such a change.
+  ([#3204](https://github.com/malloydata/publisher/issues/3204))
+- **Deleting a package can drop a table it never built,** if one of its sources has a `name=` that a table of
+  your own already had. Check each `name=` before you delete a package.
+  ([#3205](https://github.com/malloydata/publisher/issues/3205))
+- **A stored table whose column is altered outside Publisher keeps answering** until the version loads again,
+  also after a new manifest is bound. Reload the version, then build the table again.
+  ([#3208](https://github.com/malloydata/publisher/issues/3208))
+- **A build can read a table that changed since the version was published.** Live queries on that source are
+  refused, but a build still reads the changed table, and the new stored table then answers. Results can be
+  wrong when a column's meaning changed, such as a date that became a timestamp. After such a change, publish
+  a new version before the next build. ([#3217](https://github.com/malloydata/publisher/issues/3217))

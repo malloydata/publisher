@@ -94,8 +94,10 @@ Two cases do not wait at all:
 - a macro that reads a file, in `.sql()` that reads nothing else by name, such as
   `SELECT latest() AS t` after `CREATE MACRO latest() AS (SELECT max(t) FROM 'x.json')`. If the type of
   a column it returns changed, the source is refused once the check ends; until then it answers.
-- a version with no stored input contract. It compiles from the files as DuckDB 2.0.1 reads them, so it
-  answers with the new types and nothing is refused. Publish a new version to give it one.
+- a version with no stored input contract, or one whose contract its host keeps and that cannot be read when
+  the version loads. It compiles from the files as DuckDB 2.0.1 reads them, so it answers with the new types
+  and nothing is refused. Publish a new version to give it a contract. For one that cannot be read, `/status`
+  shows `load-contract-unreadable`, and a reload once it can be read again puts it right.
 
 #### Filters over a JSON file's times with a zone
 
