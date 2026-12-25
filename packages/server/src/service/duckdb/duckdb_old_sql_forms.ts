@@ -5,18 +5,21 @@
  * Where DuckDB SQL uses a form that DuckDB 2 reads as DuckDB 1.5 did only
  * under the options in config.ts (DUCKDB_1_5_SQL_OPTIONS): the match operators, a
  * lambda written `x -> x + 1`, and `//`, `%`, `mod()` or `divide()` by a
- * value that may be zero. Read off the statement gate's own tokenizer
+ * value that may be zero; and the operators it groups otherwise
+ * (duckdb_operator_order.ts). Read off the statement gate's own tokenizer
  * (duckdb_lockdown.ts), so a string, a quoted name or a comment holds none.
  * Used by the warnings of model/duckdb_old_sql.ts, where a needless one is
  * better than a missed one.
  */
 
 import { tokenizeDuckDBSQL } from "./duckdb_lockdown";
+import { operatorPairs, type OperatorPair } from "./duckdb_operator_order";
 import {
    duckDBRegexMatches,
    type DuckDBRegexMatch,
 } from "./duckdb_regex_match";
 
+export { isOperatorPair, type OperatorPair } from "./duckdb_operator_order";
 export { regexRewrites } from "./duckdb_regex_match";
 
 export type DuckDBOldForm =
@@ -25,7 +28,8 @@ export type DuckDBOldForm =
    | "//"
    | "%"
    | "mod()"
-   | "divide()";
+   | "divide()"
+   | OperatorPair;
 
 /** One use, by its offset in the SQL. */
 interface OldFormUse {
@@ -33,7 +37,7 @@ interface OldFormUse {
    start: number;
 }
 
-const MAY_USE = /~|->|\/\/|%|\b(?:mod|divide|similar)\b/i;
+const MAY_USE = /~|->|\/\/|%|==|\b(?:mod|divide|similar)\b|\bin\s+[^\s(]/i;
 
 /** Whether `text` is worth reading for {@link duckDBOldForms}. */
 export function mayUseDuckDBOldForm(text: string): boolean {
@@ -80,7 +84,8 @@ const isPunct = (token: Token | undefined, value: string): boolean =>
 /** Every use of an old form in `sql`, in order. */
 export function duckDBOldForms(sql: string): OldFormUse[] {
    if (!mayUseDuckDBOldForm(sql)) return [];
-   const found: OldFormUse[] = duckDBRegexMatches(sql).map((match) => ({
+   const matches = duckDBRegexMatches(sql);
+   const found: OldFormUse[] = matches.map((match) => ({
       form: match.operator,
       start: match.start,
    }));
@@ -155,6 +160,10 @@ export function duckDBOldForms(sql: string): OldFormUse[] {
          k++;
       }
    }
+   const startsOf = (uses: readonly { start: number }[]) =>
+      new Set(uses.map((use) => use.start));
+   const arrows = startsOf(found.filter((use) => use.form === "->"));
+   found.push(...operatorPairs(tokens, arrows, startsOf(matches)));
    return found.sort((a, b) => a.start - b.start);
 }
 

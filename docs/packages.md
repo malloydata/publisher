@@ -360,6 +360,22 @@ write:
 match any part of it. They get the same warning. Write `COLUMNS(lambda c: NOT regexp_full_match(c, 'x'))`
 and `COLUMNS(lambda c: c <> 'a' AND regexp_full_match(c, 'x'))`.
 
+#### Operators read in another order
+
+**This changed in 0.30.0.** DuckDB 2 reads some operators in another order than DuckDB 1.5 when no brackets
+say which part belongs together, and no setting brings the old order back. The answer, and the rows a filter
+keeps, can change with no error. Each such expression gets a `duckdb-operator-order` warning:
+
+| In your SQL                                                                                                          | Read in 0.29.x      | Read since 0.30.0   | Write                                         |
+| -------------------------------------------------------------------------------------------------------------------- | ------------------- | ------------------- | --------------------------------------------- |
+| `a = j ->> 'k'`, and `->` or `->>` after any comparison, `AND`, `OR`, `NOT`, `LIKE`, `~`, `IN` or `BETWEEN` | `(a = j) ->> 'k'`   | `a = (j ->> 'k')`   | `a = (j ->> 'k')`                             |
+| `a == b IN (c)`, and `==` before `BETWEEN`, `LIKE`, `~`, `\|\|` and most other operators                         | `(a == b) IN (c)`   | `a == (b IN (c))`   | the one you mean, or `=`, read alike on both  |
+| `a LIKE b == c`                                                                                                      | `a LIKE (b == c)`   | `(a LIKE b) == c`   | the one you mean                              |
+| `a ~ b \|\| c`                                                                                                       | `(a ~ b) \|\| c`    | `a ~ (b \|\| c)`    | the one you mean                              |
+| `a IN l \|\| m`, `a IN l::INT[]`                                                                                    | `(a IN l) \|\| m`   | `a IN` all of it    | `list_contains(l, a)`                         |
+
+Brackets are read alike on both.
+
 #### Expressions without a name
 
 DuckDB makes up a name for an expression that the SQL does not name, and since 0.30.0 it makes up some

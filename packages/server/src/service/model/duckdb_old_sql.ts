@@ -6,9 +6,11 @@
  * read otherwise: `duckdb-regex-partial-match` (`~`, `!~`),
  * `duckdb-star-regex-match` (columns picked with one, `* ~ 'x'`),
  * `duckdb-arrow-lambda` (`x -> x + 1`) and `duckdb-division-by-zero` (`//`,
- * `%`, `mod()`, `divide()`). DuckDB 2 changed all three, and Publisher opens
+ * `%`, `mod()`, `divide()`). DuckDB 2 changed all of them, and Publisher opens
  * it with options that keep DuckDB 1.5's reading (config.ts,
- * DUCKDB_1_5_SQL_OPTIONS) for as long as DuckDB has them. Nothing is refused
+ * DUCKDB_1_5_SQL_OPTIONS) for as long as DuckDB has them. One has no such
+ * option and has changed already: `duckdb-operator-order`, two operators that
+ * DuckDB 2 groups otherwise (`a = j ->> 'k'`). Nothing is refused
  * and no SQL is rewritten.
  *
  * DuckDB 1.5.5 had no `~*` and `!~*`: with the option they match the whole
@@ -32,31 +34,39 @@ import {
 } from "../core/malloy_lexer_core";
 import {
    duckDBOldForms,
+   isOperatorPair,
    mayUseDuckDBOldForm,
    regexRewrites,
    type DuckDBOldForm,
+   type OperatorPair,
 } from "../duckdb/duckdb_old_sql_forms";
 import type { AuthorSqlInventory } from "./author_sql_inventory";
 
 /** The `PackageWarning.code` of a use of each form. */
-const CODE_OF: Readonly<Record<DuckDBOldForm, string>> = {
-   "~": "duckdb-regex-partial-match",
-   "!~": "duckdb-regex-partial-match",
-   "~*": "duckdb-regex-partial-match",
-   "!~*": "duckdb-regex-partial-match",
-   "NOT ~": "duckdb-regex-partial-match",
-   "NOT ~*": "duckdb-regex-partial-match",
-   "* ~": "duckdb-star-regex-match",
-   "* !~": "duckdb-star-regex-match",
-   "* EXCLUDE ~": "duckdb-star-regex-match",
-   "* EXCLUDE !~": "duckdb-star-regex-match",
-   "* SIMILAR TO": "duckdb-star-regex-match",
-   "->": "duckdb-arrow-lambda",
-   "//": "duckdb-division-by-zero",
-   "%": "duckdb-division-by-zero",
-   "mod()": "duckdb-division-by-zero",
-   "divide()": "duckdb-division-by-zero",
-};
+const CODE_OF: Readonly<Record<Exclude<DuckDBOldForm, OperatorPair>, string>> =
+   {
+      "~": "duckdb-regex-partial-match",
+      "!~": "duckdb-regex-partial-match",
+      "~*": "duckdb-regex-partial-match",
+      "!~*": "duckdb-regex-partial-match",
+      "NOT ~": "duckdb-regex-partial-match",
+      "NOT ~*": "duckdb-regex-partial-match",
+      "* ~": "duckdb-star-regex-match",
+      "* !~": "duckdb-star-regex-match",
+      "* EXCLUDE ~": "duckdb-star-regex-match",
+      "* EXCLUDE !~": "duckdb-star-regex-match",
+      "* SIMILAR TO": "duckdb-star-regex-match",
+      "->": "duckdb-arrow-lambda",
+      "//": "duckdb-division-by-zero",
+      "%": "duckdb-division-by-zero",
+      "mod()": "duckdb-division-by-zero",
+      "divide()": "duckdb-division-by-zero",
+   };
+
+/** Operators that DuckDB 2 groups in another way. */
+const ORDER_CODE = "duckdb-operator-order";
+const codeOf = (form: DuckDBOldForm): string =>
+   isOperatorPair(form) ? ORDER_CODE : CODE_OF[form];
 
 /** The most uses listed for one package and code; one more warning counts the rest. */
 export const DUCKDB_OLD_SQL_USES_LISTED = 20;
@@ -361,8 +371,37 @@ function startsInOrder(text: string, pieces: readonly string[]): boolean {
    return true;
 }
 
+/** What to write for two operators, as DuckDB 2 reads them. */
+function bracketsFor(form: OperatorPair): string {
+   const [first, second] = form.split(" … ");
+   if (first === "IN")
+      return "Write `list_contains(l, a)` in place of `a IN l`";
+   const right =
+      second === "IN"
+         ? "(b IN (c))"
+         : second === "BETWEEN"
+           ? "(b BETWEEN c AND d)"
+           : `(b ${second} c)`;
+   const example =
+      second === "=="
+         ? `(a ${first} b${first === "BETWEEN" ? " AND c" : ""}) == d`
+         : first === "NOT"
+           ? `NOT ${right}`
+           : first === "BETWEEN"
+             ? `a BETWEEN d AND ${right}`
+             : `a ${first} ${right}`;
+   return `Put brackets around the part that belongs together, as in \`${example}\``;
+}
+
 /** What the warning says of `form`. */
 function adviceFor(form: DuckDBOldForm): string {
+   if (isOperatorPair(form)) {
+      return (
+         `hand-written DuckDB SQL writes \`${form}\` with no brackets. DuckDB 2 reads the two operators in another order than ` +
+         "Publisher 0.29 did, so the answer, and the rows that a filter keeps, can change with no error. " +
+         `${bracketsFor(form)}. That reads alike on both`
+      );
+   }
    switch (form) {
       case "* ~":
       case "* SIMILAR TO": {
@@ -422,8 +461,8 @@ export function duckDBOldSqlWarnings(
       using.flatMap(([model, { placed }]) =>
          placed.map((use) => ({
             model,
-            code: CODE_OF[use.form],
-            message: `line ${use.line}, column ${use.column}${use.source && CODE_OF[use.form] === "duckdb-star-regex-match" ? ` (source \`${use.source}\`)` : ""}: ${adviceFor(use.form)}`,
+            code: codeOf(use.form),
+            message: `line ${use.line}, column ${use.column}${use.source && codeOf(use.form) === "duckdb-star-regex-match" ? ` (source \`${use.source}\`)` : ""}: ${adviceFor(use.form)}`,
          })),
       );
    const whole = new Set<string>();
@@ -447,27 +486,29 @@ export function duckDBOldSqlWarnings(
          for (const form of forms) {
             found.push({
                model,
-               code: CODE_OF[form],
+               code: codeOf(form),
                message: adviceFor(form),
             });
          }
       }
    }
-   return [...new Set(Object.values(CODE_OF))].flatMap((code) => {
-      const uses = found.filter((use) => use.code === code);
-      const listed = uses.slice(0, DUCKDB_OLD_SQL_USES_LISTED);
-      const rest = uses.slice(DUCKDB_OLD_SQL_USES_LISTED);
-      if (rest.length > 0) {
-         const files = [...new Set(rest.map((use) => use.model))];
-         const more = files.length - 5;
-         listed.push({
-            model: rest[0].model,
-            code,
-            message:
-               `${rest.length} more uses in hand-written DuckDB SQL are not listed, in ` +
-               `${files.slice(0, 5).join(", ")}${more > 0 ? ` and ${more} more files` : ""}`,
-         });
-      }
-      return listed.map((use) => ({ ...use, severity: "warn" as const }));
-   });
+   return [...new Set([...Object.values(CODE_OF), ORDER_CODE])].flatMap(
+      (code) => {
+         const uses = found.filter((use) => use.code === code);
+         const listed = uses.slice(0, DUCKDB_OLD_SQL_USES_LISTED);
+         const rest = uses.slice(DUCKDB_OLD_SQL_USES_LISTED);
+         if (rest.length > 0) {
+            const files = [...new Set(rest.map((use) => use.model))];
+            const more = files.length - 5;
+            listed.push({
+               model: rest[0].model,
+               code,
+               message:
+                  `${rest.length} more uses in hand-written DuckDB SQL are not listed, in ` +
+                  `${files.slice(0, 5).join(", ")}${more > 0 ? ` and ${more} more files` : ""}`,
+            });
+         }
+         return listed.map((use) => ({ ...use, severity: "warn" as const }));
+      },
+   );
 }

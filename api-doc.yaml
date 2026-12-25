@@ -9729,6 +9729,10 @@ components:
             in such SQL whose divisor may be zero, which answers null and
             in a later release fails the query (listed the same way;
             `warn`).
+            `duckdb-operator-order`: two operators in such SQL with no
+            brackets, which DuckDB 2 reads in another order than 0.29 did,
+            such as `a = j ->> 'k'`, so rows can change with no error
+            (one per expression, listed the same way; `warn`).
             `given-control-unknown-key`, `drill-unknown-key` and
             `dashboard-unknown-key`: a key on a tag Publisher owns on the
             `#` route that it does not read: on a given, any key that is

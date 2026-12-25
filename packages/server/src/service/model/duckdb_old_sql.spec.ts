@@ -80,7 +80,8 @@ async function usesIn(body: string): Promise<string[]> {
       const form =
          / uses `([^`]+)`/.exec(message)?.[1] ??
          / picks columns with `(\S+(?: [A-Z!~]+)+) 'x'`/.exec(message)?.[1] ??
-         / lambda with `([^`]+)`/.exec(message)?.[1];
+         / lambda with `([^`]+)`/.exec(message)?.[1] ??
+         / writes `([^`]+)` with no brackets/.exec(message)?.[1];
       return `${at ? `${at[1]}:${at[2]}` : "-"} ${form}`;
    });
 }
@@ -151,6 +152,17 @@ source: s is duckdb.sql("""
 run: duckdb.sql("select t.* similar to 'x' from (select 1 as x) t") -> { select: * }`,
          ["3:12 * ~", "3:70 * EXCLUDE ~", "5:29 * SIMILAR TO"],
       ],
+      [
+         "operators DuckDB 2 groups otherwise, a field's text among them",
+         `source: s is duckdb.sql("""
+  select 'a' as x, '{"k": "a"}' as j
+  where 'a' = '{"k": "a"}' ->> 'k'
+""") extend {
+  dimension: d is sql_boolean("\${x} = \${j} ->> 'k'")
+  dimension: e is sql_boolean("1 == 1 in (true)")
+}`,
+         ["4:28 = … ->>", "6:44 = … ->>", "7:39 == … IN"],
+      ],
    ])("%s", async (_name, body, expected) => {
       expect(await usesIn(body)).toEqual(expected);
    });
@@ -167,6 +179,34 @@ run: duckdb.sql("select t.* similar to 'x' from (select 1 as x) t") -> { select:
       expect(warning.code).toBe("duckdb-star-regex-match");
       expect(warning.message).toContain("(source `a b`)");
       expect(warning.message).toContain("Write `COLUMNS('x')`");
+   });
+});
+
+describe("two operators DuckDB 2 groups otherwise", () => {
+   it.each([
+      [
+         "a = j ->> 'k'",
+         "Put brackets around the part that belongs together, as in `a = (b ->> c)`",
+      ],
+      ["a between 1 and j -> 'k'", "as in `a BETWEEN d AND (b -> c)`"],
+      ["not j -> 'k'", "as in `NOT (b -> c)`"],
+      ["a == b in (1)", "as in `a == (b IN (c))`"],
+      ["a == b between 1 and 2", "as in `a == (b BETWEEN c AND d)`"],
+      ["a like b == c", "as in `(a LIKE b) == d`"],
+      ["a in l || m", "Write `list_contains(l, a)` in place of `a IN l`"],
+   ])("say what to write: %s", (expression, advice) => {
+      const inventory = {
+         sqlSources: [`select ${expression}`],
+         tablePaths: [],
+         expressions: [],
+         byConnection: [],
+      };
+      const uses = duckDBOldSqlUses(inventory, undefined);
+      const [warning, ...others] = duckDBOldSqlWarnings([["m.malloy", uses]]);
+      expect(others).toEqual([]);
+      expect(warning.code).toBe("duckdb-operator-order");
+      expect(warning.message).toContain("can change with no error");
+      expect(warning.message).toContain(advice);
    });
 });
 
