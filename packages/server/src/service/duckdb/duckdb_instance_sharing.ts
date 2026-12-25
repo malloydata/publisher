@@ -230,7 +230,8 @@ const WITHOUT_OPTION: Readonly<Record<string, string>> = {
    disabled_optimizers: "a cast of a CSV column may read the file's text",
    error_on_division_by_zero: "a division by zero fails the query",
    lambda_syntax: "a lambda written x -> x + 1 fails the query",
-   regex_match_operator_semantics: "SQL that uses ~ or !~ is refused",
+   regex_match_operator_semantics:
+      "SQL that uses ~ or !~ is refused, but in a view or macro stored in the database it matches any part of the text",
 };
 
 /** Logs each refused option once in the life of the server. */

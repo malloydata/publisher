@@ -498,6 +498,30 @@ source: items is duckdb.table('data/items.parquet')::ItemT
       expect(why("SELECT * FROM t", "duckdb")).not.toContain("COLUMNS");
    });
 
+   it("says to name the expression when DuckDB SQL left the column unnamed", () => {
+      const why = (name: string, publisher: string, dialect = "duckdb") =>
+         checkInferred(
+            {
+               ...input,
+               kind: "sql",
+               selectStr: "SELECT trim(n) FROM t",
+               columns: [{ name, type: "string" }],
+               schema: { dialect, fields: [{ name, type: "string" }] },
+            },
+            live('"trim"(n)'),
+            ["s"],
+            [],
+            { publisher },
+         )[0].why;
+      const old = 'main."trim"(n)';
+      const says = "give the expression a name, as in `trim(name) AS name`";
+      expect(why(old, "0.29.6")).toContain(says);
+      expect(why("order-id", "0.29.6")).not.toContain(says);
+      // The table's own change, not the release's.
+      expect(why(old, "0.30.0")).not.toContain(says);
+      expect(why(old, "0.29.6", "postgres")).not.toContain(says);
+   });
+
    it("is not a column whose name only changed case", () => {
       expect(checkInferred(input, live("ID", "Memo"), ["s"])).toEqual([]);
    });

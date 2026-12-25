@@ -338,6 +338,7 @@ each warning are listed for a package; one more counts the rest and names their 
 Search these yourself, because no warning covers them:
 
 - a connection's `setupSQL`, which belongs to the server's config
+- SQL inside a string, as in `query('SELECT …')`, and the views and macros stored in a database
 - Malloy's own `%` on a DuckDB source. In a later release it fails when the right side is zero: write
   `x % nullif(d, 0)`. Malloy's own `~` and `/` do not change.
 
@@ -358,6 +359,13 @@ write:
 `* !~ 'x'` and `* EXCLUDE (a) ~ 'x'` still match the whole name, as in 0.29.x, and a later release will
 match any part of it. They get the same warning. Write `COLUMNS(lambda c: NOT regexp_full_match(c, 'x'))`
 and `COLUMNS(lambda c: c <> 'a' AND regexp_full_match(c, 'x'))`.
+
+#### Expressions without a name
+
+DuckDB makes up a name for an expression that the SQL does not name, and since 0.30.0 it makes up some
+others: `SELECT trim(name)` gave a column `main."trim"("name")`, and now gives `"trim"("name")`. A model
+that uses the old name does not load, and a version published on 0.29.x answers 409 `SOURCE_REFUSED` for
+that source. Give the expression a name, `SELECT trim(name) AS name`, and use that name in the model.
 
 ### Symbolic links in a package
 

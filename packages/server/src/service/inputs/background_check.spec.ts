@@ -98,13 +98,15 @@ async function server(): Promise<Environment> {
 }
 
 /** Publish the version, its table as the contract says, and stop that server. */
-async function published(): Promise<void> {
+async function published(
+   model = "source: t is duckdb.table('data/t.csv')\n",
+): Promise<void> {
    const dir = path.join(root, "source");
    writePackageFiles(
       dir,
       {
          "data/t.csv": AS_PUBLISHED,
-         "model.malloy": "source: t is duckdb.table('data/t.csv')\n",
+         "model.malloy": model,
       },
       { manifest: { name: PKG, version: V } },
    );
@@ -373,12 +375,17 @@ describe("a published version loaded after a restart", () => {
 });
 
 describe("a version published on an earlier DuckDB, loaded before its check runs", () => {
-   /** The store as 0.29.6 left it: its contract, and no check. */
-   async function publishedOnDuckdb1(): Promise<void> {
-      await published();
+   /** The store as 0.29.6 left it: its contract, and no check. `rename` writes a column's name as it was. */
+   async function publishedOnDuckdb1(
+      model?: string,
+      rename: (name: string) => string = (name) => name,
+   ): Promise<void> {
+      await published(model);
       const row = (await store.getVersionContract(ENV_ID, PKG, V))!;
       const contract = {
-         ...JSON.parse(row.contract!),
+         ...JSON.parse(row.contract!, (key, value) =>
+            key === "name" ? rename(value) : value,
+         ),
          capturedBy: { publisher: "0.29.6" },
       };
       spies.push(
@@ -393,11 +400,14 @@ describe("a version published on an earlier DuckDB, loaded before its check runs
    afterEach(() => {
       for (const spy of spies.splice(0)) spy.mockRestore();
    });
-   const answer = async (loaded: Package) => {
+   const answer = async (
+      loaded: Package,
+      query = "run: t -> { group_by: id }",
+   ) => {
       try {
-         await loaded.getModel("model.malloy")!.runQuery(unrecordedAudit(), {
-            query: "run: t -> { group_by: id }",
-         });
+         await loaded
+            .getModel("model.malloy")!
+            .runQuery(unrecordedAudit(), { query });
          return "rows";
       } catch (error) {
          const { status, json } = internalErrorToHttpError(error as Error, {
@@ -517,6 +527,33 @@ describe("a version published on an earlier DuckDB, loaded before its check runs
       // Its check has ended, so nothing is waited for.
       expect(await asking(next).ask()).toBe("load-check-incomplete");
       expect(performance.now() - started).toBeLessThan(4_000);
+   });
+
+   it("answers an error for a column DuckDB now names otherwise, never another column's rows, and then says what to write", async () => {
+      await publishedOnDuckdb1(
+         `source: t is duckdb.sql("""SELECT id, trim(n) FROM (VALUES (1, ' a ')) v(id, n)""")\n`,
+         (name) => (name === '"trim"(n)' ? `main.${name}` : name),
+      );
+      const env = await server();
+      const { spy, release } = heldChecks();
+      try {
+         const loaded = await load(env);
+         const unnamed = 'run: t -> { group_by: `main."trim"(n)` }';
+         expect(loaded.refusedInputCount()).toBe(0);
+         expect(await answer(loaded)).toBe("rows");
+         for (const query of [unnamed, "run: t -> { select: * }"]) {
+            expect((await answer(loaded, query))[0]).toBe(400);
+         }
+         release();
+         await inputChecksSettled(env, PKG, V);
+         expect((await answer(loaded))[2]).toBe("load-type-field-missing");
+         expect(loaded.getInputFindings()[0].why).toContain(
+            "give the expression a name, as in `trim(name) AS name`",
+         );
+      } finally {
+         release();
+         spy.mockRestore();
+      }
    });
 
    it("stops waiting when the client goes away, or the query's own time is up", async () => {

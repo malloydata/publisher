@@ -1,13 +1,16 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-/** A name a model does not find says so when its DuckDB SQL picks columns by a pattern. */
+/** A name a model does not find says so when its DuckDB SQL picks columns by a pattern or leaves one unnamed. */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { MalloyError, SingleConnectionRuntime } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import "../connections/connection";
-import { fewerColumnsNote } from "../duckdb/duckdb_star_pattern";
+import {
+   fewerColumnsNote,
+   unnamedColumnNote,
+} from "../duckdb/duckdb_star_pattern";
 import { explainFewerColumns } from "./fewer_columns_problem";
 
 let connection: DuckDBConnection;
@@ -63,6 +66,35 @@ describe("a column a model does not find", () => {
 
    it("is there with what the note says to write", async () => {
       expect(await errorOf(model("select columns('x')"))).toBeUndefined();
+   });
+
+   it("is explained when its name is one DuckDB makes up for an expression", async () => {
+      const using = (name: string) =>
+         `source: s is duckdb.sql("""select trim(n) from (select 'a' as n)""") extend { dimension: y is \`${name}\` }`;
+      const messageOf = async (name: string) =>
+         (explainFewerColumns(await errorOf(using(name)), []) as MalloyError)
+            .problems[0].message;
+      expect(await messageOf('main."trim"(n)')).toMatch(
+         /^'main\."trim"\(n\)' is not defined\. If .* give the expression a name, as in `trim\(name\) AS name`/,
+      );
+      for (const name of ["n", "order-id", "Total (USD)", "a/b"]) {
+         expect(await messageOf(name)).toBe(`'${name}' is not defined`);
+      }
+      expect(await errorOf(using('"trim"(n)'))).toBeUndefined();
+   });
+
+   it("knows the names DuckDB 1.5 made up and DuckDB 2 does not", () => {
+      for (const name of [
+         "main.date_part('year', d)",
+         "-(id)",
+         "(id NOT IN (1, 2))",
+         "CASE  WHEN ((id = 1)) THEN (2) ELSE 3 END",
+         'CAST(ts AS "DATE")',
+         "main.list_value(1, 2)",
+         "'x41'",
+      ]) {
+         expect(unnamedColumnNote(name)).toBeDefined();
+      }
    });
 
    it("keeps its error otherwise", async () => {

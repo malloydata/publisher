@@ -35,9 +35,10 @@ Other files are imported from outside only on allowlisted edges.
 - [`duckdb_old_sql_forms.ts`](./duckdb_old_sql_forms.ts): `duckDBOldForms`,
   where SQL uses a form that DuckDB 2 reads as 1.5 did only under Publisher's
   options. Used by `model/` for its warnings.
-- [`duckdb_star_pattern.ts`](./duckdb_star_pattern.ts): `fewerColumnsNote`,
-  what a load error adds for SQL that picks columns by a pattern. Used by
-  `model/` and `inputs/`.
+- [`duckdb_star_pattern.ts`](./duckdb_star_pattern.ts): `fewerColumnsNote`
+  and `unnamedColumnNote`, what a load error adds for SQL that picks columns
+  by a pattern or leaves an expression unnamed. Used by `model/` and
+  `inputs/`.
 - [`duckdb_session_setup.ts`](./duckdb_session_setup.ts):
   `applySessionResourceLimits`, `applyExtensionSessionSettings`,
   `installAndLoadExtension`, `escapeSQL`, `runSQLRows`. Used by

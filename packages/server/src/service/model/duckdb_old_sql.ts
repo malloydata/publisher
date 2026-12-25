@@ -44,6 +44,8 @@ const CODE_OF: Readonly<Record<DuckDBOldForm, string>> = {
    "!~": "duckdb-regex-partial-match",
    "~*": "duckdb-regex-partial-match",
    "!~*": "duckdb-regex-partial-match",
+   "NOT ~": "duckdb-regex-partial-match",
+   "NOT ~*": "duckdb-regex-partial-match",
    "* ~": "duckdb-star-regex-match",
    "* !~": "duckdb-star-regex-match",
    "* EXCLUDE ~": "duckdb-star-regex-match",
@@ -376,13 +378,15 @@ function adviceFor(form: DuckDBOldForm): string {
       case "* EXCLUDE !~":
          return (
             `hand-written DuckDB SQL picks columns with \`${form} 'x'\`. It matches the whole name, as in DuckDB 1.5; ` +
-            `a later release will match any part of it, as DuckDB 2 does. To keep the meaning write ` +
-            `\`${regexRewrites(form).whole}\``
+            `a later release will match any part of it, as DuckDB 2 does. To keep the meaning ` +
+            `write \`${regexRewrites(form).whole}\``
          );
       case "~":
       case "!~":
       case "~*":
-      case "!~*": {
+      case "!~*":
+      case "NOT ~":
+      case "NOT ~*": {
          const { whole, part } = regexRewrites(form);
          return (
             `hand-written DuckDB SQL uses \`${form}\`. It matches the whole text, as in DuckDB 1.5; ` +

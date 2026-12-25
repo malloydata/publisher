@@ -103,4 +103,11 @@ describe("an old form", () => {
       expect(duckDBOldForms(sql).length).toBeGreaterThan(19_000);
       expect(performance.now() - started).toBeLessThan(2_000);
    });
+
+   it("is one lambda, in such time, where arrows follow each other", () => {
+      const many = `${"x -> ".repeat(100_000)}x`;
+      const started = performance.now();
+      expect(duckDBOldForms(`SELECT list_filter(l, ${many})`)).toHaveLength(1);
+      expect(performance.now() - started).toBeLessThan(2_000);
+   });
 });

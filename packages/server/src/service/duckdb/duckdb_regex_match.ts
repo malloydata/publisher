@@ -20,6 +20,8 @@ export interface DuckDBRegexMatch {
       | "!~"
       | "~*"
       | "!~*"
+      | "NOT ~"
+      | "NOT ~*"
       | "* ~"
       | "* !~"
       | "* EXCLUDE ~"
@@ -78,6 +80,8 @@ export function duckDBRegexMatches(sql: string): DuckDBRegexMatch[] {
    const tokens = tokenizeDuckDBSQL(sql).filter((t) => t.kind !== "comment");
    /** Whether what was just read ends a value, so an operator after it is infix. */
    let afterValue = false;
+   /** Whether the last word is the `NOT` of `text NOT ~ 'x'` or `* NOT ~ 'x'`. */
+   let negated = false;
    const open: number[] = [];
    /** The `(` each `)` closes, by their places in `tokens`. */
    const opener = new Map<number, number>();
@@ -95,7 +99,11 @@ export function duckDBRegexMatches(sql: string): DuckDBRegexMatch[] {
          ) {
             found.push({ operator: "* SIMILAR TO", start: token.start });
          }
+         negated =
+            isWord(token, "not") &&
+            (afterValue || starBefore(tokens, k, opener) !== undefined);
          afterValue =
+            negated ||
             // Any word after a dot is a name (`msg.from`).
             isPunct(tokens[k - 1], ".") ||
             token.quoted === true ||
@@ -119,9 +127,11 @@ export function duckDBRegexMatches(sql: string): DuckDBRegexMatch[] {
          operator += tokens[++k].value;
       }
       if (MATCH_OPERATORS.has(operator)) {
-         const star = starBefore(tokens, first, opener);
+         const not = negated && isWord(tokens[first - 1], "not");
+         const star = starBefore(tokens, not ? first - 1 : first, opener);
          if (star || afterValue) {
             const onStar = star && !operator.endsWith("*");
+            if (not) operator = onStar ? "!~" : `NOT ${operator}`;
             found.push({
                operator: (onStar
                   ? `*${star === "some" ? " EXCLUDE" : ""} ${operator}`
@@ -185,7 +195,7 @@ export function regexRewrites(operator: DuckDBRegexMatch["operator"]): {
    if (operator === "* ~" || operator === "* SIMILAR TO") {
       return { whole: "COLUMNS('^(x)$')", part: "COLUMNS('x')" };
    }
-   const not = operator.includes("!") ? "NOT " : "";
+   const not = /!|NOT/.test(operator) ? "NOT " : "";
    const rewrite = operator.startsWith("*")
       ? (match: string) =>
            `COLUMNS(lambda c: ${operator.includes("EXCLUDE") ? "c <> 'excluded' AND " : ""}${not}${match}(c, 'x'))`
@@ -197,24 +207,63 @@ export function regexRewrites(operator: DuckDBRegexMatch["operator"]): {
    };
 }
 
+/** DuckDB's functions that run or parse SQL held in a string. */
+const RUNS_SQL: ReadonlySet<string> = new Set([
+   "json_execute_serialized_sql",
+   "json_serialize_sql",
+   "query",
+]);
+
+/** The SQL in each string such a function takes in `sql`; undefined for an argument that is not one plain string. */
+function sqlInStrings(sql: string): (string | undefined)[] {
+   if (!/query|json_/i.test(sql)) return [];
+   const tokens = tokenizeDuckDBSQL(sql).filter((t) => t.kind !== "comment");
+   return tokens.flatMap((token, k) =>
+      token.kind === "word" &&
+      RUNS_SQL.has(token.value) &&
+      isPunct(tokens[k + 1], "(")
+         ? [
+              tokens[k + 2]?.kind === "string" && isPunct(tokens[k + 3], ")")
+                 ? tokens[k + 2].value
+                 : undefined,
+           ]
+         : [],
+   );
+}
+
 /**
  * Refuses a statement that uses a match operator, for a connection whose
  * database runs without `regex_match_operator_semantics` (config.ts,
  * DUCKDB_1_5_SQL_OPTIONS): there the operator matches any part of the text,
  * and the answer would change with no error. `* ~` picks columns there as in
  * DuckDB 1.5.5, so it runs. This reads the SQL that runs, so it covers a
- * model's own SQL wherever it stands; Malloy writes none of them itself.
+ * model's own SQL wherever it stands; Malloy writes none of them itself. SQL
+ * in a string that a function runs is read too, and must be one plain string.
+ * What a view or a macro stored in the database holds is not seen
+ * (docs/connections.md says so).
  */
 export function regexMatchRefusal(connectionName: string) {
-   return (sql: string): void => {
+   const refuse = (sql: string): void => {
       const match = duckDBRegexMatches(sql).find(
          ({ operator }) => operator !== "* ~" && operator !== "* SIMILAR TO",
       );
-      if (!match) return;
+      if (!match) {
+         for (const text of sqlInStrings(sql)) {
+            if (text === undefined) {
+               throw new BadRequestError(
+                  `Connection '${connectionName}' refuses \`query()\` and the like on SQL that is not one plain string: its database does not accept the setting that makes \`~\` match the whole text, so the SQL is checked for it first. ` +
+                     "Write the SQL as one string, or outside the function",
+               );
+            }
+            refuse(text);
+         }
+         return;
+      }
       const { whole, part } = regexRewrites(match.operator);
       throw new BadRequestError(
          `Connection '${connectionName}' refuses \`${match.operator}\` in SQL: its database does not accept the setting that makes it match the whole text. ` +
             `Write \`${whole}\` for that, or \`${part}\` to match any part`,
       );
    };
+   return refuse;
 }

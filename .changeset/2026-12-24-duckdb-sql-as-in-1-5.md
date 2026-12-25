@@ -8,4 +8,6 @@ DuckDB 2.0 changed them, and a later release of Publisher will follow it. For no
 
 One form does change: `SELECT * ~ 'x'` and `* SIMILAR TO 'x'`, which pick columns, now take only those whose whole name matches, where 0.29.x took a match in any part. Each use gets a `duckdb-star-regex-match` warning that names the source, and a load that misses such a column says the same: write `COLUMNS('x')`.
 
+DuckDB also makes up other names for some expressions that the SQL does not name, such as `trim(name)`. A load that misses such a column says to give the expression a name: `trim(name) AS name`.
+
 Publisher uses DuckDB's own settings `regex_match_operator_semantics`, `error_on_division_by_zero` and `lambda_syntax` for this, on every DuckDB connection, and a `SET` in a connection's `setupSQL` wins. A MotherDuck connection that refuses a setting opens without it, and the server log names it once: a division by zero or such a lambda then fails the query, and SQL that uses `~` or `!~` is refused.

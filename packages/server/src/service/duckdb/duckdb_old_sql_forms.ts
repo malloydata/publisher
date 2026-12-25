@@ -68,6 +68,8 @@ interface Bracket {
    dotted: boolean;
    args: number;
    argStart: number;
+   /** The argument its last `->` stood in; the first one there may be a lambda's. */
+   arrowIn: number;
    /** Inside `TRY(…)`, where an error answers null. */
    tried: boolean;
 }
@@ -84,7 +86,14 @@ export function duckDBOldForms(sql: string): OldFormUse[] {
    }));
    const tokens = tokenizeDuckDBSQL(sql).filter((t) => t.kind !== "comment");
    const open: Bracket[] = [
-      { callee: undefined, dotted: false, args: 0, argStart: 0, tried: false },
+      {
+         callee: undefined,
+         dotted: false,
+         args: 0,
+         argStart: 0,
+         arrowIn: -1,
+         tried: false,
+      },
    ];
    const dividesBy = (at: Token, form: DuckDBOldForm, divisor: number) => {
       const whole = form === "mod()" || form === "divide()";
@@ -111,6 +120,7 @@ export function duckDBOldForms(sql: string): OldFormUse[] {
             dotted: called !== undefined && isPunct(tokens[k - 2], "."),
             args: 0,
             argStart: k + 1,
+            arrowIn: -1,
             tried: bracket.tried || called?.value === "try",
          });
       } else if (/[)\]}]/.test(token.value)) {
@@ -136,10 +146,12 @@ export function duckDBOldForms(sql: string): OldFormUse[] {
             callee !== undefined &&
             LAMBDA_FUNCTIONS.has(callee) &&
             (bracket.args > 0 || bracket.dotted || callee === "columns") &&
+            bracket.arrowIn !== bracket.args &&
             areParameters(tokens.slice(bracket.argStart, k));
          if (lambdaHere && !touches(tokens, k + 1, ">")) {
             found.push({ form: "->", start: token.start });
          }
+         bracket.arrowIn = bracket.args;
          k++;
       }
    }

@@ -326,6 +326,8 @@ describe("a MotherDuck connection", () => {
       for (const [sql, operator] of [
          ["SELECT 'abc' ~ 'b' AS op", "~"],
          ["SELECT 1 AS a WHERE 'abc'/* */!~'b'", "!~"],
+         ["SELECT 'abc' NOT ~ 'b' AS op", "NOT ~"],
+         ["SELECT * FROM query('SELECT ''abc'' ~ ''b'' AS op')", "~"],
          [
             "SELECT * FROM (SELECT 1 AS a WHERE CASE WHEN true THEN 'a' ~ 'a' END)",
             "~",

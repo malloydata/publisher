@@ -9,7 +9,12 @@
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { duckDBRegexMatches, regexRewrites } from "./duckdb_regex_match";
+import "../connections/connection";
+import {
+   duckDBRegexMatches,
+   regexMatchRefusal,
+   regexRewrites,
+} from "./duckdb_regex_match";
 
 let connection: DuckDBConnection;
 beforeAll(() => {
@@ -39,6 +44,8 @@ describe("the operators DuckDB 2 changed", () => {
       // New in 2.0, and the option applies to them too.
       ["'ABC' ~* 'b'", false, ["~*"]],
       ["'ABC' !~* 'b'", true, ["!~*"]],
+      ["'abc' NOT ~ 'b'", true, ["NOT ~"]],
+      ["'ABC' NOT /* c */ ~* 'b'", true, ["NOT ~*"]],
       // The same in both.
       ["'abc' SIMILAR TO 'b'", false, []],
       ["'abc' SIMILAR TO 'a.c'", true, []],
@@ -48,6 +55,9 @@ describe("the operators DuckDB 2 changed", () => {
       ["'abc' !~~ 'b'", true, []],
       ["'ABC' ~~* '%b%'", true, []],
       ["'ABC' !~~* '%b%'", false, []],
+      ["'abc' NOT ~~ 'b'", true, []],
+      ["NOT ~5 = 3", true, []],
+      ["5 NOT IN (~5)", true, []],
       ["'abc' ~~~ '*b*'", true, []],
       ["~5", -6, []],
       ["5 & ~3", 4, []],
@@ -113,7 +123,10 @@ describe("a ~ that is the match", () => {
          expect(
             connection.runSQL(`SELECT ${word} ~ 'b' ${from}`),
          ).rejects.toThrow();
-         expect(operatorsIn(`SELECT 1 ${word} ~5`)).toEqual([]);
+         // `1 NOT ~5` is the match, negated.
+         expect(operatorsIn(`SELECT 1 ${word} ~5`)).toEqual(
+            word === "not" ? ["NOT ~"] : [],
+         );
       });
    }
 
@@ -142,6 +155,7 @@ describe("a ~ that is the match", () => {
       ["1 AS o, * ~ 'x'", "* ~", ["o", "x"]],
       ["* SIMILAR TO 'x'", "* SIMILAR TO", ["x"]],
       ["* !~ 'x'", "* !~", ["n", "xa"]],
+      ["* NOT ~ 'x'", "* !~", ["n", "xa"]],
       ["* EXCLUDE (n) ~ 'x'", "* EXCLUDE ~", ["x"]],
       ["* EXCLUDE n ~ 'x'", "* EXCLUDE ~", ["x"]],
       ["t.* EXCLUDE (n) !~ 'x'", "* EXCLUDE !~", ["xa"]],
@@ -195,6 +209,43 @@ describe("a ~ that is the match", () => {
          "SELECT 12 ~ 'b'",
       ]) {
          expect(operatorsIn(sql)).toEqual(["~"]);
+      }
+   });
+});
+
+describe("a connection that refuses the match", () => {
+   const refusal = (sql: string): string | undefined => {
+      try {
+         regexMatchRefusal("md")(sql);
+         return undefined;
+      } catch (error) {
+         return (error as Error).message;
+      }
+   };
+
+   it("refuses it in SQL a function runs from a string", async () => {
+      for (const sql of [
+         "FROM query('SELECT ''abc'' ~ ''b'' AS v')",
+         "FROM main.\"query\" /* c */ ($$SELECT 'abc' NOT ~ 'b' AS v$$)",
+         "FROM query(E'SELECT \\'abc\\' \\x7e \\'b\\' AS v')",
+         "FROM query('FROM query(''SELECT ''''abc'''' ~ ''''b'''' AS v'')')",
+         "FROM json_execute_serialized_sql(json_serialize_sql('SELECT ''abc'' ~ ''b'' AS v'))",
+         "FROM query('SELECT ''abc'' ' || '~ ''b'' AS v')",
+         "FROM query('SELECT ''abc'' ' || chr(126) || ' ''b'' AS v')",
+      ]) {
+         // DuckDB runs each one.
+         expect((await connection.runSQL(sql)).rows).toHaveLength(1);
+         expect(refusal(sql)).toContain("Connection 'md' refuses");
+      }
+   });
+
+   it("runs other SQL from one plain string, and names called query", () => {
+      for (const sql of [
+         "FROM query('SELECT regexp_matches(''a~b'', ''b'')')",
+         "SELECT query, 'query(1) ~ 2' FROM t",
+         "SELECT json_extract(j, '$.a') FROM query_table('t')",
+      ]) {
+         expect(refusal(sql)).toBeUndefined();
       }
    });
 });
