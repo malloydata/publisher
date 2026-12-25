@@ -95,6 +95,8 @@ const HOST_NOT_BUILD = [
    // The binding record a host pushes to a serving copy, and reads back.
    "GET /environments/{}/packages/{}/versions/{}/inputs",
    "PUT /environments/{}/packages/{}/versions/{}/inputs",
+   // The input contract a host reads and keeps.
+   "GET /environments/{}/packages/{}/versions/{}/contract",
    // The per-package confirmation of a version missing from /status.
    "GET /environments/{}/packages/{}/status",
    // The entities a control plane reads from a serving copy at publish.
