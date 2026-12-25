@@ -1188,7 +1188,8 @@ merge main (<patch version>) into release/<minor>`. The body says what the gates
    no upstream. A fix to a sync goes in the merge commit itself, amended before the first push
    (`git commit --amend --no-edit`), then `--finish`, which checks, pushes and opens the PR: a second
    commit makes the PR something other than a merge of `main`, so it is reviewed and squashed like
-   any PR.7. **Review the process.** If the patch hit friction, the agent runs the
+   any PR.
+7. **Review the process.** If the patch hit friction, the agent runs the
    [process review](#process-review) before the next patch starts.
 
 ### Mac failures that do not hold a release
