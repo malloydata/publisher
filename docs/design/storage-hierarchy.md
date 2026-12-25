@@ -275,7 +275,8 @@ like, with no credential. It is the same value that the table's address hashes
 address worked out from the present settings is the one in the manifest. Each query compares the identity again with the
 present settings. If they differ, the table counts as lost, and step 5 applies. This holds for the connections that an
 extract reads, too. The storage destination that holds the extract is compared on other fields: those that decide
-[what counts as moving one](inputs-and-contracts.md#5-the-states-of-an-input).
+[what counts as moving one](inputs-and-contracts.md#5-the-states-of-an-input). A bind never rewrites those fields for a build
+that it already holds. So after a move the table stays lost until a rebuild, also when the same manifest is bound again.
 
 **What this does not see.** Some settings do not say which place a connection reads. An edit of one goes unnoticed: a change
 to `setupSQL`, a MotherDuck token of another account, or the others that [connections](../connections.md) lists. This is as in
