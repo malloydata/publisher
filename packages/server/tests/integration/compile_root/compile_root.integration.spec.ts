@@ -474,6 +474,61 @@ describe("an import", () => {
       }
    });
 
+   it("by the package's own folder leaves what is stored over it unbuilt, and answered live", async () => {
+      // A second URL for one file, so the plan takes the source for another
+      // package's: said in the plan, and never a wrong answer.
+      const environment = ENVIRONMENTS[0];
+      const version = "3.0.0";
+      const location = path.join(root, environment, version);
+      writePackageFiles(
+         location,
+         {
+            ...MODELS,
+            ...DATA,
+            "model.malloy": MODELS["model.malloy"].replace(
+               "shared/base.malloy",
+               `../${version}/shared/base.malloy`,
+            ),
+         },
+         { manifest: { name: PACKAGE, version } },
+      );
+      await answered(
+         await post(
+            `${env!.baseUrl}/api/v0/environments/${environment}/packages`,
+            { name: PACKAGE, location },
+         ),
+      );
+      const plan = await answered<{
+         sources: Record<string, PlannedSource>;
+         refusedSources: Record<string, { name: string; reason: string }>;
+      }>(
+         await fetch(`${api({ environment })}/build-plan?versionId=${version}`),
+      );
+      const names = (of: Record<string, { name: string }>) =>
+         Object.values(of)
+            .map((s) => s.name)
+            .sort();
+      expect(names(plan.sources)).toEqual(["orders", "twin_a", "twin_b"]);
+      expect(names(plan.refusedSources)).toEqual([
+         "by_category",
+         "hidden",
+         "rolled__rollup__category__24f4f68c",
+         "rolled__top__view",
+      ]);
+      const answer = await answered<{ result: string; servedFrom: unknown }>(
+         await post(`${api({ environment })}/models/model.malloy/query`, {
+            query: "run: by_category -> { select: * }",
+            compactJson: true,
+            versionId: version,
+         }),
+      );
+      expect(answer.servedFrom).toBeNull();
+      expect(JSON.parse(answer.result)).toEqual([
+         { category: "A", n: 1 },
+         { category: "B", n: 1 },
+      ]);
+   }, 180_000);
+
    it("is refused when it climbs out of the package, however it is spelled", async () => {
       const [copy, sibling] = copies;
       const up = "../".repeat(40);

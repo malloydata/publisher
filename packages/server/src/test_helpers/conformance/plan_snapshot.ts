@@ -212,7 +212,10 @@ const PKG = "<pkg>";
  * The folder every package compiles in (`COMPILE_ROOT`, compile_root.ts),
  * spelled here so a base checkout from before it still runs this file.
  */
-const COMPILE_FOLDER = "/.compile-root/environment/package/version";
+const COMPILE_FOLDER = path.resolve(
+   path.sep === "\\" ? "C:\\" : "/",
+   ".compile-root/environment/package/version",
+);
 
 /**
  * `text` with the staged package's path, in every spelling (a path or a file

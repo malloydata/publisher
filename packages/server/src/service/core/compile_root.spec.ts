@@ -61,6 +61,33 @@ describe("the compile folder", () => {
       expect(inCompileFolder(other, folder)).toBe(other);
    });
 
+   it("is found again however a name spells the package's folder", () => {
+      const id = `orders@${compileURL("sub/m.malloy").href}`;
+      // Malloy decodes the URL of an import, so a plan of 0.30 named a source
+      // of an imported file in the folder decoded.
+      const kept = decodeURI(`orders@${href("sub/m.malloy")}`);
+      expect(kept).toContain("/a pkg/");
+      expect(inCompileFolder(kept, folder)).toBe(id);
+      // An import that leaves the package and comes back.
+      for (const up of ["../1.0.0", "../../a pkg/1.0.0"]) {
+         const { href: led } = new URL(`${up}/sub/m.malloy`, compileURL("x"));
+         expect(led).not.toBe(compileURL("sub/m.malloy").href);
+         expect(inCompileFolder(`orders@${led}`, folder)).toBe(id);
+         expect(inCompileFolder(decodeURI(`orders@${led}`), folder)).toBe(id);
+      }
+      const sibling = `orders@${new URL("../2.0.0/m.malloy", compileURL("x")).href}`;
+      expect(inCompileFolder(sibling, folder)).toBe(sibling);
+   });
+
+   it("is turned back inside JSON text, where a Windows path is escaped", () => {
+      expect(
+         inPackageFolder(
+            JSON.stringify({ at: compileFile("m.malloy") }),
+            folder,
+         ),
+      ).toBe(JSON.stringify({ at: path.join(folder, "m.malloy") }));
+   });
+
    it("keeps the length a given's ID counts its URL by", () => {
       const id = (url: string) => `given/1:G,${url.length}:${url}`;
       expect(inPackageFolder(id(compileURL("m.malloy").href), folder)).toBe(
