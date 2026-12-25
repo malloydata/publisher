@@ -84,6 +84,8 @@ Package authors:
 - Raw SQL on a DuckDB, DuckLake or MotherDuck connection can no longer call a function whose name starts
   with `s3_`, `s3tables_`, `aws_`, `__aws__` or `cloudformation_`, your own macros included, or hold
   [some new DuckDB function names](#duckdb-function-names-raw-sql-may-not-use).
+- From 0.30.1, an `#(extract)` whose build does not match its live query is refused alone, and queries on it
+  answer 409.
 - A `#(materialize)` source whose target schema does not exist, or whose BigQuery datasets are in two
   locations, is no longer refused at each load: the publish warns, and the build fails.
 - A stored source with a parameter that has a default answers from its table only at that default. A query with
@@ -119,6 +121,8 @@ Operators:
 - `publisher_heap_used_bytes` and `publisher_memory_native_bytes` count the package-load workers' heaps
   as JS heap.
 - Under Bun, four `v8js_memory_heap_*` series are gone from `/metrics`.
+- From 0.30.1, some stored tables that read imported names, or names that two files declare, get a new address
+  and are built once more. Until then their sources answer live, or 409 with `freshness.fallback="refuse"`.
 - With `refuseOnDrift` off, a published version no longer adopts a changed upstream table.
 - Connections and storage destinations are read from `settings` and `secrets`, and a row whose secret is
   missing is refused.
@@ -213,6 +217,7 @@ models on 0.27.4, before you upgrade.
 | An expression with no alias in DuckDB `.sql()`, such as `trim(name)`, whose name DuckDB 2.0.1 changes | loads | `field-not-found` in a model that uses the old name. A version that is already published answers 409 `SOURCE_REFUSED` with `load-type-field-missing`, for that source | 0.30.0 | add an alias, and publish a new version | [which ones](#unaliased-duckdb-expressions-that-change-name) |
 | DuckDB SQL that picks columns by a pattern, such as `* ~ 'x'` or `* SIMILAR TO 'x'`, in a model that uses a column whose name matches only in part | loads | `field-not-found`; the message says to write `COLUMNS('x')`. A version that is already published answers 409 `SOURCE_REFUSED` with `load-type-field-missing`, for that source | 0.30.0 | write `COLUMNS('x')` and publish a new version | [row below](#1-package-authors-models) |
 | A version that is already published, with a DuckDB column that DuckDB 2.0.1 reads as another type, such as `x'00'`, `row(1, 2)` or a 42-digit integer literal in `duckdb.sql()`, or a JSON file's time with a zone | answers | 409 `SOURCE_REFUSED` with `load-type-field-mismatch`, for that source only | 0.30.0 | write the type you want, check the filters over a JSON file's times, and publish a new version | [which ones](#duckdb-columns-that-change-type) |
+| An `#(extract)` whose build does not match its live query | answers | the package loads with an `extract-refused` warning; queries on that extract answer 409 `SOURCE_REFUSED` with `extract-invalid` or `extract-caller-dependent` | 0.30.1 | make the change its warning names, publish a new version and build it | [what to do](#an-extract-that-does-not-match-its-live-query) |
 | An environment with a stored connection or storage destination whose secret is missing | loads | no code; `loadErrors` names the row | 0.30.0 | send the environment again with the secret | [row below](#3-operators) |
 | An `#(extract)` that reads a stored source with an argument other than its default, such as `sales(region is 'EU')` | answers, with the default's rows or none | the package loads with an `extract-refused` warning; queries on that extract answer 409 `SOURCE_REFUSED` with `extract-upstream-refused` | 0.30.0 | write the extract over what the stored source is built from, with a `where:` | [what to know](#a-stored-source-read-with-another-argument) |
 
