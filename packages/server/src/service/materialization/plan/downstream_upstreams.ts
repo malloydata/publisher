@@ -18,6 +18,7 @@ import { tableOwnerOf } from "./declaration";
 import { routeDeletesKey } from "../../core/annotations/annotation_reader";
 import type { NotedSourceDef } from "../../model/ir/declared_notes";
 import {
+   mayExtendTable,
    ownArgumentsOtherThanDefaults,
    parametersOf,
    SOURCE_NAMES,
@@ -187,7 +188,7 @@ export function readsWithOtherArguments(
    const shown = named.has(stored.sourceID);
    const reads = calls.filter(({ source, args }) => {
       if (!own.some((p) => p in args)) return false;
-      if (!shown) return true;
+      if (!shown || mayExtendTable(source, stored.def)) return true;
       const chain = map.chainOf(source);
       return chain.length === 0 || chain.includes(stored.sourceID);
    });

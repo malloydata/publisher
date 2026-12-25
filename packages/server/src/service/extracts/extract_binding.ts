@@ -3059,10 +3059,26 @@ function keptModel(
    return model;
 }
 
-/** Whether the text of an extract, or of a definition it reads, passes an argument (`s(cat is …)`). */
+const NAME = "([^\\s(),:`]+|`[^`]*`)";
+/** `s(name is …)`, a keyword in any case. */
+const PASSES = new RegExp(`\\(\\s*${NAME}\\s+is\\b`, "i");
+const DECLARES = new RegExp(`[(,]\\s*${NAME}\\s*::`, "g");
+
+/**
+ * Whether the text of an extract, or of a definition it reads, passes an
+ * argument (`s(cat is …)`), or two of them declare a parameter of one name,
+ * whose default a source under them may read (`t(cat::string is …) is s`).
+ */
 function passesAnArgument(d: ExtractDeclaration): boolean {
-   return [queryExpressionOf(d) ?? "", ...d.ancestors.map((a) => a.text)].some(
-      (text) => /[\w`]\s*\(\s*(?:\w+|`[^`]*`)\s+is\b/.test(text),
+   const texts = [...new Set([d.queryText, ...d.ancestors.map((a) => a.text)])];
+   const declared = texts.flatMap((text) => [
+      ...new Set(
+         [...text.matchAll(DECLARES)].map(([, name]) => name.replace(/`/g, "")),
+      ),
+   ]);
+   return (
+      new Set(declared).size < declared.length ||
+      texts.some((text) => PASSES.test(text))
    );
 }
 
@@ -5642,7 +5658,7 @@ function copyStage(
 function queryExpressionOf(
    d: Pick<ExtractDeclaration, "queryText">,
 ): string | undefined {
-   const named = /^(?:`(?:[^`]|``)*`|[^\s`]+)\s+is\s+/.exec(d.queryText);
+   const named = /^(?:`(?:[^`]|``)*`|[^\s`]+)\s+is\s+/i.exec(d.queryText);
    const expression = named ? d.queryText.slice(named[0].length).trim() : "";
    return expression.length > 0 ? expression : undefined;
 }

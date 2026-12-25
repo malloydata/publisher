@@ -3,10 +3,9 @@
 
 /**
  * A stored source with a parameter default, and a stored view on it, read
- * through every chain of up to four definitions (an extension, a rename, a
- * join, an import, a passed-on parameter), each with no argument, the default
- * and another one (#3195). With the tables bound, each query's rows, or its
- * error, are live's.
+ * through chains of up to four definitions of every kind
+ * (argument_chains.ts), each with no argument, the default and another one
+ * (#3195). With the tables bound, each query's rows, or its error, are live's.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -22,14 +21,14 @@ import {
 
 const RAW = {
    "a query": `duckdb.sql("""
-  SELECT * FROM (VALUES (1, 'A'), (2, 'A'), (3, 'B'), (4, 'C')) AS t(id, category)
+  SELECT * FROM (VALUES (1, 'A', 0), (2, 'A', 0), (3, 'B', 0), (4, 'C', 0)) AS t(id, category, spare)
 """)`,
    "a table": "duckdb.table('rows.csv')",
 };
-const ROWS = { "rows.csv": "id,category\n1,A\n2,A\n3,B\n4,C\n" };
+const ROWS = { "rows.csv": "id,category,spare\n1,A,0\n2,A,0\n3,B,0\n4,C,0\n" };
 
 for (const [over, raw] of Object.entries(RAW)) {
-   const { chains, files } = argumentChains(raw);
+   const { chains, files } = argumentChains(raw, 12);
    const QUERIES = chains.flatMap((c) =>
       callsOf(c).flatMap(({ call }) => [
          [
@@ -96,8 +95,8 @@ for (const [over, raw] of Object.entries(RAW)) {
          }
          expect(different).toEqual([]);
          // Both tables answered some, and live answered some. It refuses every
-         // chain of two definitions or more over the call: the compiler keeps no
-         // argument that far.
+         // chain of two definitions or more over the call that declares no
+         // parameter of the name: the compiler keeps no argument that far.
          expect([...servedBy.keys()].sort()).toEqual([
             "error",
             "live",

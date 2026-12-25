@@ -419,10 +419,11 @@ export function storedUpstreamsOf(
       };
    }
    // A read inside another stored source, or a stored query as written, is
-   // answered from that one's table.
+   // answered from that one's table; a join a later stage adds is not in it.
    const otherwise = p.argumentReads?.find(
       (r) =>
-         heldByStoredQuery.size === 0 &&
+         (heldByStoredQuery.size === 0 ||
+            /\bjoin_(?:one|many|cross)\b/i.test(p.queryExpression ?? "")) &&
          answering.has(keyOf(r.modelPath, r.source)) &&
          !r.within.some((w) => answering.has(keyOf(w.modelPath, w.source))),
    );
@@ -571,6 +572,7 @@ const HEAD = new RegExp(`^\\s*${IDENTIFIER}\\s*(?:->\\s*${IDENTIFIER})?`);
 const REFINED = /^\s*\+\s*\{/;
 const DEFINED = new RegExp(
    `^\\s*(?:(?:source|query)\\s*:\\s*)?${IDENTIFIER}\\s+is\\s+`,
+   "i",
 );
 
 function unquoted(name: string): string {
@@ -618,7 +620,7 @@ function mentionsOf(text: string, view: string): number {
    const token = `(?:\`${name}\`|(?<![A-Za-z0-9_])${name}(?![A-Za-z0-9_]))`;
    const all = text.match(new RegExp(token, "g"))?.length ?? 0;
    const declared =
-      text.match(new RegExp(`\\bview\\s*:\\s*${token}\\s+is\\b`, "g"))
+      text.match(new RegExp(`\\bview\\s*:\\s*${token}\\s+is\\b`, "gi"))
          ?.length ?? 0;
    return all - declared;
 }
