@@ -22,9 +22,8 @@
 // confirm" or a trailing "?" does not. A row whose PR cell starts "deferred",
 // "dropped" or "moved" is skipped. It warns, without failing, on a row that
 // names more than one domain directory (docs/design/server-structure.md §2)
-// or is likely over 100 files (CodeRabbit's limit): split it. It warns on a
-// "Target date" row anywhere in the plan, since plans carry release triggers
-// and no calendar estimates.
+// or is likely over 100 files (CodeRabbit's limit): split it. From 0.31.0 it
+// warns on a plan with no "Target date" row holding a date (YYYY-MM-DD).
 //
 // Exit codes:
 //   report    0 every row is ready to land; 1 the plan parsed and some row is
@@ -245,6 +244,8 @@ export function sizeOf(cell) {
 
 /** The first release whose plan must carry a "People do" section. */
 export const PEOPLE_DO_FROM = "0.31.0";
+/** The first release whose plan must carry a target date. */
+export const TARGET_DATE_FROM = "0.31.0";
 
 /** Whether version `a` is at or after version `b` (both x.y.z). */
 function atOrAfter(a, b) {
@@ -367,16 +368,13 @@ export function checkRow(row) {
 }
 
 /** Plan-wide warnings. */
-function planWarnings(lines) {
-  const out = [];
-  lines.forEach((l, i) => {
-    if (/^\s*\|\s*Target date\s*\|/i.test(l)) {
-      out.push(
-        `line ${i + 1}: a "Target date" row: plans carry a release trigger, not a date (decision 5, 2026-12-21)`,
-      );
-    }
-  });
-  return out;
+function planWarnings({ lines, minor }) {
+  if (!atOrAfter(minor, TARGET_DATE_FROM)) return [];
+  const dated = /^\s*\|\s*Target date\s*\|[^|]*\b\d{4}-\d{2}-\d{2}\b/i;
+  if (lines.some((l) => dated.test(l))) return [];
+  return [
+    `no "Target date" row with a date (YYYY-MM-DD), needed from ${TARGET_DATE_FROM}: the plan is not ready to start`,
+  ];
 }
 
 /** The whole report for a plan's text. Throws PlanError. */
@@ -393,7 +391,7 @@ export function checkPlan(text, file = "") {
     plan: file,
     release: plan.minor,
     rows,
-    warnings: planWarnings(plan.lines),
+    warnings: planWarnings(plan),
     readyToStart: live.filter((r) => r.start.ready).length,
     readyToLand: live.filter((r) => r.land.ready).length,
     total: live.length,

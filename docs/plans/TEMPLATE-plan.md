@@ -238,20 +238,22 @@ release's own.
 
 ## 12. Budget and release trigger
 
-What must be true to cut the release, the caps, and external dependencies. No dates and no effort
-or calendar estimates: the release is cut when its trigger holds. A cap left as `default` takes the
+The target date, what must be true to release on it, the caps, and external dependencies. No effort
+estimates. When something is late, it moves, not the date
+([the rule](../release-process.md#1-plan-the-release)). A cap left as `default` takes the
 default given.
 
-| Cap or trigger            | Value                                                                                                                                                                                                                                                                                                            |
-| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Release trigger           | The conditions that cut the release, such as "every row marked `holds release` has landed; the previous minor is released and the consumer runs it"                                                                                                                                                              |
-| Scope cap                 | default: a row not landed when every other trigger condition holds moves to the next minor's plan, logged under Decisions, unless the trigger names it; no new row after kickoff without a reviewed plan edit; scope freezes when the [last batch](../release-process.md#batches-of-prs-that-share-files) starts |
-| Linux CI minutes          | default: no cap beyond the [Costs](../release-process.md#costs) rules                                                                                                                                                                                                                                            |
-| Windows and macOS minutes | default: the heavy tier only                                                                                                                                                                                                                                                                                     |
-| Tokens                    | default: no cap; the ledger records each run                                                                                                                                                                                                                                                                     |
-| Concurrent agents         | default: one per ready row                                                                                                                                                                                                                                                                                       |
-| Review rounds per PR      | default: one full review and at most two delta reviews; a third goes to the maintainer                                                                                                                                                                                                                           |
-| External dependencies     |                                                                                                                                                                                                                                                                                                                  |
+| Cap or trigger            | Value                                                                                                                                                                                                |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Target date               | Set at the start. The scope closes three days before it                                                                                                                                              |
+| Release trigger           | The conditions the release must meet on that date, such as "the gates pass on the branch's tip; the previous minor is released and the consumer runs it"                                             |
+| Scope cap                 | default: a row not landed when the scope closes moves to the next minor's plan, logged under Decisions; no new row after kickoff without a reviewed plan edit; after the scope closes, only blockers |
+| Linux CI minutes          | default: no cap beyond the [Costs](../release-process.md#costs) rules                                                                                                                                |
+| Windows and macOS minutes | default: the heavy tier only                                                                                                                                                                         |
+| Tokens                    | default: no cap; the ledger records each run                                                                                                                                                         |
+| Concurrent agents         | default: one per ready row                                                                                                                                                                           |
+| Review rounds per PR      | default: one full review and at most two delta reviews; a third goes to the maintainer                                                                                                               |
+| External dependencies     |                                                                                                                                                                                                      |
 
 ## 13. Done
 
@@ -315,7 +317,7 @@ The release review needs every part passing, the three design reviews included.
 | Risks and rollback | The floor is stated: the oldest version that can serve what this release wrote, proven by a test                                                  |           |
 | Decisions          | None marked "settle before kickoff" is open; each names the rows it blocks                                                                        |           |
 | Autonomy           | The ask list and the never list are written down                                                                                                  |           |
-| Budget and trigger | The release trigger is written as conditions; each cap is set or `default`; no date or estimate appears                                           |           |
+| Budget and trigger | The target date is set; the trigger is written as conditions; each cap is set or `default`; no effort estimate                                    |           |
 | Done               | Each exit criterion can be checked by a script or a named person                                                                                  |           |
 | Rollout            | Every stage has a validation, a watch window, a promoter and a rollback trigger                                                                   |           |
 | Monitoring         | Every signal is a runnable query with a threshold and a previous-tag baseline; each breaking change has a signal showing it works                 |           |

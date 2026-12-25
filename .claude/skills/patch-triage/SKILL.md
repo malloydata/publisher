@@ -110,8 +110,9 @@ acceptance belongs to the community usher, a separate agent, not to you.
 ## The patch agent
 
 **First, is a patch cut at all?** [Patch releases](../../../docs/release-process.md#4-patch-releases) has
-the rules. If not, do steps 2 and 3 only, and open the fix's PR into `main`, or into the minor's branch
-when the minor is within about three days. It ships with the next release.
+the rules. If not, do steps 2 and 3 only, and open the fix's PR into `main`. It ships with the next
+release. When a minor is within about three days, the PR goes into the minor's branch while its scope is
+open. Once the scope is closed, only a blocker does, and any other fix merges after the minor lands.
 
 Start one fix agent per ready issue, in parallel, each in its own worktree
 ([Throughput](../../../docs/release-process.md#throughput-keep-work-moving)).
@@ -184,7 +185,7 @@ Start one fix agent per ready issue, in parallel, each in its own worktree
 
 ### Limits
 
-- At most five user-visible fixes in one patch; the one-patch-a-day limit is relaxed for now
+- At most five user-visible fixes in one patch
   ([Limits](../../../docs/release-process.md#limits)).
 - A patch never carries a breaking changeset; the release check refuses one.
 - A fix that fails its rollout check is reverted in the next release. A second failed fix for the same

@@ -173,10 +173,19 @@ decision. `plan-check.mjs` refuses a plan for 0.31.0 or later without one (exit 
 finds a step only a person can take that the table does not list, it adds the step to the table in
 the plan PR, or in a reviewed plan edit after kickoff.
 
-**No dates.** A plan carries no target date and no effort or calendar estimate. Part 12 states the
-release trigger instead: the conditions that must hold to cut the release, with a default cap on
-scope (a row not landed when the rest of the trigger holds moves to the next minor). Caps on CI,
-tokens and agents default to the [Costs](#costs) rules unless the plan sets them.
+**A fixed date and a small scope** (from 0.31.0,
+[decision of 2026-12-25](process-decisions/accepted/2026-12-25-a-minor-keeps-its-date-and-closes-its-scope.md)).
+A minor holds its breaking changes, plus one big theme. An engine upgrade is a theme and gets its own release.
+
+- **The plan sets a target date at the start.** A plan without one is not ready to start. When something is
+  late, it moves, not the date. Part 12 has the date and the conditions the release must meet. A plan carries
+  no effort estimate, and its caps default to the [Costs](#costs) rules.
+- **The scope closes three days before that date.** After that, only blockers go in. Only the maintainer can
+  add to a closed scope, and is told how much time it costs.
+- **A blocker must be new in this release:** wrong data, an access hole, a crash, or a package that stops
+  loading without a note in the upgrade guide. Older faults do not block.
+- **A later patch** takes serious problems that are already in the current release, and rare cases with a known
+  limit in the guide. **The next minor** takes everything else, including anything not ready on time.
 
 **How features ship.** A feature that changes no surface the [patch gates](#limits) check merges when
 it is ready and ships with the next release, like a fix. No patch is cut for it. A feature that adds or changes the API (an endpoint, a wire field, an MCP tool, a
@@ -403,8 +412,8 @@ afterwards.
 A PR that opened against `main` before its minor's release branch existed is retargeted with
 `gh pr edit <n> --base release/<minor>`; its review markers must then name its head again after the
 rebase, if any. A patch-sized fix found while building a minor goes to `main` and arrives on the
-release branch by the next sync merge, never the other way round. When the minor is
-[within about three days](#4-patch-releases), it goes to the release branch instead.
+release branch by the next sync merge, never the other way round. Once the minor's scope is
+closed, a fix that is not a blocker merges after the minor lands: the last sync would carry it in.
 
 **Red first, for a fix.** A `fix:` PR, into a release branch or into `main`, shows its
 bug before it fixes it: the PR body has a "Red first" section with the new or changed test failing
@@ -412,6 +421,14 @@ at the base commit, the command and the failing output. Its independent reviewer
 again in its scratch worktree, failing at the base and passing at the head, and records both in its
 summary at that head ([REVIEW.md](../REVIEW.md), item 7). Documentation-only changes, refactors and
 features with no bug are exempt.
+
+**A fault found during a release and not fixed in it** (proposal, not yet confirmed by the maintainer) gets a
+GitHub issue the same day, before the work moves on. It has the versions affected, what a user sees, a workaround if
+there is one, labels from [the scheme](#issues-labels-and-states), and the milestone of the release that will fix it.
+A fault that can give wrong data is also listed under "Known problems" in the release's upgrade guide. A security
+fault never becomes a public issue: it goes into a private draft security advisory ([SECURITY.md](../SECURITY.md)).
+The request for the landing approval lists them all, the security ones privately, and a release is not published
+while one has no record.
 
 **Rollback safety for stored state.** A change to anything Publisher writes and a later process
 reads (`publisher.db` tables, columns, and enum or status strings; materialization and extract
@@ -473,7 +490,6 @@ the others rebase, get a new review and run the local checks again. They merge a
   batch record names both heads.
 - **Record the batch** once its last PR has merged, with a [batch record](#3-release) on that PR. The
   landing report takes it in place of a marker at each merged head.
-- **Scope freezes when the last batch starts.** A row that is not ready then moves to a later release.
 - **The release's test runs come first.** While a release is merging, its runs go ahead of others in
   the [shared spec queue](../.claude/skills/factory-agent-rules/SKILL.md#pushing), and new patch or
   planning work takes no slot from it.
@@ -592,18 +608,15 @@ that clears it (`gh workflow run <file> --ref <branch>`), and after 60 minutes h
 for the branch with those lines, commenting when they change. `warehouse-conformance.yml` runs on neither, and no
 automatic run covers a release branch until the release gates take it (#2952). `cross-platform-nightly.yml` runs on a
 matching push or by hand; its nightly schedule is off. The landing needs the release
-gates on the tip ([section 3](#3-release)). `scripts/release/release-branch-ci.spec.ts` holds all of this. The
-consumer tier: before release, the downstream consumer runs its own checks against the release
-branch, so a consumer break is found while the PR that caused it can still be fixed there.
+gates on the tip ([section 3](#3-release)). `scripts/release/release-branch-ci.spec.ts` holds all of this.
 
 Two cheaper checks are planned to run earlier, and neither is built yet. An OpenAPI breaking-change
 diff runs on every PR, and its result must match the changeset level and a Consumers row in the
 plan. The consumer generates its client from the spec and type-checks it against the release branch
 on every merge.
 
-We considered the alternatives. The merge train (0.28.0; `train.mjs`, now retired) kept every PR
-targeting `main` and replayed them as squashes at release, which needed a human approval per PR to
-reach `main` and a maintainer-run replay. Merging breaking PRs straight to `main` and cutting patches
+We considered the alternatives. [The merge train](process-decisions/accepted/2026-12-20-release-branches-replace-the-merge-train.md)
+needed a human approval per PR. Merging breaking PRs straight to `main` and cutting patches
 from a maintenance branch would make every patch fix a backport, and the release tooling assumes
 `main`. GitHub's merge queue cannot keep breaking changes off `main` until the minor ships.
 
@@ -750,12 +763,7 @@ Runners are shared by every PR, `main` and the gates, so CI spends them only on 
   platform break or an upgrade break that merges is found at the next candidate's gate run, not
   at its merge. What covers the gap is the flagged patch PR's macOS and Windows run before it
   merges ([#2939](https://github.com/malloydata/publisher/pull/2939)), and on a
-  release branch its own CI and the heavy tier. Every push to `main` used to start one, at about 15,000 weighted runner minutes a day
-  with most finished runs red ([process-decisions.md](process-decisions.md)); instead, a flagged
-  patch PR runs macOS and Windows once before it merges
-  ([#2939](https://github.com/malloydata/publisher/pull/2939)), and a release branch runs them in
-  its own CI.
-- **A documentation-only change skips the suites.** Every required check still reports, so the PR
+  release branch its own CI and the heavy tier.- **A documentation-only change skips the suites.** Every required check still reports, so the PR
   can merge; a doc a spec reads (`CHECKED_DOCS` in `scripts/ci/docs-only.mjs`) and Markdown under
   `skills/`, `packages/` or `examples/` are not documentation-only and run everything.
 - **A draft runs the quick tier only.** Marking it ready starts the full run on the same head.
@@ -956,9 +964,7 @@ that the merged head is the reviewed change moved onto the new tip, and what the
 **The landing dry run.** Each push to a release branch, `release/<minor>` or a patch line's
 `release/<x.y.z>`, runs [`landing-dry-run.yml`](../.github/workflows/landing-dry-run.yml): the
 landing report for that branch, `landing-report.mjs <line> --dry-run`, so a problem surfaces at the
-merge that caused it rather than at the landing. Decided by the maintainer on 2026-12-21, in place
-of a push trigger on the release gates.
-
+merge that caused it rather than at the landing.
 - **It runs no gate and no suite.** The branch's own CI runs its suites, macOS and Windows among
   them on an OS-sensitive push ([Windows hazards](#windows-hazards)); the dry run reads those runs at the tip as they
   stand, still going or done, and never reruns or waits for one. It reads the release gates' record
@@ -1063,8 +1069,7 @@ service repository keeps its cases in the same shape.
 
 An agent role is trusted by its record: how many cases it catches when replayed at each case's
 `head_sha` (`node scripts/release/review-cases.mjs check <dir>` scores a replay), and how its live
-work holds up. There is no separate build-out per role, with a charter, an eval set, and shadow and
-assisted stages; the maintainer dropped it on 2026-12-20 in favor of the cases. A role whose record
+work holds up. A role whose record
 slips on the cases gets a narrower brief or a stronger model tier, and a case it keeps missing gets a
 control of its own.
 
@@ -1074,8 +1079,9 @@ A fix or a small addition merges when it is ready and ships with the next releas
 No patch is cut for it alone. The rules for cutting one
 ([decision of 2026-12-25](process-decisions/accepted/2026-12-25-patches-only-for-serious-problems.md)):
 
-- **While a minor is within about three days, no patches.** Fixes go to the minor's branch. The only
-  exception is one the maintainer asks for by name.
+- **While a minor is within about three days of its [target date](#1-plan-the-release), no patches.** Fixes go
+  to the minor's branch while its scope is open; once it is closed, only blockers do. The only exception is a
+  patch the maintainer asks for by name.
 - **Otherwise, only for a serious problem:** wrong data, an access hole, or a server that crashes or
   won't start.
 - **After two failed review rounds,** the author simplifies the fix or it moves to the minor. A round
@@ -1098,7 +1104,7 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
 
 | Finding                                              | What happens                                                              |
 | ---------------------------------------------------- | ------------------------------------------------------------------------- |
-| Serious (above), and the fix passes the patch gates  | The agent fixes it in a patch, or on the minor's branch in its last days  |
+| Serious (above), and the fix passes the patch gates  | The agent fixes it in a patch, when the rules above allow one             |
 | Not serious, and the fix passes the patch gates      | The agent fixes it, and it ships with the next release                    |
 | The fix changes behavior or API, or is breaking      | It goes into the next minor's plan                                        |
 | A security problem                                   | A person handles it privately, as [SECURITY.md](../SECURITY.md) describes |
@@ -1241,8 +1247,7 @@ or not.
   that needs an additive surface, never a feature. It is not asked about, and is listed with the notable choices: it is additive and opt-in (such as an optional request field and one new
   error code, off unless the host sends it), named in the plan, and carries a consumer row showing
   the consumer tolerates it.
-- At most five user-visible fixes in one patch. The limit of one patch a day is relaxed while the
-  process settles ([decision of 2026-12-20](process-decisions/decisions/2026-12-20-the-one-patch-a-day-rule.md)). Only a change a user can
+- At most five user-visible fixes in one patch. Only a change a user can
   see counts. Behaviour-preserving work (a refactor, dead-code removal, tests, docs) that passes the
   patch gates above rides without a slot: its ledger `fix-` step (the id prefix is what the count reads) carries `"userVisible": false`, and once
   done it records the patch-gate pass in its evidence, or `ledger.mjs validate` fails. A change that
@@ -1344,10 +1349,8 @@ decisions. No gate is skipped to go faster.
 **Batch to save rounds.** One push per review round, with its fixes batched; never rerun a commit
 that has not changed.
 
-**Cost guardrails.** The scarce shared runners (macOS has 5 concurrent jobs across the org, and the
-self-hosted queue gets long in bursts) run once, at a reviewed head. Sonnet for mechanical work,
-Opus for code and review ([Costs](#costs)). Keep GitHub API calls few: the secondary rate limit
-stops every agent at once.
+**Cost guardrails.** [Costs](#costs) and [Models](#models) say what runs where. Keep GitHub API calls
+few: the secondary rate limit stops every agent at once.
 
 **Report.** A coordinator's status names what blocks the critical path and what it started in
 parallel.

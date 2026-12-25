@@ -20,7 +20,7 @@ incidents, numbers.
 
 ## What ships
 
-One line per future PR row: the feature and the outcome it gives.
+The breaking changes, plus one big theme. One line per future PR row: the feature and the outcome it gives.
 
 -
 

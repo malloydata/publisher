@@ -118,7 +118,7 @@ Its files and lease are set in the process doc's
   "plan": "this ledger (patch plan; plan review needed: a named exception touches public API shape)",
   "previous": "0.28.1",
   "patchGates": "API spec unchanged; no error code, reason value, message text or default changes; consumer plan-diff clean",
-  "caps": { "fixes": 5, "patchesPerDay": 1 },
+  "caps": { "fixes": 5 },
   "spent": { "linuxMinutes": 0, "crossPlatformMinutes": 0, "toolCalls": 0 },
   "namedExceptions": [
     {
@@ -279,8 +279,9 @@ landing report and open the landing PR while the gates run on the final tip.
 
 - When the branch opens, group the rows that will share files. They merge as a batch, under the rules
   in [Batches of PRs that share files](../../../docs/release-process.md#batches-of-prs-that-share-files),
-  which also say when scope freezes, whose test runs come first and what to confirm by hand before
-  each merge. Merging a batch with `--admin` is never yours: ask for the maintainer's yes, naming the batch.
+  which also say whose test runs come first and what to confirm by hand before each merge. When the
+  scope closes, and what may still go in, is in
+  [Plan the release](../../../docs/release-process.md#1-plan-the-release). Merging a batch with `--admin` is never yours: ask for the maintainer's yes, naming the batch.
 - A ready PR into `release/<minor>` (it runs no CI): its independent review, with fixes until no
   major finding remains, posted with
   the result block of `review-tier.mjs <base>..<head> --run`,
@@ -319,6 +320,8 @@ start --first-parent <bad> <good>`) and revert the PR that broke it with a PR in
   break is fixed on the branch while the PR that caused it is fresh.
 - The plan and the ledger are public: no deployment cell names, customer names or metric values.
   Link the consumer's private records by reference.
+- Record a fault found and not fixed as
+  [section 2](../../../docs/release-process.md#2-build-the-release-branch) says (a proposal, not yet confirmed).
 - Release: prepare the plan-against-result report (scope delivered and deferred, every deviation,
   the decision log, and each PR that departed from the plan or touched public API, a removal, a
   security property or a consumer contract), the scripted checks (every consumer confirmation

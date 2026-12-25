@@ -290,12 +290,21 @@ describe("failing closed", () => {
     expect(checkPlan(current, "x").rows[0].land.ready).toBe(true);
   });
 
-  it("warns on a target date", () => {
-    const plan = text.replace(
-      "| Release trigger | every row landed |",
-      "| Target date | 2027-01-01 |",
+  it("warns from 0.31.0 when no target date is set", () => {
+    const row = (value: string) =>
+      text.replace(
+        "| Release trigger | every row landed |",
+        `| Target date | ${value} |`,
+      );
+    const warnings = (plan: string) => checkPlan(plan, PLAN).warnings.join(" ");
+    expect(warnings(text)).toContain("Target date");
+    expect(warnings(row("Set at the start"))).toContain("Target date");
+    expect(warnings(row("2027-01-01"))).toBe("");
+    const early = text.replace(
+      "# Release plan: 0.99.0",
+      "# Release plan: 0.30.0",
     );
-    expect(checkPlan(plan, PLAN).warnings.join(" ")).toContain("Target date");
+    expect(checkPlan(early, "x.md").warnings).toEqual([]);
   });
 });
 
