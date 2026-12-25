@@ -279,8 +279,8 @@ old one. If it cannot finish, the run fails and can be tried again.
 | the output of a `.sql()` source | a describe that does not run the text, such as a dry run or a prepare | no                  |
 
 This is a plan. Statements, bytes billed, time and whether compute wakes up are measured for each database before the
-release, and checks by age are on by default only where the result is good. Every check statement is logged for its
-connection.
+release, and checks by age are on only where the result is good. For any other database they stay off, whatever interval
+is set, until a later release turns them on. Every check statement is logged for its connection.
 
 ## 7. The explanation
 
@@ -417,7 +417,7 @@ Items 3, 5 and 9 can be built side by side after 2, and items 6, 7 and 8 after 5
 | With Malloy's translator made to throw, every check still gives the same findings     | a check compiles somewhere, and must not           |
 | Two servers that capture equal tables write the same bytes                            | the host's hash check cannot work until they do    |
 | Every type name that an earlier reader version wrote maps to one of today's           | the release that changes the reader does not merge |
-| A schema read is cheap on each database, and wakes no compute                         | checks by age are off by default there             |
+| A schema read is cheap on each database, and wakes no compute                         | checks by age are off there                        |
 
 ## 13. Limits
 
