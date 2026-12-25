@@ -3059,6 +3059,13 @@ function keptModel(
    return model;
 }
 
+/** Whether the text of an extract, or of a definition it reads, passes an argument (`s(cat is …)`). */
+function passesAnArgument(d: ExtractDeclaration): boolean {
+   return [queryExpressionOf(d) ?? "", ...d.ancestors.map((a) => a.text)].some(
+      (text) => /[\w`]\s*\(\s*(?:\w+|`[^`]*`)\s+is\b/.test(text),
+   );
+}
+
 /**
  * The sources an extract's compiled query reads with an argument other than
  * their default, by file.
@@ -3069,17 +3076,24 @@ function argumentReadsIn(
 ): Pick<PlannedExtract, "argumentReads"> {
    const reads = view.modelDef ? argumentReadsOf(view, view.modelDef) : [];
    if (reads.length === 0) return {};
-   const fileOf = new Map(d.ancestors.map((a) => [a.name, a.modelPath]));
-   const placed = (source: string) => ({
-      source,
-      modelPath: fileOf.get(source) ?? d.modelPath,
-   });
+   // Two files may each declare a source of the name.
+   const placed = (source: string) => {
+      const files = d.ancestors.filter((a) => a.name === source);
+      return (files.length > 0 ? files : [d]).map(({ modelPath }) => ({
+         source,
+         modelPath,
+      }));
+   };
    return {
-      argumentReads: reads.map((r) => ({
-         ...placed(r.source),
-         arguments: r.arguments,
-         within: r.within.map(placed),
-      })),
+      argumentReads: reads.flatMap((r) =>
+         placed(r.source).map((read) => ({
+            ...read,
+            arguments: r.arguments,
+            within: r.within
+               .map(placed)
+               .flatMap((at) => (at.length === 1 ? at : [])),
+         })),
+      ),
    };
 }
 
@@ -5106,7 +5120,8 @@ export class ExtractBinder {
     * columns, the package's extracts it reads (a chained extract, whose SQL
     * names their addresses until a build renames them), and why it was
     * refused at load, when it was. An extract whose query does not compile
-    * on its own is left out: nothing could build it.
+    * on its own is left out, since nothing could build it, unless it may read
+    * a stored source with an argument (`argumentsUnread`).
     */
    async planExtracts(): Promise<PlannedExtract[]> {
       if (!translationScope.getStore()?.open) {
@@ -5177,11 +5192,13 @@ export class ExtractBinder {
          // it, so it is planned refused with that finding (F-58), and its
          // warning, summary row and verdict name it.
          const refusal = held ?? (compiled ? undefined : undescribed);
-         if (!compiled && !refusal) continue;
          const sql = compiled
             ? await this.buildSqlOf(d, scan).catch(() => undefined)
-            : "";
-         if (sql === undefined && !refusal) continue;
+            : undefined;
+         // Which arguments it reads its sources with is then not known.
+         const argumentsUnread =
+            !refusal && sql === undefined && passesAnArgument(d);
+         if (sql === undefined && !refusal && !argumentsUnread) continue;
          const lower = (sql ?? "").toLowerCase();
          const upstreams = all.filter(
             (u) =>
@@ -5239,6 +5256,7 @@ export class ExtractBinder {
                : {}),
             ...(compiled ? await this.viewReadsOf(d, scan) : {}),
             ...(compiled?.view ? argumentReadsIn(d, compiled.view) : {}),
+            ...(argumentsUnread ? { argumentsUnread } : {}),
             ...(d.incrementalBuild
                ? {
                     incremental: plannedIncremental(

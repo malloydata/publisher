@@ -160,6 +160,12 @@ export interface PlannedExtract {
       within: { modelPath: string; source: string }[];
    }[];
    /**
+    * Its query passes an argument and does not compile, so which rows it asks
+    * for is not known. It is planned only to be refused, when it reads a
+    * stored table; one that reads none is left out of the plan.
+    */
+   argumentsUnread?: boolean;
+   /**
     * The package's stored tables its query reads (a `#(materialize)` or
     * `#@ persist` source, a `#(rollup)` rollup's base, a `#@ persist` view it
     * calls or query it reads): its build reads their tables, never its

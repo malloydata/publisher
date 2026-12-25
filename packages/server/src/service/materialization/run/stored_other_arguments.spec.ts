@@ -33,7 +33,10 @@ const ENV_ID = "env-1";
 const WAREHOUSE = {
    name: "warehouse",
    type: "duckdb",
-   duckdbConnection: { setupSQL: "SELECT 1" },
+   duckdbConnection: {
+      setupSQL:
+         "CREATE TABLE IF NOT EXISTS rows_in AS SELECT * FROM (VALUES (1, 'A', 10), (2, 'A', 20), (3, 'B', 100), (4, 'B', 200), (5, 'C', 7)) AS t(id, category, amount)",
+   },
 } as const;
 
 const PARENT = `##! experimental { parameters }
@@ -63,6 +66,8 @@ source: over_at_b is at_b -> { aggregate: tt is t.sum() }
 #(materialize)
 source: through_unstored is unstored_b -> { group_by: category; aggregate: t is amount.sum() }
 #(materialize)
+source: inline_b is by_cat(cat is 'B') extend { dimension: k is 1 } -> { group_by: category, k; aggregate: t is amount.sum() }
+#(materialize)
 source: joins_b is by_cat extend { join_cross: b is by_cat(cat is 'B') } -> {
   group_by: category, other is b.category
   aggregate: n is count()
@@ -81,9 +86,14 @@ const QUERIES = [
    "run: over_at_b -> { select: * }",
    "run: through_unstored -> { select: * }",
    "run: joins_b -> { select: * }",
+   "run: inline_b -> { select: * }",
    "run: unstored_b -> totals",
    "run: unstored_b -> { group_by: category; aggregate: total }",
 ];
+
+/** `text` over a table, of which the compiler records no base. */
+const overATable = (text: string) =>
+   text.replace(/warehouse\.sql\("""[^]*?"""\)/, "warehouse.table('rows_in')");
 
 const SHAPES: {
    label: string;
@@ -95,6 +105,12 @@ const SHAPES: {
       label: "in its own file",
       first: { "model.malloy": PARENT },
       later: { "model.malloy": PARENT + OVER + NAMED },
+      queries: [...QUERIES, "run: named_b"],
+   },
+   {
+      label: "over a table",
+      first: { "model.malloy": overATable(PARENT) },
+      later: { "model.malloy": overATable(PARENT) + OVER + NAMED },
       queries: [...QUERIES, "run: named_b"],
    },
    {
@@ -225,6 +241,7 @@ for (const shape of SHAPES) {
             "at_b",
             "over_at_b",
             "through_unstored",
+            "inline_b",
             "joins_b",
          ]) {
             expect(entries.map((e) => e.sourceName)).toContain(name);

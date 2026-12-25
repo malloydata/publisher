@@ -144,18 +144,23 @@ describe("viewReadsOf", () => {
    });
 });
 
-const PARAMETERS = `##! experimental { parameters }
-source: raw is duckdb.sql("select 1 as id, 'A' as category")
+const parameters = (raw: string) => `##! experimental { parameters }
+source: raw is ${raw}
+source: unread(cat::string is 'Z') is duckdb.table('information_schema.schemata')
 source: s(cat::string is 'A') is raw extend { where: category = cat }
 source: y is s(cat is 'B') extend { measure: n is count() }
 source: d is s(cat is 'B') -> { group_by: id }
 source: e is d extend { dimension: k is id }
+source: dj is raw extend { join_cross: b is s(cat is 'B') extend { dimension: k is 1 } }
 source: j is s extend { join_cross: b is s(cat is 'B') }
 query: at_default is s -> { group_by: id }
 query: equal is s(cat is 'A') -> { group_by: id }
 query: other is s(cat is 'B') -> { group_by: id }
 query: extension is y -> { group_by: id }
 query: inline is s(cat is 'B') extend { dimension: k is id } -> { group_by: k }
+query: inline_default is s extend { dimension: k is id } -> { group_by: k }
+query: inline_join is raw extend { join_cross: b is s(cat is 'B') extend { dimension: k is 1 } } -> { group_by: id, k is b.id }
+query: named_join is dj -> { group_by: id, k is b.id }
 query: inside is d -> { group_by: id }
 query: inside_extension is e -> { group_by: k }
 query: joined is j -> { group_by: id, k is b.id }
@@ -163,40 +168,56 @@ query: join_unused is j -> { group_by: id }
 query: later is other -> { group_by: id }
 `;
 
-describe("argumentReadsOf", () => {
-   const connection = new DuckDBConnection("duckdb");
-   afterAll(async () => {
-      await connection.close();
-   });
-   const model = new SingleConnectionRuntime({ connection }).loadModel(
-      PARAMETERS,
-   );
-   const reads = async (query: string) =>
-      argumentReadsOf(
-         await readPreparedQuery(model.loadQueryByName(query)),
-         (await model.getModel())._modelDef,
-      );
-   const B = { source: "s", arguments: ["cat"], within: [] };
-
-   it("reads no argument where a query passes the default, or none", async () => {
-      expect(await reads("at_default")).toEqual([]);
-      expect(await reads("equal")).toEqual([]);
-   });
-
-   for (const query of ["other", "extension", "inline", "joined", "later"]) {
-      it(`names the source and its parameter: ${query}`, async () => {
-         expect(await reads(query)).toEqual([B]);
+for (const [over, raw] of [
+   ["a query", `duckdb.sql("select 1 as id, 'A' as category")`],
+   [
+      "a table",
+      "duckdb.table('information_schema.tables') extend { dimension: id is 1, category is table_name }",
+   ],
+])
+   describe(`argumentReadsOf, over ${over}`, () => {
+      const connection = new DuckDBConnection("duckdb");
+      afterAll(async () => {
+         await connection.close();
       });
-   }
+      const model = new SingleConnectionRuntime({ connection }).loadModel(
+         parameters(raw),
+      );
+      const reads = async (query: string) =>
+         argumentReadsOf(
+            await readPreparedQuery(model.loadQueryByName(query)),
+            (await model.getModel())._modelDef,
+         );
+      const B = { source: "s", arguments: ["cat"], within: [] };
 
-   it("names the sources a read is inside", async () => {
-      expect(await reads("inside")).toEqual([{ ...B, within: ["d"] }]);
-      const [inside] = await reads("inside_extension");
-      expect(inside).toMatchObject({ source: "s", arguments: ["cat"] });
-      expect(inside.within).toContain("d");
-   });
+      it("reads no argument where a query passes the default, or none", async () => {
+         expect(await reads("at_default")).toEqual([]);
+         expect(await reads("equal")).toEqual([]);
+         expect(await reads("inline_default")).toEqual([]);
+      });
 
-   it("leaves out a join the query does not use", async () => {
-      expect(await reads("join_unused")).toEqual([]);
+      for (const query of [
+         "other",
+         "extension",
+         "inline",
+         "inline_join",
+         "named_join",
+         "joined",
+         "later",
+      ]) {
+         it(`names the source and its parameter: ${query}`, async () => {
+            expect(await reads(query)).toEqual([B]);
+         });
+      }
+
+      it("names the sources a read is inside", async () => {
+         expect(await reads("inside")).toEqual([{ ...B, within: ["d"] }]);
+         const [inside] = await reads("inside_extension");
+         expect(inside).toMatchObject({ source: "s", arguments: ["cat"] });
+         expect(inside.within).toContain("d");
+      });
+
+      it("leaves out a join the query does not use", async () => {
+         expect(await reads("join_unused")).toEqual([]);
+      });
    });
-});
