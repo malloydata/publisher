@@ -280,6 +280,72 @@ describe("a load answering from a stored contract", () => {
    });
 });
 
+// An extract's reader compiles to its own copy's address. The extract
+// binder, not the contract, says which address that is.
+describe("an extract's reader, answered from a stored contract", () => {
+   const ADDRESS = {
+      orders: "dest.extracts.orders__x0123456789abcdef",
+      customers: "dest.extracts.customers__xfedcba9876543210",
+   };
+   const on = {
+      name: "wh",
+      extractAddresses: new Map(Object.entries(ADDRESS)),
+   };
+   /** A contract holding a table at each `handle`, as read for `asked`. */
+   const holding = (...tables: { asked: string; handle: string }[]) =>
+      new ContractSchemas({
+         ...contract,
+         inputs: tables.map(({ asked, handle }) => ({
+            connectionName: "wh",
+            kind: "table",
+            handle,
+            schema: {
+               type: "table",
+               name: `wh:${asked}`,
+               tablePath: handle,
+               connection: "wh",
+               dialect: "duckdb",
+               fields: [],
+            },
+         })),
+      } as unknown as VersionContract);
+
+   it("is answered at its own extract's address, however it spells the target", () => {
+      for (const asked of ["orders", "main.orders", "wh.Orders"]) {
+         expect(
+            holding({ asked, handle: ADDRESS.orders }).heldTable(on, asked),
+         ).toEqual({ handle: ADDRESS.orders, extractTarget: true });
+      }
+   });
+
+   it("is never answered at another extract's address", () => {
+      const schemas = holding({ asked: "orders", handle: ADDRESS.customers });
+      expect(schemas.heldTable(on, "orders")).toBeUndefined();
+   });
+
+   it("is answered at its own address when the contract also holds another's for it", () => {
+      const schemas = holding(
+         { asked: "orders", handle: ADDRESS.customers },
+         { asked: "orders", handle: ADDRESS.orders },
+      );
+      expect(schemas.heldTable(on, "orders")?.handle).toBe(ADDRESS.orders);
+   });
+
+   it("is never answered with the ordinary table of the target's name", () => {
+      const schemas = holding({ asked: "orders", handle: "orders" });
+      expect(schemas.heldTable(on, "orders")).toBeUndefined();
+   });
+
+   it("leaves a table that is no extract's target to its own path", () => {
+      const schemas = holding(
+         { asked: "lines", handle: "lines" },
+         { asked: "refunds", handle: ADDRESS.customers },
+      );
+      expect(schemas.heldTable(on, "lines")).toEqual({ handle: "lines" });
+      expect(schemas.heldTable(on, "refunds")).toBeUndefined();
+   });
+});
+
 describe("a stored schema carrying anything but columns", () => {
    const injection = {
       node: "genericSQLExpr",
@@ -336,27 +402,16 @@ describe("a stored schema carrying anything but columns", () => {
                table.handle,
             ),
          ).toHaveProperty("refused");
-         // Observe compiles live: the stored schema never reaches the SQL.
-         setInputCheckModeForTests("observe");
-         let observed;
-         try {
-            observed = await load({ contract: bad() });
-         } finally {
-            setInputCheckModeForTests(undefined);
-         }
-         const sql = JSON.stringify(
-            observed.getModel("orders.malloy")!.getModelDef(),
-         );
-         expect(sql).not.toContain("1=1) OR (1=1");
-         expect(sql).not.toContain("queryTimezone");
-         // Enforce refuses it.
-         setInputCheckModeForTests("enforce");
-         try {
-            await expect(load({ contract: bad() })).rejects.toThrow(
-               /it is refused/,
-            );
-         } finally {
-            setInputCheckModeForTests(undefined);
+         // Refused whether or not drift refuses (D44).
+         for (const mode of ["observe", "enforce"] as const) {
+            setInputCheckModeForTests(mode);
+            try {
+               await expect(load({ contract: bad() })).rejects.toThrow(
+                  /it is refused/,
+               );
+            } finally {
+               setInputCheckModeForTests(undefined);
+            }
          }
       });
    }

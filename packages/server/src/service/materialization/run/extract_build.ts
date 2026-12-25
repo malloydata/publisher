@@ -121,6 +121,7 @@ import { enterSessionScope } from "../../sessions/scope";
 import {
    buildGeneration,
    createTableAndDescribe,
+   ducklakeSelect,
    issuePassthroughRead,
    withDestinationSession,
    type BuildSessionDeps,
@@ -164,6 +165,8 @@ export interface ExtractBuildContext {
     * asked once its build has read them. Absent: nothing is checked.
     */
    packageFilesChanged?(planned: PlannedExtract): Promise<string | undefined>;
+   /** Why `planned` may not read its inputs (`MaterializationPackage.extractBuildRefusal`), if it may not. */
+   refusedInput?(planned: PlannedExtract): Error | undefined;
    signal?: AbortSignal;
    now?: () => Date;
    /** Test seam for the passthrough (`buildGeneration`). */
@@ -289,6 +292,8 @@ export function extractBuilder(
                `its upstream ${blocked} failed to build in this run`,
             );
          }
+         const refused = context.refusedInput?.(planned);
+         if (refused) throw refused;
          let outcome: ExtractBuildOutcome;
          building = true;
          checkpoint = context.targets?.of(extractTargetOf(order));
@@ -860,7 +865,10 @@ async function buildChained(
             }
             pinned.set(u.address, { table: u.table, snapshot: own.snapshot });
          }
-         const sql = renameIdentifiers(planned.sql, pinned, extractSchema);
+         const sql = await ducklakeSelect(
+            session,
+            renameIdentifiers(planned.sql, pinned, extractSchema),
+         );
          if (order.mode === "incremental") {
             return commitDelta(
                order,

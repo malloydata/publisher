@@ -22,13 +22,9 @@
  * - A job past its limit terminates its worker rather than leave a zombie
  *   compile burning CPU, and the worker is retired so no queued load goes to it
  *   while it exits. * - A served copy's pass (`compileServedCopy`) takes only a worker that is
- *   ready and idle now, with nothing queued, and never queues or spawns: a
+ *   ready and idle now, with nothing queued, and never queues or waits for one: a
  *   query may be waiting on it, and its caller compiles inline instead.
  */
-import {
-   hasUncachedSchemaRead,
-   uncachedReader,
-} from "../../inputs/uncached_schema_read";
 import { trackBackgroundWork } from "../../core/background_work";
 import { errorCodeOf } from "../../../error_code";
 import {
@@ -126,6 +122,7 @@ import {
 } from "../../extracts/extract_scan";
 import {
    catalogConnection,
+   connectionAsConfigured,
    isExtractBound,
    connectionTypeOf,
    managedSchemasOf,
@@ -211,8 +208,6 @@ interface JobContext {
     * `upstreamTableKey`: a later ask for the same table answers from them.
     */
    upstreamReadings?: Map<string, UpstreamSchemaReading>;
-   /** The binding check's own fresh readings (`UpstreamSchemasRequest.fresh`). */
-   checkReadings?: Map<string, UpstreamSchemaReading>;
    /**
     * Keys of {@link upstreamReadings} whose read failed and stand on the
     * table's last reading (`UpstreamSchemasRequest.current` omits them).
@@ -234,6 +229,11 @@ interface JobContext {
    /** When the job is cut off, on `performance.now()`: its reads wait for a session until then. */
    cutoffAt?: number;
    connections: LookupConnection<InfoConnection>;
+   /**
+    * A job with an input contract: a connection's facts from its settings
+    * ({@link connectionAsConfigured}), undefined where it must be looked up.
+    */
+   asConfigured?: (name: string) => Promise<InfoConnection | undefined>;
    urlReader: PackageLoadUrlReader;
    /** Settles the job with its result message, checked by kind. */
    resolve: (result: LoadPackageResult | CompileServedCopyResult) => void;
@@ -339,6 +339,8 @@ type QueuedJob =
         request: LoadPackageJob;
         /** The job's connections: the package's, its extracts bound for this compile. */
         connections: LookupConnection<InfoConnection>;
+        /** The connections the compiled files declare extracts into. */
+        extractConnections: ReadonlySet<string>;
         /** See JobContext.refreshRequestedAt. */
         refreshRequestedAt?: number;
         /** When it was queued, for {@link nextQueuedJobIndex}'s aging. */
@@ -364,6 +366,12 @@ type QueuedJob =
         reject: (err: Error) => void;
      };
 
+/**
+ * A worker's exit comes before its heap is unmapped: on Linux with Bun 1.4.4
+ * RSS had barely moved at the exit and fell within half a second of it.
+ */
+const STOPPED_WORKER_SETTLE_MS = 500;
+
 interface PoolWorker {
    id: number;
    worker: Worker;
@@ -373,11 +381,17 @@ interface PoolWorker {
    /** Its `ready` handshake arrived: a job dispatched to it starts now. */
    isReady: boolean;
    /**
-    * Stopping and not yet exited: terminated after a job timeout, or failed to
-    * start or errored. It takes no new job, but holds its slot until it exits,
+    * Stopping and not yet exited: terminated after a job timeout or while idle
+    * (stopIdleWorkers), or failed to start or errored. It takes no new job, but holds its slot until it exits,
     * so the pool never runs more than `maxWorkers` threads.
     */
    retiring: boolean;
+   /** Retired by {@link PackageLoadPool.stopIdleWorkers}: its exit is no fault. */
+   stopped?: true;
+   /** Its JS heap in use at the last reading (see workerHeapUsedBytes). */
+   heapUsedBytes?: number;
+   /** A heap reading it has not answered yet. */
+   heapReading?: Promise<void>;
 }
 
 /** The URL-reader shape the pool dispatches a worker's `read-url` requests to. */
@@ -486,6 +500,8 @@ export interface CompileServedCopyJob {
    files: ReadonlyMap<string, string>;
    /** See {@link CompileServedCopyRequest.virtualMap}. */
    virtualMap?: ReadonlyMap<string, ReadonlyMap<string, string>>;
+   /** See {@link CompileServedCopyRequest.contract}. */
+   contract?: CompileServedCopyRequest["contract"];
    /** See {@link LoadPackageRequest.extractBound}. */
    extractBound?: LoadPackageRequest["extractBound"];
    /** Never background work: a query may be waiting on it. */
@@ -544,6 +560,8 @@ export interface LoadPackageOutcome {
    refused?: LoadPackageResult["refused"];
    /** See {@link LoadPackageResult.inputs}. */
    inputs?: LoadPackageResult["inputs"];
+   /** See {@link LoadPackageResult.compiledFromContract}. */
+   compiledFromContract?: true;
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -605,7 +623,6 @@ export function noteJobReadings(
       failures: ReadonlyMap<string, unknown>;
       digestsRead: ReadonlyMap<string, string>;
       tables: readonly UpstreamTable[];
-      fresh: boolean;
       current: boolean;
    },
 ): void {
@@ -614,8 +631,7 @@ export function noteJobReadings(
    );
    for (const [key, reading] of Object.entries(readings)) {
       // A failed read answered from the table's last reading.
-      const stale =
-         !read.fresh && read.failures.has(key) && "columns" in reading;
+      const stale = read.failures.has(key) && "columns" in reading;
       if (stale) (state.upstreamStale ??= new Set()).add(key);
       if (read.current && !stale) {
          (state.unrecordedReadings ??= new Set()).add(key);
@@ -635,6 +651,8 @@ export class PackageLoadPool {
    private nextWorkerId = 0;
    private nextJobId = 0;
    private shuttingDown = false;
+   /** {@link stopIdleWorkers} has stopped a worker: a pool left with none may owe it to that. */
+   private stoppedForMemory = false;
    private readonly workerScript: URL;
    private readonly schemaCacheBytes: number;
    private readonly mainThreadWorkBudgetMs: number;
@@ -692,6 +710,51 @@ export class PackageLoadPool {
       return this.workers.filter((w) => !w.exited).length;
    }
 
+   /** What the live workers' JS heaps held at their last readings, summed. */
+   get lastWorkerHeapUsedBytes(): number {
+      return this.workers.reduce(
+         (sum, w) => sum + (w.exited ? 0 : (w.heapUsedBytes ?? 0)),
+         0,
+      );
+   }
+
+   /**
+    * The JS heap in use in the live workers, summed. Each worker answers for
+    * its own heap, which it cannot do while it compiles, so a reading waits at
+    * most `waitMs` and a busy worker counts at its last one. It is asked once
+    * until it answers, however often this is called.
+    */
+   async workerHeapUsedBytes(waitMs = 250): Promise<number> {
+      const readings = this.workers
+         .filter((w) => w.isReady && !w.exited && !w.retiring)
+         .map(
+            (w) =>
+               (w.heapReading ??= w.worker
+                  .getHeapStatistics()
+                  .then(
+                     (heap) => {
+                        w.heapUsedBytes = heap.used_heap_size;
+                     },
+                     // It is exiting: its heap goes with it.
+                     () => {},
+                  )
+                  .finally(() => {
+                     w.heapReading = undefined;
+                  })),
+         );
+      if (readings.length > 0) {
+         let timer: ReturnType<typeof setTimeout> | undefined;
+         await Promise.race([
+            Promise.all(readings),
+            new Promise<void>((resolve) => {
+               timer = setTimeout(resolve, waitMs);
+            }),
+         ]);
+         clearTimeout(timer);
+      }
+      return this.lastWorkerHeapUsedBytes;
+   }
+
    /** Test-only: whether shutdown() has been called. */
    get isShutDownForTests(): boolean {
       return this.shuttingDown;
@@ -713,7 +776,7 @@ export class PackageLoadPool {
       // Preparing the extracts can read a build manifest: the load stops
       // waiting for it when cancelled, and a late result is never adopted.
       const compiled = await unlessAborted(compileConnections(request), signal);
-      const { connections, adopt, mapNames } = compiled;
+      const { connections, extractConnections, adopt, mapNames } = compiled;
       request = compiled.request;
       signal?.throwIfAborted();
       setPhase?.("waiting for a package-load worker");
@@ -724,6 +787,7 @@ export class PackageLoadPool {
                kind: "load",
                request,
                connections,
+               extractConnections,
                resolve,
                reject,
                enqueuedAt: Date.now(),
@@ -774,7 +838,24 @@ export class PackageLoadPool {
       const idle = this.workers.find(
          (w) => w.isReady && !w.exited && !w.retiring && w.inFlight.size === 0,
       );
-      if (!idle) return undefined;
+      if (!idle) {
+         // None is left after a stop, whichever way the last one went: start
+         // one for the passes after this one, or each would hold this thread
+         // until the next package load.
+         if (this.stoppedForMemory && this.workers.length === 0) {
+            // Only a later pass needs it: a start that throws (no thread or
+            // memory left) must not fail this one, which compiles inline.
+            try {
+               this.workers.push(this.spawnWorker());
+            } catch (error) {
+               logger.warn(
+                  "PackageLoadPool: could not start a worker for served copies; they compile on the main thread",
+                  { code: errorCodeOf(error) },
+               );
+            }
+         }
+         return undefined;
+      }
       return new Promise<CompileServedCopyResult>((resolve, reject) => {
          void this.dispatchToWorker(idle, {
             kind: "served-copy",
@@ -783,6 +864,50 @@ export class PackageLoadPool {
             reject,
          });
       });
+   }
+
+   /**
+    * Stop every worker that is ready and has no job, to give back the heap it
+    * keeps, and answer how many: what the memory governor does while it
+    * refuses loads. A worker starting, running a job or promised one stays: a
+    * job takes its worker in one step (`inFlight`), as this does
+    * (`retiring`), so a job that comes at the same moment has one already or
+    * waits for the slot and gets a new worker. The next load starts a worker
+    * again. Resolves once they have exited, or after `waitMs`, and
+    * {@link STOPPED_WORKER_SETTLE_MS} more, so that who reads RSS next sees it.
+    */
+   async stopIdleWorkers(waitMs = 2_000): Promise<number> {
+      if (this.shuttingDown || this.queue.length > 0) return 0;
+      const idle = this.workers.filter(
+         (w) => w.isReady && !w.exited && !w.retiring && w.inFlight.size === 0,
+      );
+      if (idle.length === 0) return 0;
+      const exits = idle.map((pw) => {
+         pw.retiring = true;
+         pw.stopped = true;
+         const exited = new Promise<void>((resolve) =>
+            pw.worker.once("exit", () => resolve()),
+         );
+         void pw.worker.terminate();
+         return exited;
+      });
+      this.stoppedForMemory = true;
+      logger.info(
+         `PackageLoadPool: stopped ${idle.length} idle package-load worker(s) to give back memory; the next load starts one again`,
+         { stoppedWorkers: idle.length },
+      );
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+         Promise.all(exits),
+         new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, waitMs);
+         }),
+      ]);
+      clearTimeout(timer);
+      await new Promise((resolve) =>
+         setTimeout(resolve, STOPPED_WORKER_SETTLE_MS),
+      );
+      return idle.length;
    }
 
    /**
@@ -805,8 +930,11 @@ export class PackageLoadPool {
                   return;
                }
                pw.worker.once("exit", () => resolve());
-               const msg: { type: "shutdown" } = { type: "shutdown" };
-               pw.worker.postMessage(msg);
+               // One being stopped is on its way out and reads nothing more.
+               if (!pw.stopped) {
+                  const msg: { type: "shutdown" } = { type: "shutdown" };
+                  pw.worker.postMessage(msg);
+               }
                // Hard ceiling — if a worker won't exit, terminate it.
                setTimeout(() => {
                   if (!pw.exited) {
@@ -945,6 +1073,9 @@ export class PackageLoadPool {
             signal,
             cancel,
             connections: qj.request.malloyConfig.connections,
+            ...(qj.request.contract
+               ? { asConfigured: asConfiguredOf(qj.request.malloyConfig) }
+               : {}),
             urlReader: defaultUrlReader,
             resolve: (result) => {
                clearJobTimer();
@@ -965,6 +1096,7 @@ export class PackageLoadPool {
             modelPath: qj.request.modelPath,
             defaultConnectionName: qj.request.defaultConnectionName,
             files: [...qj.request.files],
+            ...(qj.request.contract ? { contract: qj.request.contract } : {}),
             ...(qj.request.extractBound
                ? { extractBound: qj.request.extractBound }
                : {}),
@@ -990,6 +1122,14 @@ export class PackageLoadPool {
          signal,
          cancel,
          connections: qj.connections,
+         ...(qj.request.inputs?.contract
+            ? {
+                 asConfigured: asConfiguredOf(
+                    qj.request.malloyConfig,
+                    qj.extractConnections,
+                 ),
+              }
+            : {}),
          urlReader: qj.request.urlReader ?? defaultUrlReader,
          ...(qj.request.upstreamSchemas
             ? { upstreamSchemas: qj.request.upstreamSchemas }
@@ -1255,9 +1395,11 @@ export class PackageLoadPool {
                `Package-load worker #${id} exited before becoming ready (code=${code})`,
             ),
          );
-         logger.warn(
-            `PackageLoadPool: worker #${id} exited (code=${code}, inFlight=${pw.inFlight.size})`,
-         );
+         if (!pw.stopped) {
+            logger.warn(
+               `PackageLoadPool: worker #${id} exited (code=${code}, inFlight=${pw.inFlight.size})`,
+            );
+         }
          for (const jobId of Array.from(pw.inFlight)) {
             this.failJob(
                jobId,
@@ -1724,7 +1866,7 @@ export class PackageLoadPool {
     * to go on: a connection reads a request's tables in turn anyway
     * (`BaseConnection.fetchSchemaForTables`), so the request's first busy
     * table, not its last, stops it (#2162). Each table's failures go to
-    * {@link noteRefusal} as it answers (when `noteRefusals`), save a refusal
+    * {@link noteRefusal} as it answers, save a refusal
     * at once, which {@link retryingRefusedReads} reads again first. Once the
     * job has ended, is marked, or (a served copy's pass) has found the
     * connection busy, the tables not yet read are answered with that reason
@@ -1736,7 +1878,6 @@ export class PackageLoadPool {
    private async readTablesInTurn(
       ctx: JobContext,
       connectionName: string,
-      noteRefusals: boolean,
       tables: Record<string, string>,
       read: (table: Record<string, string>) => Promise<{
          schemas: Record<string, unknown>;
@@ -1769,7 +1910,7 @@ export class PackageLoadPool {
          const failures = Object.values(one.errors).filter(
             (error) => !databaseRefusedRead(error),
          );
-         if (noteRefusals && failures.length > 0) {
+         if (failures.length > 0) {
             this.noteRefusal(ctx, connectionName, failures);
          }
          const refusedAtOnce = Object.values(one.errors).find((error) =>
@@ -1851,9 +1992,12 @@ export class PackageLoadPool {
          return;
       }
       try {
-         const conn = await ctx.connections.lookupConnection(
-            msg.connectionName,
-         );
+         // A compile from an input contract opens no connection: its
+         // settings hold every fact below, but for the few that are looked
+         // up still.
+         const conn =
+            (await ctx.asConfigured?.(msg.connectionName)) ??
+            (await ctx.connections.lookupConnection(msg.connectionName));
          const schemas = managedSchemasOf(conn);
          const remoteType = remoteConnectionTypeOf(conn);
          const extractAddresses = extractAddressesOf(conn);
@@ -1997,11 +2141,7 @@ export class PackageLoadPool {
          // A table this job already read answers from that reading: the
          // contract's capture and the plan share one read per table, fresh
          // under a refreshing load (docs/inputs.md, §2).
-         // The binding check's reads are its own, fresh, and never stand in
-         // a last reading for a failed one.
-         const known = msg.fresh
-            ? (ctx.checkReadings ??= new Map())
-            : (ctx.upstreamReadings ??= new Map());
+         const known = (ctx.upstreamReadings ??= new Map());
          const unread = msg.tables.filter(
             (t) => !known.has(upstreamTableKey(t)),
          );
@@ -2025,7 +2165,7 @@ export class PackageLoadPool {
             );
          // A plan's ask for a table a capture read unrecorded: the reading
          // becomes the table's last one now, read for nothing.
-         if (!msg.fresh && !msg.current && ctx.unrecordedReadings?.size) {
+         if (!msg.current && ctx.unrecordedReadings?.size) {
             const consumed = msg.tables.filter((t) =>
                ctx.unrecordedReadings!.has(upstreamTableKey(t)),
             );
@@ -2083,14 +2223,7 @@ export class PackageLoadPool {
                     connection,
                     extractBound,
                     ...(deadline !== undefined ? { deadline } : {}),
-                    refresh:
-                       msg.fresh === true ||
-                       ctx.refreshRequestedAt !== undefined,
-                    // The check's reads are its own: never recorded as a
-                    // table's last reading, which a later plan would read.
-                    ...(msg.fresh
-                       ? { keepLastOnFailure: false, recordReading: false }
-                       : {}),
+                    refresh: ctx.refreshRequestedAt !== undefined,
                     // A capture's reads are kept for this job only, until a
                     // plan consumes them.
                     ...(msg.current ? { recordReading: false } : {}),
@@ -2102,7 +2235,6 @@ export class PackageLoadPool {
             failures,
             digestsRead,
             tables: unread,
-            fresh: msg.fresh === true,
             current: msg.current === true,
          });
          const readings = Object.fromEntries(
@@ -2191,33 +2323,25 @@ export class PackageLoadPool {
                   this.readTablesInTurn(
                      ctx,
                      msg.connectionName,
-                     !msg.diagnostic,
                      tables,
                      (table) =>
-                        msg.diagnostic &&
-                        diagnosticReadRoute(
-                           conn,
-                           ctx.refreshRequestedAt !== undefined,
-                        ) !== "refetch"
-                           ? diagnosticTableRead(conn, table, options)
-                           : options.refreshTimestamp !== undefined &&
-                               ctx.refreshRequestedAt !== undefined
-                             ? this.refetchTables(
-                                  conn,
-                                  table,
-                                  options,
-                                  retryRequestedAt ?? ctx.refreshRequestedAt,
-                               )
-                             : conn.fetchSchemaForTables(table, options),
+                        options.refreshTimestamp !== undefined &&
+                        ctx.refreshRequestedAt !== undefined
+                           ? this.refetchTables(
+                                conn,
+                                table,
+                                options,
+                                retryRequestedAt ?? ctx.refreshRequestedAt,
+                             )
+                           : conn.fetchSchemaForTables(table, options),
                   ),
             ),
          );
-         if (!msg.diagnostic)
-            this.noteRefusal(
-               ctx,
-               msg.connectionName,
-               Object.values(result.errors),
-            );
+         this.noteRefusal(
+            ctx,
+            msg.connectionName,
+            Object.values(result.errors),
+         );
          reply({
             type: "schema-for-tables-response",
             requestId: msg.requestId,
@@ -2226,8 +2350,7 @@ export class PackageLoadPool {
             errors: result.errors,
          });
       } catch (error) {
-         if (!msg.diagnostic)
-            this.noteRefusal(ctx, msg.connectionName, [error]);
+         this.noteRefusal(ctx, msg.connectionName, [error]);
          reply({
             type: "rpc-error",
             requestId: msg.requestId,
@@ -2349,12 +2472,6 @@ export class PackageLoadPool {
          }> => {
             let result: { structDef?: unknown; error?: string };
             if (
-               msg.diagnostic &&
-               diagnosticReadRoute(conn, requestedAt !== undefined) !==
-                  "refetch"
-            ) {
-               result = await diagnosticSqlRead(conn, sentence, options);
-            } else if (
                options.refreshTimestamp !== undefined &&
                requestedAt !== undefined
             ) {
@@ -2403,8 +2520,7 @@ export class PackageLoadPool {
             read.errors.sql !== undefined
                ? { error: read.errors.sql }
                : { structDef: read.schemas.sql };
-         if (!msg.diagnostic)
-            this.noteRefusal(ctx, msg.connectionName, [result.error]);
+         this.noteRefusal(ctx, msg.connectionName, [result.error]);
          if (result.error !== undefined) {
             reply({
                type: "schema-for-sql-response",
@@ -2421,8 +2537,7 @@ export class PackageLoadPool {
             });
          }
       } catch (error) {
-         if (!msg.diagnostic)
-            this.noteRefusal(ctx, msg.connectionName, [error]);
+         this.noteRefusal(ctx, msg.connectionName, [error]);
          reply({
             type: "rpc-error",
             requestId: msg.requestId,
@@ -2506,84 +2621,6 @@ export const REFUSED_READ_RETRY: RefusedReadRetry = {
    random: Math.random,
 };
 
-/**
- * How the binding check's (diagnostic) schema read on `conn` is made:
- * `uncached`, past its schema cache without writing it (Malloy's base
- * fetch); `cached`, from its cache with no refresh (a connection that
- * overrides the fetch, outside a refreshing load); `refetch`, as a
- * refreshing load refetches (an overriding connection inside one, which may
- * move addresses anyway).
- */
-export function diagnosticReadRoute(
-   conn: unknown,
-   refreshing: boolean,
-): "uncached" | "cached" | "refetch" {
-   if (uncachedReader(conn) || hasUncachedSchemaRead(conn)) return "uncached";
-   return refreshing ? "refetch" : "cached";
-}
-
-/**
- * The binding check's (diagnostic) read of `tables`, which never changes
- * what a later compile on the connection reads: past and without writing
- * its schema cache where Malloy's base fetch allows ({@link uncachedReader});
- * on a connection that overrides that fetch (an extract binding's), from
- * its cache with no refresh, so a cached schema stays as the compile left
- * it. Outside a refreshing load; a refreshing load may move addresses.
- */
-export async function diagnosticTableRead(
-   conn: unknown,
-   tables: Record<string, string>,
-   options: FetchSchemaOptions,
-): Promise<{
-   schemas: Record<string, unknown>;
-   errors: Record<string, string>;
-}> {
-   const uncached = uncachedReader(conn);
-   if (uncached) return uncached.tables(tables);
-   // A connection that overrides the cached fetch (an extract binding's)
-   // reads fresh through its own resolution (docs/inputs.md).
-   if (hasUncachedSchemaRead(conn)) return conn.uncachedSchemaRead(tables);
-   notCheckedFresh(conn);
-   return (conn as InfoConnection).fetchSchemaForTables(
-      tables,
-      withoutRefresh(options),
-   );
-}
-
-/** {@link diagnosticTableRead} for an `.sql()` source's output. */
-export async function diagnosticSqlRead(
-   conn: unknown,
-   sentence: Parameters<InfoConnection["fetchSchemaForSQLStruct"]>[0],
-   options: FetchSchemaOptions,
-): Promise<{ structDef?: unknown; error?: string }> {
-   const uncached = uncachedReader(conn);
-   if (uncached) return uncached.sql(sentence);
-   if (hasUncachedSchemaRead(conn)) return conn.uncachedSqlRead(sentence);
-   notCheckedFresh(conn);
-   return (conn as InfoConnection).fetchSchemaForSQLStruct(
-      sentence,
-      withoutRefresh(options),
-   );
-}
-
-function withoutRefresh(options: FetchSchemaOptions): FetchSchemaOptions {
-   const rest = { ...options };
-   delete rest.refreshTimestamp;
-   return rest;
-}
-
-/** Logged once per connection: its binding check reads its cached schemas. */
-const cachedCheckLogged = new WeakSet<object>();
-function notCheckedFresh(conn: unknown): void {
-   if (typeof conn !== "object" || conn === null) return;
-   if (cachedCheckLogged.has(conn)) return;
-   cachedCheckLogged.add(conn);
-   logger.info(
-      "The binding check reads this connection's cached schemas, not fresh ones: its fetch is its own, and a fresh read would refresh the schemas its compiles read",
-      { connectionName: (conn as { name?: unknown }).name },
-   );
-}
-
 function buildFetchOptions(options: {
    refreshTimestamp?: number;
 }): FetchSchemaOptions {
@@ -2625,6 +2662,8 @@ export function adoptOutcomeExtracts(outcome: LoadPackageOutcome): void {
  */
 async function compileConnections(request: LoadPackageJob): Promise<{
    connections: LookupConnection<InfoConnection>;
+   /** The connections the compiled files declare extracts into. */
+   extractConnections: ReadonlySet<string>;
    adopt?: () => void;
    /** A diagnostic's text with the re-roots' generated query names mapped to the views they stand for. */
    mapNames?: (text: string) => string;
@@ -2633,7 +2672,11 @@ async function compileConnections(request: LoadPackageJob): Promise<{
 }> {
    const binder = extractBinderOf(request.malloyConfig);
    if (!binder) {
-      return { connections: request.malloyConfig.connections, request };
+      return {
+         connections: request.malloyConfig.connections,
+         extractConnections: new Set(),
+         request,
+      };
    }
    const overlay = new Map<string, string>();
    for (const file of request.overlay ?? []) {
@@ -2660,6 +2703,7 @@ async function compileConnections(request: LoadPackageJob): Promise<{
             : {}),
       },
       connections: binder.connectionsFor(scan),
+      extractConnections: new Set(scan.declarations.map((d) => d.connection)),
       mapNames: (text) => withGeneratedNamesMapped(scan, text),
       ...(request.adoptExtracts && overlay.size === 0
          ? { adopt: () => binder.adopt(scan) }
@@ -2724,6 +2768,20 @@ function withNamesMapped(
 const connectionGenerations = new WeakMap<object, number>();
 let lastConnectionGeneration = 0;
 
+/**
+ * How a job reads a connection's facts from its settings. Not one the files
+ * it compiles declare extracts into, whose targets the binder answers.
+ */
+function asConfiguredOf(
+   malloyConfig: MalloyConfig,
+   extractConnections?: ReadonlySet<string>,
+): NonNullable<JobContext["asConfigured"]> {
+   return async (name) =>
+      extractConnections?.has(name)
+         ? undefined
+         : connectionAsConfigured(malloyConfig, name);
+}
+
 /** A number unique to `conn`'s instance (see ConnectionMetadata.generation). */
 function connectionGeneration(conn: object): number {
    let generation = connectionGenerations.get(conn);
@@ -2787,6 +2845,7 @@ function adaptResult(result: LoadPackageResult): LoadPackageOutcome {
          : {}),
       ...(result.refused ? { refused: result.refused } : {}),
       ...(result.inputs ? { inputs: result.inputs } : {}),
+      ...(result.compiledFromContract ? { compiledFromContract: true } : {}),
    };
 }
 

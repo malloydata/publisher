@@ -1,0 +1,176 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// `RefusedSource.neverLive` states the declared policy, not what a query on
+// the refused source gets. api-doc.yaml says what decides that: whether the
+// plan still holds the table, and otherwise what the source reads without it,
+// but for the few reasons that refuse with no table in the plan.
+import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { FixedConnectionMap, MalloyConfig } from "@malloydata/malloy";
+import { afterAll, describe, expect, it } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import { join, resolve } from "path";
+import { parse } from "yaml";
+import type { components } from "../../../api";
+import { SourceRefusedError } from "../../../errors";
+import {
+   usePackageLoadPool,
+   writePackageFiles,
+} from "../../../test_helpers/temp_package";
+import { unrecordedAudit } from "../../governance/access_record";
+import { Package } from "../../package/package";
+import { heldRefused } from "../domain/never_live";
+
+type Reason = components["schemas"]["RefusedSource"]["reason"];
+
+usePackageLoadPool();
+
+describe("the reasons that refuse with no table in the plan", () => {
+   const { enum: reasons, description } = parse(
+      readFileSync(
+         resolve(import.meta.dir, "../../../../../../api-doc.yaml"),
+         "utf8",
+      ),
+   ).components.schemas.RefusedSource.properties.reason as {
+      enum: Reason[];
+      description: string;
+   };
+
+   /** The reasons api-doc.yaml lists after `label`, up to the full stop. */
+   function listed(label: string): Reason[] {
+      const text = description.replace(/\s+/g, " ");
+      const from = text.indexOf(`${label}: `);
+      expect(from).toBeGreaterThanOrEqual(0);
+      const list = text.slice(from + label.length, text.indexOf(". ", from));
+      return [...list.matchAll(/`([a-z_]+)`/g)].map(([, r]) => r as Reason);
+   }
+
+   const held = (reason: Reason, fallback: "live" | "refuse") =>
+      heldRefused({
+         tier: "database",
+         reason,
+         freshness: { fallback },
+      });
+
+   it("are the ones api-doc.yaml lists, and only under refuse", () => {
+      expect(
+         listed(
+            "Refused when this entry's `freshness.fallback` is `refuse`",
+         ).sort(),
+      ).toEqual(reasons.filter((r) => held(r, "refuse")).sort());
+      expect(reasons.filter((r) => held(r, "live"))).toEqual([]);
+      // The extract binder's, which refuses an extract's readers itself.
+      expect(listed("Always refused")).toEqual(["extract_finding"]);
+   });
+});
+
+describe("what a query on a refused source gets", () => {
+   const cleanups: (() => Promise<void>)[] = [];
+   afterAll(async () => {
+      for (const cleanup of cleanups) await cleanup();
+   });
+
+   async function load(
+      files: Record<string, string>,
+      versionId?: string,
+   ): Promise<Package> {
+      const dir = mkdtempSync(join(tmpdir(), "refused-answers-"));
+      writePackageFiles(dir, files, { manifest: { name: "shop" } });
+      const lake = new DuckDBConnection("lake", join(dir, "lake.duckdb"));
+      await lake.runSQL("CREATE TABLE t AS SELECT 'a' AS k");
+      const config = new MalloyConfig({ connections: {} });
+      config.wrapConnections(() => ({
+         lookupConnection: (name?: string) =>
+            new FixedConnectionMap(
+               new Map([["lake", lake]]),
+               "lake",
+            ).lookupConnection(name),
+      }));
+      const pkg = await Package.create(
+         "env",
+         "shop",
+         dir,
+         config,
+         false,
+         versionId ? { versionId } : {},
+      );
+      cleanups.push(async () => {
+         await pkg.releaseConnections();
+         await lake.close();
+         rmSync(dir, { recursive: true, force: true });
+      });
+      return pkg;
+   }
+
+   /** `live`, or the refusal's source and code. */
+   async function answerOf(pkg: Package, modelPath: string, query: string) {
+      try {
+         await pkg.getModel(modelPath)!.runQuery(unrecordedAudit(), { query });
+         return "live";
+      } catch (error) {
+         if (!(error instanceof SourceRefusedError)) throw error;
+         return [error.sourceName, error.finding.code];
+      }
+   }
+
+   const planned = (pkg: Package) =>
+      Object.values(pkg.getBuildPlan()?.sources ?? {}).map((s) => s.name);
+   const refusals = (pkg: Package) =>
+      (pkg.getPackageMetadata().warnings ?? [])
+         .filter((w) => w.code?.endsWith("-not-built"))
+         .map((w) => [w.reason, w.neverLive]);
+
+   const FLAGS = "##! experimental { persistence composite_sources }\n";
+   const stored = (name: string, fallback: string) =>
+      `#(materialize) name="${name}" freshness.window="1h" freshness.fallback="${fallback}"
+source: s is lake.table('t') -> { group_by: k }
+`;
+
+   it("is the fallback's answer while the plan holds the table, as a published version's does", async () => {
+      const answers = async (fallback: string, versionId?: string) => {
+         const pkg = await load(
+            { "m.malloy": FLAGS + stored("no_such_schema.s", fallback) },
+            versionId,
+         );
+         expect(refusals(pkg)).toEqual([
+            ["container_not_found", fallback === "refuse"],
+         ]);
+         expect(planned(pkg)).toEqual(versionId ? ["s"] : []);
+         return answerOf(pkg, "m.malloy", "run: s -> { group_by: k }");
+      };
+      expect(await answers("refuse", "1.0.0")).toEqual([
+         "s",
+         "load-table-unbuilt",
+      ]);
+      expect(await answers("live", "1.0.0")).toBe("live");
+      expect(await answers("refuse")).toBe("live");
+   });
+
+   it("is its stored base's answer for a rollup the plan does not hold", async () => {
+      const answers = async (fallback: string) => {
+         const pkg = await load({
+            "a.malloy": FLAGS + stored("s", fallback),
+            "b.malloy": `${FLAGS}import "a.malloy"\nsource: x is s extend {}\n`,
+            "c.malloy": `${FLAGS}import "a.malloy"
+import "b.malloy"
+source: y is x extend {
+  #(rollup) grain=[k]
+  measure: n is count()
+}
+`,
+         });
+         expect(refusals(pkg)).toEqual([
+            ["upstream_table_unusable", fallback === "refuse"],
+         ]);
+         expect(planned(pkg)).toEqual(["s"]);
+         return answerOf(
+            pkg,
+            "c.malloy",
+            "run: y -> { group_by: k; aggregate: n }",
+         );
+      };
+      expect(await answers("refuse")).toEqual(["s", "load-table-unbuilt"]);
+      expect(await answers("live")).toBe("live");
+   });
+});

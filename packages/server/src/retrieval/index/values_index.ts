@@ -54,7 +54,11 @@
 
 import type { GivenValue } from "@malloydata/malloy";
 import { readDueAt, type ValueRefresh } from "./value_refresh";
-import { QueryTimeoutError, ServiceUnavailableError } from "../../errors";
+import {
+   QueryTimeoutError,
+   ServiceUnavailableError,
+   SourceRefusedError,
+} from "../../errors";
 import { logger } from "../../logger";
 import type { PackageLookup } from "../../service/server_root/environment_ports";
 import { parseEnvironmentName } from "../../service/core/identity";
@@ -727,7 +731,8 @@ export interface ValueBuildReport {
    /**
     * `#(index)` dimensions whose read was refused for a reason that clears on
     * its own: the server was at its concurrent-query cap, or the read timed
-    * out, or the build's read budget ran out before it. Their values are
+    * out, its source's input is not checked yet, or the build's read budget
+    * ran out before it. Their values are
     * missing from this build, and the engine rebuilds the index after a
     * cool-down that doubles each time (engine_state.ts), reading only these.
     * Any other failed read is in `skipped`, since reading again would fail
@@ -741,7 +746,10 @@ export interface ValueBuildReport {
 function isTransientReadFailure(error: unknown): boolean {
    return (
       error instanceof ServiceUnavailableError ||
-      error instanceof QueryTimeoutError
+      error instanceof QueryTimeoutError ||
+      // Refused only until its version's inputs are checked.
+      (error instanceof SourceRefusedError &&
+         error.finding.code === "load-check-incomplete")
    );
 }
 

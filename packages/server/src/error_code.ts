@@ -55,6 +55,29 @@ export function errorCodeOf(err: unknown): string {
    return "Error";
 }
 
+// One of BigQuery's fixed error reasons: a camel-case word, letters only.
+const BIGQUERY_REASON = /^[a-z][A-Za-z]{0,63}$/;
+
+/**
+ * BigQuery's reason for `err` (`accessDenied`, `bytesBilledLimitExceeded`),
+ * which a log may carry beside {@link errorCodeOf}: that is only the HTTP
+ * status, the same for many failures. A word from BigQuery's own list, so it
+ * quotes no SQL and no value. Undefined for an error that names none.
+ */
+export function bigQueryReasonOf(err: unknown): string | undefined {
+   for (const e of causeChain(err)) {
+      const { errors } = e as Error & { errors?: unknown };
+      if (!Array.isArray(errors)) continue;
+      for (const item of errors) {
+         const reason = (item as { reason?: unknown } | null)?.reason;
+         if (typeof reason === "string" && BIGQUERY_REASON.test(reason)) {
+            return reason;
+         }
+      }
+   }
+   return undefined;
+}
+
 /** The runtime's own errors whose text {@link runtimeErrorTextOf} carries. */
 const RUNTIME_ERROR_NAMES = new Set(["TimeoutError", "AbortError"]);
 

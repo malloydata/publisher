@@ -21,9 +21,12 @@
 
 import { PackageVersionError } from "../errors";
 import type {
+   LastCompile,
    NewVersion,
+   PackageListRecord,
    PackageRecord,
    PromoteRule,
+   ReadOutcome,
    Version,
 } from "../storage/DatabaseInterface";
 
@@ -83,7 +86,129 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
    const findPackageById = (id: string) =>
       [...packages.entries()].find(([, row]) => row.id === id);
 
+   const compiles = new Map<string, LastCompile>();
+   const unread = new Map<string, Date>();
+   const isResult = (
+      compile: LastCompile | ReadOutcome,
+   ): compile is LastCompile =>
+      compile.result === "succeeded" || compile.result === "failed";
+   const failed = new Map<string, PackageListRecord>();
+   const recordFailed = (
+      environmentId: string,
+      name: string,
+      compile: LastCompile | ReadOutcome,
+      location: string | null,
+   ) => {
+      const key = packageKey(environmentId, name);
+      if (packages.has(key)) {
+         if (versionsOf(environmentId, name).length > 0) return;
+         if (isResult(compile)) {
+            compiles.set(key, compile);
+            unread.delete(key);
+         } else unread.set(key, compile.finishedAt);
+         return;
+      }
+      const none = {
+         description: null,
+         location: null,
+         lastCompile: null,
+         lastReadFailureAt: null,
+      };
+      const outcome = isResult(compile)
+         ? { lastCompile: compile }
+         : {
+              lastCompile: failed.get(key)?.package.lastCompile ?? null,
+              lastReadFailureAt: compile.finishedAt,
+           };
+      failed.set(key, {
+         name,
+         versioned: false,
+         latestVersion: null,
+         package: { ...none, location, ...outcome },
+         latest: none,
+         neverPublished: true,
+      });
+   };
+
    return {
+      listPackageEntries: async (
+         environmentId: string,
+      ): Promise<PackageListRecord[]> => [
+         ...[...packages.values()]
+            .filter((row) => row.environmentId === environmentId)
+            .map((row) => {
+               const latest = versions.get(
+                  versionKey(environmentId, row.name, row.latestVersion ?? ""),
+               );
+               return {
+                  name: row.name,
+                  versioned: versionsOf(environmentId, row.name).length > 0,
+                  latestVersion: row.latestVersion ?? null,
+                  package: {
+                     description: row.description ?? null,
+                     location: null,
+                     lastCompile:
+                        compiles.get(packageKey(environmentId, row.name)) ??
+                        null,
+                     lastReadFailureAt:
+                        unread.get(packageKey(environmentId, row.name)) ?? null,
+                  },
+                  latest: {
+                     description: latest?.description ?? null,
+                     location: latest?.sourceLocation ?? null,
+                     lastCompile: null,
+                     lastReadFailureAt: null,
+                  },
+                  neverPublished: false,
+               };
+            }),
+         ...[...failed.entries()]
+            .filter(
+               ([key]) =>
+                  key.startsWith(packageKey(environmentId, "")) &&
+                  !packages.has(key),
+            )
+            .map(([, record]) => record),
+      ],
+      recordVersionCompile: async () => {},
+      recordPackageCompile: async (
+         environmentId: string,
+         name: string,
+         compile: LastCompile | ReadOutcome,
+         facts: { location?: string; description?: string } = {},
+      ) => {
+         const key = packageKey(environmentId, name);
+         if (packages.has(key) && isResult(compile)) {
+            compiles.set(key, compile);
+            unread.delete(key);
+         } else if (packages.has(key)) {
+            unread.set(key, compile.finishedAt);
+         } else if (!isResult(compile) || compile.result === "failed") {
+            recordFailed(environmentId, name, compile, facts.location ?? null);
+         } else {
+            const now = new Date();
+            packages.set(key, {
+               id: `pkg-${++nextId}`,
+               environmentId,
+               name,
+               ...(facts.description ? { description: facts.description } : {}),
+               latestVersion: null,
+               createdAt: now,
+               updatedAt: now,
+               revision: 1,
+            });
+            compiles.set(key, compile);
+         }
+      },
+      recordFailedFirstPublish: async (
+         environmentId: string,
+         name: string,
+         compile: LastCompile | ReadOutcome,
+         location: string | null,
+      ) => recordFailed(environmentId, name, compile, location),
+      deleteFailedFirstPublish: async (environmentId: string, name: string) => {
+         failed.delete(packageKey(environmentId, name));
+      },
       getPackageByName: async (environmentId: string, name: string) => {
          const row = packages.get(packageKey(environmentId, name));
          return row ? { ...row } : null;

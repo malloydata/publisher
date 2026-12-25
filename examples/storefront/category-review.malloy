@@ -26,7 +26,7 @@ Leave the control empty to read the whole catalog. The monthly trend says which
 way revenue is moving.
 |##
 
-# description="Narrow to one product category. Leave empty for all"
+#(doc) Narrow to one product category. Leave empty for all
 # label="Category" control="select" suggest { source="products" dimension="category" }
 given: CATEGORY :: filter<string> is f''
 

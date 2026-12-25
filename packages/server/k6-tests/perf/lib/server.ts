@@ -19,6 +19,7 @@
 import { spawnSync, type Subprocess } from "bun";
 import { existsSync, mkdirSync, writeFileSync } from "fs";
 import path from "path";
+import type { MemoryLimit } from "./memory-limit.ts";
 
 const K6_DIR = path.resolve(import.meta.dir, "..", "..");
 const SERVER_DIR = path.resolve(K6_DIR, "..");
@@ -90,6 +91,10 @@ export function releaseEntry(version: string): string {
    return entry;
 }
 
+/** The server.mjs a server of this kind runs, installing the release first if it must. */
+export const serverEntry = (s: ServerKind): string =>
+   s.kind === "local" ? SERVER_ENTRY : releaseEntry(s.version);
+
 export const serverLabel = (s: ServerKind): string =>
    s.kind === "local" ? "local" : `${s.version}-${s.runtime}`;
 
@@ -103,6 +108,10 @@ export interface StartOptions {
    /** Pass `--init` (a fresh server root publishes the config's packages). */
    init: boolean;
    env: Record<string, string>;
+   /** What runs the local build's server.mjs (default `bun run`). */
+   runtime?: string[];
+   /** Runs it inside a memory limit (lib/memory-limit.ts). */
+   limit?: MemoryLimit;
    /** Give up on PUBLISHER_READY after this long. */
    readyTimeoutMs?: number;
 }
@@ -111,6 +120,8 @@ export interface Server {
    baseUrl: string;
    mcpUrl: string;
    proc: Subprocess;
+   /** Set when `proc` is not the server itself but what runs it in a container. */
+   limit?: MemoryLimit;
    /** Milliseconds from spawn to PUBLISHER_READY. */
    bootMs: number;
    stop(): Promise<void>;
@@ -156,11 +167,15 @@ function command(o: StartOptions): string[] {
       String(o.mcpPort),
       "--host",
       "127.0.0.1",
+      // Its own flag: a PUBLISHER_MCP_HOST in the caller's environment would
+      // otherwise open MCP to the network.
+      "--mcp-host",
+      "127.0.0.1",
       "--no-mcp-config-file-enabled",
       ...(o.init ? ["--init"] : []),
    ];
    if (o.server.kind === "local") {
-      return ["bun", "run", SERVER_ENTRY, ...args];
+      return [...(o.runtime ?? ["bun", "run"]), SERVER_ENTRY, ...args];
    }
    if (o.server.runtime === "bun") {
       return ["bun", "run", releaseEntry(o.server.version), ...args];
@@ -178,7 +193,8 @@ function command(o: StartOptions): string[] {
 }
 
 export async function startServer(o: StartOptions): Promise<Server> {
-   for (const p of [o.port, o.mcpPort]) {
+   const probePort = Number(o.env.M0_PROBE_PORT ?? 0);
+   for (const p of [o.port, o.mcpPort, ...(probePort ? [probePort] : [])]) {
       if (await portInUse(p)) {
          throw new Error(
             `port ${p} is already in use — is a previous perf server still running?`,
@@ -188,9 +204,11 @@ export async function startServer(o: StartOptions): Promise<Server> {
    const baseUrl = `http://127.0.0.1:${o.port}`;
    const log = Bun.file(o.logFile).writer();
    const started = Date.now();
-   const proc = Bun.spawn(command(o), {
+   const env = { NODE_ENV: "production", ...o.env };
+   const wrap = o.limit?.wrap(o.serverRoot, env) ?? [];
+   const proc = Bun.spawn([...wrap, ...command(o)], {
       cwd: o.serverRoot,
-      env: { ...process.env, NODE_ENV: "production", ...o.env },
+      env: { ...process.env, ...env },
       stdout: "pipe",
       stderr: "pipe",
    });
@@ -250,10 +268,12 @@ export async function startServer(o: StartOptions): Promise<Server> {
       await stop();
       throw new Error(`server printed PUBLISHER_INIT_FAILED; see ${o.logFile}`);
    }
+   o.limit?.watch();
    return {
       baseUrl,
       mcpUrl: `http://127.0.0.1:${o.mcpPort}/mcp`,
       proc,
+      limit: o.limit,
       bootMs: readyAt - started,
       stop,
    };
@@ -278,6 +298,8 @@ function alive(pid: number): boolean {
 
 /** Every descendant pid of `pid` (npx → sh → node), deepest last. */
 export function descendants(pid: number): number[] {
+   // The Docker image has no ps; there the server is the spawned process itself.
+   if (!Bun.which("ps")) return [];
    const r = spawnSync(["ps", "-A", "-o", "pid=,ppid="], { stdout: "pipe" });
    const children = new Map<number, number[]>();
    for (const line of r.stdout.toString().split("\n")) {
