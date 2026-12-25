@@ -1395,7 +1395,10 @@ function versionedPublishFields(body: ApiPackage): {
    return {
       manifestLocation: location,
       manifestPreread: preread,
-      contractLocation: requestContractLocation(fields.contractLocation),
+      contractLocation: requestContractLocation(
+         fields.contractLocation,
+         fields.contractHash,
+      ),
       // The version's binding record, with its generation (docs/inputs.md,
       // §3, I16), applied to the copy the placement serves.
       bindingRecord:

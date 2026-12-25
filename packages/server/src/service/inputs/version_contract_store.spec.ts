@@ -888,14 +888,18 @@ describe("a version's input contract, behind a host", () => {
       ).rejects.toBeInstanceOf(BadRequestError);
    });
 
-   describe("a contractLocation that holds no contract answers 400 CONTRACT_UNREADABLE", () => {
+   describe("a contractLocation that holds no contract answers 424 CONTRACT_UNREADABLE", () => {
       const answered = (error: unknown) =>
          internalErrorToHttpError(error as Error, { log: false });
       const expectUnreadable = (error: unknown, message: RegExp) => {
          const answer = answered(error);
-         expect(answer.status).toBe(400);
+         expect(answer.status).toBe(424);
          expect(answer.json.reason).toBe("CONTRACT_UNREADABLE");
          expect(answer.json.message).toMatch(message);
+         // No database error text, nor words that read as one.
+         expect(JSON.stringify(answer.json)).not.toMatch(
+            /does ?n[o']t exist|not found/i,
+         );
       };
 
       it("on a placement (publish)", async () => {
@@ -1014,7 +1018,7 @@ describe("a version's input contract, behind a host", () => {
          });
       });
 
-      it("but not on a location outside where this server reads, which answers 400 CONTRACT_LOCATION_NOT_ALLOWED", async () => {
+      it("but not on a location outside where this server reads, which answers 424 CONTRACT_LOCATION_NOT_ALLOWED", async () => {
          const env = await newEnvironment();
          await publish(env, source("1.0.0"));
          const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
@@ -1027,7 +1031,7 @@ describe("a version's input contract, behind a host", () => {
                (e: unknown) => e,
             );
          const answer = answered(error);
-         expect(answer.status).toBe(400);
+         expect(answer.status).toBe(424);
          expect(answer.json.reason).toBe("CONTRACT_LOCATION_NOT_ALLOWED");
       });
    });
@@ -1761,7 +1765,7 @@ describe("a contract this release cannot fully decode", () => {
       expect(String(findings[0].detail?.reason)).toContain("formatVersion");
    });
 
-   it("refuses a placement naming JSON that is not a contract, or a build manifest, with 400 CONTRACT_UNREADABLE", async () => {
+   it("refuses a placement naming JSON that is not a contract, or a build manifest, with 424 CONTRACT_UNREADABLE", async () => {
       const env = await newEnvironment();
       for (const [name, body] of [
          ["empty.json", {}],
@@ -1777,7 +1781,7 @@ describe("a contract this release cannot fully decode", () => {
          const answer = internalErrorToHttpError(error as Error, {
             log: false,
          });
-         expect(answer.status).toBe(400);
+         expect(answer.status).toBe(424);
          expect(answer.json.reason).toBe("CONTRACT_UNREADABLE");
       }
    });
@@ -1801,7 +1805,7 @@ describe("a contract this release cannot fully decode", () => {
          (e: unknown) => e,
       );
       const answer = internalErrorToHttpError(error as Error, { log: false });
-      expect(answer.status).toBe(400);
+      expect(answer.status).toBe(424);
       expect(answer.json.reason).toBe("CONTRACT_UNREADABLE");
       expect(String(answer.json.message)).toContain("payload");
    });

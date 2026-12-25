@@ -399,7 +399,7 @@ source: listed is made.sql("SELECT 1 AS id")
       expect(await kept(pkg, "listed", "id")).toEqual([1]);
    });
 
-   it("holds a view of a Parquet file's nanosecond times, and stops a build for the release's change alone", async () => {
+   it("holds a view of a Parquet file's nanosecond times, and stops a build for the release's change as for any other", async () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "setup-view-"));
       temps.push({
          cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
@@ -464,7 +464,7 @@ CREATE OR REPLACE TABLE plain AS SELECT 1 AS id`,
       expect(await kept(pkg, "plain", "id")).toEqual([1]);
       expect(["timed", "drifted", "plain"].map(build)).toEqual([
          "load-type-field-mismatch",
-         undefined,
+         "load-type-field-mismatch",
          undefined,
       ]);
    });
