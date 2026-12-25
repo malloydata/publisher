@@ -148,17 +148,63 @@ describe("InputObservations", () => {
       expect(seen()).toMatchObject({
          checkedAt: at(2),
          lastAttempt: at(3),
-         columns: ID,
+         columns: [{ ...malloy[0], ...ID[0] }],
          unfinished: expect.any(String),
       });
+      expect(seen()?.changedAt).toBeUndefined();
       await record(4, GONE);
       await record(5, { columns: malloy });
       expect(seen()).toMatchObject({ columns: malloy, changedAt: at(5) });
    });
 
+   it("shows by Malloy's types a change after the login lost the catalog", async () => {
+      const input: InputContract = {
+         connectionName: "db",
+         handle: "orders",
+         kind: "table",
+         origin: "inferred",
+         columns: [
+            { ...ID[0], type: "number", numberKind: "integer" },
+            { ...TWO[0], type: "date" },
+         ],
+         schema: { dialect: "duckdb" },
+      };
+      const now = { identity: "a", dialect: "duckdb", readerVersion: 1 };
+      const id = { name: "id", type: "number", numberKind: "integer" } as const;
+      const day = { name: "at", type: "date" };
+      await record(1, { columns: TWO });
+      await record(2, { columns: [id, day] });
+      expect(judge(input, seen(), now).state).toBe("bound");
+      await record(3, { columns: [{ name: "id", type: "string" }] });
+      await restart();
+      expect(seen()?.changedAt).toEqual(at(3));
+      expect(judge(input, seen(), now)).toEqual({
+         state: "broken",
+         finding: {
+            kind: "columns",
+            columns: [
+               { name: "id", expected: "integer", found: "string" },
+               { name: "at", expected: "DATE" },
+            ],
+         },
+      });
+      // And what the database itself said last still counts.
+      await record(4, { columns: [{ name: "id", nativeType: "DATE" }] });
+      await record(5, { columns: [id, day] });
+      expect(judge(input, seen(), now)).toMatchObject({
+         finding: { columns: [{ expected: "INTEGER", found: "DATE" }] },
+      });
+   });
+
    it("does not lose to its catalog a table that no catalog listed", async () => {
-      const byCatalog: Reading = { gone: true, byCatalogOnly: true };
+      const byCatalog: Reading = {
+         gone: true,
+         byCatalogOnly: { malloyAnswered: false },
+      };
       const malloy = [{ name: "id", type: "number" }];
+      await record(0, byCatalog);
+      expect(seen()).toMatchObject({ unfinished: expect.any(String) });
+      expect(seen()?.checkedAt).toBeUndefined();
       await record(1, { columns: malloy });
       await record(2, byCatalog);
       expect(seen()).toMatchObject({
@@ -175,6 +221,14 @@ describe("InputObservations", () => {
       await record(5, { columns: ID });
       await record(6, byCatalog);
       expect(seen()?.checkedAt).toEqual(at(6));
+      expect(seen()?.columns).toBeUndefined();
+      await record(7, byCatalog);
+      expect(seen()?.checkedAt).toEqual(at(7));
+   });
+
+   it("believes the catalog at first when Malloy's read was refused too", async () => {
+      await record(1, { gone: true, byCatalogOnly: { malloyAnswered: true } });
+      expect(seen()?.checkedAt).toEqual(at(1));
       expect(seen()?.columns).toBeUndefined();
    });
 

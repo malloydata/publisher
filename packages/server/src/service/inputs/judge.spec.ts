@@ -206,17 +206,23 @@ describe("judge", () => {
    });
 
    it("takes no other sample of a Snowflake VARIANT for a change", () => {
-      const state = (want: string, type: string, dialect: string) =>
+      const state = (
+         want: string,
+         type: string,
+         dialect: string,
+         nativeType: string | undefined = "VARIANT",
+      ) =>
          judge(
             {
-               ...inputOf({ name: "v", type: want, nativeType: "VARIANT" }),
+               ...inputOf({ name: "v", type: want, nativeType }),
                schema: { dialect },
             },
             { ...seen({}), columns: [{ name: "v", type }] },
             { ...NOW, dialect },
          ).state;
       expect(state("record", "sql native", "snowflake")).toBe("bound");
-      expect(state("string", "date", "snowflake")).toBe("broken");
+      expect(state("string", "date", "snowflake")).toBe("bound");
+      expect(state("string", "date", "snowflake", "VARCHAR")).toBe("broken");
       expect(state("record", "sql native", "duckdb")).toBe("broken");
    });
 

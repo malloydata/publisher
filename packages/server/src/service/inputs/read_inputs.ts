@@ -148,9 +148,14 @@ export function nativeTypes(
                   throw new Error("The table's schema was not read in time.");
                },
             );
-            return schemas.table
-               ? { columns: malloyColumns(schemas.table) }
-               : failedReading(errors.table ?? "no schema", "table");
+            if (schemas.table) {
+               return { columns: malloyColumns(schemas.table) };
+            }
+            const why = errors.table ?? "no schema";
+            const failed = failedReading(why, "table");
+            return "notFinished" in failed && !isForNow(why)
+               ? { ...failed, answered: true }
+               : failed;
          } catch (error) {
             return { notFinished: redactSecrets(messageOf(error)) };
          }
@@ -239,11 +244,18 @@ export type Reading =
    | {
         gone: true;
         detail?: string;
-        /** Only its catalog says so, and Malloy's own read gave no answer. */
-        byCatalogOnly?: true;
+        /**
+         * Only its catalog says so. `malloyAnswered`: Malloy's own read failed
+         * by an answer of the database, and not for want of one.
+         */
+        byCatalogOnly?: { malloyAnswered: boolean };
      }
    /** Nothing is known of it this time; the next read may tell. */
-   | { notFinished: string }
+   | {
+        notFinished: string;
+        /** The database did answer, with an error that will not pass by itself. */
+        answered?: true;
+     }
    /** A `.sql()` text whose database can describe none: never read again. */
    | { notRechecked: true };
 
@@ -303,7 +315,10 @@ async function readOnce(
       // Malloy reads it all the same.
       const { unlisted: why, detail } = readings[i] as Unlisted;
       if (why === "not_found" && "notFinished" in read) {
-         out[i] = { gone: true, byCatalogOnly: true };
+         out[i] = {
+            gone: true,
+            byCatalogOnly: { malloyAnswered: read.answered === true },
+         };
       } else if (why === "not_found" && "columns" in read) {
          out[i] = { ...read, notInCatalog: true };
       } else if (detail !== undefined && "columns" in read) {
@@ -350,10 +365,11 @@ function outputReading(read: OutputTypes): Reading {
       : failedReading(read.failed, "sql");
 }
 
+const isForNow = (why: string): boolean =>
+   databaseBusyMarker(why) !== undefined || isTransientDatabaseMessage(why);
+
 function failedReading(why: string, kind: InputName["kind"]): Reading {
-   const forNow =
-      databaseBusyMarker(why) !== undefined || isTransientDatabaseMessage(why);
-   return !forNow && isGone(why, kind)
+   return !isForNow(why) && isGone(why, kind)
       ? { gone: true, detail: redactSecrets(why) }
       : { notFinished: redactSecrets(why) };
 }

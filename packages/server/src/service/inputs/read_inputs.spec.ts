@@ -87,7 +87,10 @@ describe("readInputs", () => {
          });
          return (await readInputs(types, [ORDERS], 0))[0];
       };
-      const gone = { gone: true, byCatalogOnly: true } as const;
+      const gone: Reading = {
+         gone: true,
+         byCatalogOnly: { malloyAnswered: false },
+      };
       expect(await read({ unread: "not_found" })).toEqual(gone);
       expect(await read({ columns: COLUMNS })).toEqual({ columns: COLUMNS });
       expect(await read({ unread: "timed_out" })).toEqual({
@@ -135,10 +138,15 @@ describe("readInputs", () => {
          ...columns,
          notInCatalog: true,
       });
-      expect(await read({ unread: "not_found" }, late)).toEqual({
-         gone: true,
-         byCatalogOnly: true,
-      });
+      for (const [schema, malloyAnswered] of [
+         [late, false],
+         [{ notFinished: "no", answered: true }, true],
+      ] as [Reading, boolean][]) {
+         expect(await read({ unread: "not_found" }, schema)).toEqual({
+            gone: true,
+            byCatalogOnly: { malloyAnswered },
+         });
+      }
       const refused = { ...failed("no"), refused: true } as Tables;
       expect(await read(refused, columns)).toEqual({
          ...columns,
@@ -324,7 +332,7 @@ describe("nativeTypes", () => {
       ).toEqual([
          { columns: [{ name: "ID", type: "string" }] },
          { notFinished: expect.stringContaining("can start a warehouse") },
-         { gone: true, byCatalogOnly: true },
+         { gone: true, byCatalogOnly: { malloyAnswered: false } },
       ]);
       expect(read).toEqual(["waited"]);
    });
@@ -412,7 +420,7 @@ describe("nativeTypes", () => {
       const types = nativeTypes(async () => bigquery, describeOutputTypes);
       const input = { ...ORDERS, connectionName: "bq", asked: "p.d.t" };
       expect(await readInputs(types, [input], 0)).toEqual([
-         { notFinished: table },
+         { notFinished: table, answered: true },
       ]);
       table = "Not found: Table p:d.t";
       expect(await readInputs(types, [input], 0)).toEqual([

@@ -27,7 +27,7 @@ import type {
 import { redactSecrets } from "../../redaction";
 import { inputKey } from "../address/input_key";
 import { PACKAGE_SANDBOX_CONNECTION } from "../connections/connection_config";
-import { canonicalJson } from "../address/digest";
+import { columnNamed } from "../materialization/domain/column_diff";
 import type { ConnectionIdentity } from "../address/connection_identity";
 import type { Observation, ObservedColumn } from "./judge";
 import type { InputName, Reading } from "./read_inputs";
@@ -155,10 +155,8 @@ function after(
    if (
       "gone" in reading &&
       reading.byCatalogOnly &&
-      last?.columns &&
-      !allNative(last.columns)
+      !believed(last, reading.byCatalogOnly)
    ) {
-      // The table was read though no catalog listed it, so that says nothing.
       return {
          ...last,
          ...attempt,
@@ -166,52 +164,86 @@ function after(
             "the database's catalog does not list the table, and its schema was not read",
       };
    }
-   const columns = "columns" in reading ? sorted(reading.columns) : undefined;
-   if (
-      last?.columns &&
-      columns &&
-      allNative(last.columns) &&
-      !allNative(columns) &&
-      // Of a table that the catalog no longer lists, what it said is past.
-      !("notInCatalog" in reading)
-   ) {
-      // It says less than what is kept, and would hide a change that only the
-      // database's own types show.
-      return {
-         ...last,
-         ...attempt,
-         unfinished: "only Malloy's types were read",
-      };
-   }
+   let columns = "columns" in reading ? sorted(reading.columns) : undefined;
+   // Of a table that the catalog no longer lists, what it said is past.
+   const keepsNative =
+      columns !== undefined &&
+      last?.columns?.some(isNative) === true &&
+      !columns.every(isNative) &&
+      !("notInCatalog" in reading);
+   if (columns && keepsNative) columns = withNative(columns, last.columns!);
    const changed =
-      last?.checkedAt !== undefined &&
-      // The database's own types in place of Malloy's are no change.
-      (!last.columns ||
-         !columns ||
-         allNative(last.columns) === allNative(columns)) &&
-      canonicalJson(last.columns) !== canonicalJson(columns);
+      last?.checkedAt !== undefined && !sameColumns(last.columns, columns);
    const changedAt = changed ? startedAt : last?.changedAt;
    return {
       ...attempt,
-      checkedAt: startedAt,
+      // Without the native types, which show more, no check has finished.
+      ...(keepsNative
+         ? {
+              checkedAt: last?.checkedAt,
+              unfinished: "only Malloy's types were read",
+           }
+         : { checkedAt: startedAt }),
       ...(columns ? { columns } : {}),
       ...(changedAt ? { changedAt } : {}),
    };
 }
 
-const allNative = (columns: readonly ObservedColumn[]): boolean =>
-   columns.every((c) => c.nativeType !== undefined);
+/**
+ * Whether a table is gone by its catalog's word alone: when the catalog did
+ * list it, or it was gone already. With no check before, when Malloy's read
+ * found nothing either: else its input would wait for ever. One that only
+ * Malloy read stays as it was until Malloy's read ends, so a query of a dropped
+ * one gets the database's own error.
+ */
+function believed(
+   last: Kept | undefined,
+   { malloyAnswered }: { malloyAnswered: boolean },
+): boolean {
+   if (last?.checkedAt === undefined) return malloyAnswered;
+   return last.columns === undefined || last.columns.some(isNative);
+}
 
-/** By name, since a catalog may list columns in any order; and nothing but the name and the type. */
+const isNative = (c: ObservedColumn): boolean => c.nativeType !== undefined;
+
+/** `columns` as Malloy reads them now, with the last native type of each in `kept`. */
+const withNative = (
+   columns: readonly ObservedColumn[],
+   kept: readonly ObservedColumn[],
+): ObservedColumn[] =>
+   columns.map((c) => {
+      const nativeType = columnNamed(kept, c.name)?.nativeType;
+      return nativeType === undefined ? c : { ...c, nativeType };
+   });
+
+/** Whether two readings agree in every kind of type that both have. */
+function sameColumns(
+   a: readonly ObservedColumn[] | undefined,
+   b: readonly ObservedColumn[] | undefined,
+): boolean {
+   if (!a || !b) return a === b;
+   const same = (x: string | undefined, y: string | undefined) =>
+      x === undefined || y === undefined || x === y;
+   return (
+      a.length === b.length &&
+      a.every(
+         (c, i) =>
+            c.name === b[i].name &&
+            same(c.nativeType, b[i].nativeType) &&
+            same(c.type, b[i].type) &&
+            same(c.numberKind, b[i].numberKind),
+      )
+   );
+}
+
+/** By name, since a catalog may list columns in any order; and nothing but the name and the types. */
 const sorted = (columns: readonly ObservedColumn[]): ObservedColumn[] =>
    columns
-      .map((c): ObservedColumn => {
-         const { name } = c;
-         if (c.nativeType !== undefined)
-            return { name, nativeType: c.nativeType };
-         const { type, numberKind } = c;
-         return { name, type, ...(numberKind ? { numberKind } : {}) };
-      })
+      .map(({ name, nativeType, type, numberKind }) =>
+         nativeType !== undefined
+            ? { name, nativeType }
+            : { name, type, ...(numberKind ? { numberKind } : {}) },
+      )
       .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 
 const holdsCredential = (text: string): boolean =>
