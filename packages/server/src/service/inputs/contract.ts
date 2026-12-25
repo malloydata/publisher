@@ -83,6 +83,12 @@ export interface ContractColumn {
    numberKind?: NumberKind;
    /** The warehouse's own type (`DECIMAL(18,2)`, `BIGINT`), when it was read. */
    nativeType?: string;
+   /**
+    * The warehouse's own type where its text does not read as a type name:
+    * compared as text only. The compiler is given only types that Publisher can
+    * name.
+    */
+   nativeText?: string;
 }
 
 /** One input's contract. */
@@ -184,7 +190,7 @@ export function contractColumnOf(
  * `nativeType` as DuckDB 1.x named it, which is how the captured schema has
  * it, so an earlier release reads the contract too.
  */
-function asDuckdb1Named(
+export function asDuckdb1Named(
    nativeType: string | undefined,
    handle: string,
 ): string | undefined {

@@ -33,7 +33,7 @@ What it does not do:
 
 ## Interface
 
-**Public files:** `binding_check.ts`, `check_file.ts`, `check_state.ts`,
+**Public files:** `binding_check.ts`, `capture.ts`, `check_file.ts`, `check_state.ts`,
 `contract.ts`, `contract_config.ts`, `duckdb_contract_types.ts`,
 `duckdb_release_reads.ts`, `schema_reader.ts`, `schema_source.ts` and `uncached_schema_read.ts`.
 
@@ -81,6 +81,11 @@ The other outside imports below are ratchet entries in
   may type otherwise than the one the contract was captured on: held until a
   check reads them, and never built from while refused. Used by
   `package/package.ts`.
+- [`capture.ts`](./capture.ts): `Capture`, what a version's compiles read,
+  recorded as they read it: every compile is answered from the stored form, and
+  `finish` gives the inputs with their watched columns
+  ([`watched_columns.ts`](./watched_columns.ts)) and what is missing. Nothing
+  captures with it yet; `extracts/` supplies its types of a `.sql()` output.
 - [`schema_source.ts`](./schema_source.ts): `SchemaSource`, what a compiler
   is given: it answers schemas and cannot run SQL. Its maker says what a read
   it does not hold gets (`OnMiss`): an error, or a read that is recorded.

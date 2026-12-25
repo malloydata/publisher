@@ -26,6 +26,7 @@
 
 import { inMetadataLane } from "../sessions/scope";
 import type { Connection } from "@malloydata/malloy";
+import type { OutputTypes } from "../inputs/capture";
 import type { ExtractDescribeColumn } from "../model/ir/extract_query_shape";
 import { connectionTypeOf } from "../connections/connection_type";
 import { sessionBrokerRefusal } from "../../errors";
@@ -154,6 +155,42 @@ export function describerRelayTable(): RelayTable {
       templates: Object.assign({}, ...describers.map((d) => d.templates ?? {})),
       comparisons: [...new Set(describers.flatMap((d) => d.comparisons ?? []))],
    };
+}
+
+/**
+ * The columns of `sql` as `connection`'s database types them, in its own
+ * words, by the describe its extracts use, which runs nothing. `unsupported`:
+ * the database has none, or it is behind a proxy, which describes only an
+ * extract. `failed`: it did not answer this time.
+ */
+export async function describeOutputTypes(
+   connection: Connection,
+   sql: string,
+   timeoutMs = DEFAULT_DESCRIBE_TIMEOUT_MS,
+): Promise<OutputTypes> {
+   const dialect = connection.dialectName;
+   if (
+      proxyConfigOf(connection) ||
+      !Object.hasOwn(ORIGIN_DESCRIBERS, dialect)
+   ) {
+      return { unsupported: true };
+   }
+   try {
+      const columns = await ORIGIN_DESCRIBERS[dialect].describe(
+         connection,
+         sql,
+         new Map(),
+         new DescribeDeadline(timeoutMs),
+      );
+      return {
+         columns: columns.map(({ name, type }) => ({
+            name,
+            nativeType: type.origin,
+         })),
+      };
+   } catch (err) {
+      return { failed: err instanceof Error ? err.message : String(err) };
+   }
 }
 
 /** The contract's `why` of `extract-origin-unsupported` for MotherDuck. */
