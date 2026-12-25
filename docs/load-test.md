@@ -336,6 +336,32 @@ regression profile: all three scenarios at `default`) and its `soak` job (an hou
 off on the schedule until the repository variables `NIGHTLY_LOAD_TEST` and `NIGHTLY_SOAK` are
 `'true'`; turning them on changes no file. `load-test.yml` runs on Credible's on-demand runners only.
 
+## Cold loads, starts and compiles
+
+The scripts in [`perf/storage/`](../packages/server/k6-tests/perf/storage/) compare one server with
+another on one machine: a published image (`--server image:0.30.0`), a published npm release
+(`npm:0.30.0`) or a built checkout (`dir:/path/to/packages/server`). Each needs `--home` (where it
+keeps what it prepares) and `--out` (its results: one file for each finished run, so a stopped script
+goes on where it was). The head of each file lists its options.
+
+| Script            | What it measures                                                                                                                                                           |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `start.ts`        | A start, over a kept disk and an empty one: time to ready, and until every version has answered.                                                                           |
+| `cold.ts`         | The first query on a version that is not in memory, while others serve steady traffic.                                                                                     |
+| `whole.ts`        | One load on a quiet server: CPU, first answer, the longest time the main thread answered nothing, memory. `--hold` is `small` (10 versions), `main` (50) or `large` (200). |
+| `phases.ts`       | Each event in a server's life (a restart, a publish, a bind, a connection edit) against the steady state beside it, its busiest ten seconds included.                      |
+| `recompile.ts`    | One version's compile, by part.                                                                                                                                            |
+| `report.ts`       | The tables that set two servers' results side by side.                                                                                                                     |
+| `compile-goal.ts` | Whether the server compiles models while it serves; below.                                                                                                                 |
+
+**Compiles while serving.** A server that is ready should compile a model only for a reason it can
+name, and never one it compiled before. `publisher_model_compiles_total` counts compiles by reason
+([configuration.md](configuration.md#package-load-metrics)). `compile-goal.ts` takes a server through a
+start, a publish, first queries, two builds with their binds, a connection edit and a restart, and
+exits 1 when a step compiled for a reason it may not have. The spec
+`tests/integration/compiles/compile_goal.integration.spec.ts` runs the same steps in CI and holds the
+server to its list of what still compiles.
+
 ## Not measured yet
 
 - **Catalog statements on the DuckDB store**, the default. The count needs the Postgres store; on

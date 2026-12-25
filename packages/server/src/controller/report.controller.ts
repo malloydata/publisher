@@ -26,6 +26,7 @@ import {
    type ReportWriteReason,
 } from "../service/reports/report_metrics";
 import { assertSafeRelativeModelPath } from "../path_safety";
+import { withCompileReason } from "../model_compiles";
 import {
    carriesArtifactTag,
    readReportTagOfText,
@@ -216,12 +217,14 @@ export class ReportController {
       const layout: ReportLayout =
          tag?.status === "report" ? tag.layout : "grid";
       try {
-         const result = await this.writeReportSource(
-            environmentName,
-            packageName,
-            modelPath,
-            body,
-            versionId,
+         const result = await withCompileReason("edit", () =>
+            this.writeReportSource(
+               environmentName,
+               packageName,
+               modelPath,
+               body,
+               versionId,
+            ),
          );
          recordReportWrite(
             result.created ? "created" : "replaced",

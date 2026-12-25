@@ -148,6 +148,7 @@ import type { AppServices } from "../routes/app_services";
 import { externalEnv, type Settings } from "../settings";
 import { initFailedLine } from "../redaction";
 import { acceptBundledExperimentalDialects } from "../service/model/experimental_dialects";
+import { countModelCompiles, exportCompileCounts } from "../model_compiles";
 
 /** What each `role` runs, in the words the startup log uses. */
 const PROCESS_ROLE_SUMMARY: Record<"serve" | "build" | "admin", string> = {
@@ -283,11 +284,13 @@ function dataAppRuntimePath(here: string): string {
  * publishes, and for the query-metadata mode every query and build); and,
  * before any compile on this thread, accept the bundled experimental
  * dialects, without which a package load on the main thread would refuse a
- * SQL Server model.
+ * SQL Server model, and start counting model compiles.
  */
 export function prepareBoot(): void {
    getQueryMetadataMode();
    acceptBundledExperimentalDialects();
+   countModelCompiles();
+   exportCompileCounts();
 }
 
 /**

@@ -149,8 +149,11 @@ import type { PackageWorkflowsWire } from "../../skills/package_workflows";
  * returns what each input is bound to (`LoadInputsResult.reads`), and
  * `LoadInputsRequest.unchecked` and `checkFile` and
  * `LoadInputsResult.checked` are gone.
+ *
+ * 25: the worker sends a {@link WorkerModelCompiledMessage} for each model it
+ * compiles.
  */
-export const PACKAGE_LOAD_PROTOCOL_VERSION = 24;
+export const PACKAGE_LOAD_PROTOCOL_VERSION = 25;
 
 /**
  * What a load does about a published version's input contracts
@@ -652,6 +655,15 @@ export interface WorkerPlanFindingsMessage {
 }
 
 /**
+ * One model compile of the job, sent as it starts, so a job that fails or
+ * times out has counted those it made (`model_compiles.ts`).
+ */
+export interface WorkerModelCompiledMessage {
+   type: "model-compiled";
+   jobId: string;
+}
+
+/**
  * An unhandled promise rejection caught in the worker, reported so the main
  * thread logs it and counts it in `publisher_unhandled_rejection_total`. The
  * worker's own logger has no job context in a rejection listener (Bun's
@@ -978,5 +990,6 @@ export type WorkerToMainMessage =
    | ReadUrlRequest
    | WorkerLogMessage
    | WorkerPlanFindingsMessage
+   | WorkerModelCompiledMessage
    | WorkerUnhandledRejectionMessage
    | ReadyMessage;

@@ -184,6 +184,7 @@ import type {
    WorkerBuildPlan,
    WorkerLogMessage,
    WorkerPlanFindingsMessage,
+   WorkerModelCompiledMessage,
    WorkerUnhandledRejectionMessage,
    WorkflowsRead,
 } from "./protocol";
@@ -231,6 +232,7 @@ import {
    modelAnnotationFactsOf,
 } from "../../core/annotations/annotation_facts";
 import { sha256Hex } from "../../address/digest";
+import { countModelCompiles } from "../../../model_compiles";
 
 if (!parentPort) {
    throw new Error(
@@ -342,6 +344,17 @@ interface JobContext {
 
 /** The running job, carried across awaits so jobs' logs never mix. */
 const jobContext = new AsyncLocalStorage<JobContext>();
+
+// Counted on the main thread, which knows why the job was sent.
+countModelCompiles(() => {
+   const job = jobContext.getStore();
+   if (!job) return;
+   const msg: WorkerModelCompiledMessage = {
+      type: "model-compiled",
+      jobId: job.jobId,
+   };
+   port.postMessage(msg);
+});
 
 // OpenTelemetry log export exists only on the main thread, so a job's log
 // entries are intercepted at `write` (where every call arrives as winston's
