@@ -92,7 +92,7 @@ describe("an extract over a chain of definitions on a stored source", () => {
          await destination.runSQL(sql);
       }
       await origin.runSQL(
-         "CREATE TABLE main.src AS SELECT * FROM (VALUES (1, 'A'), (2, 'A'), (3, 'B'), (4, 'C')) AS t(id, category)",
+         "CREATE TABLE main.src AS SELECT * FROM (VALUES (1, 'A', 0), (2, 'A', 0), (3, 'B', 0), (4, 'C', 0)) AS t(id, category, spare)",
       );
       // What the build stores of `s`: the rows and the values of its default.
       await origin.runSQL(
@@ -106,21 +106,26 @@ describe("an extract over a chain of definitions on a stored source", () => {
 
    for (const over of ["a query", "a table"] as const) {
       it(`is refused, or right: over ${over}`, async () => {
-         const { chains, files } = argumentChains(RAW[over], 0);
+         const { chains, files } = argumentChains(RAW[over], 2);
          const extracts: { name: string; file: string; other: boolean }[] = [];
          const text: Record<string, string> = { ...files };
+         let calls = 0;
          for (const c of chains) {
             const file = chainFile(c.file);
             const fields = (at: string) =>
                `{ group_by: id, k is ${at}${c.path}id, x is ${at}${c.path}is_cat }`;
             for (const { call, other } of callsOf(c)) {
-               for (const query of [
+               const queries = [
                   `${call} -> ${fields("")}`,
                   `${call} extend { dimension: z is 1 } -> ${fields("")}`,
                   `raw extend { join_one: r is ${call} on r.id = id } -> ${fields("r.")}`,
                   `raw extend { join_one: r is ${call} extend { dimension: z is 1 } on r.id = id } -> ${fields("r.")}`,
                   undefined,
-               ]) {
+               ];
+               // Every form over one definition; over more, one in turn.
+               const some =
+                  c.depth > 1 ? [calls++ % queries.length] : [0, 1, 2, 3, 4];
+               for (const query of some.map((i) => queries[i])) {
                   const name = `e${extracts.length}`;
                   if (query === undefined) {
                      text[file] +=

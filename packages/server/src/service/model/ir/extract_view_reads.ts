@@ -5,6 +5,7 @@ import type { ModelDef } from "@malloydata/malloy";
 import { parseSourceID } from "../../core/source_identity";
 import { queriesRun, type PreparedQueryView } from "./prepared_query";
 import {
+   mayExtendTable,
    modelSources,
    nextSourceInChain,
    ownArgumentsOtherThanDefaults,
@@ -315,10 +316,13 @@ export function viewReadsOf(
  * its default (`s(cat is 'B')`), itself, through an extension or in a join
  * it uses, with the parameters bound so. `within` names the query-shaped
  * sources the read is inside, extensions of one by it too: a stored table of
- * one of those answers in that read's place. The compiler records no base for
- * an extension of a table-backed source written in the query
- * (`s(cat is 'B') extend { … } -> { … }`), so an argument of a table's read is held
- * against every source it may belong to.
+ * one of those answers in that read's place.
+ *
+ * A read carries the value its SQL has for each parameter, or its query does
+ * not compile: its arguments, and the defaults of the parameters it declares,
+ * which a source it is built on reads by name. Which source declares the
+ * parameter is read from the chain and, since that is no proof for a table
+ * ({@link mayExtendTable}), from every source over the same table.
  */
 export function argumentReadsOf(
    view: PreparedQueryView,
@@ -341,11 +345,11 @@ export function argumentReadsOf(
    return queriesRun(view, modelDef, new Set()).flatMap((query) =>
       query.reads.flatMap(({ source, arguments: calls }) => {
          const found: ReturnType<typeof argumentReadsOf> = [];
-         const boundOn = (def: unknown, params = parametersOf(def)) => {
+         const boundOn = (def: unknown) => {
             const name = nameOf((def as Json).sourceID);
-            const bound = calls
-               .flatMap((args) => ownArgumentsOtherThanDefaults(args, def))
-               .filter((p) => p in params);
+            const bound = [...calls, parametersOf(source)].flatMap((args) =>
+               ownArgumentsOtherThanDefaults(args, def),
+            );
             if (name !== undefined && bound.length > 0) {
                found.push({
                   source: name,
@@ -355,46 +359,21 @@ export function argumentReadsOf(
             }
          };
          const chain = new Set<unknown>();
-         const owned: Record<string, unknown> = {};
          for (
             let def: unknown = source;
             def && !chain.has(def);
             def = nextSourceInChain(def, modelDef)
          ) {
             chain.add(def);
-            const id = (def as Json).sourceID;
             // A read's own copy of a source has its call's arguments.
+            const id = (def as Json).sourceID;
             const own = id && declared.find((d) => d.sourceID === id);
-            if (!own) continue;
-            chain.add(own);
-            Object.assign(owned, parametersOf(own));
-            boundOn(own);
+            if (own) chain.add(own);
          }
-         // Only an extension of a table has a base the chain may not show, and
-         // a source on it may declare a parameter of the same name.
-         const exempt = (source as Json).type === "table" ? {} : owned;
          for (const def of declared) {
-            if (chain.has(def) || readsAnotherTable(def, source)) continue;
-            boundOn(
-               def,
-               Object.fromEntries(
-                  Object.entries(parametersOf(def)).filter(
-                     ([p]) => !(p in exempt),
-                  ),
-               ),
-            );
+            if (chain.has(def) || mayExtendTable(source, def)) boundOn(def);
          }
          return found;
       }),
-   );
-}
-
-/** Whether two sources read two tables, so neither is built on the other. */
-function readsAnotherTable(a: object, b: object): boolean {
-   const [x, y] = [a, b] as Json[];
-   return (
-      x.type === "table" &&
-      y.type === "table" &&
-      (x.connection !== y.connection || x.tablePath !== y.tablePath)
    );
 }

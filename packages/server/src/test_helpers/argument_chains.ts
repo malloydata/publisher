@@ -2,14 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Every chain of up to four definitions over a stored source with a parameter
- * default (an extension, a rename, a join, an import, a passed-on parameter),
- * each with no argument, the default and another one (#3195).
+ * Chains of up to four definitions over a stored source with a parameter
+ * default (#3195). Each definition is one of the ways to build a source on
+ * another: an extension, a rename, a field dropped, kept or hidden, a join, an
+ * import, a query's rows, a parameter passed on, and a parameter of the same
+ * name, passed on or not; each with no argument, the default and another one.
  */
 
-/** Every chain this long or shorter is made longer, and one in {@link EVERY} past it. */
-const WHOLE = 2;
-const EVERY = 9;
 const DEPTH = 4;
 
 interface Chained {
@@ -21,7 +20,11 @@ interface Chained {
    /** Which file declares it: each import hop starts the next. */
    file: number;
    joined: boolean;
-   /** Whether a definition of the chain passes an argument other than the default. */
+   /** How many definitions it is over the stored source. */
+   depth: number;
+   /** Whether it still has the field an `except:` can drop. */
+   spare: boolean;
+   /** Whether a definition of the chain passes, or may pass, an argument other than the default. */
    other: boolean;
 }
 
@@ -36,12 +39,16 @@ export const callsOf = (of: Chained): { call: string; other: boolean }[] =>
         ];
 
 export const chainFile = (file: number) => `m${file}.malloy`;
-const HEAD = "##! experimental.parameters\n";
+const HEAD = "##! experimental { parameters access_modifiers }\n";
 
-/** The chains over `s`, whose rows `raw` holds, and the files that declare them. */
+/**
+ * The chains over `s`, whose rows `raw` holds (`id`, `category`, `spare`), and
+ * the files that declare them: every one of a single definition, and those over
+ * `perLevel` of each length.
+ */
 export function argumentChains(
    raw: string,
-   whole = WHOLE,
+   perLevel: number,
 ): {
    chains: Chained[];
    files: Record<string, string>;
@@ -57,6 +64,7 @@ export function argumentChains(
          const next = {
             ...of,
             param: undefined,
+            depth: of.depth + 1,
             ...over,
             name: `c${minted++}`,
          };
@@ -72,16 +80,81 @@ export function argumentChains(
          add(
             (n) =>
                `source: ${n} is raw extend { join_one: j is ${call} on j.id = id }`,
-            { path: `j.${of.path}`, joined: true, other },
+            { path: `j.${of.path}`, joined: true, spare: true, other },
          );
          add((n) => `source: ${n} is ${call}`, { file: of.file + 1, other });
          imported[of.file + 1].add(of.name);
+         if (!of.spare) continue;
+         add((n) => `source: ${n} is ${call} extend { except: spare }`, {
+            spare: false,
+            other,
+         });
+         add(
+            (n) =>
+               `source: ${n} is ${call} include { public: *; private: spare }`,
+            {
+               spare: false,
+               other,
+            },
+         );
+         if (!of.joined) {
+            for (const params of ["", "(cat::string is 'B')"]) {
+               add(
+                  (n) =>
+                     `source: ${n}${params} is ${call} -> { group_by: id, category, is_cat, spare }`,
+                  {
+                     param: params ? "cat" : undefined,
+                     other: other || params !== "",
+                  },
+               );
+            }
+            add(
+               (n) =>
+                  `source: ${n} is ${call} extend { accept: id, category, is_cat }`,
+               { spare: false, other },
+            );
+         }
+         for (const at of ["A", "B"]) {
+            add(
+               (n) =>
+                  `source: ${n}(cat::string is '${at}') is ${call} extend { except: spare }`,
+               { param: "cat", spare: false, other: other || at === "B" },
+            );
+         }
       }
+      // A joining source's parameter of the same name, and one it passes on.
+      add(
+         (n) =>
+            `source: ${n}(cat::string is 'B') is raw extend { join_one: j is ${of.name} on j.id = id }`,
+         {
+            param: "cat",
+            path: `j.${of.path}`,
+            joined: true,
+            spare: true,
+            other: true,
+         },
+      );
       if (of.param !== undefined) {
          add(
             (n) =>
+               `source: ${n}(cat::string is 'A') is raw extend { join_one: j is ${of.name}(${of.param === "cat" ? "cat" : `${of.param} is cat`}) on j.id = id }`,
+            {
+               param: "cat",
+               path: `j.${of.path}`,
+               joined: true,
+               spare: true,
+               other: true,
+            },
+         );
+         add(
+            (n) =>
                `source: ${n}(q::string is 'A') is ${of.name}(${of.param} is q) extend { dimension: d_${n} is 1 }`,
-            { param: "q" },
+            { param: "q", other: true },
+         );
+         add(
+            (n) =>
+               `source: ${n}(cat::string is 'A') is ${of.name}(${of.param} is cat) extend { dimension: d_${n} is 1 }`,
+            { param: "cat", other: true },
          );
       }
       return out;
@@ -93,12 +166,14 @@ export function argumentChains(
       path: "",
       file: 0,
       joined: false,
+      depth: 0,
+      spare: true,
       other: false,
    };
    const chains = [root];
    for (let depth = 1, level = [root]; depth <= DEPTH; depth++) {
       level = level
-         .filter((_, i) => depth <= whole + 1 || i % EVERY === 0)
+         .filter((_, i) => i % Math.ceil(level.length / perLevel) === 0)
          .flatMap(hopsOver);
       chains.push(...level);
    }

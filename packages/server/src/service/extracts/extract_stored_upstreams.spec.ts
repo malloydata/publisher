@@ -241,6 +241,34 @@ describe("an extract's stored upstreams", () => {
       expect(asWritten.upstreams.map((u) => u.label)).toEqual(["pq"]);
    });
 
+   it("leaves a stored query's own reads with an argument to its table, never those of a join a later stage adds", () => {
+      const p = plan([
+         source({ name: "pq__query", origin: "query" }),
+         source({ name: "s" }),
+      ]);
+      const over = (query: string) =>
+         storedUpstreamsOf(
+            {
+               ...extract([{ name: "pq" }, { name: "s" }], query),
+               argumentReads: [
+                  {
+                     source: "s",
+                     modelPath: "m.malloy",
+                     arguments: ["who"],
+                     within: [],
+                  },
+               ],
+            },
+            p,
+         ).refused?.code;
+      expect(over("pq -> { group_by: id }")).toBeUndefined();
+      expect(
+         over(
+            "pq -> { extend: { join_cross: b is s(who is 'Other') } group_by: b.id }",
+         ),
+      ).toBe(EXTRACT_UPSTREAM_REFUSED);
+   });
+
    describe("a stored view, by the calls the query makes", () => {
       const p = plan([source({ name: "v__by__id__view", origin: "view" })]);
       const names = {

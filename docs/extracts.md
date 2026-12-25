@@ -377,7 +377,8 @@ through its leg, as a query would be answered. The extract is built from that an
   with another argument (`sales(region is 'EU')`), itself, through an extension or in a join its query
   uses, is refused alone the same way (`extract-upstream-refused`). So is an extract built from its
   copy, and one that passes an argument and does not compile (Malloy keeps no argument past a second
-  definition over the call): no copy of them is served, one built before included. Write it over what the source is
+  definition over the call). A parameter of the same name that a source over it declares with another
+  default counts as another argument. No copy of them is served, one built before included. Write it over what the source is
   built from, with a `where:` for the rows it needs.
 - Which persisted views it reads is read from its compiled query: a view is read wherever the
   query reaches it, by a call, a nest, a join to it, a query-shaped source over it

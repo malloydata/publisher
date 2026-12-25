@@ -549,6 +549,22 @@ function orderOf(
    return "unknown";
 }
 
+/**
+ * Whether `def` may be built on `base` with nothing to show it. Malloy
+ * records the base of every definition over a query or `.sql()`, and over a
+ * table a rename's alone: an extension's is inferred, and one that drops or
+ * hides a field, or is written in a query, has none, or another's.
+ */
+export function mayExtendTable(def: unknown, base: unknown): boolean {
+   const [d, b] = [def, base] as (BaseEdgeDef | undefined)[];
+   return (
+      d?.type === "table" &&
+      b?.type === "table" &&
+      d.connection === b.connection &&
+      d.tablePath === b.tablePath
+   );
+}
+
 /** Per compiled model, its source definitions. */
 const sourcesMemo = new WeakMap<object, BaseEdgeDef[]>();
 
@@ -777,7 +793,8 @@ export function ownArgumentsOtherThanDefaults(
  * (`SourceMap.definitionsAbove`), since the compiler keeps no argument over a
  * second definition (`y is s(k is 'q') extend { … }`, `z is y`). `base` is read
  * at its own defaults, and, where it extends a call and has no parameter of
- * the name, at what that call binds.
+ * the name, at what that call binds. The compiler reads a parameter by its
+ * name, so one a definition above declares with another default counts too.
  */
 export function argumentsBoundOver(
    structs: readonly unknown[],
@@ -787,12 +804,13 @@ export function argumentsBoundOver(
    const atRows = { parameters: { ...def?.arguments, ...def?.parameters } };
    return [
       ...new Set(
-         structs.flatMap((struct) =>
-            argumentsOtherThanDefaults(
+         structs.flatMap((struct) => [
+            ...argumentsOtherThanDefaults(
                (struct as { arguments?: unknown } | undefined)?.arguments,
                atRows,
             ),
-         ),
+            ...ownArgumentsOtherThanDefaults(parametersOf(struct), atRows),
+         ]),
       ),
    ];
 }
@@ -817,6 +835,7 @@ export const SOURCE_NAMES = [
  * Every place anything `root` reads binds arguments to a source, a join's
  * and a query's included, each with that source, and the names it reaches
  * sources by. A source named rather than written in place is `resolve`d.
+ * A call's record has the defaults of its source filled in.
  */
 export function sourceCallsFrom(
    root: unknown,

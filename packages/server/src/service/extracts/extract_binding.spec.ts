@@ -4911,6 +4911,9 @@ source: s(who::string is 'Acme') is raw extend { where: name = who }
 source: dj is raw extend { join_cross: b is s(who is 'Other') extend { dimension: q1 is 1 } }
 source: dq is s(who is 'Other') extend { dimension: q1 is 1 } -> { group_by: id }
 source: dn is s(who is 'Other') extend { dimension: q1 is 1 }
+source: dn1 is s(who IS 'Other') extend { dimension: q1 is 1 }
+source: dn2 is dn1 extend { dimension: q2 is 1 }
+source: u(größe::string is 'Acme') is s extend { dimension: q1 is 1 }
 ${Object.entries(OWN)
    .map(([name, is]) => `source: ${name}${is}\n`)
    .join("")}`;
@@ -4930,6 +4933,10 @@ ${Object.entries(OWN)
       named_join: "dj -> { group_by: id, k is b.id }",
       named_query: "dq -> { group_by: id }",
       named: "dn -> { group_by: id }",
+      twice: "dn2 -> { group_by: id }",
+      // Malloy reads a keyword in any case; these do not compile.
+      upper_argument: "s(who IS 'Other') -> { group_by: nosuch }",
+      non_ascii: "u(größe is 'Other') -> { group_by: nosuch }",
       ...Object.fromEntries(
          Object.keys(OWN).flatMap((name) => [
             [name, `${name} -> { group_by: name }`],
@@ -4969,7 +4976,7 @@ ${Object.entries(OWN)
    const extracts = Object.entries(QUERIES)
       .map(
          ([name, query]) =>
-            `#(extract) into="credible.${name}"\nquery: ${name}_extract is ${query}\n`,
+            `#(extract) into="credible.${name}"\nquery: ${name}_extract ${name === "non_ascii" ? "IS" : "is"} ${query}\n`,
       )
       .join("");
    const copy = "source: other_copy is credible.table('other')\n";
@@ -4987,7 +4994,7 @@ ${Object.entries(OWN)
          "in a file that imports it by name",
          {
             "b.malloy": STORED,
-            "m.malloy": `##! experimental { parameters }\nimport { s, raw, dj, dq, dn, ${Object.keys(OWN).join(", ")} } from "b.malloy"\n${copy}${extracts}`,
+            "m.malloy": `##! experimental { parameters }\nimport { s, raw, dj, dq, dn, dn2, u, ${Object.keys(OWN).join(", ")} } from "b.malloy"\n${copy}${extracts}`,
          },
       ],
    ] as const) {

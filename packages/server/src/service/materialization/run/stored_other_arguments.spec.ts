@@ -67,6 +67,14 @@ source: over_at_b is at_b -> { aggregate: tt is t.sum() }
 source: through_unstored is unstored_b -> { group_by: category; aggregate: t is amount.sum() }
 #(materialize)
 source: inline_b is by_cat(cat is 'B') extend { dimension: k is 1 } -> { group_by: category, k; aggregate: t is amount.sum() }
+source: trimmed is raw extend { except: id }
+source: own_b(cat::string is 'B') is by_cat(cat is 'B') extend { except: id }
+#(materialize)
+source: over_own_b is own_b -> { group_by: category; aggregate: t is amount.sum() }
+source: mid is by_cat extend { dimension: m is 1 }
+source: unpassed_b(cat::string is 'B') is mid extend { except: id }
+#(materialize)
+source: over_unpassed_b is unpassed_b -> { group_by: category; aggregate: t is amount.sum() }
 #(materialize)
 source: joins_b is by_cat extend { join_cross: b is by_cat(cat is 'B') } -> {
   group_by: category, other is b.category
@@ -87,6 +95,8 @@ const QUERIES = [
    "run: through_unstored -> { select: * }",
    "run: joins_b -> { select: * }",
    "run: inline_b -> { select: * }",
+   "run: over_own_b -> { select: * }",
+   "run: over_unpassed_b -> { select: * }",
    "run: unstored_b -> totals",
    "run: unstored_b -> { group_by: category; aggregate: total }",
 ];
@@ -242,6 +252,8 @@ for (const shape of SHAPES) {
             "over_at_b",
             "through_unstored",
             "inline_b",
+            "over_own_b",
+            "over_unpassed_b",
             "joins_b",
          ]) {
             expect(entries.map((e) => e.sourceName)).toContain(name);
