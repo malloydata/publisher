@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Tests for dlt_sync's rules and Publisher client. Stdlib only, no dlt or pyarrow: python3 dlt_sync_test.py"""
+import base64
 import contextlib
 import errno
 import http.server
+import importlib.util
 import io
 import ipaddress
 import json
@@ -21,6 +23,7 @@ import unittest.mock
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
+from urllib.parse import quote, quote_plus
 
 import dlt_sync
 from dlt_sync import (
@@ -240,8 +243,8 @@ class FailedJobReasonTests(unittest.TestCase):
         message = "Traceback\ndlt.common.destination.exceptions.DestinationTerminalException: FileNotFoundError: gone.parquet"
         self.assertEqual(dlt_sync.failed_job_reason(self.info(message)), "FileNotFoundError: gone.parquet")
 
-    def test_a_long_cause_is_cut_and_a_package_without_failed_jobs_reads_empty(self):
-        self.assertEqual(dlt_sync.failed_job_reason(self.info("x" * 400)), "x" * 297 + "...")
+    def test_a_long_cause_is_left_whole_for_its_printer_and_a_package_without_failed_jobs_reads_empty(self):
+        self.assertEqual(dlt_sync.failed_job_reason(self.info("x" * 4000)), "x" * 4000)
         self.assertEqual(dlt_sync.failed_job_reason(self.info(jobs=False)), "")
 
 
@@ -773,6 +776,36 @@ class PlanRangesTests(unittest.TestCase):
                 plan(bad)
 
 
+class BuiltInRangeTests(unittest.TestCase):
+    """`plan_ranges` as `sync` calls it: the first pull has no lower bound, and a source that cannot be asked for an end is one range."""
+
+    OLD = (AS_OF - timedelta(days=30)).strftime(ISO)
+    RECENT = (AS_OF - timedelta(days=2)).strftime(ISO)
+
+    def test_the_ranges_of_each_boundary_and_end(self):
+        for boundary, ends, count, first in (
+            (None, True, 8, None),
+            (None, False, 1, None),
+            (self.OLD, True, 8, (AS_OF - timedelta(days=30) - HOUR).strftime(ISO)),
+            (self.OLD, False, 1, (AS_OF - timedelta(days=30) - HOUR).strftime(ISO)),
+            (self.RECENT, True, 1, (AS_OF - timedelta(days=2) - HOUR).strftime(ISO)),
+            (self.RECENT, False, 1, (AS_OF - timedelta(days=2) - HOUR).strftime(ISO)),
+        ):
+            with self.subTest(boundary=boundary, ends=ends):
+                ranges = dlt_sync.plan_ranges(boundary, None, AS_OF, "timestamp", HOUR, FLOOR, open_start=True, ends=ends)
+                self.assertEqual((len(ranges), ranges[0][0], ranges[-1][1]), (count, first, AS_OF.strftime(ISO)))
+                for (_, high), (low, _) in zip(ranges, ranges[1:]):
+                    self.assertEqual(high, low)
+
+    def test_the_first_of_an_unbounded_pulls_ranges_ends_where_the_floor_cuts_it(self):
+        ranges = dlt_sync.plan_ranges(None, None, AS_OF, "timestamp", HOUR, FLOOR, open_start=True)
+        self.assertEqual(ranges[0][1], plan()[0][1])
+
+    def test_a_number_cursors_first_pull_has_no_lower_bound_either(self):
+        ranges = dlt_sync.plan_ranges(None, None, AS_OF, "number", HOUR, FLOOR, open_start=True, ends=False)
+        self.assertEqual(ranges, [(None, int(AS_OF.timestamp()))])
+
+
 class CheckWindowTests(unittest.TestCase):
     def test_an_end_before_the_floor_names_the_window_not_an_unset_start(self):
         with self.assertRaises(Refusal) as refused:
@@ -1157,19 +1190,6 @@ class ChildCodeSourceTests(unittest.TestCase):
         self.assertEqual(dlt_sync.child_code(Mine()), "stream-too-large")
         self.assertEqual(dlt_sync.child_code(Theirs()), "source-error")
 
-    def test_the_hook_is_called_once_and_a_failure_is_the_failure_of_every_stream(self):
-        calls = []
-
-        def hook(settings, secrets):
-            calls.append(1)
-            raise ValueError("no")
-
-        check = dlt_sync.memoized_check(hook, {}, {})
-        for _ in range(3):
-            with self.assertRaises(ValueError):
-                check()
-        self.assertEqual(len(calls), 1)
-
 
 class PathTests(unittest.TestCase):
     def setUp(self):
@@ -1192,6 +1212,20 @@ class PathTests(unittest.TestCase):
         for source in ("../outside.py:x", self.outside + ":x", "link.py:x", "up/outside.py:x", "sub/../../outside.py:x"):
             with self.assertRaises(Refusal, msg=source):
                 dlt_sync.resolve_source(source, self.sources)
+
+    def test_a_builtin_is_the_skills_own_file(self):
+        self.assertEqual(dlt_sync.resolve_builtin("builtin:url"), dlt_sync.BUILTIN_DIR / "url.py")
+        self.assertEqual(dlt_sync.builtin_names(), sorted(path.stem for path in dlt_sync.BUILTIN_DIR.glob("*.py")))
+
+    def test_a_builtin_never_looks_in_the_sources_directory(self):
+        open(os.path.join(self.sources, "url.py"), "w").close()
+        self.assertEqual(dlt_sync.resolve_builtin("builtin:url"), dlt_sync.BUILTIN_DIR / "url.py")
+
+    def test_an_unknown_or_path_like_builtin_is_refused_before_anything_is_opened(self):
+        for name in ("nope", "", "../x", "../sources/url", "url.py", "url/", "sub/url", "/etc/passwd", "URL", ".url", "vendor", "stripe_analytics"):
+            with self.assertRaises(Refusal, msg=name) as raised:
+                dlt_sync.resolve_builtin(f"builtin:{name}")
+            self.assertEqual(raised.exception.code, "source-error")
 
     def test_a_source_without_a_name_is_refused(self):
         for source in ("shop.py", "shop.py:", ":shop"):
@@ -1337,7 +1371,7 @@ class MakePullTests(unittest.TestCase):
             found = dlt_sync.Pullable(None, Spec("orders", "replace", ("id",), None), dlt_sync.Facts({}, None, None))
             pull = dlt_sync.make_pull(run, scratch, dlt_sync.Budget(10**9))
             for outcome in ("returns", "fails"):
-                def extract(resource, stream, out_dir, workdir, budget, prefix, declared, partial):
+                def extract(resource, stream, out_dir, workdir, budget, prefix, declared, partial, hold, secrets, builtin):
                     (workdir / "pipelines").mkdir(parents=True)
                     (workdir / "pipelines" / "load.jsonl").write_bytes(b"rows")
                     if outcome == "fails":
@@ -1360,6 +1394,13 @@ class ConvertValueTests(unittest.TestCase):
         with self.assertRaises(Refusal, msg=f"{value!r} as {kind}") as raised:
             self.convert(value, kind)
         self.assertEqual(raised.exception.code, "type-mismatch")
+
+    @unittest.skipUnless(importlib.util.find_spec("pandas"), "needs pandas")
+    def test_a_nat_is_a_type_mismatch_whatever_time_type_it_is_declared(self):
+        import pandas
+
+        for kind in ("date", "timestamp", "timestamptz"):
+            self.refused(pandas.NaT, kind)
 
     def test_a_null_is_a_null_whatever_the_type(self):
         for kind in ("number", "string", "boolean", "date", "timestamp", "timestamptz"):
@@ -1400,7 +1441,7 @@ class ConvertValueTests(unittest.TestCase):
             self.refused(value, "boolean")
 
     def test_string_takes_text_and_the_text_of_scalars_and_nested_values(self):
-        for value, expected in (("a", "a"), (5, "5"), (1.5, "1.5"), (True, "True"), (Decimal("1.5"), "1.5"), (date(2000, 1, 1), "2000-01-01"), (datetime(2000, 1, 1, 5), "2000-01-01T05:00:00"), (b"x", "eA=="), ({"a": [1, 2]}, '{"a":[1,2]}'), ([1, "b"], '[1,"b"]')):
+        for value, expected in (("a", "a"), (5, "5"), (1.5, "1.5"), (True, "true"), (Decimal("1.50"), "1.50"), (Decimal("1E-7"), "0.0000001"), ({"d": Decimal("1E+2")}, '{"d":"100"}'), (date(2000, 1, 1), "2000-01-01"), (datetime(2000, 1, 1, 5), "2000-01-01T05:00:00"), (b"x", "eA=="), ({"a": [1, 2]}, '{"a":[1,2]}'), ([1, "b"], '[1,"b"]')):
             self.assertEqual(self.convert(value, "string"), expected, value)
 
     def test_date_takes_a_date_or_a_timestamp_at_midnight_utc_only(self):
@@ -1424,6 +1465,32 @@ class ConvertValueTests(unittest.TestCase):
             for value in (date(2000, 1, 2), "2000-01-02T05:00:00", 5, 1.5):
                 self.refused(value, kind)
 
+    def test_a_built_ins_text_is_read_as_iso_8601_under_a_date_or_time_type(self):
+        for kind, sent, found in (
+            ("timestamptz", "2000-01-02T03:04:05Z", datetime(2000, 1, 2, 3, 4, 5, tzinfo=UTC)),
+            ("timestamptz", "2000-01-02T03:04:05.123456000-02:00", datetime(2000, 1, 2, 5, 4, 5, 123456, tzinfo=UTC)),
+            ("timestamptz", "2000-01-02 03:04+0000", datetime(2000, 1, 2, 3, 4, tzinfo=UTC)),
+            ("timestamp", "2000-01-02T03:04:05.5", datetime(2000, 1, 2, 3, 4, 5, 500000)),
+            ("date", "2000-01-02", date(2000, 1, 2)),
+            ("date", "2000-01-02T00:00:00", date(2000, 1, 2)),
+            ("date", "2000-01-02T00:00:00Z", date(2000, 1, 2)),
+            ("string", "2000-01-02", "2000-01-02"),
+        ):
+            self.assertEqual(self.convert(sent, kind, True), found, f"{sent} as {kind}")
+        for kind, sent in (("timestamptz", "2000-01-02T03:04:05.1234567Z"), ("timestamptz", "2000-01-02"), ("timestamptz", "2000-13-02T00:00:00Z"), ("date", "20000102"), ("date", "2000-01-02T00:00:00+02:00")):
+            with self.assertRaises(Refusal, msg=sent) as raised:
+                self.convert(sent, kind, True)
+            self.assertEqual(raised.exception.code, "type-mismatch")
+
+    def test_a_built_ins_time_has_an_offset_exactly_where_its_type_says(self):
+        naive, aware = datetime(2000, 1, 2, 5), datetime(2000, 1, 2, 5, tzinfo=UTC)
+        self.assertEqual(self.convert(naive, "timestamp", True), naive)
+        self.assertEqual(self.convert(aware, "timestamptz", True), aware)
+        for value, kind, declare in ((naive, "timestamptz", "timestamp"), ("2000-01-02T05:00:00", "timestamptz", "timestamp"), (aware, "timestamp", "timestamptz"), ("2000-01-02T05:00:00Z", "timestamp", "timestamptz")):
+            with self.assertRaisesRegex(Refusal, f"at .*declare it `{declare}`") as raised:
+                self.convert(value, kind, True, "at")
+            self.assertEqual(raised.exception.code, "type-mismatch")
+
     def test_a_nested_value_fits_only_a_string_column(self):
         for kind in ("number", "boolean", "date", "timestamp", "timestamptz"):
             self.refused({"a": 1}, kind)
@@ -1446,10 +1513,66 @@ class ChildCodeTests(unittest.TestCase):
         inner.response = types.SimpleNamespace(status_code=401)
         self.assertEqual(dlt_sync.child_code(self.wrapped(inner)), "credential-rejected")
 
-    def test_a_403_is_not_a_rejected_credential(self):
-        inner = Exception("boom")
-        inner.response = types.SimpleNamespace(status_code=403)
-        self.assertEqual(dlt_sync.child_code(self.wrapped(inner)), "source-error")
+    def test_an_http_answer_has_one_classifier(self):
+        for status, headers, code in (
+            (401, {}, "credential-rejected"),
+            (403, {}, "source-inaccessible"),
+            (404, {}, "source-inaccessible"),
+            (403, {"Retry-After": "60"}, "source-error"),
+            (403, {"retry-after": "0"}, "source-error"),
+            (403, {"X-RateLimit-Remaining": "0"}, "source-error"),
+            (403, {"X-RateLimit-Remaining": "5"}, "source-inaccessible"),
+            (403, {"X-RateLimit-Limit": "0"}, "source-inaccessible"),
+            (403, {"X-RateLimit-Requests-Remaining": "0"}, "source-inaccessible"),
+            (404, {"Retry-After": "60"}, "source-inaccessible"),
+            (400, {}, "source-error"),
+            (408, {}, "source-error"),
+            (425, {}, "source-error"),
+            (429, {}, "source-error"),
+            (500, {}, "source-error"),
+            (302, {}, "source-error"),
+        ):
+            with self.subTest(status=status, headers=headers):
+                self.assertEqual(dlt_sync.support.http_code(status, headers), code)
+                inner = Exception("boom")
+                inner.response = types.SimpleNamespace(status_code=status, headers=headers)
+                self.assertEqual(dlt_sync.child_code(self.wrapped(inner)), code)
+
+    def test_the_outermost_http_status_decides_and_beats_a_types_name(self):
+        def failure(status=None, headers=(), name="Exception", cause=None):
+            error = type(name, (Exception,), {})("boom")
+            if status:
+                error.response = types.SimpleNamespace(status_code=status, headers=dict(headers))
+            error.__cause__ = cause
+            return error
+
+        def during(raised, handled):
+            raised.__context__ = handled
+            return raised
+
+        limited = {"Retry-After": "60"}
+        for label, chain, code in (
+            ("429 over 404", failure(429, cause=failure(404)), "source-error"),
+            ("limited 403 over 404", failure(403, limited, cause=failure(404)), "source-error"),
+            ("503 over 401", failure(503, cause=failure(401)), "source-error"),
+            ("limited 403 over 401", failure(403, limited, cause=failure(401)), "source-error"),
+            ("an UnauthorizedError holding a limited 403", failure(403, limited, name="UnauthorizedError"), "source-error"),
+            ("an UnauthorizedError over a limited 403", failure(name="UnauthorizedError", cause=failure(403, limited)), "source-error"),
+            ("404 over 429", failure(404, cause=failure(429)), "source-inaccessible"),
+            ("a wrapper over 404", failure(cause=failure(404)), "source-inaccessible"),
+            ("an azure ClientAuthenticationError holding a 403", failure(403, name="ClientAuthenticationError"), "credential-rejected"),
+            ("an AuthenticationError over a 404", failure(name="AuthenticationError", cause=failure(404)), "credential-rejected"),
+            ("an AuthenticationError holding a 400", failure(400, name="AuthenticationError"), "credential-rejected"),
+            ("an AuthenticationError under a 404", failure(404, cause=failure(name="AuthenticationError")), "source-inaccessible"),
+            ("a 400 raised while handling a 401", during(failure(400), failure(401)), "credential-rejected"),
+            ("a 422 over a 404", failure(422, cause=failure(404)), "source-inaccessible"),
+            ("a 200 over a 429", failure(200, cause=failure(429)), "source-error"),
+            ("a 400 alone", failure(400), "source-error"),
+        ):
+            with self.subTest(label):
+                self.assertEqual(dlt_sync.child_code(chain), code)
+
+    def test_a_type_named_for_a_refusal_of_access_is_not_a_rejected_credential(self):
         self.assertEqual(dlt_sync.child_code(type("ForbiddenError", (Exception,), {})("x")), "source-error")
 
     def test_a_type_named_for_an_authentication_failure_is_a_rejected_credential(self):
@@ -1481,24 +1604,313 @@ class ChildCodeTests(unittest.TestCase):
         self.assertEqual(dlt_sync.child_code(one), "source-error")
 
 
-class SettingsEnvTests(unittest.TestCase):
-    def test_settings_and_secrets_become_the_sources_section_of_the_environment(self):
-        env = dlt_sync.settings_env({"order-count": 13, "flags": ["a"], "on": True, "name": "shop", "skip": None}, {"api_key": "k"})
-        self.assertEqual(env, {"SOURCES__ORDER_COUNT": "13", "SOURCES__FLAGS": '["a"]', "SOURCES__ON": "true", "SOURCES__NAME": "shop", "SOURCES__API_KEY": "k"})
-
-    def test_a_secret_wins_over_a_setting_of_the_same_name(self):
-        self.assertEqual(dlt_sync.settings_env({"token": "plain"}, {"token": "s"}), {"SOURCES__TOKEN": "s"})
-
+class ScrubTests(unittest.TestCase):
     def test_scrub_removes_every_secret_longest_first(self):
         # secret_leaves pops the last first, so the shorter secret comes out first and only the sort puts the longer one ahead.
         self.assertEqual(dlt_sync.scrub("a SEKRET-LONG b SEKRET c", ["SEKRET-LONG", "SEKRET", ""]), "a *** b *** c")
+
+    def test_a_secret_of_several_lines_is_removed_from_a_message_cut_to_one_of_them(self):
+        secret = "-----BEGIN KEY-----\n  MIIEvQIBADANBgkq  \nhkiG9w0BAQEFAASC\n"
+        for cut in secret.strip().splitlines():
+            self.assertEqual(dlt_sync.scrub(f"refused {cut.strip()}", [secret]), "refused ***")
+
+    def test_a_secret_is_masked_percent_encoded_in_base64_and_as_repr_writes_it(self):
+        secret = "k3y 0123/+&='abc\""
+        written = (quote(secret), quote(secret, safe=""), quote_plus(secret), "k3y%200123%2f%2b%26%3d%27abc%22", quote(quote(secret, safe=""), safe=""), base64.b64encode(secret.encode()).decode(), repr(secret), str(KeyError(secret)), repr("it's " + secret))
+        for text in written:
+            self.assertRegex(dlt_sync.scrub(text, [secret]), r"^['\"]?(it\\'s )?\*\*\*.{0,4}$", text)
+
+    def test_a_secret_is_masked_as_json_text_inside_json_text_writes_it(self):
+        for secret in ('tok"en-0123456789', "tok\\en-0123456789", "tok\u00e9n-0123456789"):
+            for ascii_only in (True, False):
+                text = json.dumps({"sent": json.dumps({"k": secret}, ensure_ascii=ascii_only)}, ensure_ascii=False)
+                with self.subTest(text):
+                    self.assertEqual(dlt_sync.scrub(text, [secret]).count("***"), 1, text)
+
+    def test_a_short_secrets_encodings_do_not_blank_ordinary_text(self):
+        secret = "a b/c"
+        text = f"{quote(secret, safe='')} {quote_plus(secret)} {base64.b64encode(secret.encode()).decode()}"
+        self.assertEqual(dlt_sync.scrub(f"{text} {secret}", [secret]), f"{text} ***")
+
+    def test_a_form_the_child_already_encoded_is_masked_as_it_is(self):
+        form = quote("k3y 0123/+&=abc", safe="")
+        self.assertEqual(dlt_sync.scrub(f"{form} {quote(form)}", [], [form]), f"*** {quote(form)}")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            dlt_sync.say(f"{form} {quote(form)}", types.SimpleNamespace(secrets={}, forms={form}))
+        self.assertEqual(err.getvalue(), f"*** {quote(form)}\n")
+
+    def test_a_control_character_is_escaped_in_what_is_printed_after_the_secrets_are_masked(self):
+        secret = "SEKRET\x1b-0123456789"
+        self.assertEqual(dlt_sync.printable(f"a\x1b[2J\r\x07\x9b\x7f {secret}\n\tb", [secret]), "a\\x1b[2J\\x0d\\x07\\x9b\\x7f ***\n\tb")
+
+
+class PrintedLineTests(unittest.TestCase):
+    """Each place a line of free text is printed masks the secrets first and cuts it after, so a cut never leaves part of one."""
+
+    SECRET = "".join(f"{i:04x}" for i in range(100, 200))  # 400 characters that hold no other 8 of themselves
+
+    def printed(self, call):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), unittest.mock.patch.dict(dlt_sync.RUN_SECRETS, {"token": self.SECRET}, clear=True):
+            call()
+        return err.getvalue()
+
+    def assert_masked(self, text):
+        self.assertIn("***", text)
+        self.assertEqual([i for i in range(len(self.SECRET) - 7) if self.SECRET[i : i + 8] in text][:1], [], text)
+
+    def test_a_secret_across_the_cut_is_masked_and_a_long_line_is_cut(self):
+        run = types.SimpleNamespace(secrets={}, forms={self.SECRET})
+        long = "x" * (dlt_sync.MAX_PRINTED - 100) + self.SECRET + "y" * dlt_sync.MAX_PRINTED
+        for call in (lambda: dlt_sync.say(long, run), lambda: dlt_sync.say("short", run, long), lambda: dlt_sync.fail(long, None), lambda: dlt_sync.fail("short", long)):
+            text = self.printed(call)
+            self.assert_masked(text)
+            self.assertLessEqual(len(text), dlt_sync.MAX_PRINTED + 40, text)
+            self.assertIn("...", text)
+
+    def test_a_long_message_keeps_its_fix(self):
+        run = types.SimpleNamespace(secrets={}, forms=set())
+        self.assertIn("(fix: narrow it)", self.printed(lambda: dlt_sync.say("x" * 3 * dlt_sync.MAX_PRINTED, run, "narrow it")))
+
+    def test_publishers_refusal_is_cut_only_where_it_is_printed(self):
+        detail = {"note": "n" * 200, "value": self.SECRET}
+        error = dlt_sync.ApiError(422, "LOAD_REFUSED", "no", detail)
+        self.assert_masked(self.printed(lambda: dlt_sync.fail(str(error), None)))
+
+    def test_a_secret_that_json_escapes_is_masked_in_a_row_or_a_detail_printed_as_json(self):
+        secret = 'pa"ss\\word-\u00e9-0123456789'
+        for text in (json.dumps({"n": secret}), json.dumps({"n": secret}, ensure_ascii=False), str(dlt_sync.ApiError(422, "LOAD_REFUSED", "no", {"value": secret}))):
+            masked = dlt_sync.scrub(text, [secret])
+            self.assertIn('"***"', masked, text)
+            self.assertNotIn("0123456789", masked)
+
+    def test_an_unexpected_failure_is_masked_before_it_is_cut(self):
+        def broken(_args):
+            raise RuntimeError("x" * 300 + self.SECRET)
+
+        with unittest.mock.patch.object(dlt_sync, "check_command", broken):
+            self.assert_masked(self.printed(lambda: self.assertEqual(dlt_sync.main(["check", "s.py:s"]), 1)))
+
+    def test_a_number_that_is_refused_is_named_whole_and_without_reprs_escapes(self):
+        value = 'say "no" \\ to ' + self.SECRET
+        with self.assertRaises(Refusal) as raised:
+            dlt_sync.support.number_of_text(value)
+        self.assertIn(value, str(raised.exception))
+
+    def test_a_number_too_long_to_print_whole_is_named_by_its_length_and_never_in_part(self):
+        most = dlt_sync.MAX_PRINTED
+        for length, named in ((most, "'" + "x" * most + "'"), (most + 1, f"a text of {most + 1} characters")):
+            with self.assertRaises(Refusal) as raised:
+                dlt_sync.support.number_of_text("x" * length)
+            self.assertEqual(str(raised.exception), f"{named} is not a number a double holds exactly")
+
+
+class ManifestCheckTests(unittest.TestCase):
+    MANIFEST = {
+        "settings": {
+            "owner": {"type": "string", "required": True, "pattern": "^[a-z]+$"},
+            "format": {"type": "string", "required": False, "enum": ["csv", "json"], "maxLength": 4},
+            "options": {"type": "object", "required": False, "properties": {"header": {"type": "boolean"}, "skip": {"type": "integer", "minimum": 0}}, "additionalProperties": False},
+        },
+        "secrets": {"key": {"required": True}, "token": {"required": False}},
+        "atLeastOne": [["settings.format", "secrets.token"]],
+    }
+    GOOD = ({"owner": "octo", "format": "csv"}, {"key": "SEKRET-KEY"})
+
+    def refused(self, settings=None, secrets=None):
+        with self.assertRaises(Refusal) as refused:
+            dlt_sync.check_manifest(self.MANIFEST, self.GOOD[0] if settings is None else settings, self.GOOD[1] if secrets is None else secrets)
+        return refused.exception
+
+    def test_a_run_that_meets_the_manifest_passes(self):
+        dlt_sync.check_manifest(self.MANIFEST, *self.GOOD)
+        dlt_sync.check_manifest(self.MANIFEST, {"owner": "octo", "format": None, "options": {"header": True, "skip": None}}, {"key": "k", "token": "t"})
+
+    def test_a_missing_required_secret_is_credential_rejected_and_names_the_key(self):
+        error = self.refused(secrets={})
+        self.assertEqual(error.code, "credential-rejected")
+        self.assertIn("secrets.key", str(error))
+
+    def test_a_missing_or_malformed_setting_is_a_source_error_and_names_the_key_never_the_value(self):
+        for settings, key in (
+            ({"format": "csv"}, "owner"),
+            ({"owner": None, "format": "csv"}, "owner"),
+            ({"owner": 7, "format": "csv"}, "owner"),
+            ({"owner": "Octo LEAKY"}, "owner"),
+            ({"owner": "octo\n", "format": "csv"}, "owner"),
+            ({"owner": "octo", "format": "xml LEAKY"}, "format"),
+            ({"owner": "octo", "format": "csvcsv"}, "format"),
+            ({"owner": "octo", "format": "csv", "options": ["LEAKY"]}, "options"),
+            ({"owner": "octo", "format": "csv", "options": {"header": "LEAKY"}}, "options.header"),
+            ({"owner": "octo", "format": "csv", "options": {"skip": True}}, "options.skip"),
+            ({"owner": "octo", "format": "csv", "options": {"skip": "1"}}, "options.skip"),
+            ({"owner": "octo", "format": "csv", "options": {"skip": -1}}, "options.skip"),
+            ({"owner": "octo", "format": "csv", "options": {"LEAKY": 1}}, "options"),
+            ({"owner": "octo"}, "secrets.token"),
+        ):
+            with self.subTest(settings=settings):
+                error = self.refused(settings=settings)
+                self.assertEqual(error.code, "source-error")
+                self.assertIn(key, str(error))
+                self.assertNotIn("LEAKY", str(error) + (error.fix or ""))
+
+    def test_the_settings_the_source_gets_are_the_ones_that_are_set(self):
+        given = {"owner": "octo", "format": "csv", "options": None}
+        self.assertEqual(dlt_sync.check_manifest(self.MANIFEST, given, {"key": "k"}), {"owner": "octo", "format": "csv"})
+
+    def test_a_key_is_matched_as_it_is_written(self):
+        self.assertEqual(str(self.refused(settings={"OWNER": "Octo LEAKY", "format": "csv"})), "settings.OWNER is not a setting the source declares")
+        self.assertEqual(str(self.refused(secrets={"KEY": "k"})), "secrets.KEY is not a secret the source declares")
+
+    def test_a_key_the_manifest_does_not_declare_is_refused_on_the_side_it_was_sent_on(self):
+        for settings, secrets, text in (
+            ({"owner": "octo", "format": "csv", "extra": "LEAKY"}, {}, "settings.extra is not a setting the source declares"),
+            ({}, {"key": "k", "EXTRA": "LEAKY"}, "secrets.EXTRA is not a secret the source declares"),
+            ({"key": "LEAKY"}, {}, "settings.key is not a setting the source declares"),
+            ({}, {"owner": "LEAKY"}, "secrets.owner is not a secret the source declares"),
+        ):
+            with self.subTest(settings=settings, secrets=secrets):
+                error = self.refused(settings={"owner": "octo", "format": "csv", **settings}, secrets={"key": "k", **secrets})
+                self.assertEqual((error.code, str(error)), ("source-error", text))
+                self.assertNotIn("LEAKY", str(error) + str(error.fix))
+
+    def test_a_name_declared_on_both_sides_is_refused_when_sent_on_both_and_runs_on_either_alone(self):
+        manifest = {"settings": {"url": {"type": "string", "required": False}}, "secrets": {"url": {"required": False}}, "atLeastOne": [["settings.url", "secrets.url"]]}
+        for settings, secrets in (({"url": "a"}, {}), ({}, {"url": "b"})):
+            dlt_sync.check_manifest(manifest, settings, secrets)
+        with self.assertRaises(Refusal) as refused:
+            dlt_sync.check_manifest(manifest, {"url": "LEAKYA"}, {"url": "LEAKYB"})
+        self.assertEqual(refused.exception.code, "source-error")
+        self.assertIn("url is given as both a setting and a secret", str(refused.exception))
+        self.assertNotIn("LEAKY", str(refused.exception) + str(refused.exception.fix))
+
+    def test_a_missing_secret_is_named_before_a_malformed_setting(self):
+        self.assertEqual(self.refused(settings={"owner": "Octo"}, secrets={}).code, "credential-rejected")
+
+    def test_a_blank_string_is_unset_as_a_null_is_whatever_the_type_wanted(self):
+        dlt_sync.check_manifest(self.MANIFEST, {"owner": "octo", "format": ""}, {"key": "SEKRET-KEY", "token": "t"})
+        dlt_sync.check_manifest(self.MANIFEST, {"owner": "octo", "format": "", "options": None}, {"key": "SEKRET-KEY", "token": "t"})
+        dlt_sync.check_manifest(self.MANIFEST, {"owner": "octo", "format": "csv", "options": ""}, {"key": "SEKRET-KEY"})
+        self.assertEqual(str(self.refused(settings={"owner": ""})), "settings.owner is missing")
+        self.assertEqual(str(self.refused(settings={"owner": "octo", "format": ""})), "one of settings.format, secrets.token is needed")
+        self.assertEqual(str(self.refused(secrets={"key": "", "token": "t"})), "secrets.key is missing")
+
+    def test_a_group_member_that_is_zero_or_false_counts_as_given(self):
+        manifest = {"settings": {"flag": {"type": "boolean", "required": False}, "count": {"type": "integer", "required": False}}, "atLeastOne": [["settings.flag", "settings.count"]]}
+        for settings in ({"flag": False}, {"count": 0}):
+            dlt_sync.check_manifest(manifest, settings, {})
+        with self.assertRaises(Refusal):
+            dlt_sync.check_manifest(manifest, {}, {})
+
+    def test_a_blank_url_beside_a_secret_url_does_not_name_the_same_key(self):
+        manifest = {"settings": {"url": {"type": "string", "required": False}}, "secrets": {"url": {"required": False}}, "atLeastOne": [["settings.url", "secrets.url"]]}
+        dlt_sync.check_manifest(manifest, {"url": ""}, {"url": "b"})
+
+
+class RuleBreachTests(unittest.TestCase):
+    def breach(self, rule, value):
+        return dlt_sync.support.rule_breach(rule, value, "settings.x")
+
+    def test_an_array_is_a_list_of_strings(self):
+        rule = {"type": "array"}
+        for good in ([], ["a", "b"]):
+            self.assertIsNone(self.breach(rule, good), good)
+        self.assertEqual(self.breach(rule, "LEAKY"), "settings.x must be of type array")
+        for bad in (["a", 1], [["a"]], [None]):
+            self.assertEqual(self.breach(rule, bad), "settings.x must be a list of strings", bad)
+
+    def test_an_additional_properties_type_is_held_to_every_key_the_rule_does_not_name(self):
+        rule = {"type": "object", "properties": {"n": {"type": "integer"}}, "additionalProperties": {"type": "string", "maxLength": 3}}
+        self.assertIsNone(self.breach(rule, {"n": 1, "a": "ok", "b": None}))
+        for bad, text in (({"LEAKY": 7}, "settings.x.LEAKY must be of type string"), ({"LEAKY": "long LEAKY"}, "settings.x.LEAKY is over 3 characters"), ({"n": "1"}, "settings.x.n must be of type integer")):
+            self.assertEqual(self.breach(rule, bad), text, bad)
+
+    def test_a_value_key_is_a_member_the_object_must_hold(self):
+        rule = {"type": "object", "valueKey": "type", "properties": {"type": {"type": "string", "enum": ["cursor"]}, "path": {"type": "string"}}}
+        self.assertIsNone(self.breach(rule, {"type": "cursor", "path": "a"}))
+        for bad in ({}, {"path": "a"}, {"type": None}, {"type": ""}):
+            self.assertEqual(self.breach(rule, bad), "settings.x.type is missing", bad)
+        self.assertEqual(self.breach(rule, {"type": "LEAKY"}), "settings.x.type is not one of its allowed values")
+
+
+    def test_a_key_that_property_names_refuses_is_named_by_its_object_only(self):
+        rule = {"type": "object", "propertyNames": {"pattern": "[a-z]+"}}
+        self.assertIsNone(self.breach(rule, {"a": 1, "b": 2}))
+        self.assertEqual(self.breach(rule, {"a": 1, "LEAKY": 2}), "settings.x holds a key that is not allowed")
+
+
+class ChangedDefaultsTests(unittest.TestCase):
+    @staticmethod
+    def manifest(header=True, skip=0, limit=None, extra=None):
+        options = {"type": "object", "properties": {"header": {"type": "boolean", "default": header}, "skip": {"type": "integer", "default": skip}}}
+        settings = {"options": options, "limit": {"type": "integer"} if limit is None else {"type": "integer", "default": limit}, **(extra or {})}
+        return {"schema": 1, "builtins": [{"name": "url", "settings": settings}]}
+
+    def test_the_same_defaults_are_no_change(self):
+        self.assertEqual(dlt_sync.support.changed_defaults(self.manifest(), self.manifest()), [])
+
+    def test_a_setting_that_had_no_default_and_gains_one_is_named(self):
+        self.assertEqual(dlt_sync.support.changed_defaults(self.manifest(), self.manifest(limit=10)), ["url.limit"])
+        conditional = self.manifest(extra={"limit": {"type": "integer", "defaults": [{"value": 10, "when": {"type": ["offset"]}}]}})
+        self.assertEqual(dlt_sync.support.changed_defaults(self.manifest(), conditional), ["url.limit"])
+
+    def test_a_default_that_moves_into_defaults_is_reported_as_a_condition_can_be_unset(self):
+        moved = self.manifest(extra={"limit": {"type": "integer", "defaults": [{"value": 10, "when": {"type": ["t0", "t1"]}}]}})
+        self.assertEqual(dlt_sync.support.changed_defaults(self.manifest(limit=10), moved), ["url.limit"])
+
+    def test_a_default_that_changes_or_goes_is_named_by_its_path(self):
+        older = self.manifest()
+        self.assertEqual(dlt_sync.support.changed_defaults(older, self.manifest(header=False)), ["url.options.header"])
+        self.assertEqual(dlt_sync.support.changed_defaults(older, self.manifest(header=False, skip=1)), ["url.options.header", "url.options.skip"])
+        self.assertEqual(dlt_sync.support.changed_defaults(self.manifest(limit=10), older), ["url.limit"])
+        self.assertEqual(dlt_sync.support.changed_defaults(older, self.manifest(skip=False)), ["url.options.skip"])  # False == 0, and is not the same default
+
+    def test_a_conditional_default_that_changes_or_goes_is_named_and_one_that_reaches_a_new_value_is_not(self):
+        def manifest(*cases):
+            return {"schema": 1, "builtins": [{"name": "api", "settings": {"p": {"type": "string", "defaults": list(cases)}}}]}
+
+        def case(value, *types, **when):
+            return {"value": value, "when": {"type": list(types), **when}}
+
+        changed = lambda older, newer: dlt_sync.support.changed_defaults(older, newer)
+        older = manifest(case("c", "cursor", "header", body=None))
+        self.assertEqual(changed(older, older), [])
+        self.assertEqual(changed(older, manifest(case("c", "header", "cursor", "new", body=None))), [])
+        self.assertEqual(changed(older, manifest(case("c", "cursor", body=None), case("c", "header", body=None))), [])
+        for newer in (
+            manifest(case("d", "cursor", "header", body=None)),
+            manifest(case("c", "cursor", body=None)),
+            manifest(case("c", "cursor", "header")),
+            manifest(case("c", "cursor", "header", other=None)),
+            manifest(),
+            {"schema": 1, "builtins": [{"name": "api", "settings": {"p": {"type": "string", "default": "c"}}}]},
+        ):
+            self.assertEqual(changed(older, newer), ["api.p"], newer)
+        for value, other in ((False, 0), (None, 0)):
+            self.assertEqual(changed(manifest(case(value, "offset")), manifest(case(other, "offset"))), ["api.p"])
+
+    def test_a_setting_or_source_that_is_new_is_no_change(self):
+        older = self.manifest()
+        self.assertEqual(dlt_sync.support.changed_defaults(older, self.manifest(extra={"new": {"type": "string", "default": "a"}})), [])
+        self.assertEqual(dlt_sync.support.changed_defaults({"schema": 1, "builtins": []}, older), [])
+
+    def test_a_setting_or_source_that_is_gone_is_named_once_whether_or_not_it_had_a_default(self):
+        older = self.manifest(extra={"sheet": {"type": "string"}})
+        changed = lambda newer: dlt_sync.support.changed_defaults(older, newer)
+        self.assertEqual(changed({"schema": 1, "builtins": []}), ["url (gone)"])
+        self.assertEqual(changed(self.manifest()), ["url.sheet (gone)"])
+        without = self.manifest(extra={"sheet": {"type": "string"}, "options": {"type": "object", "properties": {"header": {"type": "boolean", "default": True}}}})
+        self.assertEqual(changed(without), ["url.options.skip (gone)"])
+        del without["builtins"][0]["settings"]["options"]
+        self.assertEqual(changed(without), ["url.options (gone)"])
 
 
 def stream_input(name="orders", columns=(("id", "number"), ("updated_at", "timestamptz")), **over):
     entry = {
         "name": name,
         "type": [{"name": n, "type": t} for n, t in columns],
-        "cursorType": None,
+        "cursorType": None if over.get("boundary") is None else dict(columns).get("updated_at", "timestamptz"),  # a boundary needs its type
         "boundary": None,
     }
     return {**entry, **over}
@@ -1511,13 +1923,12 @@ def run_input(tmp, **over):
     base = {
         "runId": "run-1",
         "asOf": "2026-06-01T12:00:00Z",
-        "protocol": 2,
+        "protocol": 3,
         "network": "any",
-        "planOnly": False,
-        "source": "shop.py:shop",
+        "source": "builtin:url",
         "settings": {},
+        "credential": {"hosts": ["api.example.com"]},
         "secrets": {"token": "DLT_SECRET_0"},
-        "sources": {"dir": os.path.join(tmp, "sources")},
         "staging": {"dir": os.path.join(tmp, "staging"), "maxBytes": 1_000_000},
         "streams": [stream_input()],
     }
@@ -1528,26 +1939,36 @@ class ParseRunInputTests(unittest.TestCase):
     def parse(self, **over):
         return dlt_sync.parse_run_input(run_input("/work", **over), SECRET_ENV)
 
+    def refused(self, code="source-error", **over):
+        with self.assertRaises(Refusal, msg=repr(over)) as refused:
+            self.parse(**over)
+        self.assertEqual(refused.exception.code, code, over)
+        return str(refused.exception)
+
     def test_a_valid_input_parses(self):
-        run = self.parse(planOnly=True, network="public", streams=[stream_input(cursorType="timestamp", boundary="2026-05-01T00:00:00Z")])
-        self.assertEqual((run.plan_only, run.network, run.as_of), (True, "public", datetime(2026, 6, 1, 12, tzinfo=UTC)))
+        run = self.parse(network="public", streams=[stream_input(cursorType="timestamp", boundary="2026-05-01T00:00:00Z")])
+        self.assertEqual((run.source, run.network, run.as_of, run.preview), ("builtin:url", "public", datetime(2026, 6, 1, 12, tzinfo=UTC), False))
+        self.assertEqual(run.credential, {"hosts": ["api.example.com"]})
         self.assertEqual(run.streams[0].columns, {"id": "number", "updated_at": "timestamptz"})
         self.assertEqual((run.streams[0].cursor_type, run.streams[0].boundary), ("timestamp", "2026-05-01T00:00:00Z"))
-        self.assertEqual((run.sources_dir, run.staging_dir, run.max_bytes), ("/work/sources", "/work/staging", 1_000_000))
+        self.assertEqual((run.staging_dir, run.max_bytes), ("/work/staging", 1_000_000))
 
     def test_a_secret_is_read_from_the_variable_the_request_names_and_never_from_the_request(self):
         self.assertEqual(self.parse().secrets, {"token": "SEKRET-VALUE"})
-        self.assertEqual(self.parse(secrets={}).secrets, {})
+        self.assertIsNone(dlt_sync.parse_run_input({k: v for k, v in run_input("/work", secrets={}).items() if k != "credential"}).credential)
 
     def test_what_the_contract_does_not_allow_is_refused(self):
         bad = [
-            {"protocol": 1},
+            {"protocol": 2},
+            {"protocol": "3"},
+            {"source": "shop.py:shop"},
+            {"source": 7},
             {"secrets": {"token": "SEKRET-VALUE"}},
             {"secrets": {"token": "DLT_SECRET_9"}},
             {"secrets": {"token": "PATH"}},
+            {"secrets": {"token": "dlt_secret_0"}},
             {"network": "anywhere"},
-            {"planOnly": "no"},
-            {"sources": {"dir": "relative"}},
+            {"staging": {"dir": "relative", "maxBytes": 1}},
             {"staging": {"dir": "/work/staging", "maxBytes": 0}},
             {"staging": {"dir": "/work/staging", "maxBytes": True}},
             {"streams": [stream_input(cursorType="string")]},
@@ -1564,8 +1985,284 @@ class ParseRunInputTests(unittest.TestCase):
         with self.assertRaises(Refusal):
             dlt_sync.parse_run_input([])
 
+    def test_every_field_the_contract_requires_is_required(self):
+        without = lambda key: {k: v for k, v in stream_input().items() if k != key}
+        for name, over in (
+            ("RunInput.runId", {"runId": None}),
+            ("RunInput.runId", {"runId": 7}),
+            ("boundary", {"streams": [without("boundary")]}),
+            ("cursorType", {"streams": [without("cursorType")]}),
+            ("cursorType", {"streams": [stream_input(boundary="2026-05-01T00:00:00Z", cursorType=None)]}),
+            ("RunInput.streams", {"streams": ["LEAKY"]}),
+            ("RunInput.streams", {"streams": [stream_input(), None]}),
+            ("type", {"streams": [stream_input(type=["LEAKY"])]}),
+            ("type", {"streams": [stream_input(type=[{"name": "id", "type": "number"}, "LEAKY"])]}),
+        ):
+            with self.subTest(over=over):
+                message = self.refused(**over)
+                self.assertIn(name, message)
+                self.assertNotIn("LEAKY", message)
+        request = run_input("/work")
+        del request["runId"]
+        with self.assertRaises(Refusal):
+            dlt_sync.parse_run_input(request, SECRET_ENV)
+
+    def test_a_credentials_hosts_are_lower_cased_and_keep_their_ports(self):
+        run = self.parse(credential={"hosts": ["API.Example.COM", "api.example.com:8443", "h.example.com:1", "h.example.com:65535"]}, secrets={"token": "DLT_SECRET_0"})
+        self.assertEqual(run.credential["hosts"], ["api.example.com", "api.example.com:8443", "h.example.com:1", "h.example.com:65535"])
+
+    def test_each_auth_type_names_its_own_secrets(self):
+        oauth = {"type": "oauth2_client_credentials", "accessTokenUrl": "https://id.example.com/token", "accessTokenRequestData": {"scope": "read"}}
+        for auth, names in (
+            (None, ("token",)),
+            ({}, ("token",)),
+            ({"type": "bearer"}, ("token",)),
+            ({"type": "api_key", "name": "X-Key", "location": "header"}, ("apiKey",)),
+            ({"type": "api_key", "name": "key", "location": "query"}, ("apiKey",)),
+            ({"type": "http_basic"}, ("username", "password")),
+            ({"type": "http_basic"}, ("username",)),
+            (oauth, ("clientId", "clientSecret")),
+            ({"type": "url"}, ("url",)),
+        ):
+            with self.subTest(auth=auth, names=names):
+                credential = {"hosts": ["api.example.com"], **({} if auth is None else {"auth": auth})}
+                run = self.parse(credential=credential, secrets=dict.fromkeys(names, "DLT_SECRET_0"))
+                self.assertEqual((run.credential, sorted(run.secrets)), (credential, sorted(names)))
+
+    def test_a_malformed_credential_is_refused_naming_the_field_and_no_value(self):
+        api_key = {"type": "api_key", "name": "k", "location": "header"}
+        oauth = {"type": "oauth2_client_credentials", "accessTokenUrl": "https://id.example.com/token"}
+        hosts = ["api.example.com"]
+        for credential in (
+            None,
+            "LEAKY",
+            {},
+            {"hosts": []},
+            {"hosts": ["a.example.com"] * 11},
+            {"hosts": "api.example.com"},
+            {"hosts": [7]},
+            {"hosts": [""]},
+            {"hosts": ["https://LEAKY.example.com"]},
+            {"hosts": ["user@LEAKY.example.com"]},
+            {"hosts": ["*.LEAKY.com"]},
+            {"hosts": ["LEAKY example.com"]},
+            {"hosts": ["LEAKY.example.com:0"]},
+            {"hosts": ["LEAKY.example.com:65536"]},
+            {"hosts": ["LEAKY.example.com:"]},
+            {"hosts": ["LEAKY.example.com:https"]},
+            {"hosts": ["LEAKY.example.com:443:443"]},
+            {"hosts": [":443"]},
+            {"hosts": ["LEAKY.example.com:+443"]},
+            {"hosts": hosts, "auth": "bearer"},
+            {"hosts": hosts, "auth": None},
+            {"hosts": hosts, "auth": {"type": "LEAKY"}},
+            {"hosts": hosts, "auth": {"type": ["bearer"]}},
+            {"hosts": hosts, "auth": {**api_key, "name": ""}},
+            {"hosts": hosts, "auth": {k: v for k, v in api_key.items() if k != "name"}},
+            {"hosts": hosts, "auth": {**api_key, "location": "LEAKY"}},
+            {"hosts": hosts, "auth": {k: v for k, v in api_key.items() if k != "location"}},
+            {"hosts": hosts, "auth": {"type": "oauth2_client_credentials"}},
+            {"hosts": hosts, "auth": {**oauth, "accessTokenUrl": "http://LEAKY.example.com/token"}},
+            {"hosts": hosts, "auth": {**oauth, "accessTokenUrl": "https://LEAKY@example.com/token"}},
+            {"hosts": hosts, "auth": {**oauth, "accessTokenUrl": "https://example.com/token?LEAKY"}},
+            {"hosts": hosts, "auth": {**oauth, "accessTokenUrl": "https://example.com/token#LEAKY"}},
+            {"hosts": hosts, "auth": {**oauth, "accessTokenUrl": "https:///token"}},
+            {"hosts": hosts, "auth": {**oauth, "accessTokenRequestData": "LEAKY"}},
+            {"hosts": hosts, "auth": {**oauth, "accessTokenRequestData": {"scope": 1}}},
+        ):
+            with self.subTest(credential=credential):
+                message = self.refused(credential=credential)
+                self.assertIn("RunInput.credential", message)
+                self.assertNotIn("LEAKY", message)
+
+    def test_a_secret_the_auth_type_does_not_name_is_refused_and_a_missing_one_is_credential_rejected(self):
+        self.assertIn("secrets.LEAKYNAME", self.refused(secrets={"token": "DLT_SECRET_0", "LEAKYNAME": "DLT_SECRET_0"}))
+        self.assertIn("secrets.token", self.refused("credential-rejected", secrets={}))
+        oauth = {"hosts": ["a.example.com"], "auth": {"type": "oauth2_client_credentials", "accessTokenUrl": "https://id.example.com/t"}}
+        self.assertIn("secrets.clientSecret", self.refused("credential-rejected", credential=oauth, secrets={"clientId": "DLT_SECRET_0"}))
+
+    def test_secrets_without_a_credential_are_refused(self):
+        request = run_input("/work")
+        del request["credential"]
+        with self.assertRaises(Refusal) as refused:
+            dlt_sync.parse_run_input(request, SECRET_ENV)
+        self.assertIn("RunInput.secrets", str(refused.exception))
+
+    def test_preview_is_absent_or_true(self):
+        self.assertTrue(self.parse(preview=True).preview)
+        for bad in (False, None, "true", 1, {}):
+            with self.subTest(preview=bad):
+                self.assertIn("RunInput.preview", self.refused(preview=bad))
+
     def test_unknown_fields_are_ignored(self):
-        self.assertEqual(self.parse(somethingNew=1, streams=[stream_input(extra=True)]).streams[0].name, "orders")
+        run = self.parse(somethingNew=1, sources={"dir": "relative"}, planOnly="no", streams=[stream_input(extra=True)])
+        self.assertEqual(run.streams[0].name, "orders")
+
+
+class OpenSourceTests(unittest.TestCase):
+    """What `open_source` refuses before the source is asked for a row."""
+
+    def run_of(self, **over):
+        request = run_input("/work", secrets={}, **over)
+        if "credential" not in over:
+            del request["credential"]
+        return dlt_sync.parse_run_input(request, SECRET_ENV)
+
+    def test_a_credential_of_a_type_the_source_does_not_take_is_refused_before_the_source_is_asked(self):
+        asked = []
+        module = types.SimpleNamespace(MANIFEST={"auth": ["url"], "settings": {}, "streams": [{"name": "rows"}]}, plan=asked.append)
+        request = {**run_input("/work", secrets={"token": "DLT_SECRET_0"}), "credential": {"hosts": ["a.example.com"]}}
+        with unittest.mock.patch.object(dlt_sync, "load_builtin", return_value=module):
+            with self.assertRaises(Refusal) as refused:
+                dlt_sync.open_source(dlt_sync.parse_run_input(request, SECRET_ENV), snake)
+        self.assertEqual((refused.exception.code, asked), ("source-error", []))
+        self.assertIn("takes no bearer credential", str(refused.exception))
+
+    def source(self, plan, **over):
+        pulls = []
+        module = types.SimpleNamespace(
+            MANIFEST={"settings": {}, "streams": [{"name": "rows"}]},
+            plan=lambda settings: plan,
+            pull=lambda request: pulls.append(request) or iter(()),
+        )
+        with unittest.mock.patch.object(dlt_sync, "load_builtin", return_value=module), unittest.mock.patch.object(dlt_sync, "load_credentials") as credentials:  # this file runs without the script's pins
+            self.session = credentials.return_value.CredentialSession.return_value
+            opened = dlt_sync.open_source(self.run_of(**{"streams": [stream_input("rows"), stream_input("other")], **over}), snake)
+        return opened, pulls
+
+    def test_a_cursor_with_no_key_is_a_type_mismatch_before_any_call_to_the_source(self):
+        opened, pulls = self.source(dlt_sync.support.StreamPlan("merge", (), "updated_at"))
+        self.assertEqual((opened["rows"].code, pulls), ("type-mismatch", []))
+        self.assertNotIn("other", opened)
+
+    def test_a_sources_plan_is_the_streams_spec(self):
+        opened, pulls = self.source(dlt_sync.support.StreamPlan("merge", ("id",), "updated_at", ends=False))
+        found = opened["rows"]
+        self.assertEqual((found.spec, found.facts, found.ends), (Spec("rows", "merge", ("id",), "updated_at"), None, False))
+        list(found.resource(("low", "high")))
+        self.assertEqual([(r.settings, dict(r.columns), r.window, r.preview, r.session) for r in pulls], [({}, {"id": "number", "updated_at": "timestamptz"}, ("low", "high"), False, self.session)])
+        self.assertNotIn("other", opened)
+
+    def test_a_previews_source_is_told_and_given_the_cursors_type_for_its_bounds(self):
+        plan = dlt_sync.support.StreamPlan("merge", ("id",), "seen_at")
+        for over, kind in (({}, "timestamptz"), ({"cursorType": "number"}, "number"), ({"type": [{"name": "seen_at", "type": "date"}], "cursorType": "number"}, "date")):
+            with self.subTest(over):
+                opened, pulls = self.source(plan, preview=True, streams=[{**stream_input("rows", cursorType=None, boundary=None), "type": [{"name": "id", "type": "number"}], **over}])
+                found = opened["rows"]
+                self.assertIsNone(found.held, "a preview drops no row")
+                list(found.resource(("low", "high")))
+                declared = {entry["name"]: entry["type"] for entry in over.get("type", [{"name": "id", "type": "number"}])}
+                self.assertEqual([(dict(r.columns), r.preview) for r in pulls], [({**declared, "seen_at": kind}, True)])
+
+    def test_a_preview_with_a_cursor_and_no_key_is_still_a_type_mismatch(self):
+        opened, pulls = self.source(dlt_sync.support.StreamPlan("merge", (), "updated_at"), preview=True)
+        self.assertEqual((opened["rows"].code, pulls), ("type-mismatch", []))
+
+
+@unittest.skipUnless(importlib.util.find_spec("dlt") and importlib.util.find_spec("pyarrow"), "needs dlt and pyarrow")
+class PreviewTableTests(unittest.TestCase):
+    def table(self, source, declared=None, forms=()):
+        table, types, omitted = dlt_sync.preview_table(source, declared or {}, set(forms))
+        return (None if table is None else {f.name: (dlt_sync.describe_type(f.type), table.column(f.name).to_pylist()) for f in table.schema}), types, omitted
+
+    def test_an_undeclared_field_gets_the_first_type_all_its_values_convert_to(self):
+        cases = {
+            "boolean": ([True, None, False], "boolean", "bool"),
+            "number": ([1, 2.5, None], "number", "double"),
+            "number text": (["1", "2"], "string", "string"),
+            "past 2**53": ([1, 2**53 + 1], "string", "string"),
+            "a boolean among numbers": ([1, True], "string", "string"),
+            "aware": (["2024-01-02T03:04:05Z"], "timestamptz", "timestamp[us, tz=UTC]"),
+            "naive": (["2024-01-02 03:04:05"], "timestamp", "timestamp[us]"),
+            "aware and naive": (["2024-01-02T03:04:05Z", "2024-01-02T03:04:05"], "string", "string"),
+            "date": (["2024-01-02", None], "date", "date32[day]"),
+            "mixed": (["2024-01-02", "soon"], "string", "string"),
+            "all null": ([None, None], "string", "string"),
+            "a time UTC cannot hold": (["0001-01-01T00:00:00+01:00"], "string", "string"),
+        }
+        for name, (values, kind, arrow) in cases.items():
+            with self.subTest(name):
+                columns, types, _ = self.table([{"field": value} for value in values])
+                self.assertEqual((types, columns["field"][0]), ({"field": kind}, arrow))
+
+    def test_a_nested_field_is_json_and_a_declared_one_converts_as_in_a_pull(self):
+        import pyarrow as pa
+
+        rows = [{"Meta": {"a": 1}, "n": "5", "s": {"b": 2}}]
+        for source in (rows, [pa.Table.from_pylist(rows)]):
+            columns, types, _ = self.table(source, {"n": "number", "s": "string"})
+            self.assertEqual(columns, {"meta": ("json", ['{"a":1}']), "n": ("double", [5.0]), "s": ("string", ['{"b":2}'])})
+            self.assertEqual(types, {"n": "number", "s": "string"})
+        with self.assertRaises(Refusal) as refused:
+            self.table([{"at": "2024-01-02T03:04:05"}], {"at": "timestamptz"})
+        self.assertEqual(refused.exception.code, "type-mismatch")
+
+    def source(self, count, row=lambda i: {"id": i}):
+        """A source of `count` rows that says how many it was asked for and whether it was closed."""
+        seen = {"asked": 0, "closed": False}
+
+        def rows():
+            try:
+                for i in range(count):
+                    seen["asked"] += 1
+                    yield row(i)
+            finally:
+                seen["closed"] = True
+
+        return rows(), seen
+
+    def test_it_asks_for_1000_rows_and_closes_the_source(self):
+        rows, seen = self.source(5000)
+        columns, _, _ = self.table(rows)
+        self.assertEqual((len(columns["id"][1]), seen), (1000, {"asked": 1000, "closed": True}))
+        columns, _, _ = self.table(iter([[{"id": i} for i in range(1500)]]))
+        self.assertEqual(len(columns["id"][1]), 1000, "a page is cut")
+
+    def test_it_stops_with_fewer_rows_once_they_pass_the_byte_bound(self):
+        import pyarrow as pa
+
+        with unittest.mock.patch.object(dlt_sync, "PREVIEW_BYTES", 1000):
+            rows, seen = self.source(50, lambda i: {"blob": "x" * 300})
+            columns, _, _ = self.table(rows)
+            self.assertEqual((len(columns["blob"][1]), seen), (4, {"asked": 4, "closed": True}))
+            batches, seen = self.source(50, lambda i: pa.table({"blob": ["x" * 300] * 2}))
+            columns, _, _ = self.table(batches)
+            self.assertEqual((len(columns["blob"][1]), seen["asked"]), (4, 2))
+
+    def test_a_field_that_holds_a_secret_is_left_out_and_a_name_that_does_fails(self):
+        secret = "sekret-0123456789"
+        columns, types, omitted = self.table([{"id": 1, "b": {"at": [secret]}, "a": f"<{secret}>", "n": secret}], {"n": "number"}, [secret])
+        self.assertEqual((list(columns), types, omitted), (["id"], {"id": "number"}, ["a", "b", "n"]))
+        for row, forms in (({secret: 1}, [secret]), ({"tokAbc0123": 1}, ["tok_abc0123"])):
+            with self.subTest(row=row), self.assertRaises(Refusal) as refused:
+                self.table([row], forms=forms)
+            self.assertEqual(refused.exception.code, "secret-in-rows")
+        with self.assertRaises(Refusal) as refused:
+            self.table([{"a": secret}], forms=[secret])
+        self.assertEqual(refused.exception.code, "secret-in-rows")
+
+    def test_two_fields_of_one_name_are_a_type_mismatch(self):
+        with self.assertRaises(Refusal) as refused:
+            self.table([{"userName": 1, "user_name": 2}])
+        self.assertEqual(refused.exception.code, "type-mismatch")
+
+    def test_the_byte_bound_is_16_mib(self):
+        rows, seen = self.source(50, lambda i: {"blob": "x" * (1 << 20)})
+        self.table(rows)
+        self.assertEqual(seen["asked"], 16)
+
+    def test_an_extension_column_is_typed_by_its_values(self):
+        import pyarrow as pa
+
+        flags = pa.ExtensionArray.from_storage(pa.bool8(), pa.array([1, 0], pa.int8()))
+        columns, types, _ = self.table([pa.table({"flag": flags})], forms=["sekret-0123456789"])
+        self.assertEqual((types, columns["flag"]), ({"flag": "boolean"}, ("bool", [True, False])))
+
+    def test_no_rows_is_no_table(self):
+        import pyarrow as pa
+
+        for source in (iter(()), [pa.table({"id": pa.array([], pa.int64())})]):
+            self.assertEqual(self.table(source), (None, {}, []))
 
 
 class WireTests(unittest.TestCase):
@@ -1587,7 +2284,7 @@ class WireTests(unittest.TestCase):
         for line in lines:
             self.assertNotIn("message", line)  # an event is a code, a subject and fields; no free text
             self.assertIn(line["code"], dlt_sync.FIXED_MESSAGES)
-        self.assertEqual(lines[1], {"type": "stream_failed", "stream": "orders", "range": 3, "code": "credential-rejected"})
+        self.assertEqual(lines[1], {"type": "stream_failed", "stream": "orders", "range": 3, "code": next(iter(dlt_sync.FIXED_MESSAGES))})
 
     def test_a_line_over_the_protocols_frame_limit_is_refused_before_it_is_written(self):
         out = io.StringIO()
@@ -1599,6 +2296,29 @@ class WireTests(unittest.TestCase):
         self.assertEqual(out.getvalue(), "")
         wire.emit("range_complete", stream="orders", range=0, objects=objects[:100], **{"from": 0, "to": 1})
         self.assertEqual(len(out.getvalue().splitlines()), 1)
+
+    def test_a_refused_hosts_detail_is_sent_and_no_other_exceptions_text_is(self):
+        class Theirs(Exception):
+            detail = "free text with a SECRET"
+
+        refused = Refusal("x", None, "credential-host-refused", "evil.com:443")
+        wrapped = RuntimeError("wrapped")
+        wrapped.__cause__ = refused
+        self.assertEqual(dlt_sync.child_detail(wrapped, ()), "evil.com:443")
+        self.assertIsNone(dlt_sync.child_detail(Theirs(), ()))
+        self.assertEqual(len(dlt_sync.child_detail(Refusal("x", None, "credential-host-refused", "a" * 2000), ())), 1024)
+        for detail in ("sekret-tok.evil.com:443", "a" * 1020 + "sekret-tok:443"):  # the second is cut across the form
+            self.assertIsNone(dlt_sync.child_detail(Refusal("x", None, "credential-host-refused", detail), {"SEKRET-Tok"}), detail[-20:])
+        out = io.StringIO()
+        dlt_sync.Wire(out).stream_failed("orders", None, "credential-host-refused", "evil.com:443")
+        dlt_sync.Wire(out).failed("source-address-refused", None)
+        self.assertEqual(
+            [json.loads(line) for line in out.getvalue().splitlines()],
+            [
+                {"type": "stream_failed", "stream": "orders", "range": None, "code": "credential-host-refused", "detail": "evil.com:443"},
+                {"type": "finished", "outcome": "failed", "code": "source-address-refused"},
+            ],
+        )
 
     def test_an_unknown_code_has_no_message_and_so_cannot_be_sent(self):
         with self.assertRaises(KeyError):
@@ -1837,17 +2557,23 @@ class FakeSource:
 
     def __init__(self, tmp):
         self.tmp = tmp
-        self.pulls = []
+        self.pulls, self.ends_sent = [], []
         os.makedirs(os.path.join(tmp, "staging", "out"), exist_ok=True)
         os.makedirs(os.path.join(tmp, "staging", "dlt"), exist_ok=True)
         os.makedirs(os.path.join(tmp, "sources"), exist_ok=True)
 
     @staticmethod
-    def found(mode="merge", key=("id",), cursor="updated_at", lag=None, check=None, stream="orders"):
-        return dlt_sync.Pullable(None, Spec(stream, mode, tuple(key), cursor), dlt_sync.Facts({}, cursor, None, lag), check)
+    def found(mode="merge", key=("id",), cursor="updated_at", lag=None, stream="orders"):
+        return dlt_sync.Pullable(None, Spec(stream, mode, tuple(key), cursor), dlt_sync.Facts({}, cursor, None, lag))
+
+    @staticmethod
+    def built_in(mode="merge", key=("id",), cursor="updated_at", ends=True):
+        return dlt_sync.Pullable(lambda window, send_end=True: send_end, Spec("orders", mode, tuple(key), cursor), None, ends)
 
     def pull(self, found, window, label, size=10, rows=2, columns=None):
         self.pulls.append((found.spec.stream, window, label))
+        if found.facts is None and window:
+            self.ends_sent.append(found.resource(window))  # a built-in's fake answers with the `send_end` it was given
         path = Path(self.tmp, "staging", "out", f"{label}.1.parquet")
         path.write_bytes(b"x" * size)
         return [dlt_sync.Staged(path, rows, columns or {"id": "int64", "updated_at": "timestamp[us, tz=UTC]"})]
@@ -1935,61 +2661,43 @@ class ChildMainTests(unittest.TestCase):
 
     def test_the_first_line_is_the_protocol_and_no_input_ends_quietly(self):
         events, _, code = self.drive(None, {}, stdin=io.BytesIO(b""))
-        self.assertEqual((events, code), ([{"type": "started", "version": 2}], 0))
+        self.assertEqual((events, code), ([{"type": "started", "version": 3}], 0))
 
-    def test_plan_only_plans_every_stream_and_pulls_nothing(self):
-        run = run_input(self.root, planOnly=True, streams=[stream_input(), stream_input("ghost")])
-        events, _, code = self.drive(run, {"orders": self.fake.found()})
-        self.assertEqual([e["type"] for e in events], ["started", "planned", "stream_failed", "finished"])
-        planned = events[1]
-        self.assertEqual((planned["stream"], planned["mode"], planned["cursor"], planned["key"]), ("orders", "merge", "updated_at", ["id"]))
-        self.assertEqual(len(planned["ranges"]), 8)
-        self.assertEqual(planned["ranges"][0], {"range": 0, "from": "2000-01-01T00:00:00Z", "to": planned["ranges"][1]["from"]})
-        self.assertEqual(planned["ranges"][-1]["to"], "2026-06-01T12:00:00Z")
-        self.assertEqual((self.fake.pulls, code), ([], 0))
-        self.assertEqual(os.listdir(os.path.join(self.root, "staging", "out")), [])
+    def test_a_built_ins_first_pull_has_no_lower_bound_and_its_last_range_sends_no_end(self):
+        events, _, code = self.drive(run_input(self.root), {"orders": self.fake.built_in()})
+        self.assertEqual([e["type"] for e in events], ["started", "planned"] + ["range_complete"] * 8 + ["finished"])
+        planned = events[1]["ranges"]
+        self.assertEqual(planned[0], {"range": 0, "from": None, "to": planned[1]["from"]})
+        self.assertEqual(planned[-1]["to"], "2026-06-01T12:00:00Z")
+        self.assertEqual([(e["from"], e["to"]) for e in events[2:-1]], [(r["from"], r["to"]) for r in planned])
+        windows = [window for _, window, _ in self.fake.pulls]
+        self.assertIsNone(windows[0][0])
+        self.assertEqual(windows[-1][1], datetime(2026, 6, 1, 12, tzinfo=UTC))
+        self.assertTrue(all(low for low, _ in windows[1:]) and all(high for _, high in windows))
+        self.assertEqual(self.fake.ends_sent, [True] * 7 + [False])
+        self.assertNotIn("codeVersion", events[1])
+        self.assertEqual(code, 0)
 
-    def check_run(self, hook, plan_only=False):
-        """Two streams of one source whose `check_settings` hook is `hook`: the events, and the calls the hook took."""
-        calls = []
+    def test_a_built_in_with_a_boundary_keeps_both_ends_of_its_window(self):
+        run = run_input(self.root, streams=[stream_input(boundary="2026-05-30T00:00:00Z")])
+        self.drive(run, {"orders": self.fake.built_in()})
+        self.assertEqual(self.fake.pulls[0][1], (datetime(2026, 5, 29, 23, tzinfo=UTC), datetime(2026, 6, 1, 12, tzinfo=UTC)))
 
-        def counted(settings, secrets):
-            calls.append((dict(settings), dict(secrets)))
-            return hook(settings, secrets)
-
-        check = dlt_sync.memoized_check(counted, {"owner": "octo"}, {"token": "SEKRET-VALUE"})
-        opened = {name: self.fake.found(check=check, stream=name) for name in ("orders", "events")}
-        run = run_input(self.root, planOnly=plan_only, streams=[stream_input("orders"), stream_input("events")])
-        events, err, _ = self.drive(run, opened)
-        return events, err, calls
-
-    def test_a_settings_check_is_made_once_for_the_run_and_a_source_that_passes_it_plans(self):
-        for plan_only in (True, False):
-            events, _, calls = self.check_run(lambda settings, secrets: None, plan_only)
-            self.assertEqual([e["type"] for e in events if e["type"] == "planned"], ["planned", "planned"], plan_only)
-            self.assertEqual(calls, [({"owner": "octo"}, {"token": "SEKRET-VALUE"})], plan_only)
-
-    def test_a_refused_setting_fails_each_stream_with_its_code_before_any_plan_or_pull(self):
-        def rejected(settings, secrets):
-            error = Exception("the key sk_SEKRET-VALUE was refused")
-            error.response = type("Response", (), {"status_code": 401})()
-            raise error
-
-        def unreachable(settings, secrets):
-            raise ConnectionError("no route")
-
-        for hook, code in ((rejected, "credential-rejected"), (unreachable, "source-error")):
+    def test_a_built_in_that_cannot_be_asked_for_an_end_is_one_range_and_sends_none(self):
+        for boundary, low in ((None, None), ("2026-01-01T00:00:00Z", datetime(2025, 12, 31, 23, tzinfo=UTC))):
             self.fake.pulls.clear()
-            events, err, calls = self.check_run(hook)
-            self.assertEqual([(e["type"], e.get("stream"), e.get("code")) for e in events[1:]], [("stream_failed", "orders", code), ("stream_failed", "events", code), ("finished", None, None)], code)
-            self.assertEqual((len(calls), self.fake.pulls), (1, []))
-            self.assertNotIn("SEKRET-VALUE", err)
+            self.fake.ends_sent.clear()
+            events, _, _ = self.drive(run_input(self.root, streams=[stream_input(boundary=boundary)]), {"orders": self.fake.built_in(ends=False)})
+            self.assertEqual(len(events[1]["ranges"]), 1, boundary)
+            self.assertEqual(events[1]["ranges"][0]["to"], "2026-06-01T12:00:00Z")
+            self.assertEqual([window for _, window, _ in self.fake.pulls], [(low, datetime(2026, 6, 1, 12, tzinfo=UTC))], boundary)
+            self.assertEqual(self.fake.ends_sent, [False], boundary)
 
-    def test_a_stream_the_source_lacks_is_unknown_without_the_check_being_made(self):
-        check = unittest.mock.Mock()
-        events, _, _ = self.drive(run_input(self.root, planOnly=True, streams=[stream_input("ghost")]), {"orders": self.fake.found(check=check)})
-        self.assertEqual(events[1]["code"], "stream-unknown")
-        check.assert_not_called()
+    def test_a_built_ins_replace_stream_is_planned_from_nothing(self):
+        run = run_input(self.root, streams=[stream_input("orders", (("id", "number"),))])
+        events, _, _ = self.drive(run, {"orders": self.fake.built_in("replace", (), None)})
+        self.assertEqual(events[1]["ranges"], [{"range": 0, "from": None, "to": "2026-06-01T12:00:00Z"}])
+        self.assertEqual(self.fake.pulls, [("orders", None, "orders.r0")])
 
     def test_a_replace_stream_is_one_range_over_the_whole_span_and_takes_no_window(self):
         run = run_input(self.root, streams=[stream_input("orders", (("id", "number"),))])
@@ -2061,6 +2769,9 @@ class ChildMainTests(unittest.TestCase):
         for columns, said, code in (
             (base + (("Order Id", "number"),), "column 'Order Id' is not an ingest identifier", "type-mismatch"),
             (base + (("a-b", "string"),), "column 'a-b' is not an ingest identifier", "type-mismatch"),
+            (base + (("region__c", "string"),), "(fix: declare it region_c, or rename the field in the source)", "type-mismatch"),
+            (base + (("class_", "string"),), "(fix: declare it classx, or rename the field in the source)", "type-mismatch"),
+            (base + (("a__v_text", "string"),), "(fix: declare it a_v_text, or rename the field in the source)", "type-mismatch"),
             (base + wide, f"would have {dlt_sync.MAX_COLUMNS + 1} columns, over the limit of {dlt_sync.MAX_COLUMNS}", "type-mismatch"),
         ):
             self.fake.pulls.clear()
@@ -2205,7 +2916,7 @@ class ChildMainTests(unittest.TestCase):
 
     def test_input_that_breaks_the_contract_fails_the_run_after_the_protocol_line(self):
         events, err, code = self.drive(run_input(self.root, protocol=7), {})
-        self.assertEqual(events, [{"type": "started", "version": 2}, {"type": "finished", "outcome": "failed", "code": "source-error"}])
+        self.assertEqual(events, [{"type": "started", "version": 3}, {"type": "finished", "outcome": "failed", "code": "source-error"}])
         self.assertEqual(code, 1)
         events, _, _ = self.drive(None, {}, stdin=io.BytesIO(b"{not json\n"))
         self.assertEqual((events[1]["type"], events[1]["outcome"]), ("finished", "failed"))
@@ -2221,48 +2932,37 @@ class ChildMainTests(unittest.TestCase):
         self.assertNotIn("SEKRET-VALUE", err)
         self.assertEqual(code, 1)
 
-    def test_a_source_outside_the_sources_directory_is_never_opened(self):
-        run = run_input(self.root, source="../shop.py:shop")
-        out, err = io.StringIO(), io.StringIO()
-        os.environ.update(SECRET_ENV)
-        with unittest.mock.patch.object(dlt_sync, "versions", return_value=("1.33.0", "26.0.1")):
-            with unittest.mock.patch.object(dlt_sync, "snake_case", return_value=snake):
-                with unittest.mock.patch.object(dlt_sync, "load_module") as load:
-                    with contextlib.redirect_stderr(err):
-                        dlt_sync.child_main(io.BytesIO(json.dumps(run).encode() + b"\n"), out)
-        load.assert_not_called()
-        self.assertEqual(json.loads(out.getvalue().splitlines()[-1])["outcome"], "failed")
-        self.assertIn("outside the sources directory", err.getvalue())
+    def test_a_source_that_is_not_a_built_in_is_never_imported(self):
+        for source in ("../shop.py:shop", "builtin:../shop", "builtin:url.py"):
+            out = io.StringIO()
+            os.environ.update(SECRET_ENV)
+            with unittest.mock.patch.object(dlt_sync, "versions", return_value=("1.33.0", "26.0.1")):
+                with unittest.mock.patch.object(dlt_sync, "snake_case", return_value=snake):
+                    with unittest.mock.patch.object(dlt_sync.importlib.util, "spec_from_file_location", side_effect=AssertionError("imported")):
+                        with contextlib.redirect_stderr(io.StringIO()):
+                            run = run_input(self.root, source=source, secrets={})
+                            del run["credential"]
+                            dlt_sync.child_main(io.BytesIO(json.dumps(run).encode() + b"\n"), out)
+            self.assertEqual(json.loads(out.getvalue().splitlines()[-1]), {"type": "finished", "outcome": "failed", "code": "source-error"}, source)
 
     def test_every_network_installs_the_guard_and_only_public_drops_the_proxy_variables(self):
         os.environ["HTTPS_PROXY"] = "http://10.0.0.5:3128"
         with unittest.mock.patch.object(dlt_sync, "install_socket_guard") as guard:
-            self.drive(run_input(self.root, network="public", planOnly=True), {"orders": self.fake.found()})
+            self.drive(run_input(self.root, network="public"), {"orders": self.fake.found()})
         guard.assert_called_once_with("public", None, frozenset())
         self.assertNotIn("HTTPS_PROXY", os.environ)
         with unittest.mock.patch.object(dlt_sync, "install_socket_guard") as guard:
             os.environ["HTTPS_PROXY"] = "http://10.0.0.5:3128"
-            self.drive(run_input(self.root, network="any", planOnly=True), {"orders": self.fake.found()})
+            self.drive(run_input(self.root, network="any"), {"orders": self.fake.found()})
         guard.assert_called_once_with("any", None, frozenset())
         self.assertEqual(os.environ["HTTPS_PROXY"], "http://10.0.0.5:3128")
 
-    def test_settings_and_secrets_reach_the_sources_environment(self):
-        self.drive(run_input(self.root, planOnly=True, settings={"count": 4}), {"orders": self.fake.found()})
-        self.assertEqual((os.environ["SOURCES__COUNT"], os.environ["SOURCES__TOKEN"]), ("4", "SEKRET-VALUE"))
-
-    def test_a_secrets_own_name_never_becomes_an_environment_variable_name(self):
-        # The host names each secret's variable by number; what a customer called the secret is only the key under SOURCES__.
+    def test_no_secret_or_setting_reaches_the_environment(self):
         os.environ["DLT_SECRET_1"] = "OTHER-VALUE"
-        secrets = {"AWS_ACCESS_KEY_ID": "DLT_SECRET_0", "PUBLISHER_X": "DLT_SECRET_1"}
-        self.drive(run_input(self.root, planOnly=True, secrets=secrets), {"orders": self.fake.found()})
-        for customer_name in secrets:
-            self.assertNotIn(customer_name, os.environ)
-        self.assertEqual((os.environ["SOURCES__AWS_ACCESS_KEY_ID"], os.environ["SOURCES__PUBLISHER_X"]), ("SEKRET-VALUE", "OTHER-VALUE"))
-        self.assertEqual({name for name in os.environ if name.startswith("DLT_SECRET_")}, set())  # the numbered copies are removed once read
-        # A request cannot name a customer's variable instead of a numbered one.
-        for variable in ("AWS_ACCESS_KEY_ID", "PUBLISHER_X", "DLT_SECRET_", "dlt_secret_0"):
-            with self.assertRaises(Refusal, msg=variable):
-                dlt_sync.parse_run_input(run_input(self.root, secrets={"k": variable}), {variable: "v"})
+        credential = {"hosts": ["a.example.com"], "auth": {"type": "http_basic"}}
+        run = run_input(self.root, settings={"count": 4}, credential=credential, secrets={"username": "DLT_SECRET_0", "password": "DLT_SECRET_1"})
+        self.drive(run, {"orders": self.fake.found()})
+        self.assertEqual([k for k, v in os.environ.items() if k.startswith(("SOURCES__", "DLT_SECRET_")) or v in ("SEKRET-VALUE", "OTHER-VALUE")], [])
 
     def test_sync_is_a_subcommand(self):
         self.assertEqual(dlt_sync.build_parser().parse_args(["sync"]).command, "sync")

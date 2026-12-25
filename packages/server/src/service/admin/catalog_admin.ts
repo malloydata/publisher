@@ -32,7 +32,6 @@ import {
    attachDuckLakeReadWrite,
 } from "../connections/connection";
 import {
-   isDuckLakeInitRace,
    READABLE_SCHEMA_NAME,
    RESERVED_SCHEMA_NAMES,
    SYSTEM_SCHEMAS,
@@ -47,6 +46,7 @@ import { destinationOverlaps } from "../connections/destination_overlap";
 import {
    applySessionResourceLimits,
    escapeSQL,
+   installAndLoadExtension,
 } from "../duckdb/duckdb_session_setup";
 import type { LoadedEnvironmentsReader } from "../server_root/environment_ports";
 import {
@@ -781,16 +781,16 @@ export class CatalogAdmin {
             }
          } catch (error) {
             failed = true;
-            // An attach that failed because a catalog appeared after the check:
-            // DuckLake's own create race, or a catalog made with settings this
-            // attach cannot open it with.
+            // An attach that failed because a catalog appeared after the check,
+            // made with settings this attach cannot open it with. (DuckDB 2.0's
+            // DuckLake no longer fails the slower of two creates: it opens the
+            // faster one's catalog, duckdb/ducklake#1595.)
             if (
                !attached &&
                !(error instanceof CatalogAdminError) &&
-               (isDuckLakeInitRace(error) ||
-                  (await this.withCatalogDatabase((pg) =>
-                     this.catalogExists(pg, name),
-                  ).catch(() => false)))
+               (await this.withCatalogDatabase((pg) =>
+                  this.catalogExists(pg, name),
+               ).catch(() => false))
             ) {
                logger.info(
                   "A catalog create met a catalog made after its check",
@@ -2384,11 +2384,13 @@ export class CatalogAdmin {
       ) {
          return new CatalogAdminError(409, "LOAD_CONFLICT", mapped.message);
       }
-      // A schema dropped before the load's transaction began fails at DuckDB's bind; once begun, it is the conflict above.
+      // A schema dropped before the load's transaction began fails at DuckDB's bind (DuckDB 2.0's wording, then 1.x's); once begun, it is the conflict above.
       if (
          mapped instanceof Error &&
          !(mapped instanceof CatalogAdminError) &&
-         /Schema ".*" not found in DuckLakeCatalog/.test(mapped.message)
+         /^Catalog Error: Schema with name .* does not exist|Schema ".*" not found in DuckLakeCatalog/.test(
+            mapped.message,
+         )
       ) {
          return new CatalogAdminError(
             404,
@@ -2713,7 +2715,8 @@ export class CatalogAdmin {
          createIsolatedBuildSession("admin_catalogs");
       try {
          await applySessionResourceLimits(session, { tempDirectory: workDir });
-         await session.runSQL("INSTALL postgres; LOAD postgres;");
+         // Not a bare INSTALL: DuckDB 2.0 refuses one over a copy baked from another repository.
+         await installAndLoadExtension(session, "postgres");
          const { path, secret } = await createPgAttachSecret(
             session,
             "admin_pg",

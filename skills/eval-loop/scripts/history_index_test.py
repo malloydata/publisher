@@ -20,6 +20,7 @@ sys.path.insert(0, str(HERE))
 import history_model  # noqa: E402
 import pull_set  # noqa: E402
 import record  # noqa: E402
+import record_schema  # noqa: E402
 
 SKILLS = HERE.parent.parent
 APP = history_model.TEMPLATE / "app.js"
@@ -39,13 +40,6 @@ def app_reads() -> set[str]:
     return set(re.findall(r"\b(?:all|one)\('(\w+)'", q)) | set(re.findall(r"run: (\w+) ->", q))
 
 
-def resume_reads() -> set[str]:
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-        record.print_resume_queries("w1")
-    return {re.match(r"run: (\w+) ->", json.loads(line)["query"])[1] for line in out.getvalue().splitlines()}
-
-
 def pull_reads() -> set[str]:
     names = {s for s, _ in (*pull_set.SOURCES.values(), *pull_set.ROUTE_SOURCES.values())}
     asked = []
@@ -59,7 +53,7 @@ def page_reads() -> dict[str, set[str]]:
     record. Only a name this model declares counts (another is a target's own), and never the record file's name
     for a stored table (`workload`): a page that says one means the table."""
     known = (declared() - set(history_model.record_sources("local").values())) | {
-        record.stored_source(t) for t in record.SCHEMA}
+        record_schema.stored_source(t) for t in record_schema.SCHEMA}
     out = {}
     for page in sorted(SKILLS.glob("eval-*/**/*.md")):
         text, name = page.read_text(), str(page.relative_to(SKILLS))
@@ -80,9 +74,8 @@ def page_reads() -> dict[str, set[str]]:
 class Index(unittest.TestCase):
     def test_every_source_a_reader_names_is_published(self):
         published = set(history_model.PUBLISHED)
-        readers = {"public/app.js": app_reads(), "record.py --print-queries": resume_reads(),
-                   "pull_set.py": pull_reads(), **page_reads()}
-        for name, floor in (("public/app.js", 50), ("record.py --print-queries", 10), ("pull_set.py", 8),
+        readers = {"public/app.js": app_reads(), "pull_set.py": pull_reads(), **page_reads()}
+        for name, floor in (("public/app.js", 50), ("pull_set.py", 18),
                             (QUERYING, 10)):
             self.assertGreaterEqual(len(readers[name]), floor, f"{name}: its reads were not found")
         missing = {r: sorted(names - published) for r, names in readers.items() if names - published}
@@ -95,7 +88,7 @@ class Index(unittest.TestCase):
         self.assertEqual(len(history_model.PUBLISHED), len(set(history_model.PUBLISHED)))
 
     def test_every_reader_queries_the_index(self):
-        self.assertIn(f"const MODEL = '{record.HISTORY_INDEX}'", APP.read_text())
+        self.assertIn(f"const MODEL = '{record_schema.HISTORY_INDEX}'", APP.read_text())
         for page in SKILLS.glob("eval-*/**/*.md"):
             self.assertNotIn("models/history.malloy", page.read_text(), page)
 

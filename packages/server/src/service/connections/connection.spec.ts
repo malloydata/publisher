@@ -4174,6 +4174,76 @@ describe("redactLookupFailure", () => {
       );
    });
 
+   it("masks them in the stack and in every cause, and keeps the causes", () => {
+      const password = "hunter2-not-a-shape";
+      const config = {
+         name: "pg",
+         type: "postgres",
+         postgresConnection: { host: "db.internal", userName: "u", password },
+      };
+      const failure = (message: string, cause?: unknown) => {
+         const e = new Error(`${message}: ${password}`, { cause });
+         // Read once, as a logger would: it keeps the message it was read with.
+         expect(e.stack).toContain(password);
+         return e;
+      };
+      const root = failure("driver", `login failed for u:${password}`);
+      const middle = failure("pool", root);
+      const error = failure("open", middle);
+
+      expect(redactLookupFailure(error, config)).toBe(error);
+      expect(error.cause).toBe(middle);
+      expect(middle.cause).toBe(root);
+      expect(root.cause).toBe("login failed for u:***");
+      expect(root.message).toBe("driver: ***");
+      for (const e of [error, middle, root]) {
+         expect(`${e.message}\n${e.stack}`).not.toContain(password);
+      }
+
+      // A cause that leads back to its own error ends the walk.
+      const loop = failure("loop");
+      loop.cause = loop;
+      expect((redactLookupFailure(loop, config) as Error).message).toBe(
+         "loop: ***",
+      );
+   });
+
+   it("answers a frozen error as a masked copy that classifies the same", () => {
+      const password = "hunter2-not-a-shape";
+      const config = {
+         name: "pg",
+         type: "postgres",
+         postgresConnection: { host: "db.internal", userName: "u", password },
+      };
+      const refused = (code: string, cause?: unknown) =>
+         Object.freeze(
+            Object.assign(new TypeError(`refused ${password}`, { cause }), {
+               code,
+            }),
+         );
+      const root = refused("ECONNREFUSED");
+      const open = new Error("open", { cause: root });
+      expect(redactLookupFailure(open, config)).toBe(open);
+      const frozen = refused("ETIMEDOUT", open);
+      const masked = redactLookupFailure(frozen, config) as Error;
+
+      expect(masked).toBeInstanceOf(TypeError);
+      expect(masked).toMatchObject({
+         message: "refused ***",
+         code: "ETIMEDOUT",
+      });
+      expect(masked.cause).toBe(open);
+      expect(open.cause).toBeInstanceOf(TypeError);
+      expect(open.cause).toMatchObject({
+         message: "refused ***",
+         code: "ECONNREFUSED",
+      });
+      for (const e of [masked, open.cause as Error]) {
+         expect(e.stack).toContain("refused ***");
+         expect(e.stack).not.toContain(password);
+      }
+   });
+
    it("leaves an error with no configured connection as it is", () => {
       const error = new Error("hunter2-not-a-shape");
       expect((redactLookupFailure(error, undefined) as Error).message).toBe(
@@ -5307,9 +5377,34 @@ describe("attached database ATTACH and SECRET SQL quotes the name", () => {
    ];
 
    it("keeps a valid name's BigQuery ATTACH as it was, but quoted", () => {
-      expect(bigQueryAttachSQL("sales_bq", "my-project")).toBe(
-         `ATTACH 'project=my-project' AS "sales_bq" (TYPE bigquery, READ_ONLY);`,
+      expect(
+         bigQueryAttachSQL(
+            "sales_bq",
+            "my-project",
+            "secret_bigquery_sales_bq",
+         ),
+      ).toBe(
+         `ATTACH 'project=my-project' AS "sales_bq" (TYPE bigquery, READ_ONLY, ` +
+            `SECRET secret_bigquery_sales_bq);`,
       );
+   });
+
+   // Under the lockdown's enable_external_access=false, the extension
+   // answers only through an attachment made before the lock that bound its
+   // credentials at ATTACH (hafenkran/duckdb-bigquery#244): the named SECRET.
+   it("attaches BigQuery naming its secret, so the attachment keeps it under the lockdown", () => {
+      const sql = bigQueryAttachSQL("sales_bq", "my-project", "secret_x");
+      expect(sql).toContain("SECRET secret_x");
+      expect(sql).toContain("READ_ONLY");
+      // A build's federation runs bigquery_execute, refused on a read-only one.
+      expect(
+         bigQueryAttachSQL("sales_bq", "my-project", "secret_x", {
+            readOnly: false,
+         }),
+      ).not.toContain("READ_ONLY");
+      expect(() =>
+         bigQueryAttachSQL("sales_bq", "my-project", "secret x; DROP"),
+      ).toThrow("Not a BigQuery secret name");
    });
 
    it("keeps a valid name's Snowflake statements as they were, but quoted", () => {
@@ -5329,7 +5424,7 @@ describe("attached database ATTACH and SECRET SQL quotes the name", () => {
 
    for (const name of hostileNames) {
       it(`quotes and escapes a hostile name (${JSON.stringify(name)})`, async () => {
-         const bigquery = bigQueryAttachSQL(name, "p'roj");
+         const bigquery = bigQueryAttachSQL(name, "p'roj", "secret_x");
          expect(bigquery).toContain(`AS "${name.replace(/"/g, '""')}"`);
          expect(bigquery).toContain(`'project=p''roj'`);
          expect(await countStatements(bigquery)).toBe(1);
@@ -5364,7 +5459,7 @@ describe("attached database ATTACH and SECRET SQL quotes the name", () => {
          databasePath: ":memory:",
       });
       try {
-         const alias = bigQueryAttachSQL("Sales_Db", "x").match(
+         const alias = bigQueryAttachSQL("Sales_Db", "x", "secret_x").match(
             / AS ("[^"]+") /,
          )?.[1];
          expect(alias).toBe(`"Sales_Db"`);

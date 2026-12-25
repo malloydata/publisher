@@ -17,7 +17,6 @@ import { join } from "node:path";
 import { logger } from "../../../logger";
 import { spyOnDuckDB } from "../../../test_helpers/duckdb_prototype_spy";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
-import { withRolledBackTransaction } from "../../../test_helpers/rolled_back_transaction";
 import { tagCommitSql } from "../domain/extract_snapshots";
 import { liveTables } from "./ducklake_metadata";
 import {
@@ -427,16 +426,12 @@ describe("an expiry by id while others write the catalog", () => {
          `INSERT INTO lake.main.${table} VALUES (2)`,
       );
       const head = await untagged("CREATE TABLE lake.main.t AS SELECT 1 AS id");
-      const build = around("max(snapshot_id) AS head", "after", (run) =>
-         withRolledBackTransaction(
-            run,
-            async () => {
-               await run(`INSERT INTO lake.main.${table} VALUES (3)`);
-               await run(tagCommitSql("lake", "a", 3));
-            },
-            { commit: true },
-         ),
-      );
+      const build = around("max(snapshot_id) AS head", "after", async (run) => {
+         await run("BEGIN TRANSACTION");
+         await run(`INSERT INTO lake.main.${table} VALUES (3)`);
+         await run(tagCommitSql("lake", "a", 3));
+         await run("COMMIT");
+      });
       try {
          const done = await expireIds([s1, s2, head], "admin-only");
          expect(done.expired).toEqual([s1]);

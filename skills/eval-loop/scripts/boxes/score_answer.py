@@ -67,6 +67,7 @@ from boxes.measure_answer import as_givens, predicted_rows
 import agent_harness  # noqa: E402
 import golden_rows  # noqa: E402
 import ledger  # noqa: E402
+import record_text  # noqa: E402
 import verify_goldens  # noqa: E402
 from agent_harness import build_workspace, no_text  # noqa: E402
 from check_must_not_use import check as must_not_use_check  # noqa: E402
@@ -465,7 +466,7 @@ def score_cli(st: Any, m: values.Measurement, w: values.Workload, by: values.Sco
                  joins=score_rules.joins_of(st.fields_of_version(m.subject_id)))
 
 
-# What search delivered, as an answer verdict's columns (record.SCHEMA["verdict"]).
+# What search delivered, as an answer verdict's columns (record_schema.SCHEMA["verdict"]).
 SEARCH_COLUMNS = ("entities_required", "entities_delivered", "retrieval", "retrieval_recall",
                   "retrieval_recall_exact", "retrieval_needed", "retrieval_found", "stale_routes")
 # The search measure of an answer's own calls, as its verdict's columns: the verdict's `search` key -> the column.
@@ -480,12 +481,11 @@ def verdict_columns(v: dict[str, Any]) -> dict[str, Any]:
     counts, the golden revision, the judge's votes, scorer and cost, the
     model gaps it named, what search delivered and the answer's search group.
     `v` is a verdict as Score makes it or as detail_json holds it."""
-    import record  # here: record imports the boxes
     j, found = v.get("judge") or {}, v.get("search") or {}
     gaps = [str(g) for g in (j.get("model_gap") or []) if g not in (None, "")]
     return {"split": v.get("split"), "judge_verdict": v.get("verdict"), "outcome": v.get("outcome"),
             "golden_revision": v.get("golden_revision"), "no_golden": v.get("no_golden"),
-            "judge_reason": record.clip("verdict", "judge_reason", v.get("reason")), "counts": v.get("counts"),
+            "judge_reason": record_text.clip("verdict", "judge_reason", v.get("reason")), "counts": v.get("counts"),
             "judge_cost_usd": j.get("judge_cost_usd"), "model_gap": "; ".join(gaps) or None,
             "scorer": j.get("scorer") or ("llm" if v.get("verdict") else None),
             "judge_votes": j.get("judge_votes"), "judge_agree": j.get("judge_agree"),

@@ -10,9 +10,8 @@ recorded run of the same questions:
   server the harness named in --mcp-config. So the transcript holds what this server returns today
   (its search results, its query rows), and the recorded agent's final words.
 - **Judge** (the prompt starts "/eval-judge"): replies with the recorded verdict for that question.
-- **Golden agent, diagnose, clustering, improver**: reply from storefront-planted.json, words written by hand.
-  The improver really edits the model file in its working folder and runs its reload helper.
-- After that edit, the answerer asks the server whether the model has the edit's field. When it does,
+- **Golden agent, diagnose, clustering**: reply from storefront-planted.json, words written by hand.
+- After the edit that file holds, which the test makes, the answerer asks the server whether the model has the edit's field. When it does,
   the question's planted answer is played: its query runs live, and the judge says what is planted for
   that answer and nothing else. So a changed verdict needs the edit to be served, not only written.
 - Anything else: replies with an error result and writes the prompt's first lines to the log, so a role
@@ -30,7 +29,6 @@ import json
 import os
 import pathlib
 import re
-import subprocess
 import sys
 import time
 import urllib.request
@@ -253,18 +251,6 @@ def clustering(prompt: str) -> int:
                            "reasoning": "one cause each"}))
 
 
-def improver() -> int:
-    edit = PLANTED["edit"]
-    f = pathlib.Path(edit["file"])
-    was = f.read_text()
-    if was.count(edit["after"]) != 1:
-        return unplayed(f"improver: {f} does not hold the line the edit goes after")
-    f.write_text(was.replace(edit["after"], edit["after"] + edit["insert"]))
-    helper = subprocess.run(["bash", "./sync_and_reload.sh"], capture_output=True, text=True)
-    note(f"improver: edited {f}; the reload helper exited {helper.returncode}")
-    return say(json.dumps({**edit["reply"], "syncedShaChanged": "sourceContentSha" in helper.stdout}))
-
-
 def unplayed(prompt: str) -> int:
     note("UNPLAYED ROLE: " + " | ".join(prompt.lstrip().splitlines()[:6])[:600])
     emit(result("fake claude: no script for this role", error=True))
@@ -292,8 +278,6 @@ def main() -> int:
         return diagnose(prompt)
     if head.startswith("Apply Step 5 of the eval-diagnose skill"):
         return clustering(prompt)
-    if head.startswith("Apply the eval-improve skill"):
-        return improver()
     return unplayed(prompt)
 
 

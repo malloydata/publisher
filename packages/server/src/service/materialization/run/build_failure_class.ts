@@ -39,6 +39,8 @@ import {
    CutSwapUnsettledError,
    FenceStaleError,
    SchemaIncompatibleError,
+   SourceRefusedError,
+   UnsupportedCatalogFormatError,
    UpstreamConnectionUnprovenError,
    sessionBrokerRefusal,
    type SessionPoolExhaustion,
@@ -99,6 +101,9 @@ const TRANSIENT_MARKERS: readonly string[] = [
    // share its memory, so a build that ran out beside others can fit alone,
    // and the consumer's retry cap bounds one that never fits.
    "out of memory error",
+   // The check of a statement ran out of the SQL parser's memory instead
+   // (single_select.ts `judgeSQL`), which its statements at once share.
+   "sql parser had no memory left",
    "could not allocate block",
    "failed to pin block",
    // DuckDB's read-only crypto refusal is deliberately absent: a sandbox's
@@ -202,6 +207,10 @@ export function classifyBuildError(err: unknown): BuildRetryable {
    if (err instanceof CutSwapUnsettledError) return true;
    // A newer owner's epoch wrote the table: the same run never may.
    if (err instanceof FenceStaleError) return false;
+   // An input it reads is refused: until its check, or until a new version.
+   if (err instanceof SourceRefusedError) {
+      return err.finding.code === "load-check-incomplete";
+   }
    // DuckDB stopped returning a stream's rows and the statement was interrupted.
    if (err instanceof DuckDBStreamStalledError) return true;
    // The plan was stale: the package derives it again, and a retry builds
@@ -221,7 +230,8 @@ export function classifyBuildError(err: unknown): BuildRetryable {
       err instanceof ConnectionAuthError ||
       err instanceof UnconfiguredConnectionError ||
       err instanceof DestinationNotFoundError ||
-      err instanceof ContainerNotFoundError
+      err instanceof ContainerNotFoundError ||
+      err instanceof UnsupportedCatalogFormatError
    ) {
       return false;
    }

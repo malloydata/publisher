@@ -931,7 +931,7 @@
          }
       ]
    },
-   "hammer/127-a-database-name-in-a-missing-schema-is-refused-at-plan/cnf/cnf.malloy": {
+   "hammer/127-a-database-name-in-a-missing-schema-warns-and-fails-its-build/cnf/cnf.malloy": {
       "daily_orders": [
          {
             "connectionName": "orders_pg",

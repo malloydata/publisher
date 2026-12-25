@@ -84,7 +84,7 @@ edit, re-read the rubrics of every case that names an entity you touched.
 rubric asserting a definition other than the model's `X is <expr>`, and an
 entity id that names a field the package does not have (which would score a
 retrieval miss on every run). Pass `--model` on every run: `eval.py check`
-step 2a and `improve.py` pass it, `run_baseline.py` does not, so run 2a before
+step 2a passes it, `run_baseline.py` does not, so run 2a before
 each arm. A `requiredAnyOf` group naming the ids of two package versions
 passes when one resolves. An unknown `acceptable` id or a `mustNotUse` veto on
 a missing field is reported for review, not failed.

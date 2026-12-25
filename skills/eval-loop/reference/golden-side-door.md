@@ -28,9 +28,8 @@ author. The statuses are in `set-states.md`.
   model that is already right.
 - `BAD-GOLDEN` and `AMBIGUOUS-GOLDEN` from `skill:eval-diagnose`.
 
-`provisional` does not come here: it is a golden nobody has re-derived yet,
-and the fix is `verify_goldens.py --promote` once a truth package exists and a
-second derivation agrees.
+`provisional` does not come here: it is a golden nobody has checked yet, and
+the fix is `verify_goldens.py --set <set> --promote`.
 
 ## Repair a bad golden (files only)
 
@@ -41,15 +40,16 @@ second derivation agrees.
    the question itself is unusable. Never invent a number.
 2. **Patch the case** in `cases.jsonl`: a new `golden` (kind, value or path,
    `canonicalQuery`, `status: provisional`) and `goldenRevision` incremented.
-   Then `verify_goldens.py --promote`, which marks it verified only when a
-   second derivation agrees, or `--attest`, which records who vouched. A
-   replay alone is one derivation. Do not edit any old `score` event.
+   Then `verify_goldens.py --set <set> --promote`, which marks it verified
+   only when an agent that did not write it confirms it, or `--promote
+   --attest`, which records who vouched. Do not edit any old `score` event.
 3. **Bump `datasetVersion`** in `set.json`, and commit the ledger change so
    the repair is attributable.
 4. **Close the issue as a repair**: `issue_status: fixed`, with a note that
    the golden changed, not the model.
-5. **Open a new run** recording the new `datasetVersion`. It is not
-   comparable with runs on the old version without saying so.
+5. **Open a new run** recording the new `datasetVersion`. A comparison with a
+   run on the old version sets the repaired question aside (`keep-rule.md`,
+   "What is counted").
 6. **Re-score stored queries first**: `skill:eval-answer` with no new
    answerer (saved predictions, a fresh judge, new `golden_revision` stamps).
 7. **Re-answer only if you still need a blind look.**

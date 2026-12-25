@@ -20,7 +20,6 @@ import type { components } from "../api";
 import * as connection from "../service/connections/connection";
 import * as lockdown from "../service/duckdb/duckdb_lockdown";
 import { tagCommitSql } from "../service/materialization/domain/extract_snapshots";
-import { withRolledBackTransaction } from "./rolled_back_transaction";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -115,14 +114,10 @@ export async function fileLake(
       });
    const commit: FileLake["commit"] = (address, generation, ...statements) =>
       onSession(async (run) => {
-         await withRolledBackTransaction(
-            run,
-            async () => {
-               for (const sql of statements) await run(sql);
-               await run(tagCommitSql(name, address, generation));
-            },
-            { commit: true },
-         );
+         await run("BEGIN TRANSACTION");
+         for (const sql of statements) await run(sql);
+         await run(tagCommitSql(name, address, generation));
+         await run("COMMIT");
          const [row] = await run(
             `SELECT max(snapshot_id)::BIGINT AS s FROM ducklake_snapshots('${name}')`,
          );

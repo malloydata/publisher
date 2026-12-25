@@ -65,10 +65,11 @@ is actually about your data:
 curl -s http://localhost:4000/api/v0/environments/default/packages
 ```
 
-A package that failed to load is missing from that list, and an empty `[]` means
-nothing loaded at all while the status endpoint still says `serving`. A data file
-DuckDB cannot read is the usual cause; the server log carries the reason on an error
-line reading `Failed to load package <name>`.
+A package that failed to load is in that list, with `lastCompile` whose `result` is
+`failed` when the model has a mistake, or with `lastReadFailure` and no `lastCompile`
+when something it reads could not be read. A data file DuckDB cannot read is the usual
+cause. The status endpoint still says `serving`, but its `loadErrors` names the package
+and the reason. A package missing from the list did not load either.
 
 `default` is the environment name in a fresh workspace. If the scaffolder added your
 package to a `publisher.config.json` that was already there, the environment is

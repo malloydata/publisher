@@ -14,9 +14,9 @@ SKILLS = SCRIPTS.parent.parent
 class Codes(unittest.TestCase):
     def test_rule_unwritten_is_stored_as_itself_not_other(self):
         # The hand copy in record.py had no RULE_UNWRITTEN, so it was stored as OTHER.
-        import record
+        import record_schema
         self.assertEqual(dr.CODES["RULE_UNWRITTEN"], "quality")
-        self.assertIn("RULE_UNWRITTEN", record.ISSUE_CODES)
+        self.assertIn("RULE_UNWRITTEN", record_schema.ISSUE_CODES)
         self.assertEqual(dr.stored_code("RULE_UNWRITTEN"), "RULE_UNWRITTEN")
         self.assertEqual(dr.stored_code("PERSIST-NOT-BUILT"), "OTHER")  # no old spellings kept
         self.assertEqual(dr.stored_code("NO-SUCH-CODE"), "OTHER")
@@ -46,19 +46,6 @@ class Codes(unittest.TestCase):
         self.assertEqual(dr.unprobed({"sufficiency": "sufficient", "probes": []})["sufficiency"], "unknown")
         probed = {"sufficiency": "sufficient", "probes": [{"why": "w"}]}
         self.assertIs(dr.unprobed(probed), probed)
-
-    def test_no_second_copy_of_the_codes_or_owners(self):
-        record = (SCRIPTS / "record.py").read_text()
-        self.assertNotIn('ISSUE_CODES = ("', record)
-        self.assertNotIn('FLIP_OWNER = {"', record)
-        self.assertNotIn("READING_DIMENSIONS", record)
-        diagnose = (SKILLS / "eval-diagnose" / "scripts" / "diagnose.py").read_text()
-        self.assertNotIn("CODE_IN_TABLE", diagnose)
-        self.assertNotIn('OWNERS = ("', diagnose)
-        self.assertNotIn("def validate(", diagnose)
-        triage = (SCRIPTS / "flip_triage.py").read_text()
-        self.assertNotIn('DIMENSIONS = ("', triage)
-        self.assertNotIn("def classify(", triage)
 
     def test_the_speed_findings_write_only_speed_codes(self):
         text = (SKILLS / "eval-diagnose" / "scripts" / "perf_findings.py").read_text()
@@ -428,7 +415,7 @@ class FailureGroups(unittest.TestCase):
 
 
 class ToImprove(unittest.TestCase):
-    """Which open issues an improve agent is paid for unasked."""
+    """Which open issues an edit is made for unasked."""
 
     def issue(self, iid, code, subject, qids=("q",), **kw):
         return {"kind": "issue", "issue_id": iid, "qids": list(qids), "owner": "model", "primary_code": code,

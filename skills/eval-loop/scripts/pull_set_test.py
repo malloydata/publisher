@@ -21,6 +21,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import pull_set  # noqa: E402
 import record  # noqa: E402
+import record_io  # noqa: E402
+import record_schema  # noqa: E402
 import set_store  # noqa: E402
 import set_store_test  # noqa: E402
 
@@ -60,14 +62,14 @@ class LargeFieldTest(unittest.TestCase):
         code = f"""
 import contextlib, io, pathlib, sys
 sys.path.insert(0, {str(pathlib.Path(__file__).resolve().parent)!r})
-import pull_set, record, set_store
+import pull_set, record_io, set_store
 d = pathlib.Path({d!r})
 c = {{"qid": "q1", "question": "q?", "split": "dev", "caseRevision": 1, "goldenRevision": 1,
       "golden": {{"kind": "list", "status": "verified", "value": {{"n": 1}}}}}}
 row = set_store.golden_row(c, {{"truthRows": [{{"x": "y" * 200000}}]}}, "t", "w", "2026-12-01T00:00:00+00:00")
 with contextlib.redirect_stdout(io.StringIO()):
-    record.write(d, "golden", "w_g", [row])
-print(len(pull_set.from_csv([d], tables={{"golden": None}})["golden"]), len(record.read_rows(d, "golden")))
+    record_io.write(d, "golden", "w_g", [row])
+print(len(pull_set.from_csv([d], tables={{"golden": None}})["golden"]), len(record_io.read_rows(d, "golden")))
 """
         r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
         self.assertEqual((r.returncode, r.stdout.strip()), (0, "1 1"), r.stderr[-500:])
@@ -77,18 +79,18 @@ class PullTest(unittest.TestCase):
     def setUp(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp())
         set_store_test.make_set(self.tmp / "src")
-        self.stored = record.SCHEMA and pull_set.set_store.rows_from_set(self.tmp / "src", "t", "w", "x")
+        self.stored = record_schema.SCHEMA and pull_set.set_store.rows_from_set(self.tmp / "src", "t", "w", "x")
         for t, rs in self.stored.items():
             for r in rs:
                 # In place: each row then carries `key`, as a row read through the model does (FakeModel
                 # pages by it). A write takes a row without one (`unkeyed`).
-                record.check_row(t, r)
+                record_io.check_row(t, r)
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def unkeyed(self, table: str) -> list[dict]:
-        """The stored rows of `table` as a writer gives them to record.write: without `key`, which the
+        """The stored rows of `table` as a writer gives them to record_io.write: without `key`, which the
         write fills itself and refuses in a row wherever R_REFUSE_UNKNOWN_COLUMNS is 1."""
         return [{k: v for k, v in r.items() if k != "key"} for r in self.stored[table]]
 
@@ -111,7 +113,7 @@ class PullTest(unittest.TestCase):
                "golden": [{"target": "t", "qid": "t-rows", "revision": 1, "kind": "rows", "status": "verified",
                            "value_json": json.dumps([{"a": 9}])}]}
         for t, rs in new.items():
-            record.write(local, t, "w_k1", rs)
+            record_io.write(local, t, "w_k1", rs)
         with mock.patch.object(pull_set, "rest_runner", lambda *a: model), redirect_stdout(io.StringIO()):
             rc, counts = self.main("--target", "t", "--out", str(self.tmp / "set"), "--publisher", "https://d",
                                    "--environment", "demo", "--local", str(local))
@@ -151,15 +153,15 @@ class PullTest(unittest.TestCase):
         # setUp leaves `key` on each row, and a write refuses `key` wherever R_REFUSE_UNKNOWN_COLUMNS is 1.
         # The offline test wrote those rows as they were. record_test.py set the switch for the whole
         # process, so this file failed when both were loaded in one, and whenever a person set the switch.
-        with mock.patch.dict(os.environ, {record.REFUSE_UNKNOWN_COLUMNS: "1"}):
+        with mock.patch.dict(os.environ, {record_io.REFUSE_UNKNOWN_COLUMNS: "1"}):
             for t in self.stored:
-                record.write(self.tmp / "strict", t, "t_seed", self.unkeyed(t))
-        self.assertEqual(len(record.read_rows(self.tmp / "strict", "case")), 4)
+                record_io.write(self.tmp / "strict", t, "t_seed", self.unkeyed(t))
+        self.assertEqual(len(record_io.read_rows(self.tmp / "strict", "case")), 4)
 
     def test_offline_from_csv(self):
         d = self.tmp / "csv"
         for t in self.stored:
-            record.write(d, t, "t_seed", self.unkeyed(t))
+            record_io.write(d, t, "t_seed", self.unkeyed(t))
         with redirect_stdout(io.StringIO()):
             rc, counts = self.main("--target", "t", "--out", str(self.tmp / "set"), "--csv", str(d),
                                    "--local", str(self.tmp / "none"))
@@ -225,7 +227,7 @@ class PullTest(unittest.TestCase):
     def test_a_reviewed_golden_nobody_edited_gives_way_to_a_later_repair(self):
         """A pulled folder says `verified` or `invalid` where storage keeps `needs_review`, and that alone read as
         a person's edit, numbered above the repair."""
-        first = {t: [dict(r, content_sha=record.content_sha(r)) for r in self.stored[t]] for t in ("case", "golden")}
+        first = {t: [dict(r, content_sha=record_io.content_sha(r)) for r in self.stored[t]] for t in ("case", "golden")}
         first["set_meta"] = self.stored["set_meta"]
         for g in first["golden"]:
             g.update(status="needs_review", content_sha=g["qid"] + "-1")
@@ -455,14 +457,27 @@ class PullTest(unittest.TestCase):
         model = FakeModel({"stored_measurement": [{**base, "key": "q-w-1a", "run_id": "q-w-1a", "measurement_id": "ms-1",
                                              "kind": "quality"}],
                            "stored_scorecard": [{**base, "key": "sc-1", "scorecard_id": "sc-1", "measurement_id": "ms-1",
-                                           "statuses_json": "[]", "totals_json": "{}", "at": "2026-12-01"}],
-                           "stored_verdict": verdicts})
+                                           "statuses_json": "[]", "totals_json": "{}", "items": 3, "at": "2026-12-01"}],
+                           # A search check's verdicts, its Comparison's questions and its Findings come too: R reads
+                           # them of a resumed run, and a resume's own queries fetch none of them.
+                           "stored_verdict": [*verdicts, {**verdicts[0], "key": "sc-2|q0", "scorecard_id": "sc-2",
+                                                          "instrument": "search"}],
+                           "stored_comparison_item": [{**base, "key": "cp-1|q0", "comparison_id": "cp-1", "qid": "q0"}],
+                           "stored_finding": [record_schema.as_stored("finding", {
+                               **base, "key": "fd-1", "finding_id": "fd-1", "scorecard_id": "sc-2"})]})
         n = pull_set.write_answers(model, "t", "w", self.tmp / "rows")
         self.assertEqual(n, 3)
         with (self.tmp / "rows" / "opt_verdict__w.csv").open() as f:
-            self.assertEqual(list(next(csv.DictReader(f))), record.columns("verdict"))
+            self.assertEqual(list(next(csv.DictReader(f))), record_schema.columns("verdict"))
+        got = lambda t: [r["key"] for r in record.record_io.read_rows(self.tmp / "rows", t)]  # noqa: E731
+        self.assertEqual((len(got("verdict")), got("comparison_item"), got("finding")), (4, ["cp-1|q0"], ["fd-1"]))
         q = record.stored_summary(record.stored_answers(self.tmp / "rows", "q-w-1a"))
         self.assertEqual((q["passed"], q["scored"]), (3, 3))
+        # Stopped part way through a table, it leaves the last whole one and no other.
+        with mock.patch.object(pull_set, "cell", side_effect=[*["x"] * 5, KeyboardInterrupt]):
+            with self.assertRaises(KeyboardInterrupt):
+                pull_set.write_answers(model, "t", "w", self.tmp / "cut")
+        self.assertEqual(list((self.tmp / "cut").glob("opt_*.csv")), [])
 
     def test_the_eval_toml_version_pins_every_read(self):
         out = self.tmp / "set"

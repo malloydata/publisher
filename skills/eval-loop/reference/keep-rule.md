@@ -119,8 +119,7 @@ A target that passed every try is **solved**; one that passed some is
 The script has already applied the rule above. This section is the part left
 to you. Any of these triggers makes `R decide` refuse to record **kept** until
 someone writes one explanation of at least 20 characters with
-`R decide --explain "..."`. With nobody there to write it (the nightly
-routine), the candidate is undecided (`needs_reason`), never kept:
+`R decide --explain "..."`. With nobody there to write it, the candidate is undecided (`needs_reason`), never kept:
 
 - **a ton of movement:** net is above 0 and lost is at least net
   (`CHURN_LOST_PER_NET`). +200/-199 fires; +100/-2 and +12/-4 do not. This
@@ -228,7 +227,8 @@ decision read was repaired since:
 An edit that a check of several edits dropped (a confirm check, or an
 answer-phase candidate's check over the edits kept at search) is reopened
 the same way, with no rule or golden changed: it is kept again, not confirmed, and
-waits for its own confirm check. Reopen one edit, or a half, to find which one
+waits for its own confirm check. Put its edit in the model's files before
+you open another candidate. Reopen one edit, or a half, to find which one
 lost the question. Each such confirm check is an answer check counted under
 `--max-tries`. An edit confirmed again on its own and dropped is not reopened.
 

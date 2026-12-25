@@ -78,6 +78,7 @@ import {
    type Snapshot,
    underCompilerKeys,
    withExtracts,
+   withoutStoredTables,
 } from "./domain/binding";
 import {
    type BoundCatalogScope,
@@ -543,6 +544,12 @@ export class BindingLifecycle implements BoundTables {
    private manifestHeld: ReadonlyMap<string, string> = new Map();
    /** The database entries the last bind was given, as given. */
    private givenDatabaseEntries: FreshnessManifest | undefined;
+   /**
+    * The last bind was judged while a connection edit had tables unbound:
+    * each plan derived until the next bind judges what it declined again
+    * ({@link planChanged}), since another edit may move the address back.
+    */
+   private admittedDuringEdit = false;
    /** The bound extract generations, by address. */
    private extractEntries: Readonly<Record<string, ManifestEntry>> = {};
    /** {@link snapshot}, keyed on every fact it is made from. */
@@ -769,6 +776,15 @@ export class BindingLifecycle implements BoundTables {
          this.readFailed = new Set([...this.readFailed, ...known]);
          this.publish();
       }
+      this.rebind();
+   }
+
+   /**
+    * Read and bind every bound table again, in the background, then derive
+    * the plan again if it is stale. One at a time: a call during it starts
+    * one more after it.
+    */
+   private rebind(): void {
       if (this.rebinding) {
          this.rebinding.again = true;
          return;
@@ -859,6 +875,61 @@ export class BindingLifecycle implements BoundTables {
    }
 
    /**
+    * The plan serving reads changed: derived again (or failed to be), or a
+    * connection edit unbound the tables on that connection. A commit in
+    * flight serves the snapshot from before it, so that one drops them too.
+    * Synchronous up to the publish, so an edit's tables are out of serving
+    * before the edited connection answers a query.
+    */
+   planChanged(): void {
+      const unbound = this.plan.unboundAddresses;
+      if (this.committing && unbound.size > 0) {
+         this.committing = withoutStoredTables(this.committing, unbound);
+      }
+      outsideQueryPin(() => this.publish());
+      if (this.admittedDuringEdit && unbound.size === 0 && !this.plan.failed) {
+         this.readmit();
+      }
+   }
+
+   /**
+    * Judge the entries the last bind was given by the plan in force now, and
+    * read and bind any it declined then: a bind that arrived between a
+    * connection edit and its plan would otherwise stay live until the next.
+    */
+   private readmit(): void {
+      const given = this.givenDatabaseEntries;
+      if (this.disposed || !given || this.declinedDatabase.size === 0) return;
+      const admitted = this.admissionOf(given).entries;
+      const missed = [...this.declinedDatabase.keys()].filter((id) =>
+         Object.hasOwn(admitted, id),
+      );
+      if (missed.length === 0) return;
+      locks.detach(async () => {
+         try {
+            await this.commit(() => {
+               // A bind since was judged by the plan in force.
+               if (this.givenDatabaseEntries !== given) return;
+               this.adoptDatabase(
+                  this.admitDatabase(this.withRecordedKeyChecks(given)),
+               );
+               // Out of serving until the rebind has read them.
+               this.readFailed = new Set([...this.readFailed, ...missed]);
+            });
+            this.rebind();
+         } catch (err) {
+            logger.warn(
+               "Could not bind the tables a connection edit left out; they stay out of serving until the next bind",
+               {
+                  packageName: this.owner.packageName(),
+                  code: errorCodeOf(err),
+               },
+            );
+         }
+      });
+   }
+
+   /**
     * The snapshot the models read: {@link snapshot}, except while a bind
     * commits ({@link bindCompiled}), when it is the one from before the
     * bind, until every model's served copy has compiled over the new one.
@@ -887,6 +958,7 @@ export class BindingLifecycle implements BoundTables {
          plan.materializePlans,
          plan.databaseSourceEligibility,
          plan.asOfBuild,
+         plan.unboundAddresses,
          plan.compilerKeys,
          this.owner.models(),
          this.mode(),
@@ -1006,8 +1078,12 @@ export class BindingLifecycle implements BoundTables {
             : withFailure;
       });
       // A table a stored read failed on serves nothing until the rebind
-      // judges it again.
-      const failed = readFailed;
+      // judges it again, nor does one a connection edit unbound until a plan
+      // derived after the edit holds its address again.
+      const failed =
+         plan.unboundAddresses.size === 0
+            ? readFailed
+            : new Set([...readFailed, ...plan.unboundAddresses]);
       const served =
          failed.size === 0
             ? bindings
@@ -1022,7 +1098,7 @@ export class BindingLifecycle implements BoundTables {
                withDeclaredFreshness(e, declared.factsAt(id)),
             ]),
       );
-      const snapshot = makeSnapshot(
+      const made = makeSnapshot(
          previous && previous.signature === signature
             ? previous.bindings
             : Object.freeze(bindings),
@@ -1045,6 +1121,10 @@ export class BindingLifecycle implements BoundTables {
             ]),
          ),
       );
+      const snapshot = Object.freeze({
+         ...made,
+         unboundSince: plan.unboundSince(),
+      });
       return { snapshot, signature, outcome };
    }
 
@@ -1630,7 +1710,7 @@ export class BindingLifecycle implements BoundTables {
    }
 
    /**
-    * Deprecated in 0.28.0, refusal planned for 0.30.0: a bound stored entry
+    * Deprecated in 0.28.0, refusal planned for 0.31.0: a bound stored entry
     * a build wrote (it names `builtAt` or `builtAddress`) that names no
     * generation, written before stored generations. Still read, as a build
     * of its own; counted per entry per bind
@@ -1659,6 +1739,7 @@ export class BindingLifecycle implements BoundTables {
          this.noteEntriesWithoutGeneration(update.database);
          const database = this.withRecordedKeyChecks(update.database);
          this.givenDatabaseEntries = update.database;
+         this.admittedDuringEdit = this.plan.unboundAddresses.size > 0;
          if (update.databaseAsGiven) this.declinedDatabase = new Map();
          this.adoptDatabase(
             update.databaseAsGiven ? database : this.admitDatabase(database),

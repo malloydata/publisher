@@ -1,13 +1,14 @@
 """Propose's rules, from their one home (boxes/propose_rules.py)."""
 import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
 
+import json
 import pathlib
+import tempfile
 import unittest
 
 from boxes import propose_rules as pr
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent.parent
-SKILLS = SCRIPTS.parent.parent
 
 
 def issue(iid, owner="model", qids=("q1",), component="get_context/model", code="MISSING"):
@@ -37,14 +38,37 @@ class OpenFindings(unittest.TestCase):
         events = found + [{"kind": "issue_status", "issue_id": e["issue_id"], "status": "open"} for e in found]
         self.assertEqual([e["issue_id"] for e in pr.open_findings(events)], ["a", "p", "w"])
 
-    def test_no_second_copy_of_which_findings_are_open(self):
-        improve_mode = (SCRIPTS / "improve_mode.py").read_text()
-        self.assertNotIn('NO_EDIT_CODES = ("', improve_mode)
-        self.assertNotIn('status.get(e["issue_id"]', improve_mode)
-        improve = (SKILLS / "eval-improve" / "scripts" / "improve.py").read_text()
-        self.assertNotIn("def golden_keys(", improve)
-        self.assertNotIn("HELD_OUT_LEAK = {", improve)
-        self.assertNotIn('status.get(e["issue_id"], "open")', improve)
+
+class Leaks(unittest.TestCase):
+    """What an edit's diff says of the set's goldens, as the conductor may see it (propose_rules.leaks)."""
+    QUERY = "run: orders -> { where: status != 'Returned' aggregate: net is sale_price.sum() }"
+    GOLDEN = {"kind": "scalar", "value": {"n": 464861.37}, "canonicalQuery": QUERY,
+              "rubric": "Accept $440,000-$450,000 (the realised basis). Reject $512,300."}
+
+    def leaks(self, line):
+        with tempfile.TemporaryDirectory() as d:
+            (pathlib.Path(d) / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in (
+                {"qid": "q1", "question": "net sales?", "golden": self.GOLDEN},
+                {"qid": "h1", "question": "Held?", "split": "holdout",
+                 "golden": {"kind": "scalar", "status": "verified", "value": {"n": 731942}}})))
+            return pr.leaks("+  " + line + "\n", pathlib.Path(d))
+
+    def test_a_value_a_figure_the_rubric_accepts_and_a_golden_query_are_leaks(self):
+        for line, kind in (("#(doc) Net sales, about 464,861 last year", "value"),
+                           ("#(doc) Realised net sales were about 445K", "value"), ("// " + self.QUERY, "query")):
+            self.assertIn(("q1", kind), [(x["qid"], x["kind"]) for x in self.leaks(line)], line)
+        self.assertEqual(self.leaks("#(doc) Net sales. Excludes returned lines."), [])
+
+    def test_a_held_out_answer_is_reported_without_its_case_or_figure(self):
+        line = "#(doc) Orders were about 732K last year"
+        [leak] = self.leaks(line)
+        self.assertEqual(leak, {**pr.HELD_OUT_LEAK, "line": line})
+        # Nothing from the held-out record, and not which figure of the edit's own line matched it.
+        self.assertIsNone(leak["found"])
+        for secret in ("h1", "731942", "731,942"):
+            self.assertNotIn(secret, json.dumps(leak))
+        self.assertEqual(pr.leak_said(leak), f"an edit states a held-out answer in the line {line!r}: take the "
+                                             "figures in that line out")
 
 
 class CheckCandidate(unittest.TestCase):
@@ -100,6 +124,65 @@ class CheckCandidate(unittest.TestCase):
         self.assertIn("propose_rules.golden_reads(", record)
         self.assertNotIn("golden_audit.audit(", record)
 
+
+class OnlyDescriptions(unittest.TestCase):
+    """What only_describes calls a change to nothing but descriptions, read from the model's text."""
+    BASE = "source: s is t extend {\n  #(doc) Old.\n  dimension: a is x\n  measure: n is count() { where: b = 'x -- y' }\n}\n"
+
+    def only(self, after, path="m.malloy", before=None):
+        return pr.only_describes([(path, before or self.BASE, after)])
+
+    def test_docs_and_comments_are_descriptions(self):
+        b = self.BASE
+        for after in (b.replace("Old.", "New // words 'and' more"), b.replace("  #(doc) Old.\n", ""),
+                      "##(doc) The file.\n// why\n" + b, b.replace("#(doc) Old.", '#" Old.'),
+                      b.replace("  #(doc) Old.\n", "  #|(doc)\n  where: a = 1, it's\n  |#\n"),
+                      "/* as\n written */\n" + b, "/* why */\n" + b):
+            self.assertTrue(self.only(after), after)
+        self.assertTrue(self.only("new words", "skills/a/SKILL.md", "old words"))
+        self.assertTrue(pr.only_describes([("skills/new.md", None, "x")]))
+
+    def test_anything_else_is_more_than_a_description(self):
+        b = self.BASE
+        for after in (b.replace("a is x", "a is y"), b.replace("'x -- y'", "'x -- z'"), b.replace("n is", "m is"),
+                      b.replace("#(doc) Old.", "#(doc) Old.\n  #(index_values)"), "##! experimental.x\n" + b,
+                      b.replace("  dimension", "  # hidden\n  dimension"), b.replace("  dimension", "  // dimension"),
+                      b.replace("  #(doc) Old.\n", "  #|(authorize)\n  a\n  |#\n")):
+            self.assertFalse(self.only(after), after)
+        for before, after in (
+                # A block doc opened after code, whose lines hold a filter.
+                ("s is t extend {\n dimension: a is x #|(doc)\n old\n |#\n}\n",
+                 "s is t extend {\n dimension: a is x\n where: a = 1\n #|(doc)\n old\n |#\n}\n"),
+                ("s is t extend { dimension: a is x\n}\n",
+                 "s is t extend { dimension: a is x #|(doc)\n |#\n where: a = 1\n}\n"),
+                # `--` in a string of more than one line is text of the string.
+                ("dimension: a is f'''\n-- one\n'''\n", "dimension: a is f'''\n-- two\n'''\n"),
+                ('s is d.sql("""\n-- one\n""")\n', 's is d.sql("""\n-- two\n""")\n'),
+                # An escaped backtick leaves the reader unsure where the name ends.
+                ("dimension: `a\\`b` is x\n-- one\n", "dimension: `a\\`b` is x\n-- two\n"),
+                # A quote of three in a plain string, then a real one.
+                ("a is \"'''\"\nb is f'''\n-- one\n'''\n", "a is \"'''\"\nb is f'''\n-- two\n'''\n"),
+                ("#|(doc)\nwords\n", "#|(doc)\nother\n"), ("#|(doc) a |#\nx\n|#\n", "#|(doc) a |#\ny\n|#\n"), (b, b + "/* open\n")):
+            self.assertFalse(self.only(after, before=before), after)
+        sql = 's is d.sql("""select 1\n  , \'a\n b\' as label\n""")\n'
+        for was, now in (("\n b", "\n  b"), ("select 1\n", "select 1 \n"), ("label\n", "label\n "), ("\n b", "\r\n b")):
+            self.assertFalse(self.only(sql.replace(was, now), before=sql), repr(now))
+        self.assertTrue(self.only("// why\n" + sql, before=sql))
+        block = "source: s is t extend {\n  #|(doc)\n  old\n%s|#\n  where: a = 1\n  |#\n}\n"
+        self.assertTrue(self.only((block % "  ").replace("old", "new").replace("\n  where: a = 1\n  |#", ""),
+                                  before=(block % "  ").replace("\n  where: a = 1\n  |#", "")))
+        for at in ("", "    ", "\t"):   # Malloy reads on to a closing mark at the opening one's indent
+            self.assertFalse(self.only((block % at).replace("old", "new"), before=block % at), repr(at))
+        for c in ("\x0b", "\x0c", "\x1c", "\x85", "\u2028", "\u2029", "\r"):
+            self.assertFalse(self.only(b.replace("Old.", f"New.{c}where: a = 1")), repr(c))
+        self.assertTrue(self.only(b.replace("Old.", "New.").replace("\n", "\r\n"), before=b.replace("\n", "\r\n")))
+        nested = 's is d.sql("""\nselect * from %{ d.sql("""\n-- one\n""") }\n""")\n'
+        self.assertFalse(self.only(nested.replace("one", "two"), before=nested))
+        for text in ('s is d.sql("""\nselect -- one\n""")\n', "b is f'''${a} x'''\n"):
+            self.assertTrue(self.only(text + "#(doc) new\nsource: q is t\n", before=text + "source: q is t\n"), text)
+        self.assertFalse(self.only('{"a": 2}', "publisher.json", '{"a": 1}'))
+        self.assertFalse(pr.only_describes([("new.malloy", None, "source: q is t\n")]))
+        self.assertFalse(pr.only_describes([]), "no change read is not a description")
 
 if __name__ == "__main__":
     unittest.main()
@@ -236,25 +319,18 @@ class ProposedDefinitions(unittest.TestCase):
             self.assertIn("says what the term means", got["said"])
             self.assertIsNone(pr.unattended_define(kind, "sales; summer", conventions, goldens=goldens, new_field=True))
             self.assertIsNone(pr.unattended_define(kind, "", conventions, goldens=[{"value": 1}], new_field=True))
-        self.assertEqual([r["passable"] for r in pr.stated_edit(
-            "structure", "", conventions, unattended=True, goldens=goldens,
-            diff="diff --git a/m.malloy b/m.malloy\n+  measure: best is max(x)\n")[2]], [False])
-        # improve.py --unattended goes through stated_edit; with a person there it is as it was.
-        self.assertEqual([r["passable"] for r in pr.stated_edit("define", "the finance handbook", diff=DIFF_MODEL,
-                                                                 unattended=True)[2]], [False])
-        self.assertEqual(pr.stated_edit("define", "the finance handbook", diff=DIFF_MODEL)[2], [])
 
     def test_a_diagnosis_that_gives_a_missing_definition_counts_as_the_golden_saying_so(self):
         diff = "diff --git a/m.malloy b/m.malloy\n+  measure: best_seller is max(x)\n"
         sales = [{"id": "sales", "term": "best seller", "source": {"by": "the owner"}}]
-        held = lambda f, source="", kind="structure", **kw: [r["passable"] for r in pr.stated_edit(  # noqa: E731
-            kind, source, sales, unattended=True, diff=diff, goldens=[{"authority": "data", "value": 3}],
-            findings=[{"qids": ["q1"], **f}], **kw)[2]]
+        held = lambda f, source="", kind="structure": pr.unattended_define(  # noqa: E731
+            kind, pr.attested_source(kind, source, sales)[0], sales, new_field=True, goldens=[{"authority": "data", "value": 3}],
+            findings=[{"qids": ["q1"], **f}])
         for code in (pr.MISSING_DEFINITION, pr.UNDEFINED_TERM):
-            self.assertEqual(held({"primary_code": code, "subject": "best seller"}), [False], code)
-            self.assertEqual(held({"primary_code": code}), [False], "a finding that names no term")
-            self.assertEqual(held({"primary_code": code, "subject": "orders:best_seller"}, "sales", "define"), [])
-        self.assertEqual(held({"primary_code": "WRONG-FIELD", "subject": "best seller"}), [])
+            self.assertEqual(held({"primary_code": code, "subject": "best seller"})["passable"], False, code)
+            self.assertEqual(held({"primary_code": code})["passable"], False, "a finding that names no term")
+            self.assertIsNone(held({"primary_code": code, "subject": "orders:best_seller"}, "sales", "define"))
+        self.assertIsNone(held({"primary_code": "WRONG-FIELD", "subject": "best seller"}))
         # One a kept edit closed is no cause any more.
         self.assertIsNone(pr.unattended_define("structure", "", sales, new_field=True, fixed=["q1"], findings=[
             {"primary_code": pr.MISSING_DEFINITION, "subject": "best seller", "qids": ["q1"]}]))
@@ -283,6 +359,30 @@ class ProposedDefinitions(unittest.TestCase):
                          [{"term": "Active user", "qids": ["q1", "q3"]}, {"term": "net sales", "qids": ["q3"]}])
         # A kept edit that aimed at the missing definition's question closed it; the undefined term stays.
         self.assertEqual([t["term"] for t in pr.undefined_terms(cases, findings, conventions, ["q3"])], ["Active user"])
+
+    def test_a_term_a_convention_or_a_kept_define_edit_settles_is_not_asked_about_again(self):
+        """A real run asked a person about "customer" and "summer": both conventions of the set, and both
+        written into the model by the edit it had just kept."""
+        cases = [{"qid": "q1", "split": "dev"}, {"qid": "q2", "split": "dev"},
+                 {"qid": "q3", "split": "dev", "golden": {"definitions": [{"term": "best", "source": "nobody"}]}}]
+        lacks = lambda term, *qids: {**issue("i", qids=qids, code="UNDEFINED-TERM"), "subject": term}  # noqa: E731
+        asked = lambda findings, *more, **kw: [t["term"] for t in pr.undefined_terms(cases, findings, *more, **kw)]  # noqa: E731
+        customer, summer = lacks("customer, on customers", "q1"), lacks("summer (sales season dates), on order_items", "q2")
+        # The judge names a term as "term, on source": the convention's term is the part before the source.
+        self.assertEqual(asked([customer, lacks("customer, new, on customers", "q1")], [{"id": "c", "term": "customer"}]),
+                         ["best", "customer, new"])
+        self.assertEqual(asked([summer], [{"id": "summer", "term": "summer"}]), ["best"])  # its note is no other term
+        # A kept define edit settles the term it defined: the one missing definition found on its questions.
+        missing = lambda term, q="q2": {**issue("i", qids=[q], code="MISSING"), "subject": term}  # noqa: E731
+        loyal, all_q2 = lacks("loyal customer, on orders", "q2"), {"fixed": ["q2"], "defined": [["q2"]]}
+        self.assertEqual(asked([missing("term: summer (season window)"), summer, loyal], **all_q2),
+                         ["best", "loyal customer"])
+        # Two were missing there, or none was found: nothing says which it wrote, so each is asked about.
+        self.assertEqual(asked([missing("summer"), missing("loyal customer"), summer, loyal], **all_q2),
+                         ["best", "summer (sales season dates)", "loyal customer"])
+        self.assertEqual(asked([summer, loyal], **all_q2), ["best", "summer (sales season dates)", "loyal customer"])
+        # A golden that says nobody defined its term still stands.
+        self.assertEqual(asked([], fixed=["q3"], defined=[["q3"]]), ["best"])
 
     def test_evidence_that_is_not_there_defines_nothing(self):
         real = {"kind": "docs", "where": "guide.md", "says": "active user was seen in 90 days"}
@@ -396,19 +496,10 @@ class EditChecks(unittest.TestCase):
         self.assertIn("it was person; it is now review_agent, turned on by ana", said)
         self.assertEqual(self.checks(pr.edit_refusals("describe", signoff=said)), [("signoff_changed", False)])
 
-    def test_an_edit_stated_with_its_reply_is_checked_in_one_call(self):
-        self.assertEqual(pr.stated_edit("describe", "", diff=DIFF_MODEL), ("describe", "", []))
-        kind, source, got = pr.stated_edit(None, "", diff=DIFF_MODEL)
-        self.assertEqual((kind, self.checks(got)), ("", [("kind_unstated", False)]))
-        kind, source, got = pr.stated_edit("define", "", diff=DIFF_MODEL)
-        # A define edit that names no source is flagged: a reason passes it. One that names nobody is refused.
-        self.assertEqual((kind, source, self.checks(got)), ("define", "", [("source_missing", True)]))
-        self.assertTrue(pr.unattested(kind, source))
-        self.assertEqual(self.checks(pr.stated_edit("define", "me", diff=DIFF_MODEL)[2]), [("source_missing", False)])
+    def test_a_source_is_named_or_the_edit_is_flagged(self):
+        self.assertTrue(pr.unattested("define", ""))
         self.assertFalse(pr.unattested("define", "the finance handbook"))
         self.assertFalse(pr.unattested("describe", ""))
-        kind, source, got = pr.stated_edit("define", "the finance handbook", diff=DIFF_GUIDE)
-        self.assertEqual((source, self.checks(got)), ("the finance handbook", [("define_outside_model", True)]))
 
     def test_an_edit_that_changed_the_models_fields_is_sent_the_searches_already_sent(self):
         """Paid run 7, item 1: a define edit added a field no stored search returned, and both paid tries
@@ -518,5 +609,5 @@ class EditChecks(unittest.TestCase):
             "tiles": 1, "failed": [{"report": "r", "tile": "t", "why": "w"}]}, apps={
             "models": ["m"], "failed": [{"model": "m", "why": "w"}]}) + pr.edit_refusals("define", diff=DIFF_GUIDE)
         got += pr.edit_refusals("define", reach=[{"qid": "q", "status": "never", "missing": ["dimension:s:f"]}])
-        got += pr.stated_edit("", "")[2] + pr.stated_edit("define", "")[2]
+        got.append(pr.unattended_define("define", ""))
         self.assertEqual({r["check"] for r in got}, set(pr.KIND_CHECKS))

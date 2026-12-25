@@ -108,8 +108,8 @@ class RunnerTest(unittest.TestCase):
             self.assertEqual(issues[0]["subject"], "faithful")
             self.assertEqual(issues[0]["owner"], "agent-skill")
             self.assertEqual(issues[0]["diagnosedBy"], "eval-transcript-review")
-            # Judged from transcripts, never probed: improve.py's prompt tells
-            # the improver to probe an `unknown` claim before editing.
+            # Judged from transcripts, never probed: eval-improve
+            # says to probe an `unknown` claim before editing.
             self.assertEqual(issues[0]["sufficiency"], "unknown")
             self.assertIn("You have no golden\nand must not look for one", rev.calls[0])
             self.assertNotIn("answer key", rev.calls[0])

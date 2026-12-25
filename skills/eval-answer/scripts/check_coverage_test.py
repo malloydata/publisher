@@ -798,7 +798,7 @@ class SetConventions(unittest.TestCase):
         return cc.set_conventions(d)
 
     def test_shapes(self):
-        # A string is the old shape (convert_set.py reads it), and is left out here.
+        # A string is not a convention, and is left out.
         good = {"id": "b", "means": "B"}
         self.assertEqual(self.conv({"conventions": ["a", "", 3, good, {"id": "c"}]}), [good])
         self.assertEqual(self.conv({"conventions": "one"}), [])

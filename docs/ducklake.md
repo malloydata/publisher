@@ -858,6 +858,40 @@ supported range, and a migration pointer — instead of an opaque engine failure
 written at an older format, migrate it to a supported format with the DuckLake tooling first (see the
 [DuckLake docs](https://ducklake.select/docs)); Publisher will not migrate it for you.
 
+### The format of a catalog Publisher creates
+
+DuckDB 2.0's DuckLake creates format 1.1, which a server on DuckDB 1.5 (0.29.x and older) cannot attach, so
+Publisher creates its catalogs in format **1.0**, which both read and write.
+`PUBLISHER_DUCKLAKE_NEW_CATALOG_FORMAT=1.1` (`ducklake.newCatalogFormat`) chooses 1.1: set it only once you
+will not roll back to 0.29.x.
+
+It holds for each catalog Publisher creates: at the first read-write attach of a storage destination or a
+`readOnly: false` connection that has a `bucketUrl`, and at the admin API's `POST /catalogs`. A catalog that
+exists keeps its format, whatever the setting says. It is passed on that one `ATTACH` (`DUCKLAKE_VERSION`),
+so an `ATTACH` in SQL of your own keeps DuckLake's default, 1.1; add `DUCKLAKE_VERSION '1.0'` to it if a
+server on 0.29.x must read that catalog.
+
+### What a 1.0 catalog does not hold
+
+A format 1.0 catalog, which is what a server on DuckDB 1.5 made and what Publisher makes by default, takes
+less than a 1.1 one:
+
+- **Two column types.** An untyped `NULL` (alone, in a list, a struct or a map, or as an empty list) and a
+  Parquet file's nanosecond UTC timestamp have types of their own in DuckDB 2.0. Publisher's builds,
+  extracts and admin loads store them as DuckDB 1.5 did, in a catalog of either format: `INTEGER`, or
+  `JSON` when the query reads a JSON file; and `TIMESTAMP WITH TIME ZONE`, with the digits past the
+  microsecond cut. One difference is left: a `NULL` you write yourself in a query that reads a JSON file is
+  stored as `JSON` too, where DuckDB 1.5 made it `INTEGER`; write `NULL::INTEGER` to keep that.
+  SQL of your own that creates a table casts such a column itself.
+- **Compaction** does not merge files written before a column was added with files written after it, as on
+  DuckDB 1.5; a 1.1 catalog merges them. The rows are the same.
+- **Macros** in SQL of your own: a parameter of a nested type, and a default that is not a plain constant,
+  are refused, where DuckDB 1.5 took both.
+
+A write the format refuses anyway fails with `The DuckLake catalog is format 1.0, which does not support …`
+and writes nothing: cast the column to a type the catalog holds. `PUBLISHER_DUCKLAKE_NEW_CATALOG_FORMAT`
+does not help there, since it sets the format of new catalogs only.
+
 ## DuckDB extension provisioning
 
 DuckLake needs several DuckDB extensions (`ducklake`, `postgres`, `aws`/`httpfs` for object storage).

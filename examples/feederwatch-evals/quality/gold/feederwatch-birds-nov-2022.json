@@ -17,5 +17,442 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-09",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:32:27Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "aaf14edbbc7b98ab",
+  "query": "run: observations -> { where: observation_date.month = @2022-11; aggregate: birds_counted }\n-> { select: `value` is `birds_counted` }",
+  "costUsd": 0.21230259999999998,
+  "verdict": "confirmed",
+  "why": "The query sums the bird counts on valid rows dated 1 to 30 November 2022, which is what the question asks. Filtering on the raw year and month columns gives the same 1,492,707 (1,451,412 + 41,295), with no duplicate rows, null counts or implausible values.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations extend { dimension: oid is OBS_ID, y is `Year`, m is `Month`, v is VALID, r is REVIEWED } -> { where: y = 2022 and m = 11; group_by: v, r; aggregate: n is count(), ids is count(oid), birds is bird_count.sum(), raw is sum(bird_count), nulls is count() { where: bird_count is null }, mx is bird_count.max(), mn is bird_count.min(), d1 is observation_date.min(), d2 is observation_date.max(), checklist_count }",
+    "shows": "Filtering on the raw Year and Month columns gives only VALID = 1 rows, dated 2022-11-01 to 2022-11-30, with unique row ids, no null counts, and parts of 1,451,412 and 41,295 that add up to 1,492,707.",
+    "rows": [
+     {
+      "v": 1,
+      "r": 0,
+      "n": 444188,
+      "ids": 444188,
+      "birds": 1451412,
+      "raw": 1451412,
+      "nulls": 0,
+      "mx": 500,
+      "mn": 1,
+      "d1": "2022-11-01T00:00:00.000Z",
+      "d2": "2022-11-30T00:00:00.000Z",
+      "checklist_count": 42527
+     },
+     {
+      "v": 1,
+      "r": 1,
+      "n": 1619,
+      "ids": 1619,
+      "birds": 41295,
+      "raw": 41295,
+      "nulls": 0,
+      "mx": 1000,
+      "mn": 1,
+      "d1": "2022-11-01T00:00:00.000Z",
+      "d2": "2022-11-30T00:00:00.000Z",
+      "checklist_count": 1452
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: observation_date.month = @2022-11; group_by: checklist_id, species_code; aggregate: n is count(), birds is bird_count.sum(), mx is bird_count.max() } -> { group_by: n; aggregate: pairs is count(), b is birds.sum(), one_each is mx.sum() }",
+    "shows": "Each checklist and species pair appears exactly once (445,807 pairs), so no count is repeated by duplicates or a join, and the total is still 1,492,707.",
+    "rows": [
+     {
+      "n": 1,
+      "pairs": 445807,
+      "b": 1492707,
+      "one_each": 1492707
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: observation_date.month = @2022-11; group_by: observation_date, season; aggregate: birds_counted, checklist_count, observation_count, mx is bird_count.max() order_by: observation_date }",
+    "shows": "All 30 days of November 2022 are present, all in season 2022, with no missing day or outlier day that would distort the total.",
+    "rows": [
+     {
+      "observation_date": "2022-11-01T00:00:00.000Z",
+      "season": 2022,
+      "birds_counted": 70407,
+      "checklist_count": 2231,
+      "observation_count": 23182,
+      "mx": 400
+     },
+     {
+      "observation_date": "2022-11-02T00:00:00.000Z",
+      "season": 2022,
+      "birds_counted": 27370,
+      "checklist_count": 881,
+      "observation_count": 9067,
+      "mx": 150
+     },
+     {
+      "observation_date": "2022-11-03T00:00:00.000Z",
+      "season": 2022,
+      "birds_counted": 24991,
+      "checklist_count": 882,
+      "observation_count": 8767,
+      "mx": 60
+     },
+     {
+      "observation_date": "2022-11-04T00:00:00.000Z",
+      "season": 2022,
+      "birds_counted": 22369,
+      "checklist_count": 729,
+      "observation_count": 7319,
+      "mx": 127
+     },
+     {
+      "observation_date": "2022-11-05T00:00:00.000Z",
+      "season": 2022,
+      "birds_counted": 101806,
+      "checklist_count": 3050,
+      "observation_count": 31858,
+      "mx": 400
+     },
+     {
+      "observation_date": "2022-11-06T00:00:00.000Z",
+      "season": 2022,
+      "birds_counted": 25980,
+      "checklist_count": 854,
+      "observation_count": 8455,
+      "mx": 125
+     },
+     {
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "season": 2022,
+      "birds_counted": 32634,
+      "checklist_count": 1031,
+      "observation_count": 10421,
+      "mx": 150
+     },
+     {
+      "observation_date": "2022-11-08T00:00:00.000Z",
+      "season": 2022,
+      "birds_counted": 48391,
+      "checklist_count": 1440,
+      "observation_count": 15198,
+      "mx": 350
+     },
+     {
+      "observation_date": "2022-11-09T00:00:00.000Z",
+      "season": 2022,
+      "birds_counted": 29659,
+      "checklist_count": 931,
+      "observation_count": 9282,
+      "mx": 200
+     },
+     {
+      "observation_date": "2022-11-10T00:00:00.000Z",
+      "season": 2022,
+      "birds_counted": 26467,
+      "checklist_count": 820,
+      "observation_count": 8260,
+      "mx": 196
+     },
+     {
+      "observation_date": "2022-11-11T00:00:00.000Z",
+      "season": 2022,
+      "birds_counted": 33120,
+      "checklist_count": 980,
+      "observation_count": 10160,
+      "mx": 114
+     },
+     {
+      "observation_date": "2022-11-12T00:00:00.000Z",
+      "season": 2022,
+      "birds_counted": 127882,
+      "checklist_count": 3429,
+      "observation_count": 37231,
+      "mx": 500
+     },
+     {
+      "observation_date": "2022-11-13T00:00:00.000Z",
+      "season": 2022,
+      "birds_counted": 35610,
+      "checklist_count": 1062,
+      "observation_count": 11084,
+      "mx": 200
+     },
+     {
+      "observation_date": "2022-11-14T00:00:00.000Z",
+      "season": 2022,
+      "birds_counted": 41280,
+      "checklist_count": 1145,
+      "observation_count": 12028,
+      "mx": 400
+     },
+     {
+      "observation_date": "2022-11-15T00:00:00.000Z",
+      "season": 2022,
+      "birds_counted": 60863,
+      "checklist_count": 1582,
+      "observation_count": 17083,
+      "mx": 500
+     },
+     {
+      "observation_date": "2022-11-16T00:00:00.000Z",
+      "season": 2022,
+      "birds_counted": 36964,
+      "checklist_count": 1032,
+      "observation_count": 10605,
+      "mx": 100
+     },
+     {
+      "observation_date": "2022-11-17T00:00:00.000Z",
+      "season": 2022,
+      "birds_counted": 34372,
+      "checklist_count": 976,
+      "observation_count": 9922,
+      "mx": 250
+     },
+     {
+      "observation_date": "2022-11-18T00:00:00.000Z",
+      "season": 2022,
+      "birds_counted": 38143,
+      "checklist_count": 987,
+      "observation_count": 10766,
+      "mx": 252
+     },
+     {
+      "observation_date": "2022-11-19T00:00:00.000Z",
+      "season": 2022,
+      "birds_counted": 154305,
+      "checklist_count": 3842,
+      "observation_count": 42375,
+      "mx": 1000
+     },
+     {
+      "observation_date": "2022-11-20T00:00:00.000Z",
+      "season": 2022,
+      "birds_counted": 41123,
+      "checklist_count": 1173,
+      "observation_count": 12289,
+      "mx": 140
+     },
+     {
+      "observation_date": "2022-11-21T00:00:00.000Z",
+      "season": 2022,
+      "birds_counted": 41338,
+      "checklist_count": 1181,
+      "observation_count": 12282,
+      "mx": 250
+     },
+     {
+      "observation_date": "2022-11-22T00:00:00.000Z",
+      "season": 2022,
+      "birds_counted": 51839,
+      "checklist_count": 1430,
+      "observation_count": 15542,
+      "mx": 400
+     },
+     {
+      "observation_date": "2022-11-23T00:00:00.000Z",
+      "season": 2022,
+      "birds_counted": 28307,
+      "checklist_count": 845,
+      "observation_count": 8510,
+      "mx": 68
+     },
+     {
+      "observation_date": "2022-11-24T00:00:00.000Z",
+      "season": 2022,
+      "birds_counted": 28234,
+      "checklist_count": 836,
+      "observation_count": 8587,
+      "mx": 110
+     },
+     {
+      "observation_date": "2022-11-25T00:00:00.000Z",
+      "season": 2022,
+      "birds_counted": 29952,
+      "checklist_count": 872,
+      "observation_count": 9181,
+      "mx": 175
+     },
+     {
+      "observation_date": "2022-11-26T00:00:00.000Z",
+      "season": 2022,
+      "birds_counted": 123268,
+      "checklist_count": 3469,
+      "observation_count": 36523,
+      "mx": 300
+     },
+     {
+      "observation_date": "2022-11-27T00:00:00.000Z",
+      "season": 2022,
+      "birds_counted": 39812,
+      "checklist_count": 1119,
+      "observation_count": 11395,
+      "mx": 250
+     },
+     {
+      "observation_date": "2022-11-28T00:00:00.000Z",
+      "season": 2022,
+      "birds_counted": 44204,
+      "checklist_count": 1233,
+      "observation_count": 12651,
+      "mx": 105
+     },
+     {
+      "observation_date": "2022-11-29T00:00:00.000Z",
+      "season": 2022,
+      "birds_counted": 57453,
+      "checklist_count": 1555,
+      "observation_count": 16348,
+      "mx": 200
+     },
+     {
+      "observation_date": "2022-11-30T00:00:00.000Z",
+      "season": 2022,
+      "birds_counted": 34564,
+      "checklist_count": 934,
+      "observation_count": 9436,
+      "mx": 124
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: observation_date.month = @2022-11; group_by: species_code, bird_count, state_province; aggregate: observation_count order_by: bird_count desc limit: 20 }",
+    "shows": "The largest single counts are 1,000 or fewer and belong mostly to flocking species such as grackles, waxwings and starlings, so no impossible count inflates the sum.",
+    "rows": [
+     {
+      "species_code": "comgra",
+      "bird_count": 1000,
+      "state_province": "US-TN",
+      "observation_count": 1
+     },
+     {
+      "species_code": "bohwax",
+      "bird_count": 798,
+      "state_province": "CA-AB",
+      "observation_count": 1
+     },
+     {
+      "species_code": "eursta",
+      "bird_count": 500,
+      "state_province": "US-NY",
+      "observation_count": 1
+     },
+     {
+      "species_code": "bohwax",
+      "bird_count": 500,
+      "state_province": "CA-BC",
+      "observation_count": 1
+     },
+     {
+      "species_code": "eursta",
+      "bird_count": 500,
+      "state_province": "CA-ON",
+      "observation_count": 1
+     },
+     {
+      "species_code": "eursta",
+      "bird_count": 400,
+      "state_province": "CA-BC",
+      "observation_count": 1
+     },
+     {
+      "species_code": "eursta",
+      "bird_count": 400,
+      "state_province": "US-NY",
+      "observation_count": 1
+     },
+     {
+      "species_code": "rewbla",
+      "bird_count": 400,
+      "state_province": "US-NC",
+      "observation_count": 1
+     },
+     {
+      "species_code": "comgra",
+      "bird_count": 400,
+      "state_province": "US-DE",
+      "observation_count": 1
+     },
+     {
+      "species_code": "comgra",
+      "bird_count": 350,
+      "state_province": "US-IL",
+      "observation_count": 1
+     },
+     {
+      "species_code": "amerob",
+      "bird_count": 300,
+      "state_province": "US-TX",
+      "observation_count": 1
+     },
+     {
+      "species_code": "comgra",
+      "bird_count": 252,
+      "state_province": "US-NJ",
+      "observation_count": 1
+     },
+     {
+      "species_code": "comgra",
+      "bird_count": 250,
+      "state_province": "US-NJ",
+      "observation_count": 1
+     },
+     {
+      "species_code": "comgra",
+      "bird_count": 250,
+      "state_province": "US-VA",
+      "observation_count": 2
+     },
+     {
+      "species_code": "bohwax",
+      "bird_count": 250,
+      "state_province": "CA-BC",
+      "observation_count": 1
+     },
+     {
+      "species_code": "bohwax",
+      "bird_count": 250,
+      "state_province": "CA-YT",
+      "observation_count": 1
+     },
+     {
+      "species_code": "bohwax",
+      "bird_count": 250,
+      "state_province": "CA-AB",
+      "observation_count": 2
+     },
+     {
+      "species_code": "rewbla",
+      "bird_count": 240,
+      "state_province": "US-MT",
+      "observation_count": 1
+     },
+     {
+      "species_code": "houspa",
+      "bird_count": 225,
+      "state_province": "US-MT",
+      "observation_count": 1
+     },
+     {
+      "species_code": "comgra",
+      "bird_count": 201,
+      "state_province": "US-VA",
+      "observation_count": 1
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

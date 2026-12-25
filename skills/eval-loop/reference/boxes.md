@@ -131,8 +131,7 @@ Which source a join reads is the served model's word: Pin stores it with the mod
 of each card (`rankedSummary.cards`), and Score is handed both (`score_rules.joins_of`). Each stored field
 says whether Pin could read that route (`subject_field.joins_read`): fields stored without it say nothing
 of the joins, and the next pin that reads them replaces those rows. A Scorecard says whether Score had the
-model's joins (`settings.joins`), and Compare refuses a pair that differs. A Scorecard stored before the
-rule says neither, and is read as scored without them.
+model's joins (`settings.joins`), and Compare refuses a pair that differs.
 
 Measure sends each stored try's calls again, each as it was sent: a search under its own scope, a listing
 as a listing (`chain.searched_workload`, `boxes/measure_search.py`). Nothing is merged. It refuses an item
@@ -144,7 +143,7 @@ Score reads each try against the item's routes for the Subject's model version (
 how the try got its fields: `first_search`, `later_search`, `listing` or `never`. A question with no field
 to search for has `no_route` (`score_rules.no_route`), and a try that cannot be read is `undecided`. An
 item's status is the worst search outcome of its tries, its score their mean. Each try keeps the
-source that held everything, its rank, the fields still missing, the fields held by a joined source's own
+source that held everything, its rank, the fields missing, those held by a joined source's own
 card (`by_join`), how the searches were ranked, and whether its very first call was a search that held
 everything (`first_call_complete`), and which stored values a right answer filters on came back
 (`stored_values`, from the route's query and the values each stored call keeps, `rankedSummary.values`). Compare
@@ -154,16 +153,17 @@ A question has several routes (`golden_routes.py`): the golden agent's, a publis
 route's source where the same query gives the golden's value, and the source and fields a right answer's
 final query read. The last `reproduces` when a script finds the value, else it `runs`, marked
 `attested_by: judges`, and `R show` lists it. The same name on another source is not the field.
+An `unchecked` route got no usable answer; `golden_routes.py rerun` runs it again, free.
 
 The number is said in one sentence, per stored try (`score_rules.search_sentence`). The answer run's Score
 reads the same measure off its own agent's calls (`score_search.reading`), and reads a right try by its
 own final query's fields too (`score_answer.own_route`).
 
-The keep rule is `decide.SEARCH_RULE`, written as data, version 4: every item is judged on both sides or
-neither (else undecided); at least one item's search outcome got better, aimed at or not (the
-decision says so when no aimed one did); and none got worse. An item changed when its status did,
-or its score on the same status. An item with no route on one side and `never` on the other is neither better
-nor worse: what there is to find changed with the model. Compare refuses two Scorecards whose searches were
+The keep rule is `decide.SEARCH_RULE`, written as data, version 5: every item is judged on both sides or
+neither (else undecided), at least one got a better search outcome, and none a worse one. If not, an edit
+to descriptions alone is dropped if a found item is now `never`, else held (`answers_decide`).
+An item changed when its status did, or its score on the same status. An item with no route on one side and
+`never` on the other did not change. Compare refuses two Scorecards whose searches were
 ranked differently (lexical against embeddings).
 
 The same Measure and Score also run on an answer candidate's edit before its
@@ -510,9 +510,9 @@ nothing else. It takes:
    `decision_columns`, and
    `detail_out` and `detail_in` (how a verdict is written to
    `verdict.detail_json` and read back; the verdict whole by default).
-5. Its name in `instruments.NAMES` and in `record.BOX_INSTRUMENTS`. Its
-   verdicts go to the one `verdict` table. Give the history model a source
-   for any other table it adds; record_test fails until every stored column
+5. Its name in `instruments.NAMES` and in `record_schema.BOX_INSTRUMENTS`. Its
+   verdicts go to the `verdict` table. Give the history model a source
+   for any other table; record_test fails until every stored column
    reaches the model. Leave its rows out of the quality and latency pages
    until it replaces R's rows for its loop.
 
@@ -522,7 +522,7 @@ nothing else. It takes:
 - The answer run's Measure reads a run `run_baseline.py` finished, and its Score reads the judge replies that
   run saved. Starting the answerer and the judge, the server checks, recovering voided cases and the cost cap
   stay in `run_baseline.py`.
-- `R measure`, `R decide` and the routine's improve mode run on the boxes; `R check` does not yet.
+- `R measure` and `R decide` run on the boxes; `R check` does not yet.
   `query_replay.py` and `simulate.py` call the boxes' code for their timing and forecast.
 - Diagnose: the search check's, and the answer run's stale routes (`diagnose_answer.py`); an answer's
   causes are eval-diagnose's agent. The model reader is `read_model.py`.

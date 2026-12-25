@@ -333,6 +333,10 @@ export const tokenWords = (read, written) => (count(read) === null && count(writ
 export const pct = (x) => `${Math.round(Number(x) * 100)}%`
 /** "9 of 10"; null when there is no first number. */
 export const of = (v, n) => (v === null || v === undefined ? null : n === null || n === undefined ? `${v}` : `${v} of ${n}`)
+/** A check's two tries, each "9 of 11": over the questions it could score, as each try's own page counts them. */
+export const checkTries = (k) => [k.passed_a, k.passed_b].map((v) => of(v, k.cases == null ? null : k.cases - (k.no_golden || 0)) ?? '?')
+/** The questions of a check no try answered, as they have no verified golden; null with none. */
+export const checkLeftOut = (k) => (k.no_golden ? `${k.no_golden} of its ${plural(k.cases, 'question')} ${k.no_golden === 1 ? 'is left out: it has' : 'are left out: they have'} no verified golden` : null)
 /** "49% to 97%" for a stored range; "" for none. */
 export const range = (low, high) => (low === null || low === undefined ? '' : `${pct(low)} to ${pct(high)}`)
 /** "70 to 75 of 82" for the two runs of a check, or "70 of 82" when they agree. */
@@ -407,7 +411,7 @@ export const isTrue = (v) => v === true || v === 'true'
 /** Whether a search hit came back for none of the search's targets: its stored `matched`. */
 export const hitUnmatched = (h) => !isTrue(h?.matched)
 
-// The gates R candidate went past (record.py's CANDIDATE_GATES), in words, as rules.json says them (record.py GATE_WORDS).
+// The gates R candidate went past (refusals.CANDIDATE_GATES), in words, as rules.json says them (refusals.GATE_WORDS).
 export const GATE_WORDS = new Proxy({}, { get: (_, k) => RULES?.gates?.[k] })
 /** "1 of 3 tries, 1 neither right nor wrong": the tries a question was wrong, from a decision row's `fails` (wrong) and `failed` (every try
  * that did not pass, an unsure judge included, which is neither right nor wrong). */
@@ -625,7 +629,7 @@ export function notScored(q, latest) {
   const why = reviewBecause(because) || 'a person has to decide its golden'
   if (q.effective_status === 'needs_review' && because === 'held') return { why, todo: `Read why below${g.repair?.reason ? ` (“${g.repair.reason}”)` : ''}. Then decide it: reword or retire it with the review-set workflow, or let an agent decide (ask your agent to run the repair agent on this question with \`R repair --decide\`; it records that it chose).` }
   if (q.effective_status === 'needs_review') return { why, todo: 'Read the golden below. If it is right, accept it with the review-set workflow (`R review --accept`); if not, reject it (`R review --reject`). An accepted golden is scored from the next run on.' }
-  return { why: disagreed ? 'the two ways of deriving its answer disagreed, so no golden was trusted' : 'nobody has checked its golden (it is provisional)', todo: 'A provisional golden is scored only once a new revision of it is derived and verified. No workflow does that yet for a question already in the set: ask for it to be derived again, or retire the question with the review-set workflow (`R review --retire`) so runs stop listing it.' }
+  return { why: disagreed ? 'the queries for its answer disagreed, so no golden was trusted' : 'nobody has checked its golden (it is provisional)', todo: 'A provisional golden is scored only once a new revision of it is derived and verified. No workflow does that yet for a question already in the set: ask for it to be derived again, or retire the question with the review-set workflow (`R review --retire`) so runs stop listing it.' }
 }
 
 // ---- Did search find what each answer needed (score_rules.SEARCH_SPLIT) ----
@@ -694,7 +698,7 @@ export function searchLine(p, noun = 'question') {
 const were = (k) => (k === 1 ? 'was' : 'were')
 /**
  * The first sentence of searchLine: the one sentence of the search measure (searchSentence), from the measurement's
- * own search_tries -> sentence row. With none (a record made before the measure, not converted), it says only that
+ * own search_tries -> sentence row. With none (a record made before the measure), it says only that
  * search was not read: it never counts fields or "things", which is another unit than questions.
  */
 export function searchHead(p, noun = 'question', sentence = null) {
@@ -890,6 +894,8 @@ export function runOutcome(w, change = {}) {
 }
 
 // ---- A change's status in words ----
+/** A latency change that held every rule and waits for a person: it changes the model's code, or its gain needs callers to change. */
+export const needsApproval = (c) => c?.status === 'undecided' && c.reason === 'needs_approval'
 /**
  * The words a change's row reads, from its stored codes (R5: the model stores codes, the app says them): `status`,
  * `reason` (its newest outcome's reason, decide_rules.REASONS), `kind`, `undecided` (still open though its run
@@ -902,6 +908,7 @@ export function candidateWords(c) {
   const reason_words = c?.reason ? reasonWords(c.reason) ?? c.reason : null
   const undecided = isTrue(c?.undecided)
   const status_label = undecided ? 'stopped before it was decided'
+    : needsApproval(c) ? `waiting for a person: ${reason_words}`
     : (code === 'dropped' || code === 'undecided') && reason_words ? `${status_words}: ${reason_words}`
       : c?.kind === 'latency' && code === 'kept' && c?.confirm_run_id ? RULES?.kept_replayed ?? status_words
         : status_words
@@ -1018,7 +1025,7 @@ export const settledWords = (at) => (at ? cap1(RULES?.search?.settled?.[at] || '
 export const KEPT_AT_SEARCH = 'search_gain_held'
 export const KEPT_BY_KEEP_RULE = 'keep_rule_held'
 export const KEPT_NOT_BY_SCORE = [KEPT_AT_SEARCH, 'search_rule_held', 'confirm_held']
-// What a trigger of the keep rule asked the conductor to judge (record.EXPLAIN_TRIGGERS).
+// What a trigger of the keep rule asked the conductor to judge (record_schema.EXPLAIN_TRIGGERS).
 /** Each trigger that asks for a written reason, in words, as rules.json says them. */
 export const TRIGGER_WORDS = new Proxy({}, { get: (_, k) => RULES?.triggers?.[k] })
 /**
@@ -1066,7 +1073,7 @@ export function groupTries(rows) {
 }
 /** "72 of 82 right, measured in 2 parts". */
 export const tryWords = (t) => `${of(t.passed, t.questions) ?? 'Not scored'}${t.passed == null ? '' : ' right'}, measured in ${plural(t.parts.length, 'part')}`
-/** Whether stored text was cut when it was stored (record.py's CUT mark). */
+/** Whether stored text was cut when it was stored (record_text.CUT). */
 export const wasCut = (text) => / \[…\]$/.test(String(text || ''))
 
 // ---- The three stories: traffic, quality over time, latency over time ----
@@ -1111,6 +1118,7 @@ export function markWords(c) {
     if (droppedSlower(c)) return 'Faster tables tried, not kept: a query was slower with them'
     if (s === 'predicted' || s === 'pr_opened') return 'Faster tables proposed, not built yet'
     if (s === 'dropped') return 'Faster tables tried, not kept'
+    if (needsApproval(c)) return 'Faster tables measured, waiting for a person to approve the change'
     return 'Faster tables tried, not decided'
   }
   if (KEPT_STATUSES.includes(s)) return 'Change kept'
@@ -1232,9 +1240,35 @@ export function missWords(a, issues = []) {
     : owner === 'The package’s guide' ? 'Yes: a change to the guide the package ships, in the model’s repository, can aim at it.'
     : owner === 'Search' ? 'Not by a change to the model alone: search ranked what it needed too low.'
     : 'Not by a change to the model: the agent chose wrong.'
-  // The failure groups Diagnose named for it (the framework's list, rules.json failure_groups), each once.
-  const groups = [...new Set((issues || []).map((i) => failureGroupWords(i.failure_group)).filter(Boolean))]
-  return { split: a.split, what, owner, act, groups }
+  return { split: a.split, what, owner, act, cause: causeWords(issues, HELD_OUT_SPLITS.includes(a.split)) }
+}
+/**
+ * Why a question failed, as Diagnose found it: its failure group in the framework's words and what the finding is
+ * about ("A business definition is missing from the model: summer."), each once. `issues` are the diagnosis's rows for
+ * the question in one measurement. A term the judge flagged is left out beside a diagnosed cause: it says the same
+ * thing with less. A held-out question's says the group alone. '' with no finding.
+ */
+export function causeWords(issues, heldOut = false) {
+  const all = issues || []
+  const found = all.filter((i) => i.code !== 'UNDEFINED-TERM')
+  return [...new Set((found.length ? found : all).map((i) => {
+    const why = i.code === 'UNDEFINED-TERM' ? GAP_WORDS[i.code] : failureGroupWords(i.failure_group) || GAP_WORDS[i.code]
+    const about = heldOut ? '' : String(i.subject || '').trim().replace(/^term:\s*/i, '')
+    return why ? `${why}${about ? `: ${about}` : ''}.` : null
+  }).filter(Boolean))].join(' ')
+}
+/**
+ * The cause of each question a change aimed at: from the newest measurement diagnosed before the change was tried, as
+ * a map qid -> causeWords. `issues` are the run's; `startedAt(run_id)` says when a measurement started.
+ */
+export function causesBefore(issues, triedAt, startedAt) {
+  const at = (r) => String(startedAt(r.run_id) || '')
+  const before = (issues || []).filter((i) => at(i) && at(i) < String(triedAt || ''))
+  return new Map([...new Set(before.map((i) => i.qid))].map((qid) => {
+    const mine = before.filter((i) => i.qid === qid)
+    const newest = mine.map(at).sort().at(-1)
+    return [qid, causeWords(mine.filter((i) => at(i) === newest))]
+  }))
 }
 /**
  * The rows of a measurement's misses, each with missWords: `parts` is [[misses, issues], ...], one pair per part of a
@@ -1759,6 +1793,17 @@ export function qualitySentence(c, what = null) {
 export function noiseAllowance(row) {
   const n = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v))
   return { band: n(row?.latency_band) ?? rule('latency_band'), minDelta: n(row?.min_delta_ms) ?? rule('min_delta_ms') }
+}
+/**
+ * Why a simulated option's forecast is no gain, or null when it is one. `o` is the option over the whole workload
+ * (`faster_queries`) or its forecast for one query (`before_ms`, `predicted_ms`). The simulator counts a query as
+ * faster by more than the band, and so does this.
+ */
+export function noForecastGain(o) {
+  const one = o.predicted_ms !== undefined
+  if ((one ? o.predicted_ms : o.faster_queries) == null) return o.covered ? 'how fast its tables are read here is not known. Build it and measure.' : null
+  const faster = one ? o.predicted_ms < o.before_ms * (1 - noiseAllowance(o).band) : o.faster_queries > 0
+  return faster ? null : `it is not predicted to make ${one ? 'this' : 'any'} query faster by more than the noise.`
 }
 /**
  * The moves a run's own band called the same though the built-in band and floor would not: said with their numbers and
@@ -2505,8 +2550,12 @@ export function queryRunLine(q) {
 export const NEEDS_HUMAN = 'The judges disagreed, or were not sure enough, so the answer is left for a person to check. Until one does, it is neither right nor wrong: left out of the share right.'
 /** "81 right + 1 left for a person + 6 wrong = 88". */
 export const addsUpLine = ({ parts, total }) => `${parts.map((p) => p.text).join(' + ')} = ${total}`
-/** Why an answer that was not right went wrong, in one line, from what search returned for it. */
-export function notRightReason(a) {
+/**
+ * Why an answer that was not right went wrong: the cause Diagnose found (causeWords), then what search returned for it.
+ * With a cause, a question search had no field for says the cause alone: the search line only repeats it.
+ */
+export function notRightReason(a, cause = '') {
+  if (cause) return [cause, searchSide(a) === 'missed' || searchSide(a) === 'found' ? `${notRightReason(a)}.` : ''].filter(Boolean).join(' ')
   const g = String(a?.retrieval_group || '')
   if (g.startsWith('missed')) return 'A field was never returned'
   if (g.startsWith('found')) return 'Its calls returned the fields'
@@ -2659,9 +2708,13 @@ export function rubricParts(rubric) {
   if (!notes && !readings.length && !traps.length && !tolerance) return null
   return { notes: notes || null, readings, tolerance: tolerance ? `A figure is right ${tolerance}.` : null, traps }
 }
+/** How an agent that did not write a right answer confirmed it, from `verified_by` (golden_rules.VERIFIED_BY_CONFIRMED). Null when none did. */
+const confirmedLine = (r) => (Object.values(RULES?.framework?.confirmed || {}).includes(r?.verified_by) ? `${r.verified_by[0].toUpperCase()}${r.verified_by.slice(1)}.` : null)
+/** What gave a verified golden's value, for a table's cell: the model, the raw data, or both. Empty when no query did, or the row does not say. */
+export const restsOnWords = (by) => ({ model: 'The model', raw: 'The raw data', both: 'The model and the raw data' })[Object.entries(RULES?.framework?.confirmed || {}).find(([, words]) => words === by)?.[0]] || ''
 /** How the right answer was worked out, in one sentence: `agree` is whether the two ways returned the same rows. */
 export const workedOutLine = (agree) => (agree === true ? 'Worked out two ways from the raw data, without the model. Both agree.'
-  : agree === false ? 'Worked out two ways from the raw data, without the model, and the two disagree.' : 'Worked out from the raw data, without the model.')
+  : agree === false ? 'Worked out two ways from the raw data, without the model, and the two disagree.' : 'Worked out with one query.')
 /**
  * Whether a golden revision's two ways agreed, as a page may say it: true or false only when the second query is
  * stored with the revision, so "two ways ... Both agree" never stands above a second way with no query. A row that
@@ -2687,22 +2740,22 @@ export function askedAgainLine(targets) {
 // whether they agreed (true, false, or null when that is not stored).
 const CHECKED_BY_RAW = { true: 'Two queries on the raw data, without the model, check it. Both agree.', false: 'Two queries on the raw data, without the model, check it, and the two disagree.', null: '' }
 const UNDER_A_DEFINITION = { true: 'Under that definition, the value was worked out two ways from the raw data, without the model. Both agree.',
-  false: 'Under that definition, the value was worked out two ways from the raw data, without the model, and the two disagree.', null: 'Under that definition, the value was worked out from the raw data, without the model.' }
+  false: 'Under that definition, the value was worked out two ways from the raw data, without the model, and the two disagree.', null: 'Under that definition, the value was worked out with one query.' }
 /**
  * Under a right answer's value: who settles it, each definition it rests on that the model does not hold with where it
- * comes from, and what the queries on the raw data did. `r` is a golden revision (golden_history: `authority`, `agree`,
+ * comes from, and how it was confirmed (confirmedLine), or what a repair's two queries on the raw data did. `r` is a golden revision (golden_history: `authority`, `agree`,
  * `golden_json`); `conventions` are the set's (set.json). The data settles a golden that states no authority, or the
- * data: then the two derivations are the whole story, in workedOutLine's words. Any other names its authority
+ * data: then how it was checked is the whole story. Any other names its authority
  * (golden_rules.AUTHORITIES) and, for a business definition, its attested source: it never reads as raw data alone.
  */
 export function settledLines(r, conventions = []) {
   const who = authorityWords(r?.authority)
-  if (!who || r.authority === 'data') return [workedOutLine(agreeShown(r))]
+  if (!who || r.authority === 'data') return [confirmedLine(r) ?? workedOutLine(agreeShown(r))]
   const golden = (typeof r.golden_json === 'string' ? parse(r.golden_json) : r.golden_json) || {}
   const given = (Array.isArray(golden.definitions) ? golden.definitions : []).filter((d) => d && d.term && d.source !== 'model')
   const terms = restsOn({ definitions: given }, [], conventions).map((t) => `${t.term}: ${t.text}`)
   const agree = String(agreeShown(r))
-  const derived = r.authority === 'nobody' ? 'A right answer says which reading it took.' : r.authority === 'business_definition' ? UNDER_A_DEFINITION[agree] : CHECKED_BY_RAW[agree]
+  const derived = r.authority === 'nobody' ? 'A right answer says which reading it took.' : confirmedLine(r) ?? (r.authority === 'business_definition' ? UNDER_A_DEFINITION[agree] : CHECKED_BY_RAW[agree])
   return [`Who settles it: ${lowerFirst(who)}.`, ...terms, derived].filter(Boolean)
 }
 
@@ -3326,8 +3379,7 @@ export function searchSentence(c) {
   // Who picked the fields of the answers, after the ranking: the server's model, or nobody (top hits only).
   const who = pickedWords(c?.picked ?? c?.picked_by)
   out += fill(r.sentence.ranked, { ranked: rankedWords(c?.ranked ?? c?.ranked_by), picked: who ? `, ${who}` : '' })
-  // A check converted from an older record says so wherever its sentence shows (rules.json search.sentence.converted).
-  return searchConverted(c) ? `${out} ${searchConvertedLine()}` : out
+  return out
 }
 /** What a route that rests on the judges is called (rules.json search.attested): taken from a right answer, value not checked by a script. */
 export const attestedLabel = () => searchRules().attested
@@ -3421,13 +3473,6 @@ export function keptOffAim(aimed, moves) {
   if (!mine.length || !up.length || mine.some((q) => up.includes(q))) return null
   return `It was kept on ${plural(up.length, 'question')} it did not aim at. The ${mine.length === 1 ? 'question it aimed at' : `${mine.length} questions it aimed at`} stayed the same.`
 }
-/** Whether a sentence row is of a check an older loop's converter made from one stored before this measure. */
-export const searchConverted = (c) => Number(c?.converted_tries ?? 0) > 0
-/** What a converted check is, as a sentence (rules.json search.sentence.converted). */
-export function searchConvertedLine() {
-  const t = searchRules().sentence.converted
-  return `${t.charAt(0).toUpperCase()}${t.slice(1)}.`
-}
 /** The sentences of one check or run, a line per stored try: `rows` are search_tries -> sentence rows of it, in try order. */
 export function searchSentences(rows) {
   const all = (Array.isArray(rows) ? rows : []).slice().sort((a, b) => Number(a.try_n) - Number(b.try_n))
@@ -3476,7 +3521,6 @@ export function searchHeadline(rows, name = () => 'a change', sentences = []) {
   // The one sentence, per stored try of a check (search_tries -> sentence rows, by the check's run).
   const rowsOf = (r) => (Array.isArray(sentences) ? sentences : []).filter((x) => x.check_run === r?.run_id)
   const of = (r) => searchSentences(rowsOf(r))
-  const converted = (r) => rowsOf(r).some(searchConverted)
   const lower = (x) => `${x.charAt(0).toLowerCase()}${x.slice(1)}`
   const two = first && latest && first !== latest
   const said = of(one)
@@ -3486,9 +3530,7 @@ export function searchHeadline(rows, name = () => 'a change', sentences = []) {
     // Two numbers ranked differently are never compared: a page shows them apart, and says so.
     const same = rankedWords(first.ranked_by) === rankedWords(latest.ranked_by)
     lines.push(...of(first).map((x) => `At the first search check, ${lower(x)}`))
-    // A check converted from an older record sent one merged request a question: it is never on the comparing line.
-    if (converted(first) || converted(latest)) lines.push(converted(first) && converted(latest) ? 'Both checks were converted from an older record, so their numbers are not compared.' : 'One of the two checks was converted from an older record, so their numbers are not compared.')
-    else lines.push(same ? `The two checks were made the same way: ${isTrueish(first.is_base) ? 'the model before any change of its run' : name(first.candidate_id)}, then ${isTrueish(latest.is_base) ? 'the base of a later run' : `${name(latest.candidate_id)}, the newest change kept at the search check`}.`
+    lines.push(same ? `The two checks were made the same way: ${isTrueish(first.is_base) ? 'the model before any change of its run' : name(first.candidate_id)}, then ${isTrueish(latest.is_base) ? 'the base of a later run' : `${name(latest.candidate_id)}, the newest change kept at the search check`}.`
       : `The two checks ranked their searches differently (${rankedWords(first.ranked_by)}, then ${rankedWords(latest.ranked_by)}), so their numbers are not compared.`)
   }
   lines.push(`${SEARCH_CHECK_COUNTS} ${SEARCH_NOT_A_LIMIT}`)

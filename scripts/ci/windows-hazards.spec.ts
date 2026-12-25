@@ -33,6 +33,7 @@ const AFTER_2918 = `
 const rules = (text: string) => scan(text).map((h) => h.rule);
 
 describe("windows hazards", () => {
+  // Reads every source and spec file: over the default 5 s on a busy Linux test machine.
   it("has no hit in the tree it does not allow, and no stale allowance", () => {
     const hits = check();
     expect(
@@ -41,7 +42,7 @@ describe("windows hazards", () => {
         .map((h) => `${h.file}:${h.line} ${h.rule}`),
     ).toEqual([]);
     expect(staleAllowed(hits)).toEqual([]);
-  });
+  }, 30_000);
 
   it("catches the #2918 break, and passes its fix", () => {
     expect(rules(BEFORE_2918)).toEqual(["path-slash", "split-newline"]);

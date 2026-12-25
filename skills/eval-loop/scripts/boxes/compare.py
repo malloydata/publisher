@@ -51,7 +51,7 @@ replays (compare_rules.forecast_refusal).
 from __future__ import annotations
 
 import dataclasses
-from typing import Any
+from typing import Any, Iterable
 
 from boxes import compare_rules, values
 
@@ -141,6 +141,8 @@ def changed(a: dict[str, Any] | None, b: dict[str, Any] | None) -> str | None:
     if not a or not b:
         return None
     for f, words in VERSIONED:
+        if f == "item_sha" and b.get("rewritten"):
+            continue  # a caller rewritten on purpose, its rows read against its old text's (score_replay.verdict)
         x, y = a.get(f), b.get(f)
         if x is not None and y is not None and x != y:
             return f"its {words} changed ({str(x)[:8]} -> {str(y)[:8]})"
@@ -357,10 +359,11 @@ def side_totals(scs: list[values.Scorecard], best: str, aside: set[str] = frozen
 
 
 def pool(bases: list[values.Scorecard], cands: list[values.Scorecard],
-         first_pin: dict[str, str] | None = None) -> values.Comparison:
+         first_pin: dict[str, str] | None = None, gone: Iterable[str] = ()) -> values.Comparison:
     """Several Scorecards a side, paired item by item. `first_pin` is the run's
     first pin of each golden (qid -> golden_sha): an item whose golden changed
-    since is set aside, awaiting sign-off (compare_rules.changed_since_first_pin)."""
+    since is set aside, awaiting sign-off (compare_rules.changed_since_first_pin).
+    `gone`: the items whose golden can no longer be scored, set aside too."""
     if not bases or not cands:
         raise CompareRefused("Refused: a pooled comparison needs at least one scorecard on each side.")
     ids = [s.id for s in [*bases, *cands]]
@@ -403,6 +406,8 @@ def pool(bases: list[values.Scorecard], cands: list[values.Scorecard],
     def aside_why(q: str) -> str | None:
         """Set aside when any try's item or key differs from the first base try's,
         or the golden changed since the run's first pin."""
+        if q in gone:
+            return compare_rules.GOLDEN_GONE
         if q in since:
             return since[q]
         vs = [v for s in [*bases, *cands] for v in s.items if v["qid"] == q]

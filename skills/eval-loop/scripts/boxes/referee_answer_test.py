@@ -1,7 +1,7 @@
 """The answer run's referee, and the pooled Compare it needs. No model call.
 
 The referee runs one fixture the two ways a quality Decision is reached. As R
-decide and the scheduled routine reach it: run_baseline.py --rebuild, then
+decide reaches it: run_baseline.py --rebuild, then
 accept.check, then Decide over the Comparison accept read, with accept's
 reading of it. And as box.py reaches it: Measure, Score, compare.pool, Decide.
 It checks, case by case, that they reach the same result, the same reason
@@ -31,7 +31,7 @@ NO_MODEL = mock.patch.object(agent_harness, "claude", side_effect=AssertionError
 
 
 def as_r_decides(old, rule):
-    """The Decision as R decide and the scheduled routine make it: Decide over the Comparison accept.check
+    """The Decision as R decide makes it: Decide over the Comparison accept.check
     read (it is in accept's result), with accept's own reading of it."""
     return decide.decide(values.Comparison(**old["comparison"]), rule, [], "cd-1", keep=old)
 

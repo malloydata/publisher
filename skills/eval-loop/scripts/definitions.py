@@ -38,6 +38,8 @@ DEFINE_USD = 1.0
 # A kept edit, before and after its pull request is recorded.
 KEPT = ("kept", "pr_opened")
 PR_TEXT = "pull-request.md"
+# Who a commit is by when the repository names no one.
+IDENTITY = ("-c", "user.name=eval-loop", "-c", "user.email=eval-loop@localhost")
 # The files the agent reads: the model, the package's documents and guides.
 TEXT_FILES = (".malloy", ".malloynb", ".md", ".txt")
 MAX_FILE = 200_000
@@ -135,7 +137,6 @@ class Repo:
             return self.git("write-tree", env=env)
 
     def commit(self, tree: str, parent: str, message: str) -> str:
-        from improve_mode import IDENTITY
         known = self.R.git(self.dir, "config", "user.email")
         return self.git(*(() if known else IDENTITY), "commit-tree", tree, "-p", parent, "-F", "-", text=message)
 
@@ -147,7 +148,8 @@ def terms_of(R, a, st) -> list[dict[str, Any]]:
     own words state an answer is `hidden`: listed without them, and nobody is asked what it means."""
     import ledger
     cases = ledger.read_cases(a.set_dir) if (a.set_dir / "cases.jsonl").is_file() else []
-    terms = propose_rules.undefined_terms(cases, R.run_findings(a, st), R.set_conventions(a), R.fixed_by_kept(st))
+    terms = propose_rules.undefined_terms(cases, R.run_findings(a, st), R.set_conventions(a), R.fixed_by_kept(st),
+                                          R.kept_targets(st, "define"))
     known = known_text(R, a) if terms else ""
     return [{"term": "a term whose words state an answer", "qids": t["qids"], "hidden": True}
             if leaked(a, t["term"], known=known) else t for t in terms]
@@ -208,7 +210,7 @@ def ask(R, a, st, terms: list[dict[str, Any]], files: dict[str, str]) -> list[di
             {"term": t["term"], "questions": [
                 {"qid": q, "question": cases.get(q, {}).get("question"),
                  **({"givens": cases[q]["givens"]} if cases.get(q, {}).get("givens") else {})} for q in t["qids"]],
-             "queries": t["queries"]} for t in terms]}, "definitions") or {}
+             "queries": t["queries"]} for t in terms]}, "definitions", what="definitions") or {}
     return [x for x in got.get("terms") or [] if isinstance(x, dict)]
 
 
@@ -230,8 +232,6 @@ def try_definition(R, a, st, repo: Repo, p: dict[str, Any], base: str, before: l
     if why:
         return "", None, why
     tree = repo.tree_with(base, changed)
-    st["owed"]["files"] = tree  # what a kill from here on leaves in the files
-    st.save()
     if not R.serve_as(a, st, "candidate", who, tree):
         return "", None, "the model server did not serve it: it does not compile, or the server is down"
     R.loop_made(a, st, f"the definition of {p['term']!r} run {st.wf} proposed")
@@ -279,13 +279,11 @@ def propose(R, a, st, terms: list[dict[str, Any]]) -> dict[str, Any]:
             for x in (ask(R, a, st, asked, files) if asked else [])}
     known = known_text(R, a)
     # The call's cost was added to the state on disk: go on from that one.
-    st.clear()
-    st.update(R.State.load(a.out))
+    st.reread()
     out: dict[str, Any] = {"proposed": [], "failed": [], "open": [], "branch": None, "kept_commit": None}
     base, parent = kept, head
-    R.owe_model(a, st, side, who, kept, "the model with the kept edits, from before a definition was checked",
-                ahead=True)
-    try:
+    # Whatever happens, the model the run leaves is the kept one, in its files and on the server.
+    with R.model_put_back(a, st, side, who, "the model with the kept edits, after the definitions were checked"):
         out["failed"] += [{"term": t["term"], "questions": t["qids"], "why": "it is not shown, and nobody was asked "
                            "what it means"} for t in terms if t.get("hidden")]
         for n, t in enumerate(asked, 1):
@@ -316,18 +314,6 @@ def propose(R, a, st, terms: list[dict[str, Any]]) -> dict[str, Any]:
         if out["proposed"]:
             out["branch"] = f"eval/{st.wf}"
             repo.git("update-ref", f"refs/heads/{out['branch']}", parent)
-    finally:
-        # Whatever happened, the model the run leaves is the kept one, in its files and on the server.
-        try:
-            back = R.serve_as(a, st, side, who, kept)
-        except OSError as exc:
-            print(f"# {exc}", file=sys.stderr)
-            back = False
-        if back:
-            st.pop("owed", None)
-            st.save()
-        else:
-            R.owe_model(a, st, side, who, kept, "the model with the kept edits, after the definitions were checked")
     return out
 
 

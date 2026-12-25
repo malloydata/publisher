@@ -24,7 +24,7 @@ from unittest import mock
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import diagnose  # noqa: E402
-from boxes import diagnose_rules  # noqa: E402
+from boxes import diagnose_rules, propose_rules  # noqa: E402
 
 CLUSTER_REPLY = {
     "clusters": [{
@@ -39,6 +39,11 @@ CLUSTER_REPLY = {
     }],
     "reasoning": "considered merging with the rounding cluster",
 }
+
+
+def to_improve(run):
+    """The run's open issues an edit is made for unasked."""
+    return diagnose_rules.to_improve(propose_rules.open_findings(diagnose.ledger.read_findings(run)))
 
 
 class SalvageClusterShape(unittest.TestCase):
@@ -145,10 +150,9 @@ class ClusterIdNamesTheDefect(unittest.TestCase):
 
 
 class SufficiencyReachesImprove(unittest.TestCase):
-    """The cluster's `sufficiency` is worst case, and improve.py reads it.
+    """The cluster's `sufficiency` is worst case, and whoever edits reads it.
 
-    It used to be `members[0]`, and it stopped at the diagnose step. Both were
-    fine while nothing consumed it; now the improve prompt does, so a cluster
+    It used to be `members[0]`, so a cluster
     whose first member happened to be probed must not read as probed when a
     later one was not."""
 
@@ -224,14 +228,6 @@ class OffVocabularyValuesDoNotLoseTheRun(unittest.TestCase):
         self.assertIn(
             diagnose.worst(["partial"], diagnose.SUFFICIENCY, "unknown"),
             diagnose.SUFFICIENCY)
-
-    def test_improve_passes_sufficiency_to_the_editing_agent(self):
-        # The whole point: the value has to reach the step that acts on it.
-        improve_py = (pathlib.Path(diagnose.__file__).parent.parent.parent
-                      / "eval-improve" / "scripts" / "improve.py").read_text()
-        self.assertIn('"sufficiency"', improve_py)
-        self.assertIn("READ THE CLUSTER'S `sufficiency` BEFORE YOU EDIT",
-                      improve_py)
 
 
 class BehaviourStats(unittest.TestCase):
@@ -1005,8 +1001,7 @@ class ModelGaps(unittest.TestCase):
                 diagnose.say_to_improve(run)
             self.assertIn("1 question(s) in 1 issue(s) are open to improve (model: 1", out.getvalue())
             self.assertIn("3 more open issue(s) left out", out.getvalue())
-            import improve_mode
-            [one] = improve_mode.open_issues(run)
+            [one] = to_improve(run)
         self.assertEqual(one["qids"], ["bad"])
         # The one agent is told of both terms.
         self.assertIn("active user", json.dumps(one))
@@ -1018,6 +1013,68 @@ class ModelGaps(unittest.TestCase):
         gaps = diagnose.gap_issues(events, cases, "run1")
         diagnose.mark_passing(gaps, events, ["q"])
         self.assertFalse([e for e in gaps if e.get("passing") or e.get("sameAs")])
+
+    def test_a_mistake_a_golden_s_checker_found_is_filed_once_and_moves_no_score(self):
+        root = pathlib.Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, root)
+        set_dir, run = root / "set", root / "run"
+        (set_dir / "gold").mkdir(parents=True); run.mkdir()
+        (set_dir / "set.json").write_text('{"name": "s"}')
+        (set_dir / "eval.toml").write_text('[model]\nenvironment = "e"\npackage = "p"\n')
+        qids = {"q1": "dev", "q2": "dev", "h": "holdout", "old": "dev", "raw": "dev"}
+        (set_dir / "cases.jsonl").write_text("".join(json.dumps(
+            {"qid": q, "split": s, "golden": {"kind": "scalar", "value": {"n": 41907}}}) + "\n" for q, s in qids.items()))
+        for q in qids:
+            (set_dir / "gold" / f"{q}.json").write_text(json.dumps({"confirmation": {
+                "model": {"old": "m0", "raw": None}.get(q, "m1"),
+                "modelFinding": {"field": f"orders.{'n' if q in ('q1', 'q2') else q}", "what": "counts lines, so 41907"}}}))
+        (run / "run.json").write_text('{"packageSha": "m1"}')
+        events = json.dumps(self.score("q1", [], verdict="no_match")) + "\n"
+        (run / "events.jsonl").write_text(events)
+        for _ in range(2):   # a second pass files it over the first
+            with mock.patch("builtins.print"):
+                self.assertEqual(diagnose.main(["--run", str(run), "--set", str(set_dir), "--no-role-skills",
+                                                "--only", "q2"]), 0)
+        [issue] = [e for l in (run / "findings.jsonl").read_text().splitlines() if (e := json.loads(l))["kind"] == "issue"]
+        self.assertEqual(issue["qids"], ["q2"])
+        [issue, _] = diagnose.checked_model_issues({c["qid"]: c for c in diagnose.ledger.read_cases(set_dir)}, set_dir, run)
+        self.assertEqual((issue["qids"], issue["primary_code"], issue["owner"], issue["subject"]),
+                         (["q1", "q2"], "WRONG-DEFINITION", "model", "orders.n"))
+        self.assertNotIn("41907", json.dumps(issue))
+        self.assertEqual((run / "events.jsonl").read_text(), events)
+
+    def checked(self, fields, verdict="match"):
+        """(run folder, the issues of one run whose goldens' checkers named these fields)."""
+        root = pathlib.Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, root)
+        (root / "set" / "gold").mkdir(parents=True); (root / "run").mkdir()
+        (root / "run" / "run.json").write_text('{"packageSha": "m1"}')
+        cases = {f"q{i}": {"qid": f"q{i}", "split": "dev", "golden": {"kind": "scalar", "value": {"n": 41907}}}
+                 for i in range(len(fields))}
+        for q, field in zip(cases, fields):
+            (root / "set" / "gold" / f"{q}.json").write_text(json.dumps({"confirmation": {
+                "model": "m1", "modelFinding": {"field": field, "what": "counts lines"}}}))
+        out = diagnose.checked_model_issues(cases, root / "set", root / "run")
+        diagnose.mark_passing(out, [self.score(q, [], verdict=verdict) for q in cases])
+        (root / "run" / "findings.jsonl").write_text("".join(json.dumps(e) + "\n" for e in out))
+        return root / "run", [e for e in out if e["kind"] == "issue"]
+
+    def test_one_field_spelled_several_ways_is_one_issue(self):
+        _, issues = self.checked(["Orders.Net Total", "`orders`.`net total`", " orders . net  total ", "orders.n"])
+        self.assertEqual([(e["subject"], e["qids"]) for e in issues],
+                         [("orders.n", ["q3"]), ("Orders.Net Total", ["q0", "q1", "q2"])])
+        self.assertEqual(len({e["issue_id"] for e in issues}), 2)
+
+    def test_a_model_mistake_on_right_answers_is_listed_for_a_person_and_not_improved(self):
+        for verdict, taken in (("match", 0), ("no_match", 1)):
+            with self.subTest(verdict=verdict):
+                run, [issue] = self.checked(["orders.n"], verdict)
+                self.assertEqual(len(to_improve(run)), taken)
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    diagnose.say_to_improve(run)
+                self.assertIn(f"in {taken} issue(s) are open to improve", out.getvalue())
+                self.assertEqual("for a person" in out.getvalue() and issue["issue_id"] in out.getvalue()
+                                 and "orders.n (q0)" in out.getvalue(), not taken)
 
     def test_holdout_test_and_contaminated_are_left_out(self):
         cases = {"h": {"qid": "h", "split": "holdout"}, "t": {"qid": "t", "split": "test"},

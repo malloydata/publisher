@@ -365,6 +365,8 @@ describe("a storage destination is handled by its type", () => {
          statements: [
             "SET ducklake_default_data_inlining_row_limit = 0",
             "BEGIN TRANSACTION",
+            // The columns' types, for one a DuckLake table stores as another.
+            `DESCRIBE SELECT * FROM read_csv('<data>/in.csv', hive_partitioning = false)`,
             `CREATE TABLE "lake"."main"."t" AS SELECT * FROM read_csv('<data>/in.csv', hive_partitioning = false)`,
             `CALL "lake".set_commit_message('publisher-admin', 'put main.t', extra_info => '{"publisherTable":1,"kind":"copy","requestDigest":"d","created":true}')`,
             'SELECT id FROM "lake".current_snapshot()',

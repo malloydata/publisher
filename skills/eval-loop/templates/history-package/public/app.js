@@ -42,7 +42,7 @@
 import { dataApp, block as kitBlock, dataTable, pageHead, blocks, markReady, h as kitH, query as rawQuery, S, C, store } from './kit/kit.js'
 import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, listedOf, count, bytes, tokenWords, pct, of, range, outcomeText, plural, effectText, effectWithTokens, tokenChangeText, answerKey, changeLine, errorText, sourceWords,
   queryLine, parse, notScored, delta, isTrue, isBlocked, selectionText, recentLine, METRIC_WORDS, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, droppedWhy, keptWhy, candidateWords, kindStatusWords, runTitle, selectionWords, timelineWords, TRIGGER_WORDS, droppedAnswers, droppedSlower, reasonWords, resultWords,
-  groupTries, tryWords, wasCut, withoutMoney, searchHead, searchNotRightLine, notRightWords, groupsLine, SPLIT_LEAD, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, gateWords, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, qualityPointWhat, qualityPointCounts, measuredOnQuality, missRows, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, KEPT_STATUSES, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords,
+  groupTries, tryWords, wasCut, withoutMoney, searchHead, searchNotRightLine, notRightWords, groupsLine, SPLIT_LEAD, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, gateWords, trafficLine, qualityNow, latencyNow, markWords, needsApproval, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, qualityPointWhat, qualityPointCounts, measuredOnQuality, missRows, causeWords, causesBefore, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, KEPT_STATUSES, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords,
   bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, baselineLine, newestSimulation, refusalLines, diffFiles, editCount, editCut, shortCommit, webUrl, partRunIds, undoneTitle, plantedTitle,
   aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, unpairedLine, entityName, settledAt, settledWords, runSearchLine, timelinePhases, bySearchSide, STILL_LIVE,
   LOOPS_LINE, NO_SEARCH_CHECK, NO_SEARCH_IN_RECORD, SEARCH_CHECK_COUNTS, SEARCH_NOT_A_LIMIT, ANSWER_SEARCH_COUNTS, searchHeadline, searchSentence, searchSentences, attestedLabel, traceTables, traceChecks, traceCheckName, traceRows, traceWhy, traceTargetTitle, servedWords, keptOffAim, cutWords, NO_TRACE, searchTone, searchStatusOrder, rankedWords, replacedWords, editCommitWords, answersRightWords, searchSplit, searchStatusOf, WAITING_LABEL, searchStatusLabel, searchStatusWords, searchFound, searchCauseWords, searchBarLine, searchLimitLine, SEARCH_STALE, searchCountLine, avoidedLine, searchStateWords, searchCard, searchBarState, beforeAnswers, searchOnLine,
@@ -51,7 +51,7 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
   repairMarks, placeRepairs, TERMS, storyLines, examplesLine, QUALITY_LOOP, LATENCY_LOOP, RING_HINT, ringShown, ringPhases, phaseOf, stepsWords,
   countText, triesOf, triesWords, firstAndLatest, comparedPair, setChangeWords, setChangeLine, keptEditLine, qualityHeadWords, qualityTriesLine, rightSomeLine, rightBeforeAndWith, splitLine, latencyHeadWords, slowestLine, chartTimes, timeTick, qualityPointTip, latencyPointTip, keptMarks, runChange, runTries, qualityScoreLine, measurementScoreLine, measuredOnce, NO_QUALITY, NO_PAIR,
-  searchIndexLine, heldOutSearchWords, heldOutRoutesRestWords, heldOutFindingWords, heldOutRoutesWords, measurementTitle, voidedWords, hitUnmatched, verdictParts, verdictKey, verdictText, humanWhy, NEEDS_HUMAN, tryOutcomeWords, setAsideWords, editKindLine, routeCheckWords, answerSearch, staleRoutes, seriesOf, seriesTriesLine, seriesReadingLine, targetTries, searchMarks, restsOn, settledLines, routesByQuestion, routesWrittenLine, unattestedWords, overfitLine, OVERFIT_NOTE_WORDS, HELD_OUT_SPLITS, modelFinding, MODEL_READER, signerWords, awaitsSignoff, routesBySource, readsLine, queryRunLine, authorityWords, notRightReason, nothingGroups, nothingCount, notCheckedCount, notCheckedLine, nothingLine, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHeadline, unstableAtBaseWords, searchEndedBy, wrongOfTries, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, rubricParts, askedAgainLine, SECOND_WAY_NOT_STORED, mdBlocks, mdInline, runLead, latencyKeepRule, setRules, rule, testWords, flipWords, plainOf, movedBy, askedSplit, changeLead, storedWords, plainReason, optionTitle, optionWords, originWords, leftLive, leftOutLines } from './words.js'
+  searchIndexLine, heldOutSearchWords, heldOutRoutesRestWords, heldOutFindingWords, heldOutRoutesWords, measurementTitle, voidedWords, hitUnmatched, verdictParts, verdictKey, verdictText, humanWhy, NEEDS_HUMAN, tryOutcomeWords, setAsideWords, editKindLine, routeCheckWords, answerSearch, staleRoutes, seriesOf, seriesTriesLine, seriesReadingLine, targetTries, searchMarks, restsOn, settledLines, restsOnWords, routesByQuestion, routesWrittenLine, unattestedWords, overfitLine, OVERFIT_NOTE_WORDS, HELD_OUT_SPLITS, modelFinding, MODEL_READER, signerWords, checkTries, checkLeftOut, awaitsSignoff, routesBySource, readsLine, queryRunLine, authorityWords, notRightReason, nothingGroups, nothingCount, notCheckedCount, notCheckedLine, nothingLine, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHeadline, unstableAtBaseWords, searchEndedBy, wrongOfTries, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, rubricParts, askedAgainLine, SECOND_WAY_NOT_STORED, mdBlocks, mdInline, runLead, latencyKeepRule, setRules, rule, testWords, flipWords, plainOf, movedBy, askedSplit, changeLead, storedWords, plainReason, optionTitle, optionWords, originWords, leftLive, leftOutLines, noForecastGain } from './words.js'
 import { GUIDES, pickQuestion, missedField, usedAddition, pickSlowQuery, allSameRows, annotationFor, qualitySteps, latencySteps, createGuide, guideChoices, navButton } from './guide.js'
 // Every query's rows, with a change's words added (withWords).
 const kitQuery = (q) => rawQuery(q).then(withWords)
@@ -133,6 +133,7 @@ const Q = {
   builtTables: (id) => one('built_tables', 'by_candidate', 'candidate_id', id),
   misses: (id) => one('answers', 'misses', 'run_id', id),
   runIssues: (id) => one('issues', 'by_issue', 'run_id', id),
+  workflowIssues: (id) => one('issues', 'by_issue', 'workflow_run_id', id),
   query: (id) => one('timings', 'query_history', 'query_id', id),
   calls: (id) => one('timing_calls', 'of_query', 'query_id', id),
   toolCalls: (key) => one('tool_calls', 'of_answer', 'answer_key', key),
@@ -870,7 +871,7 @@ function searchHistoryBlock({ overview = false } = {}) {
       if (overview) kickerTo(body, 'quality-search')
       const head = searchHeadline(all, (id) => changeShort(candidateName(id)), arr(sentences))
       put(body, h('h2', { class: 'block__title', 'data-search-head': `${head.first?.working_found ?? ''}>${head.latest?.working_found ?? ''}`, text: head.title }),
-        ...head.lines.map((t) => h('p', { class: 'split-line', text: t })), h('p', { class: 'split-line', text: avoidedLine(avoidedOf(runs)) }))
+        more('Each try of these checks, and how they are counted', ...head.lines.map((t) => h('p', { class: 'split-line', text: t })), h('p', { class: 'split-line', text: avoidedLine(avoidedOf(runs)) })))
       put(body, searchSplitPart(all, split))
       if (all.length > 1) put(body, searchChart(all))
       put(body, h('p', { class: 'lead2__say' }, link('quality-search', null, 'The Search page: each question, what was sent and what came back')))
@@ -935,7 +936,7 @@ function beforeAnswersParts(r, items, c) {
     unreached ? h('p', { class: 'asked', 'data-gate': 'search_unreached', text: `The run went on to the answer check with a reason: ${lower1(gateWords('search_unreached'))}. The reason is under “More detail”.` }) : null,
     h('p', { class: 'lead2__say' }, link('quality-search', null, 'The Search page: each question, what was sent and what came back'))]
 }
-/** A change's search check, first on its page: where it stands, the counts before and with it, what moved, and the rule. */
+/** A change's search check, after what the change did: where it stands, the counts before and with it, what moved, and the rule. */
 function candidateSearchBlock(id) {
   return block({
     kicker: 'Its search check', span: 12, period: false, allowEmpty: true, reserve: 200,
@@ -1078,14 +1079,16 @@ function candidateLeadBlock(id) {
         const wroteHeld = Number(arr(writtenHeld)[0]?.questions) || 0
         put(body, unattestedWords(c) ? h('p', { class: 'missing', 'data-unattested': 'yes', text: `${editKindLine(c)}${c.why ? ` The reason given: ${withoutMoney(c.why)}` : ''}` })
           : editKindLine(c) ? h('p', { class: 'asked', 'data-edit-kind': c.edit_kind, text: editKindLine(c) }) : null,
-          wrote.length ? part(wrote.length === 1 ? 'The route written for it' : 'The routes written for it', h('p', { class: 'lead2__say', text: routesWrittenLine(wrote.length) }),
-            h('ul', { class: 'needs', 'data-routes-written': String(wrote.length) }, wrote.map((q) => h('li', {}, link('question', q.qid, questionText(q.qid)),
-              q.routes.map((x) => [h('div', { text: `Starting from ${x.source}, it reads ${readsLine(x)}.` }), x.stateWords ? tone(`${x.stateWords}${x.why ? ` (${x.why})` : ''}.`, 'bad') : null, more('The query', h('pre', { class: 'text', text: x.query }))]))))) : null,
-          heldOutRoutesWords(wroteHeld) ? h('p', { class: 'asked', 'data-routes-held-out': String(wroteHeld), text: heldOutRoutesWords(wroteHeld) }) : null,
           overfitLine(c, questionText, heldOutIn(qs)) ? h('p', { class: 'asked', 'data-overfit': c.overfit, text: overfitLine(c, questionText, heldOutIn(qs)) }) : null,
           waits.length ? part(waits.length === 1 ? 'The question waiting for sign-off' : `The ${waits.length} questions waiting for sign-off`, waitsBox) : null)
         if (waits.length) signoffList(waits, waitsBox)
         const targets = arr(evidence).filter((e) => e.is_target)
+        const aimed = h('div')
+        const aimedTable = (cause) => aimed.replaceChildren(plainTable(targets, [{ label: 'Question', cell: (e) => e.question || questionText(e.qid) },
+          { label: 'Why it failed', optional: true, cell: (e) => cause.get(e.qid) || '' },
+          { label: 'Wrong before', cell: (e) => wrongOfTries(e.base_fails, e.base_failed, e.base_attempts) }, { label: 'Wrong with it', cell: (e) => wrongOfTries(e.candidate_fails, e.candidate_failed, e.candidate_attempts) },
+          { label: 'In the score', cell: (e) => MOVED_WORDS[e.moved] || '' }], { open: (e) => ['question', e.qid] }))
+        aimedTable(new Map())
         // A golden an agent repaired between the base's first run and the decision: its two sides were judged under two goldens.
         const repaired = arr(evidence).filter((e) => e.golden_repaired_at)
         put(body, c.base_a != null && c.cand_a != null ? h('p', { class: 'asked', text: `Each try on its own, right over every question: ${c.base_a} and ${c.base_b ?? '?'} before, ${c.cand_a} and ${c.cand_b ?? '?'} with it.` }) : null,
@@ -1093,12 +1096,15 @@ function candidateLeadBlock(id) {
           targets.length ? part(targets.length === 1 ? 'The question it aimed to fix' : `The ${targets.length} questions it aimed to fix`,
             // Why more tries here than the two full runs (readthrough T-14): the keep rule asks its targets again.
             askedAgainLine(targets) ? h('p', { class: 'lead2__say', text: askedAgainLine(targets) }) : null,
-            plainTable(targets, [{ label: 'Question', cell: (e) => e.question || questionText(e.qid) },
-            { label: 'Wrong before', cell: (e) => wrongOfTries(e.base_fails, e.base_failed, e.base_attempts) }, { label: 'Wrong with it', cell: (e) => wrongOfTries(e.candidate_fails, e.candidate_failed, e.candidate_attempts) },
-            { label: 'In the score', cell: (e) => MOVED_WORDS[e.moved] || '' }], { open: (e) => ['question', e.qid] })) : null,
+            aimed) : null,
           st.lost.length ? part(st.lost.length === 1 ? 'The question it lost' : `The ${st.lost.length} questions it lost`, h('ul', { class: 'story' }, st.lost.map((r) => h('li', {}, link('question', r.qid, r.question || questionText(r.qid)), `: wrong in ${wrongOfTries(r.base_fails, r.base_failed, r.base_attempts)} before, ${wrongOfTries(r.candidate_fails, r.candidate_failed, r.candidate_attempts)} with it.`)))) : null,
+          wrote.length ? part(wrote.length === 1 ? 'The route written for it' : 'The routes written for it', h('p', { class: 'lead2__say', text: routesWrittenLine(wrote.length) }),
+            h('ul', { class: 'needs', 'data-routes-written': String(wrote.length) }, wrote.map((q) => h('li', {}, link('question', q.qid, questionText(q.qid)),
+              q.routes.map((x) => [h('div', { text: `Starting from ${x.source}, it reads ${readsLine(x)}.` }), x.stateWords ? tone(`${x.stateWords}${x.why ? ` (${x.why})` : ''}.`, 'bad') : null, more('The query', h('pre', { class: 'text', text: x.query }))]))))) : null,
+          heldOutRoutesWords(wroteHeld) ? h('p', { class: 'asked', 'data-routes-held-out': String(wroteHeld), text: heldOutRoutesWords(wroteHeld) }) : null,
           editParts(c, mine, undone))
-        return
+        // Why each failed, from the run's diagnosis before this change. Returned, so the page is ready only once it is in.
+        return targets.length && kitQuery(Q.workflowIssues(c.workflow_run_id)).then((issues) => aimedTable(causesBefore(arr(issues), c.tried_at, (id) => names.measurement.get(id)?.started_at)))
       }
       const r = resultOf(c, pairs, tabled, tags)
       if (!r) return put(body, state('No replay with its tables yet.'), editParts(c, mine, undone))
@@ -1197,7 +1203,7 @@ function latencyChangeCards() {
     draw: ([cands, edits, story], body) => {
       const list = mine(cands).sort((x, y) => new Date(y.last_event_at) - new Date(x.last_event_at))
       const why = (c) => candidateWhy(c, candidateStory(c.candidate_id, story)) || cap(c.status_label || '')
-      put(body, list.map((c) => h('section', { class: 'part' }, h('h3', {}, link('candidate', c.candidate_id, candidateName(c.candidate_id)), ' ', status(statusOf(c), isKept(c) ? 'Kept' : waiting.has(c.candidate_id) ? 'Waiting' : 'Not kept')),
+      put(body, list.map((c) => h('section', { class: 'part' }, h('h3', {}, link('candidate', c.candidate_id, candidateName(c.candidate_id)), ' ', status(statusOf(c), isKept(c) ? 'Kept' : waiting.has(c.candidate_id) || needsApproval(c) ? 'Waiting' : 'Not kept')),
         h('p', { class: 'lead2__say' }, firstThenMore(why(c))),
         effectWithTokens(c) ? h('p', { class: 'lead2__say', text: cap(effectWithTokens(c)) }) : null,
         more('Its diff', editParts(c, arr(edits).filter((e) => e.candidate_id === c.candidate_id), arr(edits).filter((e) => e.undone_by === c.candidate_id))))))
@@ -1429,7 +1435,7 @@ const qualityScorePage = detailPage('quality-score', 'Every measurement and chan
 const qualityFailuresPage = detailPage('quality-failures', 'Why the latest measurement’s answers that were not right went wrong, and who owns each fix.', () => blocks(
       block({
         kicker: 'The answers that were not right', span: 12, period: false, allowEmpty: true, reserve: 160, queries: () => [Q.search, Q.candidates, Q.setAudit, Q.qualityHistory],
-        what: 'Each answer the latest measurement did not get right, try by try, in up to three lists: the ones where a field was never returned, the ones where its calls returned the fields and the answer was still wrong, and the ones search had no field to return for, because the model does not define a term the question rests on. Each says what went wrong, the failure group Diagnose gave it when it gave one, who fixes it, and whether the loop can. The measurement’s number is the questions right on every one of its tries. The loop never targets holdout questions.',
+        what: 'Each answer the latest measurement did not get right, try by try, in up to three lists: the ones where a field was never returned, the ones where its calls returned the fields and the answer was still wrong, and the ones search had no field to return for, because the model does not define a term the question rests on. Each says what went wrong, why, when Diagnose found the cause, who fixes it, and whether the loop can. The measurement’s number is the questions right on every one of its tries. The loop never targets holdout questions.',
         headline: ([rows, cands, , qh]) => { const L = latestTries(rows, cands, qh); if (!L) return NO_QUALITY; const { n, text } = notRightWords(L.points); return n ? `The latest measurement got ${L.said}. ${n === 1 ? 'This is the answer' : `These are the ${n} answers`} it did not get right${L.points.length > 1 ? `, over its ${numberWord(L.points.length)} tries` : ''}: ${text}.` : `${L.said}: every question right.` },
         draw: ([rows, cands, audits, qh], body) => {
           const L = latestTries(rows, cands, qh)
@@ -1449,7 +1455,7 @@ const qualityFailuresPage = detailPage('quality-failures', 'Why the latest measu
             // Search missed what the answer needed, or found it and the answer was still wrong: two different fixes.
             // A question the model defines no term for had nothing to find, which is neither.
             const table = (list) => plainTable(list, [{ label: 'Question', cell: (r) => link('answer', r.a.key, r.a.question || questionText(r.a.qid)) }, ...(L.points.length > 1 ? [{ label: 'Try', cell: (r) => `${r.t} of ${L.points.length}` }] : []), { label: 'Split', cell: (r) => SPLIT_NAME[r.w.split] || r.w.split },
-              { label: 'What went wrong', cell: (r) => r.w.what }, { label: 'Failure group', optional: true, cell: (r) => r.w.groups.join('; ') }, { label: 'Who owns the fix', cell: (r) => r.w.owner },
+              { label: 'What went wrong', cell: (r) => r.w.what }, { label: 'Why', optional: true, cell: (r) => r.w.cause }, { label: 'Who owns the fix', cell: (r) => r.w.owner },
               { label: 'Can the loop act on it?', cell: (r) => (r.w.split !== 'dev' && noWorkingWords(noWorking[r.a.qid]) ? [r.w.act, ' ', link('quality', null, noWorkingWords(noWorking[r.a.qid]))] : r.w.act) }])
             put(slot, bySearchSide(rowsOf).map((g) => h('section', { class: 'part', 'data-search-side': g.key }, h('h3', { text: `${g.title} (${g.rows.length})` }), table(g.rows))))
           })
@@ -1751,7 +1757,7 @@ const latencyOptionsPage = detailPage('latency-options', 'The sets of stored tab
           put(body,
             plainTable(rows, [{ label: 'Source', cell: (r) => r.domain }, { label: 'Meets its targets?', cell: meetsWords }, { label: 'Data age: allowed, then with these tables', cell: freshWords },
               { label: 'Slowest 5% of runs, against its target', cell: tailWords }, { label: 'Slowest report', cell: reportWords }, { label: 'Table builds a day', cell: (r) => (r.build_ms_per_day ? span(r.build_ms_per_day) : 'None') },
-              known === 'none' ? null : { label: 'Bytes read a day', cell: (r) => bytesCell(r.warehouse_bytes_per_day) }, { label: 'Answered from', cell: (r) => (r.serving === 'warehouse' || !r.serving ? cap(servedFromWords(null)) : r.serving) }, { label: 'Measured after the build', optional: true, cell: measuredWords }]),
+              known === 'none' ? null : { label: 'Bytes read a day', cell: (r) => bytesCell(r.warehouse_bytes_per_day) }, { label: 'Answered from', cell: (r) => (r.serving === 'warehouse' || !r.serving ? cap(servedFromWords(null)) : r.serving === 'either' ? 'The warehouse or the lake' : r.serving) }, { label: 'Measured after the build', optional: true, cell: measuredWords }]),
             known === 'some' ? h('p', { class: 'missing', text: SOME_BYTES_NOTE }) : null,
             arr(all).length ? more('Every set of tables the simulator scored, by source', plainTable(all, [{ label: 'Source', cell: (r) => r.domain }, { label: 'Tables', cell: (r) => (isTrue(r.chosen) ? [r.candidate_id ? `${shortChange(r.candidate_id)}’s tables` : r.option, ' ', tone('chosen', 'good')] : h('span', { title: r.option, text: optionWords(r.option) })) },
               { label: 'Slowest 5%', cell: (r) => secs(r.p95_ms) ?? '', num: true }, { label: 'Report load (estimate)', cell: (r) => secs(r.report_load_ms) ?? '', num: true }, { label: 'Refreshed', cell: (r) => (r.staleness_hours == null ? 'Never: answered live' : `Every ${r.staleness_hours} hours`) },
@@ -2035,7 +2041,7 @@ function runPage(s) {
           const settled = (c) => { const at = settledWords(settledAt(c, searched)); return at ? ` (${lower1(at)})` : '' }
           put(body, runCaveat(w.caveat), isTrue(w.facts_pending) ? missing(FACTS_PENDING) : null, arr(rs[7]).filter((e) => e.kind === 'planted').map((e) => part(plantedTitle, editView(e))),
             stopped.length ? h('p', { class: 'asked' }, stopped.map((k, i) => [i ? ' ' : '', `${cap(stopWords(k))}.`, isBlocked(k) && k.reason_why ? [' ', blockedWhy({ why: k.reason_why }), '.'] : ''])) : null,
-            cands.length ? part(cands.length === 1 ? 'The change it tried' : 'The changes it tried', h('ul', { class: 'story' }, cands.map((c) => h('li', {}, status(statusOf(c), isKept(c) ? 'Kept' : waiting.has(c.candidate_id) ? 'Waiting' : c.undecided || c.status === 'undecided' || c.status === 'open' ? 'Undecided' : 'Not kept'), settled(c), ': ', link('candidate', c.candidate_id, candidateName(c.candidate_id)), '. ',
+            cands.length ? part(cands.length === 1 ? 'The change it tried' : 'The changes it tried', h('ul', { class: 'story' }, cands.map((c) => h('li', {}, status(statusOf(c), isKept(c) ? 'Kept' : waiting.has(c.candidate_id) || needsApproval(c) ? 'Waiting' : c.undecided || c.status === 'undecided' || c.status === 'open' ? 'Undecided' : 'Not kept'), settled(c), ': ', link('candidate', c.candidate_id, candidateName(c.candidate_id)), '. ',
               firstThenMore(cap(String(candidateWhy(c, candidateStory(c.candidate_id, rs[6])) || c.status_label || '').replace(/^(Not kept|Kept)(?:[:;,] | (?=by ))/, ''))))))) : null,
             w.request ? h('p', { class: 'lead2__say', text: `Asked: ${askedLine(w)}` }) : null,
             w.request ? askedMet(w, ms, cands) : null,
@@ -2049,7 +2055,7 @@ function runPage(s) {
       runSearchBlock(id),
       signoffBlock(id),
       block({
-        kicker: 'Why answers were wrong before the change', period: false, allowEmpty: true, reserve: 300, queries: () => [Q.runSearch(id), Q.runModes(id), Q.runSentences(id)],
+        kicker: 'Why answers were wrong', period: false, allowEmpty: true, reserve: 300, queries: () => [Q.runSearch(id), Q.runModes(id), Q.runSentences(id)],
         what: `${SEARCH_WHAT} ${ANSWER_SEARCH_COUNTS} The numbers are from this run’s first measurement of the model, before any change it tried. Every try of the run is under the toggle.`,
         // The one sentence of the run's first measurement, from its answers' own calls (search_tries -> sentence).
         headline: ([rows, , sentences]) => { const p = runFirstPoint(rows); return p ? [b(searchHead(p, 'question', arr(sentences).find((x) => x.check_run === p.run_id && x.instrument === 'answer')))] : null },
@@ -2062,9 +2068,9 @@ function runPage(s) {
           // The answers of that measurement that were not right, each one named: the table above only counts them.
           const wrong = h('div')
           put(body, searchFrom(p), searchFigure(p), wrong)
-          const list = kitQuery(Q.answers(p.run_id)).then((ans) => {
+          const list = Promise.all([kitQuery(Q.answers(p.run_id)), kitQuery(Q.runIssues(p.run_id))]).then(([ans, issues]) => {
             const not = arr(ans).filter((a) => verdictKey(a) !== 'right')
-            if (not.length) put(wrong, part(not.length === 1 ? 'The answer that was not right' : `The ${not.length} answers that were not right`, notRightTable(not)))
+            if (not.length) put(wrong, part(not.length === 1 ? 'The answer that was not right' : `The ${not.length} answers that were not right`, notRightTable(not, issues)))
           }, () => {})
           if (rows.length > 1) {
             put(body, more(`Every try of this run (${rows.length})`, plainTable(rows, [{ label: 'Try', cell: (r) => measurementName(r.run_id) },
@@ -2098,8 +2104,8 @@ function runPage(s) {
             const behind = new Set([...ids(k.run_a), ...ids(k.run_b)])
             const tries = groupTries(arr(d.measurements).filter((m) => behind.has(m.run_id)))
             put(body, part(triedModel(k, d.measurements),
-              h('p', { class: 'lead2__say' }, status(k.verdict, k.verdict === 'VALID' ? 'Valid' : k.verdict === 'INVALID' ? 'Not valid' : k.verdict), testWords(k.failed_test) ? `: ${testWords(k.failed_test)}. Not a quality number.` : '.', ` ${of(k.passed_a, k.cases) ?? '?'} right on try 1 and ${of(k.passed_b, k.cases) ?? '?'} on try 2`,
-                k.flips != null ? `; ${k.flips} of ${k.compared} questions flipped between them${k.flip_low == null ? '' : ` (${range(k.flip_low, k.flip_high)})`}` : '', k.unscored ? `; ${k.unscored} with no verdict` : '', k.no_golden ? `; ${k.no_golden} with no usable key` : '', k.doubted ? `; the judge doubted ${k.doubted === 1 ? 'one right answer' : `${k.doubted} right answers`}` : '', '.'),
+              h('p', { class: 'lead2__say' }, status(k.verdict, k.verdict === 'VALID' ? 'Valid' : k.verdict === 'INVALID' ? 'Not valid' : k.verdict), testWords(k.failed_test) ? `: ${testWords(k.failed_test)}. Not a quality number.` : '.', ` ${checkTries(k)[0]} right on try 1 and ${checkTries(k)[1]} on try 2`,
+                k.flips != null ? `; ${k.flips} of ${k.compared} questions flipped between them${k.flip_low == null ? '' : ` (${range(k.flip_low, k.flip_high)})`}` : '', k.unscored ? `; ${k.unscored} with no verdict` : '', checkLeftOut(k) ? `; ${checkLeftOut(k)}` : '', k.doubted ? `; the judge doubted ${k.doubted === 1 ? 'one right answer' : `${k.doubted} right answers`}` : '', '.'),
               more('The measurements behind it', h('ul', { class: 'rows rows--nested' }, tries.map((t) => (t.row ? h('li', {}, link('measurement', t.row.run_id, measurementName(t.row.run_id)), h('span', { text: measurementResult(t.row) }))
                 : h('li', {}, h('div', {}, `${cap(TRY[t.parts[0].side] || 'A try')}: ${tryWords(t)}`, h('ul', { class: 'rows' }, t.parts.map((m) => h('li', {}, link('measurement', m.run_id, `Part ${m.part} of ${m.parts} · ${when(m.started_at)}`), h('span', { text: measurementResult(m) }))))), h('span')))))),
               sp.length ? h('div', { class: 'rates' }, sp.map((x) => rate(`${SPLIT_NAME[x.split] || x.split} · ${TRY[x.side] || x.side}`, x))) : null))
@@ -2184,12 +2190,12 @@ function runStory(d, w, story) {
     out.push(h('li', {}, 'It read the logs from ', b2(day(s.window_start)), ' to ', b2(day(s.window_end)), `: ${s.asks ?? '?'} asks in ${s.question_groups ?? '?'} distinct questions`, s.share_covered_by_set != null ? `, ${pct(s.share_covered_by_set)} of the asks already covered by the set` : '', `. It picked ${s.sampled ?? 0} new ${s.log_kind}.`))
   }
   for (const k of arr(d.checks).filter((x) => x.check_n != null && isConfirmCheck(x, d.measurements))) {
-    out.push(h('li', {}, 'Before the pull request it asked every question again with the kept changes (After): ', b2(`${of(k.passed_a, k.cases) ?? '?'} and ${of(k.passed_b, k.cases) ?? '?'} right`), '. ', status(k.verdict, CHECK_VERDICT[k.verdict] || `The check is ${k.verdict}`), '.'))
+    out.push(h('li', {}, 'Before the pull request it asked every question again with the kept changes (After): ', b2(`${checkTries(k).join(' and ')} right`), checkLeftOut(k) ? `; ${checkLeftOut(k)}` : '', '. ', status(k.verdict, CHECK_VERDICT[k.verdict] || `The check is ${k.verdict}`), '.'))
   }
   for (const k of arr(d.checks).filter((x) => x.check_n != null && x.role !== 'candidate')) {
     const test = arr(d.check_splits).filter((x) => x.check_n === k.check_n && x.split === 'test')
     const inParts = arr(d.measurements).some((m) => m.check_n === k.check_n && m.parts > 1)
-    out.push(h('li', {}, `It measured ${k.role === 'baseline' ? 'the model it started from' : k.role === 'confirm' ? 'the published version' : 'the model'} twice${inParts ? ', each try in parts' : ''}: `, b2(`${of(k.passed_a, k.cases) ?? '?'} and ${of(k.passed_b, k.cases) ?? '?'} right`), '. ', status(k.verdict, CHECK_VERDICT[k.verdict] || `The check is ${k.verdict}`),
+    out.push(h('li', {}, `It measured ${k.role === 'baseline' ? 'the model it started from' : k.role === 'confirm' ? 'the published version' : 'the model'} twice${inParts ? ', each try in parts' : ''}: `, b2(`${checkTries(k).join(' and ')} right`), checkLeftOut(k) ? `; ${checkLeftOut(k)}` : '', '. ', status(k.verdict, CHECK_VERDICT[k.verdict] || `The check is ${k.verdict}`),
       testWords(k.failed_test) ? `, because ${testWords(k.failed_test)}, so this is not a quality number` : '', '.', test.length ? ` On the test questions: ${test.map((x) => `${of(x.passed, x.scored)} (${range(x.low, x.high)})`).join(' and ')}.` : ''))
   }
   for (const m of arr(d.measurements).filter((x) => x.kind === 'latency')) out.push(h('li', {}, m.role === 'confirm' ? 'Replayed with the change’s tables built' : m.role === 'baseline' ? 'Replayed before any change of this run' : 'Replay', ' (', link('measurement', m.run_id, measurementName(m.run_id)), `): ${latencyWords(m) ?? 'no time recorded'}${m.failed ? `, ${m.failed} of ${m.queries} failed` : ''}. ${bytesSentence(m)}`.trim()))
@@ -2244,7 +2250,7 @@ function helped(c) {
   const on = isTrue(c.screened_on_focus) ? ' focus questions' : ''
   return d === 0 ? `No change ${on ? 'on its focus questions' : 'over the whole set'}${c.out_of == null ? '' : ` of ${c.out_of}`}` : `${d > 0 ? 'Helped' : 'Hurt'}: ${delta(d)}${c.out_of == null ? '' : ` of ${c.out_of}${on}`} right on every try`
 }
-// The part a question played in the keep rule (record.DECISION_ROLES), and what a round decided (DECISION_RESULTS).
+// The part a question played in the keep rule (record_schema.DECISION_ROLES), and what a round decided (DECISION_RESULTS).
 const ROLE_WORDS = { target: 'Target', get unstable() { return `Set aside, ${unstableAtBaseWords()}` }, regression: 'Regression', held: 'Held for repair', set_aside: setAsideWords(null), other: 'Failed with the candidate' }
 const MOVED_WORDS = { gained: 'Gained', lost: 'Lost', same: 'Same' }
 // A decision row's result in words, with its reason when it was not kept.
@@ -2260,6 +2266,7 @@ function candidateWhy(c, st) {
   if (c.status === 'dropped') return droppedWhy(c, st)
   if (c.status === 'open') return 'Its run is still measuring it.'
   if (c.status === 'predicted') return 'Proposed, with the simulator’s prediction. Its annotations are in the package’s draft (or its pull request) for a person to publish; a replay measures it once it is published.'
+  if (needsApproval(c)) return `Every answer held and it is faster. It changes the model’s code, or its gain needs callers to change, so a person approves it; nothing is measured again.`
   if (c.status === 'undecided') return `${cap(c.status_label)}. It is neither kept nor dropped until it is decided again.`
   if (c.kind === 'quality' && isKept(c)) return keptWhy(st, undefined, c)
   if (c.kind === 'latency' && isKept(c)) return `Kept: every answer stayed the same, a query it was aimed at got faster, and no query got slower with its tables. ${latencyKeepRule()}`
@@ -2317,7 +2324,7 @@ function candidatePage(s) {
   const row = (rs) => rs[0][0]
   return [
     head({ crumbs: () => { const wf = names.candidate.get(id)?.workflow_run_id; return [['runs', null, 'Runs'], ...(wf ? [['run', wf, runName(wf)]] : [])] }, title: () => candidateName(id), sub: () => { const wf = names.candidate.get(id)?.workflow_run_id; return wf ? runName(wf) : '' } }),
-    blocks(candidateSearchBlock(id), candidateLeadBlock(id)),
+    blocks(candidateLeadBlock(id), candidateSearchBlock(id)),
     detail(blocks(
       block({
         kicker: 'What happened', period: false, allowEmpty: true, reserve: 260, queries: () => [Q.candidate(id), Q.life(id), Q.options, Q.evidence(id), Q.candidatePairs(id), Q.candidateEdits(id), Q.undoneEdits(id), Q.builtTables(id)],
@@ -2520,16 +2527,16 @@ function measurementPage(s) {
         },
       }),
       block({
-        kicker: 'The answers that were not right', period: false, allowEmpty: true, reserve: 160, queries: () => [Q.answers(id)],
-        what: 'Each answer this measurement did not get right, with what search returned for it. A field was never returned means no call the agent made returned a field a right answer reads; the model’s descriptions are the likely fix. Its calls returned the fields means the agent had what it needed and built or read the answer wrong. Open one to see the answer beside the right one.',
+        kicker: 'The answers that were not right', period: false, allowEmpty: true, reserve: 160, queries: () => [Q.answers(id), Q.issues(id)],
+        what: 'Each answer this measurement did not get right, with the cause Diagnose found and what search returned for it. A field was never returned means no call the agent made returned a field a right answer reads; the model’s descriptions are the likely fix. Its calls returned the fields means the agent had what it needed and built or read the answer wrong. Open one to see the answer beside the right one.',
         headline: ([rows]) => { const n = rows.filter((a) => verdictKey(a) !== 'right').length; return n ? null : 'Every answer was right.' },
         of: ([rows]) => { const n = rows.filter((a) => verdictKey(a) !== 'right').length; return n ? ` · ${n}` : '' },
-        draw: ([rows], body) => {
+        draw: ([rows, issues], body) => {
           const not = rows.filter((a) => verdictKey(a) !== 'right')
           if (!rows.length) return hide(body)
           if (!not.length) return
           body.closest('.block').dataset.guide = 'not-right'
-          put(body, notRightTable(not))
+          put(body, notRightTable(not, issues))
         },
       }),
     ),
@@ -2582,7 +2589,7 @@ function measurementPage(s) {
 }
 
 // One measurement's answers that were not right, each with its verdict and what search did for it.
-const notRightTable = (not) => plainTable(not, [{ label: 'Question', cell: (a) => answerName(a.key) }, { label: 'Verdict', cell: verdictText }, { label: 'Why', cell: (a) => notRightReason(a) },
+const notRightTable = (not, issues) => plainTable(not, [{ label: 'Question', cell: (a) => answerName(a.key) }, { label: 'Verdict', cell: verdictText }, { label: 'Why', cell: (a) => notRightReason(a, causeWords(arr(issues).filter((i) => i.qid === answerKey(a.key).qid), isHeldOut(answerKey(a.key).qid))) },
   { label: 'Split', cell: (a) => SPLIT_LEAD[a.split] || a.split || '' }], { open: (a) => ['answer', a.key], limit: 15, attrs: (a) => ({ 'data-qid': a.qid }) })
 // What search did for one answer, in the search outcome's words: how its own calls got it the fields of one way to answer.
 const searchShort = (a) => (a.search_outcome ? cap(searchStatusLabel(a.search_outcome)) : a.retrieval_group === 'not_scored' || !a.retrieval_group ? '' : 'Not judged')
@@ -2631,7 +2638,7 @@ const rightAnswer = (r, conventions = []) => (r ? [rightValue(r), isRefusal(r) ?
   r.status === 'repaired' && r.review_decision == null ? h('p', { class: 'missing', text: REPAIRED_NOTE }) : null]
   : missing('This question has no right answer recorded, so no answer to it could be scored.'))
 /**
- * How the right answer was worked out, folded: the two queries on the raw data (First way, Second way), what the judge
+ * How the right answer was worked out, folded: its query (and the second one a repair ran), what the agent that checked it ran, what the judge
  * accepts, and the golden's details. The judge compares an answer's result with the value, never its query.
  */
 /** What the judge accepts: the rubric's notes, the readings it takes as right, how close a figure must be, and the named wrong answers. */
@@ -2653,8 +2660,9 @@ function workedOut(r) {
     rows === undefined ? null : [h('p', { class: 'missing', text: 'It returned:' }), valueView(rows)])
   const rest = Object.fromEntries(Object.entries(g).filter(([k]) => !['verification', 'verifiedBy', 'evidence', 'rubric', 'mustState'].includes(k)))
   return more('How it was worked out',
-    h('p', { class: 'lead2__say', text: 'The right answer is fixed ahead of time. Where the data settles it, two different queries on the raw data, in a separate package and without the model, must agree. Where the model’s own definition, a person or a document settles it, the queries on the raw data only check it. The judge compares an answer’s result with this value; it never compares query text.' }),
-    r.canonical_query || r.verify_query ? h('div', { class: 'pair' }, way('First way', r.canonical_query, showRows ? rec.truthRows ?? null : undefined), way('Second way', r.verify_query, showRows ? rec.verifyRows ?? null : undefined)) : null,
+    h('p', { class: 'lead2__say', text: 'The right answer is fixed ahead of time. A query gives its value, on the model, on the raw data, or on both, and an agent that did not write it checks it with queries of its own. Where the model and the raw data disagree, a person decides. The judge compares an answer’s result with this value; it never compares query text.' }),
+    r.canonical_query || r.verify_query ? h('div', { class: 'pair' }, way(r.verify_query ? 'First way' : 'The query', r.canonical_query, showRows && rec.truthRows ? rec.truthRows : undefined), r.verify_query ? way('Second way', r.verify_query, showRows ? rec.verifyRows ?? null : undefined) : null) : null,
+    arr(rec.confirmation?.checks).length ? part('What the agent that checked it ran', h('ul', { class: 'story' }, arr(rec.confirmation.checks).map((c) => h('li', {}, h('pre', { class: 'text', text: String(c.query || '') }), h('p', { class: 'missing', text: `It shows: ${c.shows ?? ''}` }))))) : null,
     secondLost ? h('p', { class: 'missing', 'data-second-way': 'not-stored', text: SECOND_WAY_NOT_STORED }) : null,
     r.agreement_note ? h('p', { class: 'missing', text: `The comparison says: ${r.agreement_note}.` }) : null,
     arr(g.evidence).length ? part('Why the data cannot answer it', h('ul', { class: 'story' }, arr(g.evidence).map((e) => h('li', {}, h('pre', { class: 'text', text: String(e.query || '') }), h('p', { class: 'missing', text: `It returned: ${e.result ?? ''}` }))))) : null,
@@ -2881,15 +2889,15 @@ function questionsTable() {
   const unusable = (q) => q.state === 'selected' && !isScored(q)
   return tableBlock({
     kicker: QUESTIONS, queries: () => [Q.questions], open: { entity: 'question', key: 'qid' }, pageSize: 10,
-    what: 'One row for each question: its split, whether it is measured, the status of its right answer, who settles it, whether the two queries on the raw data agreed, and how often it was answered right. Open one for its right answer and every answer to it.',
-    rows: ([rows]) => rows.map((q) => ({ ...q, settles: authorityWords(q.golden_authority) || '', right: q.answers_scored ? `${q.answers_right} of ${q.answers_scored}` : 'Never scored', agreed: q.golden_agree == null ? '' : q.golden_agree ? 'Yes' : 'No', measured: q.state === 'selected' ? 'Yes' : 'No: retired' })),
+    what: 'One row for each question: its split, whether it is measured, the status of its right answer, who settles it, what its value rests on, and how often it was answered right. Open one for its right answer and every answer to it.',
+    rows: ([rows]) => rows.map((q) => ({ ...q, settles: authorityWords(q.golden_authority) || '', right: q.answers_scored ? `${q.answers_right} of ${q.answers_scored}` : 'Never scored', restsOn: restsOnWords(q.golden_verified_by), measured: q.state === 'selected' ? 'Yes' : 'No: retired' })),
     empty: 'This package has no questions yet. A sample-logs run adds the questions people asked.',
     note: (on) => (on.key === 'unusable' ? 'These questions are measured, but their golden is not verified, so no answer to them is scored. Open one to see its golden and what to do.' : null),
     filter: { label: 'Show', initial: 'all', none: (o) => `No question is in “${o.label}”.`,
       options: [{ key: 'all', label: 'All', test: () => true }, { key: 'needs_review', label: 'Right answer needs review', test: is('needs_review', 'repaired') }, { key: 'verified', label: 'Right answer verified', test: is('verified') }, { key: 'repaired', label: 'Right answer corrected, not reviewed', test: is('repaired') }, { key: 'unusable', label: 'Not scored', test: unusable },
         { key: 'unanswerable', label: 'Right answer is a refusal', test: (q) => ['refusal', 'unanswerable'].includes(q.golden_kind) }, { key: 'retired', label: 'Retired', test: (q) => q.state === 'retired' }] },
     columns: [{ key: 'qid', label: 'Question', format: questionText }, { key: 'split', label: 'Split', format: (v) => SPLIT_NAME[v] || v }, { key: 'measured', label: 'Measured' }, { key: 'effective_status_label', label: 'Right answer' },
-      { key: 'settles', label: 'Who settles it' }, { key: 'agreed', label: 'Two queries on the raw data agree' }, { key: 'right', label: 'Right, of scored answers' }],
+      { key: 'settles', label: 'Who settles it' }, { key: 'restsOn', label: 'Its value rests on' }, { key: 'right', label: 'Right, of scored answers' }],
   })
 }
 function questionPage(s) {
@@ -3049,7 +3057,8 @@ function optionOutcome(o, beside = null) {
   if (o.infeasible_because) return `Not chosen: ${plainReason(o.infeasible_because).replace(/^./, (c) => c.toLowerCase())}.`
   if (o.feasible === 'false' || o.feasible === 'no') return 'Not chosen: it could not be built.'
   if (o.option === 'baseline') return 'The model as it is, with no table: what every set of tables is compared with.'
-  if (o.faster_queries === 0) return 'Not chosen: it is not predicted to make any query faster by more than the noise.'
+  const slow = noForecastGain(o)
+  if (slow) return `Not chosen: ${slow}`
   if (beside && !beside.some((x) => isTrue(x.chosen))) return 'No change has written it.'
   return 'Not chosen: another set of tables was predicted faster, or as fast with fewer tables.'
 }

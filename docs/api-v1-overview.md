@@ -14,7 +14,7 @@ SPDX-License-Identifier: MIT
 > [the plan's decision register](publisher-v1.md#6-decisions).
 > The plan that builds this API, moves every client to it and retires v0 in Publisher 1.0.0 is [publisher-v1.md](publisher-v1.md).
 > The whole API is reviewed and simplified [before any of it is built](publisher-v1.md#before-any-code-the-api-review),
-> so what follows may get smaller. Its routes ship as 0.31.x patches at the earliest, after a change to the release rules, marked preview until all of v1 is served.
+> so what follows may get smaller. Its routes ship as 0.32.x patches at the earliest, after a change to the release rules, marked preview until all of v1 is served.
 
 ## Two surfaces
 
@@ -196,7 +196,7 @@ These are the rules the spec's `info` states, in the same words where they can b
   `resources.readOnly` (`READ_ONLY`) and on an `#(authorize)` gate (`ACCESS_DENIED`); 403 on a query or SQL whose read storage refused (`STORAGE_ACCESS_DENIED`, `PATH_ACCESS_DENIED`); 410 `VERSION_ARCHIVED` when it uses
   an archived version's content (a content read, an action on it, the report write, a run, or `latestVersionId`'s
   target), never on that version's record, its status, its `PATCH`, `DELETE` or `:unload`, or the index; and 424, 502 and 504 when it loads a version or reaches a warehouse. 400 is your request or your Malloy; 424
-  is something the operation depends on (your connection: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`; a package location that cannot be fetched, missing or refusing its
+  is something the operation depends on (your connection: `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE`, `CONNECTION_NOT_FOUND`; a package location that cannot be fetched, missing or refusing its
   credentials: `PACKAGE_FETCH_FAILED`; or the version itself, which cannot load: `VERSION_LOAD_FAILED`), and
   retrying fails the same way; 502 is the database (`CONNECTION_FAILED`) or a package location's unreachable host
   (`PACKAGE_FETCH_FAILED`);
@@ -286,7 +286,7 @@ A query that fails says whose problem it is. Branch on `reason`:
   grant. Neither storage reason names a storage path in the body; the server log has it, and any other 4xx that
   carries the database's text has its URLs replaced with `<storage path>`.
 - **410** `VERSION_ARCHIVED`: the version is archived; query another, or restore it with `PATCH` `{"archived": false}`.
-- **424** `CONNECTION_AUTH_FAILED` or `CONNECTION_NOT_FOUND`: the connection is misconfigured; the query never ran. Do
+- **424** `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE` or `CONNECTION_NOT_FOUND`: the connection is misconfigured; the query never ran. Do
   not rewrite it or retry until the connection is fixed.
 - **424** `VERSION_LOAD_FAILED`: the version itself cannot load (`details.problems` says why); the query never ran.
   Query another version, or fix the cause and `:reload` or publish.

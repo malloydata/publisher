@@ -984,19 +984,33 @@ def fold_issues(issues: list[dict[str, Any]]) -> None:
                           f"also about this ({e['issue_id']}): {e.get('diagnosis')}"]
 
 
+def checker_mistake(e: dict[str, Any]) -> bool:
+    """A mistake in the model that an agent checking a golden reported (diagnose.py checked_model_issues), on
+    questions all answered right: nothing measured would show whether an edit helped, so a person decides."""
+    return bool(e.get("passing")) and e.get("diagnosedBy") == "confirming agent"
+
+
 def to_improve(found: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Of the open findings an edit may act on (propose_rules.open_findings), the ones an improve agent is
-    paid for unasked: not a term the judge alone called undefined on questions all answered right, and one
-    issue where several cover the same cause. A right answer whose first search missed a field, or that took
-    far more effort, is work: the first_search objective is about it. The count diagnose prints and the issues eval-improve takes both come from here."""
-    left = [e for e in found if not (e.get("passing") and e.get("primary_code") == "UNDEFINED-TERM")]
+    """Of the open findings an edit may act on (propose_rules.open_findings), the ones an edit is
+    made for unasked: not a term the judge alone called undefined on questions all answered right, not a
+    checker_mistake, and one issue where several cover the same cause. A right answer whose first search missed a
+    field, or that took far more effort, is work: the first_search objective is about it. The count diagnose prints
+    comes from here."""
+    left = [e for e in found if not (e.get("passing") and e.get("primary_code") == "UNDEFINED-TERM")
+            and not checker_mistake(e)]
     ids = {e.get("issue_id") for e in left}
     return [e for e in left if e.get("sameAs") not in ids]
 
 
-def left_out_line(n: int) -> str:
-    return (f"{n} more open issue(s) left out: a term the judge called undefined on right answers only, or "
-            f"another issue covers them. To work on one anyway: eval.py improve --only <issue_id>")
+def left_out_line(found: list[dict[str, Any]], taken: list[dict[str, Any]]) -> str:
+    """What to_improve left of `found`, with each checker_mistake listed by itself."""
+    ids = {e.get("issue_id") for e in taken}
+    left = [e for e in found if e.get("issue_id") not in ids]
+    listed = "".join(f"\n  for a person, a possible mistake in the model: {e['issue_id']}, {subject_of(e)} "
+                     f"({', '.join(e.get('qids') or [])}): {e.get('diagnosis')}" for e in left if checker_mistake(e))
+    return (f"{len(left)} more open issue(s) left out: a term the judge called undefined on right answers only, a "
+            f"mistake a golden's checker reported on right answers only, or another issue covers them. To work on one "
+            f"anyway: R candidate --targets <its questions>{listed}")
 
 
 def finding_key(target: str, code: str | None, component: str | None, subject: str | None) -> str:

@@ -3,6 +3,7 @@ import { readFileSync } from "fs";
 import { resolve } from "path";
 import { components } from "../../api";
 import { BadRequestError } from "../../errors";
+import { UNREADABLE_SECRET } from "../../storage/sealed_values";
 import { assembleEnvironmentConnections } from "./connection_config";
 import {
    PUBLIC_FIELDS_BY_INLINE_PATH,
@@ -827,6 +828,43 @@ describe("configEtag survives storage", () => {
          } as ApiConnection,
       ]);
       expect(JSON.stringify(assembled.pojo)).not.toContain("sha256:abc");
+   });
+});
+
+describe("mergeConnectionUpdate over a secret the store could not decrypt", () => {
+   const unreadable = {
+      name: "w",
+      type: "postgres",
+      postgresConnection: {
+         host: "h",
+         userName: "u",
+         password: UNREADABLE_SECRET,
+      },
+   } as ApiConnection;
+
+   it("carries the mark, which the store refuses to write, for an update that sends no secret", () => {
+      for (const patch of [
+         {},
+         { postgresConnection: { host: "h2" } },
+         toPublicConnection(unreadable),
+      ]) {
+         expect(
+            mergeConnectionUpdate(unreadable, patch).postgresConnection,
+         ).toHaveProperty("password", UNREADABLE_SECRET);
+      }
+   });
+
+   it("takes the secret an update sends in its place", () => {
+      const merged = mergeConnectionUpdate(unreadable, {
+         postgresConnection: { password: "new-pw" },
+      });
+      expect(merged.postgresConnection).toEqual({ password: "new-pw" });
+   });
+
+   it("says which secret is set, and shows nothing of it", () => {
+      const view = toPublicConnection(unreadable);
+      expect(view.withheldFields).toEqual(["postgresConnection.password"]);
+      expect(JSON.stringify(view)).not.toContain("$pubsec$");
    });
 });
 

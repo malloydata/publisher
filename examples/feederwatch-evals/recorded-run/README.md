@@ -214,11 +214,24 @@ git history: their records, diffs, rows and write-ups.
   snapshot, flips and diagnosis are kept, with the workflow's state, key audit and candidate
   notes.
 
+## The set has changed since
+
+Every golden in `../quality/` was written again on 2026-12-23, after these runs. One working golden's
+value changed, and `states-count-2023` (63) and `woodpecker-share-2023` (about 5.7%) hold the repairs
+this recording made. Three things no longer match the scores here:
+
+- `birds-by-month-2024` now has January alone as its golden. Here it was scored against a ranking of
+  all four months.
+- Most goldens carry a higher revision than the one recorded here, because each gained a query on
+  the model. A revision number in this recording is not the one in `../quality/`.
+- A golden's content hash changed with it, so the rows below can be rebuilt only from the older
+  checkout the recipe names.
+
 ## Corrections made by hand
 
 The recording was trimmed from a longer history (commit 0ae95462a), and the trim deleted rows the
 kept runs still point at. `../scripts/recording-corrections.py` puts them back. It rebuilds each
-row from the set in `../quality/` with the harness's own code and writes it only when its hash
+row from the quality set of its own checkout with the harness's own code and writes it only when its hash
 equals the one the runs stored, so every restored row is the row the harness wrote. Run it on the
 downloaded app, which still holds its rows as CSV batches, then convert them once into the
 Parquet store the model reads, and rebuild the app from `feederwatch-optimization/`. These
@@ -262,7 +275,5 @@ Not corrected, because no file here says what the right value is:
   git history (commit 40456dad1).
 - Six keep-rule rows name `261209191328_67b9e8_c2`, a candidate of an earlier run the trim
   dropped, as an earlier mover of a question.
-- `../quality/cases.jsonl` still holds the old goldens of `states-count-2023` (65) and
-  `woodpecker-share-2023` ("cannot be answered"); the recording holds the repairs (63, about 5.7%).
 - `states-count-2023` still names `state_count` as the field its answer needs, and the repaired
   `woodpecker-share-2023` names none, so search is not scored for it.

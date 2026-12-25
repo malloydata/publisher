@@ -97,6 +97,28 @@ OUTPUT, in <workdir>/runs/<label>/ unless --out says otherwise:
   results.jsonl  one row per query
   rows/<qid>.json
   summary.json   p50, p95, total, slow queries, per source, and the comparison
+
+STOPPED PART WAY (a host that ends a command after ten minutes, a kill), nothing
+above is written: run.json comes last, and a folder without it is no run. Each
+finished query's row is in timings.jsonl, and the same command with the same
+--label goes on from there. It goes on only when the server, the model, its
+tables, the queries and the settings are the ones those rows were timed with and
+the last thing written there is under two hours old (unusable). Otherwise the rows are put aside
+and every query is timed again. run.json's `continued` says when it was taken up
+again. The queries not asked yet come first. One that failed is asked once more
+after them. One its command was ended on is asked again until it has run for
+GIVE_UP_S as the first query of a command. Then its row says `not_measured`: it
+did not fail, and a comparison counts it as missing (Timings.go_on).
+
+STORED TABLES BUILT AGAIN while the queries are timed start the replay over,
+once. When they are built again after that, the timings are kept and run.json's
+`rebuilt` names the tables (Timings.tables_changed): a build schedule shorter
+than the replay would keep it from ever ending. Only what is bound and serving
+counts, so a build that failed changes nothing.
+
+`--until-recorded` (R measure) keeps timings.jsonl when the run ends, and takes a
+run that ended by the same rule: usable, it is written again and nothing is timed;
+otherwise every query is timed again.
 """
 from __future__ import annotations
 import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
@@ -111,9 +133,12 @@ import pathlib
 import posixpath
 import re
 import statistics
+import threading
+import time
 import urllib.parse
 import sys
-from typing import Any, Callable
+import weakref
+from typing import Any, Callable, Collection
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
@@ -209,7 +234,7 @@ def workload(path: pathlib.Path, default_model: str | None) -> list[dict[str, An
         model = r.get("modelPath") or default_model
         qid = line_qid(r, default_model)
         count = r.get("count", 1)
-        # A count is runs a day when workload_from_logs.py or build_set.py
+        # A count is runs a day when workload_from_logs.py
         # wrote the file, so a fraction (0.4286, three runs over a week) is valid.
         if (not isinstance(count, (int, float)) or isinstance(count, bool) or count != count
                 or count <= 0 or count == float("inf")):
@@ -268,7 +293,8 @@ def fallback_model(served: set[str]) -> str | None:
 
 def resolve_models(queries: list[dict[str, Any]], served: set[str] | None,
                    read: Callable[[str], str | None],
-                   exports: Callable[[str], set[str] | None] = lambda m: None
+                   exports: Callable[[str], set[str] | None] = lambda m: None,
+                   reports: Collection[str] = ()
                    ) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
     """The queries that can be replayed, and those left out, by why.
 
@@ -276,7 +302,8 @@ def resolve_models(queries: list[dict[str, Any]], served: set[str] | None,
     imports: the compile route refuses a notebook path, and the query reads
     that model's sources. A notebook that imports no model, or several, is
     left out. A query whose model the server no longer serves (`served`, the
-    package's model paths) is left out too: the model was renamed or deleted
+    package's model paths, and `reports`, its reports', which answer queries at
+    their own path) is left out too: the model was renamed or deleted
     since the log was written, unless the package's index.malloy (or its one
     served model) exports the query's source (`exports`: a model's source
     names), when it is sent there and counted under `remapped`. `served`
@@ -292,7 +319,7 @@ def resolve_models(queries: list[dict[str, Any]], served: set[str] | None,
                 continue
             q = {**q, "modelPath": resolved, "notebook": model}
             model = resolved
-        if served is not None and model and model not in served:
+        if served is not None and model and model not in served and model not in reports:
             names = exports(target) if target else None
             if target and q.get("source") and names and q["source"] in names:
                 out["remapped"].append(q["qid"])
@@ -485,6 +512,8 @@ def summarize(rows: list[dict[str, Any]], budget_ms: int | None) -> dict[str, An
     return {
         "queries": len(rows),
         "errors": len(rows) - len(every),
+        # Asked, and its command was ended first, each time (Timings.go_on): it did not fail, and has no time.
+        "not_measured": sorted(r["qid"] for r in every if r.get("not_measured")),
         # Ran and returned no rows, so left out of every time here; and one row of zeros and nulls, timed.
         "empty": sorted(r["qid"] for r in every if r.get("empty")),
         "maybe_empty": sorted(r["qid"] for r in every if r.get("maybe_empty")),
@@ -662,7 +691,7 @@ def source_rows(a: argparse.Namespace, rows: list[dict[str, Any]],
     givens: dict[str, list[Any]] = {}
     for r in rows:
         src = r.get("source")
-        if src and r.get("modelPath") and not r.get("error"):
+        if src and r.get("modelPath") and not r.get("error") and not r.get("not_measured"):
             model_of.setdefault(src, r["modelPath"])
             if r.get("givens") not in givens.setdefault(src, []):
                 givens[src].append(r.get("givens"))
@@ -789,7 +818,7 @@ def fmt_compare(c: dict[str, Any], before: str, after: str, tally: bool = True) 
             lines.append(f"    now errors    {q}")
         lines.append("  Judge each changed query against its golden before accepting anything.")
     if c.get("missing"):
-        lines.append(f"  BLOCKED: {len(c['missing'])} queries {before} ran were not run here, so their "
+        lines.append(f"  BLOCKED: {len(c['missing'])} queries {before} ran were not run here, or not measured, so their "
                      f"answers were never checked: {', '.join(c['missing'][:12])}. Fix: replay the same "
                      f"queries (--from {before}), or narrow with --only or --slice to leave them out "
                      f"on purpose")
@@ -828,8 +857,13 @@ def fmt_compare(c: dict[str, Any], before: str, after: str, tally: bool = True) 
         lines.append(f"  set aside, not compared or timed: their source's data moved between the two "
                      f"replays: {', '.join(held_aside[:12])}")
     if c.get("rewritten"):
-        lines.append(f"  compared across a rewrite of the caller (rows must match the old text's): "
-                     f"{', '.join(c['rewritten'])}")
+        other = {q for k in ("rows_changed", "broke", "missing", "rows_unverifiable", "rows_capped_untouched",
+                             "unstable", "set_aside", "data_moved") for q in c.get(k) or []}
+        held = [q for q in c["rewritten"] if q not in other]
+        lines.append(f"  rewritten queries: the new text returned the old text's rows for {len(held)} of "
+                     f"{len(c['rewritten'])}" + (f": {', '.join(held)}" if held else "")
+                     + (f". Not for {', '.join(q for q in c['rewritten'] if q in other)} (its line here says why)"
+                        if len(held) < len(c["rewritten"]) else ""))
     if c["query_changed"]:
         lines.append(f"  not compared, query text changed: {', '.join(c['query_changed'])}")
     if c.get("not_timed"):
@@ -904,12 +938,17 @@ def run_path(runs: pathlib.Path, name: str, flag: str) -> pathlib.Path:
     return p
 
 
+def served_identity(a: argparse.Namespace) -> dict[str, str]:
+    """publisher_rest.package_identity of the package, {} when it cannot be read."""
+    try:
+        return publisher_rest.package_identity(a.publisher, a.environment, a.package)
+    except Exception:  # noqa: BLE001 -- a pin it cannot read is left out, not fatal
+        return {}
+
+
 def served_sha(a: argparse.Namespace) -> str | None:
     """The server's `sourceContentSha` for the package, or None."""
-    try:
-        return publisher_rest.package_identity(a.publisher, a.environment, a.package).get("sourceContentSha")
-    except Exception:  # noqa: BLE001 -- a pin it cannot read is left out, not fatal
-        return None
+    return served_identity(a).get("sourceContentSha")
 
 
 def pin_version(a: argparse.Namespace) -> dict[str, Any] | None:
@@ -944,14 +983,15 @@ def pin_version(a: argparse.Namespace) -> dict[str, Any] | None:
             "latest": bool(v.get("latest")), "served": "publisher", "pinned": True}
 
 
-def served_models(a: argparse.Namespace) -> set[str] | None:
-    """The model paths the server serves for the package, or None when the
-    list cannot be read (then no query is left out for its model)."""
+def served_models(a: argparse.Namespace) -> tuple[set[str] | None, set[str]]:
+    """The paths the package answers queries at: its models', and its reports'
+    (`/models` leaves out a report with layout="linear"). Models None when
+    either list cannot be read: then no query is left out for its model."""
+    where = (a.publisher, a.environment, a.package, getattr(a, "target_version", None))
     try:
-        return set(publisher_rest.model_paths(a.publisher, a.environment, a.package,
-                                              getattr(a, "target_version", None)))
+        return set(publisher_rest.model_paths(*where)), set(publisher_rest.report_paths(*where) or [])
     except Exception:  # noqa: BLE001 -- unknown is not "gone"
-        return None
+        return None, set()
 
 
 def model_exports(a: argparse.Namespace, path: str) -> set[str] | None:
@@ -1015,11 +1055,315 @@ def unlike_baseline(a: argparse.Namespace) -> str | None:
             f"Fix: replay with the baseline's settings, or replay the baseline again with these")
 
 
+# The timings of a replay, in its folder until the run ends (or, --until-recorded, until it is recorded).
+TIMINGS = "timings.jsonl"
+# Timings are used only this soon after the last line written beside them: later, the data and the load on the warehouse may
+# have moved, and the first timings are no longer beside the last.
+USE_WITHIN_S = 2 * 3600
+# A query is given up as not measured once commands that asked it first were ended with it running for this long in all:
+# most of the ten minutes a host gives a command. A shorter run, a command stopped by hand, says little of the query.
+GIVE_UP_S = 8 * 60
+# How often a replay marks timings.jsonl while it runs, so the next command can tell when this one was ended.
+ALIVE_EVERY_S = 5
+
+
+def served_content(a: argparse.Namespace, version: dict[str, Any] | None, sha: str | None) -> str | None:
+    """What tells the model the server answers with from any other: the pinned version's content hash, else the
+    package's (`sha`), else a hash of its models' texts, each with the word that says which. None when the server says
+    none of them. Only two of one kind compare (another_model)."""
+    if (version or {}).get("contentHash"):
+        return f"version {version['contentHash']}"
+    if sha:
+        return f"package {sha}"
+    try:
+        texts = publisher_rest.package_models(a.publisher, a.environment, a.package,
+                                              version=getattr(a, "target_version", None))
+    except Exception:  # noqa: BLE001 -- not known, and said so
+        return None
+    return ("texts " + hashlib.sha256(json.dumps(texts, sort_keys=True).encode()).hexdigest()
+            if texts and all(texts.values()) else None)
+
+
+def another_model(was: str | None, now: str | None) -> bool | None:
+    """Whether two served_content name two models; None when they cannot be compared."""
+    return was != now if was and now and was.split()[0] == now.split()[0] else None
+
+
+def timed_with(a: argparse.Namespace, queries: list[dict[str, Any]], version: dict[str, Any] | None,
+               mat: dict[str, Any], boot: str | None) -> dict[str, Any]:
+    """Everything a timing depends on that a later command could change, by the words a refusal says it in. Two
+    commands whose answers are equal time the same thing."""
+    # What is bound and serving, never the newest build: a build that failed changed no table.
+    tables = {k: mat[k] for k in ("persistSources", "refusedSources", "extractSources", "manifestBindingStatus",
+                                  "manifestEntryCount", "storageServeBindings", "mode", "notServing",
+                                  "boundTables", "boundManifestDigest") if k in mat}
+    if "extracts" in mat:
+        tables["extracts"] = [[x.get(k) for k in ("source", "state", "generation")] for x in mat["extracts"]]
+    # Not the server's `servedRevision`: it is new for each load, and each replica of a host may say its own.
+    out = {"model": served_content(a, version, served_sha(a)), "server start": boot, "tables": tables,
+           "server": ledger.public_url(a.publisher), "package version": [a.environment, a.package, (version or {}).get("id")],
+           "queries": hashlib.sha256(json.dumps(queries, sort_keys=True, default=str).encode()).hexdigest(),
+           "settings": {"repeats": a.repeats, "cold": getattr(a, "cold", False) is True, "timeout": a.timeout,
+                        "as_of": getattr(a, "as_of", None), "time_field": getattr(a, "time_field", None) or []},
+           "replay script": hashlib.sha256(b"".join(pathlib.Path(f).read_bytes() for f in (
+               __file__, measure_replay.__file__))).hexdigest()}
+    return json.loads(json.dumps(out, default=str))
+
+
+def hours_since(then: str) -> float:
+    at = lambda t: datetime.datetime.fromisoformat(t.replace("Z", "+00:00"))  # noqa: E731
+    return (at(ledger.now()) - at(then)).total_seconds() / 3600
+
+
+def unusable(was: dict[str, Any], now: dict[str, Any], last: str | None = None) -> tuple[str | None, list[str]]:
+    """Whether timings taken with `was` (timed_with) may be used for a measurement of `now`: the one rule for a
+    replay stopped part way, one that ended and was not recorded, a baseline replayed beside a confirm, and a
+    replay's own first and last timing. (why not or None, what the server said then and does not say now). The
+    second is no reason to drop them: the server may only be busy. `last` is when their replay last wrote a line,
+    None for a moment ago."""
+    differ = [k for k in was if k not in ("model", "tables") and None not in (was[k], now[k]) and was[k] != now[k]]
+    moved = another_model(was["model"], now["model"])
+    if moved:
+        differ.insert(0, "model")
+    both = was["tables"].keys() & now["tables"].keys()
+    if any(was["tables"][k] != now["tables"][k] for k in both) or now["tables"].keys() - both:
+        differ.append("tables")
+    if differ:
+        return f"the {' and the '.join(differ)} changed since they were timed", []
+    if last is not None:
+        if was["model"] is None:
+            return "the server did not say which model it served, so another may answer now", []
+        if (age := hours_since(last)) * 3600 > USE_WITHIN_S:
+            return f"the last line there is {age:.1f} hours old, and the data or the warehouse's load may have moved", []
+    silent = [k for k in was if k not in ("model", "tables") and was[k] is not None and now[k] is None]
+    silent += ["model"] if moved is None and was["model"] is not None else []
+    return None, silent + (["tables"] if was["tables"].keys() - both else [])
+
+
+def only_tables_changed(was: dict[str, Any], now: dict[str, Any], last: str | None = None) -> bool:
+    return unusable({**was, "tables": now["tables"]}, now, last)[0] is None
+
+
+def rebuilt_words(was: dict[str, Any], now: dict[str, Any]) -> str:
+    """What changed between two `tables` of timed_with, for the caveat a replay carries."""
+    a, b = was.get("boundTables") or {}, now.get("boundTables") or {}
+    said = [f"{k} was built again" + (f" at {b[k][1]}" if b[k][1] else "") if k in a and k in b else
+            f"{k} has a table now" if k in b else f"{k} has no table now"
+            for k in sorted({*a, *b}) if a.get(k) != b.get(k)]
+    return "; ".join(said) or "the stored tables that serve changed"
+
+
+def keep_alive(file: Any) -> None:
+    """Mark the file every ALIVE_EVERY_S until it is closed. `file` is a weak reference: the lock on it must end with
+    the replay."""
+    while (f := file()) is not None and not f.closed:
+        try:
+            os.utime(f.fileno())
+        except (OSError, ValueError):
+            return
+        del f
+        time.sleep(ALIVE_EVERY_S)
+
+
+def lines_beside(path: pathlib.Path) -> list[dict[str, Any]]:
+    """The whole lines of another replay's timings.jsonl, none when it has none. A kill may have cut the last short."""
+    raw = path.read_bytes().splitlines(keepends=True) if path.is_file() else []
+    return [json.loads(x) for x in raw if x.endswith(b"\n")]
+
+
+class Timings:
+    """The timings of a replay, one line each as its query finishes, so a command that is killed loses only the
+    query it was on. The first line is what they were timed with (timed_with), and a line before each query says it
+    is asked. One command at a time writes them: a host may end a command and leave the replay it started running."""
+
+    def __init__(self, out: pathlib.Path, beside: pathlib.Path | None = None, baseline: pathlib.Path | None = None):
+        self.out, self.path, self.beside, self.baseline = out, out / TIMINGS, beside, baseline
+        self.started, self.continued, self.after = ledger.now(), [], None
+        self.rebuilt: list[str] = []   # what was built again while it ran, the first time and then the last
+        self.asked = 0   # queries this command has asked
+        out.mkdir(parents=True, exist_ok=True)
+        self.open()
+
+    def open(self) -> None:
+        import fcntl
+        self.file = self.path.open("a+b")
+        try:
+            fcntl.flock(self.file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            self.file.close()
+            raise SystemExit(f"Refused: another command is replaying into {self.out} now, perhaps one a time limit "
+                             f"left running. Fix: wait until it writes run.json, or stop it and run this again") from None
+        self.last_alive = os.fstat(self.file.fileno()).st_mtime   # before this command writes to it
+        threading.Thread(target=keep_alive, args=(weakref.ref(self.file),), daemon=True).start()
+
+    def write(self, line: dict[str, Any]) -> None:
+        self.file.write(json.dumps(line, default=str).encode() + b"\n")
+        self.file.flush()
+        os.fsync(self.file.fileno())
+
+    def header(self, now: dict[str, Any]) -> None:
+        self.write({"timed_with": now, "started": self.started, "rebuilt": self.rebuilt})
+
+    def ask(self, qid: str) -> None:
+        self.write({"asked": qid, "at": ledger.now(), "first": self.asked == 0})
+        self.asked += 1
+
+    def add(self, row: dict[str, Any]) -> None:
+        self.write({"at": ledger.now(), "row": row})
+
+    def read(self) -> list[dict[str, Any]]:
+        """The whole lines. One a kill cut short is taken off the file, and a query its command was ended on gets a
+        line that says how long it had run."""
+        self.file.seek(0)
+        lines, good = [], 0
+        for raw in self.file.read().splitlines(keepends=True):
+            try:
+                if not raw.endswith(b"\n"):
+                    break
+                lines.append(json.loads(raw))
+            except ValueError:
+                break
+            good += len(raw)
+        self.file.truncate(good)
+        last = next((x for x in reversed(lines) if x.keys() & {"asked", "row", "cut"}), {})
+        if "asked" in last:
+            ran = self.last_alive - datetime.datetime.fromisoformat(last["at"].replace("Z", "+00:00")).timestamp()
+            lines.append({"cut": last["asked"], "ran_s": max(0, round(ran)), "first": last["first"]})
+            self.write(lines[-1])
+        return lines
+
+    def put_aside(self) -> pathlib.Path:
+        k = 1
+        while (to := self.out / f"timings-{k}.jsonl").exists():
+            k += 1
+        self.path.rename(to)
+        self.file.close()
+        return to
+
+    def tables_changed(self, was: dict[str, Any], now: dict[str, Any]) -> bool:
+        """The stored tables changed and nothing else did: whether to time every query again. Yes the first time. A
+        schedule may build again before a replay can end, so the next time the timings are kept, and `rebuilt` (in
+        run.json) says what was built."""
+        again = not self.rebuilt
+        said = rebuilt_words(was["tables"], now["tables"])
+        self.rebuilt = [*self.rebuilt[:1], said]
+        if again:
+            aside = self.put_aside()
+            self.open()
+            self.started, self.continued, self.after = ledger.now(), [], None
+            print(f"! the tables changed since they were timed ({said}). The timings are in {aside}. Every query is "
+                  f"timed again, once", flush=True)
+        self.header(now)
+        if again:
+            self.refuse_old_baseline()
+        return again
+
+    def refuse_old_baseline(self) -> None:
+        """Every query is to be timed from here, so the baseline replayed beside this must be of now too: until this
+        one went on, its lines kept that one fresh (--beside). This folder now holds none, so the same command
+        times the baseline again first. A baseline recorded before has no timings, and is not judged here."""
+        last = max((x["at"] for x in lines_beside(self.baseline / TIMINGS) if "at" in x), default=None) \
+            if self.baseline else None
+        if last and hours_since(last) * 3600 > USE_WITHIN_S:
+            self.file.close()
+            raise SystemExit(f"stopped: every query is to be timed from the start, and the baseline beside it was "
+                             f"timed {hours_since(last):.1f} hours ago, so the two would not be of the same time. "
+                             f"Fix: run the same command again, which times the baseline again first")
+
+    def refuse_silent(self, silent: list[str]) -> None:
+        if silent:
+            self.file.close()
+            raise SystemExit(f"Refused: the server does not say its {' and its '.join(silent)} now, so nothing shows "
+                             f"that the timings in {self.path} are of what it serves. They are kept. Fix: run the "
+                             f"same command again once the server answers; or delete {self.out} and run it again, "
+                             f"which times every query again")
+
+    def go_on(self, now: dict[str, Any], queries: list[dict[str, Any]]
+              ) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
+        """(the rows to keep, by qid; the queries left to ask, in order). The ones no command asked come first, so
+        a few that always fail cannot keep the rest from being timed. A query that failed is asked once more. One
+        its command was ended on is asked again until it had GIVE_UP_S as the first of a command, and is then not
+        measured. So the same command, run often enough, always ends. A run that ended asks nothing again."""
+        lines = self.read()
+        timed, headers = ([x for x in lines if k in x] for k in ("row", "timed_with"))
+        self.rebuilt = headers[-1].get("rebuilt") or [] if headers else []
+        if timed or any("asked" in x for x in lines):
+            # From the last line written, a query asked as well: commands that finish none still go on. A finished
+            # baseline is as fresh as the confirm still going on beside it (--beside).
+            with_confirm = [*lines, *lines_beside(self.beside / TIMINGS)] if self.beside else lines
+            was, last = headers[-1]["timed_with"], max(x["at"] for x in with_confirm if "at" in x)
+            self.started = headers[0]["started"]
+            why, silent = unusable(was, now, last)
+            if not why:
+                self.refuse_silent(silent)
+            elif only_tables_changed(was, now, last):
+                lines = [] if self.tables_changed(was, now) else lines
+            else:
+                print(f"! {len(timed)} timings an earlier command left here are not used: {why}. They are in "
+                      f"{self.put_aside()}. Every query is timed again", flush=True)
+                self.open()
+                self.started, self.rebuilt, lines = ledger.now(), [], []
+        ended = (self.out / "run.json").exists()
+        # From here the folder is no run until this command ends.
+        for name in ("run.json", "results.jsonl", "summary.json"):
+            (self.out / name).unlink(missing_ok=True)
+        if not any("row" in x or "asked" in x for x in lines):
+            self.file.truncate(0)
+            self.header(now)
+            self.refuse_old_baseline()
+            return {}, queries
+        rows, asked, failed, ran = {}, set(), {}, {}
+        for x in lines:
+            if "asked" in x:
+                asked.add(x["asked"])
+                self.after = None
+            elif "row" in x:
+                rows[x["row"]["qid"]] = x["row"]
+                failed[x["row"]["qid"]] = failed.get(x["row"]["qid"], 0) + bool(x["row"].get("error"))
+            elif "cut" in x:
+                ran.setdefault(x["cut"], []).append(x["ran_s"] if x["first"] else 0)
+            elif "after" in x:
+                self.after = x["after"]
+        kept = {q: r for q, r in rows.items() if self.after or not r.get("error") or failed[q] > 1}
+        for q in queries:
+            if q["qid"] not in kept and sum(ran.get(q["qid"], [])) >= GIVE_UP_S:
+                kept[q["qid"]] = not_measured(q, sum(ran[q["qid"]]))
+                self.add(kept[q["qid"]])
+        left = sorted((q for q in queries if q["qid"] not in kept), key=lambda q: (
+            q["qid"] in asked, q["qid"] in rows, len(ran.get(q["qid"], []))))
+        self.continued = [x["continued"] for x in lines if "continued" in x]
+        if left or not ended:
+            self.continued.append({"at": ledger.now(), "timed": len(kept)})
+            self.write({"continued": self.continued[-1]})
+        return kept, left
+
+    def done(self, keep: bool) -> None:
+        if not keep:
+            self.path.unlink(missing_ok=True)
+        self.file.close()
+
+
+def not_measured(q: dict[str, Any], ran: int) -> dict[str, Any]:
+    """The row of a query no command here had the time for. It did not fail, and nothing is known of its answer."""
+    return {**{k: q.get(k) for k in ("qid", "tags", "query", "givens", "modelPath", "source")},
+            "count": q.get("count") or 1, "call_log": [], "rows_sha": None, "n_rows": None, "median_ms": None,
+            "error": None, "served_from": [], "not_measured":
+            f"it ran for {ran} s as the first query of a command, and each time the command was ended before it "
+            f"finished. Fix: run the replay where a command may run longer, or with a lower --repeats or --timeout"}
+
+
+def holds_a_run(out: pathlib.Path, files: list[str]) -> str:
+    return f"{out} already holds a run ({', '.join(files)}). Fix: pass a new --label or --out."
+
+
+def too_slow(a: argparse.Namespace, row: dict[str, Any]) -> bool:
+    return bool(a.budget_ms and row.get("median_ms") is not None and row["median_ms"] > a.budget_ms)
+
+
 def replay(a: argparse.Namespace, cfg: config.Config) -> int:
     held = [f for f in ("run.json", "results.jsonl") if (a.out / f).exists()]
-    if held:
-        raise SystemExit(f"{a.out} already holds a run ({', '.join(held)}). "
-                         "Fix: pass a new --label or --out.")
+    if held and not (a.out / TIMINGS).exists() or "run.json" in held and not a.until_recorded:
+        raise SystemExit(holds_a_run(a.out, held))
     if a.baseline and unlike_baseline(a):
         raise SystemExit(unlike_baseline(a))
     # Before anything is timed: a stale package answers from an older model,
@@ -1039,11 +1383,12 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         default_model = a.model_path or cfg.set_meta.get("targetModelPath")
         queries = workload(a.queries, default_model)
         origin = a.queries
-        queries, dropped = resolve_models(queries, served_models(a), lambda p: notebook_text(a, cfg, p),
-                                          lambda p: model_exports(a, p))
+        served, reports = served_models(a)
+        queries, dropped = resolve_models(queries, served, lambda p: notebook_text(a, cfg, p),
+                                          lambda p: model_exports(a, p), reports)
         if dropped["remapped"]:
             print(f"! remapped {len(dropped['remapped'])} queries whose logged model {a.package} no longer "
-                  f"serves to {fallback_model(served_models(a) or set())}, which exports their source: "
+                  f"serves to {fallback_model(served or set())}, which exports their source: "
                   f"{', '.join(dropped['remapped'][:8])}", flush=True)
         if dropped["notebook"]:
             print(f"! left out {len(dropped['notebook'])} queries logged against a notebook that imports no "
@@ -1092,30 +1437,75 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
               + ". An extract never answers live, so each query on one fails (EXTRACT_AWAITING_BUILD "
                 "until it is built). Build first unless that refusal is what you mean to measure.",
               flush=True)
-    a.out.mkdir(parents=True, exist_ok=True)
-    started = ledger.now()
-    rows = []
-    for i, q in enumerate(queries, 1):
+    now = timed_with(a, queries, version, mat, served_model.get("bootId"))
+    timings = Timings(a.out, getattr(a, "beside", None), a.baseline)
+    if (a.out / "run.json").exists() and not a.until_recorded:
+        timings.file.close()  # another command ended it since the check above
+        raise SystemExit(holds_a_run(a.out, ["run.json"]))
+    kept, left = timings.go_on(now, queries)
+    print(f"[{a.label}] " + ("every query is timed already, and none is timed again" if not left else
+                             f"going on: {len(kept)} of {len(queries)} queries are timed already" if timings.continued
+                             else f"each timing is kept as it finishes. If this is stopped, run the same command "
+                                  + ("again" if a.until_recorded else f"with --label {a.label}") + " to go on"),
+          flush=True)
+    for q in queries:
         q["tags"] = tags.get(q["qid"], q.get("tags") or [])
-        row = time_one(q, a, vid)
-        row["slow"] = bool(a.budget_ms and row.get("median_ms") is not None
-                           and row["median_ms"] > a.budget_ms)
-        rows.append(row)
-        print(f"[{a.label}] {i}/{len(queries)} {q['qid'][:40]:40s} "
-              + (f"ERROR {row['error'][:60]}" if row.get("error")
-                 else f"{'no rows':>12s}  not timed" if row.get("empty")
-                 else f"{row['median_ms']:>9.1f} ms" + ("  SLOW" if row["slow"] else "")),
-              flush=True)
+    while left:
+        for i, q in enumerate(left, len(queries) - len(left) + 1):
+            timings.ask(q["qid"])
+            kept[q["qid"]] = row = time_one(q, a, vid)
+            timings.add(row)
+            print(f"[{a.label}] {i}/{len(queries)} {q['qid'][:40]:40s} "
+                  + (f"ERROR {row['error'][:60]}" if row.get("error")
+                     else f"{'no rows':>12s}  not timed" if row.get("empty")
+                     else f"{row['median_ms']:>9.1f} ms" + ("  SLOW" if too_slow(a, row) else "")),
+                  flush=True)
+            # A model edited and put back is caught where it is seen: the end alone would look like the start. A
+            # published version never changes.
+            sha = None if vid else served_sha(a)
+            seen = f"package {sha}" if sha else None
+            if another_model(now["model"], seen):
+                break
+        # The first timing and the last must be of one thing: the same rule as for timings an earlier command left.
+        boot = model_status(a.publisher, a.environment, a.package, getattr(a, "target_version", None)).get("bootId")
+        mat_now = materialization_state(a.publisher, a.environment, a.package, vid)
+        ended = timed_with(a, queries, version, mat_now, boot)
+        ended["queries"] = now["queries"]  # as_of puts the form that ran into each query
+        if another_model(now["model"], seen):
+            ended["model"] = seen
+        why, silent = unusable(now, ended)
+        if not why:
+            timings.refuse_silent(silent)
+            break
+        if not only_tables_changed(now, ended):
+            aside = timings.put_aside()
+            raise SystemExit("stopped: " + (pin_rules.other_server(a.publisher, served_model.get("bootId"), boot) or (
+                f"{why.replace('since they were timed', 'while the replay ran')}, so some timings of {a.package} are "
+                f"of another state than the rest. Nothing of this run is recorded as a result; the timings are in "
+                f"{aside}. Fix: run it again, and change no model file until it ends")))
+        again = timings.tables_changed(now, ended)
+        now, mat = ended, mat_now
+        if not again:
+            break
+        kept, left = {}, queries
+    rows = [kept[q["qid"]] for q in queries]
+    for q, row in zip(queries, rows):
+        row["tags"], row["slow"] = q["tags"], too_slow(a, row)
+    if len(timings.rebuilt) > 1:
+        print(f"! the tables were built again while the replay ran, and once more after every query was timed again "
+              f"({timings.rebuilt[-1]}). It is not timed a third time: some timings are of the tables before that "
+              f"build, and run.json's `rebuilt` says so", flush=True)
 
     # What each source held when this replay read it: a later replay compares
     # answers only where both read the same data, and a source that holds
     # nothing under a query's givens says the query found nothing.
-    other = pin_rules.other_server(a.publisher, served_model.get("bootId"), model_status(
-        a.publisher, a.environment, a.package, getattr(a, "target_version", None)).get("bootId"))
-    if other:
-        raise SystemExit(f"stopped: {other}")
-    count_calls: dict[str, Any] = {}
-    counted = source_rows(a, rows, vid, count_calls)
+    if timings.after:
+        count_calls, counted, least = (timings.after[k] for k in ("calls", "counted", "floor"))
+    else:
+        count_calls = {}
+        counted = source_rows(a, rows, vid, count_calls)
+        least = floor(a, rows, vid)
+        timings.write({"after": {"calls": count_calls, "counted": counted, "floor": least}})
     settle_empty(rows, counted)
     summary = summarize(rows, a.budget_ms)
     summary["materialization_mode"] = materialization_mode(mat, rows)
@@ -1123,10 +1513,10 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
     # queries errored measured the harness, not the model, and is incomplete.
     # Marked complete, it became the record the next replay compared with.
     status = measure_rules.run_status(stopped=False, moved=False, items=summary["queries"],
-                                      void=summary["errors"])
+                                      void=summary["errors"] + len(summary["not_measured"]))
     summary["build"] = build_summary(mat.get("builds"))
     summary["source_rows_calls"], summary["source_rows"] = count_calls, counted
-    summary["floor"] = floor(a, rows, vid)
+    summary["floor"] = least
     summary["too_noisy"] = too_noisy(rows, a.repeats, a.band)
     if a.baseline:
         base_rows = load_rows(a.baseline, ledger.read_jsonl(a.baseline / "results.jsonl"))
@@ -1163,7 +1553,7 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
     answered = answering_version(a.publisher, a.environment, a.package)
     pins: dict[str, Any] = {
         "runId": a.out.name, "label": a.label, "target": "local", "answererModel": None,
-        "phase": PHASE, "started": started, "status": status,
+        "phase": PHASE, "started": timings.started, "status": status,
         "packageVersion": version, "fromRun": origin.name,
         # What the server says it served (a hash over every model file), so a
         # later run can tell the same model from another when no version
@@ -1205,13 +1595,21 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         pins["slice"] = picked or {"name": "only", "qids": sorted(set(a.only))}
     if a.queries:
         pins["mode"] = "workload"
-    pin_rules.write_pins(a.out, pins)
+    if getattr(a, "only_described", None):
+        pins["onlyDescribed"] = a.only_described
+    if timings.continued:
+        pins["continued"] = timings.continued
+    if len(timings.rebuilt) > 1:
+        pins["rebuilt"] = timings.rebuilt[-1]
+    # run.json last: until it is there the folder is no run, whatever else a kill left in it.
     (a.out / "rows").mkdir(exist_ok=True)
     for r in rows:
         (a.out / "rows" / f"{r['qid']}.json").write_text(json.dumps(r.pop("rows", []), indent=1,
                                                                     default=str))
     ledger.write_events(a.out / "results.jsonl", rows)
     (a.out / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
+    pin_rules.write_pins(a.out, pins)
+    timings.done(a.until_recorded)
 
     s = summary
     base = (version or {}).get("baseVersion")
@@ -1223,6 +1621,10 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
           + (f"   runs over {s['slow_query_ms'] / 1000:g} s {s['share_over_slow']:.0%}"
              if s.get("share_over_slow") is not None else "")
           + (f"   over {a.budget_ms} ms: {len(s['slow'])}" if a.budget_ms else ""))
+    if pins.get("onlyDescribed"):
+        print(f"  the draft timed is not the published version: {', '.join(pins['onlyDescribed'])}")
+    if pins.get("rebuilt"):
+        print(f"  some timings are of tables since replaced: {pins['rebuilt']}")
     for l in fmt_floor(s["floor"], goal_ms(cfg)) + fmt_noise(s["too_noisy"], a.repeats):
         print(l)
     for src, v in list(s["by_source"].items())[:8]:
@@ -1235,6 +1637,9 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         print(f"  live_fallback (the stored table was not used): {', '.join(s['live_fallback'])}")
     for reason, qids in (s.get("extract_refused") or {}).items():
         print(f"  {reason} (an extract refused it; failed, never answered live): {', '.join(qids)}")
+    for r in rows:
+        if r.get("not_measured"):
+            print(f"  not measured: {r['qid']}: {r['not_measured']}")
     for l in fmt_no_givens(rows) + fmt_empty(rows, s["source_rows"]):
         print(l)
     if s.get("extract_data_as_of"):
@@ -1321,6 +1726,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--allow-stale", action="store_true",
                     help="time the package even when GET /api/v0/status says it is served stale "
                          "(its last reload failed, so it answers from an older model). Default: refuse")
+    ap.add_argument("--until-recorded", action="store_true",
+                    help="keep timings.jsonl when the run ends, and use a run that ended in this folder when it may "
+                         "stand for this measurement (R measure, which deletes the file once it recorded the run)")
+    ap.add_argument("--beside", type=pathlib.Path, metavar="DIR",
+                    help="the folder of the confirm replay this baseline is for: while that one goes on, a finished "
+                         "baseline does not get too old (R measure --confirm passes it)")
+    ap.add_argument("--only-described", action="append", metavar="FILE",
+                    help="what of the draft it times differs from the published version, or could not be compared, and "
+                         "does not stop it: recorded in run.json (R measure compares them and passes it)")
     ap.add_argument("--no-tally", action="store_true",
                     help="leave out which queries got faster or slower and the count (R measure --confirm "
                          "prints the keep rule's tally instead)")

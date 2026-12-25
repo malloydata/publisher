@@ -209,9 +209,10 @@ def main(argv: list[str]) -> int:
                "verdict_a": sa["verdict"], "verdict_b": sb["verdict"]}
         if failed_run(sa) or failed_run(sb):
             return {**row, "class": "run_failed", "dimension": "", "owner": OWNERS["run_failed"]}
-        gold = ledger.gold_record(a.set_dir, qid)
+        # What a confirming agent found (confirm_golden.py) is no part of the golden, and may be all the record holds.
+        derived = {k: v for k, v in (ledger.read_gold_record(a.set_dir, qid) or {}).items() if k != "confirmation"}
         evidence = {"question": cases.get(qid, {}).get("question"),
-                    "golden": json.loads(gold.read_text()) if gold.is_file() else cases.get(qid, {}).get("golden"),
+                    "golden": derived or cases.get(qid, {}).get("golden"),
                     "run_a": sa, "run_b": sb}
         r = agent_harness.spawn_agent(
             prompt(evidence, model),

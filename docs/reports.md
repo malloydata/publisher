@@ -511,7 +511,8 @@ To bring one back, rewrite it as tiles, the form above:
 1. Make each floating `(markdown)` note a named `##|(markdown) name` block, listed as `"name" { kind="text" }`.
 2. Make each `run: <source> -> <query>` a `view:` on an extension of that source the report declares, and
    list it as `"<extension> -> <view>"`. The render tags and `#"` caption that sat above the `run:` go on
-   the view, the caption as `# label="…"`. A `run:` of a named `query:` can be listed by the query's name.
+   the view, the caption as `# label="…"`. A `#(markdown)` note attached to the `run:` becomes a text tile
+   of its own, or the view's `#(doc)`: on a view it fails the load. A `run:` of a named `query:` can be listed by the query's name.
 3. List the entries in `tiles=[…]` in reading order, keep `layout="linear"`, and delete the `run:` lines.
 
 `examples/storefront/category-review.malloy` is a report that was rewritten this way.
@@ -597,9 +598,10 @@ for its type. A value a given's type cannot read, such as `asdf` for a `filter<b
 `400` that names the given and quotes the parser's reason.
 
 The control's helper text is the given's description, a `#(doc)` note above the declaration, as on any
-other object. The older `# description="…"` tag and the deprecated `#(description="…")` are still read
-when there is no `#(doc)`; the second draws a compile diagnostic, that the prefix "is not a well-formed
-route", for any multi-word value ([givens.md](givens.md#annotations)).
+other object, returned as `Given.description`. The older `# description="…"` tag and
+`#(description="…")` are still read when there is no `#(doc)`, and warn as `description-deprecated`,
+naming the `#(doc)` line to write, until 0.31.0 refuses a new publish with them
+([givens.md](givens.md#annotations)).
 
 **Which controls appear is decided per report**, by which givens its tiles reference. Declaring ten and
 referencing two shows two, so a declaration nothing binds shows nothing, silently.

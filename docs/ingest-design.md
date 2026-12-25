@@ -362,13 +362,18 @@ the child.
   credential, with no pull and no Python. `malloy-publisher dlt preview <file.malloy> <source>` reads the tag from the
   model and the credential from the environment's config, so a nested `json` body or an `auth` needs no second form. The
   author starts from the tag and a type with one field, such as `type: OrdersT is { id :: string }`: preview skips the
-  finding that a type lacks the key or cursor. The child stages every field the source sends, up to 1,000 rows, asking
-  for the last seven days when the tag has a `cursor`. The command reads the columns and their types from that file,
-  deletes it, and prints each stream's `type:` block, tag and source line, ready to paste, with a nested field as a
-  comment to map with `columns`. A field that holds a secret is left out and named with the reason, where a pull that
-  declares it fails (§7). It prints row values only with `--rows`, since they would put source data in a terminal, a log
-  or an agent's context; a column name can itself be data, so treat the output like the data it came from. Its network
-  defaults to `any`, which keeps the machine's proxy variables; `public` drops them.
+  finding that a type lacks the key or cursor. The child stages every field the source sends, up to 1,000 rows or
+  16 MiB, asking for the last seven days when the tag has a `cursor` and dropping no row outside them. A field the type
+  does not declare takes the first of `boolean`, `number` (never read from text), `timestamptz`, `timestamp` and `date`
+  that every sampled value fits, else `string`, and a nested one is JSON. A timestamp or time finer than a
+  microsecond is a `string`; one inside a nested value can't be read, and fails the preview as it fails a pull of that
+  file. The command reads the columns and their types from that file, deletes
+  it, and prints each stream's `type:` block, tag and source line, ready to paste, with a nested field as a comment to
+  map with `columns`. A field that holds a secret is left out and named with the reason, where a pull that declares it
+  fails (§7), and a secret in a field's name fails the preview. It prints row values only with `--rows`, since they
+  would put source data in a terminal, a log or an agent's context; a column name can itself be data, so treat the
+  output like the data it came from. Its network defaults to `any`, which keeps the machine's proxy variables; `public`
+  drops them.
 - **There is no preview API,** only the command.
 - **Diagnosis.** A table from each code in Appendix G to its fix, over the plan, run and status reads that exist.
 - **Moving an existing table into an ingest,** and local setup from the shipped lock file (Appendix B).
@@ -424,6 +429,7 @@ secret (§6):
   child looks for each secret in every text value it would stage, in each form it was sent (Appendix F), and a match
   fails the stream, `ingest-secret-in-rows`. It fails and does not mask, since masked keys would merge rows. A next link
   that echoes the key is not staged, so it still works. An API that changes the secret before echoing it is not caught.
+  Nor is one that echoes a single value from a `url` secret's query.
 - **What the run check doesn't stop.** It runs in the process that holds the secret, so a bug in a source or in dlt
   could still send that run's secret elsewhere. A host that runs customers' own sources needs a boundary outside the
   child first; that is not in this design.
@@ -551,7 +557,7 @@ pipelines](external-pipelines.md#7-open-decisions) Decisions 2 and 4 are in Appe
 ## Appendix B. Retiring the skill's loader
 
 The skill's scripts go once Publisher pulls by itself. Its child, lock file and protocol tests move to
-`packages/server/dlt/`, with the built-in sources, which are not in the skill today, and its `check` becomes the
+`packages/server/dlt/`, with the built-in sources, and its `check` becomes the
 server's `dlt preview`, beside a new `dlt sources` (§6). Its `run` and `reset` are deleted, since a schema they
 filled is refused as a landing (§3). The admin load route stays, for a pipeline you run yourself. For local setup,
 install the child's Python packages from that lock file and point `dlt.command` at the child.
@@ -584,7 +590,7 @@ run start, and an address the child refuses is its `source-address-refused`, rep
 | Secrets | a key the source declares only as a secret (`token=`) is `pipeline-invalid`, pointing at `credential=`. Every setting passes the settings check (below), minus the reserved keys |
 | Credential | one the environment lacks, whose `hosts` do not cover the tag's address, whose `methods` lack the tag's `method`, whose `auth` sends a header or parameter the tag also sets (`cursor_param`, `cursor_end_param` and the paginator's own included), or whose `auth` is `url` on another source, is `pipeline-credential-invalid` |
 | Freshness | `freshness.window=` and `freshness.max=` (§2); one that is not a duration is `pipeline-invalid`. `freshness.fallback` and `refresh.*` are `pipeline-unknown-key`: the fallback is fixed at `refuse`, and a package has one schedule, no cron per table ([freshness](freshness.md#5-open-decisions), Decisions 9 and 11) |
-| Declared columns | from the compiled type, through the load primitive's reserved-name and case-collision rules: a reserved or non-identifier name, a case collision, more than 300 fields, or a type without the stream's key or cursor, which the manifest or the tag names, is `pipeline-type-invalid`; the build's matching edge is defensive only |
+| Declared columns | from the compiled type, through the load primitive's reserved-name and case-collision rules: a reserved name, one that does not match `^(?!.*__)(?!.*_$)[a-z_][a-z0-9_]{0,62}$` (dlt's snake_case changes it, so no field of a row would match: `region__c` is declared `region_c`, and `class_` `classx`), a case collision, more than 300 fields, or a type without the stream's key or cursor, which the manifest or the tag names, is `pipeline-type-invalid`; the build's matching edge is defensive only |
 | Notebook | `#(pipeline) dlt=` in a `.malloynb` cell, where it is never read, is `pipeline-invalid` |
 | Types | [inputs §9](inputs.md#9-decided-and-open), item 2's mapping, with dlt's `timezone` hint false for `timestamp` and true for `timestamptz` |
 | Type check | each staged range, against the declared type, before the load: a column never sent, a value that doesn't fit, a NULL key. A failure fails its range, `ingest-type-mismatch` or `ingest-merge-key-null`, and §4's commit rule applies. At load, inputs' check on the bound snapshot, with `detail.contractOrigin: declared` |
@@ -707,10 +713,14 @@ in `withheldFields` by reading their values, so a secret under a key this releas
    item 4 sees what the source holds. A source that can't be asked for an end is always 1 range. A bound written inside
    a request can't be left out, so it is filled in ([Appendix L](#appendix-l-the-rest_api-source)).
 3. Bounds are RFC 3339 UTC in whole seconds, or integer unix seconds, by the cursor's type; `cursor_format` changes only
-   what a `rest_api` request sends.
+   what a `rest_api` request sends. It sends the start one unit of that format early, since an API may give only what
+   comes after its start.
 4. With no boundary, a pull of a `number` cursor whose source returned rows, every one of them more than a year after
    `asOf`, fails `type-mismatch`: the cursor is not in unix seconds, and the pull would otherwise commit an empty table
    as built. Any other pull whose rows are all past `asOf` commits what it kept, and the next run picks them up.
+5. With no boundary, a pull whose source returned rows, not one of them with a value for the cursor, fails
+   `type-mismatch`, naming the cursor column: no row could be held to a range, and the next pull would start from the
+   beginning again. With a boundary, such rows may be all that changed, so it commits them.
 
 A `cursor` stream needs a key, since only the keyed merge absorbs the lag's overlap; without one the
 child ends it, `type-mismatch`, before any source call, and a host sent such a plan refuses it, `ingest-plan-rejected`.
@@ -719,10 +729,9 @@ child ends it, `type-mismatch`, before any source call, and a host sent such a p
 
 **What every pipeline child shares is [external pipelines](external-pipelines.md#2-the-child-contract)':** transport,
 framing, secrets, identity, cancel, no free text, exit, redaction and where a child runs. This appendix holds only what
-is dlt's own, and it is the proposed protocol 3. [`dlt-child-protocol.yaml`](dlt-child-protocol.yaml) still describes
-protocol 2, which the skill's `run` speaks today; the child's step (§9) rewrites that file to this appendix, codes
-included, and from then on it is the contract. `dlt.command` set on Windows refuses startup; one child runs at a time
-per Publisher process.
+is dlt's own, protocol 3, whose contract, codes included, is [`dlt-child-protocol.yaml`](dlt-child-protocol.yaml). The
+skill's `dlt_sync.py sync` speaks it, and nothing starts that child yet (§9). `dlt.command` set on Windows refuses
+startup; one child runs at a time per Publisher process.
 
 | Request field | Meaning |
 |---|---|
@@ -732,14 +741,14 @@ per Publisher process.
 | `staging` | `{dir, maxBytes}`, one per (run, group), `maxBytes` from `dlt.stagingMaxBytes` (default 20 GiB) |
 | `streams[]` | each stream's name, the type's top-level fields, its `boundary` (the table's `max(cursor)`, or null) and its cursor's type |
 | `network` | `public` under `role: build`, else `any` |
-| `preview` | absent in a pull; `true` from `dlt preview`: stage one range of at most 1,000 rows, with every field the source sends and not only the declared ones, less any that holds a secret, which it names (§6) |
+| `preview` | absent in a pull; `true` from `dlt preview`: stage one range, stopping at 1,000 rows or 16 MiB and dropping no row outside the range, with every field the source sends and not only the declared ones, less any that holds a secret, which it names (§6). A secret in a field's name fails it |
 
 | Event `type` (names pending, [Decision 3](external-pipelines.md#7-open-decisions)) | Fields | Meaning |
 |---|---|---|
 | `started` | `version` | the version check: another version than the host's is `ingest-child-protocol-mismatch` |
 | `planned` | `stream`, `mode`, `cursor`, `key`, `ranges[{range, from, to}]` | the stream's plan, a pure function of the request |
 | `range_complete` | `stream`, `range`, `from`, `to`, `objects[{path, rows, bytes}]`, and in a preview `omitted[]` | the range is staged as Parquet; `omitted` names the fields left out because they hold a secret |
-| `stream_failed` | `stream`, `range`, `code` | the stream ends: `credential-rejected`, `source-error`, `stream-unknown`, `stream-too-large`, `staging-full`, `type-mismatch` and, proposed, `source-address-refused`, `source-inaccessible` (a 403 or a 404 from the source, a rate-limited 403 aside, one with `Retry-After` or a `*-ratelimit-remaining` of 0, which is `source-error`), `secret-in-rows` and `credential-host-refused` (§7), each mapped to its `ingest-*` code, an unknown one to `ingest-source-error`, so an older host reads a new code as that. The child's codes are a new family under [annotation rules §2](annotation-rules.md#2-casing), so kebab-case |
+| `stream_failed` | `stream`, `range`, `code` | the stream ends: `credential-rejected`, `source-error`, `stream-unknown`, `stream-too-large`, `staging-full`, `type-mismatch`, `source-address-refused`, `source-inaccessible` (a 403 or a 404 from the source, a rate-limited 403 aside, one with `Retry-After` or a `*-ratelimit-remaining` of 0, which is `source-error`), `secret-in-rows` and `credential-host-refused` (§7), each mapped to its `ingest-*` code, an unknown one to `ingest-source-error`, so an older host reads a new code as that. The child's codes are a new family under [annotation rules §2](annotation-rules.md#2-casing), so kebab-case |
 | `finished` | `outcome`, and `code` when the run can't go on | a cancel ends `{"type":"finished","outcome":"cancelled"}`; a child that exits without it is `ingest-child-lost` |
 
 **Rules.**
@@ -750,19 +759,21 @@ per Publisher process.
 - **Types.** The child stages a value only when it converts to the declared type without loss, and otherwise fails the
   stream `type-mismatch`.
 - **The child's environment** is an allowlist in every role, plus the variables holding its own credential's secrets.
-- **The forms of a secret** the child redacts, and refuses in a row (§7): its value, raw and percent-encoded; an
-  `http_basic` pair in base64; a `url` secret's path and query without its host, which is all a connection error prints;
-  and the access token a client-credentials request was issued. A `clientId`, and a `username` beside a `password`, are
-  names and not secrets here, since rows may hold them.
+- **The forms of a secret** the child redacts, and refuses in a row (§7): its value, raw and percent-encoded as Python,
+  JavaScript and Java do, once or twice, with its hex in either case; an `http_basic` pair in base64; a `url` secret's
+  path and query without its host, which is all a connection error prints; and the access token a client-credentials
+  request was issued. A `clientId`, and a `username` beside a `password`, even a fixed one the API asks for, are names
+  and not secrets here, since rows may hold them: neither redacted nor looked for in rows. Where an API takes its key as
+  the username, leave the password out, and the key is treated as the secret it is.
 - **No message.** A dlt code carries no text; the host writes a fixed string per code.
 - **What a killed child leaves** (Decision 2 there): nothing past the last commit; the host removes `staging.dir`.
 - **Write confinement** (Decision 4 there): the child holds no lake credential and writes only its `staging.dir`; the
   host checks and commits.
 - **The network guard.** Under `public` the child connects only to a public address, every IPv6 form that carries an
   IPv4 address judged by that address, resolved once and re-checked on each redirect. Under either network it refuses
-  link-local and cloud metadata addresses. A refusal ends the stream `source-address-refused` (proposed; the released
-  child sends `source-error`): the author reads that the source's address is not public, and only the operator's
-  `detail` names the host. It covers Python sockets, not a native driver's own.
+  link-local and cloud metadata addresses. A refusal ends the stream `source-address-refused`: the author reads that the
+  source's address is not public, and only the operator's `detail` names the host. It covers Python sockets, not a
+  native driver's own.
 - The host moves each completed object out of `staging.dir` into a directory the child cannot reach, by a rename, and
   both the type check and the commit read only the moved file. It then refuses an object that is not a regular file or
   has other links (`st_nlink != 1`), failing its range `ingest-path-outside-staging`, so a child cannot hard-link a
@@ -776,10 +787,11 @@ per Publisher process.
 
 | Edge | Code | `retryable` |
 |---|---|---|
-| a refused credential | `ingest-credential-rejected` | false |
-| the source answers 403 or 404: the credential may not read it, or it is not there (proposed) | `ingest-source-inaccessible` | false |
-| an unknown stream; a stream too large to stage | `ingest-stream-unknown`; `ingest-stream-too-large` | false |
-| a range breaks the type, a pull that changes nothing finds the table's column types are not the declared ones (§4), or a load's `LOAD_COLUMN_MISMATCH` names `type_change`, `missing_key`, `missing_cursor`, `cursor_type`, `not_null` or `no_columns` (all-NULL staged columns), or, defensively, `missing_column`, which the builder's `write_null` rules out, or `reserved_name` or `case_collision`, which the package load catches | `ingest-type-mismatch` | false |
+| a refused credential: a 401 from the source, or a 400, a 401, a 403 that is no rate limit, or a 2xx with no access token from the token endpoint | `ingest-credential-rejected` | false |
+| the source answers 401 to an issued access token once a request with that token got a 2xx in the same pull: the token ended early, and the next pull asks for a new one. If the client itself was revoked, that pull fails `ingest-credential-rejected` | `ingest-source-error` | true |
+| the source answers 403 or 404, or the token endpoint 404: the credential may not read it, or it is not there; or it redirects a `POST` other than by 307 or 308, so it is not at that address (proposed) | `ingest-source-inaccessible` | false |
+| an unknown stream; a stream too large to stage, or a `rest_api` page over 128 MiB | `ingest-stream-unknown`; `ingest-stream-too-large` | false |
+| a selected row is not an object or holds none of the declared columns, a `url` file holds none of them, a range breaks the type, a pull that changes nothing finds the table's column types are not the declared ones (§4), or a load's `LOAD_COLUMN_MISMATCH` names `type_change`, `missing_key`, `missing_cursor`, `cursor_type`, `not_null` or `no_columns` (all-NULL staged columns), or, defensively, `missing_column`, which the builder's `write_null` rules out, or `reserved_name` or `case_collision`, which the package load catches | `ingest-type-mismatch` | false |
 | a load outgrows the session's memory or spill cap (`LOAD_TOO_LARGE`) | `ingest-stream-too-large` | false |
 | a load's files are lost from storage (`LOAD_FILES_LOST`) | `ingest-files-lost`. A `reseed` recreates the table from a full pull and, since the old rows can't be read, skips the row allowance. Rows the source no longer has are not in it: export them first from the snapshot the error names, outside Publisher ([ducklake.md](ducklake.md#managing-ducklake-catalogs-the-admin-api)) | false |
 | a staged object is missing or malformed (`OBJECT_UNREADABLE`), the host's own staging fault, since the type check has already read every value | `ingest-staging-unreadable`; a rerun re-stages | true |
@@ -799,7 +811,8 @@ per Publisher process.
 | the child exits without `finished` | `ingest-child-lost` | true |
 | a `started` that names another version than the host's | `ingest-child-protocol-mismatch` | true |
 | a later line that is not a known event | `pipeline-protocol-error` | true |
-| any other API error, a rate limit included, whether the source sends it as a 429 or a 403 | `ingest-source-error` | true |
+| any other API error, a rate limit included, whether the source sends it as a 429 or a 403; a response that stops before its length, its chunks or its compression says it ends; a CSV that ends inside a quoted field; any other failed answer from the token endpoint, or one over 1 MiB decoded | `ingest-source-error` | true |
+| a short `offset` page followed by more rows, or a paginator that stops while the source says there is more (Appendix L): a run can't tell a wrong setting from rows that changed mid-pull | `ingest-source-error` | true |
 | another write changed the table (`LOAD_CONFLICT`) | `ingest-build-conflict` | true |
 | another write holds the table's lock or the load slot (`LOAD_BUSY`), or left a connection this login cannot end (Appendix D) | `ingest-table-busy` | true |
 | a cancel | the run settles cancelled and commits nothing further | n/a |
@@ -873,7 +886,7 @@ refused `LOAD_BUSY` while a build holds the lock; `load-table-expired` two hours
 |---|---|
 | Skill | every Appendix G code has a fix, and every command it names exists |
 | Commands | `dlt preview`'s output, from a type with one field, publishes as pasted; it prints a row value only with `--rows`; its default network keeps the proxy variables |
-| Child | a 401, a 403, a 404, a 429 and a rate-limited 403 each give their code; an API that echoes each `auth.type`'s secret in a row fails the stream, and one that echoes it in a next link does not; no form of a secret reaches an error's text; a page that leaves out its list fails, a `200` holding only an error included, and is empty under `missing_is_empty`, where one with `data: null` still fails; a preview leaves out a field that echoes a secret and names it; no setting's default differs from the last release's manifest; a first pull keeps a row older than 2000, fails on a cursor in milliseconds with `cursor_end_param` set or not, and commits an empty table when its only rows are just past `asOf` |
+| Child | a 401, a 403, a 404, a 429 and a rate-limited 403 each give their code, from the source and from the token endpoint; a 401 on an issued token is `source-error` once the source has answered that token with a 2xx in this pull, in an earlier range included, and `credential-rejected` before that, after a redirect or a 5xx too, or with a fixed key; an API that echoes each `auth.type`'s secret in a row fails the stream, and one that echoes it in a next link does not; no form of a secret reaches an error's text; a page that leaves out its list fails, a `200` holding only an error included, and is empty under `missing_is_empty`, as one with `items: null` and a `204` are, where one with `data: null` for the parent still fails; a preview leaves out a field that echoes a secret and names it; no source or setting of the last release's manifest is gone, and no setting's default differs from it; a first pull keeps a row older than 2000, fails on a cursor in milliseconds with `cursor_end_param` set or not, and commits an empty table when its only rows are just past `asOf` |
 | Unit | range and boundary rules; the tag-to-settings mapping; the settings digest, which a credential's new name changes and its new secret does not; the address: an unrelated model edit, another package with the same settings, and a changed connection setting each keep it, and a retype, an added or removed column, a settings change, a credential rename, and the same table and settings on another connection each change it; the child's hosts check, on the prepared request's URL and not the one asked for, a redirect, a next link, another port and `https://evil.com\@api.acme.com/` included; the type-to-hint map; the child's type rule; the code table and its `retryable` |
 | Contract | the child's protocol, by the tests in `packages/server/dlt/`, run against the command from outside; the pipeline plan entry and status row in v0 and v1 |
 | Load | each Appendix C finding, `pipeline-column-added` on a table that lacks a declared column included; each row of §3's ownership table; the settings check over a tag; each Appendix L rule; a published version whose credential was removed or narrowed, which loads and serves; binding and pinning; a stored reader's refusal |
@@ -943,15 +956,19 @@ source: issues is lake.virtual('tracker.issues')::IssueT
 | `params.<name>` | strings, a number or a boolean among them written as text. Not `_method`, which some APIs read as the method |
 | `headers.<name>` | strings. Not `Authorization`, `Cookie`, `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Proxy-*`, one that overrides the method (`X-HTTP-Method-Override` and its variants), or the header the credential's `auth` sends |
 | `json { … }` | with `POST` only: the body, as nested tag values. A number is a number, `@true` and `@false` are booleans, and a bare `true` is refused, since the parser reads it as text |
-| `data_selector` | required; a JSONPath to the rows, `$` for the whole body. dlt guesses without one. A page where it finds nothing, not even an empty list, fails the range `source-error`, since an API can answer `200` with only an error |
-| `missing_is_empty` | `@true` for an API that leaves out an empty list: a page that holds the selector's parent but not its last key is then empty. Default false, since such an API's error can look the same |
-| `columns.<column>` | a JSONPath in the row, for a column whose field is nested or named otherwise. Without it, a column takes the field whose snake_case name matches. No match is a field not sent; two or more fail `type-mismatch` |
+| `data_selector` | required; a path to the rows: `$` (the whole body), keys and single indexes, a key with other characters written `['a b']`, with at most one `[*]`. No filters, slices, unions, `..`, parentheses or spaces around a step. dlt guesses without one. With `[*]`, each element of that list must give one row, or the page fails: elements that are lists, and a map of rows, can't be selected that way. For a list inside each row, select the outer list and land the inner one as a `string` column. An index reads that one element only. A page where it finds nothing, not even an empty list, fails the range `source-error`, since an API can answer `200` with only an error |
+| `missing_is_empty` | `@true` for an API that leaves out an empty list, sends `null` for it, or answers `204`: a page that holds the selector's parent but not its last key, or `null` there, is then empty, and so is a `204`. Default false, since such an API's error can look the same: an error body on the first page then reads as an empty range, and can empty a `replace` table within its row allowance (§4) |
+| `columns.<column>` | a path in the row, written as `data_selector` is but with no `[*]`, for a column whose field is nested or named otherwise. Without it, a column takes the field whose snake_case name matches. No match is a field not sent; two or more fail `type-mismatch`, as does a row that holds none of the declared columns. A name the type does not declare is refused; a preview, whose columns are what the author will declare, refuses only one that is not in snake_case |
 | `primary_key` | a column or a list. With `cursor` it is the merge key; alone it keys the replace |
-| `cursor` | the column whose bounds the request carries; it means merge, and needs `primary_key`. A `number` cursor is whole unix seconds |
-| `cursor_param`, `cursor_end_param` | the parameters the bounds go in. Or the bounds are written in the request, below; a `cursor` with neither is refused |
-| `cursor_format` | how a bound is sent: `rfc3339`, `date`, `unix` or `unix_ms`. The default follows the cursor's type. A coarser one widens the range outward, and the child drops the rows outside it. It changes nothing about how a row's own value is read |
-| `paginator` | required: `single_page`, `page_number`, `offset`, `cursor`, `header_cursor`, `header_link` or `json_link`, with dlt's options as children. The manifest states every default and when it applies, and the module passes each one, so a dlt upgrade moves none. They are dlt's, but for `total_path`, which has none, since an API that sends no total would fail its first page; `cursor_param` has one only when `cursor_body_path` is not set |
+| `cursor` | the column whose bounds the request carries; it means merge, and needs `primary_key`. A `number` cursor is whole unix seconds. Take the time a row last changed: under a `created` cursor, a row edited after it landed is never read again. A row that first appears more than an hour after its cursor time is never read either: for such an API leave `cursor` out, and the table is replaced whole |
+| `cursor_param`, `cursor_end_param` | the parameters the bounds go in. Or the bounds are written in the request, below. A `cursor` needs `cursor_param` or a start placeholder: an end alone is refused |
+| `cursor_format` | how a bound is sent: `rfc3339`, `date`, `unix` or `unix_ms`. The default follows the cursor's type. A `timestamp` cursor's `rfc3339` bound is sent with no offset, although strict RFC 3339 has one; an API that wants one there takes `{incremental.start_value}Z` in `params`. The start is sent one unit early, a day for `date`, a second for `rfc3339` and `unix` and a millisecond for `unix_ms`, since an API may give only what comes after it. A coarser format widens the range outward, and `date`, unless the cursor is a `date`, sends each bound one more day wider, since the API may read dates in its own zone. The child drops the rows outside the range. The format changes nothing about how a row's own value is read |
+| `paginator` | required: `single_page`, `page_number`, `offset`, `cursor`, `header_cursor`, `header_link` or `json_link`, with dlt's options as children. The manifest states every default and when it applies, and the module passes each one, so a dlt upgrade moves none. They are dlt's, but for `total_path`, which has none, since an API that sends no total would fail its first page, and for what an API must be asked: `base_page` (`page_number`), the first page's number, `limit` (`offset`), `cursor_path` (`cursor`) and `next_url_path` (`json_link`) are required, since a wrong one can read the first page and pass. `cursor_param` has a default only when `cursor_body_path` is not set. `total_path` counts rows under `offset`, and pages under `page_number`; for an API that counts one page too many, leave it out. `total_path`, `has_more_path`, `cursor_path` and `next_url_path` are paths as a `columns` one is. A `*_body_path` is keys of letters, digits, `_`, `@` and `-` joined by dots, such as `page.after`: dlt splits it on the dots to write the body |
 | `credential` | names the environment credential, which holds how its secret is sent ([§7](#7-execution-and-security)). `auth` is `pipeline-unknown-key` |
+
+No two settings may send the same query parameter, among `params` keys, `cursor_param`, `cursor_end_param` and the
+paginator's `*_param` options, their defaults included: `pipeline-invalid`, or `pipeline-credential-invalid` where
+`auth` sends it.
 
 **Bounds inside a request.** `{incremental.start_value}` and `{incremental.end_value}` may stand in a string of
 `params`, `headers` or `json`, for an API that takes its filter in a query or a body. Those are the only placeholders:
@@ -970,6 +987,66 @@ not cursors, so leave `cursor` out for them, and the table is replaced whole.
 bound as text, which drops rows whose timestamps carry an offset or milliseconds. The child instead converts the cursor
 to its declared type and then keeps `from <= cursor < to`. With no `incremental`, dlt also refuses a placeholder the
 module missed.
+
+**No zone is guessed,** by `url` or `rest_api`. Both read ISO 8601 text under `date`, `timestamp` and `timestamptz`. A
+time with no offset under `timestamptz` fails `type-mismatch` (declare it `timestamp`), and one with an offset under
+`timestamp` fails it (declare it `timestamptz`). A `date` takes a time only at midnight: one with no offset, or one that
+is midnight in UTC. An Excel time holds no zone, so a `url` source declares it, and a CSV time written without an
+offset, as `timestamp`. Where rows carry an offset and the API's filter takes only a time with none, they can't be
+merged: leave `cursor` out, and the table is replaced whole.
+
+**A `string` column is the source's text,** in both. A CSV field lands as the file writes it, a blank one as `''`. A JSON
+or Excel value that is not text is converted by itself: a nested value to JSON text, a boolean to `true` or `false`, a
+decimal to plain digits.
+
+**No field is picked for a column,** by `url` or `rest_api`: two that are one declared column fail `type-mismatch`. In a
+`url` file these are names that dlt normalises alike (`a__b` and `a_b`, `Amount` and `amount`, `id` twice), and the fix
+is to rename one in the file. A repeat the type does not declare takes a suffix. A key repeated inside one JSON
+object is its last value, as JSON parsers read it.
+
+**A pull lands every row the API gives for the range, or fails.** A page is parsed whole and holds at most 128 MiB once
+decoded, else `stream-too-large`; parsed, that much can take about 1.3 GiB of memory as ordinary rows and 4 GiB as tiny
+objects. A single file larger than that belongs to `url`, as a top-level array or newline-delimited JSON: it reads no
+wrapper object. A repeated next link, cursor or page, and more than 1,000 pages in a row with no rows, fail
+`source-error`. `maximum_page` and `maximum_offset` cut a pull short, and it passes without saying so. With a `cursor`
+either is `pipeline-invalid`: the next pull can start after rows it left out.
+
+**However a pull stops, it is held to the newest `total_path` and `has_more_path` the API sent:** at a short or empty
+page, a `204`, a `has_more_path` that reads false, or no next cursor or link. It fails `source-error` when
+`has_more_path` last read true, when the total is above the row or page the pull reached, and when the total is below
+the rows read. A page that leaves a value out does not clear it. An empty page is not one reached, whatever
+`stop_after_empty_page` says, but a total of one page whose first page is empty is an empty range.
+
+**`total_path` counts the whole range, not this page:** rows under `offset`, pages under `page_number`. It is a whole
+number of zero or more, `10.0` included, or text of its digits. Anything else fails the pull, `2.5` and a boolean
+included, and so does a page that leaves it out or sends `null`, unless it is an empty one that ends the pull.
+`has_more_path` is true or false, or text such as `"true"`, and never a number. If the API counts one page too many, or
+rows it does not send, leave `total_path` out. One that is not exact ends the pull where it says and can't be told from
+the end: one the API caps, one that counts this page's rows, or a `page_number` total that is the last page's number
+counted from 0.
+`skills/dlt-sync/references/builtin-sources.md` lists, by setting, each way a pull can still miss rows with nothing to
+show it, and the paging table test (`dlt_paging_test.py`) holds that list to what the module does.
+
+**`offset` and `page_number` can miss a row that moves.** They count from the front, so when a row already read is
+deleted, or sorts later than it did, each row after it moves up one, and one of them moves to a page already read. A
+`total_path` that falls during a pull fails it, `source-error`, and the next run is the retry; under `page_number` it
+counts pages, so it falls only when a whole page goes. A rise does not fail it, since it repeats rows and loses none; `primary_key` keeps one of each.
+With no `total_path`, or where one row leaves as another arrives, nothing shows it. So use the API's own cursor if it
+has one. Else sort by what never changes, such as the created time or the id, and never by the time of the last update.
+
+**A cursor from the last row.** Some APIs take the id of the last row read as their cursor, and send no next one. Point
+`cursor_path` at it, and give `has_more_path`, since the last page has a last row too:
+`paginator="cursor" paginator.cursor_path="data[-1].id" paginator.cursor_param="starting_after"
+paginator.has_more_path="has_more"`.
+
+**Under `offset`,** a first `offset` of 1 means that the API counts from 1, and a larger one skips rows. An API that
+counts from 1 and reads 0 as 1, as SCIM does, needs `offset: 1`: from 0, each later page starts a row early and the last
+row can be missed. With a start above 1 the total is read as counting from 0, so an API that counts from 1 can lose its
+last row. Set `limit` to the API's documented maximum, and give `total_path` or `has_more_path`: without them a page the
+API caps can read as the end. A page under `limit` that comes before any full one fails `source-error` where either
+says there are more rows, or where the next page with rows is under `limit` too, so `offset` can't read an API that
+filters after paging. A short page just before a full one, or anywhere after one, is taken as the end, or as rows the
+API hid.
 
 **Writing it as a tag.** A name that is not an identifier takes backticks (``headers.`Notion-Version`="…"``). The tag
 has the annotation's 8,192-character limit, a body cannot say `null` or `{}`, and a backslash inside `"""` is an escape.
@@ -992,7 +1069,10 @@ a settings change and waits for a `reseed` (§4).
 **`methods` on a credential,** `["GET"]` unless set, sits beside `hosts` (§7). Anyone who can publish can name any
 credential, and a `POST` can write. So whoever owns the key says whether a model may send one; another method is
 `pipeline-credential-invalid`. Allowing `POST` allows any write the key can make, and some APIs write on a `GET`, so use
-a read-only key where the API has one. The OAuth token request is the credential's own and does not count.
+a read-only key where the API has one. The OAuth token request is the credential's own and does not count. A `POST`
+that gets a 5xx is retried, and every scheduled pull sends the request again, so one that must not repeat does not
+belong in a pipeline. A `POST` redirected by anything but 307 or 308 would be sent again without its body, so it fails
+`source-inaccessible`.
 
 **Later, each a new key:** a resource that needs another's rows (dlt's `resources.<name>.<field>`), such as one request
 per project; and client credentials sent as a Basic header, which some token endpoints want and dlt does not do. **Not
@@ -1035,7 +1115,8 @@ Pending the maintainer's sign-off, in one list:
   the address's scheme tag; the manifest entry's top-level `snapshot`; `materializationSchedule.stoppedSources`;
   `snapshot-expirations`' list and its `kept`; a
   listed snapshot's `table`.
-- **The source manifest's** new members: `array`, `additionalProperties` as a type, `valueKey`.
+- **The source manifest's** new members: `array`, `additionalProperties` as a type, `valueKey`, `propertyNames`, `role`
+  (`address`, `method`, `params`, `headers`, `param_name`, `key` or `cursor`) and `defaults`.
 - **The child:** its event types (`planned`, `range_complete` with a preview's `omitted`, `stream_failed`), its request
   fields (`credential`, `staging`, `streams[]`, `network`, `preview`) and its kebab-case codes,
   `source-address-refused`, `source-inaccessible`, `secret-in-rows` and `credential-host-refused` included.

@@ -137,7 +137,7 @@ KEY_PLACES = [
     (re.compile(r"\bopt[._]golden\b|\bopt_golden__"), "the stored golden table"),
     (re.compile(r"\bopt[._](?:answer|verdict)\b|\bopt_(?:answer|verdict)__|(?:^|/)rows/(?:answer|verdict|golden)/"),
      "the stored answer or golden rows"),
-    # The same two tables as the history model exports them, stored_<table> (record.stored_source).
+    # The same two tables as the history model exports them, stored_<table> (record_schema.stored_source).
     (re.compile(r"\bstored_golden\b"), "the stored golden table, as the history model exports it"),
     (re.compile(r"\bstored_verdict\b"), "the stored verdicts, as the history model exports them"),
     (re.compile(r"\b(?:answer_text|judge_reason)\b"), "the answer text or judge reason columns"),
@@ -145,8 +145,7 @@ KEY_PLACES = [
     (re.compile(r"--show-values\b"), "--show-values"),
 ]
 # The columns of a stored table that can hold a golden's content: its value, its queries and what they
-# returned, the prose about it, and a judge's reason and votes, which quote it. One list: no query R prints
-# for a person or an agent to run returns one (record.print_resume_queries), and a query that names the
+# returned, the prose about it, and a judge's reason and votes, which quote it. A query that names the
 # model's own source for one of these tables is a read (KEY_PLACES).
 CONTENT_COLUMNS = {
     "golden": ("value_json", "canonical_query", "verify_query", "agreement_note", "needs_review_because",

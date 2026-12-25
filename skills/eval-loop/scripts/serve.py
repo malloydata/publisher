@@ -570,9 +570,9 @@ def lay_record(cfg: config.Config) -> str | None:
     form = history_model.form_of(cfg.set_dir)
     if not form:
         return None
-    import record
+    import record_schema
     have = home / "record.malloy"
-    if have.is_file() and have.read_text() == record.RECORD_FILES[form].read_text():
+    if have.is_file() and have.read_text() == record_schema.RECORD_FILES[form].read_text():
         return None
     return history_model.place_record(home, form)
 
@@ -932,9 +932,6 @@ def main(argv: list[str] | None = None) -> int:
     changed, previous = (write_config(root, role_config(cfg, a.role))
                          if cfg is not None else (False, None))
     env = server_env(os.environ, root, derived, picker=a.role != "truth")
-    if cfg is not None and a.role == "model" and cfg.get("model", "versioning") is not None:
-        # Unset leaves the server's default (on, from 0.13).
-        env["PUBLISHER_PACKAGE_VERSIONING"] = "on" if cfg.versioned() else "off"
     if a.allow_proxy:
         env["PUBLISHER_ALLOW_PROXY_CONNECTIONS"] = "true"
     if a.trace_retrieval:

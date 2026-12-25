@@ -51,6 +51,7 @@ import { type QueryCapSource } from "./query_cap_metrics";
 import { bigIntReplacer } from "./json_utils";
 import { wrapWithCorrectDrillMetadata } from "./drill_metadata";
 import { fillDeclaredRecordKeys } from "./result_records";
+import { resultTimezones, type ColumnTimezones } from "./result_timezones";
 import {
    assertWithinModelByteLimit,
    assertWithinModelRowLimit,
@@ -282,10 +283,17 @@ export function serializeWithinCaps(
       maxBytes: number;
       source: QueryCapSource;
       compact?: boolean;
+      /** Work out the columns' zones; `stored`: a stored table answered. */
+      timezones?: { stored: boolean };
    },
-): { wrapped: Malloy.Result; serialized: string } {
+): {
+   wrapped: Malloy.Result;
+   serialized: string;
+   timezones?: ColumnTimezones;
+} {
    assertWithinModelRowLimit(result.totalRows, caps.maxRows, caps.source);
    fillDeclaredRecordKeys(result);
+   const timezones = caps.timezones && resultTimezones(result, caps.timezones);
    const wrapped = wrapResultShape(result);
    const serialized = stringifyQueryResponse(
       caps.compact ? result.data.value : wrapped,
@@ -295,7 +303,7 @@ export function serializeWithinCaps(
       caps.compact ? bigIntReplacer : undefined,
    );
    assertWithinModelByteLimit(serialized, caps.maxBytes, caps.source);
-   return { wrapped, serialized };
+   return { wrapped, serialized, timezones };
 }
 
 /**

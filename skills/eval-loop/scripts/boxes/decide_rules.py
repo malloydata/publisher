@@ -1,7 +1,7 @@
 """Decide's rules: the keep rule per instrument, its numbers, and its words. Stdlib only.
 
 The one home for what a decision is. Every caller (R decide and R measure
---confirm in record.py, improve mode, the routine, optimize.py, the boxes'
+--confirm in record.py, optimize.py, the boxes'
 Decide, the flip table, the query replay and the history app) asks this
 module and keeps no copy. The rules here are applied in one place, the Decide
 box (boxes/decide.py), and every decision is stored by one writer
@@ -21,8 +21,7 @@ makes its decision the same way: boxes/decide.decide over the pooled
 Comparison with decide.answer_rule (the rule, the triggers that ask for a
 written reason, and the flip trigger). With nobody there to write the reason,
 a trigger makes the result undecided, never kept. A measurement that is not
-valid, or a held-out golden read, is settled before the rule runs: R refuses,
-and the unattended routine records the edit undecided.
+valid, or a held-out golden read, is settled before the rule runs: R refuses.
 
 THE CONFIRM CHECK (`confirm_quality`): the kept edits together, on every
 question. Edits kept at search are kept when it loses no question; any
@@ -71,7 +70,10 @@ MIN_DELTA_MS: float = config.BUILTIN[("performance", "min_delta_ms")]
 # narrowed past an aimed query used to keep it on the rest). And a query the
 # change cannot have touched is in no number the rule reads: the typical
 # query, and its noise, are read over the queries the change could touch.
-LATENCY_RULE_VERSION = 4
+# 5: an edit that changes the model's code, not only its annotations, is never kept
+# by the rule. When every condition holds it is undecided for a person (`needs_approval`).
+# The same holds when a caller's query was rewritten: real callers still send the old text.
+LATENCY_RULE_VERSION = 5
 
 # Tries of each target on each side before the targets' rate is read, and
 # the same when the edit has a single target. Chosen by judgement.
@@ -125,7 +127,7 @@ def min_delta_of(cfg: Any = None) -> float:
 def bounds_of(meta: dict[str, Any] | None, cfg: Any = None) -> tuple[float, float]:
     """The band and floor a replay is decided by: the ones it compared times
     by (its run.json `latencyBand` and `minDeltaMs`), else the set's
-    (band_of, min_delta_of). The same for R and the scheduled routine."""
+    (band_of, min_delta_of)."""
     band, floor = (meta or {}).get("latencyBand"), (meta or {}).get("minDeltaMs")
     return (float(band) if band is not None else band_of(cfg),
             float(floor) if floor is not None else min_delta_of(cfg))
@@ -382,6 +384,8 @@ REASONS: dict[str, tuple[str, str]] = {
     "aimed_items_improve": ("dropped", "search did not get better for the questions it was aimed at"),
     "no_question_got_worse": ("dropped", "a question got its fields from search later than before or not at all"),
     "search_undecided": ("undecided", "the search check could not decide it"),
+    "answers_decide": ("undecided", "it changes only descriptions and the replay of old searches cannot say whether "
+                                    "it helps an answer: it waits for the answer phase"),
     # latency, dropped
     "rows_changed": ("dropped", "a call returned other rows with its tables"),
     "query_failed": ("dropped", "a call that answered before failed with its tables"),
@@ -405,6 +409,9 @@ REASONS: dict[str, tuple[str, str]] = {
     "no_measured_gain": ("undecided", "a stored table answered the calls it was aimed at and every answer held "
                                       "and nothing got slower but no call it was aimed at got faster beyond the "
                                       "band and the floor and its own measured noise"),
+    "needs_approval": ("undecided", "every rule held and a person must approve it: the edit changes the model's "
+                                    "code and not only its annotations (or that could not be read) or its gain "
+                                    "needs callers to change"),
     # latency, kept: latency_keep's conditions, each held
     "latency_rule_held": ("kept", "a stored table answered the calls it was aimed at and every answer held and a "
                                   "call it was aimed at got faster and no call the change could touch got slower: "
@@ -424,11 +431,11 @@ KEPT_REASON = {"answer": "keep_rule_held", "search": "search_rule_held", "confir
 # candidate was reached at an answer check. The app says the two apart: a
 # candidate settled at search cost no answer run.
 SETTLED_AT_SEARCH = ("search_rule_held", "search_gain_held", "every_item_judged", "a_question_got_better", "aimed_items_improve",
-                     "no_question_got_worse", "search_undecided")
+                     "no_question_got_worse", "search_undecided", "answers_decide")
 SETTLED_WORDS = {"search": "at the search check, with no answer run paid for", "answer": "at its answer check"}
 
 # The triggers that ask for a written reason before a quality candidate is
-# kept (record.py EXPLAIN_TRIGGERS stores their codes), in words.
+# kept (record_schema.EXPLAIN_TRIGGERS stores their codes), in words.
 TRIGGER_WORDS = {"movement": "a lot of movement: it lost at least as many questions as its net, so the reason "
                              "defends each lost question by its id",
                  "easy_lost": "it lost a question that passed every try before",
@@ -633,7 +640,8 @@ UNCHECKED = ("missing", "rows_unverifiable", "table_unchecked")
 
 
 def latency_keep(cmp_: dict[str, Any] | None, *, answered: dict[str, str | None] | None = None,
-                 aimed: Iterable[str] = (), aborted: bool = False, simulated: bool = False) -> tuple[str, str | None]:
+                 aimed: Iterable[str] = (), aborted: bool = False, simulated: bool = False,
+                 changes_code: bool | None = None) -> tuple[str, str | None]:
     """The latency keep rule over one replay's comparison with its baseline
     (decide.replay_lists). Returns (result, reason code).
 
@@ -666,6 +674,13 @@ def latency_keep(cmp_: dict[str, Any] | None, *, answered: dict[str, str | None]
                  (`no_measured_gain`, `measured_gain`): the same answers from
                  a stored table, with nothing slower, show no harm and no
                  gain, and a change is kept for a gain
+      undecided  the edit changes the model's code, not only its annotations
+                 (`changes_code`), or that is not known (None): a source added,
+                 or one written another way. Or a query was compared across
+                 a rewrite (`rewritten`): the gain needs callers to change, and
+                 the text they send now was not run on the edited model. A
+                 comparison that does not say which were rewritten reads so. A
+                 person approves it, however good its numbers (`needs_approval`)
       kept       otherwise (`latency_rule_held`): every query it was aimed at
                  was measured, and one got faster beyond the band, the floor
                  and its measured noise (with none named, the typical query
@@ -706,37 +721,9 @@ def latency_keep(cmp_: dict[str, Any] | None, *, answered: dict[str, str | None]
             return "undecided", "answerer_unknown"
     if not measured_gain(cmp_, aimed_):
         return "undecided", "no_measured_gain"
+    if changes_code is not False or cmp_.get("rewritten") != []:
+        return "undecided", "needs_approval"
     return "kept", LATENCY_HELD
-
-
-# The scheduled routine confirms a latency edit against one replay of the
-# unchanged model (the night's), so no noise is measured across replays as R
-# measures it (two base replays). It replays the edit this many times instead.
-UNATTENDED_REPLAYS = 2
-
-
-def replays_agree(decided: Iterable[tuple[str, str | None]],
-                  needed: int = UNATTENDED_REPLAYS) -> tuple[str, str | None, int | None]:
-    """A latency edit over several replays of it, each already decided by the
-    keep rule (a stored Decision: decide.replay_rule). It reads those
-    Decisions and nothing else: no row, no time, no summary.
-
-      dropped    any replay's Decision dropped it
-      kept       at least `needed` replays were decided and every one kept it
-      undecided  otherwise
-
-    Returns (result, reason code, which replay gave the reason, counted from
-    1; None when no single replay did). The reason is that replay's own:
-    the first that dropped it, else the first that left it undecided. Every
-    replay kept and fewer than `needed` of them is `more_runs`."""
-    got = list(decided)
-    for want in ("dropped", "undecided"):
-        hit = next(((n, reason) for n, (result, reason) in enumerate(got, 1) if result == want), None)
-        if hit:
-            return want, hit[1], hit[0]
-    if len(got) < needed:
-        return "undecided", "more_runs", None
-    return "kept", LATENCY_HELD, None
 
 
 # ------------------------------------------------------------------ the app
@@ -771,26 +758,26 @@ def _owner_words() -> dict[str, str]:
 
 def _gate_words() -> dict[str, str]:
     """Each gate R candidate or R repair goes past with a reason, in words
-    (record.py GATE_WORDS, where the gates are)."""
-    import record  # here: record imports this module
-    return dict(record.GATE_WORDS)
+    (refusals.GATE_WORDS, where the gates are)."""
+    import refusals  # here: refusals imports the boxes
+    return dict(refusals.GATE_WORDS)
 
 
 def _record_words(name: str) -> dict[str, str]:
-    """A code's words record.py keeps: why a check is not a quality number
+    """A code's words record_schema.py keeps: why a check is not a quality number
     (TEST_LABEL), a flip's class (FLIP_LABEL), a status, why a step stopped,
     a workflow's task, a measurement's selection and why it fell back."""
-    import record  # here: record imports this module
-    return dict(getattr(record, name))
+    import record_schema  # here: record_schema imports this module
+    return dict(getattr(record_schema, name))
 
 
 def _kinds() -> list[dict[str, Any]]:
     """The kinds of work a run does, in the runs table's column order, with
-    their words and whether the runs table gives each a column (record.KINDS,
+    their words and whether the runs table gives each a column (record_schema.KINDS,
     KIND_LABEL, KINDS_NO_COLUMN)."""
-    import record  # here: record imports this module
-    return [{"kind": k, "kind_label": record.KIND_LABEL[k], "ord": i, "is_column": k not in record.KINDS_NO_COLUMN}
-            for i, k in enumerate(record.KINDS)]
+    import record_schema  # here: record_schema imports this module
+    return [{"kind": k, "kind_label": record_schema.KIND_LABEL[k], "ord": i, "is_column": k not in
+             record_schema.KINDS_NO_COLUMN} for i, k in enumerate(record_schema.KINDS)]
 
 
 def _loop_numbers() -> dict[str, Any]:
@@ -820,8 +807,7 @@ def _search_rules() -> dict[str, Any]:
             "outcome_order": list(score_rules.SEARCH_STATUSES),
             "sentence": {"main": score_rules.SEARCH_SENTENCE, "undecided": score_rules.SEARCH_SENTENCE_UNDECIDED,
                          "ranked": score_rules.SEARCH_SENTENCE_RANKED, "never": score_rules.SEARCH_SENTENCE_NEVER,
-                         "never_named": score_rules.SEARCH_SENTENCE_NEVER_NAMED,
-                         "converted": score_rules.SEARCH_CONVERTED},
+                         "never_named": score_rules.SEARCH_SENTENCE_NEVER_NAMED},
             # Who picked the fields of the answers, said after how they were ranked.
             "picked": dict(score_rules.SEARCH_PICKED_WORDS),
             # Why a candidate of the server's trace was not served (measure_rules.CUT_WORDS).
@@ -862,6 +848,7 @@ def _framework_words() -> dict[str, Any]:
             "route_state_order": list(golden_rules.ROUTE_STATE_ORDER),
             "answer_search": {k: dict(v) for k, v in score_rules.ANSWER_SEARCH_WORDS.items()},
             "rests_on": dict(golden_rules.RESTS_ON_WORDS),
+            "confirmed": dict(golden_rules.VERIFIED_BY_CONFIRMED),
             "failure_groups": {k: diagnose_rules.FAILURE_GROUPS[k]["words"] for k in diagnose_rules.GROUP_ORDER},
             "kinds_of_edit": named(propose_rules.KINDS_OF_EDIT),
             # A define edit that names no attested source: the gate on its row, and what a reader is told.

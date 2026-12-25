@@ -1,19 +1,17 @@
-"""The homes of Compare's and Decide's rules, and the loop's stops: each rule once, and no second copy."""
+"""The homes of Compare's and Decide's rules and of the loop's stops, and no number of theirs typed elsewhere."""
 import json
 import pathlib
 import re
+import functools
 import unittest
 
 import boxes  # noqa: F401
 from boxes import compare_rules as cr
+from boxes import decide
 from boxes import decide_rules as dr
 from boxes import loop_rules as lr
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent.parent
-
-
-def src(name: str) -> str:
-    return (SCRIPTS / name).read_text()
 
 
 class CompareRules(unittest.TestCase):
@@ -41,12 +39,12 @@ class LatencyKeep(unittest.TestCase):
     # Every answer held, nothing slower, and the aimed query `a` got faster: the comparison a kept change has.
     FASTER_A = {"qid": "a", "before_ms": 200.0, "after_ms": 50.0, "noise_ms": 0.0, "ratio": 0.25}
     OK = {"compared": 3, "measured": ["a", "b", "c"], "rows_changed": [], "broke": [], "slower": [], "missing": [],
-          "rows_unverifiable": [],
+          "rows_unverifiable": [], "rewritten": [],
           "faster": [FASTER_A], "typical": {"before_ms": 200.0, "after_ms": 50.0, "noise_ms": 0.0, "move": "faster"}}
     TABLE = {"a": "table", "b": "live"}
 
     def test_each_branch_in_order(self):
-        k = dr.latency_keep
+        k = functools.partial(dr.latency_keep, changes_code=False)
         cases = [
             (k(self.OK, answered=self.TABLE, aimed=["a"], aborted=True), ("undecided", "aborted")),
             (k(self.OK, answered=self.TABLE, simulated=True), ("undecided", "simulated")),
@@ -75,11 +73,25 @@ class LatencyKeep(unittest.TestCase):
         for got, want in cases:
             self.assertEqual(got, want)
 
+    def test_an_edit_that_adds_a_source_is_never_kept_by_the_rule(self):
+        k = functools.partial(dr.latency_keep, changes_code=False)
+        self.assertEqual(k(self.OK, answered=self.TABLE, aimed=["a"], changes_code=True), ("undecided", "needs_approval"))
+        # A broken rule still decides first.
+        self.assertEqual(k({**self.OK, "rows_changed": ["b"]}, answered=self.TABLE, aimed=["a"], changes_code=True),
+                         ("dropped", "rows_changed"))
+
+    def test_an_edit_nobody_read_or_a_rewrite_nobody_recorded_needs_a_person(self):
+        unsaid = {x: v for x, v in self.OK.items() if x != "rewritten"}
+        for cmp_, code in ((self.OK, None), (unsaid, False), ({**self.OK, "rewritten": None}, False)):
+            self.assertEqual(dr.latency_keep(cmp_, answered=self.TABLE, aimed=["a"], changes_code=code),
+                             ("undecided", "needs_approval"))
+        self.assertIsNone(decide.replay_rule()["conditions"][0]["changes_code"])
+
     def test_kept_only_with_a_measured_gain_where_it_aimed(self):
         # The owner's choice of 2026-12-14 (the outside review: the design kept an edit with nothing faster,
         # and the pull request said otherwise). The same answers from a stored table, with nothing slower and
         # nothing faster, is undecided, with its own reason.
-        k = dr.latency_keep
+        k = functools.partial(dr.latency_keep, changes_code=False)
         flat = {**self.OK, "faster": [], "typical": {"before_ms": 200.0, "after_ms": 198.0, "noise_ms": 0.0,
                                                      "move": "within"}}
         self.assertEqual(k(flat, answered=self.TABLE, aimed=["a"]), ("undecided", "no_measured_gain"))
@@ -100,7 +112,7 @@ class LatencyKeep(unittest.TestCase):
 
     def test_the_order_of_the_tests_stays(self):
         # Aborted or simulated first; changed answers before anything about speed; slower before the gain.
-        k = dr.latency_keep
+        k = functools.partial(dr.latency_keep, changes_code=False)
         gain = self.OK
         self.assertEqual(k(gain, answered=self.TABLE, aimed=["a"], aborted=True, simulated=True), ("undecided", "aborted"))
         self.assertEqual(k({**gain, "rows_changed": ["a"]}, answered=self.TABLE, aimed=["a"], simulated=True),
@@ -122,7 +134,7 @@ class LatencyKeep(unittest.TestCase):
         self.assertEqual(dr.query_move(400, 250, 0.2, 30, None, "table"), ("faster", 0.0))
         self.assertEqual(dr.query_move(155, 192, 0.2, 30, 176.0, "table"), ("slower", 0.0))
         self.assertEqual(dr.query_move(155, 192, 0.2, 30, 176.0, "live"), ("within", 176.0))
-        self.assertEqual(dr.LATENCY_RULE_VERSION, 4)
+        self.assertEqual(dr.LATENCY_RULE_VERSION, 5)
 
     def test_the_speed_test(self):
         # Beyond the band (20%) and the floor (30 ms, the owner's ruling L4) both.
@@ -210,22 +222,7 @@ class LatencyKeep(unittest.TestCase):
         self.assertIsNone(dr.spread([155]))
 
 
-class ReplaysAgree(unittest.TestCase):
-    """The scheduled routine's rule over the Decisions of its replays of one edit."""
-
-    def test_kept_only_when_every_one_of_two_replays_kept_it(self):
-        kept, short = ("kept", dr.LATENCY_HELD), ("undecided", "no_measured_gain")
-        self.assertEqual(dr.replays_agree([kept, kept]), ("kept", dr.LATENCY_HELD, None))
-        self.assertEqual(dr.replays_agree([kept]), ("undecided", "more_runs", None))
-        self.assertEqual(dr.replays_agree([]), ("undecided", "more_runs", None))
-        self.assertEqual(dr.replays_agree([kept, short]), ("undecided", "no_measured_gain", 2))
-
-    def test_a_drop_on_either_replay_drops_it_whatever_the_other_said(self):
-        kept, unsure, drop = ("kept", dr.LATENCY_HELD), ("undecided", "simulated"), ("dropped", "rows_changed")
-        self.assertEqual(dr.replays_agree([kept, drop]), ("dropped", "rows_changed", 2))
-        self.assertEqual(dr.replays_agree([unsure, drop]), ("dropped", "rows_changed", 2))
-        self.assertEqual(dr.replays_agree([drop]), ("dropped", "rows_changed", 1))
-
+class BoundsOf(unittest.TestCase):
     def test_a_replay_is_decided_by_the_band_and_floor_it_compared_with(self):
         self.assertEqual(dr.bounds_of({"latencyBand": 0.3, "minDeltaMs": 9}), (0.3, 9.0))
         self.assertEqual(dr.bounds_of({}), (dr.LATENCY_BAND, dr.MIN_DELTA_MS))
@@ -442,36 +439,13 @@ class DecideQuality(unittest.TestCase):
 
 
 class LoopRules(unittest.TestCase):
-    def test_undecided_is_tried_and_not_a_drop(self):
-        self.assertEqual(lr.dropped_in_a_row(["dropped", "undecided", "dropped"]), 2)
-        self.assertEqual(lr.dropped_in_a_row(["dropped", "kept", "dropped"]), 1)
-        self.assertEqual(lr.stops(tried=3, results=["dropped"] * 3, max_candidates=3, max_dropped=3),
-                         ["candidates", "dropped"])
+    def test_the_candidate_limit_and_nothing_left(self):
+        self.assertEqual(lr.stops(tried=3, max_candidates=3), ["candidates"])
         self.assertEqual(lr.stops(tried=1, findings=[{"owner": "retrieval"}]), ["nothing_left"])
-        self.assertEqual(lr.stops(tried=1, findings=[{"owner": "model"}], spent=5, cap=5), ["cost"])
+        self.assertEqual(lr.stops(tried=1, findings=[{"owner": "model"}]), [])
 
 
 class OneHome(unittest.TestCase):
-    def test_no_second_copy_of_a_rule_or_its_numbers(self):
-        # Each pattern was a copy that now lives in the home: it must not come back.
-        gone = {"query_replay.py": [r"DEFAULT_MIN_DELTA_MS", r"--repeats 5", r"repeats, 5"],
-                "improve_mode.py": [r"RERUN_TRIES_MAX", r"total_ratio.*band", r"or 0\.2"],
-                "flip_table.py": [r"or 0\.2\b"],
-                "record.py": [r"^MAX_TRIES = ", r"^RERUNS = ", r"^MAX_RERUN_ROUNDS = ", r"^EXPLAIN_WORDS",
-                              r"def accept_reasons"],
-                "optimize.py": [r">= 20\b"],
-                "routine.py": [r"default=3,", r"default=1,"],
-                "boxes/keep_answer.py": [r"^MIN_ATTEMPTS", r"^REGRESSION_", r"^CHURN_LOST_PER_NET", r"^NUMBERS ="],
-                "boxes/decide.py": [r"def speed\(", r"0\.2, 10\.0"],
-                "boxes/search_loop.py": [r'"max_candidates": 10'],
-                "boxes/loop_rules.py": [r"MODEL_OWNERS"],
-                "../../eval-transcript-review/scripts/review_transcripts.py": [r'"platform"\)$'],
-                "../../eval-answer/scripts/score_retrieval.py": [r'"(agent-skill|model)", "']}
-        for f, patterns in gone.items():
-            text = src(f)
-            for pat in patterns:
-                self.assertIsNone(re.search(pat, text, re.M), f"{f} holds a second copy: {pat}")
-
     def test_no_band_floor_or_tries_typed_outside_their_home(self):
         # Any script that mentions the band or the floor next to the built-in
         # 0.2 or 10 retyped it (box.py, build_speed_package.py and run_index.py
@@ -558,7 +532,6 @@ class OneHome(unittest.TestCase):
         # The parts of a run the app names, as the loop's rules say them.
         self.assertEqual(s["phases"], loop_rules.APP_PHASES)
         self.assertEqual(list(s["phases"]), ["start", "search", "answer"])
-
 
 
 class ReviewedRules(unittest.TestCase):

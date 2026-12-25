@@ -168,9 +168,8 @@ def set_conventions(set_dir: pathlib.Path) -> list[dict[str, Any]]:
     """`set.json`'s `conventions`: what the questions' words mean to the
     business, each an object with its `means`, who attested it (`source`) and
     the questions whose goldens rest on it (`questions`, which
-    import_cases.py --stamp writes). A convention written as a string is the
-    old shape (convert_set.py turns it into an object) and is left out, as is
-    an unreadable file."""
+    import_cases.py --stamp writes). A convention that is not an
+    object is left out, as is an unreadable file."""
     f = set_dir / "set.json"
     try:
         conv = (json.loads(f.read_text()) or {}).get("conventions")

@@ -21,6 +21,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import run_baseline as rb  # noqa: E402
 from boxes import pin_rules  # noqa: E402
 import agent_harness  # noqa: E402
+from boxes import fixtures  # noqa: E402,F401  (quiet_git)
 from boxes import measure_answer as ma  # noqa: E402
 from boxes import score_answer as sa  # noqa: E402
 
@@ -552,6 +553,15 @@ class AnUnreadableVerdictIsNotLost(unittest.TestCase):
         body = self.summary(unparseable=["cq-07", "cq-02"])
         self.assertIn("unreadable    2", body)
         self.assertIn("cq-02, cq-07", body)   # sorted, so a diff is stable
+
+    def test_the_score_says_what_its_goldens_rest_on(self):
+        by = rb.golden_rules.VERIFIED_BY_CONFIRMED
+        goldens = [{"status": "verified", "verifiedBy": by[side]} for side in ["model"] * 9 + ["both"] * 6]
+        lines = self.summary(rests_on=rb.golden_rules.rests_on_counts(goldens)).splitlines()
+        at = next(i for i, x in enumerate(lines) if x.startswith("  score "))
+        self.assertIn("9 of 15 goldens rest on the model's definition. For these the score shows the agent uses the "
+                      "model, not that the model is right.", lines[at + 1])
+        self.assertNotIn("  goldens  ", self.summary())
 
     def test_a_clean_run_still_says_zero(self):
         # Printed even at zero, for the reason `unscorable` is: a reader must
@@ -1214,36 +1224,6 @@ class RunSummary(unittest.TestCase):
         self.assertIn("(the set declares)", body)
         self.assertIn("not measured  logged sessions", body)
 
-    def test_a_consumed_coverage_report_is_named_not_pointed_at(self):
-        # With a report given, "not measured here" is false and must not print.
-        lines = self.lines(coverage_report={
-            "path": "cov.json", "version": "0.0.58", "agentModel": "sonnet",
-            "decided": 45, "cases": 49})
-        text = "\n".join(lines)
-        self.assertIn("cov.json", text)
-        self.assertIn("45 of 49", text)
-        self.assertNotIn("not measured here", text)
-        # 4 undecided: the report did not settle every case, and the reader
-        # has to know which rows fell back to what.
-        self.assertIn("undecided cases fell back", text)
-
-    def test_a_report_that_decided_everything_carries_no_fallback_warning(self):
-        lines = self.lines(coverage_report={
-            "path": "cov.json", "version": "1", "agentModel": "m",
-            "decided": 49, "cases": 49})
-        self.assertNotIn("undecided cases fell back", "\n".join(lines))
-
-    def test_failed_coverage_calls_are_said_apart_from_gaps(self):
-        text = "\n".join(self.lines(coverage_report={
-            "path": "cov.json", "agentModel": "m", "decided": 3, "cases": 4, "errors": 1,
-            "firstError": "unknown option --restricted"}))
-        self.assertIn("1 of the coverage calls failed", text)
-        self.assertIn("unknown option --restricted", text)
-        text = "\n".join(self.lines(coverage_failed="check_coverage.py exited 1; its first error: rate limit"))
-        self.assertIn("coverage      FAILED", text)
-        self.assertIn("rate limit", text)
-        self.assertNotIn("not measured here", text)
-
     def test_no_report_keeps_the_pointer(self):
         self.assertIn("not measured here", "\n".join(self.lines()))
 
@@ -1271,12 +1251,9 @@ class RunSummary(unittest.TestCase):
         ]))
         text = "\n".join(lines)
         self.assertIn("cascade       49 cases", text)
-        # No coverage report: the 6 are the author's label, and the line says so.
+        # The 6 are the author's label, and the line says so.
         self.assertIn("covered?      41 yes, 6 no (the set's own `coverage` label says a gap; not measured), "
                       "2 unmeasured", text)
-        report = {"path": "c.json", "agentModel": "m", "decided": 49, "cases": 49}
-        self.assertIn("6 no (model gap)", "\n".join(self.lines(coverage_report=report, cascade=self.rows(
-            [("absent", None, True, 6)]))))
         # 43 rows carried a recall (49 less the 6 coverage gaps), 5 fell short.
         # The step counts what recall MEASURED, not what the funnel let through.
         self.assertIn("retrieved?    38 yes, 5 no (the entity exists and did "
@@ -1695,68 +1672,6 @@ class ModelsReported(unittest.TestCase):
             self.assertEqual(rb.models_reported(art, ["a", "b", "c", "gone"]), ["claude-opus-5-6"])
 
 
-class CoverageByDefault(unittest.TestCase):
-    """Coverage is measured unless asked not to.
-
-    It answers the first of the four questions a run reports -- can the model
-    express an answer at all -- and it is the one that says whether a failure
-    was ever winnable. Left to a follow-up command it went unrun, and the
-    covered? step came back blank on every real run.
-    """
-
-    def ns(self, **kw):
-        a = argparse.Namespace(
-            coverage=None, no_coverage=False, rebuild=False,
-            out=pathlib.Path("/tmp/does-not-matter"),
-            set_dir=pathlib.Path("evals/e"), publisher="http://p",
-            environment="env", package="pkg", timeout=60,
-            parallel=4, only=None, rejudge=False)
-        for k, v in kw.items():
-            setattr(a, k, v)
-        return a
-
-    def test_it_runs_when_no_report_was_given(self):
-        a = self.ns()
-        with mock.patch.object(rb, "subprocess") as sp, \
-             mock.patch.object(pathlib.Path, "exists", return_value=True):
-            sp.run.return_value = argparse.Namespace(returncode=0)
-            out = rb.measure_coverage(a)
-        self.assertIsNotNone(out)
-        cmd = sp.run.call_args[0][0]
-        self.assertIn("--publisher", cmd)
-        self.assertIn("http://p", cmd)
-        # Through REST, so it needs no local checkout and stays valid for every
-        # arm against this model version.
-        self.assertNotIn("--model", cmd)
-        self.assertIn("--parallel", cmd)
-
-    def test_only_narrows_coverage_as_it_narrows_the_arm(self):
-        """A one-case re-run paid a claude -p call for every case in the set."""
-        a = self.ns(only="q1,q2")
-        with mock.patch.object(rb, "subprocess") as sp, \
-             mock.patch.object(pathlib.Path, "exists", return_value=True):
-            sp.run.return_value = argparse.Namespace(returncode=0)
-            rb.measure_coverage(a)
-        cmd = sp.run.call_args[0][0]
-        self.assertIn("--only", cmd)
-        self.assertIn("q1,q2", cmd)
-
-    def test_a_failure_does_not_kill_the_arm(self):
-        """Losing one step must not cost the answerers."""
-        a = self.ns()
-        with mock.patch.object(rb, "subprocess") as sp:
-            sp.run.return_value = argparse.Namespace(returncode=1)
-            self.assertIsNone(rb.measure_coverage(a))
-
-    def test_a_failure_keeps_the_first_error(self):
-        with tempfile.TemporaryDirectory() as d:
-            a = self.ns(out=pathlib.Path(d))
-            (a.out / "coverage.json").write_text(json.dumps({"firstError": "rate limit"}))
-            with mock.patch.object(rb.subprocess, "run", return_value=argparse.Namespace(returncode=1)):
-                self.assertIsNone(rb.measure_coverage(a))
-        self.assertEqual(a.coverage_failed, "check_coverage.py exited 1; its first error: rate limit")
-
-
 class NarrowedRebuildKeepsTheLedger(unittest.TestCase):
     """`--rebuild --only <qid>` re-derives one case. It used to write the whole
     ledger from that one case, and a 29-case arm read as a 1-case arm."""
@@ -1837,7 +1752,7 @@ class NarrowedRebuildRecordsTheWholeRun(unittest.TestCase):
         # A port nothing listens on: a rebuild asks the server what it serves, and
         # the set's default port (config.py, 4811) may be a person's own server.
         with contextlib.redirect_stdout(said or io.StringIO()):
-            return rb.main(["--set", str(self.set), "--out", str(self.out), "--no-coverage",
+            return rb.main(["--set", str(self.set), "--out", str(self.out),
                             "--environment", "e", "--package", "p", "--publisher", CLOSED,
                             "--mcp-url", f"{CLOSED}/mcp", *flags])
 
@@ -1871,7 +1786,7 @@ class NarrowedRebuildRecordsTheWholeRun(unittest.TestCase):
         (self.out / "run.json").write_text(json.dumps({**run, "skippedUnscorable": {"d": "golden_provisional"}}))
         said = io.StringIO()
         with contextlib.redirect_stdout(said):
-            rb.main(["--set", str(self.set), "--out", str(self.out), "--no-coverage", "--environment", "e",
+            rb.main(["--set", str(self.set), "--out", str(self.out), "--environment", "e",
                      "--package", "p", "--publisher", CLOSED, "--mcp-url", f"{CLOSED}/mcp", "--rebuild"])
         self.assertIn("1 of 4 not scored: its golden is not verified (d)", said.getvalue())
         self.assertEqual(json.loads((self.out / "run.json").read_text())["skippedUnscorable"],
@@ -1943,7 +1858,7 @@ class ARebuildAfterACrashKeepsTheJudgesCost(unittest.TestCase):
         sa.keep_judge_cost(self.out / "artifacts" / "a", 0.04)
         sa.keep_judge_cost(self.out / "artifacts" / "b", 0.07)
         with contextlib.redirect_stdout(io.StringIO()):
-            rb.main(["--set", str(self.set), "--out", str(self.out), "--no-coverage", "--environment", "e",
+            rb.main(["--set", str(self.set), "--out", str(self.out), "--environment", "e",
                      "--package", "p", "--publisher", CLOSED, "--mcp-url", f"{CLOSED}/mcp", "--rebuild"])
         run = json.loads((self.out / "run.json").read_text())
         self.assertEqual((run["status"], run["judgeCostUsd"]), ("complete", 0.11))
@@ -1981,7 +1896,7 @@ class EveryAnswerFailed(unittest.TestCase):
     def test_the_run_is_incomplete_and_names_the_failed_answers(self):
         printed = io.StringIO()
         with contextlib.redirect_stdout(printed):
-            rb.main(["--set", str(self.set), "--out", str(self.out), "--no-coverage", "--rebuild",
+            rb.main(["--set", str(self.set), "--out", str(self.out), "--rebuild",
                      "--environment", "e", "--package", "p", "--publisher", CLOSED,
                      "--mcp-url", f"{CLOSED}/mcp"])
         run = json.loads((self.out / "run.json").read_text())
@@ -2371,7 +2286,7 @@ class VersionPin(unittest.TestCase):
     def test_a_version_on_an_unversioned_package_is_refused(self):
         with self.assertRaises(SystemExit) as e:
             self.pin({"id": None}, target_version="1.0.0")
-        self.assertIn("PUBLISHER_PACKAGE_VERSIONING=on", str(e.exception))
+        self.assertIn("on a server that does not watch it, publish the package", str(e.exception))
 
     def test_an_unreadable_server_records_nothing_unless_a_version_was_asked_for(self):
         self.assertIsNone(self.pin({}))

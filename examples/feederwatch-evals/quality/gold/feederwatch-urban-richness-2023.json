@@ -17,5 +17,273 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-08",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:31:36Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "37a7cdb88485287c",
+  "query": "run: observations -> { where: season = 2023 and sites.housing_density_label = 'Urban' aggregate: species_richness }\n-> { select: `value` is `species_richness` }",
+  "costUsd": 0.45992679999999997,
+  "verdict": "confirmed",
+  "why": "The query matches the question under the stated definitions. 204 is 202 full species recorded under their own code plus Rock Pigeon and Muscovy Duck, which appear only as a feral or domestic type; hybrids, slashes and \"sp.\" entries are left out.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: season = 2023 group_by: season_label, sites.housing_density_code, sites.housing_density_label aggregate: n is count(), first is observation_date.min(), last is observation_date.max(), sites_n is count(site_id), spp is count(species.species_level_code), raw_codes is count(species_code) }",
+    "shows": "Season 2023 is labelled 2023-24 and runs 2023-11-01 to 2024-04-29. Urban is housing code 4, with 1,196 sites and 204 species, and site-seasons with no housing density form a separate empty group.",
+    "rows": [
+     {
+      "season_label": "2023-24",
+      "housing_density_code": 3,
+      "housing_density_label": "Suburban",
+      "n": 888640,
+      "first": "2023-11-01T00:00:00.000Z",
+      "last": "2024-04-29T00:00:00.000Z",
+      "sites_n": 5898,
+      "spp": 271,
+      "raw_codes": 313
+     },
+     {
+      "season_label": "2023-24",
+      "housing_density_code": 2,
+      "housing_density_label": "Rural/suburban",
+      "n": 641437,
+      "first": "2023-11-01T00:00:00.000Z",
+      "last": "2024-04-29T00:00:00.000Z",
+      "sites_n": 3775,
+      "spp": 270,
+      "raw_codes": 307
+     },
+     {
+      "season_label": "2023-24",
+      "housing_density_code": 1,
+      "housing_density_label": "Rural",
+      "n": 536961,
+      "first": "2023-11-01T00:00:00.000Z",
+      "last": "2024-04-29T00:00:00.000Z",
+      "sites_n": 3293,
+      "spp": 256,
+      "raw_codes": 288
+     },
+     {
+      "season_label": "2023-24",
+      "housing_density_code": null,
+      "housing_density_label": null,
+      "n": 355944,
+      "first": "2023-11-01T00:00:00.000Z",
+      "last": "2024-04-29T00:00:00.000Z",
+      "sites_n": 3023,
+      "spp": 256,
+      "raw_codes": 291
+     },
+     {
+      "season_label": "2023-24",
+      "housing_density_code": 4,
+      "housing_density_label": "Urban",
+      "n": 143384,
+      "first": "2023-11-01T00:00:00.000Z",
+      "last": "2024-04-29T00:00:00.000Z",
+      "sites_n": 1196,
+      "spp": 204,
+      "raw_codes": 227
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023 and sites.housing_density_code = 4 and (species.species_level_code is null or species.species_level_code != species_code) group_by: species_code, species.common_name, species.species_level_code aggregate: n is count() limit: 200 }",
+    "shows": "Of the 25 urban codes that are not their own full species, 20 roll up to a parent and 5 (slash, sp. and hybrid entries) have no species. Rock Pigeon and Muscovy Duck are the only parents missing from the own-code species.",
+    "rows": [
+     {
+      "species_code": "rocpig1",
+      "common_name": "Rock Pigeon (Feral Pigeon)",
+      "species_level_code": "rocpig",
+      "n": 1465
+     },
+     {
+      "species_code": "y00033",
+      "common_name": "Carolina/Black-capped Chickadee",
+      "species_level_code": null,
+      "n": 354
+     },
+     {
+      "species_code": "orejun",
+      "common_name": "Dark-eyed Junco (Oregon)",
+      "species_level_code": "daejun",
+      "n": 217
+     },
+     {
+      "species_code": "slcjun",
+      "common_name": "Dark-eyed Junco (Slate-colored)",
+      "species_level_code": "daejun",
+      "n": 88
+     },
+     {
+      "species_code": "resfli",
+      "common_name": "Northern Flicker (Red-shafted)",
+      "species_level_code": "norfli",
+      "n": 33
+     },
+     {
+      "species_code": "yesfli",
+      "common_name": "Northern Flicker (Yellow-shafted)",
+      "species_level_code": "norfli",
+      "n": 29
+     },
+     {
+      "species_code": "audwar",
+      "common_name": "Yellow-rumped Warbler (Audubon's)",
+      "species_level_code": "yerwar",
+      "n": 21
+     },
+     {
+      "species_code": "musduc3",
+      "common_name": "Muscovy Duck (Domestic type)",
+      "species_level_code": "musduc",
+      "n": 21
+     },
+     {
+      "species_code": "mallar2",
+      "common_name": "Mallard (Domestic type)",
+      "species_level_code": "mallar3",
+      "n": 18
+     },
+     {
+      "species_code": "accipi",
+      "common_name": "Accipiter sp.",
+      "species_level_code": null,
+      "n": 15
+     },
+     {
+      "species_code": "foxsp2",
+      "common_name": "Fox Sparrow (Sooty)",
+      "species_level_code": "foxspa",
+      "n": 14
+     },
+     {
+      "species_code": "y00327",
+      "common_name": "Tufted/Black-crested Titmouse",
+      "species_level_code": null,
+      "n": 14
+     },
+     {
+      "species_code": "scrjay",
+      "common_name": "Aphelocoma sp.",
+      "species_level_code": null,
+      "n": 9
+     },
+     {
+      "species_code": "myrwar",
+      "common_name": "Yellow-rumped Warbler (Myrtle)",
+      "species_level_code": "yerwar",
+      "n": 5
+     },
+     {
+      "species_code": "grbher",
+      "common_name": "Great Blue Heron (Great Blue)",
+      "species_level_code": "grbher3",
+      "n": 5
+     },
+     {
+      "species_code": "pisjun",
+      "common_name": "Dark-eyed Junco (Pink-sided)",
+      "species_level_code": "daejun",
+      "n": 4
+     },
+     {
+      "species_code": "erthaw1",
+      "common_name": "Red-tailed Hawk (borealis)",
+      "species_level_code": "rethaw",
+      "n": 3
+     },
+     {
+      "species_code": "gyhjun",
+      "common_name": "Dark-eyed Junco (Gray-headed)",
+      "species_level_code": "daejun",
+      "n": 3
+     },
+     {
+      "species_code": "orcwar1",
+      "common_name": "Orange-crowned Warbler (celata)",
+      "species_level_code": "orcwar",
+      "n": 2
+     },
+     {
+      "species_code": "rxyfli",
+      "common_name": "Northern Flicker (Yellow-shafted x Red-shafted)",
+      "species_level_code": "norfli",
+      "n": 2
+     },
+     {
+      "species_code": "wrthaw1",
+      "common_name": "Red-tailed Hawk (calurus/alascensis)",
+      "species_level_code": "rethaw",
+      "n": 1
+     },
+     {
+      "species_code": "x00004",
+      "common_name": "Mallard x American Black Duck (hybrid)",
+      "species_level_code": null,
+      "n": 1
+     },
+     {
+      "species_code": "monpar1",
+      "common_name": "Monk Parakeet (Monk)",
+      "species_level_code": "monpar",
+      "n": 1
+     },
+     {
+      "species_code": "eastow1",
+      "common_name": "Eastern Towhee (Red-eyed)",
+      "species_level_code": "eastow",
+      "n": 1
+     },
+     {
+      "species_code": "pramer1",
+      "common_name": "Merlin (Prairie)",
+      "species_level_code": "merlin",
+      "n": 1
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: sites -> { group_by: site_id, season aggregate: n is count(), d is count(housing_density_code) } -> { group_by: n, d aggregate: site_seasons is count() }",
+    "shows": "Every site and season has exactly one site description, so the join neither repeats rows nor gives a site two housing densities.",
+    "rows": [
+     {
+      "n": 1,
+      "d": 1,
+      "site_seasons": 60963
+     },
+     {
+      "n": 1,
+      "d": 0,
+      "site_seasons": 419
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023 and sites.housing_density_code = 4 aggregate: own_code_species is count(species_code) { where: species.species_level_code = species_code }, own_names is count(species.common_name) { where: species.species_level_code = species_code }, all_codes is count(species_code), rolled_codes is count(species_code) { where: species.species_level_code != species_code and species.species_level_code is not null }, uncounted_codes is count(species_code) { where: species.species_level_code is null }, richness is species_richness, no_species_match is count() { where: species.species_code is null }, suspicious is count(species_code) { where: species.species_level_code = species_code and species.common_name ~ r'[(]|[/]|sp[.]| x ' } }",
+    "shows": "The 227 urban codes split into 202 own-code species with 202 distinct names, 20 rolled-up codes and 5 uncounted ones. No row lacks a species match, and no slash, hybrid, sp. or subspecies name is counted as its own species.",
+    "rows": [
+     {
+      "own_code_species": 202,
+      "own_names": 202,
+      "all_codes": 227,
+      "rolled_codes": 20,
+      "uncounted_codes": 5,
+      "richness": 204,
+      "no_species_match": 0,
+      "suspicious": 0
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

@@ -21,23 +21,23 @@ Every golden answers two questions before anything is scored.
 <!-- table: authorities -->
 | # | Authority | Example | Can raw data settle it? |
 |---|---|---|---|
-| T1 | The data | How many orders were placed in 2025? | Yes. Two independent derivations that agree are real verification. |
+| T1 | The data | How many orders were placed in 2025? | Yes. No word of the question needs a choice, so the data alone settles it. |
 | T2 | The model's definition | Revenue, where the model defines it | No. The definition is the truth. Raw data can only check the model for bugs. |
 | T3 | A business definition that is not in the model | "Summer is 4 June to 12 September". "A customer is someone we delivered to". | No. Someone has to attest it. It cannot be discovered from data. |
 | T4 | An attested value | "Sales were 100k in January" | No. The number is true and the logic behind it is unknown. An agent can guess the logic, but the guess is not verified until a person attests it or it is in the model. |
 | T5 | Nobody | "Who are our best customers?" | No. There is no single truth. |
 <!-- end table -->
 
-So a golden for "how many orders in 2025?" can be verified by two queries of the raw data that agree. A
+So a golden for "how many orders in 2025?" can be verified from the data alone. A
 golden for "summer sales" cannot: the summer dates come from a person or a document, and the golden says
 which. What verified takes, by authority (`verify_goldens.py --promote` asks `golden_rules.verified_blocker`):
 
 <!-- table: verified -->
 | Authority | Verified when |
 |---|---|
-| The data (`data`) | Two derivations on the raw data, by different routes, agree. |
-| The model's definition (`model_definition`) | A route on the model gives the value and the raw data agrees. With no truth package: a route on a merged model gives it, the golden agent, which did not derive it, finds one field for each term (`settled`), and the golden says it rests on the model alone. |
-| A business definition that is not in the model (`business_definition`) | Every definition it rests on that the model lacks is attested (a convention that names who or which document, and when), and two raw derivations under it agree; with no truth package, one over the model's fields. |
+| The data (`data`) | A query gives the value, on a model a person let in or on the raw data, and an agent that did not write the golden confirms it. |
+| The model's definition (`model_definition`) | A query on a model a person let in gives the value, and an agent that did not write the golden confirms it. No raw data query is needed. |
+| A business definition that is not in the model (`business_definition`) | Every definition it rests on that the model lacks is attested (a convention that names who or which document, and when). Then as for the data. |
 | An attested value (`attested_value`) | A person attests the value: --promote --attest '<who, when, how>'. The logic behind it is not checked. |
 | Nobody (`nobody`) | Its rubric states the readings it accepts, each with its value, or leaves the answer to the policy for an unclear question. |
 <!-- end table -->
@@ -259,7 +259,7 @@ wrong, put a rule in the source, make values searchable) is in the malloy-modeli
 <!-- table: kinds -->
 | # | Kind | What it does | Needs an attested source? | Extra checks |
 |---|---|---|---|---|
-| K1 | Describe | Says what exists, in more or better words | No | The search check |
+| K1 | Describe | Says what exists, in more or better words | No | The search check; one it cannot settle waits for the answer run |
 | K2 | Structure | Builds from defined pieces: a measure over existing fields, a rule moved into a source | No, unless the rule itself is new | The package compiles. The searches already sent reach a field it added, checked before its answer run is paid for |
 | K3 | Define | Adds business meaning: a definition, or the default among similar terms | Yes. With none it is flagged to a person; unattended, only a set convention on that term. | The source is recorded with the edit. The searches already sent reach a field it added, checked before its answer run is paid for |
 | K4 | Curate | Removes a wrong route from reach: a private field, a source the package does not publish | Lightly: "always wrong" is a business claim | The whole package still compiles, and the queries people really ran still work (the latency loop's workload). Every report of the package still loads its tiles, and every model file a data app queries is still queryable |
@@ -270,8 +270,7 @@ A default goes in the field's description in the model, not only in the package'
 means `net_revenue`" goes on `net_revenue` and `total_sales`, and it is a define edit, so it names where the
 business said so (the question list, a person, a document).
 
-Every edit states its kind when its candidate is opened (`R candidate --edit-kind`, or `editKind` in an
-improver's reply), and it is kept with the candidate. An agent makes the edit. A script only checks it
+Every edit states its kind when its candidate is opened (`R candidate --edit-kind`), and it is kept with the candidate. An agent makes the edit. A script only checks it
 afterwards, before it is measured and again before it is decided (`propose_rules.edit_refusals`):
 
 <!-- table: edit_checks -->

@@ -544,6 +544,8 @@ describe("sourceExtraction.extractMetadataFromExplores", () => {
             name: "carrier",
             type: "string",
             annotations: ["#(description) IATA"],
+            // The deprecated spelling is still read until 0.31.0.
+            description: "IATA",
             default: "'WN'",
          },
          {

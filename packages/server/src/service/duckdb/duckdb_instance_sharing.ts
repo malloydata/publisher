@@ -46,9 +46,14 @@ import { AsyncLocalStorage } from "async_hooks";
 import * as fs from "fs";
 import * as path from "path";
 import {
+   DUCKDB_1_5_SQL_OPTIONS,
+   DUCKDB_DISABLED_OPTIMIZERS,
+   DUCKDB_STORAGE_COMPATIBILITY_VERSION,
    getDuckDBBulkDeallocationFlushThreshold,
    getDuckDBMemoryLimit,
    getDuckDBThreads,
+   withAsyncThreadsCap,
+   withDisabledOptimizers,
 } from "../../config";
 import {
    ConnectionSetupCrashedError,
@@ -76,11 +81,18 @@ import {
    releaseDeadInstanceIfIdle,
    duckDBCallsInFlight,
    whenDuckDBCallsDrain,
+   boundDuckDBInstanceOf,
 } from "./duckdb_hard_close";
 import {
    differsOnlyInLockedSetup,
    duckDBInstanceId,
+   duckDBInstanceOf,
+   duckDBSetupLockOf,
    isInstanceLocked,
+   isLockedByOptions,
+   isNativeInstanceLocked,
+   lockNativeInstance,
+   assertExternalAccessOff,
    markInstanceLocked,
    isNetworkedTempDirectory,
    openTimeLockdownOptions,
@@ -90,45 +102,14 @@ import {
    removeInstanceSecretDirectory,
    runAsInternalStatement,
    runAsOperatorSetup,
+   type CheckedConnection,
+   tokenizeDuckDBSQL,
 } from "./duckdb_lockdown";
+import { regexMatchRefusal } from "./duckdb_regex_match";
 import { recordRenderedDuckDBInstanceMemoryLimit } from "./duckdb_instance_caps";
-import {
-   refuseSetupLeftTransactionOpen,
-   rollBackFailedSetup,
-} from "./duckdb_open_transaction";
 import { sqlString } from "../core/quoting";
 import { assertTestSeam } from "../../test_seam";
 import { sha256Hex } from "../address/digest";
-
-/** A connection's setupSQL must end every transaction it begins (duckdb_open_transaction.ts). */
-async function refuseOpenSetupTransaction(
-   connection: DuckDBConnectionInternals,
-): Promise<void> {
-   if (!hasSetupSQL(connection)) return;
-   await refuseSetupLeftTransactionOpen(connection.name, (sql) =>
-      connection.runDuckDBQuery(sql),
-   );
-}
-
-const hasSetupSQL = (connection: DuckDBConnectionInternals): boolean =>
-   (connection.normalized.setupSQL ?? "").trim() !== "";
-
-/** Run `setup`, which runs the connection's setupSQL; when it fails, roll back whatever transaction the setupSQL began before rethrowing. */
-async function rollingBackFailedSetup(
-   connection: DuckDBConnectionInternals,
-   setup: () => Promise<void>,
-): Promise<void> {
-   try {
-      await setup();
-   } catch (error) {
-      if (hasSetupSQL(connection) && connection.connection !== null) {
-         await rollBackFailedSetup(connection.name, (sql) =>
-            connection.runDuckDBQuery(sql),
-         );
-      }
-      throw error;
-   }
-}
 
 let setupCapReadFailureLogged = false;
 
@@ -173,6 +154,150 @@ async function recordSetupMemoryLimit(
    }
 }
 
+/** The statements of `sql`, those that are only a comment left out. */
+function statementsOf(sql: string): string[] {
+   const statements: string[] = [];
+   let start = 0;
+   let empty = true;
+   for (const token of tokenizeDuckDBSQL(sql)) {
+      if (token.kind === "punct" && token.value === ";") {
+         if (!empty) statements.push(sql.slice(start, token.start));
+         start = token.start + 1;
+         empty = true;
+      } else if (token.kind !== "comment") {
+         empty = false;
+      }
+   }
+   if (!empty) statements.push(sql.slice(start));
+   return statements;
+}
+
+const DISABLED_OPTIMIZERS_SQL =
+   "SELECT current_setting('disabled_optimizers') AS disabled";
+
+/**
+ * Run a connection's `setup`, keeping Publisher's disabled optimizers
+ * (config.ts, DUCKDB_DISABLED_OPTIMIZERS) in the instance's list. The instance
+ * opens with them, but a `SET` or `RESET` of `disabled_optimizers` in the
+ * setupSQL replaces the whole list. Text that names an optimizer runs one
+ * statement at a time (Malloy splits only at a `;` before a line break), and
+ * they are added back after each: before the next one reads data or locks the
+ * configuration. The list is checked once more at the end, where a lock that
+ * keeps them out fails the setup.
+ */
+async function keepingOptimizersDisabled(
+   connection: DuckDBConnectionInternals,
+   setup: () => Promise<void>,
+): Promise<void> {
+   if ((connection.normalized.setupSQL ?? "").trim() === "") return setup();
+   const run = connection.runDuckDBQuery;
+   const restore = async (): Promise<void> => {
+      const { rows } = (await runAsInternalStatement(
+         DISABLED_OPTIMIZERS_SQL,
+         () => run.call(connection, DISABLED_OPTIMIZERS_SQL),
+      )) as { rows: { disabled: string }[] };
+      const disabled = rows[0].disabled.split(",").map((name) => name.trim());
+      if (DUCKDB_DISABLED_OPTIMIZERS.every((name) => disabled.includes(name))) {
+         return;
+      }
+      const all = withDisabledOptimizers(disabled.join(","));
+      await run.call(
+         connection,
+         `SET disabled_optimizers=${sqlString(all, "duckdb")}`,
+      );
+   };
+   // Setup's own statements all go through this method, and every other
+   // statement of the connection waits for the setup.
+   connection.runDuckDBQuery = async (sql) => {
+      if (!/optimizer/i.test(sql)) return run.call(connection, sql);
+      let result: unknown;
+      for (const statement of statementsOf(sql)) {
+         result = await run.call(connection, statement);
+         await restore();
+      }
+      return result;
+   };
+   try {
+      await setup();
+      await restore();
+   } finally {
+      delete (connection as Partial<DuckDBConnectionInternals>).runDuckDBQuery;
+   }
+}
+
+/** What a MotherDuck connection does without each open option it refuses. */
+const WITHOUT_OPTION: Readonly<Record<string, string>> = {
+   disabled_optimizers: "a cast of a CSV column may read the file's text",
+   error_on_division_by_zero: "a division by zero fails the query",
+   lambda_syntax: "a lambda written x -> x + 1 fails the query",
+   regex_match_operator_semantics:
+      "SQL that uses ~ or !~ is refused, but in a view or macro stored in the database it matches any part of the text",
+};
+
+/** Logs each refused option once in the life of the server. */
+class OptionRefusals {
+   private readonly logged = new Set<string>();
+
+   log(option: string, connection: string): void {
+      if (this.logged.has(option)) return;
+      this.logged.add(option);
+      logger.warn(
+         `MotherDuck refused ${option}, so its connections open without it: ${WITHOUT_OPTION[option]}. This is not logged again`,
+         { connection },
+      );
+   }
+}
+const optionRefusals = new OptionRefusals();
+
+/**
+ * The options `connection`'s open failed over because MotherDuck refused them,
+ * by an error that names them. DuckDB itself knows them, so any other instance
+ * that refuses one fails, but MotherDuck's extension is not ours to test: it
+ * answers without them rather than not at all. Any other failure (a bad
+ * token) is not tried twice.
+ */
+function optionsRefusedBy(connection: DuckDBConnectionInternals): string[] {
+   if (!isMotherDuckDatabasePath(connection.normalized.databasePath)) return [];
+   const message = (connection.setupError?.message ?? "").toLowerCase();
+   const refused = Object.keys(WITHOUT_OPTION).filter(
+      (option) =>
+         message.includes(option) && !connection.refusedOptions?.has(option),
+   );
+   for (const option of refused) optionRefusals.log(option, connection.name);
+   return refused;
+}
+
+/**
+ * Hold a MotherDuck connection to {@link regexMatchRefusal} unless its session
+ * answers that `~` matches the whole text. The session is asked, so this
+ * holds for one that joined an instance another connection opened, and for an
+ * option that was dropped with no error. Before the setupSQL runs, whose own
+ * `SET` of it wins.
+ */
+async function checkRegexMatches(
+   connection: DuckDBConnectionInternals,
+): Promise<void> {
+   if (
+      !connection.connection ||
+      !isMotherDuckDatabasePath(connection.normalized.databasePath)
+   ) {
+      return;
+   }
+   const option = "regex_match_operator_semantics";
+   let holds = false;
+   try {
+      const answer = await connection.connection.runAndReadAll(
+         `SELECT current_setting('${option}')`,
+      );
+      holds = answer.getRows()[0]?.[0] === DUCKDB_1_5_SQL_OPTIONS[option];
+   } catch {
+      // Not known to hold, so refused.
+   }
+   connection.checkStatement = holds
+      ? undefined
+      : regexMatchRefusal(connection.name);
+}
+
 /** A connection's settings, as `@malloydata/db-duckdb` normalized them. */
 interface NormalizedDuckDBConfig {
    databasePath: string;
@@ -182,13 +307,20 @@ interface NormalizedDuckDBConfig {
 }
 
 /** What this module reads and wraps on a `DuckDBConnection`. */
-interface DuckDBConnectionInternals {
+interface DuckDBConnectionInternals extends CheckedConnection {
    name: string;
    normalized: NormalizedDuckDBConfig;
-   connection: { run(sql: string): Promise<unknown> } | null;
+   connection: {
+      run(sql: string): Promise<unknown>;
+      runAndReadAll(sql: string): Promise<{ getRows(): unknown[][] }>;
+   } | null;
    shareKey: string;
    setupError?: Error;
+   /** Publisher's own mark: the open options MotherDuck refused, which this connection opens without. */
+   refusedOptions?: Set<string>;
    connecting?: Promise<void>;
+   /** `@malloydata/db-duckdb`'s private memo of the setup its statements wait for. */
+   isSetup?: Promise<void>;
    init(): Promise<void>;
    close(): Promise<void>;
    detachInstance(): void;
@@ -320,7 +452,9 @@ const closedAfterOverdue = new WeakSet<DuckDBActiveInstance>();
 /**
  * A first open of a file in flight. A second connection to the same file waits
  * for it rather than opening the file again: both would otherwise find no open
- * instance and each create one.
+ * instance and each create one. A no-file instance (in-memory, MotherDuck)
+ * shares an entry here too, under a key carrying a NUL so no file path can
+ * collide with it.
  */
 const pendingOpens = new Map<string, Promise<void>>();
 /**
@@ -565,6 +699,8 @@ export function installDuckDBInstanceSharing(): void {
    // instances: cap each pool unless the connection sets its own `threads`
    // (config.ts, getDuckDBThreads). The shareable-mode `:memory:` primary
    // passes through here too.
+   // Every instance opens without the optimizers config.ts names, and runs SQL
+   // as DuckDB 1.5 did where config.ts says so.
    // Every instance also opens under the open-time lockdown
    // (duckdb_lockdown.ts): the host's persistent secrets never read, and an
    // unrestricted instance's own secret directory, which no other reads.
@@ -585,12 +721,18 @@ export function installDuckDBInstanceSharing(): void {
       if (lockdown.secret_directory !== undefined) {
          openedSecretDirectory.set(this, lockdown.secret_directory);
       }
-      return {
-         ...withInstanceMemoryBounds(
-            withThreadCap(buildInstanceOptions.call(this, opts)),
+      const options: Record<string, string> = {
+         ...withStorageCompatibility(
+            withInstanceMemoryBounds(
+               withThreadCap(buildInstanceOptions.call(this, opts)),
+            ),
          ),
          ...lockdown,
+         disabled_optimizers: withDisabledOptimizers(),
+         ...DUCKDB_1_5_SQL_OPTIONS,
       };
+      for (const option of this.refusedOptions ?? []) delete options[option];
+      return options;
    };
 
    // An instance Malloy locks (the sandboxed and local tiers) turns external
@@ -601,14 +743,28 @@ export function installDuckDBInstanceSharing(): void {
    const initThenPreload = function (
       this: DuckDBConnectionInternals,
    ): Promise<void> {
-      opening.add(this);
-      let initialized: Promise<void>;
-      try {
-         initialized = init.call(this);
-      } finally {
-         opening.delete(this);
-      }
-      return initialized.then(async () => {
+      const openInstance = (): Promise<void> => {
+         opening.add(this);
+         try {
+            return init.call(this);
+         } finally {
+            opening.delete(this);
+         }
+      };
+      const openWithoutRefused = async (): Promise<void> => {
+         await openInstance();
+         const refused = optionsRefusedBy(this);
+         if (refused.length === 0) return;
+         keepSecretDirectory(this, undefined);
+         this.refusedOptions = new Set([
+            ...(this.refusedOptions ?? []),
+            ...refused,
+         ]);
+         this.setupError = undefined;
+         return openWithoutRefused();
+      };
+      return openWithoutRefused().then(async () => {
+         await checkRegexMatches(this);
          // Read before the awaits below: a joiner can kill the instance meanwhile, dropping its share key.
          const registered = DuckDBConnection.activeDBs[this.shareKey];
          if (registered) registeredOn.set(this, registered);
@@ -677,14 +833,16 @@ export function installDuckDBInstanceSharing(): void {
    // per-session TimeZone and file_search_path included (set globally before
    // the lock). Its own setupSQL still runs, as on any shared instance: each
    // connection runs its own (see the header), confined like the first.
-   proto.setupOnce = async function (
+   const setUp = async function (
       this: DuckDBConnectionInternals,
+      /** The instance this connection's own handle is on, when Malloy locks it: the lock state and the mark follow it, not the share key. */
+      pinned?: object,
    ): Promise<void> {
-      if (isInstanceLocked(this)) {
+      if (pinned ? isNativeInstanceLocked(pinned) : isInstanceLocked(this)) {
          // Malloy's own split (duckdb_connection.ts, splitSetupSQL).
          const setupSQL = this.normalized.setupSQL ?? "";
          await runAsOperatorSetup(async () => {
-            await rollingBackFailedSetup(this, async () => {
+            await keepingOptimizersDisabled(this, async () => {
                for (const statement of setupSQL
                   .split(";\n")
                   .map((part) => part.trim())
@@ -692,7 +850,6 @@ export function installDuckDBInstanceSharing(): void {
                   await this.runDuckDBQuery(statement);
                }
             });
-            await refuseOpenSetupTransaction(this);
             await recordSetupMemoryLimit(this);
          });
          this.connectionSetupRan = true;
@@ -700,25 +857,73 @@ export function installDuckDBInstanceSharing(): void {
       }
       // Malloy's baseline and the operator's setupSQL, before any caller
       // statement: not held to the one-statement rule (duckdb_lockdown.ts).
-      // Malloy's own rule: a shareable connection's idle re-attach runs no setupSQL, so there is nothing to check, and a transaction open then is the caller's.
+      // Malloy's own rule: a shareable connection's idle re-attach runs no setupSQL.
       // MALLOY-GAP(unfiled): a public DuckDBConnection read of whether its setup has run, in place of the private connectionSetupRan
       const reattachOnly =
          this.normalized.effectiveShareable === true &&
          this.connectionSetupRan === true;
       await runAsOperatorSetup(async () => {
-         if (reattachOnly) return setupOnce.call(this);
-         await rollingBackFailedSetup(this, () => setupOnce.call(this));
-         // Before the check, which can refuse: the native instance is locked either way, and a joiner must know it.
-         if (this.normalized.lockConfiguration === true)
-            markInstanceLocked(this);
-         await refuseOpenSetupTransaction(this).catch((error: unknown) => {
-            // Malloy marked the setup as run; a refused one has not, so the setup after an idle() runs it, and refuses it, again.
-            // MALLOY-GAP(unfiled): a public DuckDBConnection way to have its setup run again, in place of writing the private connectionSetupRan
-            this.connectionSetupRan = false;
-            throw error;
-         });
-         await recordSetupMemoryLimit(this);
+         await keepingOptimizersDisabled(this, () => setupOnce.call(this));
+         // A joiner must know the native instance is locked.
+         if (!reattachOnly && this.normalized.lockConfiguration === true) {
+            if (pinned) lockNativeInstance(pinned);
+            else markInstanceLocked(this);
+         }
+         if (!reattachOnly) await recordSetupMemoryLimit(this);
       });
+   };
+
+   // On an instance Malloy locks, the check and the setup are one step: two
+   // connections that open one sandbox at once would both find it unlocked,
+   // and the lock the first takes refuses the second's next SET. One at a
+   // time, the second finds it locked and joins it as any later one does.
+   // A lock of its own, not `duckdbInstance`: a holder of that one may run a
+   // statement that waits for this very setup, started by another caller.
+   // A setup that fails lets the next one run, which locks the instance or
+   // fails too, so no connection is ever used on one left unlocked.
+   proto.setupOnce = async function (
+      this: DuckDBConnectionInternals,
+   ): Promise<void> {
+      // The native instance this connection's own handle opened, not its
+      // share key: two cold opens of one key each register an instance, and
+      // the share key then names whichever registered last (proto.init
+      // serializes them so this is normally the only one, but the lock
+      // follows the handle regardless). boundDuckDBInstanceOf gives the shared
+      // entry this wrapper bound to; its `.instance` is the native object the
+      // lock functions key on, the same one duckDBInstanceOf reads by share key.
+      const instance = isLockedByOptions(this)
+         ? (boundDuckDBInstanceOf(this)?.instance ?? duckDBInstanceOf(this))
+         : undefined;
+      if (instance === undefined) return setUp.call(this);
+      try {
+         const locked = await duckDBSetupLockOf(instance).run(async () => {
+            if (isNativeInstanceLocked(instance)) return false;
+            await setUp.call(this, instance);
+            return true;
+         });
+         // Joining takes no turn: its setupSQL holds up no other opener.
+         if (!locked) await setUp.call(this, instance);
+      } catch (error) {
+         // Malloy keeps a failed setup for good; the connection's next
+         // statement tries it again instead. Not with a setupSQL, which may
+         // not be safe to run twice.
+         // MALLOY-GAP(unfiled): a public DuckDBConnection way to have a failed setup run again, in place of clearing the private isSetup
+         if ((this.normalized.setupSQL ?? "").trim() === "") {
+            this.isSetup = undefined;
+         }
+         throw error;
+      }
+      // Confirm the setup on the connection's own handle, and refuse the
+      // connection when it is incomplete. Only options that ask for
+      // confinement (a security policy, or external access explicitly off)
+      // have it to confirm; a connection Publisher locks itself is set up in
+      // duckdb_lockdown.ts, which fails when one of its steps does.
+      if (
+         this.normalized.enableExternalAccess === false ||
+         (this.normalized.securityPolicy ?? "none") !== "none"
+      ) {
+         await assertExternalAccessOff(this);
+      }
    };
 
    // A confined connection's allowlist also takes its root's cwd-anchored
@@ -771,13 +976,29 @@ export function installDuckDBInstanceSharing(): void {
             listIfCurrent(this, heldBy, "abandoned_cap");
             return Promise.resolve();
          }
+         // A no-file instance shares one entry per share key, the same way a
+         // file shares one per path. Serialize its opens through pendingOpens
+         // too, under a key no file path can have (a file path never holds a
+         // NUL), so a later open of this share key joins the first instance
+         // rather than opening a second one beside it.
+         const noFileKey = "\x00" + this.shareKey;
+         const pendingNoFile = pendingOpens.get(noFileKey);
+         if (pendingNoFile) {
+            // Another connection with this share key is opening its instance
+            // now: wait for it, then join that instance (the branch below
+            // finds it cached), as a later open always does.
+            return pendingNoFile.then(
+               () => proto.init.call(this),
+               () => proto.init.call(this),
+            );
+         }
          let cached: DuckDBActiveInstance | undefined =
             DuckDBConnection.activeDBs[this.shareKey];
          if (cached && !scopeMatches(cached, scope)) {
             openPrivately(this);
             cached = undefined;
          }
-         return (
+         const openedNoFile = (
             cached
                ? pinnedWhile(cached, () => init.call(this), this)
                : init.call(this)
@@ -792,6 +1013,18 @@ export function installDuckDBInstanceSharing(): void {
                instanceShareKeys.set(activeDB, this.shareKey);
             }
          });
+         if (!cached) {
+            // A first open: hold later opens of this share key until it
+            // settles, so the next one joins this instance.
+            const settled = openedNoFile.finally(() => {
+               if (pendingOpens.get(noFileKey) === settled) {
+                  pendingOpens.delete(noFileKey);
+               }
+            });
+            pendingOpens.set(noFileKey, settled);
+            return settled;
+         }
+         return openedNoFile;
       }
 
       const pending = pendingOpens.get(file);
@@ -1535,7 +1768,9 @@ function releaseInstance(activeDB: DuckDBActiveInstance): void {
 
 /**
  * `options` with `threads` set to the configured cap (PUBLISHER_DUCKDB_THREADS)
- * when the connection set none; unchanged under `off`.
+ * when the connection set none, and `async_threads` following the instance's
+ * `threads` ({@link withAsyncThreadsCap}); unchanged under `off` when the
+ * connection set no `threads`.
  */
 export function withThreadCap(
    options: Record<string, string>,
@@ -1543,6 +1778,21 @@ export function withThreadCap(
    const threads = getDuckDBThreads();
    if (options["threads"] === undefined && threads !== undefined) {
       options["threads"] = threads;
+   }
+   return withAsyncThreadsCap(options);
+}
+
+/**
+ * `options` with the storage format Publisher's files are written in
+ * ({@link DUCKDB_STORAGE_COMPATIBILITY_VERSION}), unless the connection set
+ * its own.
+ */
+export function withStorageCompatibility(
+   options: Record<string, string>,
+): Record<string, string> {
+   if (options["storage_compatibility_version"] === undefined) {
+      options["storage_compatibility_version"] =
+         DUCKDB_STORAGE_COMPATIBILITY_VERSION;
    }
    return options;
 }

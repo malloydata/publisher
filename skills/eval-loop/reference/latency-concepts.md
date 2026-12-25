@@ -4,10 +4,11 @@ Read `../workflows/concepts.md` first; this file uses its words. This file is
 the home of the latency keep rule, its band and its floor.
 
 **The goal is lower latency for every query a person runs, with every answer
-unchanged.** Three numbers say it, each query counted as often as the
-workload runs it: the typical query (p50), the slowest 5% (p95), and the
-share of runs over 1 second (`slow_query_ms`). The simulator lowers the share
-over 1 second first, then the p95, then the p50.
+unchanged.** Three numbers say it, each query counted as often as the workload
+runs it: the typical query (p50), the slowest 5% (p95), and the share of runs
+over 1 second (`slow_query_ms`). With `objective = "latency"` the simulator
+lowers the share over 1 second first, then the p95, then the p50. The default
+objective is `targets` (`query-performance.md`, "2. What counts as slow").
 
 **Build time is a limit, not a cost to net against the time saved.** A table
 is built once a day and serves every run of every query it answers. Never
@@ -87,7 +88,11 @@ proposing one, and say which you checked and how:
 - **What the workload asks.** `simulate` reports the queries that would fail
   (`queries_failing`). It must be 0.
 - **Joins.** Every source those queries join is extracted too, into the same
-  connection.
+  connection. So judge extracts as a set: `simulate` scores them together as
+  the option `all-extracts`, and one alone usually fails the queries that
+  join. A source that extends an extracted source reads its copy, so it needs
+  no extract of its own, and `all-extracts` leaves it out while no more
+  queries fail without it.
 - **No warehouse table reads it.** No rollup or stored copy sits on the
   source, on a source that extends it, or on one that joins it
   (`extract_reader_stored`).
@@ -111,15 +116,16 @@ Put the extract on the first of these that covers the slow queries:
 3. A source written on a table. It must first be rewritten as a query, which
    changes the model's shape. Propose the rewrite as its own edit, with its
    column list and the count of queries that would fail. It is never kept
-   unattended: a person approves it.
+   unattended: the keep rule leaves it undecided (`needs_approval`), and a
+   person approves it.
 
 **`either`: both are allowed.** Prefer the warehouse forms: they need no
 rewrite and fall back to live. Propose an extract only when every check above
 holds and it is faster, or equally fast with a lower `scan_ratio`.
 
 **In every mode, never write** `storage=` (retired: a host refuses a version
-that adds it), `#@ persist` anywhere (retired: `persist-retired`), or `#@ preaggregate` (retired: `preaggregate-retired`). Improve mode
-and `simulate --candidate` refuse an edit that adds any of the three.
+that adds it), `#@ persist` anywhere (retired: `persist-retired`), or `#@ preaggregate` (retired: `preaggregate-retired`).
+`simulate --candidate` refuses an edit that adds any of the three.
 
 **When nothing passes, propose nothing.** Say which check failed for each
 option and what would change it.
@@ -164,11 +170,13 @@ smallest that is fast enough.
 **A stored copy's time is estimated until a build measures it.** Publisher's
 dry run says whether a table would build and how large it would be, never how
 long a read or a build takes. A copy of at most a million rows answers in
-`table_read_ms`; a larger one in its rows over `stored_scan_rows_per_second`
-(`stored_distinct_rows_per_second` for a distinct count), within 4 times
-either way. A build is forecast to take about as long as the slowest live
+`table_read_ms`. A larger one answers in its rows over
+`stored_scan_rows_per_second` (`stored_distinct_rows_per_second` for a distinct
+count), within 4 times either way, once that speed is measured on this target.
+Until then the report marks the option `?`: its read time is not known, so
+build it and measure. It is not slower, and never "0 faster". A build is forecast to take about as long as the slowest live
 query on its source until `--calibrate` measures `build_factor`. Until
-`simulate --check` and `--calibrate` (or eval.toml) replace the defaults with
+`simulate --check` and `--calibrate` (or eval.toml) give the speeds of
 this target's own confirm replay, the report says NOT CALIBRATED. Count each
 source's rows first (`simulate --count-rows`): a copy whose rows are not known
 is never chosen.
@@ -237,7 +245,7 @@ is never chosen.
 
 ### The keep rule
 
-One rule decides every latency candidate, in R and in the nightly routine
+One rule decides every latency candidate
 (`decide_rules.latency_keep`). Read in this order; the first that applies
 decides:
 
@@ -249,12 +257,14 @@ decides:
 | The host says every query it was aimed at was answered live | undecided (`none_from_storage`) |
 | No comparison with the baseline could be read | undecided (`compare_unreadable`) |
 | A query the change could touch, not set aside, got slower by more than the band, the floor and, when it ran live, its noise | dropped (`slower`) |
-| An answer could not be checked: missing, cut off by the row limit, hashed at another precision, or answered by a stored table and never compared (an undeclared rewrite) | undecided (`answers_unchecked`) |
+| An answer could not be checked: missing, not measured, cut off by the row limit, hashed at another precision, or answered by a stored table and never compared (an undeclared rewrite) | undecided (`answers_unchecked`) |
 | A query it was aimed at was set aside (its data moved) | undecided (`data_moved`) |
 | Nothing was left to compare | undecided (`nothing_compared`) |
 | A query it was aimed at was not measured in both replays: a replay narrowed with `--only` or `--slice` left it out, the base did not run it, or its answer was not compared | undecided (`aim_not_measured`) |
 | The host did not say what answered (no table shown, or an aimed query unknown) | undecided (`answerer_unknown`) |
 | No query it was aimed at got faster by more than the band, the floor and its noise | undecided (`no_measured_gain`) |
+| The edit changes the model's code (anything but annotations, comments and an added bare `import`) or an access annotation, or what it changed could not be read, however good its numbers | undecided (`needs_approval`: a person approves it) |
+| The confirm compared a rewritten query (`--rewritten`), even when the edit is only annotations: the gain needs callers to change, and the text they send now was not run on the edited model | undecided (`needs_approval`) |
 | Otherwise: a query it was aimed at got faster | kept (`latency_rule_held`) |
 
 **A change is kept only with a measured gain where it aimed**
@@ -276,11 +286,7 @@ the floor and its own noise, which is the range of that same p50 over the
 replays of the unchanged model. A query the change cannot have touched never
 supplies the gain. With every timed query a control there is no gain to
 read. `R candidate` refuses a latency candidate that names no query, so this
-is the standalone boxes' and the routine's case.
+is the standalone boxes' case.
 
-The nightly routine replays twice and keeps a candidate only
-when both replays keep it. Each replay is compared and decided by the function
-`R measure --confirm` uses (`boxes/chain.py`, `confirm_replay`), and each
-decision is stored in the routine's own record
-(`<workdir>/routines/<label>.record`). The simulation's own keep rule is in `boxes.md`,
+The simulation's own keep rule is in `boxes.md`,
 "The replay and the simulation".

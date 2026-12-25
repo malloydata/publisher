@@ -55,12 +55,11 @@ transcripts against a rubric (faithful to the results, used what search returned
 recovered from errors, right package) and says who owns each failure. They ship in the `eval` group. Their Python scripts import each
 other by path from `skills/eval-answer/scripts`, so they run in place from a checkout, not from the
 pack. `manifests/publisher-local.json`'s groups are what the loop installs for the
-agents it spawns: the blind answerer, the agent under measurement, loads `analysis`, and the
-improver loads `eval-improve` plus `modeling`. Neither loads the `eval` group, which is what keeps
-the judge's rubric and the acceptance check away from the agents they score. The engine-side evaluation of `get_context` itself (fixed-term replay,
-contract probes) is deliberately **not** here: it is Credible's question about its hosted engine and
-lives in Credible's own repo. `credibledata/malloy-samples#23` is a set anyone can run the
-loop on.
+agents it spawns: the blind answerer, the agent under measurement, loads `analysis`, never the
+`eval` group, which is what keeps the judge's rubric and the acceptance check away from the agent
+they score. The engine-side evaluation of `get_context` itself (fixed-term replay, contract probes)
+is deliberately **not** here: it is Credible's question about its hosted engine and lives in
+Credible's own repo. `credibledata/malloy-samples#23` is a set anyone can run the loop on.
 
 These seven are Publisher's own and ship nowhere else: no Credible manifest lists
 one, and none is mirrored. `ms2data/agent-skills` does carry nine skills named

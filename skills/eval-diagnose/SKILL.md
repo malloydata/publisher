@@ -311,7 +311,7 @@ what sent the agent the wrong way, and quote it.
 
 | Code | When | Owner |
 |---|---|---|
-| `WRONG-DEFINITION` | the entity was found and used, and its definition or the data behind it is wrong (bad grain, wrong join key, inverted filter), or its doc makes a factual claim the data contradicts (a population statement, a grain claim) | model |
+| `WRONG-DEFINITION` | the entity was found and used, and its definition or the data behind it is wrong (bad grain, wrong join key, inverted filter), or its doc makes a factual claim the data contradicts (a population statement, a grain claim). `diagnose.py` also files one itself for each field that an agent checking a golden reported as wrong, with no probe, so its sufficiency is `unknown` | model |
 | `OVERFIT` | a kept edit fits only the question it was aimed at: a sibling question (same pattern, another family) fails at the final check, for example a `summer_sales_2025` view while "summer sales in 2024" stays wrong | model: replace the canned view with reusable pieces |
 
 A false doc is a wrong definition even when the field computes correctly. Probe

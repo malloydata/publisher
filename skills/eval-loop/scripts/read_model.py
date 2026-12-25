@@ -67,6 +67,7 @@ from boxes import diagnose_rules, score_rules, values  # noqa: E402
 
 import config  # noqa: E402
 import ledger  # noqa: E402
+import run_state  # noqa: E402
 
 INSTRUMENT = "model_reader"
 # The one item of a model reader's Finding stands for the model, not a question.
@@ -363,11 +364,9 @@ def runner(set_dir: pathlib.Path, publisher: str | None) -> Callable[[str], dict
 
 
 def open_workflow(record_dir: pathlib.Path) -> str | None:
-    """The workflow run open in this record folder: `workflow` in R's state.json. None when there is none."""
-    try:
-        return json.loads((pathlib.Path(record_dir) / "state.json").read_text()).get("workflow") or None
-    except (OSError, ValueError, AttributeError):
-        return None
+    """The workflow run open in this record folder: `workflow` in R's state.json. None when there is none.
+    A state that cannot be read is refused (run_state)."""
+    return run_state.read(record_dir).get("workflow") or None
 
 
 def read_in(record_dir: pathlib.Path, workflow: str | None) -> list[dict[str, Any]]:
@@ -491,6 +490,7 @@ def read(set_dir: pathlib.Path, record_dir: pathlib.Path, model: str = "opus", w
     """One reading: ask the agent, check its claims, store what holds and the note. Returns
     (the stored Findings, the refuted claims, what the call left). `eval.py optimize` calls this."""
     import tempfile
+    open_workflow(record_dir)  # refused before the agent is paid, not when its reading is stored
     reply, call = ask(set_dir, work or pathlib.Path(tempfile.mkdtemp(prefix="model-reader-")), model, record_dir)
     fs, refuted = store_reply(set_dir, record_dir, reply, publisher, call)
     return fs, refuted, call

@@ -41,9 +41,9 @@ verified golden of any kind, and one that holds a value, back to
 WHAT IT REFUSES
 
 A golden holding a VALUE that claims `verified` without saying what verified
-it. `verified` means two differently shaped derivations agreed through the
-truth package, and an import has performed neither, so an imported value is
-`provisional` however confident its author was. A `criteria` golden holds no
+it. `verified` means an agent that did not write the golden checked its value
+(eval-loop's confirm_golden.py), and an import has asked none, so an imported
+value is `provisional` however confident its author was. A `criteria` golden holds no
 value and is exempt: the author's clauses are the golden, and there is nothing to
 re-derive.
 
@@ -337,10 +337,9 @@ def check_case(case: dict[str, Any], where: str,
         # own golden. So the validator accepted exactly what the skill forbids,
         # and that was the only route out of the provisional deadlock.
         #
-        # `authored_query` and an absent value are both import-time claims. A
-        # re-derivation through the truth package is not, which is why
-        # verify_goldens' own markers pass: a mature set whose goldens were
-        # promoted must keep validating.
+        # `authored_query` and an absent value are both import-time claims.
+        # What verify_goldens.py --promote and R repair write is not: a set
+        # whose goldens were promoted must keep validating.
         if by in (None, "", "authored_query", "authored_number"):
             claim = (f"`verifiedBy: {by}`" if by else "no `verifiedBy`")
             findings.append(
@@ -348,8 +347,8 @@ def check_case(case: dict[str, Any], where: str,
                 f"with {claim}. Nothing an import can do makes a value "
                 "verified -- their own query agreeing proves the number came "
                 "from that query, not that the query is right. Fix: "
-                "`provisional`, then re-derive through the truth package and "
-                "promote (verify_goldens.py --promote)")
+                "`provisional`, then have an agent that did not write it "
+                "confirm it (verify_goldens.py --promote)")
 
     # The go-forward shape: who has the authority, the definitions and where
     # each comes from, the rubric in parts (golden_rules.shape_findings).

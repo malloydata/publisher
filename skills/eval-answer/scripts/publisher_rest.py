@@ -43,6 +43,14 @@ failing is a fact about the attempt, not a harness fault. Same request, same
 parse, different contract, so neither caller has to remember which exception to
 swallow.
 
+WHAT AN ANSWER MEANS
+
+A reader that decides something from a query (a golden's status, a route's
+state) asks `outcome(timed_query(...))` before it reads the rows. No rows, a
+refusal, a cut result and no reply are different facts, and `try_query` hands
+three of them back as an empty list. `rows_or_error` is `try_query` for such a
+reader: only a readable, whole result is rows.
+
 One raise crosses both: InsecureToken, from auth_headers, before any request is
 sent. A token that would travel in the clear is a setup fault, not a fact about
 an attempt, so the query functions (`try_query`, `timed_query`, `compiled_sql`
@@ -51,7 +59,6 @@ as `server_version`, answers None; either way the token is never sent.
 """
 from __future__ import annotations
 
-import datetime as dt
 import ipaddress
 import json
 import os
@@ -147,6 +154,11 @@ def rows_from_result(body: Any) -> list[dict[str, Any]]:
     The field names live in `schema.fields` and the values in `data`,
     positionally -- the envelope does not repeat the names per row.
     """
+    return _read_rows(body) or []
+
+
+def _read_rows(body: Any) -> list[dict[str, Any]] | None:
+    """rows_from_result, or None when the body holds no result this can read, which is not "no rows"."""
     result = body.get("result", body) if isinstance(body, dict) else body
     if isinstance(result, str):
         result = json.loads(result)
@@ -156,8 +168,8 @@ def rows_from_result(body: Any) -> list[dict[str, Any]]:
         data = result["data"]
         records = (data.get("array_value", []) if isinstance(data, dict)
                    else data)
-        return [uncell(rc, names) for rc in records]
-    return result if isinstance(result, list) else []
+        return [uncell(rc, names) for rc in records] if isinstance(records, list) else None
+    return result if isinstance(result, list) else None
 
 
 class RowCapped(ValueError):
@@ -329,14 +341,66 @@ def timed_query(base: str, environment: str, package: str, model: str,
         return out
     out["roundTripMs"] = round((time.perf_counter() - t0) * 1000, 1)
     try:
-        out["rows"] = rows_from_result(payload)
-    except (ValueError, TypeError) as exc:
+        rows = _read_rows(payload)
+        if rows is None:
+            out["error"] = f"unreadable result: the answer holds no rows and no error: {json.dumps(payload)[:200]}"
+        out["rows"] = rows or []
+    except (ValueError, TypeError, AttributeError) as exc:
         out["error"] = f"unreadable result: {exc}"[:300]
     if isinstance(payload, dict):
         for k in ("executionTimeMs", "servedFrom", "queryCostBytes", "path", "queryCorrelationId"):
             out[k] = payload.get(k)
     out["rowsCapped"] = row_cap(payload, out["rows"])
     return out
+
+
+# What one answer of timed_query is (outcome). Only ROWS, EMPTY and CUT ran.
+ROWS = "rows"                  # every row the query gives
+EMPTY = "no_rows"              # it ran and found nothing
+CUT = "cut"                    # the server's default row limit cut it: `rows` are the first ones
+DENIED = "denied"              # refused for access: this says nothing of the data or the query
+REFUSED = "refused"            # the query does not compile, or is not one the server takes
+NOT_FOUND = "not_found"        # the server has no such package, file or source
+ERROR = "error"                # no usable answer: a timeout, no connection, a server or database fault
+OTHER_SERVER = "other_server"  # it is not the model the caller asked about that answered (held_to)
+# Those that are no evidence, for or against: ask again, or say it is not known.
+UNKNOWN = (DENIED, ERROR, OTHER_SERVER)
+HTTP_ERROR = re.compile(r"HTTP (\d{3})\b")
+HTTP_OUTCOMES = {400: REFUSED, 422: REFUSED, 401: DENIED, 403: DENIED, 404: NOT_FOUND}
+
+
+def outcome(got: dict[str, Any]) -> str:
+    """Which of the outcomes above one answer of timed_query is. Any failure not known to be the query's own
+    is ERROR, so a status this does not name is never read as evidence."""
+    if got.get("otherServer"):
+        return OTHER_SERVER
+    if got.get("error"):
+        m = HTTP_ERROR.match(str(got["error"]))
+        return HTTP_OUTCOMES.get(got.get("httpStatus") or (int(m.group(1)) if m else 0), ERROR)
+    if got.get("rows") is None:
+        return ERROR
+    return CUT if got.get("rowsCapped") else ROWS if got["rows"] else EMPTY
+
+
+def held_to(got: dict[str, Any], asked: str, serves: str | None) -> dict[str, Any]:
+    """`got`, or an OTHER_SERVER answer with no rows when the server no longer serves the model the caller
+    asked about: another server took its port, or the model was loaded again from other files. `asked` and
+    `serves` are the package's `sourceContentSha` before and after the query (package_identity)."""
+    if asked == serves:
+        return got
+    now = f"serves model version {serves[:12]}" if serves else "does not say what it serves"
+    return {**got, "rows": [], "path": None, "otherServer": True,
+            "error": f"the server now {now}, and the query was for {asked[:12]}, so its answer was not read"}
+
+
+def rows_or_error(base: str, environment: str, package: str, model: str, malloy: str, timeout: int = 120,
+                  givens: dict[str, Any] | None = None,
+                  version: str | None = None) -> tuple[list[dict[str, Any]], str | None]:
+    """try_query for a reader that takes "no rows" as evidence: an answer it cannot read is an error too."""
+    got = timed_query(base, environment, package, model, malloy, timeout=timeout, givens=givens, version=version)
+    if outcome(got) == CUT:
+        return [], capped_said(got["rowsCapped"])
+    return got["rows"], got["error"]
 
 
 def compiled_sql(base: str, environment: str, package: str, model: str, malloy: str, timeout: int = 60,
@@ -429,6 +493,14 @@ def materialization_state(base: str, environment: str, package: str,
             ssb = st.get("storageServeBindings")
             if isinstance(ssb, list):
                 out["storageServeBindings"] = len(ssb)
+            if st.get("boundManifestDigest"):
+                out["boundManifestDigest"] = st["boundManifestDigest"]
+            bound = [i for i in (st.get("materializationSummary") or {}).get("items") or [] if i.get("state") == "bound"]
+            if bound:
+                # Each bound table with when it was built, so a table built again in place is told from the one before.
+                out["boundTables"] = {str(i.get("sourceID") or i.get("name")): [
+                    next((f.get("value") for f in i.get("facts") or [] if f.get("fact") == k), None)
+                    for k in ("table", "builtAt")] for i in bound}
             digest = st.get("materializationDigest")
             if isinstance(digest, dict) and digest.get("mode"):
                 # `simulated` on a server simulating materialization.
@@ -639,6 +711,30 @@ def model_paths(base: str, environment: str, package: str,
             f"{urllib.parse.quote(package)}/models")
     return [m["path"] for m in get_json(base, root + _model_query(version, hidden)) or []
             if isinstance(m, dict) and m.get("path")]
+
+
+def report_paths(base: str, environment: str, package: str, version: str | None = None) -> list[str] | None:
+    """The path of every report a Publisher serves for a package. A report with layout="linear" answers queries
+    at its own path, and model_paths leaves it out. None on a server without the route (HTTP 404, 405
+    or 501). Any other failure raises: it says nothing about which reports there are."""
+    try:
+        got = get_json(base, f"api/v0/environments/{urllib.parse.quote(environment)}/packages/"
+                             f"{urllib.parse.quote(package)}/reports{version_query(version)}")
+    except urllib.error.HTTPError as e:
+        if e.code in (404, 405, 501):
+            return None
+        raise
+    return [r["path"] for r in got or [] if isinstance(r, dict) and r.get("path")]
+
+
+def skill_sets(base: str, environment: str, package: str) -> dict[str, str] | None:
+    """Each skill set a Publisher serves of a package, with the hash of its files. None when it does not say."""
+    try:
+        return {x["name"]: str(x.get("digest")) for x in get_json(
+            base, f"api/v0/environments/{urllib.parse.quote(environment)}/packages/"
+                  f"{urllib.parse.quote(package)}/skill-sets") or []}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def package_models(base: str, environment: str, package: str,
@@ -881,9 +977,9 @@ def package_version(base: str, environment: str, package: str) -> dict[str, Any]
 
     `{"id", "latest", "contentHash", "archived"}`, read from `GET …/packages/{pkg}`
     (`versionId`, `latestVersion`) and `GET …/versions/{id}` (`contentHash`).
-    `{"id": None}` for a package with no published versions, which is every
-    package unless the server runs with `PUBLISHER_PACKAGE_VERSIONING=on` and
-    the package was published. `{}` when the server cannot be read.
+    `{"id": None}` for a package with no published versions: one a watched
+    environment mounts, or one registered without a location. `{}` when the
+    server cannot be read.
 
     `contentHash` covers every file in the version except `.git`, so it is the
     version's identity; `id` is the name a person uses for it.
@@ -1053,23 +1149,3 @@ def logs_rows(base: str, source: str, fields: list[str], where: str | None = Non
         if len(batch) < page:
             return out
         after = batch[-1]["event_id"]
-
-
-def utc_iso(value: Any) -> str | None:
-    """A stored time (`recorded_at`) as an ISO 8601 time in UTC, or None."""
-    if value in (None, ""):
-        return None
-    t = dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    t = t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
-    return t.astimezone(dt.timezone.utc).isoformat()
-
-
-def json_object(value: Any) -> dict[str, Any]:
-    """A stored `json` column as an object: the query route answers it as text."""
-    if isinstance(value, dict):
-        return value
-    try:
-        out = json.loads(value) if isinstance(value, str) else None
-    except ValueError:
-        return {}
-    return out if isinstance(out, dict) else {}
