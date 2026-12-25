@@ -39,7 +39,7 @@ The file is downloaded whole, then read in pieces. Only a `200` is the file, aft
 
 ## `rest_api`
 
-A pull lands every row the API gives for the range, or fails, except that `maximum_page` and `maximum_offset` cut it short, and except in the cases in the table below and the two under `keyset`. Neither maximum goes with a `cursor`: the next pull can start after rows it left out. A page holds at most 128 MiB decoded. A page or cursor the API repeats, and more than 1,000 empty pages in a row, fail it.
+A pull lands every row the API gives for the range, or fails, except that `maximum_page` and `maximum_offset` cut it short, and except in the cases in the table below and those under [Rows `keyset` can miss](#rows-keyset-can-miss). Neither maximum goes with a `cursor`: the next pull can start after rows it left out. A page holds at most 128 MiB decoded. A page or cursor the API repeats, and more than 1,000 empty pages in a row, fail it.
 
 **However a pull stops, it is held to the newest `total_path` and `has_more_path` the API sent.** That covers a short or empty page, a `204`, a `has_more_path` that reads false, and no next cursor or link. The pull fails `source-error` when `has_more_path` last read true, when the total is above the row or page it reached, and when the total is below the rows read. A page that leaves a value out does not clear it, and an empty page is not one reached, whatever `stop_after_empty_page` says.
 
@@ -61,29 +61,39 @@ Rows can still be missed where the API leaves out or gets wrong what would show 
 | `params` under `json_link` or `header_link` | the API's next link leaves one out, such as `state=all`. The link is followed as given, so each later page has the API's default for it |
 | `missing_is_empty` | the first page is an error body with no list, or a `204`: that reads as an empty range, and can empty a `replace` table. The row allowance (`contract.md`, Commit) refuses that only for a table of over 100 rows |
 
-**`offset` and `page_number` can miss a row that moves to a page already read while they page.** A `total_path` that falls during a pull fails it, and the next run is the retry; nothing else shows it. Under `page_number` the total counts pages, so it falls only when a whole page goes. A row added while they page can move another onto the next page, and that one lands twice: set `primary_key`, and one is kept. Use the API's own cursor if it has one. Else sort by what never changes, such as the created time or the id, and never by the time of the last update.
+**`offset` and `page_number` can miss a row that moves to a page already read while they page.** A `total_path` that falls during a pull fails it, and the next run is the retry; nothing else shows it. Under `page_number` the total counts pages, so it falls only when a whole page goes. A row added while they page can move another onto the next page, and that one lands twice: set `primary_key`, and one is kept. Use the API's own cursor if it has one. Else sort by what never changes, such as the created time or the id, and never by the time of the last update; for a list the API sorts by that time, use `keyset`.
 
 **`keyset` pages by the `cursor` column.** Use it for an API that sorts its list by that column, oldest first, and takes an inclusive start: `updated_since` with a sort by `updated_at`. Each page starts at the last row of the one before, rounded down to a unit of `cursor_format`, in the same `cursor_param` or `{incremental.start_value}` that holds the range's start. It needs `cursor`, `primary_key` and `paginator.limit`, which is 2 or more and whose parameter is `limit` unless `paginator.limit_param` or `paginator.limit_body_path` says otherwise.
 
-- Every request sends a start, since an API may answer one that has none with its newest rows only. With no boundary the first start is 1970-01-01, so rows dated before 1970, or at its first instant under `unix` and `unix_ms`, are left out, in either form, and an API that refuses so old a start fails the pull.
-- A short page does not end the pull. A page that brings nothing new does, once one more request, from the next unit, proves that no row follows; that request is left out where it can show nothing.
-- A row with no cursor value has no place in the list, and fails the pull `type-mismatch` if a page holds it. An API usually leaves such rows out once a start is sent, and nothing shows that. To land them on a first pull, use another paginator with `cursor_param`, which sends no start then, and no end bound.
-- A cursor that the API shows only to the minute does not suit `keyset`: use another paginator.
+- Every request sends a start, since an API may answer one that has none with its newest rows only. With no boundary the first start is 1970-01-01, in either form, and an API that refuses so old a start fails the pull.
+- A short page does not end the pull. A page that brings nothing new does, once one more request, from the next unit, proves that no row follows; that request is left out where it can show nothing. Under `date` and `unix_ms` it can bring back only rows already read, which proves nothing of later ones, so one more goes out, from the next day or whole second. Under `date` that start can be tomorrow.
+- A row with no cursor value has no place in the list, and fails the pull `type-mismatch` if a page holds it.
+- A cursor that the API shows only to the minute, or a `timestamp` it shows in its own zone, does not suit `keyset`: use another paginator.
 
 These fail the pull `source-error`:
 
 | The pull says | What to do |
 |---|---|
 | the list is not sorted by the cursor, oldest first | ask the API for that sort, in `params` or `json` |
-| the API ignores the start of the range | check where the start goes, and `cursor_format`. For a `date` cursor, use `cursor_format: date`: under another format this also fails an API whose days start later than UTC's |
-| a page holds no row of the page before | run again, since the row may have changed between the two requests. If it repeats, the API's start is exclusive, or its `date` starts later than UTC's, so use another paginator |
-| a unit holds at least a full page of rows | raise `paginator.limit` to the API's maximum, or use a finer `cursor_format`. `date`, or a `date` cursor in any format, makes a whole day one unit, so a day must hold fewer rows than `limit` |
+| the API ignores the start of the range | check where the start goes, and `cursor_format`. For a `date` cursor, use `cursor_format: date`: under `rfc3339` and `unix` this also fails an API whose days start later than UTC's. A cursor shown only to the minute, or a `timestamp` shown in a zone behind UTC, fails the same way: use another paginator |
+| a page holds no row of the page before | run again, since the row may have changed between the two requests. If it repeats, the API's start is exclusive, its `date` starts later than UTC's, or it shows a `timestamp` in a zone ahead of UTC, so use another paginator |
+| a second, millisecond or day holds at least a full page of rows | raise `paginator.limit` to the API's maximum, or use a finer `cursor_format`, or run again if rows arrived during the pull. `date`, or a `date` cursor in any format, makes a whole day one unit, so a day must hold fewer rows than `limit` |
 
-**Set `paginator.limit` to the API's documented maximum.** Two losses under `keyset` show nothing. Where the last page falls in one unit, the API caps it below `limit`, and nothing in the range follows that unit, the rows past the cap are missed. Where an API cuts pages by size, any page can be that one, not only the first. Under `date` and `unix_ms`, if the API ignores the start as well, so are the rows of later units; and under `date`, or a `date` cursor, rows of later days can be missed the same way where the API's days are not UTC's. An API that filters after it pages can hide a full page the same way.
+### Rows `keyset` can miss
+
+**Set `paginator.limit` to the API's documented maximum**, since most of these need an API that sends fewer rows than it was asked for. Nothing shows that these rows are missing:
+
+- Rows dated before 1970, or at its first instant under `unix` and `unix_ms`, on a pull with no boundary. Under any other paginator a start written as `{incremental.start_value}` leaves out the ones before 1970 too.
+- Rows with no cursor value, which an API usually leaves out once a start is sent. To land them on a first pull, use another paginator with `cursor_param`, which sends no start then, and no end bound.
+- Rows past the API's cap, where the last page falls in one unit, the API caps it below `limit`, and nothing in the range follows that unit. For an API that shows or compares whole seconds that unit is a second under `unix_ms` too. Where an API cuts pages by size, any page can be that one, not only the first.
+- With such a page under `date`, or for a `date` cursor, rows of the day after it too, where the API's days are not UTC's.
+- Rows of a full page that an API filters after it pages, where that page would be the last.
+
+### The cursor
 
 **A cursor from the last row.** For an API that takes the last row's id as its cursor and sends no next one, set `paginator.cursor_path="data[-1].id"` and `paginator.has_more_path`, since the last page has a last row too.
 
-**`cursor` is the time a row last changed.** Under a `created` cursor, a row edited after it landed is never read again. A row that first appears more than an hour after its cursor time is never read either: for such an API leave `cursor` out, and the table is replaced whole. The start is sent one unit of `cursor_format` early, since an API may give only what comes after it. Under `date`, and for a `date` cursor in any format, both bounds are also sent a day wider, since an API may read or show a day in its own zone, so an end can lie up to two days past the run's time. The child drops the rows outside the range. A pull with no boundary whose rows all lack a cursor value is `type-mismatch`.
+**`cursor` is the time a row last changed.** Under a `created` cursor, a row edited after it landed is never read again. A row that first appears more than an hour after its cursor time is never read either: for such an API leave `cursor` out, and the table is replaced whole. The start is sent one unit of `cursor_format` early, since an API may give only what comes after it. Under `date`, and for a `date` or `timestamp` cursor in any format, both bounds are also sent a day wider, since an API may read a day, or show a day or a time with no offset, in its own zone, so an end can lie up to two days past the run's time. The child drops the rows outside the range. An API that refuses an end in the future passes the first pull, which sends no `cursor_end_param` for its last range, and fails the next: leave `cursor_end_param` out. A pull with no boundary whose rows all lack a cursor value is `type-mismatch`.
 
 Appendix L says how to choose `data_selector`, the paginator and the cursor.
 

@@ -20,10 +20,11 @@
     secrets:  the fields of a bearer, api_key, http_basic or oauth2_client_credentials credential; only the session reads them
 
 A start is sent one unit of `cursor_format` early, since an API may give only what comes after it. Under `date`, and for
-a `date` cursor in any format, both bounds are sent a day wider too, since an API may read or show a day in its own
-zone. The bounds may also stand in a string of `params`, `headers` or `json` as `{incremental.start_value}` and
-`{incremental.end_value}`. The module fills them in and gives dlt no `incremental`, whose comparison of a row's value as
-text drops rows; the child drops the rows outside a range itself. Every other brace is sent as written.
+a `date` or `timestamp` cursor in any format, both bounds are sent a day wider too, since an API may read a day, or show
+a day or a time with no offset, in its own zone. The bounds may also stand in a string of `params`, `headers` or `json`
+as `{incremental.start_value}` and `{incremental.end_value}`. The module fills them in and gives dlt no `incremental`,
+whose comparison of a row's value as text drops rows; the child drops the rows outside a range itself. Every other brace
+is sent as written.
 
 A pull lands every row the API gives for the range or fails: each row is an object that holds a declared column, and a
 paginator that would loop, or read more than EMPTY_PAGES_MAX pages in a row with no rows, fails it. However it stops, a
@@ -40,12 +41,7 @@ Under `offset`, set `limit` to the API's documented maximum and give `total_path
 `limit`, before any full one, fails if either says there is more, or if the next page with rows is under it too. Else
 nothing shows the rows it lacks.
 `keyset` pages a list sorted by the `cursor`, from the last row read. Every request it makes sends a start, 1970-01-01
-with no boundary, so rows dated before that, or at its first instant under `unix` and `unix_ms`, are left out, and an
-API may leave out rows with no cursor value. Set its `limit` to the API's maximum too: where the last page falls in one
-unit of `cursor_format` (a day for a `date` cursor), the API caps it below `limit`, and nothing in the range follows
-that unit, nothing shows the rows past the cap. Where an API cuts pages by size, any page can be that one. Under `date`
-and `unix_ms` it holds for later units too if the API ignores the start, and for later days, under `date` or for a
-`date` cursor, if its days are not UTC's.
+with no boundary. Set its `limit` to the API's maximum too: a last page that the API caps below `limit` can hide rows.
 """
 
 from __future__ import annotations
@@ -155,20 +151,23 @@ class KeysetPaginator(BasePaginator):
         self._last: set[tuple[int, str]] | None = None  # the rows of the last page
         self._size = self._largest = 0  # the rows in the last page, and in the largest
         self._capped = False  # new rows followed a page under `limit`, so the API's own cap is lower
-        self._probing = False  # the page asked for starts one unit past the last row
+        self._probes = 0  # the requests sent past the last page, to prove it whole
+        self._stop = 0  # the start of that last page
 
-    def bind(self, request: dlt_sync_support.PullRequest, paths: Mapping[str, Any], forms: set[str]) -> None:
+    def bind(self, request: dlt_sync_support.PullRequest, paths: Mapping[str, Any]) -> None:
         """Gives it the range and how to read a row and write a start, as functions, which dlt's deep copy of a paginator leaves as they are."""
         self._cursor = cursor = request.settings["cursor"]
         kind, cursor_format = request.columns[cursor], _cursor_format(request)
         self._unit, self._end = UNITS["date" if kind == "date" else cursor_format] // MICROSECOND, _micros(request.window[1])
-        self._finer = "" if kind == "date" else "use a finer cursor_format if the API accepts one, "
+        # An API that takes milliseconds may still compare or show whole seconds.
+        self._whole = max(self._unit, UNITS["unix"] // MICROSECOND)
+        self._finer = "" if kind == "date" or cursor_format == "unix_ms" else "use a finer cursor_format if the API accepts one, "
         # An API may start a day in another time zone, or filter on milliseconds and show whole seconds.
         self._slack = self._unit if cursor_format in ("date", "unix_ms") else 0
         read = dict.fromkeys([cursor, *request.settings["primary_key"]], "")
 
         def row_of(row: Any) -> tuple[int, str]:
-            cut = _columns(row, read, paths, False, forms)
+            cut = _columns(row, read, paths, False, set())
             value = dlt_sync_support.convert_value(cut.get(cursor), kind, True, cursor)
             if value is None:
                 raise Refusal(f"a row has no value for the cursor {cursor}, so its place in the list is not known", "use a cursor that every row has, or another paginator", "type-mismatch")
@@ -203,12 +202,15 @@ class KeysetPaginator(BasePaginator):
         if rows and rows[0][0] < self._sent - self._slack:
             raise Refusal(f"the API ignores the start of the range: a page asked for from {self._text(self._sent)} holds older rows", "check where the start goes and cursor_format against what the API takes, or use another paginator")
         new = set(rows) - (self._last or set())
-        if self._probing:
+        if self._probes:
             if any(at < self._end for at, _ in new):
-                raise self._full(self._sent - self._unit)
+                raise self._full(self._stop, self._unit if self._probes == 1 else self._whole)
             if data:
                 data.clear()  # dlt hands this list on, and the page was asked for only to prove the last one whole
-            self._has_next_page = False
+            # Rows already read may fill the page, and prove nothing of a later second or day: ask once more, from past theirs.
+            later = -(-self._sent // self._whole) * self._whole
+            self._has_next_page = bool(self._probes == 1 and rows and not new and later < self._end)
+            self._probes, self._sent = 2, (self._sent // self._whole + 1) * self._whole
             return
         overlaps = self._last is None or len(new) < len(set(rows))
         if data and self._last:
@@ -219,7 +221,7 @@ class KeysetPaginator(BasePaginator):
         full = start <= self._sent and self._size >= (self._largest if self._capped else self.limit)
         if not overlaps:
             if full:  # an API with no stable order inside a unit gives other rows of it each time
-                raise self._full(self._sent)
+                raise self._full(self._sent, self._unit)
             raise Refusal(
                 "a page holds no row of the page before, though it starts at that page's last row: the row changed between the two requests, or the API leaves out the rows at the start",
                 "run again; if it repeats, the API's start is exclusive, so use another paginator",
@@ -232,17 +234,17 @@ class KeysetPaginator(BasePaginator):
             return
         # The same start again would bring the same page, so either it is all there is or its unit holds more than a page.
         if full:
-            raise self._full(self._sent)
-        self._probing = self._sent + self._unit < self._end
-        if self._probing:
-            self._sent += self._unit
-        else:
-            self._has_next_page = False
+            raise self._full(self._sent, self._unit)
+        self._stop = self._sent
+        self._sent += self._unit
+        self._has_next_page = self._sent < self._end
+        self._probes = 1
 
-    def _full(self, start: int) -> Exception:
+    def _full(self, start: int, unit: int) -> Exception:
+        name = next(name for name, width in (("day", "date"), ("second", "unix"), ("millisecond", "unix_ms")) if UNITS[width] // MICROSECOND == unit)
         return Refusal(
-            f"{self._text(start)} holds at least {self._size} rows, a full page, so rows may be missing",
-            f"raise paginator.limit to the API's maximum, {self._finer}or use another paginator",
+            f"the {name} from {self._text(start // unit * unit)} holds at least {self._size} rows, a full page, so rows may be missing",
+            f"raise paginator.limit to the API's maximum, {self._finer}run again if rows arrived during the pull, or use another paginator",
         )
 
 
@@ -396,7 +398,7 @@ def pull(request: dlt_sync_support.PullRequest) -> Iterator[Any]:
     paths = {column: _jsonpath(path, f"columns.{column}") for column, path in columns.items()}
     pager = _paginator(paginator)
     if isinstance(pager, KeysetPaginator):
-        pager.bind(request, paths, credential.forms)
+        pager.bind(request, paths)
     selector = _jsonpath(settings.get("data_selector", "$"), "data_selector")
     endpoint = {
         "path": f"{settings['base_url'].rstrip('/')}/{settings['path'].lstrip('/')}",
@@ -447,8 +449,8 @@ def _bounds(request: dlt_sync_support.PullRequest, params: dict[str, Any], start
         return {}, {}
     kind, cursor_format = request.columns[settings["cursor"]], _cursor_format(request)
     low, high = request.window
-    # An API may read a date it is sent, or show a row's, in its own zone; the child drops what falls outside.
-    margin = timedelta(days=1 if "date" in (cursor_format, kind) else 0)
+    # An API may read a date it is sent, or show a row's date or a time with no offset, in its own zone; the child drops what falls outside.
+    margin = timedelta(days=1 if cursor_format == "date" or kind in ("date", "timestamp") else 0)
     # An API may send only what comes after its start, which would lose the rows on it for good.
     early = -margin - UNITS[cursor_format]
     if start_at is not None:

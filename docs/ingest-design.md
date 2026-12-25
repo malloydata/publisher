@@ -715,8 +715,8 @@ in `withheldFields` by reading their values, so a secret under a key this releas
    L](#appendix-l-the-rest_api-source)).
 3. Bounds are RFC 3339 UTC in whole seconds, or integer unix seconds, by the cursor's type; `cursor_format` changes only
    what a `rest_api` request sends. It sends the start one unit of that format early, since an API may give only what
-   comes after its start, and both bounds a day wider under `date` or for a `date` cursor ([Appendix
-   L](#appendix-l-the-rest_api-source)).
+   comes after its start, and both bounds a day wider under `date` or for a `date` or `timestamp` cursor
+   ([Appendix L](#appendix-l-the-rest_api-source)).
 4. With no boundary, a pull of a `number` cursor whose source returned rows, every one of them more than a year after
    `asOf`, fails `type-mismatch`: the cursor is not in unix seconds, and the pull would otherwise commit an empty table
    as built. Any other pull whose rows are all past `asOf` commits what it kept, and the next run picks them up.
@@ -964,7 +964,7 @@ source: issues is lake.virtual('tracker.issues')::IssueT
 | `primary_key` | a column or a list. With `cursor` it is the merge key; alone it keys the replace |
 | `cursor` | the column whose bounds the request carries; it means merge, and needs `primary_key`. A `number` cursor is whole unix seconds. Take the time a row last changed: under a `created` cursor, a row edited after it landed is never read again. A row that first appears more than an hour after its cursor time is never read either: for such an API leave `cursor` out, and the table is replaced whole |
 | `cursor_param`, `cursor_end_param` | the parameters the bounds go in. Or the bounds are written in the request, below. A `cursor` needs `cursor_param` or a start placeholder: an end alone is refused |
-| `cursor_format` | how a bound is sent: `rfc3339`, `date`, `unix` or `unix_ms`. The default follows the cursor's type. A `timestamp` cursor's `rfc3339` bound is sent with no offset, although strict RFC 3339 has one; an API that wants one there takes `{incremental.start_value}Z` in `params`. The start is sent one unit early, a day for `date`, a second for `rfc3339` and `unix` and a millisecond for `unix_ms`, since an API may give only what comes after it. A coarser format widens the range outward. `date`, and a `date` cursor in any format, sends each bound one more day wider, since the API may read or show a day in its own zone, so an end can lie up to two days past `asOf`. The child drops the rows outside the range. The format changes nothing about how a row's own value is read |
+| `cursor_format` | how a bound is sent: `rfc3339`, `date`, `unix` or `unix_ms`. The default follows the cursor's type. A `timestamp` cursor's `rfc3339` bound is sent with no offset, although strict RFC 3339 has one; an API that wants one there takes `{incremental.start_value}Z` in `params`. The start is sent one unit early, a day for `date`, a second for `rfc3339` and `unix` and a millisecond for `unix_ms`, since an API may give only what comes after it. A coarser format widens the range outward. `date`, and a `date` or `timestamp` cursor in any format, sends each bound one more day wider, since the API may read a day, or show a day or a time with no offset, in its own zone, so an end can lie up to two days past `asOf`. The child drops the rows outside the range. The format changes nothing about how a row's own value is read |
 | `paginator` | required: `single_page`, `page_number`, `offset`, `keyset`, `cursor`, `header_cursor`, `header_link` or `json_link`, with dlt's options as children; `keyset`, below, is Publisher's own. The manifest states every default and when it applies, and the module passes each one, so a dlt upgrade moves none. They are dlt's, but for `total_path`, which has none, since an API that sends no total would fail its first page, and for what an API must be asked: `base_page` (`page_number`), the first page's number, `limit` (`offset` and `keyset`), `cursor_path` (`cursor`) and `next_url_path` (`json_link`) are required, since a wrong one can read the first page and pass. `cursor_param` has a default only when `cursor_body_path` is not set. `total_path` counts rows under `offset`, and pages under `page_number`; for an API that counts one page too many, leave it out. `total_path`, `has_more_path`, `cursor_path` and `next_url_path` are paths as a `columns` one is. A `*_body_path` is keys of letters, digits, `_`, `@` and `-` joined by dots, such as `page.after`: dlt splits it on the dots to write the body |
 | `credential` | names the environment credential, which holds how its secret is sent ([§7](#7-execution-and-security)). `auth` is `pipeline-unknown-key` |
 
@@ -1029,8 +1029,9 @@ included, and so does a page that leaves it out or sends `null`, unless it is an
 rows it does not send, leave `total_path` out. One that is not exact ends the pull where it says and can't be told from
 the end: one the API caps, one that counts this page's rows, or a `page_number` total that is the last page's number
 counted from 0.
-`skills/dlt-sync/references/builtin-sources.md` lists, by setting, each way a pull can still miss rows with nothing to
-show it, and the paging table test (`dlt_paging_test.py`) holds that list to what the module does.
+`skills/dlt-sync/references/builtin-sources.md` lists, by setting and then for `keyset`, each way a pull can still
+miss rows with nothing to show it. The paging table test (`dlt_paging_test.py`) holds the settings' list to what the
+module does, and `KeysetContractTests` (`dlt_child_sources_test.py`) tests `keyset`.
 
 **`offset` and `page_number` can miss a row that moves.** They count from the front, so when a row already read is
 deleted, or sorts later than it did, each row after it moves up one, and one of them moves to a page already read. A
@@ -1049,10 +1050,9 @@ start. It needs `cursor`, `primary_key`, `paginator.limit` (at least 2, since on
 in `limit_param` or `limit_body_path`, as under `offset`) and a start, in `cursor_param` or a
 `{incremental.start_value}` placeholder; each page refills that same bound. Every request sends one. With no boundary
 the first is 1970-01-01 in either form, since an API may answer a request that has none with its newest rows only. Under
-`unix` and `unix_ms` a first start of 0 is sent as 1, since an API may read 0 as none. So rows dated before 1970, or at
-its first instant under `unix` and `unix_ms`, are left out. Each range is its own keyset, and sends its end on every
-request where the API takes one. Cursors are converted to their declared type, and then, for each page as the API sent
-it:
+`unix` and `unix_ms` a first start of 0 is sent as 1, since an API may read 0 as none. Each range is its own keyset,
+and sends its end on every request where the API takes one. Cursors are converted to their declared type, and then, for
+each page as the API sent it:
 
 1. A cursor lower than the one before it fails: the list is not ascending.
 2. A row before the start sent fails: the API ignored the start. Under `date` and `unix_ms` it fails only when it is more
@@ -1068,22 +1068,21 @@ it:
 6. Otherwise the same request would bring the same page. A full page fails, because its unit may hold more rows than a
    page. Full is `limit` rows or, once new rows have followed a page under `limit`, the largest page seen.
 7. A short page may still be one the API cut. Unless the next unit is at or past the range's end, one more request goes
-   out from the next unit. A new row before the range's end means that the page was full, and fails as in 6; anything
-   else ends the range. These rows are never staged, and rule 3 does not hold them.
+   out from the next unit. A new row before the range's end means that the page was full, and fails as in 6.
+8. Within the slack in 2 that request can bring back only rows already read, from an API that shows or compares whole
+   seconds, shows its days in a zone behind UTC, or ignores the start. They prove nothing of later rows, so one more
+   request goes out, from the next whole second (the next day under `date`), unless no later second or day is left in
+   the range. Rule 2 then fails an ignored start, and a new row before the range's end fails as in 6.
+9. Anything else ends the range. The rows of 7 and 8 are never staged, and rule 3 does not hold them.
 
-So a short page never ends a range by itself, and a range takes at most one request more than its pages. All four
-failures are `source-error`, and each message says what to change. A row with no cursor value has no place in the list,
-and is `type-mismatch` where a page holds one. An API usually leaves such rows out once a start is sent, as it is on
-every request here, and nothing shows that. Another paginator with `cursor_param` and no end bound sends no start on a
-first pull, and lands them. Under `date` a day with `limit` rows or more fails, and so does an API whose day starts
-later than UTC's. A cursor that the API shows only to the minute does not suit `keyset`.
+So a short page never ends a range by itself. A range takes at most three requests more than the pages that bring new
+rows: one from the last row, and those of 7 and 8. All four failures are `source-error`, and each message says what to
+change. A row with no cursor value has no place in the list, and is `type-mismatch` where a page holds one. Under `date`
+a day with `limit` rows or more fails, and so does an API whose day starts later than UTC's. A cursor that the API shows
+only to the minute, or a `timestamp` it shows in its own zone, does not suit `keyset`.
 
-Two losses show nothing, so set `limit` to the API's documented maximum. Where the last page falls in one unit, the API
-caps it below `limit`, and nothing in the range follows that unit, the rows past the cap are missed. Where an API
-cuts pages by size, any page can be that one, not only the first. Under `date` and `unix_ms`, if the API ignores the
-start as well, so are the rows of later units, since the slack in 2 hides it. Under `date`, or a `date` cursor, rows of
-later days can be missed the same way where the API's days are not UTC's. An API that filters after it pages can hide a
-full page the same way.
+Set `limit` to the API's documented maximum. `skills/dlt-sync/references/builtin-sources.md`, "Rows `keyset` can miss",
+is the list of what `keyset` can still miss with nothing to show it.
 
 **Under `offset`,** a first `offset` of 1 means that the API counts from 1, and a larger one skips rows, so it does not
 go with a `cursor`. An API that counts from 1 and reads 0 as 1, as SCIM does, needs `offset: 1`: from 0, each later page
@@ -1148,9 +1147,9 @@ What guards a sync's schema today is rekeyed to the owner, not deleted: `refuseS
 Pending the maintainer's sign-off, in one list:
 
 - **The tag:** `dlt=` as a source name; `stream`; `credential`; the reserved `refresh`, `tests` and `cadence`;
-  `rest_api`'s `cursor`, `cursor_param`, `cursor_end_param`, `cursor_format`, `columns` and `missing_is_empty`, the rest
-  being dlt's; the stream names `file` (`url`) and `rows` (`rest_api`), which the digest holds; `url`'s optional
-  `format` and its `params`.
+  `rest_api`'s `cursor`, `cursor_param`, `cursor_end_param`, `cursor_format`, `columns` and `missing_is_empty`, and its
+  paginator `keyset`, the rest being dlt's; the stream names `file` (`url`) and `rows` (`rest_api`), which the digest
+  holds; `url`'s optional `format` and its `params`.
 - **The environment and the store:** `credentials` (`name`, `hosts`, `methods`, `auth` and its fields, `secrets` and its
   keys); the schema-ownership table; the code of a refused credential write and its `details {credential, field}`.
 - **The commands:** `malloy-publisher dlt sources` and `malloy-publisher dlt preview`, with `preview`'s `--rows` and

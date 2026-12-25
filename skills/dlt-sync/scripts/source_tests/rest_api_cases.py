@@ -930,7 +930,9 @@ class RestApiTests(Support):
         "cursor_format, column, window, start, end",
         [
             (None, "timestamptz", (LOW, HIGH), "2000-01-01T12:29:59Z", "2000-02-01T06:00:00Z"),
-            (None, "timestamp", (LOW, HIGH), "2000-01-01T12:29:59", "2000-02-01T06:00:00"),
+            (None, "timestamp", (LOW, HIGH), "1999-12-31T12:29:59", "2000-02-02T06:00:00"),
+            ("unix", "timestamp", (LOW, HIGH), 946643399, 949471200),
+            ("unix_ms", "timestamp", (LOW, HIGH), 946643399999, 949471200000),
             (None, "date", (date(2000, 1, 1), date(2000, 2, 2)), "1999-12-30", "2000-02-03"),
             (None, "number", (946729800, 949384800), 946729799, 949384800),
             ("date", "timestamptz", (LOW, HIGH), "1999-12-30", "2000-02-03"),
@@ -979,7 +981,7 @@ class RestApiTests(Support):
         mock = self.pages(page([]))
         settings = self.settings(mock, cursor="at", params={"filter": f"{START}Z..{END}Z"})
         self.pull(settings, columns={"at": "timestamp"}, window=(LOW, HIGH))
-        self.assertEqual(query_of(mock.lines[0]), {"filter": "2000-01-01T12:29:59Z..2000-02-01T06:00:00Z"})
+        self.assertEqual(query_of(mock.lines[0]), {"filter": "1999-12-31T12:29:59Z..2000-02-02T06:00:00Z"})
 
     # --- the plan
 
