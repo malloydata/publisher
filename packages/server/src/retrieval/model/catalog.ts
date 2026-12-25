@@ -20,6 +20,7 @@
  * themselves; here it is one source with three model paths.
  */
 
+import { inPackageFolder } from "../../service/core/compile_root";
 import { mkSourceID, parseSourceID } from "../../service/core/source_identity";
 import { isSourceDef, type ModelDef } from "@malloydata/malloy";
 import {
@@ -175,7 +176,10 @@ export interface CatalogSource {
     * columns, and every note except a gate (`#(access_filter)`,
     * `#(authorize)`) left out. A doc edit leaves it unchanged; a change to a table, a `where:`, a
     * join, a dimension or a gate changes it. The value index reuses a stored
-    * read only while it matches. Undefined when the model has no compiled
+    * read only while it matches. It names each source by its file in the
+    * version's own folder, because the rows of a data file in the package are
+    * the version's too: two versions with one definition share no read.
+    * Undefined when the model has no compiled
     * definition for the source.
     */
    readDefinition?: string;
@@ -291,6 +295,8 @@ interface CatalogInput {
     */
    denyAllSources?: ReadonlySet<string>;
    models: readonly CatalogModel[];
+   /** The folder the package is served from (see {@link CatalogSource.readDefinition}). */
+   packagePath?: string;
    /**
     * PROVISIONAL (`retrieval.fcj.unservedCopies`, 3 by default there), 0
     * when absent from this input. Above 0, a
@@ -976,7 +982,11 @@ export function buildCatalog(input: CatalogInput): Catalog {
          indexed: false,
          entities: [e],
       };
-      const readDefinition = readDefinitionOf(model?.modelDef, e.name);
+      const readDefinition = readDefinitionOf(
+         model?.modelDef,
+         e.name,
+         input.packagePath,
+      );
       const readGivens = readGivensOf(model?.modelDef, e.name);
       const hasAuthorize =
          input.authorizedByContext?.has(
@@ -1275,6 +1285,7 @@ export async function catalogInputOf(
 ): Promise<CatalogInput> {
    const pkg = pkgIndex.pkg as unknown as {
       listModels: () => Promise<Array<{ path?: string }>>;
+      getPackagePath?: () => string;
       getModel: (path: string) =>
          | {
               getModelDef?: () => ModelDef | undefined;
@@ -1289,6 +1300,7 @@ export async function catalogInputOf(
            }
          | undefined;
    };
+   const packagePath = pkg.getPackagePath?.();
    const listed = await pkg.listModels();
    const models: CatalogModel[] = [];
    // Every deny-all source, exported or not. `pkgIndex.droppedSources` lists
@@ -1354,6 +1366,7 @@ export async function catalogInputOf(
       authorizedByContext,
       denyAllSources,
       models,
+      ...(packagePath ? { packagePath } : {}),
    };
 }
 
@@ -1402,6 +1415,7 @@ const QUERY_SOURCE_NAME = /QuerySource-[0-9a-f-]{36}/g;
 export function readDefinitionOf(
    modelDef: ModelDef | undefined,
    name: string,
+   packagePath?: string,
 ): string | undefined {
    const compiled = compiledSource(modelDef, name);
    if (!compiled) return undefined;
@@ -1424,7 +1438,7 @@ export function readDefinitionOf(
       },
    );
    // Its own JSON, kept: a stored value read's key, its replacer scrubbing what moves on every compile.
-   return sha256Hex(text);
+   return sha256Hex(packagePath ? inPackageFolder(text, packagePath) : text);
 }
 
 const SCALAR_GIVEN_TYPES = new Set([
