@@ -120,8 +120,10 @@ export function duckDBOldSqlUses(
       if (mayUseDuckDBOldForm(sql)) add("source", sql, oneSpace(sql));
    }
    for (const { fragments } of inventory.expressions) {
-      if (fragments.some(mayUseDuckDBOldForm)) {
-         add("expression", fragments.join(" NULL "), expressionKey(fragments));
+      // Joined: `${a} in ${l} || …` holds its form in no one fragment.
+      const sql = fragments.join(" NULL ");
+      if (mayUseDuckDBOldForm(sql)) {
+         add("expression", sql, expressionKey(fragments));
       }
    }
    if (compiled.length === 0) return NONE;

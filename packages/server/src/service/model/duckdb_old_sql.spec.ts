@@ -160,8 +160,11 @@ run: duckdb.sql("select t.* similar to 'x' from (select 1 as x) t") -> { select:
 """) extend {
   dimension: d is sql_boolean("\${x} = \${j} ->> 'k'")
   dimension: e is sql_boolean("1 == 1 in (true)")
+}
+source: t is duckdb.sql("select 1 as a, [1] as l, [2] as m") extend {
+  dimension: f is sql_boolean("\${a} in \${l} || \${m}")
 }`,
-         ["4:28 = … ->>", "6:44 = … ->>", "7:39 == … IN"],
+         ["4:28 = … ->>", "6:44 = … ->>", "7:39 == … IN", "10:45 IN … ||"],
       ],
    ])("%s", async (_name, body, expected) => {
       expect(await usesIn(body)).toEqual(expected);

@@ -64,6 +64,7 @@ describe("the operators DuckDB 2 changed", () => {
       ["regexp_matches('abc', 'b')", true, []],
       ["regexp_full_match('abc', 'b')", false, []],
       // No such operator in either.
+      [`'abc' "~" ANY (['b'])`, "error", []],
       ["5 @~ 3", "error", []],
       ["5 &~ 3", "error", []],
       ["'a' ~= 'a'", "error", []],
