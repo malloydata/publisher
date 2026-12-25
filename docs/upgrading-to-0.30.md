@@ -23,24 +23,75 @@ the full note for each change. A row marked "(additive)" is not a breaking chang
 
 Each has a row below that says what to do.
 
+**Search for these five before you upgrade.** They come with no refusal and no warning. All are on DuckDB
+sources, and each can let more rows through a filter or an access rule, so search your models, saved
+queries and reports for them first. `--check` does not find them:
+
+- **`round(x, n)` of a floating-point number** rounds the number as it is stored, so 4.55 to one place is
+  4.5, not 4.6. Search for `round(` with a second argument. `round_even(x, n)` changes too. Write
+  `round(x::"DECIMAL(18,6)", 1)` in Malloy or `round(x::DECIMAL(18,6), 1)` in SQL
+  ([below](#1-package-authors-models)).
+- **`substr(s, start, length)` with a negative start,** on a text shorter than `start` goes back, gives a
+  shorter text or an empty one. Search for `substr(` with a negative second argument. Write
+  `substr(s, greatest(-5, -length(s)), 3)` ([below](#1-package-authors-models)).
+- **A time with a zone, cast to text and compared with a text that is not a full time,** such as
+  `tz::string > '2024-03'`, now matches rows, where it matched none. In hand-written SQL,
+  `NOT (tz::varchar = 'x')`, `<>`, `NOT LIKE 'x'` and `IS DISTINCT FROM 'x'` can keep more rows too. Search
+  for `::string` and `::varchar` on such a time. Compare the time itself: `tz >= @2024-03-01 00:00:00[UTC]`
+  ([below](#1-package-authors-models)).
+- **SQL that filters on a file's time with a zone, or makes a text of it, and does not return the time,** in a
+  `.sql()` source, or in a view or a macro that `setupSQL` makes. This is so for a JSON file, and for a CSV
+  file whose times have a zone and no seconds, such as `2024-01-02 03:04+00`. The server cannot see that the
+  time changed, so a version published before the upgrade is not refused and can answer with other text or
+  other rows. Search your DuckDB SQL and each `setupSQL` for such a file and a `WHERE` on its time, or a
+  `::VARCHAR` of it. For JSON, read the time as in [this `.sql()`](#filters-over-a-json-files-times-with-a-zone).
+  For CSV, write `read_csv('x.csv', types = {'seen': 'VARCHAR'})` ([examples](#sql-that-filters-inside-itself)).
+- **`a NOT IN l` or `NOT list_contains(l, a)` on a list column,** in hand-written SQL, now keeps a row where
+  `a` is null and the list is empty. So does `list_contains!boolean(l, a) = false` in a model. Search for
+  `NOT IN` followed by a column name, and for `list_contains`, `list_has`, `array_contains`, `array_has` and
+  `contains`. In SQL, write `a IS NOT NULL AND a NOT IN l` ([below](#1-package-authors-models)).
+
+**Look for one more with `--check` of 0.30.0: hand-written SQL that DuckDB 2.0.1 reads in another order,** such as
+`s = js ->> 'k'` with no brackets. A filter with it can let more rows through, with no error, but the package gets
+a `duckdb-operator-order` warning. For a version published before the upgrade, only
+`GET …/packages/{packageName}` shows it. Write `s = (js ->> 'k')` ([below](#1-package-authors-models)).
+
+A Parquet file's times in nanoseconds, and some functions in hand-written SQL, change with no warning too:
+see the list below.
+
 Package authors:
 
-- DuckDB 2.0.1 runs hand-written DuckDB SQL differently: `~`, `x -> x + 1`, division by zero with `//`,
-  `%`, `mod()` and `divide()`, untyped `NULL`, unnamed row values, and a Catalog Error inside a
-  transaction.
-- A DuckDB `.sql()` source with an unaliased expression, such as `trim(name)` or `cast(d as date)`, can
-  be refused in a version published before the upgrade, because DuckDB 2.0.1 names the column another way.
+- DuckDB 2.0.1 runs hand-written DuckDB SQL differently: untyped `NULL`, unnamed row values, and a Catalog Error
+  inside a transaction.
+- Hand-written DuckDB SQL such as `s = js ->> 'k'` or `a == b IN (c)`, with no brackets, is read in another
+  order and can give another answer, with a warning and no error. Write the brackets.
+- `SELECT * ~ 'x'` and `* SIMILAR TO 'x'` in hand-written DuckDB SQL pick only the columns whose whole name
+  matches. A model that uses a missing column does not load. Write `COLUMNS('x')`.
+- On a MotherDuck connection, `~` and `!~` in hand-written SQL can be refused, and a division by zero or a
+  lambda `x -> x + 1` can fail, if MotherDuck refuses the settings that keep them as they were.
+- DuckDB 2.0.1 gives another name to some expressions with no alias, such as `trim(name)` or
+  `cast(d as date)`. A version published before the upgrade can refuse that source, a model that uses the old
+  name does not load, and a client can find a column renamed. Add an alias before the upgrade.
 - A DuckDB source with a column that DuckDB 2.0.1 reads as another type, such as `x'00'`, `row(1, 2)`, a
   42-digit integer literal or a JSON file's time with a zone, is refused in a version published before the
-  upgrade. Check filters and access rules over such a time before you publish again.
-- DuckDB 2.0.1 keeps the digits past the microsecond of a nanosecond UTC timestamp or time in a Parquet
-  file, so a filter or an access rule over one can let more rows through.
-- Malloy's own `%` on a DuckDB source fails when the right side is zero. It gave null.
+  upgrade. Check filters and access rules over such a time before you publish again, or before you upgrade if
+  `refuseOnDrift` is off or you use watch mode.
+- A nanosecond UTC timestamp or time in a Parquet file keeps its digits past the microsecond. Its source
+  still answers, but a filter or an access rule over such a column can let more rows through.
+- In hand-written DuckDB SQL, `levenshtein()`, `damerau_levenshtein()`, `editdist3()`, `jaccard()`,
+  `epoch_ms()`, `string_split()`, `list_zip()` and some others can give another answer.
 - Raw SQL on a DuckDB, DuckLake or MotherDuck connection can no longer call an attached database's own
   functions, such as `bigquery_query`. 0.29.6 refuses them too.
 - `enable_peg_parser` and `disable_peg_parser` do not exist in DuckDB 2.0.1. 0.29.6 refuses them too.
+- Raw SQL on a DuckDB, DuckLake or MotherDuck connection can no longer call a function whose name starts
+  with `s3_`, `s3tables_`, `aws_`, `__aws__` or `cloudformation_`, your own macros included, or hold
+  [some new DuckDB function names](#duckdb-function-names-raw-sql-may-not-use).
 - A `#(materialize)` source whose target schema does not exist, or whose BigQuery datasets are in two
   locations, is no longer refused at each load: the publish warns, and the build fails.
+- A stored source with a parameter that has a default answers from its table only at that default. A query with
+  another argument is answered live, or 409 with `freshness.fallback="refuse"` where it reads a table that has
+  to be built again. An `#(extract)` that reads such a source with another argument is refused alone, and
+  queries on it answer 409. 0.29.7 already does both.
 
 API clients and hosts:
 
@@ -55,10 +106,17 @@ API clients and hosts:
   different finding.
 - A published version answers before its tables are checked for drift.
 - In a run's `targets`, `updatedAt` also moves every 30 seconds while a table is being built.
+- A build over a DuckDB input that 2.0.1 reads as another type, in a version published before the upgrade,
+  fails with the code `source_refused`.
 - The package warning for a build plan that could not be derived has the severity `error`, not `warn`.
+- A published version's DuckDB `.sql()` that DuckDB refuses answers 409 `SOURCE_REFUSED` with
+  `load-sql-refused`, not 400.
+- SQL that the server has no memory left to check answers 503 `UNAVAILABLE`, not 400 or 500.
 
 Operators:
 
+- A busy server that keeps about 60 package versions open in 4 GiB may refuse requests more often than on
+  0.29.6, with default settings too. Give it more memory before you upgrade ([below](#3-operators)).
 - A CI step that runs `--check` now fails on a package whose build plan cannot be made.
 - A model file that a published version refused stays refused until the version loads again, even when
   it compiles.
@@ -73,8 +131,10 @@ Operators:
 
 New warnings are not breaking changes, but a CI step that runs `--check` with `--check-fail-on-warnings`
 now fails on the ones this release adds: `description-deprecated`, `markdown-misplaced`,
-`annotation-rule-in-text`, `upstream-types-unread`, `duckdb-regex-partial-match`, and
-`annotation-near-miss` for more words and places.
+`annotation-rule-in-text`, `upstream-types-unread`, `duckdb-regex-partial-match`,
+`duckdb-star-regex-match`, `duckdb-operator-order`, `duckdb-arrow-lambda`, `duckdb-division-by-zero`, and
+`annotation-near-miss` for more words and places. The `duckdb-` ones read a package's own SQL. They do not
+cover a `setupSQL`, SQL inside a string such as `query('…')`, or the views and macros stored in a database.
 
 ## Coming from 0.27.x
 
@@ -153,9 +213,12 @@ models on 0.27.4, before you upgrade.
 | A cast to a native type that is not one type name, such as `x::'integer, 1'`; on BigQuery, also a cast to a record type whose field names need quotes | loads | `invalid-sql-native-type` | 0.29.4 | write one type name; rename the field in the cast | [0.29](upgrading-to-0.29.md#1-package-authors-models) |
 | Raw SQL on a DuckDB, DuckLake or MotherDuck connection that calls an attached database's own functions, such as `bigquery_query`, or `json_serialize_plan` or `try_bind` | loads | `invalid-sql-source` in `.sql()`, no code in a raw SQL expression; the message names the file and the function | 0.29.6 | query the attached database's tables | [row below](#1-package-authors-models) |
 | `enable_peg_parser` or `disable_peg_parser` in SQL on a DuckDB connection | loads | `invalid-sql-source` | 0.29.6 | remove the call | [row below](#1-package-authors-models) |
-| A lambda written `x -> x + 1` in `duckdb.sql()` | loads | `invalid-sql-source` | 0.30.0 | write `lambda x: x + 1` | [row below](#1-package-authors-models) |
+| Raw SQL on a DuckDB, DuckLake or MotherDuck connection that calls a function whose name starts with `s3_`, `s3tables_`, `aws_`, `__aws__` or `cloudformation_`, a macro of your own included, or that holds a new DuckDB function name | loads | `invalid-sql-source` in `.sql()`, no code in a raw SQL expression; the message names the file and the function | 0.30.0 | give your macro or column another name | [which names](#duckdb-function-names-raw-sql-may-not-use) |
+| An expression with no alias in DuckDB `.sql()`, such as `trim(name)`, whose name DuckDB 2.0.1 changes | loads | `field-not-found` in a model that uses the old name. A version that is already published answers 409 `SOURCE_REFUSED` with `load-type-field-missing`, for that source | 0.30.0 | add an alias, and publish a new version | [which ones](#unaliased-duckdb-expressions-that-change-name) |
+| DuckDB SQL that picks columns by a pattern, such as `* ~ 'x'` or `* SIMILAR TO 'x'`, in a model that uses a column whose name matches only in part | loads | `field-not-found`; the message says to write `COLUMNS('x')`. A version that is already published answers 409 `SOURCE_REFUSED` with `load-type-field-missing`, for that source | 0.30.0 | write `COLUMNS('x')` and publish a new version | [row below](#1-package-authors-models) |
 | A version that is already published, with a DuckDB column that DuckDB 2.0.1 reads as another type, such as `x'00'`, `row(1, 2)` or a 42-digit integer literal in `duckdb.sql()`, or a JSON file's time with a zone | answers | 409 `SOURCE_REFUSED` with `load-type-field-mismatch`, for that source only | 0.30.0 | write the type you want, check the filters over a JSON file's times, and publish a new version | [which ones](#duckdb-columns-that-change-type) |
 | An environment with a stored connection or storage destination whose secret is missing | loads | no code; `loadErrors` names the row | 0.30.0 | send the environment again with the secret | [row below](#3-operators) |
+| An `#(extract)` that reads a stored source with an argument other than its default, such as `sales(region is 'EU')` | answers, with the default's rows or none | the package loads with an `extract-refused` warning; queries on that extract answer 409 `SOURCE_REFUSED` with `extract-upstream-refused` | 0.29.7 | write the extract over what the stored source is built from, with a `where:` | [what to know](#a-stored-source-read-with-another-argument) |
 
 ### What loads but answers differently
 
@@ -181,24 +244,42 @@ Stored tables:
 
 Models and packages:
 
-- DuckDB is now 2.0.1. In hand-written DuckDB SQL, `~` matches any part of the text, so a filter can
-  return more rows (`!~`, fewer). The package gets a `duckdb-regex-partial-match` warning for each use
-  that Publisher finds ([below](#1-package-authors-models)).
-- Division by zero with `%` on a DuckDB source raises an error, in Malloy too, where it gave null. In
-  hand-written SQL, so do `//`, `mod()` and `divide()`. Write `nullif(d, 0)` for the right side
+- DuckDB is now 2.0.1. Three things in it stay as they were, and a later release changes them: division
+  by zero gives null, a lambda written `x -> x + 1` works, and `~` in hand-written SQL matches the whole
+  text. Write `nullif(d, 0)`, `lambda x: x + 1` and `regexp_full_match(text, pattern)` now
   ([below](#1-package-authors-models)).
+- With no brackets, `s = js ->> 'k'` and `a == b IN (c)` in hand-written DuckDB SQL are read in another
+  order, so a filter can keep other rows. Write the brackets ([below](#1-package-authors-models)).
+- `SELECT * ~ 'x'` and `* SIMILAR TO 'x'` in hand-written DuckDB SQL can return fewer columns: only those
+  whose whole name matches. Write `COLUMNS('x')` ([below](#1-package-authors-models)).
+- `round(x, n)` of a floating-point number on DuckDB rounds the number as it is stored: 4.55 to one place is
+  4.5, not 4.6. `substr(s, -5, 3)` of a text shorter than five characters can be shorter than before, or
+  empty. Check filters and access rules over such values ([below](#1-package-authors-models)).
+- A time with a zone on DuckDB, cast to text and compared with a text that is not a full time, such as
+  `tz::string > '2024-03'`, now matches rows, where it matched none. Check filters and access rules that
+  do this ([below](#1-package-authors-models)).
+- A null looked up in an empty list on DuckDB gives false, not null, so a filter with `a NOT IN l` in SQL can keep
+  more rows. Malloy's own `not in` does not change ([below](#1-package-authors-models)).
+- Some functions in hand-written DuckDB SQL, such as `levenshtein()` and `epoch_ms()`, can give another
+  answer ([below](#1-package-authors-models)).
 - `sqrt()` of a negative number and `ln(0)` on DuckDB no longer fail: they are null in the JSON result,
   but `is null` is false for them ([below](#1-package-authors-models)).
 - DuckDB 2.0.1 names some expressions with no alias, such as `trim(name)`, another way. A version already
   published that has one in `duckdb.sql()` can load with that source refused: 409 `SOURCE_REFUSED`. Add an
-  alias and publish a new version ([below](#1-package-authors-models)).
+  alias and publish a new version. A client that reads such a column by name finds it renamed
+  ([below](#1-package-authors-models)).
 - A column that is an untyped `NULL` has its own `NULL` type in a raw query's result, not `INTEGER`. A
   model and a stored table keep `INTEGER` ([below](#1-package-authors-models)).
 - DuckDB 2.0.1 reads a few columns as another type, such as `x'00'`, `row(1, 2)`, a 42-digit integer
   literal and a JSON file's time with a zone. A version already published that has one loads with that
   source refused: 409 `SOURCE_REFUSED`. Write the type you want and publish a new version
-  ([which ones](#duckdb-columns-that-change-type)), after you check the filters and access rules over
-  such a time ([how](#filters-over-a-json-files-times-with-a-zone)).
+  ([which ones](#duckdb-columns-that-change-type)), after you check the filters and access rules over such
+  a time ([how](#filters-over-a-json-files-times-with-a-zone)).
+- The first query after the upgrade of a source over a JSON or a CSV file, or over any DuckDB, MotherDuck or
+  DuckLake table or view, in a version already published, can wait up to 5 seconds, until the server has
+  checked the version's inputs. If the check is not done by then, it
+  answers 409 `SOURCE_REFUSED` with `load-check-incomplete` and `retry: same_target`: send it again
+  ([below](#1-package-authors-models)).
 - A nanosecond UTC timestamp or time in a Parquet file keeps its digits past the microsecond. Where a file
   has them, `t > …`, `t != …` and a comparison as text can let more rows through a filter or an access
   rule, and `count(t)` and `t = …` can answer something else ([below](#1-package-authors-models)).
@@ -260,6 +341,8 @@ builds the new table under the same name, in place of the old one.
   attach a catalog of format 1.1, and every package that reads it fails to load. 0.30.0 creates one only
   if you set `ducklake.newCatalogFormat` to `1.1`, or with an `ATTACH` in SQL of your own that does not
   pass `DUCKLAKE_VERSION '1.0'`. Do neither until you are sure that you will not roll back.
+- **A DuckLake catalog that SQL of your own keeps in a DuckDB file** cannot be opened by 0.27.x once 0.30.0 has rewritten the file.
+  Restore it from a copy made before the upgrade ([Check before you upgrade](#4-check-before-you-upgrade)).
 - **Remove new settings first.** 0.27.4 does not start when `publisher.config.json` has a key, or the
   command line has a flag, that it does not know. It ignores a new environment variable. The new
   settings are `auth`, `ducklake.newCatalogFormat`, `tracing.sqlStatementsEnabled`, `store.secretsKey`,
@@ -277,21 +360,32 @@ builds the new table under the same name, in place of the old one.
 | Situation | 0.29.x | 0.30.0 | What to do |
 | --------- | ------ | ------ | ---------- |
 | `approx_count_distinct()` in hand-written DuckDB SQL (additive) | DuckDB 1.5's estimate | different estimates for the same data | none, unless a test or an alert compares with an exact earlier number; use `count(DISTINCT x)` where you need the exact count |
-| A DuckDB source with a column that DuckDB 2.0.1 reads as another type from the same data, in a version published before the upgrade, such as `x'00'`, `row(1, 2)` or a 42-digit integer literal in `.sql()`, or a JSON file's times with a zone (`2024-01-02T03:04:05Z`) | the source answers | The value itself is another one ([which ones](#duckdb-columns-that-change-type)), so the source, and every source that joins or extends it, answers 409 `SOURCE_REFUSED` with the finding `load-type-field-mismatch`. The package's other sources answer. For a moment after the upgrade, until a background check has read the file, a source of such a version waits for that check, up to 5 seconds, when it reads a JSON file with a text or time column, a CSV file with a text or decimal column, any DuckDB table or view by name (`setupSQL` may make it of a file), or another column in the list. If the check takes longer or cannot read the file, the query answers 409 `SOURCE_REFUSED` with `load-check-incomplete` and `retry: same_target`: send it again. A build of a stored table, view, query, rollup or extract over a refused source fails with `code: source_refused`, and its previous table keeps serving. With `refuseOnDrift` off, and in watch mode, nothing is refused and builds run, with the new value. A new publish loads, with the new type and value | write the type you want, which reads the same on both releases ([what to write](#duckdb-columns-that-change-type)), and publish a new version, before the upgrade if you can. For a JSON file's times with a zone, first check each `where:` and access rule that compares such a time ([how](#filters-over-a-json-files-times-with-a-zone)): once published again, one written for 0.29.x can let more rows through |
-| A DuckDB `.sql()` source whose SELECT has an expression with no alias, such as `trim(name)` or `cast(d as date)`, in a version published before the upgrade | DuckDB names the column after the expression, for example `main."trim"("name")`, and the source answers | DuckDB 2.0.1 spells some of these names another way ([which ones](#unaliased-duckdb-expressions-that-change-name)), so the column the version was published with is missing. The source, and every source that joins or extends it, answers 409 `SOURCE_REFUSED` with the finding `load-type-field-missing`, also for a query that does not use the column. The package's other sources answer. A source already stored as a table keeps answering from that table, but a rebuild of it fails, and after that it can answer 409 too | give the expression an alias (`trim(name) as name`), use the alias wherever the model names the column, and publish a new version, before the upgrade if you can: an alias reads the same on both releases |
-| Malloy's own `%` on a DuckDB source, when the right side can be zero | that row answers `null` | the whole query fails with 400 and `Division by zero in expression`, also when a measure divides, as in `sum(x) % min(d)`. `%` of floating-point numbers does not fail, nor do Malloy's `/` and `div()` | write `x % nullif(d, 0)`, which answers `null` for that row, as before |
-| A math function on a DuckDB source, in Malloy or in hand-written SQL, given a value outside its range, such as `sqrt()` of a negative number, `ln(0)` or `acos(2)` (additive) | the query fails, for example with `cannot take square root of a negative number` | the query answers, and the value is null in the JSON result. Inside DuckDB it is `NaN` or infinity, not `NULL`: `is null` is false for it, a filter such as `sqrt(x) > 1` keeps a `NaN` row, and one such row makes a sum or an average null in the result | if a value can be out of range, guard it: `pick sqrt(x) when x >= 0 else null` |
-| Hand-written DuckDB SQL (`.sql()`, raw queries, `setupSQL`), now run by DuckDB 2.0.1 | DuckDB 1.5.5: `~` matches the whole text; `x -> x + 1` is a lambda; `//`, `%`, `mod()` and `divide()` by zero answer `NULL`; an untyped `NULL` in a raw query's result is an `INTEGER`; an unnamed row value reads back as an object; a Catalog Error leaves an open transaction usable | `~` matches any part of the text, so a filter written with it can return more rows, and one written with `!~` fewer, with no error; `x -> x + 1` is refused; `//`, `%`, `mod()` and `divide()` by zero raise an error (`/` does not, nor do `%` and `mod()` of floating-point numbers); such a column has its own `NULL` type in a raw query's result (a model and a stored table keep `INTEGER`); an unnamed row value reads back as an array; a Catalog Error aborts the open transaction | replace `text ~ pattern` with `regexp_full_match(text, pattern)` (and `!~` with `NOT` before it), write lambdas as `lambda x: x + 1`, guard a divisor with `nullif(d, 0)`, cast an untyped `NULL` in a raw query, and do not probe for a missing table inside a transaction |
-| A DuckDB source over a Parquet file with nanosecond UTC timestamps or times | DuckDB 1.5.5 cuts a value to the microsecond as it reads it | The source answers, in a version published before the upgrade too (but one that reads a nanosecond time through a view or a table of a connection answers 409 `SOURCE_REFUSED` until you publish a new version), and `.day` and `.hour` are the same. DuckDB 2.0.1 keeps the digits past the microsecond, though a timestamp in a result does not show them. So where a file has such digits, a `where:` or an access rule can let more rows through: `t > @2024-03-05 01:02:03.456789` and `t != @2024-03-05 01:02:03.456789` are now true of `01:02:03.456789123`, and so are `t::string != '2024-03-05 01:02:03.456789+00'`, as the text has all the digits, and `clock != '03:04:05'` of a time with such digits. Two values that were equal can differ, so `count(t)`, a `group_by: t`, a join on `t` or `t = @2024-03-05 01:02:03.456789` can answer something else, and so can the day of a value within a microsecond of midnight before 1970 | Files written by pandas or Arrow from millisecond or microsecond data have no such digits, and need nothing. For any other file, check first each `where:` and access rule that compares such a column with `>`, `!=` or as text, before you upgrade. Then write the file in microseconds (pyarrow `coerce_timestamps='us'`, pandas `t.dt.floor('us')`), or use `t.second` or a coarser unit to filter, group and compare |
+| A DuckDB source with a column that DuckDB 2.0.1 reads as another type from the same data, in a version published before the upgrade, such as `x'00'`, `row(1, 2)` or a 42-digit integer literal in `.sql()`, or a JSON file's times with a zone (`2024-01-02T03:04:05Z`) | the source answers | The value itself is another one ([which ones](#duckdb-columns-that-change-type)), so the source, and every source that joins or extends it, answers 409 `SOURCE_REFUSED` with the finding `load-type-field-mismatch`. The package's other sources answer. For a moment after the upgrade, until a background check has read the file, a source of such a version waits for that check, up to 5 seconds, when it reads a JSON file with a text or time column, a CSV file with a text or decimal column, any DuckDB table or view by name (`setupSQL` may make it of a file), or another column in the list. If the check takes longer or cannot read the file, the query answers 409 `SOURCE_REFUSED` with `load-check-incomplete` and `retry: same_target`: send it again. A build of a stored table, view, query, rollup or extract over a refused source fails with `code: source_refused`, and its previous table keeps serving. With `refuseOnDrift` off, and in watch mode, nothing is refused and builds run, with the new value. A new publish loads, with the new type and value | write the type you want, which reads the same on both releases ([what to write](#duckdb-columns-that-change-type)), and publish a new version, before the upgrade if you can. For a JSON file's times with a zone, check each `where:` and access rule that compares such a time before you publish the new version ([how](#filters-over-a-json-files-times-with-a-zone)): one written for 0.29.x can let more rows through. If you run with `refuseOnDrift` off or in watch mode, check them before you upgrade: nothing is refused there |
+| Hand-written DuckDB SQL whose SELECT has an expression with no alias, such as `trim(name)` or `cast(d as date)` | DuckDB names the column after the expression, for example `main."trim"("name")`, and the source answers | DuckDB 2.0.1 spells some of these names another way ([which ones](#unaliased-duckdb-expressions-that-change-name)). **When you publish:** a model that uses the old name does not load, and the error says that the name is not defined and to give the expression a name; a model that does not use it loads, and the column has its new name. **A version published before the upgrade** misses the column it was published with. Until its first check ends, a query for that column answers 400 and other columns answer. After it, the source, and every source that joins or extends it, answers 409 `SOURCE_REFUSED` with the finding `load-type-field-missing`, which says only that a column is missing, also for a query that does not use the column. The package's other sources answer. A source already stored as a table keeps answering from that table, but a rebuild of it fails, and after that it can answer 409 too. **A client that reads the columns of hand-written SQL by name** can find one renamed, with no error | give the expression an alias (`trim(name) as name`), use the alias wherever the model or a client names the column ([more](packages.md#expressions-without-a-name)), and publish a new version, before the upgrade if you can: an alias works on both releases |
+| A lambda written with an arrow, `x -> x + 1`, in hand-written DuckDB SQL (additive) | accepted | still accepted, although DuckDB 2.0.1 refuses it by default. A later release refuses it. Until then a package gets a `duckdb-arrow-lambda` warning for each use Publisher finds in its hand-written SQL, and still loads | write `lambda x: x + 1` now, which works on 0.29.x too |
+| Division by zero on a DuckDB source, with Malloy's own `%`, or with `//`, `%`, `mod()` or `divide()` in hand-written SQL (additive) | the answer is null for that row | still null, although DuckDB 2.0.1 fails the query by default. In a later release the whole query fails. Until then a package gets a `duckdb-division-by-zero` warning for each such division Publisher finds in its hand-written SQL, unless the right side cannot be zero, and still loads | write `nullif(d, 0)` for the right side now, as in `x % nullif(d, 0)`, which gives null on every release |
+| Hand-written SQL on a MotherDuck connection that uses `~`, `!~`, a lambda with an arrow, or a division by zero, if MotherDuck refuses the DuckDB settings that keep them as they were | they work as in DuckDB 1.5.5 | the connection opens without the refused setting, and the server log names it once. SQL or a `setupSQL` with `~`, `!~` or `NOT ~` is then refused with a 400 that says what to write, also inside `query('…')`, which then takes only one plain string. **Publisher does not see `~` in a view or a macro stored in the database, or in SQL that a function of MotherDuck's own runs: there it matches any part of the text, with no error, so a filter can let more rows through.** A division by zero, or a lambda `x -> x + 1`, fails the query | write `regexp_full_match(text, pattern)`, `lambda x: x + 1` and `nullif(d, 0)` before the upgrade. All three work on 0.29.x too |
+| A math function on a DuckDB source, in Malloy or in hand-written SQL, given a value outside its range, such as `sqrt()` of a negative number, `ln(0)`, `acos(2)`, `sin()`, `cos()` or `tan()` of infinity, `gamma(0)`, or `stddev()` over infinity (additive) | the query fails, for example with `cannot take square root of a negative number` | the query answers, and the value is null in the JSON result. Inside DuckDB it is `NaN` or infinity, not `NULL`: `is null` is false for it, a filter such as `sqrt(x) > 1` keeps a `NaN` row, and one such row makes a sum or an average null in the result | if a value can be out of range, guard it: `pick sqrt(x) when x >= 0 else null` |
+| SQL on DuckDB that looks up a value in a list column, in hand-written SQL (`.sql()`, `setupSQL`) or in a DuckDB function called inside a Malloy model, such as `list_contains!boolean(l, tag)` or `sql_boolean("list_contains(${l}, ${tag})")` | a null looked up in an empty list gives null | it gives false, with no error and no warning, also in a version published before the upgrade. In SQL, a filter `a NOT IN l` or `NOT list_contains(l, a)`, which left out a row with a null `a` and an empty `l`, now keeps it, so a filter or an access rule can let more rows through. The same holds for `NOT IN` inside `sql_boolean("…")`. A function called inside a model keeps the same rows when a filter uses it alone or under Malloy's `not`. With `= false` it keeps more rows, with `is null` fewer, and a `pick` on null can give another value. As a selected value, the null becomes false. This is so for `a IN l` and `a NOT IN l` with no brackets around `l`, and for `list_contains()`, `list_has()`, `array_contains()`, `array_has()`, and `contains()` on a list. `a IN ('x', 'y')`, `IN` with a subquery, `= ANY(l)`, `<> ALL(l)`, Malloy's own `in` and `not in`, and the SQL that Publisher writes answer as before | for a filter in SQL, write `a IS NOT NULL AND a NOT IN l`. For a value, or anywhere under a `NOT`, write `CASE WHEN a IS NOT NULL THEN list_contains(l, a) END`: the first form inside a `NOT` keeps rows where `a` is null. Both read alike on both releases, so you can write them before the upgrade |
+| Hand-written DuckDB SQL with no brackets around `->` or `->>` after a comparison, `AND`, `OR` or `NOT`, as in `s = js ->> 'k'`, or with `==` before `IN`, `BETWEEN`, `LIKE`, `~` or `\|\|`, as in `a == b IN (c)` ([all forms](packages.md#operators-read-in-another-order)) | `s = js ->> 'k'` is read as `(s = js) ->> 'k'`, which is null, so as a filter it keeps no row. `a == b IN (c)` is read as `(a == b) IN (c)` | DuckDB 2.0.1 reads `s = (js ->> 'k')`, so the filter keeps the rows that match, and `NOT s = js ->> 'k'`, which also kept none, keeps the others. `a == b IN (c)` is read as `a == (b IN (c))`. So a filter or an access rule can let more rows through. With `->` or `->>`, this happens with no error when `js` is a text column, or when the other side is itself valid JSON, such as `7`. With a `JSON` column and any other text, 0.29.x already failed with a cast error, and 0.30.0 answers. A package gets a `duckdb-operator-order` warning for each use Publisher finds in its hand-written SQL, and still loads. **A version published before the upgrade answers in the new order at once.** Its warning is only in the `warnings` of `GET …/packages/{packageName}`, not in `/status` or the server log. No setting brings the old order back | put brackets around the part that belongs together, before the upgrade if you can: both releases read them alike. For `a IN l \|\| m`, write `list_contains(l, a)` with the list you mean |
+| Raw SQL on a DuckDB, DuckLake or MotherDuck connection (`sqlQuery`, `.sql()`, `sql_number()` and its siblings) that calls a function whose name starts with `s3_`, `s3tables_`, `aws_`, `__aws__` or `cloudformation_`, or that holds one of [these names](#duckdb-function-names-raw-sql-may-not-use). DuckDB 2.0.1 has functions of its own with such names; on 0.29.x it is most likely a macro, a column or another name of your own | accepted | a package whose model does so does not load, and the error names the file and the function; raw SQL you send answers an error that says it may not name the function. A table or column whose name starts with `s3_` or another of these prefixes still reads, and so does a file path that starts with `s3://` | give your macro or column another name |
+| `round(x, n)` on a DuckDB source, in Malloy or in hand-written SQL, where `x` is a floating-point number and `n` is 1 or more | a number that looks like a half is rounded away from zero: `round(x, 1)` of 4.55 is 4.6 | The number is rounded as it is stored. 4.55 is stored as a little less than 4.55, so `round(x, 1)` is 4.5; a half that is stored exactly, such as 2.25, still gives 2.3. A sum or a `group_by:` over a rounded value can change, and a filter or an access rule can let other rows through: `round(x, 1) < 4.6` is now true of 4.55. `round_even(x, n)` and `roundBankers(x, n)` in SQL change in the same way. `round(x)`, and `round` of a decimal, are the same as before. With a negative `n`, `round(x, -1)` keeps NaN and infinity, where 0.29.x gave 0, and fails with `Overflow in ROUND of integer` for a `BIGINT` near its limit, where 0.29.x gave a wrong number | to get the 0.29.x answer on both releases, round a decimal: `round(x::"DECIMAL(18,6)", 1)` in Malloy, `round(x::DECIMAL(18,6), 1)` in SQL. Choose a decimal with enough digits for your numbers |
+| `levenshtein()`, `damerau_levenshtein()`, `editdist3()`, `jaccard()`, `epoch_ms()`, `string_split()`, `list_zip()`, or `approx_quantile()` or `quantile_cont()` of a decimal, in hand-written DuckDB SQL; and `mode()`, `arg_max()`, `min_by()` or `string_agg(DISTINCT …)` with no order, in Malloy too (`string_agg_distinct()`) | the first four compare bytes, so `levenshtein('é', 'e')` is 2; `epoch_ms()` drops the part of a timestamp below the millisecond, so 1.5 ms is 1; `string_split('', '')` is a list with one empty text; `list_zip()` gives structs with empty names; `approx_quantile()` of a decimal is a whole number | the first four compare characters, so it is 1; `epoch_ms()` rounds, so it is 2; `string_split('', '')` is an empty list; `list_zip()` gives tuples, which read back as arrays, and a source with such a column is refused as the row on column types says; `approx_quantile()` of a decimal is a decimal, which changes the column's type too, and `quantile_cont()` of one with a list can differ in the last digit. The functions with no order can choose another of several equal values, or put the texts in another order. ASCII text, timestamps with no digits past the millisecond, and `string_split()` of any other text give the same answer as before. A filter over such a value can let other rows through | check each limit that you compare a distance with, if your text is not all ASCII; write `epoch_ms(date_trunc('millisecond', t))` to drop the digits; handle an empty text before `string_split(s, '')`; give an order (`order_by:` in Malloy) where the choice or the order matters |
+| Hand-written DuckDB SQL (`.sql()`, raw queries, `setupSQL`), now run by DuckDB 2.0.1 | DuckDB 1.5.5: an untyped `NULL` in a raw query's result is an `INTEGER`; an unnamed row value reads back as an object; a Catalog Error leaves an open transaction usable | an untyped `NULL` column has its own `NULL` type in a raw query's result (a model and a stored table keep `INTEGER`); an unnamed row value reads back as an array; a Catalog Error aborts the open transaction | cast an untyped `NULL` in a raw query, and do not probe for a missing table inside a transaction |
+| Hand-written DuckDB SQL that picks columns by a pattern, as in `SELECT * ~ 'x'`, `t.* ~ 'x'` or `* SIMILAR TO 'x'` | picks each column with `x` in any part of its name | picks only a column whose whole name matches, so columns can be missing, with no error from the query. If a model uses a missing column, the package does not load. In a version published before the upgrade, that source answers 409 `SOURCE_REFUSED` with `load-type-field-missing`. The load error says what to write. The 409 does not: it says only that a column is missing. A package gets a `duckdb-star-regex-match` warning for each use Publisher finds in its hand-written SQL | write `COLUMNS('x')`, which matches any part of a name on 0.29.x too, and publish a new version. `COLUMNS` picks from every table of the query, so for `t.*` in a query that reads several tables, use it in a subquery of `t` alone |
+| `substr(s, start, length)` on a DuckDB source, in Malloy or in hand-written SQL, with a negative `start` that goes back further than the text is long, such as `substr(s, -2, 1)` of `b` | it depends on where the text is stored. In a column of a DuckDB table with ASCII text only, the length counts from the first character, so the answer is `b`. In a file, or in a column with other text, it counts from the position before the text, so the answer is empty | It counts from the position before the text for every source, so the answer is empty, or shorter than before: `substr(s, -5, 3)` of `abc` is `a`, not `abc`. A filter or an access rule over such a value can let other rows through. `substr(s, -2)`, with no length, is the same as before | to count from the first character for every source and on both releases, write `substr(s, greatest(-2, -length(s)), 1)` |
+| A DuckDB source over a Parquet file with nanosecond UTC timestamps or times | DuckDB 1.5.5 cuts a value to the microsecond as it reads it | The source answers, in a version published before the upgrade too (but one that reads a nanosecond time through a view or a table of a connection answers 409 `SOURCE_REFUSED` until you publish a new version), and `.day` and `.hour` are the same. DuckDB 2.0.1 keeps the digits past the microsecond, though a timestamp in a result does not show them. So where a file has such digits, a `where:` or an access rule can let more rows through: `t > @2024-03-05 01:02:03.456789` and `t != @2024-03-05 01:02:03.456789` are now true of `01:02:03.456789123`, and so are `t::string != '2024-03-05 01:02:03.456789+00'`, as the text has all the digits, and `clock != '03:04:05'` of a time with such digits. Two values that were equal can differ, so `count(t)`, a `group_by: t`, a join on `t` or `t = @2024-03-05 01:02:03.456789` can answer something else, and so can the day of a value within a microsecond of midnight before 1970 | Files written by pandas or Arrow from millisecond or microsecond data have no such digits, and need nothing. For any other file, check first each `where:` and access rule that compares such a column, before you upgrade. Then write the file in microseconds (pyarrow `coerce_timestamps='us'`, pandas `t.dt.floor('us')`), or use `t.second` or a coarser unit to filter, group and compare |
+| A time with a zone, cast to text and compared with a text that is not a full time, on a DuckDB source, such as `tz::string > '2024-03'` in Malloy, or `tz::varchar <> 'x'` or `NOT (tz::varchar = 'x')` in SQL | DuckDB 1.5.5 tries to read the text as a time. It cannot, so the comparison is `NULL`: it matches no row, and in hand-written SQL `NOT` before it matches no row either | The two are compared as text, so rows that did not match now match, and a filter or an access rule can let more rows through. This is so for `>`, `<`, `>=`, `<=` and `between`. In hand-written SQL it is also so for `<>`, for **`NOT` before any of these or before `=`**, as in `NOT (tz::varchar = 'x')`, for `LIKE` with no `%` or `_` in its pattern, which behaves as `=`, so `NOT LIKE 'x'` keeps more rows, and for `IS DISTINCT FROM 'x'`, which now keeps a row whose time is null (`IS NOT DISTINCT FROM 'x'` no longer keeps it). In Malloy, `not (tz::string > '2024-03')` kept every row and now leaves out those that match. These keep the same rows as before: `=` alone as a filter, Malloy's `!=` and `not (tz::string = 'x')`, `IN` and `NOT IN`, `LIKE` with a `%`, a comparison with a full time such as `'2024-06-01 00:00:00+00'`, and columns of any other type | compare the time itself, which gives the same answer on both releases, under `NOT` too: `tz >= @2024-03-01 00:00:00[UTC]` in Malloy, `tz >= timestamptz '2024-03-01 00:00:00+00'` in SQL. To compare a part of it as text in SQL, write `strftime(tz, '%Y-%m') > '2024-03'` |
 | A given's helper text written `# description="…"`, `#(description="…")` or `#(description) …` (additive) | read as the control's helper text, after `#(doc)`; `Given.description` carries only the `# description=` tag | still read when the given has no `#(doc)`, and warns `description-deprecated` with the `#(doc)` line to write; 0.31.0 is planned to refuse a new publish with it, and a version already published will keep loading | do what the message says: it names the `#(doc)` line to write and where, or says to remove the old spelling, so that each given keeps the text it shows; remove `description=` from a `#` tag that keeps other keys. A field's `# description="…"` is the renderer's tooltip and stays |
 | `#(markdown)` on a source, a named query or a given (additive) | the package loads, and no reader sees the note | the package loads, and warns `markdown-misplaced` with the `#(doc)` line to write; 0.31.0 is planned to refuse a new publish with it, and a version already published will keep loading | write the `#(doc)` line the message names (`#(markdown) Orders` becomes `#(doc) Orders`); report prose is a model-level `##\|(markdown) name` block |
 | A `#(materialize)` source written to a schema that does not exist, or whose BigQuery datasets are in two locations, and an `#(extract)` that reads it | the source and the extract are refused at each load of the version | the publish warns, naming both, and both builds fail; the extract's readers still answer 409, never the origin's rows | create the schema, or move the dataset, then build again; no reload is needed |
 | `#(secure)`, `#(authorize)`, `#(access_filter)`, `#(classification)` or `#(carries)` written where annotations of its kind do not go: inside a query, on its output, before a `run:` statement or on a `type:` (additive) | `annotation-near-miss` is for a route that is misspelled | what fails the load still does; the rest warns as `annotation-near-miss`, with `annotation-access-near-miss` after it in `codes`, and names the place to put it; the package still loads. 0.31.0 is planned to fail the load on them, versions already published included | move the annotation to the place the warning names, since it has no effect where it stands, and publish a new version. Remove it only if nothing there needs it |
 | An annotation that is a word such as `#(private)`, `#(restricted)`, `#(mask)` or `#(row_filter)`, or a near miss of `#(authorize)`, `#(access_filter)`, `#(secure)`, `#(classification)` or `#(carries)` (additive) | a near miss warns `annotation-near-miss` | each warns `annotation-near-miss`, with `annotation-access-near-miss` after it in the warning's `codes` and the annotation to use; the package still loads. 0.31.0 is planned to fail the load on it, versions already published included | write the annotation the warning names, or put the tool's name in one another tool reads (`#(acme/private)`), and publish a new version |
 | `#(authorize)`, `#(access_filter)`, `#(secure)`, `#(classification)` or `#(carries)` written inside the text of another annotation, such as `#(doc) Orders. #(authorize) false` (additive) | the rule is part of that annotation's text | the same, and a rule that would work on a line of its own warns `annotation-rule-in-text`; the package still loads | put the rule on a line of its own where the warning says, or in backticks if the text only names it, and publish a new version |
-| `~` or `!~` in a package's hand-written DuckDB SQL (`.sql()`, `sql_boolean(…)`) (additive) | no warning, and DuckDB 1.5 matches the whole text | the package gets a `duckdb-regex-partial-match` warning for each use Publisher finds, with its file, line and column; it still loads | use `regexp_full_match(text, pattern)` for the old meaning, or `regexp_matches(text, pattern)` to keep a partial match; either one removes the warning |
+| `~` or `!~` in hand-written DuckDB SQL (additive) | `~` matches the whole text, with no warning | `~` still matches the whole text, although DuckDB 2.0.1 matches any part of it by default. In a later release it matches any part. Until then a package gets a `duckdb-regex-partial-match` warning for each use Publisher finds in its hand-written SQL, and still loads | write what you mean now: `regexp_full_match(text, pattern)` for the whole text (with `NOT` before it for `!~`), or `regexp_matches(text, pattern)` for any part. Either one removes the warning |
 | SQL on a DuckDB connection that calls `enable_peg_parser` or `disable_peg_parser` | accepted up to 0.29.5; 0.29.6 already refuses it | DuckDB 2.0.1 has neither function, so a package that calls one does not load, a connection whose `setupSQL` calls one cannot be used, and raw SQL you send that calls one answers an error | remove the call |
 | Raw SQL on a DuckDB, DuckLake or MotherDuck connection (`sqlQuery`, `.sql()`, `sql_number()` and its siblings) that calls one of these functions: `bigquery_…`, `snowflake_…`, `mysql_…`, `mssql_…`, `md_…`, `__md_…` or `motherduck_…`, or `sqlite_query`, `get_md_token`, `print_md_token`, `json_serialize_plan` or `try_bind` | accepted up to 0.29.5; 0.29.6 already refuses them, with the same errors | a package whose model calls one does not load, and the error names the file and the function; raw SQL you send answers an error that says it may not name the function. A table, column or attached database whose name starts that way still reads | query the attached database's tables; for SQL only that database can run, create a view there and query it, or use a connection of that database's own type |
+| A `#(materialize)` source with a parameter that has a default, read with another argument (`sales(region is 'EU')` where the default is `'US'`), itself, through an extension or in a join, when you come from 0.29.6 or earlier | the read uses the stored table, which holds the rows of the default, so it gives those rows or none. An `#(extract)` or a stored table built on such a read holds the same wrong rows | the query is answered live, and a stored source, view or named query that reads one this way is built from the original data, under a new address. An extract that reads one this way is refused alone, with an `extract-upstream-refused` finding: the package loads with an `extract-refused` warning, no copy of that extract is read, and queries on it answer 409 `SOURCE_REFUSED` until the author changes it. An extract built from its copy is refused with it. 0.29.7 already does this ([what to know](#a-stored-source-read-with-another-argument)) | run a build after the upgrade, or let the scheduler do it. Write such an extract over what the stored source is built from, with a `where:` for the rows it needs, or read the source at its default; then publish a new version and build it |
 
 ### DuckDB columns that change type
 
@@ -317,6 +411,10 @@ In the files compared, every other CSV column of text or decimals reads the same
 amounts such as `$1.50`, decimals such as `1.5` or `1e3`, times with a zone and seconds, and a column with
 one value that is no number and no time.
 
+A decimal of 18 digits that hand-written SQL adds to or subtracts from, such as `price + 1` with a
+`DECIMAL(18,3)`, now has 19 digits. The values are the same, and a version already published keeps
+answering, with the warning `load-type-field-widened`.
+
 #### SQL that filters inside itself
 
 **Search for this before you upgrade: nothing holds or refuses it, before or after the check.** The check
@@ -329,9 +427,32 @@ SELECT id FROM 'calls.json' WHERE t::VARCHAR <> '2024-01-02 03:04:05'
 
 DuckDB 1.5.5 leaves row 1 out. DuckDB 2.0.1 reads `t` with its zone, so the text is
 `2024-01-02 03:04:05+00` and row 1 is returned, for as long as the version serves. The same holds for a
-view or a table `setupSQL` makes, and for a macro. Search each `.sql()`, `setupSQL` and macro that reads a
-file for a `WHERE`, a `JOIN`, a `HAVING` or a `CASE` that compares a column in the list above, and write
-[a filter that reads the same on both](#filters-over-a-json-files-times-with-a-zone).
+view or a table `setupSQL` makes, and for a macro. SQL that makes a text of the changed value passes the
+check too, because the column is a text on both releases.
+
+A CSV file has the same case when a time has a zone and no seconds. For a file with
+`1,2024-01-02 03:04+00`:
+
+```sql
+SELECT id, seen::VARCHAR AS seen_text FROM 'calls.csv'
+```
+
+DuckDB 1.5.5 reads `seen` as text, so `seen_text` is `2024-01-02 03:04+00`. DuckDB 2.0.1 reads a time, so
+`seen_text` is `2024-01-02 03:04:00+00` in UTC, and other text if `setupSQL` sets another `TimeZone`. An
+`#(access_filter)` that compares `seen_text` with the old text matches no row, and a filter that leaves the
+old text out, such as `seen::VARCHAR NOT LIKE '2024-01-02 03:04+%'`, lets the row through. `concat()`,
+`format()`, `to_json()` and `md5()` of the column change in the same way. SQL that needs the text and has no
+cast, such as `seen LIKE '2024%'`, is refused instead: 409 `SOURCE_REFUSED` with `load-sql-refused`. Name the type of the column, which
+reads the same on both releases, and leave the filters as they are:
+
+```sql
+SELECT id, seen::VARCHAR AS seen_text
+FROM read_csv('calls.csv', types = {'seen': 'VARCHAR'})
+```
+
+Search each `.sql()`, `setupSQL` and macro that reads a file for a cast to text, `concat` or `format` of a
+time, and for a `WHERE`, a `JOIN`, a `HAVING` or a `CASE` that compares a column in the list above. For a
+JSON file's time, write [a filter that reads the same on both](#filters-over-a-json-files-times-with-a-zone).
 
 #### DuckDB tables and views read by name
 
@@ -358,7 +479,8 @@ Two cases do not wait at all:
 
 For a time such as `2024-01-02T03:04:05Z`, DuckDB 2.0.1 keeps the zone that 1.5.5 dropped. Before you
 publish a new version, check every `where:`, `#(access_filter)` and dimension used in one that compares
-such a time:
+such a time. With `refuseOnDrift` off, in watch mode, and for
+[SQL that filters inside itself](#sql-that-filters-inside-itself), check them before you upgrade:
 
 - **as text.** `t::string` was `2024-01-02 03:04:05` and is now `2024-01-02 03:04:05+00`. A filter
   that leaves a row out by its text, such as `t::string != '2024-01-02 03:04:05'`, now lets it through.
@@ -412,6 +534,43 @@ longer expression changes that name too. A plain column, `count(*)`, `sum(a)`, `
 | `-a`                         | `-(a)`                                     | `(-(a))`                    |
 | `true`                       | `CAST('t' AS BOOLEAN)`                     | `true`                      |
 
+### DuckDB function names raw SQL may not use
+
+These are new in 0.30.0. Raw SQL may not hold one of them anywhere in its text, also not in a comment or
+a string:
+
+- `duckdb_secret_type_parameters`, `duckdb_aws_session_id`, `duckdb_extension_repositories`,
+  `duckdb_eviction_queues`, `duckdb_external_resources`, `duckdb_external_resource_types`,
+  `duckdb_grammar_extensions`, `duckdb_live_query_metrics`, `duckdb_available_metrics`
+- `postgres_pin_connection`, `postgres_close_pinned_connection`, `postgres_clear_cache`
+- `add_grammar_extension`, `remove_grammar_extension`
+- `create_external_resource`, `register_external_resource`, `register_external_resource_type`,
+  `destroy_external_resource`, `deregister_external_resource`
+
+### A stored source read with another argument
+
+This applies when you come from 0.29.6 or earlier; 0.29.7 already does it. A stored table holds the rows of its
+source's default arguments. A read at the default still uses the table.
+
+**Some correct reads are answered live too, or refused.** Publisher compares the argument with the default as they
+are written. So these count as another argument, although the rows are the same or could be:
+
+- an expression that gives the default's value, such as `concat('US', '')`, or `50.0` for `50`;
+- a source built on the stored one that declares a parameter of the same name with another default;
+- an extract that passes an argument and whose query does not compile.
+
+Such a query is answered live, so it is right but slower. Such an extract is refused, because an extract has no live
+answer. Write the argument as the default is written, or leave it out.
+
+**What is built again.** Each stored source, view or named query that reads another stored source with another
+argument, and each table built on one of them, once. Until then a query on it is answered live, or 409
+`SOURCE_REFUSED` (`load-table-unbuilt`) with `freshness.fallback="refuse"`. No other table is built again.
+
+**Rollups.** A `#(rollup)` on a source that reads one this way is no longer built (`upstream_table_unusable`). Its
+measures are answered from the source's own table, when it has one, or live.
+
+**Copies outside Publisher.** An export or a later load of such an answer or table can hold wrong rows. Take it again.
+
 ## 2. API clients and hosts
 
 | Situation | 0.29.x | 0.30.0 | What to do |
@@ -419,6 +578,7 @@ longer expression changes that name too. A plain column, `count(*)`, `sum(a)`, `
 | MCP `get_context`'s package listing, when a package serves an older model or is still loading | a warning names it | the listing reads the database, and a warning names each package whose last compile failed or could not read its database, or that never published | call `get_status`; its `loadErrors` lists a stale package |
 | `GET /environments`, `GET /environments/{env}`, `GET …/packages`, the replies of `POST` and `PATCH /environments`, and MCP `list_packages` | each package carries its metadata when it is loaded and little else when it is not, with `status`; a package that does not compile is left out, or, in `list_packages`, has `error` or `stale` | each package is one short entry from the database, whatever is loaded: `name`, `resource`, `versionId`, `latestVersion`, `description`, `location`, `lastCompile` and `lastReadFailure` (`name`, `description`, `lastCompile` and `lastReadFailure` in `list_packages`); a package that does not compile is listed, with `lastCompile.result` `failed`, and one whose database could not be read is listed with `lastReadFailure`; the reply of `DELETE /environments/{env}` lists no packages, since their rows are gone | read `GET …/packages/{pkg}` for the full metadata, `GET /status` for what is in memory, and `lastCompile` for whether it compiled; a package with `lastReadFailure` and no `lastCompile` has no compile result to go by |
 | An MCP client that reads `execute_query` answers (additive) | a column's type, label, format and timezone are only in `_meta.schema` | `_columns` beside `rows` lists them for each column, a timestamp's `timezone` as `UTC` when none is set and absent only when it is not known; it is in every answer and counts toward the result size budget, so an answer over the budget can return fewer rows than before, marked as before by `_rows_truncated`, `_total_rows`, `_returned_rows` and `warning` | none; ignore `_columns` or read it instead of decoding `_meta.schema` |
+| A run that builds a stored table, view, query, rollup or extract over a DuckDB input that 2.0.1 reads as another type, in a version published before the upgrade | the build reads the input and writes the table | Nothing is written, and the table that serves is kept. This is so when 2.0.1 itself makes the new type of the old one, such as `TIMESTAMP` to `TIMESTAMP WITH TIME ZONE`; over any other changed column the build runs as before. The entry in `manifest.failures` has the new `code` `source_refused`. `retryable` is `false` when the type changed, and `true` while the input waits for its first check after the upgrade. The run's other targets build | when `retryable` is `true`, run the build again. When it is `false`, publish a new version with the type written out ([which columns](#duckdb-columns-that-change-type)) |
 | A client that calls `GET …/connections/{connectionName}/queryData` under `/api/v0/projects/…`, environment- or package-scoped | the route runs the SQL in its query string | the route answers 404 | send the same `sqlStatement` and `options` in the body of `POST /api/v0/environments/{environmentName}/connections/{connectionName}/sqlQuery`, or its package-scoped form; the answer has the same shape |
 | Clients that branch on `reason` of a 424 (additive) | no reason for a stored secret the server cannot decrypt | a query on such a connection answers 424 with the reason `CONNECTION_SECRET_UNREADABLE`; it appears only for a store holding encrypted secrets, which 0.30.0 never writes | treat it as `CONNECTION_AUTH_FAILED`: do not retry, and report it to the operator, who sets the key or writes the secret again |
 | A client that reads `Given.description`, or reads helper text from a given's raw `annotations` | `Given.description` is the `# description="…"` tag, and is absent for a given described only with `#(doc)` | `Given.description` is the `#(doc)` text, also for a given that has a `# description=` too, or a deprecated spelling's text when there is no `#(doc)` | read `Given.description` for helper text; `annotations` still carries every note as written |
@@ -434,17 +594,18 @@ longer expression changes that name too. A plain column, `count(*)`, `sum(a)`, `
 | A reload (`?reload=true`) of a published version (additive) | answers the version as it is, reading nothing | checks the version's tables for drift, then answers it, still with `reloadMode: unchanged`; as before, it does not pick up a new column | allow the reload the time its schema reads take; publish a new version to use a new column |
 | A published version whose DuckDB `.sql()` this DuckDB refuses: a syntax error, or, in a version published on 0.29.x or earlier and not read by a check since, a function DuckDB 2.0 does not have or that does not take a column's type | a query answers 400 with DuckDB's error, and the version reports `load-check-incomplete` | the source answers 409 `SOURCE_REFUSED` with `load-sql-refused` and `retry: none`; the rest of the version answers | change the SQL and publish the package again as a new version; DuckDB's error is in the server log |
 | `codes` on a package warning (additive) | a warning has one `code` | a warning with more than one code lists them all in `codes`, `code` first; `code` is unchanged | read `codes` when it is there to find `annotation-access-near-miss` or `agent-hidden-deprecated` |
+| SQL on a DuckDB, DuckLake or MotherDuck connection that Publisher has no memory left to check, because the statement is very large or many are checked at once | a correct SELECT can answer 400 with "it is not a SELECT", or 500; the check made as a statement runs can answer that the query needs more memory than the server allows | each answers 503 with the reason `UNAVAILABLE` and no `Retry-After`. A package load answers the same 503, or a compile error with the same words for a `.sql()` source | retry the 503 shortly; if one statement keeps failing, it is too large to check, so make it smaller |
 
 ## 3. Operators
 
 | Situation | 0.29.x | 0.30.0 | What to do |
 | --------- | ------ | ------ | ---------- |
 | Alerts and dashboards on `publisher_heap_used_bytes` or `publisher_memory_native_bytes` | the first is the main thread's JS heap, and the second is RSS less that heap | both count the package-load workers' heaps as JS heap too, so the first reads higher and the second lower by that amount; the new `publisher_load_worker_heap_used_bytes` reports it | for the main thread's heap alone, or to compare the heap with `publisher_heap_size_limit_bytes`, subtract `publisher_load_worker_heap_used_bytes` from `publisher_heap_used_bytes` |
-| The DuckDB engine moves from 1.5.5 to 2.0.1 (additive) | DuckDB 1.5.5 in the server, the Docker image's CLI and its baked extensions | DuckDB 2.0.1, with extensions under `~/.duckdb/extensions/v2.0.1/`; Publisher's own files, and the DuckLake catalogs it creates, keep a format DuckDB 1.5 opens | if you bake or mirror DuckDB extensions yourself, fetch them for v2.0.1. If a DuckDB connection's `setupSQL` creates a view or a table with a Parquet file's nanosecond UTC timestamp, write `t::TIMESTAMPTZ` there, or copy `publisher_data/<env>/<connection>.duckdb` and its `.wal` before you upgrade: see [Rolling back](#rolling-back) |
+| The DuckDB engine moves from 1.5.5 to 2.0.1 (additive) | DuckDB 1.5.5 in the server, the Docker image's CLI and its baked extensions | DuckDB 2.0.1, with extensions under `~/.duckdb/extensions/v2.0.1/`; Publisher's own files keep a format DuckDB 1.5 opens. So does a DuckLake catalog it creates in format 1.0, the default. One kept in a DuckDB file, which only SQL of your own creates, does not ([Rolling back](#rolling-back)) | if you bake or mirror DuckDB extensions yourself, fetch them for v2.0.1. If a DuckDB connection's `setupSQL` creates a view or a table with a Parquet file's nanosecond UTC timestamp, write `t::TIMESTAMPTZ` there, or copy `publisher_data/<env>/<connection>.duckdb` and its `.wal` before you upgrade: see [Rolling back](#rolling-back) |
 | A macro that SQL of your own creates in a DuckLake catalog made on 0.29.x or older (format 1.0) (additive) | a parameter of a nested type and a default that is not a plain constant are accepted | DuckDB 2.0's DuckLake refuses both in a 1.0 catalog. Compaction of such a catalog still leaves files from before a column was added apart from later ones, as on 0.29.x | write a macro's default as a constant, and take a nested value apart inside its body |
 | Connection, storage destination and sync secrets, which 0.32.0 will be able to encrypt in the store (additive) | a secret in the store is plaintext, and an encrypted one cannot be read | with `store.secretsKey` set, an encrypted secret is read; every write is still plaintext, and nothing changes while the key is unset | none for 0.30.0. Before you upgrade to 0.32.0, which encrypts, set `PUBLISHER_STORE_SECRETS_KEY` on the release you upgrade from, so that a rollback to it can read what 0.32.0 wrote (see [secrets at rest](local-state.md#secrets-at-rest)) |
 | Stores holding connections or storage destinations, above all ones written before 0.26.2 | a stored connection is read from the `config` column of its row | it is read from the row's `settings` and from the `secrets` table. At the first open, a row stored before 0.26.2 has both written from its `config`, and the server logs how many rows it split. A row whose secret is missing is refused when read, and its environment does not load | none for a healthy store. If `loadErrors` in `GET /api/v0/status` names a connections or storage_destinations row, send that environment again with the connection's secret. If this server was ever rolled back from 0.26.2 or later to 0.26.1 or earlier, and a connection or storage destination was edited there, send that entry's full settings and secrets again after upgrading: the older release changed only `config` |
-| A standalone run after a run, a version or a package was deleted ([#2831](https://github.com/malloydata/publisher/issues/2831)) (additive) | the run could give its table the generation a deleted run had already used, or a lower one | the store has a new table, `stored_generation_marks`, that keeps each address's highest generation when a run's record is deleted; a standalone run numbers its build past it, and past the build stamp on the table it replaces | nothing; the table is added at startup |
+| A standalone run after a run, a version or a package was deleted ([#2831](https://github.com/malloydata/publisher/issues/2831)) (additive) | the run could give its table the generation a deleted run had already used, or a lower one | the store has a new table, `stored_generation_marks`, that keeps each address's highest generation when a run's record is deleted; a standalone run numbers its build past it, and past the build stamp on the table it replaces. The table covers only runs recorded on 0.30.0: once a run recorded on an earlier release is deleted, only the build stamp still protects its number | nothing; the table is added at startup |
 | Alerts and dashboards on `v8js_memory_heap_used`, `v8js_memory_heap_space_size`, `v8js_memory_heap_space_available_size` or `v8js_memory_heap_space_physical_size`, under Bun (the Docker image, or `bun run start` from a clone) | `/metrics` carries the four series, and reading them stops the server at each scrape, about 0.9 s with a 1.3 GiB heap | the four series are gone under Bun, and a scrape no longer stops the server; under Node (`npx`) they stay | for the main thread's heap in use, read `publisher_heap_used_bytes` less `publisher_load_worker_heap_used_bytes`; the other three have no replacement |
 | `--check` on a package whose build plan could not be derived | a warning, so it passes unless set to fail on warnings | an error (`build-plan-unavailable`), so it exits 1; the package still loads when served | fix the file the finding or the server log names |
 | A published version refused a model file (`MODEL_REFUSED`), and the file compiles again | the next manifest bind that recompiled the version served the file again | the file stays refused until the version loads again, so that its build plan is derived with the file | send `POST …/versions/{v}/checks` with `mode: refused`, or restart |
@@ -455,10 +616,10 @@ longer expression changes that name too. A plain column, `count(*)`, `sum(a)`, `
 | A stored table that reads a `.sql()` source, in a published version, when the type of a column that SQL returns changed after the publish (additive) | a build names the table from the column types the database has at that moment | the server and its builds both name the table from the types in the version's input contract, so a table 0.29.x built under the new type can be rebuilt once | none; allow for one extra build of that table after the upgrade. Publish a new version to use the new type |
 | When Publisher reads the warehouse's catalog for a published version (additive) | on each load, and an extract's origin is described then too | in the background after each load, on a reload, after an edit of a connection the version reads, and again while a check could not finish | none; a connection edit now costs one schema read of each table its loaded versions read |
 | Alerts that sum every `action` of `publisher_memory_releases_total` (additive) | each count is a release the memory governor made under pressure | on Linux the server also has DuckDB hand back freed memory every 5 seconds while its queries run, and counts that as the new `action` `periodic_flush` | leave `periodic_flush` out of an alert on memory pressure |
-| The memory a server needs for its open package versions (additive) | about 22 MiB for each open version | about 24 MiB for each open version, of which DuckDB 2.0.1 takes about 1.7 MiB more than 1.5.5 for each DuckDB instance the server has open. 15 and 30 open versions ran in a container limited to 4 GiB; about 60 need 4.5 GiB, because a server with `memory.maxBytes` set to the container's limit refuses queries and package loads from 80 percent of it on. Each package-load worker (`packageLoad.workers`, 1 by default) needs memory of its own on top, 24 to 43 MiB of JS heap each in a load test with four and more outside that heap, so a server with more of them needs a higher limit. These figures come from load tests on 2 cores with generated packages; yours will differ | if a server on 0.29.x already runs near 80 percent of its limit, raise the container's memory limit, and `memory.maxBytes` with it, before you upgrade. With `memory.maxBytes` unset the server refuses nothing for memory, and it does not take that value from the container. The share is `memory.highWaterFraction` |
+| A busy server that keeps many package versions open, about 60 in 4 GiB for example, and the memory it needs | about 22 MiB for each open version. With about 60 open in 4 GiB and default settings, the server refused 2.0% of requests in a 20 minute load test | such a server may refuse requests more often, with a 503, with default settings too: 14.4% in the same test. The first refusal came after 4 minutes, not 12. The test sends requests as fast as answers come, and 0.30.0 gave 2.5 times as many right answers. No answer was wrong. Each release ran once. An open version takes about 24 MiB, of which DuckDB 2.0.1 takes about 1.7 MiB more than 1.5.5 for each DuckDB instance the server has open. A server with `memory.maxBytes` set to the container's limit refuses queries and package loads from 80 percent of it on. 15 and 30 open versions ran in a container limited to 4 GiB, but only for 3 minutes. With four package-load workers, about 60 open versions and 4 GiB, the server refused a third of its requests in 45 minutes, and no answer was wrong. At 4.5 GiB the same load ran without refusals, but only for 3 minutes, and memory in the longer test went slightly above the point where a 4.5 GiB server starts to refuse, so give a server like this 5 GiB. We have not tested 5 GiB yet. Each package-load worker (`packageLoad.workers`, 1 by default) needs memory of its own on top, 24 to 43 MiB of JS heap each in a load test with four and more outside that heap, so a server with more of them needs a higher limit. These figures come from load tests on 2 cores with generated packages; yours will differ | give a server that keeps this many versions open more memory before you upgrade, and any server on 0.29.x that already runs near 80 percent of its limit: raise the container's memory limit, and `memory.maxBytes` with it. With `memory.maxBytes` unset the server refuses nothing for memory, and it does not take that value from the container. The share is `memory.highWaterFraction` |
 | The time to publish a version while the server answers queries (additive) | 6.5 s in our load test, when clients send the next query without a pause and fill the main thread | 12.5 s in the same test, about twice as long. At set rates of up to 250 queries a second a publish takes the same time as on 0.29.1 | none at a set rate; if your clients send queries without a pause, allow a publish more time, or publish when the server is less busy |
 | Query speed and CPU (additive) | the 0.29.1 figures of the same load test | 7 to 12 percent more answers a second and 4 to 8 percent less CPU for each answer, but the slowest 5 percent of queries take 13 to 18 percent longer. These figures come from one load test on 2 cores with generated packages | none for most servers; if you alert on the 95th percentile of query time, allow for the longer time |
-| `--check` with `--check-fail-on-warnings`, on a package that gets one of the new warnings (additive) | the check passes | the check exits 1 on `description-deprecated`, `markdown-misplaced`, `annotation-rule-in-text`, `upstream-types-unread` and `duckdb-regex-partial-match`, and on `annotation-near-miss` for the words and places it did not cover before | fix what the warning names. `annotation-rule-in-text`, and a warning whose `codes` hold `annotation-access-near-miss`, can mean that an access rule is not applied, so do not turn `--check-fail-on-warnings` off to pass them |
+| `--check` with `--check-fail-on-warnings`, on a package that gets one of the new warnings (additive) | the check passes | the check exits 1 on `description-deprecated`, `markdown-misplaced`, `annotation-rule-in-text`, `upstream-types-unread`, `duckdb-regex-partial-match`, `duckdb-star-regex-match`, `duckdb-operator-order`, `duckdb-arrow-lambda` and `duckdb-division-by-zero`, and on `annotation-near-miss` for the words and places it did not cover before | fix what the warning names. `annotation-rule-in-text`, and a warning whose `codes` hold `annotation-access-near-miss`, can mean that an access rule is not applied, so do not turn `--check-fail-on-warnings` off to pass them |
 | A server with `SSL_CERT_FILE` set that reads cloud storage over HTTPS (S3, GCS, R2, or a DuckLake data path there) | the file is ignored for cloud storage, which is verified against the system bundle | cloud storage is verified against that file, in place of the system bundle | if the file holds only a private CA, add the public CAs that your storage uses, or cloud storage reads fail certificate verification. Keep certificates only in it, never a private key. |
 
 ### Rolling back
@@ -466,10 +627,10 @@ longer expression changes that name too. A plain column, `count(*)`, `sum(a)`, `
 Roll back to the newest 0.29.x, with the exceptions below.
 [The 0.30.0 plan](plans/0.30.0-plan.md#9-risks-and-rollback) says why for each change.
 
-- A version first published on 0.30.0 with a DuckDB column that 2.0.1 reads as another type ([which ones](#duckdb-columns-that-change-type)), such as `x'00'`, `row(1, 2)`, a 42-digit integer literal or a JSON file's time with a zone, holds the new type, so 0.29.x refuses its source. With the type written out, it answers on both.
+- A version first published on 0.30.0 with a DuckDB column that 2.0.1 reads as another type ([which ones](#duckdb-columns-that-change-type)), such as `x'00'`, `row(1, 2)`, a 42-digit integer literal or a JSON file's time with a zone, holds the new type, so 0.29.x refuses its source. So does a source whose SQL adds to or subtracts from a decimal of 18 digits, such as `price + 1` with a `DECIMAL(18,3)`: 2.0.1 gives it 19 digits. With the type written out, it answers on both.
 - A version published on 0.29.x answers on 0.29.x as before. A version first published on 0.30.0 with an unaliased DuckDB expression that changed name holds the new name, so 0.29.x refuses the source. With an alias, it answers on both.
 - Migration `package_list_columns` only adds columns and a table, which 0.29.x ignores. A package whose first publish failed is not listed there.
-- 0.29.x opens `publisher.db` and the DuckDB files Publisher wrote, with one exception. If a DuckDB connection's `setupSQL` creates a view or a table with a nanosecond UTC timestamp column (`TIMESTAMPTZ_NS`), such as `CREATE OR REPLACE VIEW v AS SELECT * FROM read_parquet('…')`, 0.29.x cannot open that connection's file once 0.30.0 has run, and every query on the connection answers 400 with `unrecognized enum value` for `LogicalTypeId`. Stop the server, delete `publisher_data/<env>/<connection>.duckdb` and its `.wal`, and start 0.29.x: `setupSQL` creates them again. Anything else kept in that file is lost, so put back the copy you made before the upgrade instead. With `t::TIMESTAMPTZ` in `setupSQL`, 0.29.x opens the file. It also reads and writes the DuckLake catalogs 0.30.0 created, which are format 1.0. It cannot attach one of format 1.1, which 0.30.0 creates only with `ducklake.newCatalogFormat` set to `1.1`, and an `ATTACH` in SQL of your own creates unless it passes `DUCKLAKE_VERSION '1.0'`: create such a catalog again on 0.29.x, under another name, and build its tables and extracts again. A DuckLake catalog kept in a DuckDB file is not covered by that format either: restore it from a backup taken before the upgrade.
+- 0.29.x opens `publisher.db` and the DuckDB files Publisher wrote, with one exception. If a DuckDB connection's `setupSQL` creates a view or a table with a nanosecond UTC timestamp column (`TIMESTAMPTZ_NS`), such as `CREATE OR REPLACE VIEW v AS SELECT * FROM read_parquet('…')`, 0.29.x cannot open that connection's file once 0.30.0 has run, and every query on the connection answers 400 with `unrecognized enum value` for `LogicalTypeId`. Stop the server, delete `publisher_data/<env>/<connection>.duckdb` and its `.wal`, and start 0.29.x: `setupSQL` creates them again. Anything else kept in that file is lost, so put back the copy you made before the upgrade instead. With `t::TIMESTAMPTZ` in `setupSQL`, 0.29.x opens the file. It also reads and writes the DuckLake catalogs 0.30.0 created, which are format 1.0. It cannot attach one of format 1.1, which 0.30.0 creates only with `ducklake.newCatalogFormat` set to `1.1`, and an `ATTACH` in SQL of your own creates unless it passes `DUCKLAKE_VERSION '1.0'`: create such a catalog again on 0.29.x, under another name, and build its tables and extracts again. A DuckLake catalog that SQL of your own keeps in a DuckDB file is not covered by that format either: restore it from a backup taken before the upgrade.
 - 0.29.x reads every secret 0.30.0 stored, since each is plaintext. If `publisher.config.json` names `store.secretsKey`, `store.secretsKeyPrevious` or `ducklake.newCatalogFormat`, remove them first, and the flag `--ducklake-new-catalog-format` from the start command: 0.29.x does not start with a key or a flag it does not know. The environment variables can stay.
 - 0.29.x reads `config`, which 0.30.0 still writes whole, so it reads every connection and storage destination 0.30.0 stored.
 - 0.29.x opens the store and ignores `stored_generation_marks`.
@@ -479,22 +640,58 @@ Roll back to the newest 0.29.x, with the exceptions below.
 
 ## 4. Check before you upgrade
 
-Read the rows above that apply to you, then check:
+Search first for [the five changes at the top of this page](#breaking-changes-at-a-glance). Then, if a DuckDB source
+reads a JSON or a Parquet file with times in it, check these two. `--check` finds neither.
 
-- Search your models' DuckDB SQL for `x'`, `row(` and integers of 39 digits or more, and your JSON files for times that end in `Z` or an offset. `--check` does not find them: it compiles the package afresh, with the new types. After the upgrade, a minute after the server is serving, run `curl -s http://localhost:4000/api/v0/status | jq .degraded` and look for `load-type-field-mismatch`.
-- Search your models for DuckDB `.sql()` sources (`grep -rn --include='*.malloy' --include='*.malloynb' '\.sql(' .`) and look in each SELECT for an expression with no `as`, such as a cast, `extract()` or a function call. `--check` does not find them: it compiles the package afresh, with the new names. After the upgrade, a minute after the server is serving, run `curl -s http://localhost:4000/api/v0/status | jq .degraded`: it names each loaded version's refused sources, and these have the code `load-type-field-missing`, or `load-dependency-refused` for some that are refused only through another source. It also names a stored source that still answers from its table, and only counts, in `hiddenRefused`, a source that the package's `index.malloy` hides. It is `null` when nothing is refused.
-- Search your models and saved queries on DuckDB sources for `%`. The package loads without a warning, so loading it does not find this.
-- The `duckdb-regex-partial-match` warning names the uses of `~` and `!~` it finds in a package's SQL. Search your models' DuckDB SQL and each `setupSQL` for `~`, `->`, `//`, `%`, `mod(` and `divide(`.
+- **JSON times with a zone, such as `2024-01-02T03:04:05Z`, stop answering until you publish again.** In a
+  version that is already published, each source over such a file, and each source that joins or extends
+  it, answers 409 `SOURCE_REFUSED`. Check the filters and access rules over such a time before you publish
+  the new version: one written for 0.29.x can let more rows through
+  ([how](#filters-over-a-json-files-times-with-a-zone)). To have no refusal, publish a version that reads
+  the file with [this `.sql()`](#filters-over-a-json-files-times-with-a-zone) before you upgrade.
+
+  Check them before you upgrade if one of these is true, because the source then keeps answering, or
+  answers for a moment before it is refused:
+  - `refuseOnDrift` is off, or the package is served in watch mode. Nothing is refused there.
+  - SQL of your own compares the time inside itself and does not return it
+    ([an example](#sql-that-filters-inside-itself)), or a macro reads the file
+    ([which macros](#duckdb-tables-and-views-read-by-name)).
+  - The version has no stored input contract, such as one published before 0.25.0 and not loaded on 0.25 to
+    0.29. Nothing is refused there either.
+- **Parquet times in nanoseconds keep answering, and can answer something else.** A UTC timestamp or a time
+  now keeps its digits past the microsecond. Where a file has such digits, a filter or an access rule over
+  that column can let more rows through, with no error and no warning. Check each one that compares such a
+  column before you upgrade ([row above](#1-package-authors-models)). One exception: a time without a date,
+  read through a view or a table of a connection, answers 409 until you publish again.
+
+Then read the rows above that apply to you, and check:
+
+- Search your models' DuckDB SQL for `x'`, `row(` and integers of 39 digits or more, your JSON files for times that end in `Z` or an offset, and your CSV files for such times with no seconds. `--check` does not find them: it compiles the package afresh, with the new types. After the upgrade, a minute after the server is serving, run `curl -s http://localhost:4000/api/v0/status | jq .degraded` and look for `load-type-field-mismatch`.
+- Search your models for DuckDB `.sql()` sources (`grep -rn --include='*.malloy' --include='*.malloynb' '\.sql(' .`) and look in each SELECT for an expression with no `as`, such as a cast, `extract()` or a function call. `--check` finds only a model that uses the old name: it compiles the package afresh, with the new names. After the upgrade, a minute after the server is serving, run `curl -s http://localhost:4000/api/v0/status | jq .degraded`: it names each loaded version's refused sources, and these have the code `load-type-field-missing`, or `load-dependency-refused` for some that are refused only through another source. It also names a stored source that still answers from its table, and only counts, in `hiddenRefused`, a source that the package's `index.malloy` hides. It is `null` when nothing is refused.
+- Run `--check` on your packages and look for `duckdb-arrow-lambda`. Search each `setupSQL` for `->`, which the warning does not cover. The same arrow also reads a field of a JSON value (`j -> 'a'`), which does not change.
+- Run `--check` on your packages and look for `duckdb-division-by-zero`. It does not cover Malloy's own `%` or `setupSQL`: search your models, saved queries and reports on DuckDB sources for `%`, and each `setupSQL` for `//`, `%`, `mod(` and `divide(`.
+- Search the views and macros stored in your MotherDuck databases for `~` and `!~`. We have not tested if MotherDuck refuses any of the settings. After the upgrade, look in the server log for a setting that a MotherDuck connection refused.
+- Search your models and each `setupSQL` for `IN` followed by a column name, and for `list_contains`, `list_has`, `array_contains`, `array_has` and `contains`, also with a `!` after the name. `--check` does not find them.
+- Run `--check` of 0.30.0 on your packages and look for `duckdb-operator-order`. Search each `setupSQL`, SQL inside a string such as `query('…')`, and the views and macros stored in a database for `->` and `==`: the warning does not cover them.
+- Run 0.30.0's `--check --config <file>`: it names each package, file and function.
+- Search your models, saved queries and reports on DuckDB sources for `round(` with a second argument, above all in a `where:` or an access rule. `--check` does not find it.
+- Search your models' DuckDB SQL and each `setupSQL` for `levenshtein(`, `editdist3(`, `jaccard(`, `epoch_ms(`, `string_split(`, `list_zip(` and `quantile`.
+- Search each `setupSQL` for `BEGIN`, and your DuckDB SQL for rows with no names, such as `row(1, 2)`.
+- Run `--check` on your packages and look for `duckdb-star-regex-match`. It also names `* !~ 'x'` and `* EXCLUDE (a) ~ 'x'`, which answer as before and change in a later release ([what to write](packages.md#columns-picked-by-a-pattern)). Search each `setupSQL` for `*` with `~` or `SIMILAR TO` after it, which the warning does not cover.
+- Search your models, saved queries and reports on DuckDB sources for `substr(` with a negative second argument, and your SQL for `substring(` too. `--check` does not find it.
+- Search your models, saved queries and reports on DuckDB sources for a time with a zone cast to text (`::string`, `::varchar`), above all in a `where:` or an access rule. In SQL look also for `NOT`, `=`, `LIKE` and `IS DISTINCT FROM` beside it. `--check` does not find it.
 - Search your `.malloy` files for `#(description` and for `description=` above a `given:`.
 - Search your `.malloy` files for `#(markdown)` and `#|(markdown)` above a `source:`, `query:` or `given:`. A line that starts `##` is a model note and stays.
 - Find packages with a warning whose `codes` hold `annotation-access-near-miss`. `--check --check-fail-on-warnings` fails on them.
 - Find packages with a warning whose `code` is `annotation-rule-in-text`.
-- Run `--check` on your packages and look for `duckdb-regex-partial-match`.
+- Run `--check` on your packages and look for `duckdb-regex-partial-match`. Search each `setupSQL` for `~`, which the warning does not cover.
 - Search your models and each `setupSQL` for `peg_parser`.
 - Run 0.30.0's `--check --config <file>`: for raw SQL that calls a refused function, it names each package, file and function.
+- Run the new version with `--check --config <file>` and look for `extract-refused`.
 - Find clients that read a package field the short entry does not have, such as `status`, from an environment or a package list, or that take a listed package for one that compiles.
 - Search your clients for `queryData`, and for a generated client's `getQuerydata` and `getQuerydataInPackage`.
 - Find alerts on `publisher_heap_used_bytes` and `publisher_memory_native_bytes`, and check their thresholds.
+- Find each DuckLake catalog that is kept in a DuckDB file: only SQL of your own, such as an `ATTACH` in `setupSQL`, makes one, since Publisher keeps its catalogs in Postgres. Before the upgrade, stop the server and copy that file, the `.wal` file beside it if there is one, and the catalog's data files. Once DuckDB 2.0.1 has rewritten the file, 0.29.x cannot open it, and only this copy lets you roll back.
 - Find alerts and dashboards on `v8js_memory_heap_*` series.
 - Run 0.30.0's `--check` on each package your CI checks.
 - Look for `--check-fail-on-warnings` and `PUBLISHER_CHECK_FAIL_ON_WARNINGS`.
