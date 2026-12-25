@@ -96,7 +96,7 @@ describe.skipIf(!PG_URL)("a login that may not read Postgres's catalog", () => {
       const now = { identity: "a", dialect: "postgres", readerVersion: 1 };
       return judge(input, seen, now);
    }
-   const BY_MALLOY = { state: "bound", widened: [], malloyTypesOnly: true };
+   const BY_MALLOY = { state: "bound", widened: [] };
    let byMalloy: InputContract;
 
    it("captures and checks the table by Malloy's types", async () => {
@@ -122,7 +122,7 @@ describe.skipIf(!PG_URL)("a login that may not read Postgres's catalog", () => {
       byMalloy = inputs[0];
 
       expect(await readingOf("public.orders")).toHaveProperty(
-         "catalogRefused",
+         "unread",
          expect.stringContaining("permission denied"),
       );
       expect(await verdictOf(byMalloy)).toEqual(BY_MALLOY as never);

@@ -150,10 +150,35 @@ describe("readInputs", () => {
       const refused = { ...failed("no"), refused: true } as Tables;
       expect(await read(refused, columns)).toEqual({
          ...columns,
-         catalogRefused: "no",
+         unread: "no",
       });
       expect(await read(refused, late)).toEqual(late);
       expect(await read(failed("no"), columns)).toEqual({ notFinished: "no" });
+   });
+
+   it("reads the schema too where the catalog lacks a column that is looked for", async () => {
+      const read = async (columns: string[] | undefined, schema: Reading) => {
+         const reading = { columns: COLUMNS, dialect: "standardsql" };
+         const { types } = answering({ tables: [reading], schema });
+         return (await readInputs(types, [{ ...ORDERS, columns }], 0))[0];
+      };
+      const id = { name: "id", type: "number" };
+      const hidden = { name: "hidden", type: "string" };
+      const schema = { columns: [id, hidden] };
+      expect(await read(["id", "hidden"], schema)).toEqual({
+         columns: [{ ...id, ...COLUMNS[0] }, hidden],
+      });
+      // Of one that Malloy lacks too, its types say that it did read.
+      expect(await read(["hidden"], { columns: [id] })).toEqual({
+         columns: [{ ...id, ...COLUMNS[0] }],
+      });
+      expect(await read(["hidden"], { notFinished: "late" })).toEqual({
+         columns: COLUMNS,
+         unread: "late",
+      });
+      for (const needed of [undefined, ["ID"], ["_PARTITIONTIME"]]) {
+         expect(await read(needed, schema)).toEqual({ columns: COLUMNS });
+      }
    });
 
    it("finds a text gone when its describe says that it no longer holds", async () => {

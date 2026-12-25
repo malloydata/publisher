@@ -196,6 +196,51 @@ describe("InputObservations", () => {
       });
    });
 
+   it("keeps a column that the catalog hides until Malloy's read lacks it", async () => {
+      const inputOf = (...names: string[]): InputContract => ({
+         connectionName: "db",
+         handle: "orders",
+         kind: "table",
+         origin: "inferred",
+         columns: names.map((name) =>
+            name === "id"
+               ? { ...ID[0], type: "number" }
+               : { name, type: "string" },
+         ),
+         schema: { dialect: "duckdb" },
+      });
+      const now = { identity: "a", dialect: "duckdb", readerVersion: 1 };
+      const states = () =>
+         [inputOf("id"), inputOf("id", "hidden")].map(
+            (input) => judge(input, seen(), now).state,
+         );
+      const both = { ...ID[0], type: "number" };
+      const hidden = { name: "hidden", type: "string" };
+      // The version that does not read it checks first.
+      await record(1, { columns: ID });
+      expect(states()).toEqual(["bound", "waiting"]);
+      await record(2, { columns: [both, hidden] });
+      expect(states()).toEqual(["bound", "bound"]);
+      expect(seen()?.unfinished).toBeUndefined();
+      // The catalog alone says nothing of it, so that check is no whole one.
+      await record(3, { columns: ID, unread: "late" });
+      expect(seen()).toMatchObject({
+         checkedAt: at(2),
+         lastAttempt: at(3),
+         columns: [hidden, ID[0]],
+         unfinished: expect.any(String),
+      });
+      await restart();
+      expect(states()).toEqual(["bound", "bound"]);
+      await record(4, { columns: [both] });
+      expect(seen()).toMatchObject({ checkedAt: at(4), changedAt: at(4) });
+      expect(states()).toEqual(["bound", "broken"]);
+      // One that the catalog did list is gone by its silence.
+      await record(5, { columns: TWO });
+      await record(6, { columns: ID, unread: "late" });
+      expect(seen()).toMatchObject({ checkedAt: at(6), columns: ID });
+   });
+
    it("does not lose to its catalog a table that no catalog listed", async () => {
       const byCatalog: Reading = {
          gone: true,

@@ -73,12 +73,13 @@ type Finding =
    | { kind: "columns"; columns: BrokenColumn[] };
 
 type Verdict =
+   /** `widened`: columns whose type now holds more, and every value it held. */
+   | { state: "bound"; widened: string[] }
    /**
-    * `widened`: columns whose type now holds more, and every value it held.
-    * `malloyTypesOnly`: the check could not read the database's own types.
+    * `notLookedFor`: the last check did finish, for another version, which does
+    * not read a column that the catalog hides, so nothing is known of it.
     */
-   | { state: "bound"; widened: string[]; malloyTypesOnly?: true }
-   | { state: "waiting" }
+   | { state: "waiting"; notLookedFor?: true }
    | { state: "broken"; finding: Finding };
 
 export function judge(
@@ -109,8 +110,18 @@ export function judge(
       (want, got) => changeOf(input, want, got, now.dialect),
       "unmatched",
    );
+   // A catalog that hid a column at the publish does not say that it is gone.
+   // Only Malloy's read does, which leaves its types.
+   const malloyRead = seen.columns.some((c) => c.type !== undefined);
+   const isHidden = ({ kind, captured }: (typeof diff)[number]): boolean =>
+      kind === "gone" &&
+      input.kind === "table" &&
+      !malloyRead &&
+      captured.nativeType === undefined &&
+      captured.nativeText === undefined &&
+      !isPseudoColumn(now.dialect, captured.name);
    const columns = diff.flatMap((d): BrokenColumn[] => {
-      if (d.kind === "widened") return [];
+      if (d.kind === "widened" || isHidden(d)) return [];
       const { name } = d.captured;
       // The table is there, and its own list of columns may lack these.
       if (d.kind === "gone" && isPseudoColumn(now.dialect, name)) return [];
@@ -120,13 +131,9 @@ export function judge(
       return [{ name, expected: text(d.captured), found: text(d.observed) }];
    });
    if (columns.length > 0) return broken({ kind: "columns", columns });
-   return {
-      state: "bound",
-      widened: namesOf(diff, "widened"),
-      ...(seen.columns.some((c) => c.nativeType === undefined)
-         ? { malloyTypesOnly: true as const }
-         : {}),
-   };
+   return diff.some(isHidden)
+      ? { state: "waiting", notLookedFor: true }
+      : { state: "bound", widened: namesOf(diff, "widened") };
 }
 
 const broken = (finding: Finding): Verdict => ({ state: "broken", finding });

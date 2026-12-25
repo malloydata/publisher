@@ -30,7 +30,7 @@ import { PACKAGE_SANDBOX_CONNECTION } from "../connections/connection_config";
 import { columnNamed } from "../materialization/domain/column_diff";
 import type { ConnectionIdentity } from "../address/connection_identity";
 import type { Observation, ObservedColumn } from "./judge";
-import type { InputName, Reading } from "./read_inputs";
+import { type InputName, type Reading, withNative } from "./read_inputs";
 
 /** One check of a connection, by what held when it began. */
 interface Check {
@@ -45,7 +45,8 @@ interface Kept extends Observation {
    /** When a finished check last found other than the one before it. */
    changedAt?: Date;
    /**
-    * Why the last check did not finish, for the operator, with no credential.
+    * Why the last check did not finish, or left a column that it looked for
+    * unknown, for the operator, with no credential.
     * Absent when it finished, and after a restart until the next check: it is
     * not stored.
     */
@@ -169,21 +170,32 @@ function after(
    const keepsNative =
       columns !== undefined &&
       last?.columns?.some(isNative) === true &&
-      !columns.every(isNative) &&
+      columns.length > 0 &&
+      !columns.some(isNative) &&
       !("notInCatalog" in reading);
    if (columns && keepsNative) columns = withNative(columns, last.columns!);
+   // A column that the catalog never listed is not gone by its silence.
+   const hidden =
+      columns?.some(isNative) && !columns.some((c) => c.type !== undefined)
+         ? (last?.columns ?? []).filter(
+              (c) => !isNative(c) && !columnNamed(columns!, c.name),
+           )
+         : [];
+   if (columns && hidden.length > 0) columns = sorted([...columns, ...hidden]);
+   const unfinished = keepsNative
+      ? "only Malloy's types were read"
+      : hidden.length > 0 || (columns?.some(isNative) && "unread" in reading)
+        ? "the database's catalog does not list a column, and the table's schema was not read"
+        : undefined;
    const changed =
       last?.checkedAt !== undefined && !sameColumns(last.columns, columns);
    const changedAt = changed ? startedAt : last?.changedAt;
    return {
       ...attempt,
-      // Without the native types, which show more, no check has finished.
-      ...(keepsNative
-         ? {
-              checkedAt: last?.checkedAt,
-              unfinished: "only Malloy's types were read",
-           }
-         : { checkedAt: startedAt }),
+      // Without the native types, which show more, or a column that was known,
+      // no check has finished.
+      checkedAt: keepsNative || hidden.length > 0 ? last?.checkedAt : startedAt,
+      ...(unfinished !== undefined ? { unfinished } : {}),
       ...(columns ? { columns } : {}),
       ...(changedAt ? { changedAt } : {}),
    };
@@ -205,16 +217,6 @@ function believed(
 }
 
 const isNative = (c: ObservedColumn): boolean => c.nativeType !== undefined;
-
-/** `columns` as Malloy reads them now, with the last native type of each in `kept`. */
-const withNative = (
-   columns: readonly ObservedColumn[],
-   kept: readonly ObservedColumn[],
-): ObservedColumn[] =>
-   columns.map((c) => {
-      const nativeType = columnNamed(kept, c.name)?.nativeType;
-      return nativeType === undefined ? c : { ...c, nativeType };
-   });
 
 /** Whether two readings agree in every kind of type that both have. */
 function sameColumns(
@@ -239,10 +241,14 @@ function sameColumns(
 /** By name, since a catalog may list columns in any order; and nothing but the name and the types. */
 const sorted = (columns: readonly ObservedColumn[]): ObservedColumn[] =>
    columns
-      .map(({ name, nativeType, type, numberKind }) =>
-         nativeType !== undefined
-            ? { name, nativeType }
-            : { name, type, ...(numberKind ? { numberKind } : {}) },
+      .map(
+         ({ name, nativeType, type, numberKind }) =>
+            ({
+               name,
+               ...(nativeType !== undefined ? { nativeType } : {}),
+               ...(type !== undefined ? { type } : {}),
+               ...(numberKind !== undefined ? { numberKind } : {}),
+            }) as ObservedColumn,
       )
       .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 

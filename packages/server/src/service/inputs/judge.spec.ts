@@ -147,7 +147,7 @@ describe("judge", () => {
             { ...NOW, dialect },
          );
       expect(on("standardsql")).toEqual(BOUND);
-      expect(on("duckdb").state).toBe("broken");
+      expect(on("duckdb").state).toBe("waiting");
    });
 
    it("compares Malloy's types where the contract has no native one", () => {
@@ -176,16 +176,15 @@ describe("judge", () => {
       });
       const id = (numberKind: "integer" | "bigint" | "float") =>
          read({ name: "id", type: "number", numberKind });
-      const bound = { ...BOUND, malloyTypesOnly: true } as const;
       for (const native of [
          { nativeType: "INTEGER" },
          { nativeType: undefined },
          { nativeType: undefined, nativeText: "ENUM('a')" },
       ]) {
          const input = inputOf({ ...ID, ...native });
-         expect(judge(input, id("integer"), NOW)).toEqual(bound);
+         expect(judge(input, id("integer"), NOW)).toEqual(BOUND);
          expect(judge(input, id("bigint"), NOW)).toEqual({
-            ...bound,
+            ...BOUND,
             widened: ["id"],
          });
          expect(judge(input, id("float"), NOW)).toEqual({
@@ -203,6 +202,28 @@ describe("judge", () => {
       expect(judge(inputOf(ID, DAY), id("integer"), NOW)).toMatchObject({
          finding: { columns: [{ name: "day", expected: "DATE" }] },
       });
+   });
+
+   it("waits for a column that the catalog hid at the publish, until Malloy looked for it", () => {
+      const hidden = { name: "hidden", type: "string" };
+      const input = inputOf(ID, hidden);
+      const id = { name: "id", nativeType: "INTEGER" };
+      const over = (...columns: ObservedColumn[]) =>
+         judge(input, { ...seen({}), columns }, NOW);
+      expect(over(id)).toEqual({ state: "waiting", notLookedFor: true });
+      expect(over(id, hidden)).toEqual(BOUND);
+      expect(over({ ...id, type: "number" })).toEqual({
+         state: "broken",
+         finding: {
+            kind: "columns",
+            columns: [{ name: "hidden", expected: "string" }],
+         },
+      });
+      // What is surely gone comes first, and a describe hides nothing.
+      expect(over({ ...id, nativeType: "DATE" }).state).toBe("broken");
+      expect(
+         judge({ ...input, kind: "sql" }, seen({ id: "INTEGER" }), NOW).state,
+      ).toBe("broken");
    });
 
    it("takes no other sample of a Snowflake VARIANT for a change", () => {

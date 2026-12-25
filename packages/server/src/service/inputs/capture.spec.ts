@@ -296,7 +296,7 @@ describe("a capture that is not whole", () => {
       ]);
    });
 
-   it("names a table whose column types cannot be listed, or not now", async () => {
+   it("names a table whose column types were not read now", async () => {
       const { finish } = await capture(SOURCE);
       const key = upstreamTableKey({ connectionName: "duckdb", table: "t" });
       const reasons = async (
@@ -305,9 +305,6 @@ describe("a capture that is not whole", () => {
          (await finish({ tables: async () => readings })).missing.map(
             (m) => m.reason,
          );
-      const notListable = ["columns_not_listable" as const];
-      const some = { columns: [{ name: "id", nativeType: "INTEGER" }] };
-      expect(await reasons({ [key]: some })).toEqual(notListable);
       expect(await reasons({ [key]: { unread: "timed_out" } })).toEqual([
          "not_finished",
       ]);
@@ -353,9 +350,29 @@ describe("a capture that is not whole", () => {
       expect(inputs[0].columns.slice(-3)).toEqual(
          added.map(({ name, type }) => ({ name, type })),
       );
-      const other = await capture(all, on("duckdb"));
-      expect((await other.finish(typesOf(connection))).missing).toMatchObject([
-         { reason: "columns_not_listable" },
+   });
+
+   it("keeps Malloy's type of a column that the catalog hides, and refuses a text whose describe lacks one", async () => {
+      const id = [{ name: "id", nativeType: "INTEGER" }];
+      const table = await capture("source: s is duckdb.table('t')");
+      const key = upstreamTableKey({ connectionName: "duckdb", table: "t" });
+      const { inputs, missing } = await table.finish({
+         tables: async () => ({ [key]: { columns: id } }),
+      });
+      expect(missing).toEqual([]);
+      const [listed, ...hidden] = inputs[0].columns;
+      expect(listed).toMatchObject(id[0]);
+      expect(hidden.length).toBeGreaterThan(0);
+      for (const column of hidden) {
+         expect(column).not.toHaveProperty("nativeType");
+      }
+      const text = await capture(
+         'source: q is duckdb.sql("SELECT 1 AS id, 2 AS two")',
+      );
+      expect(
+         (await text.finish({ output: async () => ({ columns: id }) })).missing,
+      ).toMatchObject([
+         { reason: "sql_refused", detail: expect.stringContaining('"two"') },
       ]);
    });
 

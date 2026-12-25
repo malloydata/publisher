@@ -39,7 +39,6 @@ import {
    type ContractColumn,
    contractColumnOf,
    type InputContract,
-   isPseudoColumn,
 } from "./contract";
 import {
    defShape,
@@ -75,11 +74,7 @@ export interface NativeTypeReader {
 }
 
 /** Why an input keeps its capture from being whole. */
-type MissingReason =
-   | "table_unreadable"
-   | "sql_refused"
-   | "columns_not_listable"
-   | "not_finished";
+type MissingReason = "table_unreadable" | "sql_refused" | "not_finished";
 
 /** An input that could not be read in full. */
 interface MissingInput {
@@ -220,15 +215,11 @@ export class Capture {
                missing.push(missingInput(from, native.reason, native.detail));
                return;
             }
-            const input = inputOf(
-               schema,
-               native.columns,
+            const watches =
                schema.type === "table"
                   ? watched.get(inputKey(schema.connection, schema.tablePath))
-                  : undefined,
-            );
-            if (input) inputs.push(input);
-            else missing.push(missingInput(from, "columns_not_listable"));
+                  : undefined;
+            inputs.push(inputOf(schema, native.columns, watches));
          }),
       );
       return {
@@ -290,19 +281,29 @@ async function outputTypes(
    if ("failed" in output) {
       return { reason: "not_finished", detail: output.failed };
    }
-   return { columns: "columns" in output ? output.columns : undefined };
+   if ("unsupported" in output) return { columns: undefined };
+   // No check could tell such a column from one that is gone.
+   const lacks = schema.fields.find(
+      (f) => !columnNamed(output.columns, f.name),
+   );
+   return lacks
+      ? {
+           reason: "sql_refused",
+           detail: `The database's describe of this SQL has no column ${JSON.stringify(lacks.name)}, which the compile read. Give each output column a name of its own.`,
+        }
+      : output;
 }
 
 /** `field` as a contract column of native type `type`, which may be no type name. */
 function capturedColumn(
    field: Parameters<typeof contractColumnOf>[0],
    type: string | undefined,
-): ContractColumn | undefined {
-   if (type === undefined) return malloyColumn(field);
-   const column = contractColumnOf(field, type);
-   return column && rawTypeRefusal(type) !== undefined
+): ContractColumn {
+   const column = malloyColumn(field);
+   if (type === undefined) return column;
+   return rawTypeRefusal(type) !== undefined
       ? { ...column, nativeText: type }
-      : column;
+      : { ...column, nativeType: type };
 }
 
 /**
@@ -312,20 +313,23 @@ function capturedColumn(
  */
 export function malloyColumn(
    field: Parameters<typeof contractColumnOf>[0],
-): Pick<ContractColumn, "name" | "type" | "numberKind"> | undefined {
+): Pick<ContractColumn, "name" | "type" | "numberKind"> {
    const column = contractColumnOf(field);
-   if (!column) return undefined;
+   if (!column) throw new Error("A column of the schema has no name or type.");
    const { name, type, numberKind } = column;
    return { name, type, ...(numberKind ? { numberKind } : {}) };
 }
 
-/** The input that `schema` is, or undefined when `native` lacks a column that it watches. */
+/**
+ * The input that `schema` is. A column that `native` lacks has only Malloy's
+ * type: a catalog may hide it from the login, and the compile did read it.
+ */
 function inputOf(
    schema: TableSourceDef | SQLSourceDef,
    native: NativeColumn[] | undefined,
    /** Undefined: every column. */
    watched: ReadonlySet<string> | undefined,
-): InputContract | undefined {
+): InputContract {
    const handle =
       schema.type === "table" ? schema.tablePath : `sql:${schema.name}`;
    const columns: ContractColumn[] = [];
@@ -333,16 +337,7 @@ function inputOf(
       if (watched && !watched.has(field.name)) continue;
       const said =
          native && columnNamed(native, field.name, (c) => c.name)?.nativeType;
-      if (
-         native &&
-         said === undefined &&
-         !isPseudoColumn(schema.dialect, field.name)
-      ) {
-         return undefined;
-      }
-      const column = capturedColumn(field, asDuckdb1Named(said, handle));
-      if (!column) return undefined;
-      columns.push(column);
+      columns.push(capturedColumn(field, asDuckdb1Named(said, handle)));
    }
    return {
       connectionName: schema.connection,

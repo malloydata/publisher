@@ -41,7 +41,9 @@ import {
 } from "./capture";
 import { defShape } from "./schema_shape";
 import { hasUncachedSchemaRead, uncachedReader } from "./uncached_schema_read";
+import { isPseudoColumn } from "./contract";
 import type { ObservedColumn } from "./judge";
+import { columnNamed } from "../materialization/domain/column_diff";
 
 /** Describes a SELECT and runs nothing. */
 type DescribeOutput = (
@@ -149,7 +151,10 @@ export function nativeTypes(
                },
             );
             if (schemas.table) {
-               return { columns: malloyColumns(schemas.table) };
+               const columns = malloyColumns(schemas.table).filter(
+                  (c) => !isPseudoColumn(opened.dialectName, c.name),
+               );
+               return { columns };
             }
             const why = errors.table ?? "no schema";
             const failed = failedReading(why, "table");
@@ -207,12 +212,7 @@ export function nativeTypes(
 /** The columns of `schema`, as a capture with no native types has them. */
 function malloyColumns(schema: unknown): ObservedColumn[] {
    const { fields } = defShape(schema, "table") as TableSourceDef;
-   return fields.map((field): ObservedColumn => {
-      const column = malloyColumn(field);
-      if (!column)
-         throw new Error("A column of the schema has no name or type.");
-      return column;
-   });
+   return fields.map(malloyColumn);
 }
 
 /** Whether `path` is a BigQuery wildcard table, by the rule Malloy's driver has. */
@@ -225,6 +225,11 @@ export interface InputName {
    kind: "table" | "sql";
    asked: string;
    /**
+    * Of a table, the columns that somebody needs to know of. Where its catalog
+    * lacks one, which it may hide from the login, Malloy's read is made too.
+    */
+   columns?: readonly string[];
+   /**
     * Whether this read may start a warehouse: a query, a build or a request
     * waits for it. A check that only age starts never may.
     */
@@ -235,8 +240,8 @@ export interface InputName {
 export type Reading =
    | {
         columns: ObservedColumn[];
-        /** Why its catalog gave none, where these are Malloy's: the database's own error, for the log. */
-        catalogRefused?: string;
+        /** Why the other read, the catalog's or Malloy's, gave nothing: the database's own error, for the log. */
+        unread?: string;
         /** Malloy read them, and the catalog says that there is no such table. */
         notInCatalog?: true;
      }
@@ -294,7 +299,7 @@ async function readOnce(
    const readings = await Promise.all(
       inputs.map(async (input) =>
          input.kind === "table"
-            ? tableReading(tables[upstreamTableKey(tableOf(input))])
+            ? tableReading(tables[upstreamTableKey(tableOf(input))], input)
             : outputReading(
                  await types.output(input.connectionName, input.asked),
               ),
@@ -313,8 +318,19 @@ async function readOnce(
       const read = schemas[n];
       // A catalog that has no such table has said that it is gone, unless
       // Malloy reads it all the same.
-      const { unlisted: why, detail } = readings[i] as Unlisted;
-      if (why === "not_found" && "notFinished" in read) {
+      const { unlisted: why, detail, listed } = readings[i] as Unlisted;
+      if (listed) {
+         out[i] =
+            "columns" in read
+               ? { columns: withListed(read.columns, listed) }
+               : {
+                    columns: listed,
+                    unread:
+                       "notFinished" in read
+                          ? read.notFinished
+                          : ("detail" in read && read.detail) || "no schema",
+                 };
+      } else if (why === "not_found" && "notFinished" in read) {
          out[i] = {
             gone: true,
             byCatalogOnly: { malloyAnswered: read.answered === true },
@@ -322,24 +338,57 @@ async function readOnce(
       } else if (why === "not_found" && "columns" in read) {
          out[i] = { ...read, notInCatalog: true };
       } else if (detail !== undefined && "columns" in read) {
-         out[i] = { ...read, catalogRefused: redactSecrets(detail) };
+         out[i] = { ...read, unread: redactSecrets(detail) };
       } else out[i] = read;
    });
    return out;
 }
 
-/** No catalog lists the table, or none that the login may read; reading it again says the same. */
+/**
+ * No catalog lists the table or one of its columns, or none that the login may
+ * read; reading it again says the same.
+ */
 type Unlisted = {
-   unlisted: "not_found" | "ambiguous" | "unparseable" | "refused";
+   unlisted: "not_found" | "ambiguous" | "unparseable" | "refused" | "column";
    detail?: string;
+   /** With `column`: those that it does list. */
+   listed?: ObservedColumn[];
 };
+
+/** Each column that Malloy reads or the catalog lists, with the types that they give. */
+const withListed = (
+   columns: readonly ObservedColumn[],
+   listed: readonly ObservedColumn[],
+): ObservedColumn[] => [
+   ...withNative(columns, listed),
+   ...listed.filter((c) => !columnNamed(columns, c.name)),
+];
+
+/** `columns` as Malloy reads them, each with its native type in `listed`. */
+export const withNative = (
+   columns: readonly ObservedColumn[],
+   listed: readonly ObservedColumn[],
+): ObservedColumn[] =>
+   columns.map((c) => {
+      const nativeType = columnNamed(listed, c.name)?.nativeType;
+      return nativeType === undefined ? c : { ...c, nativeType };
+   });
 
 /** What one read of a table found. */
 function tableReading(
    read: UpstreamSchemaReading | undefined,
+   { columns: needed = [] }: InputName,
 ): Reading | Unlisted {
    if (!read) return { notFinished: "not read" };
-   if ("columns" in read) return { columns: read.columns };
+   if ("columns" in read) {
+      const { columns, dialect = "" } = read;
+      return needed.some(
+         (name) =>
+            !isPseudoColumn(dialect, name) && !columnNamed(columns, name),
+      )
+         ? { unlisted: "column", listed: columns }
+         : { columns };
+   }
    const { unread } = read;
    if (read.refused) {
       return { unlisted: "refused", detail: read.detail ?? unread };
