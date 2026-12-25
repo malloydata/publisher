@@ -14,17 +14,21 @@
 //
 // The store holds what stores.ts populates: a configured environment and
 // package, an API-created environment, connection and package, both packages
-// at 1.0.0, and one materialization run. No Docker and no warehouse.
+// at 1.0.0, and one materialization run. No Docker and no warehouse. Before a
+// release older than 0.31.0 opens it, cfgpkg also gets a stored binding, which
+// this checkout must then find outdated and delete (storage/store_mark.ts).
 //
 // Exits 1, naming each failed check, when the release does not reach ready,
 // lists or serves anything differently, or this checkout re-migrates the
 // store on the way back. Writes downgrade-report.json to HAMMER_LOG_DIR.
 
+import { DuckDBInstance } from "@duckdb/node-api";
 import fs from "fs";
 import path from "path";
 import {
    brief,
    type Build,
+   dumpStore,
    ensureRelease,
    http,
    latestRelease,
@@ -67,6 +71,56 @@ if ((written.boot as { state?: string })?.state !== "ready") {
    failures.push(
       `this checkout did not reach ready: ${JSON.stringify(written.boot)}`,
    );
+}
+
+const [major, minor] = to.split(".").map(Number);
+/** Whether `to` ignores version_bindings, so what it leaves there is outdated. */
+const ignoresBindings = major === 0 && minor < 31;
+const store = path.join(l.root, "publisher.db");
+
+/** Give cfgpkg a stored binding, in the stopped store. */
+async function storeBinding(): Promise<void> {
+   const instance = await DuckDBInstance.create(store);
+   const connection = await instance.connect();
+   try {
+      await connection.run(
+         `INSERT OR REPLACE INTO version_bindings
+             (environment_id, package_name, version_id, content_hash, manifest_path, manifest_digest, binding)
+          SELECT environment_id, package_name, version_id, content_hash, manifest_path, NULL, '{}'
+          FROM versions WHERE package_name = 'cfgpkg'`,
+      );
+   } finally {
+      connection.closeSync();
+      instance.closeSync();
+   }
+}
+
+/** How many stored bindings and marks the stopped store holds. */
+async function bindingsAndMarks() {
+   const dump = await dumpStore(store);
+   if (typeof dump === "string") return dump;
+   return {
+      bindings: dump.version_bindings?.length,
+      marks: dump.syncs?.filter((row) =>
+         String(row.environment_id).startsWith("publisher:store-mark"),
+      ).length,
+   };
+}
+
+/** Fail unless the stopped store holds these. */
+async function expectBindings(when: string, bindings: number, marks: number) {
+   const held = await bindingsAndMarks();
+   report[`bindings ${when}`] = held;
+   if (JSON.stringify(held) !== JSON.stringify({ bindings, marks })) {
+      failures.push(
+         `${when}, the store holds ${JSON.stringify(held)}, expected ${JSON.stringify({ bindings, marks })}`,
+      );
+   }
+}
+
+if (ignoresBindings) {
+   await storeBinding();
+   await expectBindings("before the downgrade", 1, 1);
 }
 
 /** Start `build` on the store without init, and read what it serves. */
@@ -126,7 +180,10 @@ if (previous.boot.state !== "ready") {
    failures.push(...differences(`v${to}`, previous.read));
 }
 
+if (ignoresBindings) await expectBindings(`after v${to} ran`, 1, 0);
+
 const back = await reopen(self, "this-checkout-again");
+if (ignoresBindings) await expectBindings("after this checkout's return", 0, 1);
 report.thisCheckoutAgain = { boot: back.boot, read: back.read };
 if (back.boot.state !== "ready") {
    failures.push(

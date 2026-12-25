@@ -986,8 +986,8 @@ describe("syncs on an environment push", () => {
          await push(current, []);
          const rows = await current.storageManager
             .getDuckDbConnection()
-            .all<{ n: number }>("SELECT count(*) AS n FROM syncs");
-         expect(Number(rows[0].n)).toBe(0);
+            .all("SELECT name FROM syncs WHERE source <> ''");
+         expect(rows).toEqual([]);
          expect(await secretRows()).toEqual([]);
          await push(current, [twilio(null)]);
          expect(await secretsOf(current)).toEqual({});
@@ -1307,8 +1307,8 @@ describe("a sync and the connections are independent", () => {
       await current.deleteEnvironment(ENV);
       const left = await current.storageManager
          .getDuckDbConnection()
-         .all<{ n: number }>("SELECT count(*) AS n FROM syncs");
-      expect(Number(left[0].n)).toBe(0);
+         .all("SELECT name FROM syncs WHERE source <> ''");
+      expect(left).toEqual([]);
       await add(current);
       expect(await current.syncs.list(ENV)).toEqual([]);
    });

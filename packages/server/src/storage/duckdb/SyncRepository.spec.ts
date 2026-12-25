@@ -13,6 +13,7 @@ import { openSpecCatalog } from "../../test_helpers/spec_catalog";
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import type { ResourceRepository, SyncInput } from "../DatabaseInterface";
 import { sweepOrphanSecrets } from "../secrets";
+import { STORE_MARK_ENVIRONMENT } from "../store_mark";
 import { createDuckDBRepository } from "./DuckDBRepository";
 import { SyncRepository } from "./SyncRepository";
 
@@ -51,7 +52,10 @@ function seed(list: SyncInput[], environment = "env") {
 }
 
 async function syncRows(): Promise<number> {
-   const [row] = await db.all<{ n: number }>("SELECT count(*) AS n FROM syncs");
+   const [row] = await db.all<{ n: number }>(
+      "SELECT count(*) AS n FROM syncs WHERE environment_id <> ?",
+      [STORE_MARK_ENVIRONMENT],
+   );
    return Number(row.n);
 }
 
@@ -73,7 +77,7 @@ describe("a sync's secrets", () => {
          account_sid: "hunter2-secret",
       });
       const [row] = await db.all<Record<string, unknown>>(
-         "SELECT * FROM syncs",
+         "SELECT * FROM syncs WHERE name = 'a'",
       );
       expect(
          JSON.stringify(row, (_k, v) =>

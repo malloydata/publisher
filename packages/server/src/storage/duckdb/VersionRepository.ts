@@ -27,6 +27,16 @@ import { pruneOrphanTargets } from "./MaterializationTargetRepository";
 
 type Row = Record<string, unknown>;
 
+/**
+ * The tables keyed by a version besides `versions`: each row goes in the
+ * transaction that deletes its version, its package or its environment.
+ */
+export const VERSION_TABLES = [
+   "version_contracts",
+   "version_input_checks",
+   "version_bindings",
+] as const;
+
 /** Whether a `versions.owner` code names a host (decodeOwner's reading). */
 function isHostOwnerCode(code: string | null): boolean {
    return code !== null && code !== "" && code !== "standalone";
@@ -432,8 +442,8 @@ export class VersionRepository {
             packageName,
             versionId,
          ]);
-         // Its input contract and its last binding check go in the same commit.
-         for (const table of ["version_contracts", "version_input_checks"]) {
+         // What is keyed by it goes in the same commit.
+         for (const table of VERSION_TABLES) {
             await tx.run(`DELETE FROM ${table} WHERE ${KEY}`, [
                environmentId,
                packageName,
@@ -511,8 +521,8 @@ export class VersionRepository {
          if (!pkg) return [];
          const byPackage = "WHERE environment_id = ? AND package_name = ?";
          const key = [pkg.environment_id, pkg.name];
-         // Its versions' input contracts and binding checks go in the same commit.
-         for (const table of ["version_contracts", "version_input_checks"]) {
+         // What is keyed by its versions goes in the same commit.
+         for (const table of VERSION_TABLES) {
             await tx.run(`DELETE FROM ${table} ${byPackage}`, key);
          }
          await tx.run(
@@ -735,7 +745,7 @@ async function deletePackageRows(
    packageName: string,
 ): Promise<void> {
    const byPackage = "WHERE environment_id = ? AND package_name = ?";
-   for (const table of ["version_contracts", "version_input_checks"]) {
+   for (const table of VERSION_TABLES) {
       await tx.run(`DELETE FROM ${table} ${byPackage}`, [
          environmentId,
          packageName,

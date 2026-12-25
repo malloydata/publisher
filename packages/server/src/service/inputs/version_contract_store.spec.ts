@@ -156,8 +156,9 @@ describe("a version's input contract, standalone", () => {
       const versionRow = await repo.getVersion(ENV_ID, PKG, "1.0.0");
       expect(row?.contentHash).toBe(versionRow!.contentHash);
       expect(JSON.parse(row!.contract!)).toEqual(captured);
-      // Retired (RETIRED_COLUMNS, #2851): the text is regenerated from
-      // `contract` and the capture time is inside it, so neither is written.
+      // The text is regenerated from `contract` (RETIRED_COLUMNS, #2851), and
+      // the capture time is inside it: `captured_at` is written only beside a
+      // `contract_file`.
       expect(
          await db.get(
             `SELECT contracts_malloy, captured_at FROM version_contracts
