@@ -557,8 +557,9 @@ no stored table satisfies. The freshness keys follow the annotation pass
   file, or a `.sql()` query, through DuckDB with a column DuckDB 2.0 may read as another type than 1.x did. Its
   contract holds the type and no value, so the kind of file and the type say which: text and a `TIMESTAMP` in a
   JSON file; text and a `DOUBLE` in a CSV file; a `UNION` in a Parquet file; what `x'00'`, `row(1, 2)` and an
-  integer literal of 39 digits or more give in `.sql()`; and any column of a file that is none of these and not
-  Excel. The sources over such an input, and what joins or
+  integer literal of 39 digits or more give in `.sql()`; text, a `TIMESTAMP` and a `DOUBLE` in a table or a view
+  read by name, which `setupSQL` or an attached database may make of a file; and any column of a file that is none
+  of these and not Excel. The sources over such an input, and what joins or
   extends them, answer 409 `SOURCE_REFUSED` with `load-check-incomplete` and `retry: same_target`
   until a check has read it, usually well under a second. A query, a value read or a build that reaches one
   while the version's first check runs waits for it, up to 5 seconds and within the query's own time limit,

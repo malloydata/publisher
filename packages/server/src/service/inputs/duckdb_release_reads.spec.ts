@@ -139,21 +139,51 @@ describe("the inputs held until a check has read them", () => {
          ["SELECT x'00' AS c", "VARCHAR"],
          [`SELECT ${"9".repeat(42)} AS c`, "DOUBLE"],
          ["SELECT row(1, 2) AS c", "STRUCT(INTEGER, INTEGER)"],
+         // Each may read a view of a file.
+         ["SELECT c FROM v", "TIMESTAMP"],
+         ['SELECT c FROM "my v"', "DOUBLE"],
+         ["TABLE v", "VARCHAR"],
+         ["SELECT c FROM (SELECT * FROM db.main.v)", "VARCHAR"],
+         ["SELECT v.c FROM 'a.parquet' p, v", "VARCHAR"],
+         ["SELECT v.c FROM (VALUES (1)) AS t(a), v", "VARCHAR"],
+         ["SELECT v.c FROM (VALUES (1)) t JOIN v ON true", "VARCHAR"],
+         ["SELECT '--' AS a, c FROM v", "VARCHAR"],
+         ["SELECT E'\\'' AS a, c FROM v -- '", "VARCHAR"],
+         ["SELECT $$'$$ AS a, c FROM v -- '", "VARCHAR"],
+         ["SELECT c FROM query_table('v')", "VARCHAR"],
       ];
       const not: [string, string][] = [
          ["SELECT * FROM read_json('data/a.json')", "BIGINT"],
          ['SELECT * FROM "data/a.parquet"', "VARCHAR"],
          ["SELECT * FROM parquet_scan('s3://b/a.parquet')", "TIMESTAMP"],
-         ["SELECT ts AT TIME ZONE 'America/New_York' AS c FROM t", "TIMESTAMP"],
+         [
+            "SELECT ts AT TIME ZONE 'America/New_York' AS c FROM 'a.parquet'",
+            "TIMESTAMP",
+         ],
          ["SELECT 'a/b' AS c", "VARCHAR"],
-         ["SELECT * FROM (VALUES ('x'), ('y')) t(c)", "VARCHAR"],
+         ["SELECT * FROM (VALUES ('x', 1), ('y', 2)) AS t(c, n)", "VARCHAR"],
+         ["SELECT 'x' AS c FROM range(3)", "VARCHAR"],
+         ["SELECT 1 AS c /* FROM v */", "VARCHAR"],
+         ["SELECT c FROM v", "BIGINT"],
       ];
       expect(held.filter(([sql, t]) => !isHeld("sql", sql, t))).toEqual([]);
       expect(not.filter(([sql, t]) => isHeld("sql", sql, t))).toEqual([]);
    });
 
-   it("are none that read no file, or that another engine or this DuckDB captured", () => {
-      expect(isHeld("table", "main.orders", "VARCHAR")).toBe(false);
+   it("are those of a name, which may be a view of a file", () => {
+      for (const name of ["v", "main.orders", '"db"."main"."v"']) {
+         for (const type of ["TIMESTAMP", "VARCHAR", "DOUBLE"]) {
+            expect([name, type, isHeld("table", name, type)]).toEqual([
+               name,
+               type,
+               true,
+            ]);
+         }
+         expect(isHeld("table", name, "BIGINT")).toBe(false);
+      }
+   });
+
+   it("are none that another engine or this DuckDB captured", () => {
       expect(isHeld("table", "p.d.events_*", "VARCHAR", "standardsql")).toBe(
          false,
       );
@@ -173,7 +203,7 @@ describe("the inputs held until a check has read them", () => {
 
 describe("the refusals no build may read past", () => {
    const json = input("table", "data/a.json", "TIMESTAMP");
-   const table = input("table", "main.orders", "TIMESTAMP");
+   const table = input("table", "main.orders", "BIGINT");
    const contract = contractOf([json, table]);
    const refused = (i: Input, code: string, column = "c"): InputVerdict => ({
       connectionName: i.connectionName,

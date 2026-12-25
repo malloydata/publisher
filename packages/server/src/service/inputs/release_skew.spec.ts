@@ -28,6 +28,7 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { MalloyConfig, getDialect } from "@malloydata/malloy";
 import { afterAll, afterEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 import { Package } from "../package/package";
 import {
@@ -213,6 +214,7 @@ describe("a contract from v0.29.6 over types DuckDB 2.0 names otherwise", () => 
          /** Loaded as a restart loads it: its check has yet to run. */
          check?: "later";
          mode?: "observe";
+         connections?: Record<string, { is: string; setupSQL: string }>;
       } = {},
       parquet = names.parquet.events,
       calls: Record<string, unknown>[] = names.json.calls,
@@ -238,7 +240,7 @@ describe("a contract from v0.29.6 over types DuckDB 2.0 names otherwise", () => 
          "env",
          "skew",
          temp.dir,
-         new MalloyConfig({ connections: {} }),
+         new MalloyConfig({ connections: options.connections ?? {} }),
          false,
          {
             versionId: "1.0.0",
@@ -359,6 +361,42 @@ query: named is duckdb.table('data/calls.json') -> { group_by: k is at.hour }
       expect(
          [...pkg.getInputVerdicts()!.values()].map((v) => v.reason),
       ).not.toContain("healed");
+   });
+
+   it("answers from nothing over a view a connection's setupSQL makes of a file until its first check ends", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "setup-view-"));
+      temps.push({
+         cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
+      });
+      const data = path.join(dir, "calls.json");
+      fs.writeFileSync(data, '{"id":1,"seen":"2024-01-02T03:04:05Z"}\n');
+      const text = `##! experimental.givens
+given: SHOWN :: string
+source: viewed is made.table('v')
+source: selected is made.sql("SELECT id, seen FROM v")
+source: listed is made.sql("SELECT 1 AS id")
+`;
+      const connections = {
+         made: {
+            is: "duckdb",
+            setupSQL: `CREATE OR REPLACE VIEW v AS SELECT * FROM read_json('${data}')`,
+         },
+      };
+      const own = (await load({ text, connections })).getInputContract()!;
+      const old = JSON.parse(
+         JSON.stringify(own)
+            .replaceAll('"timestamptz"', '"timestamp"')
+            .replaceAll("TIMESTAMP WITH TIME ZONE", "TIMESTAMP"),
+      );
+      const pkg = await load({
+         contract: { ...old, capturedBy: { publisher: "0.29.6" } },
+         text,
+         connections,
+         check: "later",
+      });
+      expect(await kept(pkg, "viewed", "id")).toBe("SourceRefusedError");
+      expect(await kept(pkg, "selected", "id")).toBe("SourceRefusedError");
+      expect(await kept(pkg, "listed", "id")).toEqual([1]);
    });
 
    it("still refuses such a time once its check ends", async () => {

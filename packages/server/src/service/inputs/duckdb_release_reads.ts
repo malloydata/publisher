@@ -15,6 +15,9 @@
  * - Parquet: the file names its types; only a `UNION`'s record differs.
  * - Excel: nothing differs.
  * - SQL literals: `x'00'`, `row(1, 2)` and integers of 39 digits or more.
+ * - A name: a table, or a view or table that `setupSQL` or an attached
+ *   database makes of a file. The contract does not say which, so what may
+ *   change in a JSON or a CSV file may change here.
  * Any other file was not compared, so each of its columns may change.
  */
 
@@ -34,7 +37,14 @@ import type {
 import { contractField, ranDuckdb1, type Field } from "./duckdb_contract_types";
 import { awaitsCheck, type InputVerdict } from "./verdict";
 
-type FileKind = "json" | "csv" | "parquet" | "excel" | "literal" | "other";
+type FileKind =
+   | "json"
+   | "csv"
+   | "parquet"
+   | "excel"
+   | "literal"
+   | "named"
+   | "other";
 
 /** A nested type Malloy keeps as text, not as a record. */
 const NESTED_TEXT = /STRUCT|MAP|UNION/i;
@@ -46,6 +56,7 @@ const MAY_CHANGE: Record<FileKind, (field: Field) => boolean> = {
    parquet: isNestedText,
    excel: () => false,
    literal: (f) => isText(f) || isFloat(f) || isNestedText(f),
+   named: (f) => MAY_CHANGE.json(f) || MAY_CHANGE.csv(f),
    other: () => true,
 };
 
@@ -83,6 +94,41 @@ const FUNCTIONS: readonly [RegExp, FileKind][] = [
    [/^read_xlsx$/i, "excel"],
 ];
 
+/** Words that may name a relation. */
+const RELATION_WORD =
+   /\b(?:from|join|table|pivot|unpivot|summarize|describe)\b/i;
+
+/** A `FROM` or a `JOIN` of a subquery, `VALUES`, a file (its quotes emptied) or a function that reads no table. */
+const NAMES_NO_TABLE =
+   /\b(?:from|join)\s*(?:\(\s*(?:values|select|with|from)\b|''|(?:read_\w+|(?:parquet|iceberg|delta)_scan|st_read\w*|unnest|range|generate_series)\s*\()/gi;
+
+/** A comma after a relation, and then a name: `FROM (VALUES (1)) AS t(a), v`. */
+const LISTS_A_NAME =
+   /(?:\)|'')\s*(?:(?:as\s+)?["\w]+\s*(?:\([^()]*\)\s*)?)?,\s*["a-z_]/i;
+
+/** Whether DuckDB `sql` may read a table or a view by name; true where that cannot be told. */
+function mayReadAName(sql: string): boolean {
+   // Quoting the pass below does not read.
+   if (/\\'|\$\w*\$/.test(sql)) return true;
+   const bare = sql.replace(
+      /'(?:[^']|'')*'|"(?:[^"]|"")*"|--[^\n]*|\/\*[\s\S]*?\*\//g,
+      (part) => {
+         if (part.startsWith("'")) return "''";
+         if (!part.startsWith('"')) return " ";
+         return namesFile(part.slice(1, -1)) ? "''" : part;
+      },
+   );
+   return (
+      RELATION_WORD.test(
+         bare.replace(NAMES_NO_TABLE, (from) =>
+            // A subquery's own `FROM` is looked at too.
+            /from$/i.test(from) ? "from " : " ",
+         ),
+      ) ||
+      (RELATION_WORD.test(bare) && LISTS_A_NAME.test(bare))
+   );
+}
+
 /** The kinds of file DuckDB `sql` reads; empty when it reads none and holds no literal that changed. */
 function kindsInSql(sql: string): Set<FileKind> {
    const kinds = new Set<FileKind>();
@@ -99,6 +145,7 @@ function kindsInSql(sql: string): Set<FileKind> {
    if (kinds.size === 0 && /:\/\/|\.(?:gz|zst)['"]/i.test(sql)) {
       kinds.add("other");
    }
+   if (mayReadAName(sql)) kinds.add("named");
    if (/\bx'[0-9a-f]*'|\brow\s*\(|\d{39}/i.test(sql)) kinds.add("literal");
    return kinds;
 }
@@ -152,7 +199,7 @@ function releaseReads(
       const kinds =
          kind === "sql"
             ? kindsInSql(read.selectStr ?? "")
-            : new Set(namesFile(path) ? [kindOfName(path)] : []);
+            : new Set([namesFile(path) ? kindOfName(path) : "named"] as const);
       const captured = (input.schema as { fields?: unknown } | undefined)
          ?.fields;
       const columns = input.columns.filter((column) =>
