@@ -46,11 +46,13 @@ import { AsyncLocalStorage } from "async_hooks";
 import * as fs from "fs";
 import * as path from "path";
 import {
+   DUCKDB_DISABLED_OPTIMIZERS,
    DUCKDB_STORAGE_COMPATIBILITY_VERSION,
    getDuckDBBulkDeallocationFlushThreshold,
    getDuckDBMemoryLimit,
    getDuckDBThreads,
    withAsyncThreadsCap,
+   withDisabledOptimizers,
 } from "../../config";
 import {
    ConnectionSetupCrashedError,
@@ -145,6 +147,55 @@ async function recordSetupMemoryLimit(
             { connection: connection.name, errorCode: errorCodeOf(error) },
          );
       }
+   }
+}
+
+const DISABLED_OPTIMIZERS_SQL =
+   "SELECT current_setting('disabled_optimizers') AS disabled";
+
+/**
+ * Run a connection's `setup`, keeping Publisher's disabled optimizers
+ * (config.ts, DUCKDB_DISABLED_OPTIMIZERS) in the instance's list. The instance
+ * opens with them, but a `SET` or `RESET` of `disabled_optimizers` in the
+ * setupSQL replaces the whole list. They are added back after each statement
+ * that names an optimizer, so before the next one reads data and before any
+ * lock Malloy takes, and checked once more at the end. A setupSQL that drops
+ * them and locks the configuration in one statement fails the setup: DuckDB
+ * refuses the `SET`, and the connection would answer with other values.
+ */
+async function keepingOptimizersDisabled(
+   connection: DuckDBConnectionInternals,
+   setup: () => Promise<void>,
+): Promise<void> {
+   if ((connection.normalized.setupSQL ?? "").trim() === "") return setup();
+   const run = connection.runDuckDBQuery;
+   const restore = async (): Promise<void> => {
+      const { rows } = (await runAsInternalStatement(
+         DISABLED_OPTIMIZERS_SQL,
+         () => run.call(connection, DISABLED_OPTIMIZERS_SQL),
+      )) as { rows: { disabled: string }[] };
+      const disabled = rows[0].disabled.split(",").map((name) => name.trim());
+      if (DUCKDB_DISABLED_OPTIMIZERS.every((name) => disabled.includes(name))) {
+         return;
+      }
+      const all = withDisabledOptimizers(disabled.join(","));
+      await run.call(
+         connection,
+         `SET disabled_optimizers=${sqlString(all, "duckdb")}`,
+      );
+   };
+   // Setup's own statements all go through this method, and every other
+   // statement of the connection waits for the setup.
+   connection.runDuckDBQuery = async (sql) => {
+      const result = await run.call(connection, sql);
+      if (/optimizer/i.test(sql)) await restore();
+      return result;
+   };
+   try {
+      await setup();
+      await restore();
+   } finally {
+      delete (connection as Partial<DuckDBConnectionInternals>).runDuckDBQuery;
    }
 }
 
@@ -544,6 +595,7 @@ export function installDuckDBInstanceSharing(): void {
    // instances: cap each pool unless the connection sets its own `threads`
    // (config.ts, getDuckDBThreads). The shareable-mode `:memory:` primary
    // passes through here too.
+   // Every instance opens without the optimizers config.ts names.
    // Every instance also opens under the open-time lockdown
    // (duckdb_lockdown.ts): the host's persistent secrets never read, and an
    // unrestricted instance's own secret directory, which no other reads.
@@ -571,6 +623,7 @@ export function installDuckDBInstanceSharing(): void {
             ),
          ),
          ...lockdown,
+         disabled_optimizers: withDisabledOptimizers(),
       };
    };
 
@@ -667,12 +720,14 @@ export function installDuckDBInstanceSharing(): void {
          // Malloy's own split (duckdb_connection.ts, splitSetupSQL).
          const setupSQL = this.normalized.setupSQL ?? "";
          await runAsOperatorSetup(async () => {
-            for (const statement of setupSQL
-               .split(";\n")
-               .map((part) => part.trim())
-               .filter((part) => part !== "")) {
-               await this.runDuckDBQuery(statement);
-            }
+            await keepingOptimizersDisabled(this, async () => {
+               for (const statement of setupSQL
+                  .split(";\n")
+                  .map((part) => part.trim())
+                  .filter((part) => part !== "")) {
+                  await this.runDuckDBQuery(statement);
+               }
+            });
             await recordSetupMemoryLimit(this);
          });
          this.connectionSetupRan = true;
@@ -686,7 +741,7 @@ export function installDuckDBInstanceSharing(): void {
          this.normalized.effectiveShareable === true &&
          this.connectionSetupRan === true;
       await runAsOperatorSetup(async () => {
-         await setupOnce.call(this);
+         await keepingOptimizersDisabled(this, () => setupOnce.call(this));
          // A joiner must know the native instance is locked.
          if (!reattachOnly && this.normalized.lockConfiguration === true) {
             if (pinned) lockNativeInstance(pinned);

@@ -515,6 +515,30 @@ export const getDuckDBThreads = (): string | undefined => {
 export const DUCKDB_STORAGE_COMPATIBILITY_VERSION = "v1.5.0";
 
 /**
+ * The DuckDB optimizers every instance that reads data runs without.
+ *
+ * `type_pushdown` (new in DuckDB 2.0) moves a cast into the CSV reader, so the
+ * cast reads the file's text and not the column's typed value: a timestamp
+ * column cast to a date fails, and a date cast to text keeps the file's
+ * spelling (duckdb#28130, duckdb#29551). DuckDB 1.5 cast the typed value.
+ */
+// TODO(duckdb-2.0): drop `type_pushdown` once DuckDB casts the typed value
+// again; duckdb_disabled_optimizers.spec.ts fails when it does.
+export const DUCKDB_DISABLED_OPTIMIZERS: readonly string[] = ["type_pushdown"];
+
+/**
+ * `disabled_optimizers` holds one list, which each `SET` replaces: `current`
+ * with every {@link DUCKDB_DISABLED_OPTIMIZERS} it lacks added.
+ */
+export function withDisabledOptimizers(current = ""): string {
+   const names = current
+      .split(",")
+      .map((name) => name.trim().toLowerCase())
+      .filter((name) => name !== "");
+   return [...new Set([...names, ...DUCKDB_DISABLED_OPTIMIZERS])].join(",");
+}
+
+/**
  * `options` with `async_threads` following the instance's `threads` when the
  * connection set neither: DuckDB 2.0 starts a pool of async I/O threads per
  * instance beside its worker pool, four per CPU by default (72 on an
