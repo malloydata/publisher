@@ -28,7 +28,8 @@ Only [`package_load_pool.ts`](./package_load_pool.ts) is public to other
 modules (`MODULE_PUBLIC`, lint R21):
 
 - `getPackageLoadPool()` → `PackageLoadPool`, with `loadPackage(job)`,
-  `compileServedCopy(...)` and `shutdown()`. Called by `../package.ts`,
+  `compileServedCopy(...)`, `stopIdleWorkers()` (the memory governor's release
+  pass, through `currentPackageLoadPool()`) and `shutdown()`. Called by `../package.ts`,
   `service/compile/compile_source.ts`, `service/server_root/health.ts`
   (a lazy import), `boot/main_server.ts` and `boot/load_and_exit.ts`.
   `service/environment/environment.ts` reads only

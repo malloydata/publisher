@@ -126,7 +126,10 @@ import {
    trackBackgroundWorkAfter,
 } from "../service/core/background_work";
 import { locks } from "../service/locks";
-import { getPackageLoadPool } from "../service/package/load/package_load_pool";
+import {
+   currentPackageLoadPool,
+   getPackageLoadPool,
+} from "../service/package/load/package_load_pool";
 import {
    inFlightProbe,
    PackageMemoryGovernor,
@@ -551,11 +554,13 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
          settings.get("materialization.resumeOnBoot") && !simulationActive(),
    });
    // Under pressure the governor gives memory back before its refusals have
-   // to hold: flush, squeeze idle DuckDB instances, and, when it lasts,
+   // to hold: stop idle load workers, flush, squeeze idle DuckDB instances, and, when it lasts,
    // unload an idle version no statement or build holds.
    memoryGovernor?.setReleaser(({ unload }) =>
       releaseDuckDBMemory(
          {
+            stopIdleLoadWorkers: async () =>
+               (await currentPackageLoadPool()?.stopIdleWorkers()) ?? 0,
             flush: flushDuckDBAllocator,
             squeezeTargets: openSqueezeTargets,
             unloadCandidates: () => environmentStore.versionUnloadCandidates(),
