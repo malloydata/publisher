@@ -316,3 +316,9 @@ is […]. The package was not loaded. Fix: delete "explores" and add an index.ma
   `stale: true`, so the surface empties only on the materialization and manifest rebind paths. It
   stays fail-closed on purpose: falling back to listing everything would expose exactly what the
   author curated away.
+
+**A warning is not limited to the surface.** The package's `warnings` are for whoever maintains it, so one
+can name a table that only a hidden source reads: `upstream-types-unread` names each table whose column
+types could not be read, with its connection, and a `*-not-built` warning can name the table that keeps a
+source from being built. A storage URL or a credential in a table's name is masked. If your callers must
+not learn those names, have your gateway withhold `warnings` from them.

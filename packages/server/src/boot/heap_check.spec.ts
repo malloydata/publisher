@@ -10,7 +10,7 @@ import {
    mock,
    spyOn,
 } from "bun:test";
-import * as v8 from "v8";
+import v8 from "v8";
 
 import {
    checkHeapConfiguration,
@@ -177,6 +177,32 @@ describe("checkHeapConfiguration", () => {
          const value = await harness.collectGauge("publisher_heap_used_bytes");
          expect(typeof value).toBe("number");
          expect(value).toBeGreaterThan(0);
+      });
+
+      it("publisher_heap_used_bytes counts the load workers' heaps with the main thread's (#2454)", async () => {
+         const workers = 5 * 1024 * 1024 * 1024;
+         checkHeapConfiguration({
+            log: makeLogStub(),
+            loadWorkerHeapUsedBytes: async () => workers,
+         });
+         const total = await harness.collectGauge("publisher_heap_used_bytes");
+         expect(total).toBeGreaterThan(workers);
+         // The part that is the workers', so the main thread's is the rest.
+         expect(
+            await harness.collectGauge("publisher_load_worker_heap_used_bytes"),
+         ).toBe(workers);
+      });
+
+      it("publisher_heap_used_bytes still reports the main thread when the workers cannot be read", async () => {
+         checkHeapConfiguration({
+            log: makeLogStub(),
+            loadWorkerHeapUsedBytes: async () => {
+               throw new Error("no pool");
+            },
+         });
+         expect(
+            await harness.collectGauge("publisher_heap_used_bytes"),
+         ).toBeGreaterThan(0);
       });
 
       it("does not register the gauges before checkHeapConfiguration is called (lazy install)", async () => {

@@ -181,7 +181,7 @@ upgrade is a theme and gets its own release.
 - **The plan sets a target date at the start.** A plan without one is not ready to start (`plan-check.mjs`
   only warns). When something is late, it moves to the next minor, not the date. Late means not landed when the scope
   closes. Moving a whole late row needs no new yes, unless a row that landed depends on it or it holds a security
-  fix. The move is logged under Decisions and is in the next status to the maintainer. Part 12 has the date and the conditions the release must meet. A plan carries
+  fix. The move is logged under Decisions and is in the next status to the maintainer. A plan carries
   no effort estimate, and its caps default to the [Costs](#costs) rules.
 - **The scope closes three days before that date.** After that, a blocker goes in as a fix PR with no
   plan row, and nobody is asked about the scope. Everything else on [the asked list](#what-the-agent-decides-and-what-it-asks),
@@ -193,11 +193,10 @@ upgrade is a theme and gets its own release.
 
 **How features ship.** A feature that changes no surface the [patch gates](#limits) check merges when
 it is ready and ships with the next release, like a fix. A feature that adds or changes the API (an endpoint, a wire field, an MCP tool, a
-setting or its default, an error code, a reason value or a message text) waits for the next minor's
-plan, as a PR row.
+setting or its default, an error code, a reason value or a message text), a store migration or a
+deprecation waits for the next minor's plan, as a PR row. Triage routes it there.
 
-**Malloy stays current** (once 0.30.0 is out,
-[decision of 2026-12-25](process-decisions/accepted/2026-12-25-malloy-is-updated-every-week.md)).
+**Malloy stays current** ([decision of 2026-12-25](process-decisions/accepted/2026-12-25-malloy-is-updated-every-week.md)).
 `scripts/upgrade-malloy.sh` updates it, and `scripts/malloy-gaps.mjs` lists our copies of Malloy code that a new
 version may replace ([how](development.md#upgrading-malloy)).
 
@@ -644,10 +643,9 @@ diff runs on every PR, and its result must match the changeset level and a Consu
 plan. The consumer generates its client from the spec and type-checks it against the release branch
 on every merge.
 
-We considered the alternatives. [The merge train](process-decisions/accepted/2026-12-20-release-branches-replace-the-merge-train.md)
-needed a human approval per PR. Merging breaking PRs straight to `main` and cutting patches
-from a maintenance branch would make every patch fix a backport, and the release tooling assumes
-`main`. GitHub's merge queue cannot keep breaking changes off `main` until the minor ships.
+Not used: a [merge train](process-decisions/accepted/2026-12-20-release-branches-replace-the-merge-train.md) (a human
+approval per PR), a maintenance branch (every patch fix a backport) and GitHub's merge queue (breaking changes
+reach `main` before the minor ships).
 
 ### Red runs on `main`
 
@@ -667,7 +665,7 @@ cut until it lands.
 - **Branch CI is coalesced.** A run tests one tip and covers every merge since the last run. A
   running run is never cancelled; merges that land during it are picked up by the next run, which
   starts when it finishes (one group per branch, `cancel-in-progress` off: GitHub keeps one waiting
-  run and drops the older). Every merge is covered by a run, not each by its own.
+  run and drops the older).
 - **It reads the runs.** It walks the branch's first-parent history (each squash and each forward
   merge is one commit there) and takes the newest commit whose checks finished: all passed is
   green, any failed is red, and a failed check being re-run still counts as failed. A cancelled or
@@ -1104,13 +1102,13 @@ A triage agent runs daily over new issues. It labels each one, removes duplicate
 the report on the reported version and on `main`. When something is missing, it asks the reporter
 once, labels the issue `needs-info`, and closes it after 14 days without a reply.
 
-| Finding                                              | What happens                                                              |
-| ---------------------------------------------------- | ------------------------------------------------------------------------- |
-| Serious (above), and the fix passes the patch gates  | The agent fixes it in a patch, when the rules above allow one             |
-| Not serious, and the fix passes the patch gates      | The agent fixes it, and it ships with the next release                    |
-| The fix changes behavior or API, or is breaking      | It goes into the next minor's plan                                        |
-| A security problem                                   | A person handles it privately, as [SECURITY.md](../SECURITY.md) describes |
-| Does not reproduce                                   | `needs-info`, then closed if no reply comes                               |
+Before a patch plan is written for an issue, the agent answers four questions on it, with evidence:
+does it really happen, who does it hurt, what is the case against fixing it, and is the fix safe on
+the versions we still support. When it judges an issue not worth fixing, it recommends closing or
+holding it, and a person decides. Step 5 of the
+[`patch-triage` skill](../.claude/skills/patch-triage/SKILL.md) has the questions and where each
+finding goes. A fix that passes the patch gates goes in a patch only when it is for a serious problem and
+the rules above allow one. Any other ships with the next release.
 
 ### The patch flow
 

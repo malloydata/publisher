@@ -7,7 +7,7 @@ import { isIntrospectionCall } from "./duckdb_introspection";
 
 /**
  * The functions each extension Publisher loads registers that SQL may call,
- * reviewed on DuckDB 1.5.5: every other one must be refused
+ * reviewed on DuckDB 2.0.1: every other one must be refused
  * (duckdb_introspection.ts). A name this fails on is new: refuse it if it
  * reaches an attached database, a credential or a remote service past the
  * tables a query reads, else list it here.
@@ -18,7 +18,6 @@ const CALLABLE: Record<string, readonly string[]> = {
    aws: [],
    ducklake: ["murmur3_32"],
    postgres: [
-      "pg_clear_cache",
       "postgres_hstore_get",
       "postgres_hstore_to_json",
       "read_postgres_binary",

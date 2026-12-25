@@ -11,6 +11,11 @@
 // version (its row reads as an unnumbered, unpinned publish; the next publish
 // takes the highest number the package has). The unique key on seq is migration 0026: DuckDB
 // cannot create an index in the transaction that backfilled the column.
+//
+// Rewritten on purpose for DuckDB 2.0 (0.30.0): the default was spelled
+// `false`, which DuckDB 1.5 stores as CAST('f' AS BOOLEAN) and 2.0 as `false`.
+// The shape check compares that text, so a store made on one engine was
+// refused on the other. Both engines store this spelling as it is written.
 
 import type { Migration } from "./migration";
 
@@ -22,7 +27,7 @@ export const versionLineage: Migration = {
       "ALTER TABLE versions ADD COLUMN IF NOT EXISTS seq BIGINT",
       "ALTER TABLE versions ADD COLUMN IF NOT EXISTS origin VARCHAR",
       "ALTER TABLE versions ADD COLUMN IF NOT EXISTS parent_version VARCHAR",
-      "ALTER TABLE versions ADD COLUMN IF NOT EXISTS pinned BOOLEAN DEFAULT false",
+      "ALTER TABLE versions ADD COLUMN IF NOT EXISTS pinned BOOLEAN DEFAULT CAST('f' AS BOOLEAN)",
       `UPDATE versions SET seq = numbered.n
        FROM (
           SELECT v.environment_id, v.package_name, v.version_id,

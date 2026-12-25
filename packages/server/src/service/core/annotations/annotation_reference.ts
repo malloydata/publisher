@@ -11,9 +11,11 @@
  */
 
 import {
+   everyLoadRefused,
    EVERY_PLACEMENT,
    type KeySpec,
    type KeyValue,
+   NEAR_MISS_ENFORCED_IN,
    ownedTagUnknownKeyCode,
    PUBLISHER_ROUTES,
    ROLLUP_MULTI_DECLARATION_CODE,
@@ -85,14 +87,25 @@ function attachesLine(route: string, spec: RouteSpec): string {
    const ownWhere = own
       ? `${capitalize(listed(own.covers))}${own.topLevel ? ", among a source's own fields" : ""}`
       : "";
+   const detached = spec.detachedFrom ?? [];
    const elsewhere = [
+      ...(detached.length > 0
+         ? [
+              `On ${listed(detached)}: ${code(`${routeCodeWord(route)}-misplaced`)}, ${spec.detachedEnforcement === "warn" ? "which warns until 0.31.0 refuses a new publish with it (a version already published keeps loading)" : outcome(spec)}`,
+           ]
+         : []),
       ...(own
          ? [
               `${ownWhere}: ${own.reports}${spec.enforcement === "warn" ? ", which warns" : ""}`,
            ]
          : []),
       ...(generic
-         ? [`Anywhere else: ${code(invalidCode(route))}, ${outcome(spec)}`]
+         ? [
+              `Anywhere else: ${code(invalidCode(route))}, ${outcome(spec)}` +
+                 (spec.governs === "none"
+                    ? ""
+                    : `; inside a query, on its output or on a \`type:\`, where annotations of its kind do not go, if the load is not refused, the \`annotation-near-miss\` warning above, and ${everyLoadRefused(NEAR_MISS_ENFORCED_IN)}`),
+           ]
          : []),
    ];
    return elsewhere.length > 0 ? `${where} ${elsewhere.join(". ")}.` : where;
@@ -343,7 +356,7 @@ function routeSection(route: string, spec: RouteSpec): string {
       const deprecated =
          spec.deprecation === "warn"
             ? spec.failsIn !== undefined
-               ? `which warns until ${spec.failsIn} fails the load on it; nothing reads the route`
+               ? `which warns until ${spec.failsIn} refuses a new publish with it, while a version already published keeps loading; nothing reads the route`
                : spec.ignored
                  ? "which warns; nothing reads the route"
                  : "which warns while the route is still read"
@@ -356,7 +369,7 @@ function routeSection(route: string, spec: RouteSpec): string {
    // A deprecated route still read with its keys is checked as any other.
    if (spec.replacedBy && (spec.deprecation === "fail" || !spec.keys)) {
       lines.push(
-         `- **Attaches to:** ${spec.deprecation === "fail" ? `Nowhere: it is retired, and fails the load wherever it is written. The rewrite spells ${spec.aliasOf ? `\`#(${spec.aliasOf})\` where it attaches (${listed(PUBLISHER_ROUTES[spec.aliasOf]?.attachesTo ?? [])}), and removes the note anywhere else` : "what to write instead"}.` : attachesLine(route, spec)}`,
+         `- **Attaches to:** ${spec.deprecation === "fail" ? `Nowhere: it is retired, and fails the load wherever it is written. The rewrite spells ${spec.aliasOf ? `\`#(${spec.aliasOf})\` where it attaches (${listed(PUBLISHER_ROUTES[spec.aliasOf]?.attachesTo ?? [])})${PUBLISHER_ROUTES[spec.aliasOf]?.misplacedAs ? `, and \`#(${PUBLISHER_ROUTES[spec.aliasOf]?.misplacedAs})\` on any other declaration (removing it on a query's output field)` : ", and removes the note anywhere else"}` : "what to write instead"}.` : attachesLine(route, spec)}`,
          `- **Payload:** ${spec.summary ?? spec.grammar}`,
       );
       return lines.join("\n");
@@ -365,6 +378,11 @@ function routeSection(route: string, spec: RouteSpec): string {
       lines.push(
          `An older spelling of \`#(${spec.aliasOf})\`, read as it is. Its codes are spelled \`${routeCodeWord(route)}-\`, and the near-miss scan never suggests it.`,
          "",
+      );
+   }
+   if (spec.governs !== "none") {
+      lines.push(
+         `- **Governs:** ${spec.governs}. A near miss of it that is not refused warns as ${code("annotation-near-miss")}, with ${code("annotation-access-near-miss")} after it in ${code("codes")}.`,
       );
    }
    lines.push(

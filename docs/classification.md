@@ -171,9 +171,9 @@ An unclassified field on a `#(carries)` source is a leak too, since it has no cl
 the list; on such a source every field must be classified. A `#(carries)` that names nothing is
 refused rather than enforced, because it would make every field a leak. A refused load is a 400
 on publish and reload (a compile error is a 424; this is not one), reported in `get_status`'s
-`loadErrors` with the message, like any other load failure. On a first load the package is then
-absent from `list_packages`. On a reload of a package already serving, it stays listed and keeps
-serving the model it loaded before, and its `loadErrors` entry carries `stale: true`.
+`loadErrors` with the message, like any other load failure, and the package is listed with
+`lastCompile.result` `failed`. On a reload of a package already serving, it keeps serving the
+model it loaded before, and its `loadErrors` entry carries `stale: true`.
 
 ## The classification summary
 

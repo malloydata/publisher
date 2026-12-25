@@ -119,6 +119,11 @@ function wordingFor(
             message: `${s.its("input")} does not exist.`,
             why: "The table the version's contract is bound to was not found. Restore it, or republish the version against the table that replaced it.",
          };
+      case "load-sql-refused":
+         return {
+            message: `The SQL of ${s.its("input")} is refused by its database.`,
+            why: "DuckDB cannot run the SQL written in the model's `.sql()`: it does not parse, or, in a version published on DuckDB 1.x, it uses a function that this DuckDB does not have or that does not take the types it is given. The package's author must change the SQL and publish the package again as a new version. The details are in the server log.",
+         };
       case "load-virtual-type-conflict":
          return {
             message: `${s.it} declares a column of its input with another type than a source before it.`,
@@ -127,7 +132,7 @@ function wordingFor(
       case "load-check-incomplete":
          return {
             message: `${s.its("input")} was not fully checked.`,
-            why: "The binding check could not read all of the input: the load's deadline passed, or the read failed for now without saying the table is gone or not permitted (the database or its connection was unreachable, busy, out of sessions, rate-limited, resuming, or hit its statement timeout). What it did not read is unknown: the source keeps the verdict it had (a refused source stays refused), and the next check reads it again.",
+            why: "The binding check has not read all of the input: it has not run yet since the version was loaded on a DuckDB release that may read a file's types otherwise, the load's deadline passed, or the read failed for now without saying the table is gone or not permitted (the database or its connection was unreachable, busy, out of sessions, rate-limited, resuming, or hit its statement timeout). What it did not read is unknown: the source keeps the verdict it had (a refused source stays refused), and the next check reads it again.",
          };
       case "load-input-type-unchecked":
          return {

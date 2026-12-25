@@ -13,6 +13,7 @@ import { describe, expect, it } from "bun:test";
 import { CompileController } from "./controller/compile.controller";
 import { internalErrorToHttpError, ModelCompilationError } from "./errors";
 import { readPackageCatalog } from "./mcp/package_catalog";
+import { failedCompile } from "./service/core/last_compile";
 import { EnvironmentStore } from "./service/server_root/environment_store";
 import { notServed } from "./service/materialization/run/manifest_committer";
 import { redactConnectionSecrets } from "./service/materialization/run/connection_redaction";
@@ -99,25 +100,21 @@ describe("P6-21: no storage URL reaches a caller", () => {
       expect(answer.json.message).not.toMatch(LEAKS);
    });
 
-   it("in MCP list_packages: a failed, a stale and an unlistable package", async () => {
+   it("in MCP list_packages: an environment that cannot be listed", async () => {
       const catalog = await readPackageCatalog({
-         listEnvironments: async () => [{ name: "ok" }, { name: "broken" }],
-         getEnvironment: async (name: string) => {
-            if (name === "broken") throw new Error(URL_TEXT);
-            return {
-               getStaleCompileErrors: () =>
-                  new Map([["stale", { message: URL_TEXT }]]),
-               listPackages: async () => [{ name: "stale" }],
-               getFailedPackages: () => new Map([["failed", URL_TEXT]]),
-            };
+         listEnvironments: async () => [{ name: "broken" }],
+         getEnvironment: async () => {
+            throw new Error(URL_TEXT);
          },
       } as never);
       const text = JSON.stringify(catalog);
       expect(text).toContain("<storage path>");
       expect(text).not.toMatch(LEAKS);
-      expect(catalog.flatMap((e) => e.packages.map((p) => p.name))).toEqual([
-         "stale",
-         "failed",
-      ]);
+   });
+
+   it("in a package's lastCompile, before it is stored", () => {
+      const { error } = failedCompile(URL_TEXT);
+      expect(error).toContain("<storage path>");
+      expect(error).not.toMatch(LEAKS);
    });
 });

@@ -7,6 +7,7 @@ import * as os from "os";
 import * as path from "path";
 import { backgroundWorkInFlight } from "./background_work";
 import { EnvironmentStore } from "../server_root/environment_store";
+import { inputChecksSettled } from "../../test_helpers/input_checks";
 import { installSettings } from "../../test_helpers/settings_env";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { parseEnvironmentName, parsePackageName } from "./identity";
@@ -329,6 +330,8 @@ describe("load error paths: recompiles, outside paths and every load", () => {
          { "model.malloy": GOOD },
          { manifest: { name: "counted", version: "1.0.0" } },
       );
+      // The check of the version the boot published is counted too.
+      await inputChecksSettled(env, "broken", "1.0.0");
       const before = backgroundWorkInFlight();
       let duringDownload = -1;
       const duringLoad = await env.dryRunInstall(

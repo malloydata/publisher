@@ -29,6 +29,7 @@ import { fenceStaleOf, withFenceFirst } from "./fence_in_place";
 import { STORED_ADDRESS_SCHEME } from "../../address/stored_address";
 import { stampAddress } from "./table_mark_sql";
 import type { BoundBuild } from "../domain/types";
+import type { UpstreamTypes } from "../domain/upstream_schemas";
 import { entryGeneration, isGeneration } from "../domain/generation";
 import { captureDatabaseContract } from "./column_contract_capture";
 import { builtTableSchema } from "./database_schema_capture";
@@ -281,6 +282,92 @@ export interface IncrementalRunContext {
     * keeps it.
     */
    skippedGeneration?: Map<string, number>;
+   /**
+    * The upstream column types each planned table's build reads
+    * (live_upstream_types.ts), by its sourceID: `live`, read from the
+    * database now, or a throw; `ofEntry`, as a bound entry's
+    * `upstreamSchemas` records them. Absent (a host object that reads
+    * none): no refresh compares or records them.
+    */
+   upstreamTypes?: {
+      live(sourceID: string): Promise<UpstreamTypes>;
+      ofEntry(
+         sourceID: string,
+         schemas: BoundBuild["upstreamSchemas"],
+      ): UpstreamTypes | undefined;
+   };
+   /**
+    * The live types this run read for each incremental source's refresh, by
+    * content address: read once, before anything the refresh writes, compared
+    * with its table's record, and recorded on its ledger entry.
+    */
+   upstreamTypesRead?: Map<string, UpstreamTypes>;
+}
+
+/**
+ * The ledger key holding the upstream column types the table's last full
+ * build read (`LedgerEntry.upstreamTypes`).
+ */
+const LEDGER_UPSTREAM_TYPES_KEY = "upstreamTypes";
+
+/**
+ * The upstream types `sourceID`'s build reads, live: read once in a run,
+ * just before the refresh that compares or records them. Undefined when the
+ * run reads none.
+ */
+export async function liveTypesFor(
+   context: IncrementalRunContext,
+   lineage: IncrementalLineage,
+   sourceID: string,
+): Promise<UpstreamTypes | undefined> {
+   const read = context.upstreamTypesRead?.get(lineage.sourceEntityId);
+   if (read || !context.upstreamTypes) return read;
+   const live = await context.upstreamTypes.live(sourceID);
+   (context.upstreamTypesRead ??= new Map()).set(lineage.sourceEntityId, live);
+   return live;
+}
+
+/**
+ * Why a refresh that would add to its table, or leave it, must rebuild it in
+ * full: an upstream column's type differs from the one the table's last full
+ * build read, or nothing records what that build read. The record is the
+ * ledger entry's own; else, for a table built before the entry had one, the
+ * `upstreamSchemas` of the bound entry, when that entry is the build the
+ * boundary names. Undefined when the types are the same.
+ */
+async function typesAgainstRecord(
+   context: IncrementalRunContext,
+   lineage: IncrementalLineage,
+   recorded: RecordedBoundary | null,
+   sourceID: string,
+): Promise<Extract<IncrementalStep, { mode: "seed" }> | undefined> {
+   const live = await liveTypesFor(context, lineage, sourceID);
+   if (!live) return undefined;
+   const own = recorded?.extensions?.[LEDGER_UPSTREAM_TYPES_KEY];
+   const record = Array.isArray(own)
+      ? own
+      : context.upstreamTypes?.ofEntry(
+           sourceID,
+           boundBuildsOf(context, lineage, recordedAdvancedBy(recorded)).find(
+              (entry) => entry.upstreamSchemas !== undefined,
+           )?.upstreamSchemas,
+        );
+   if (!record) {
+      return {
+         mode: "seed",
+         reasonCode: "upstream_types_unrecorded",
+         reason:
+            "nothing records the upstream column types the table's last full build read",
+      };
+   }
+   return JSON.stringify(record) === JSON.stringify(live)
+      ? undefined
+      : {
+           mode: "seed",
+           reasonCode: "upstream_types_changed",
+           reason:
+              "an upstream column's type is not the one the table's last full build read",
+        };
 }
 
 /** The `LedgerEntry` keys this release reads; any other key is an extension. */
@@ -488,6 +575,8 @@ export async function planSourceRefresh(params: {
    reseed?: boolean;
    /** The source's name, for what the run reports about it. */
    sourceName?: string;
+   /** The source's sourceID, whose upstream types are compared; absent, none are. */
+   sourceID?: string;
 }): Promise<IncrementalStep> {
    const { context, lineage, target } = params;
    const reseed = context.reseed || params.reseed === true;
@@ -606,6 +695,20 @@ export async function planSourceRefresh(params: {
          reason:
             "the table's build stamp could not be read, so whether its recorded boundary still describes it is unknown",
       };
+   }
+   // A read that fails throws: the refresh fails, and the table's rows and its
+   // record stay for the next one.
+   if (
+      (step.mode === "delta" || step.mode === "skip") &&
+      params.sourceID !== undefined
+   ) {
+      step =
+         (await typesAgainstRecord(
+            context,
+            lineage,
+            ledgerEntry,
+            params.sourceID,
+         )) ?? step;
    }
    noteStep(context, lineage, ledgerEntry, step, params.sourceName);
    // A caller-supplied entry that does not describe its source is the caller's
@@ -766,11 +869,23 @@ function priorBuildOf(
             : {}),
       };
    }
-   if (priorAdvancedBy === undefined) return undefined;
+   return boundBuildsOf(context, lineage, priorAdvancedBy)[0];
+}
+
+/**
+ * The entries of the source's table that describe the build `advancedBy`
+ * left, the run's reference to it before its bound manifest entry.
+ */
+function boundBuildsOf(
+   context: IncrementalRunContext,
+   lineage: IncrementalLineage,
+   advancedBy: string | undefined,
+): BoundBuild[] {
+   if (advancedBy === undefined) return [];
    return [
       context.referenceEntries?.get(lineage.sourceEntityId),
       context.boundEntries?.get(lineage.sourceEntityId),
-   ].find((e) => e?.ledger?.advancedBy === priorAdvancedBy);
+   ].filter((e): e is BoundBuild => e?.ledger?.advancedBy === advancedBy);
 }
 
 /**
@@ -1470,7 +1585,9 @@ export function ledgerFields(
  *    ({@link LEDGER_BUILT_GENERATION_KEY}); its history since its last full rebuild
  *    (`seededGeneration` and `advances`); and on an incremental extension
  *    table `parent`, the build of its parent's table the boundary was
- *    reached over. An echoed one is dropped when the run computes none, so a
+ *    reached over; and `upstreamTypes`, the upstream column types the run
+ *    read live, which a delta or a skip found equal to those its table's last
+ *    full build recorded. An echoed one is dropped when the run computes none, so a
  *    stale value is never reported again, and so is the run-keyed history
  *    (`seededBy`) a release before generations wrote.
  * A host stores and returns them with the rest of the entry.
@@ -1492,6 +1609,7 @@ export function ledgerExtensionKeys(
       advances: _carriedAdvances,
       seededBy: _retiredSeededBy,
       [LEDGER_BUILT_GENERATION_KEY]: _carriedBuiltGeneration,
+      [LEDGER_UPSTREAM_TYPES_KEY]: _carriedUpstreamTypes,
       ...carried
    } = carriedLedgerExtensions(refresh, reseed) ?? {};
    const generation = isGeneration(written) ? written : undefined;
@@ -1499,8 +1617,12 @@ export function ledgerExtensionKeys(
    const chain = refresh
       ? nextAdvanceChain(refresh, did, generation)
       : undefined;
+   const types =
+      refresh &&
+      refresh.context.upstreamTypesRead?.get(refresh.lineage.sourceEntityId);
    const keys: Record<string, unknown> = {
       ...carried,
+      ...(types ? { [LEDGER_UPSTREAM_TYPES_KEY]: types } : {}),
       ...(advancedBy ? { advancedBy } : {}),
       // Only beside an advancedBy: a release before 0.28.0 that deltas
       // over an entry with one writes seededBy, which marks these keys as
@@ -1687,6 +1809,7 @@ export async function refreshOneSourceIncrementally(params: {
       columns: deriveColumns(persistSource).map((c) => String(c.name)),
       reseed: instruction.reseed,
       sourceName: persistSource.name,
+      sourceID: persistSource.sourceID,
    });
    const outcome = await applyIncrementalStep({
       context,
