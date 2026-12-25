@@ -153,6 +153,33 @@ describe("generations as snapshots of a DuckLake catalog", () => {
    });
 });
 
+describe("the tagged snapshots a catalog answers", () => {
+   const read = (answer: Record<string, unknown>[]) =>
+      taggedSnapshots(async () => answer, "xsnaplake", undefined);
+   const i = snapshotTag("a__x0000000000000001", 1);
+
+   it("are none only from SQL NULL, and an answer it cannot read throws", async () => {
+      expect(await read([{ l: null }])).toEqual([]);
+      expect(await read([{ l: [{ s: "7", i, m: null }] }])).toEqual([
+         { address: "a__x0000000000000001", generation: 1, snapshot: 7 },
+      ]);
+      // A commit under the author's name whose tag does not parse is no generation's.
+      expect(await read([{ l: [{ s: "7", i: "{", m: null }] }])).toEqual([]);
+      for (const answer of [
+         [],
+         [{}],
+         [{ l: "[7]" }],
+         [{ l: [null] }],
+         [{ l: [{ s: null, i }] }],
+         [{ l: [{ s: "", i }] }],
+         [{ l: [{ s: "1.5", i }] }],
+         [{ l: [{ s: "99999999999999999999", i }] }],
+      ]) {
+         await expect(read(answer)).rejects.toThrow("could not be read");
+      }
+   });
+});
+
 describe("a build's nonce in its commit message", () => {
    it("is read from the message a build writes, and from no other", () => {
       expect(commitNonce("extract orders__x0123456789abcdef__g2")).toBe(

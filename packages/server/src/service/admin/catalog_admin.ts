@@ -66,7 +66,15 @@ import {
    cleanupStorageFiles,
    dropStorageTable,
    schemaExists,
+   type AdminListener,
+   type FileCleanupError,
+   type KeptSnapshot,
 } from "../materialization/run/storage_admin";
+import {
+   readSnapshotTag,
+   SNAPSHOT_AUTHOR,
+   type SnapshotTag,
+} from "../materialization/domain/extract_snapshots";
 import { parseS3Endpoint } from "../connections/gcs_s3_utils";
 import { canonicalSha } from "../core/package_revision";
 import { errorCodeOf } from "../../error_code";
@@ -471,6 +479,8 @@ export interface CatalogSnapshot {
    /** Who committed it, as DuckLake records it; null when none was set. */
    author: string | null;
    commitMessage: string | null;
+   /** The extract generation this snapshot committed; absent on any other. */
+   extractGeneration?: Pick<SnapshotTag, "address" | "generation">;
 }
 
 /** A load that changed nothing: its counts and mode. It commits no snapshot, so it has no id. */
@@ -533,9 +543,14 @@ export class CatalogAdmin {
    /** This process's pool for heavy writes; specs hold a slot through it. */
    readonly slots: LoadSlots;
 
-   /** `environments` is read at each write for the destinations whose build schema is refused; a standalone admin listener has none. */
+   /**
+    * `listener` decides what an expiry by id may take, and `environments` is
+    * read at each write for the destinations whose build schema is refused; a
+    * standalone admin listener has none.
+    */
    constructor(
       private readonly config: CatalogAdminConfig,
+      private readonly listener: AdminListener,
       private readonly environments?: LoadedEnvironmentsReader,
    ) {
       this.slots = new LoadSlots(
@@ -1364,15 +1379,20 @@ export class CatalogAdmin {
       }
    }
 
+   /** The newest first; with `before`, only those with a lower id. */
    async listSnapshots(
       name: string,
       limit: number,
+      before?: number,
    ): Promise<CatalogSnapshot[]> {
       return this.withAttached(name, "read", async (s) =>
          (
             (await rows(
                s,
-               `SELECT snapshot_id, snapshot_time, changes, author, commit_message FROM ${q(name)}.snapshots() ` +
+               `SELECT snapshot_id, snapshot_time, changes, author, commit_message, commit_extra_info FROM ${q(name)}.snapshots() ` +
+                  (before === undefined
+                     ? ""
+                     : `WHERE snapshot_id < ${before} `) +
                   `ORDER BY snapshot_id DESC LIMIT ${Math.max(1, Math.min(limit, 1000))}`,
             )) as {
                snapshot_id: unknown;
@@ -1380,28 +1400,54 @@ export class CatalogAdmin {
                changes: unknown;
                author: unknown;
                commit_message: unknown;
+               commit_extra_info: unknown;
             }[]
-         ).map((r) => ({
-            id: Number(r.snapshot_id),
-            time: new Date(String(r.snapshot_time)).toISOString(),
-            changes: (r.changes ?? {}) as Record<string, unknown>,
-            author: r.author == null ? null : String(r.author),
-            commitMessage:
-               r.commit_message == null ? null : String(r.commit_message),
-         })),
+         ).map((r) => {
+            const author = r.author == null ? null : String(r.author);
+            // A build's commit only, as an expiry reads the tag.
+            const tag =
+               author === SNAPSHOT_AUTHOR
+                  ? readSnapshotTag(r.commit_extra_info)
+                  : undefined;
+            return {
+               id: Number(r.snapshot_id),
+               time: new Date(String(r.snapshot_time)).toISOString(),
+               changes: (r.changes ?? {}) as Record<string, unknown>,
+               author,
+               commitMessage:
+                  r.commit_message == null ? null : String(r.commit_message),
+               ...(tag
+                  ? {
+                       extractGeneration: {
+                          address: tag.address,
+                          generation: tag.generation,
+                       },
+                    }
+                  : {}),
+            };
+         }),
       );
    }
 
    /**
-    * Expires the snapshots older than `olderThan` (never the latest), then deletes
-    * the data files that have been retired for longer than the catalog's
-    * file-deletion grace. Files this call retires are deleted by a later call,
-    * once their grace has passed, so a reader still scanning one is not cut off.
+    * Expires the snapshots older than a date (an extract generation's aside),
+    * or those listed that the listener's rule allows (`cleanupStorageFiles`),
+    * never the latest either way; then deletes the data files that have been
+    * retired for longer than the catalog's file-deletion grace. Files this call
+    * retires are deleted by a later call, once their grace has passed, so a
+    * reader still scanning one is not cut off.
     */
    async deleteSnapshots(
       name: string,
-      olderThan: Date,
-   ): Promise<{ snapshotsExpired: number; filesDeleted: number }> {
+      which: Date | { snapshotIds: readonly number[] },
+   ): Promise<{
+      snapshotsExpired: number;
+      expired: number[];
+      kept: KeptSnapshot[];
+      notFound: number[];
+      filesDeleted: number;
+      fileCleanupError?: FileCleanupError;
+   }> {
       refuseUnderSimulation("expiring a catalog's snapshots");
       attachableCatalogName(name, "catalog");
       const { owner, filesOlderThan } = await this.withCatalogDatabase(
@@ -1432,12 +1478,18 @@ export class CatalogAdmin {
          const result = await cleanupStorageFiles({
             destinationName: name,
             destinationConnection: this.connection(name, owner),
-            snapshotsOlderThan: olderThan,
             filesOlderThan,
+            ...(which instanceof Date
+               ? { snapshotsOlderThan: which }
+               : { snapshots: which.snapshotIds, listener: this.listener }),
          });
          return {
-            snapshotsExpired: result.expiredSnapshots,
+            snapshotsExpired: result.expired.length,
+            expired: result.expired,
+            kept: result.kept,
+            notFound: result.notFound,
             filesDeleted: result.deletedFiles,
+            fileCleanupError: result.fileCleanupError,
          };
       } catch (error) {
          throw this.redacted(error);

@@ -11,6 +11,7 @@
 
 import bodyParser from "body-parser";
 import express from "express";
+import { isCalendarDate } from "../calendar_date";
 import {
    type LoadProblem,
    registerHealthEndpoints,
@@ -35,8 +36,10 @@ import {
    type CatalogAdmin,
    CatalogAdminError,
 } from "../service/admin/catalog_admin";
+import { ISO_TIMESTAMP } from "../service/materialization/domain/extract_resolution";
+import { markDeprecated } from "../deprecations/deprecation_notes";
 import { BadRequestError } from "../errors";
-import { parseLimitParam } from "../query_param_utils";
+import { parseIntegerParam, parseLimitParam } from "../query_param_utils";
 import { redactSecrets, redactSecretsDeep } from "../redaction";
 import {
    apiRoute,
@@ -63,6 +66,74 @@ function sendAdminRefusal(
          ? { detail: redactSecretsDeep(error.detail, "operator") }
          : {}),
    });
+}
+
+const invalidRequest = (message: string) =>
+   new CatalogAdminError(400, "INVALID_REQUEST", message);
+
+function refuseQueryParameters(req: express.Request, instead = ""): void {
+   if (Object.keys(req.query).length > 0) {
+      throw invalidRequest(`The request takes no query parameters.${instead}`);
+   }
+}
+
+const MAX_SNAPSHOT_IDS = 1000;
+
+const ZONE_SUFFIX = /(?:Z|[+-]\d{2}:?\d{2})$/i;
+
+/** `shape`, when given, is the POST's: it also refuses a day or hour `Date` would roll into the next. */
+function snapshotCutoff(raw: unknown, shape?: RegExp): Date {
+   const at =
+      typeof raw === "string" &&
+      (!shape ||
+         (shape.test(raw) &&
+            isCalendarDate(raw.slice(0, 10)) &&
+            raw.slice(11, 13) !== "24"))
+         ? new Date(raw)
+         : null;
+   // Past year 9999 in UTC, `toISOString` writes a form DuckDB cannot read.
+   if (!at || Number.isNaN(at.getTime()) || at.toISOString().startsWith("+")) {
+      if (shape && typeof raw === "string" && ZONE_SUFFIX.test(raw)) {
+         throw invalidRequest(
+            "'olderThan' must be a real ISO 8601 date-time, written like " +
+               `2026-01-31T00:00:00Z; got ${JSON.stringify(raw)}.`,
+         );
+      }
+      throw invalidRequest(
+         "'olderThan' is required: an ISO 8601 date-time" +
+            (shape ? " with a zone." : "."),
+      );
+   }
+   return at;
+}
+
+/** What a snapshot expiration selects: a cutoff, or a list of ids. */
+function snapshotSelection(
+   body: Record<string, unknown>,
+): Date | { snapshotIds: number[] } {
+   const { olderThan, snapshotIds: ids, ...rest } = body;
+   if (
+      Object.keys(rest).length > 0 ||
+      (olderThan === undefined) === (ids === undefined)
+   ) {
+      throw invalidRequest(
+         "The body takes exactly one of 'olderThan' and 'snapshotIds'.",
+      );
+   }
+   if (olderThan !== undefined) {
+      return snapshotCutoff(olderThan, ISO_TIMESTAMP);
+   }
+   if (
+      !Array.isArray(ids) ||
+      ids.length === 0 ||
+      ids.length > MAX_SNAPSHOT_IDS ||
+      !ids.every((id) => Number.isSafeInteger(id) && id >= 0)
+   ) {
+      throw invalidRequest(
+         `'snapshotIds' is 1 to ${MAX_SNAPSHOT_IDS} snapshot ids, integers from 0 to 2^53 - 1.`,
+      );
+   }
+   return { snapshotIds: [...new Set<number>(ids)] };
 }
 
 /**
@@ -112,6 +183,18 @@ function listLimit(req: express.Request): number {
       );
    }
    return parsed.value ?? 100;
+}
+
+/** The snapshot list's `before`: one snapshot id, or none. */
+function listBefore(req: express.Request): number | undefined {
+   const raw = req.query.before;
+   const parsed = parseIntegerParam(raw);
+   if (!parsed.ok) {
+      throw invalidRequest(
+         `'before' must be one snapshot id, in base-10 digits; got ${JSON.stringify(raw)}.`,
+      );
+   }
+   return parsed.value;
 }
 
 /** A list's `after`: one cursor, or none. */
@@ -252,13 +335,7 @@ function registerAdminRoutes(
    app.post(
       `${table}/compactions`,
       adminRoute(catalogs, (c, req) => {
-         if (Object.keys(req.query).length > 0) {
-            throw new CatalogAdminError(
-               400,
-               "INVALID_REQUEST",
-               "The request takes no query parameters.",
-            );
-         }
+         refuseQueryParameters(req);
          return c.compactTable(
             req.params.catalogName,
             req.params.schemaName,
@@ -281,22 +358,44 @@ function registerAdminRoutes(
    app.get(
       `${catalog}/snapshots`,
       adminRoute(catalogs, (c, req) =>
-         c.listSnapshots(req.params.catalogName, listLimit(req)),
+         c.listSnapshots(
+            req.params.catalogName,
+            listLimit(req),
+            listBefore(req),
+         ),
       ),
    );
+   // The expiration below by cutoff only: register entry catalog-snapshots-delete.
    app.delete(
       `${catalog}/snapshots`,
+      markDeprecated("catalog_snapshots_delete"),
       adminRoute(catalogs, async (c, req) => {
-         const raw = req.query.olderThan;
-         const olderThan = typeof raw === "string" ? new Date(raw) : null;
-         if (!olderThan || Number.isNaN(olderThan.getTime())) {
+         const done = await c.deleteSnapshots(
+            req.params.catalogName,
+            snapshotCutoff(req.query.olderThan),
+         );
+         // Its released callers read only the counts, so a 200 would pass for success.
+         if (done.fileCleanupError) {
             throw new CatalogAdminError(
-               400,
-               "INVALID_REQUEST",
-               "'olderThan' is required: an ISO 8601 date-time.",
+               500,
+               "FILE_CLEANUP_FAILED",
+               done.fileCleanupError.message,
             );
          }
-         return c.deleteSnapshots(req.params.catalogName, olderThan);
+         return done;
+      }),
+   );
+   app.post(
+      `${catalog}/snapshot-expirations`,
+      adminRoute(catalogs, async (c, req) => {
+         refuseQueryParameters(
+            req,
+            " Send 'olderThan' or 'snapshotIds' in the JSON body.",
+         );
+         return c.deleteSnapshots(
+            req.params.catalogName,
+            snapshotSelection(req.body ?? {}),
+         );
       }),
    );
 }

@@ -112,7 +112,7 @@ export type ExtractResolution<
    | { state: "catalog_unreadable"; problem: string };
 
 /** An ISO 8601 timestamp with a date, a time and a zone, as a build writes `dataAsOf`. */
-const ISO_TIMESTAMP =
+export const ISO_TIMESTAMP =
    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/;
 
 /**

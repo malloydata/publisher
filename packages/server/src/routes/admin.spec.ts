@@ -492,11 +492,216 @@ describe("the admin listener", () => {
       ).toEqual([{ name: "t", sizeBytes: 1 }]);
    });
 
+   type Expiry = Awaited<ReturnType<CatalogAdmin["deleteSnapshots"]>>;
+   const expiry = (
+      kept: Expiry["kept"],
+      fileCleanupError?: Expiry["fileCleanupError"],
+   ) => {
+      const seen: unknown[] = [];
+      const app = createAdminApp(
+         catalogs({
+            deleteSnapshots: async (c, which) => {
+               seen.push([c, which]);
+               return {
+                  snapshotsExpired: 1,
+                  expired: [2],
+                  kept,
+                  notFound: [4],
+                  filesDeleted: 0,
+                  fileCleanupError,
+               };
+            },
+         }),
+         watch,
+      );
+      return { app, seen };
+   };
+   const EXPIRATIONS = "/api/v0/catalogs/ds_x/snapshot-expirations";
+
+   it("routes a snapshot expiration by id: duplicates count once, and what was left comes back", async () => {
+      const kept: Expiry["kept"] = [
+         { snapshotId: 3, reason: "EXTRACT_GENERATION" },
+      ];
+      const { app, seen } = expiry(kept);
+      const done = await request(app)
+         .post(EXPIRATIONS)
+         .send({ snapshotIds: [2, 3, 3] });
+      expect([done.status, done.body]).toEqual([
+         200,
+         {
+            snapshotsExpired: 1,
+            expired: [2],
+            kept,
+            notFound: [4],
+            filesDeleted: 0,
+         },
+      ]);
+      expect(seen).toEqual([["ds_x", { snapshotIds: [2, 3] }]]);
+   });
+
+   it("refuses a snapshot expiration with both selectors or neither, a list that is not 1 to 1000 ids, and a query parameter", async () => {
+      const { app, seen } = expiry([]);
+      const many = Array.from({ length: 1001 }, (_, i) => i);
+      for (const bad of [
+         {},
+         { snapshotIds: [1], olderThan: "2026-01-01T00:00:00Z" },
+         { snapshotIds: [1], dryRun: true },
+         { olderThan: "yesterday" },
+         // `Date` reads these; a cutoff names its time and zone.
+         { olderThan: "1" },
+         { olderThan: "2026-01-01" },
+         { olderThan: "2026-01-01T00:00:00" },
+         { olderThan: 5 },
+         // `Date` rolls these over into the next month.
+         { olderThan: "2026-02-30T00:00:00Z" },
+         { olderThan: "2027-02-29T00:00:00Z" },
+         { olderThan: "2026-04-31T00:00:00+02:00" },
+         { snapshotIds: [] },
+         { snapshotIds: [1.5] },
+         { snapshotIds: [-1] },
+         { snapshotIds: "3" },
+         { snapshotIds: [2 ** 53] },
+         { snapshotIds: [null] },
+         { snapshotIds: many },
+         [1],
+      ]) {
+         const res = await request(app).post(EXPIRATIONS).send(bad);
+         expect([bad, res.status, res.body.reason]).toEqual([
+            bad,
+            400,
+            "INVALID_REQUEST",
+         ]);
+      }
+      const query = await request(app)
+         .post(`${EXPIRATIONS}?olderThan=2026-01-01T00:00:00Z`)
+         .send({ snapshotIds: [2] });
+      expect(query.status).toBe(400);
+      expect(query.body.message).toContain("in the JSON body");
+      // A value with a zone is not told it lacks one.
+      for (const [olderThan, zoned] of [
+         ["2026-01-01T24:00:00Z", true],
+         ["2026-01-01T23:59:60Z", true],
+         ["2026-02-30T00:00:00+02:00", true],
+         ["2026-01-01 00:00:00Z", true],
+         ["9999-12-31T23:59:59-08:00", true],
+         ["2026-01-01T00:00:00", false],
+         ["2026-01-01", false],
+      ] as const) {
+         const res = await request(app).post(EXPIRATIONS).send({ olderThan });
+         expect([
+            olderThan,
+            res.status,
+            res.body.message?.includes("with a zone"),
+         ]).toEqual([olderThan, 400, !zoned]);
+      }
+      expect(seen).toEqual([]);
+      const most = await request(app)
+         .post(EXPIRATIONS)
+         .send({ snapshotIds: many.slice(0, 1000) });
+      expect(most.status).toBe(200);
+      // A leap day, and a year before 0000 in UTC, which DuckDB reads.
+      for (const olderThan of [
+         "2028-02-29T00:00:00Z",
+         "0000-01-01T00:00:00+08:00",
+      ]) {
+         const res = await request(app).post(EXPIRATIONS).send({ olderThan });
+         expect([olderThan, res.status]).toEqual([olderThan, 200]);
+      }
+   });
+
+   it("takes a cutoff by POST or by the deprecated DELETE alias, and answers both the same", async () => {
+      const { app, seen } = expiry([{ snapshotId: 9, reason: "LATEST" }]);
+      const at = "2026-01-01T00:00:00Z";
+      const post = await request(app).post(EXPIRATIONS).send({ olderThan: at });
+      const alias = await request(app)
+         .delete(`/api/v0/catalogs/ds_x/snapshots?olderThan=${at}`)
+         // A body is no selector there.
+         .send({ snapshotIds: [5] });
+      expect([post.status, alias.status]).toEqual([200, 200]);
+      expect(alias.headers.deprecation).toBe("true");
+      expect(alias.headers.link).toContain('rel="deprecation"');
+      expect(post.headers.deprecation).toBeUndefined();
+      expect(alias.body).toEqual(post.body);
+      expect(post.body.kept).toEqual([{ snapshotId: 9, reason: "LATEST" }]);
+      expect(seen).toEqual([
+         ["ds_x", new Date(at)],
+         ["ds_x", new Date(at)],
+      ]);
+   });
+
+   it("answers a failed file cleanup in a 200 by POST, and as an error by the DELETE alias, whose callers read only the counts", async () => {
+      const failed = {
+         reason: "FILE_CLEANUP_FAILED" as const,
+         message: "The snapshots were expired, but the files were not deleted.",
+      };
+      const { app } = expiry([], failed);
+      const at = "2026-01-01T00:00:00Z";
+      for (const body of [{ olderThan: at }, { snapshotIds: [2] }]) {
+         const post = await request(app).post(EXPIRATIONS).send(body);
+         expect([
+            post.status,
+            post.body.expired,
+            post.body.fileCleanupError,
+         ]).toEqual([200, [2], failed]);
+      }
+      const alias = await request(app).delete(
+         `/api/v0/catalogs/ds_x/snapshots?olderThan=${at}`,
+      );
+      expect([alias.status, alias.body]).toEqual([
+         500,
+         { code: 500, ...failed },
+      ]);
+      expect(alias.headers.deprecation).toBe("true");
+   });
+
    it("refuses a snapshot delete without a valid olderThan", async () => {
       const app = createAdminApp(catalogs({}), watch);
-      const res = await request(app).delete("/api/v0/catalogs/ds_x/snapshots");
-      expect(res.status).toBe(400);
-      expect(res.body.reason).toBe("INVALID_REQUEST");
+      for (const query of ["", "?olderThan=9999-12-31T23:59:59-08:00"]) {
+         const res = await request(app).delete(
+            `/api/v0/catalogs/ds_x/snapshots${query}`,
+         );
+         expect(res.status).toBe(400);
+         expect(res.body.reason).toBe("INVALID_REQUEST");
+      }
+   });
+
+   it("passes a snapshot list's limit and `before`, and refuses anything but one id", async () => {
+      const seen: unknown[] = [];
+      const app = createAdminApp(
+         catalogs({
+            listSnapshots: async (...args) => {
+               seen.push(args);
+               return [];
+            },
+         }),
+         watch,
+      );
+      const SNAPSHOTS = "/api/v0/catalogs/ds_x/snapshots";
+      await request(app).get(SNAPSHOTS);
+      await request(app).get(`${SNAPSHOTS}?before=7&limit=2`);
+      await request(app).get(`${SNAPSHOTS}?before=0`);
+      expect(seen).toEqual([
+         ["ds_x", 100, undefined],
+         ["ds_x", 2, 7],
+         ["ds_x", 100, 0],
+      ]);
+      for (const bad of [
+         "before=",
+         "before=-1",
+         "before=1.5",
+         "before=abc",
+         "before=1&before=2",
+         "before[id]=1",
+         `before=${2 ** 53}`,
+      ]) {
+         const res = await request(app).get(`${SNAPSHOTS}?${bad}`);
+         expect([bad, res.status, res.body.reason]).toEqual([
+            bad,
+            400,
+            "INVALID_REQUEST",
+         ]);
+      }
+      expect(seen).toHaveLength(3);
    });
 
    it("serves watch mode as one resource: read, set, turn off", async () => {
@@ -568,12 +773,15 @@ describe("the admin listener's configuration", () => {
          })!;
       expect(config({}).loadSlots).toBe(1);
       expect(config({ PUBLISHER_ADMIN_LOAD_SLOTS: "3" }).loadSlots).toBe(3);
-      expect(new CatalogAdmin(config({})).slots).toMatchObject({
+      expect(new CatalogAdmin(config({}), "admin-only").slots).toMatchObject({
          capacity: 1,
          waitMillis: 60_000,
       });
       expect(
-         new CatalogAdmin(config({ PUBLISHER_ADMIN_LOAD_SLOTS: "3" })).slots,
+         new CatalogAdmin(
+            config({ PUBLISHER_ADMIN_LOAD_SLOTS: "3" }),
+            "admin-only",
+         ).slots,
       ).toMatchObject({ capacity: 3, waitMillis: 60_000 });
    });
 

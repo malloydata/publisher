@@ -39,11 +39,14 @@ describe.skipIf(!SUPERUSER)("table load admission", () => {
    beforeAll(async () => {
       await superuser(`DROP DATABASE IF EXISTS ${DB} WITH (FORCE)`);
       await superuser(`CREATE DATABASE ${DB}`);
-      admin = new CatalogAdmin({
-         catalogDatabase: `${SUPERUSER} dbname=${DB}`,
-         // A short wait, so a spec that holds the slot sees the refusal in milliseconds.
-         loadSlotWaitMillis: 300,
-      });
+      admin = new CatalogAdmin(
+         {
+            catalogDatabase: `${SUPERUSER} dbname=${DB}`,
+            // A short wait, so a spec that holds the slot sees the refusal in milliseconds.
+            loadSlotWaitMillis: 300,
+         },
+         "admin-only",
+      );
    });
 
    afterAll(async () => {
@@ -250,10 +253,13 @@ describe.skipIf(!SUPERUSER)("table load admission", () => {
    });
 
    it("drops a connection whose query stops answering: the refusal is LOAD_BUSY and the backend's lock is freed", async () => {
-      const slow = new CatalogAdmin({
-         catalogDatabase: `${SUPERUSER} dbname=${DB}`,
-         lockQueryTimeoutMillis: 300,
-      });
+      const slow = new CatalogAdmin(
+         {
+            catalogDatabase: `${SUPERUSER} dbname=${DB}`,
+            lockQueryTimeoutMillis: 300,
+         },
+         "admin-only",
+      );
       const advisoryLocks = async () =>
          Number(
             (
@@ -350,11 +356,14 @@ describe.skipIf(!SUPERUSER)("table load admission", () => {
    });
 
    it("lets a keyed write wait at its key for longer than the connection's query timeout, without losing the connection", async () => {
-      const patient = new CatalogAdmin({
-         catalogDatabase: `${SUPERUSER} dbname=${DB}`,
-         lockQueryTimeoutMillis: 150,
-         arrivalWaitMillis: 5_000,
-      });
+      const patient = new CatalogAdmin(
+         {
+            catalogDatabase: `${SUPERUSER} dbname=${DB}`,
+            lockQueryTimeoutMillis: 150,
+            arrivalWaitMillis: 5_000,
+         },
+         "admin-only",
+      );
       const arrival = {
          keyDigest: createHash("sha256").update("waits").digest("hex"),
          find: async () => ({ scanned: 0 }),
@@ -460,10 +469,13 @@ describe.skipIf(!SUPERUSER)("table load admission", () => {
       });
 
       it("releases a keyed write's table lock before its slot, so a writer of the same table queued on the slot runs and meets no lock", async () => {
-         const pool = new CatalogAdmin({
-            catalogDatabase: `${SUPERUSER} dbname=${DB}`,
-            loadSlotWaitMillis: 30_000,
-         });
+         const pool = new CatalogAdmin(
+            {
+               catalogDatabase: `${SUPERUSER} dbname=${DB}`,
+               loadSlotWaitMillis: 30_000,
+            },
+            "admin-only",
+         );
          // The first writer keeps the slot until the second is queued behind it.
          const acquire = pool.slots.acquire.bind(pool.slots);
          let calls = 0;
@@ -599,10 +611,13 @@ describe.skipIf(!SUPERUSER)("table load admission", () => {
          } finally {
             held.release();
          }
-         const impatient = new CatalogAdmin({
-            catalogDatabase: `${SUPERUSER} dbname=${DB}`,
-            arrivalWaitMillis: 300,
-         });
+         const impatient = new CatalogAdmin(
+            {
+               catalogDatabase: `${SUPERUSER} dbname=${DB}`,
+               arrivalWaitMillis: 300,
+            },
+            "admin-only",
+         );
          await admin.withTableLock(
             "ds",
             "s",

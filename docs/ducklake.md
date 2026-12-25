@@ -334,7 +334,8 @@ curl -s -X DELETE $A/catalogs/sales/schemas/staging
 
 # Drop a table, then reclaim history from before a date, and the files only it held.
 curl -s -X DELETE $A/catalogs/sales/schemas/main/tables/orders
-curl -s -X DELETE "$A/catalogs/sales/snapshots?olderThan=2026-10-01T00:00:00Z"
+curl -s -X POST $A/catalogs/sales/snapshot-expirations -H 'Content-Type: application/json' \
+  -d '{"olderThan": "2026-10-01T00:00:00Z"}'
 ```
 
 To read `sales` from a model, give the environment a DuckLake connection to the same catalog, with no
@@ -428,7 +429,7 @@ a stream in batches:
   table's loads newest first as `{items, nextCursor}`, paged by `limit` (1 to 1000, default 100) and the
   opaque `after`. Only a missing catalog is a `404` there: a table with no recorded loads, or none yet,
   lists as empty. A table dropped and created again under its name shares one history. A load is readable
-  for as long as its snapshot: `DELETE …/snapshots` (and a storage destination's cleanup) expires both.
+  for as long as its snapshot: a snapshot expiry removes both.
 - `Idempotency-Key` (optional, at most 255 characters) makes the retry of a load that committed safe even
   after other loads committed. A load that repeats a key an earlier committed load of this table was sent
   under, with the same body (`key` and `objects` in the order sent), writes nothing and answers that
@@ -445,11 +446,11 @@ a stream in batches:
   of such a load, sent after another load committed, can revert it. A table with more than one writer
   therefore needs its loads serialized by the caller. A record is found by a text match on the snapshots'
   commit metadata, with no index, so each keyed load or keyed `{source}` PUT scans the catalog's snapshots
-  since the table was created; expiring old snapshots (`DELETE …/snapshots`) bounds that cost, as it bounds
+  since the table was created; expiring old snapshots (`POST …/snapshot-expirations`) bounds that cost, as it bounds
   the keys.
   The key differs from the v1 API's `Idempotency-Key` in two further ways: a record lasts as long as its
-  snapshot, which may be shorter or longer than 24 hours (a storage destination's cleanup expires
-  snapshots on the caller's `snapshotsOlderThan`); and a duplicate that arrives while the first is
+  snapshot, which may be shorter or longer than 24 hours (`POST …/snapshot-expirations` expires
+  snapshots, and the keys with them); and a duplicate that arrives while the first is
   running waits for it, up to 30 seconds, then replays it if it committed (if it did not, the duplicate runs
   as a new write). Past that wait it answers `409 LOAD_IN_PROGRESS` with `Retry-After: 10`: resend the
   same request. `LOAD_BUSY` therefore never means that the key is running.
@@ -476,8 +477,8 @@ a stream in batches:
   included, and replaces the table when it writes rows or its layout differs, so a corrected file is not
   held to a layout an earlier, failed file chose. A table made any other way (DDL, a `{source}` copy) and
   a table a load emptied keep their columns: nothing changes for them. The rule has three limits. Only the
-  first fails closed. (a) The define's record lasts as long as its snapshot (`DELETE …/snapshots`, or a
-  destination's cleanup, expires it), after which the table is an ordinary empty one and a corrected file
+  first fails closed. (a) The define's record lasts as long as its snapshot (a snapshot expiry removes
+  it), after which the table is an ordinary empty one and a corrected file
   meets `LOAD_COLUMN_MISMATCH`. (b) An `ALTER` does not end the record, so DDL added to a defined table
   before its first load (a partition spec, a column added, renamed or dropped) does not stop the load
   treating the table as defined: the load rebuilds the table from the objects, and that DDL is gone,
@@ -555,10 +556,75 @@ a stream in batches:
   `500`, to retry.
 
 **History.** Dropping or replacing a table only retires its files: they stay readable at earlier
-snapshots. `DELETE …/snapshots?olderThan=` expires older snapshots (never the latest) and deletes files
-that have been retired longer than the catalog's `fileDeletionGrace` (`1 day` if it records none), so a
-reader mid-scan is never cut off; files it retires go on a later call. It deletes only files the catalog
-recorded, never an untracked file under the data path.
+snapshots. `POST …/snapshot-expirations` expires snapshots and then deletes files that have been retired
+longer than the catalog's `fileDeletionGrace` (`1 day` if it records none), so a reader mid-scan is never
+cut off; files it retires go on a later call. It deletes only files the catalog recorded, never an
+untracked file under the data path. The body is exactly one of two selectors:
+
+- `{"olderThan": …}` expires every older snapshot but the latest and the tagged ones (extract
+  generations' commits), on every listener.
+- `{"snapshotIds": […]}` (1 to 1000) expires the listed snapshots but the latest and the protected ones.
+  Which tagged snapshots are protected depends on the listener asked:
+
+| Admin listener | Tagged snapshots it keeps |
+| --- | --- |
+| of a process that serves environments (`PUBLISHER_ADMIN_PORT` beside `serve`) | every one (`SERVING_LISTENER`) |
+| admin-only (`role: admin`) | the newest one that changed each live generation table (`EXTRACT_GENERATION`) |
+
+The answer is `{snapshotsExpired, expired, kept, notFound, filesDeleted}`. With `snapshotIds`, `kept` names
+each listed snapshot this release keeps and why. With `olderThan` it names only the latest, when that is older
+than the cut-off, and says nothing of the tagged ones it spares. The reasons:
+
+- `LATEST`: the catalog's newest, which DuckLake never expires.
+- `SERVING_LISTENER`: a tagged snapshot, asked of a process that serves environments. It stays one there, so
+  use an admin-only server.
+- `EXTRACT_GENERATION`: on an admin-only server, a live generation table's newest tagged snapshot. It can stop
+  applying once that table has a newer generation commit or is dropped.
+
+Reasons may be added; treat one you do not know as kept. `notFound` names the listed ids the catalog has no
+snapshot for.
+
+If deleting the retired files fails after the expiry committed, the answer is still `200`, with
+`filesDeleted: 0` and `fileCleanupError: {reason, message}`, and a later expiry deletes the files. A
+failure after nothing was expired is answered as an error. Repeating a call is safe: a listed id that is
+already expired comes back in `notFound`.
+
+So a combined-only server in orchestrated mode needs an admin-only process on that catalog to expire
+extract generations. `auto` mode reclaims its own, with one limit: superseded incremental deltas are not
+reclaimed until their chain goes.
+
+On an admin-only server, beyond those two rules, the host's list is the only guard: it reads no manifest,
+so a snapshot a server still reads is protected only by not being listed. Before expiring:
+
+- Leave off the list every snapshot a stored or bound manifest names, and the `snapshot` each serving
+  replica's `/status` reports ([extracts.md](extracts.md)). A replica that names none for an extract it has
+  served (`awaiting_build` just after a rebind, or `catalog_unreadable`) may still read one: expire none of
+  that extract's until it does.
+- Leave off the snapshot with an address's newest fence epoch while an older owner may still run, or that
+  owner's build is no longer refused ([the fence](host-integration.md#the-fence-an-epoch-per-placement)).
+- After the last rebind, wait out running queries: the larger of `query.maxTimeoutMs`, `query.timeoutMs`
+  and one hour. With `query.maxTimeoutMs` 0 a request may ask for longer, so set a limit or check that none
+  still runs. Keep the previous generation if you want to roll back to it.
+- Take the list from the snapshots older than any running build, which has committed one no manifest names
+  yet.
+- Never list the `extract.snapshot` of an entry a running build starts from (its base generation's, or an
+  upstream extract's): the build reads it, even once no manifest names it.
+- On a catalog others write, a list of every snapshot your manifests do not name includes theirs, so own
+  that catalog's retention.
+- A snapshot may carry a load's record and idempotency key, so expiring it ends `GET …/loads/{id}` and the
+  replay of that load.
+
+**Listing snapshots.** `GET …/snapshots` answers the newest `limit` (at most 1000), newest first, and
+names an extract generation's snapshot in `extractGeneration` (`{address, generation}`). For older ones,
+pass the lowest `id` received as `before`, and stop on a short page. A server without this parameter
+answers the first page again, so also stop when a page brings no lower `id`.
+
+A dropped table's files go once no surviving snapshot falls in that table's lifetime, from the commit that
+created it up to the one that dropped it, whoever committed that snapshot. Deleting the newest
+materialization rolls a package back to the one before it, which reads nothing once its snapshot is
+expired. `DELETE …/snapshots?olderThan=` is the deprecated spelling of the first selector. It answers `500`
+(`FILE_CLEANUP_FAILED`) where the `POST` answers `200` with `fileCleanupError`, and it also reads a date
+with no time or zone, which the `POST` refuses.
 
 **Compaction.** Many small loads leave many small files, and deletes leave files that are mostly dead rows.
 `POST …/tables/{table}/compactions` repairs that layout and changes no row. It takes no body and no query
@@ -580,7 +646,7 @@ A compaction commits up to three snapshots: the flush's own (no author or messag
 held inlined rows), then the rewrite's and the merge's, each by `publisher-admin` with the message `compact
 <schema>.<table>`, both names in lower case. None carries a load record, so `GET …/loads` never lists one. Each step commits on its
 own, so a `409 LOAD_CONFLICT` at the merge comes after the rewrite committed, and a retry is safe: it does
-only what remains. The files it replaced stay readable at an earlier snapshot until `DELETE …/snapshots`
+only what remains. The files it replaced stay readable at an earlier snapshot until a snapshot expiry
 reclaims them. If a commit's reply is lost and DuckLake then deletes the files it wrote (DuckLake issue
 1985), or the table's files were already missing, it answers `424 LOAD_FILES_LOST`. A compaction has no
 load to name, so `detail` has no `id`; when one of its own commits lost the files, `detail.snapshotId` is that

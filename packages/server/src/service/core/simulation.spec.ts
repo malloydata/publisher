@@ -418,13 +418,25 @@ describe("with simulation on, the other materialization writes refuse", () => {
             filesOlderThan: new Date(),
          }),
       );
+      await expectRefused(() =>
+         cleanupStorageFiles({
+            destinationName: "lake",
+            destinationConnection: destination,
+            snapshots: [1],
+            listener: "admin-only",
+            filesOlderThan: new Date(),
+         }),
+      );
    });
 
    describe("the admin catalog API", () => {
       // Never reached: each write refuses before it opens the database.
-      const admin = new CatalogAdmin({
-         catalogDatabase: "postgres://nobody@127.0.0.1:1/none",
-      });
+      const admin = new CatalogAdmin(
+         {
+            catalogDatabase: "postgres://nobody@127.0.0.1:1/none",
+         },
+         "admin-only",
+      );
 
       it("refuses every write", async () => {
          await expectRefused(() =>
@@ -440,6 +452,9 @@ describe("with simulation on, the other materialization writes refuse", () => {
          );
          await expectRefused(() => admin.deleteTable("lake", "raw", "t"));
          await expectRefused(() => admin.deleteSnapshots("lake", new Date()));
+         await expectRefused(() =>
+            admin.deleteSnapshots("lake", { snapshotIds: [1] }),
+         );
          await expectRefused(() => admin.loadTable("lake", "raw", "t", {}));
       });
 

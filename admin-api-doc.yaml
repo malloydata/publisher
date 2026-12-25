@@ -271,7 +271,7 @@ paths:
         the `DROP`: one lost by then (its catalog-database connection died)
         answers `503 LOAD_BUSY` (`detail.cause` `lost`). Either way nothing
         was dropped; retry. Data files
-        stay until a snapshot delete reclaims them, as for a dropped table.
+        stay until a snapshot expiration reclaims them, as for a dropped table.
       responses:
         "204":
           description: The schema is dropped, or did not exist
@@ -579,7 +579,7 @@ paths:
         TABLE_NOT_FOUND` for a table no run record names, which this route
         drops on an admin-only listener (`role: admin`), where
         no environment is loaded and nothing refuses it. Its data files
-        stay until a snapshot delete reclaims them, which is also the window
+        stay until a snapshot expiration reclaims them, which is also the window
         in which the table can still be read at an earlier snapshot.
       responses:
         "204":
@@ -756,9 +756,8 @@ paths:
         A table with more than one writer therefore needs its loads serialized
         by the caller. The key deviates from `Idempotency-Key` in
         `api-doc.v1.yaml` in two further ways: a record lasts as long as its
-        snapshot, which may be shorter or longer than 24 hours (`DELETE
-        …/snapshots?olderThan` expires snapshots, and the key with them, as does
-        a storage destination's cleanup on the caller's `snapshotsOlderThan`);
+        snapshot, which may be shorter or longer than 24 hours (`POST
+        …/snapshot-expirations` expires snapshots, and the key with them);
         and a duplicate that arrives while the first is running waits for it,
         up to 30 seconds, then replays it if it committed (otherwise it runs
         as a new write). Past that wait it answers `409 LOAD_IN_PROGRESS` with
@@ -957,7 +956,7 @@ paths:
         message `compact <schema>.<table>` (both names in lower case) and no
         record, so `GET …/loads`
         never lists them. The files it replaced stay readable at an earlier
-        snapshot until a snapshot delete reclaims them. `fileCount` and
+        snapshot until a snapshot expiration reclaims them. `fileCount` and
         `deleteFileCount` on the table's summary say when a table needs it.
 
         It is let in as a load of the table is: it waits for a load slot (up to
@@ -1027,9 +1026,23 @@ paths:
       tags: [snapshots]
       operationId: list-snapshots
       summary: List a catalog's snapshots
-      description: The newest first, each with its time, what it changed, and its author and commit message when it has them.
+      description: |
+        The newest first, each with its time, what it changed, its author and
+        commit message when it has them, and `extractGeneration` when it is an
+        extract generation's commit.
+
+        For the snapshots older than a page, send its lowest `id` as `before`,
+        and stop on a short page. A server without this parameter answers the
+        first page again, so also stop when a page brings no lower `id`.
       parameters:
         - $ref: "#/components/parameters/limit"
+        - name: before
+          in: query
+          description: Only the snapshots with a lower id than this one, which need not still exist.
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
       responses:
         "200":
           description: The snapshots
@@ -1055,25 +1068,126 @@ paths:
       tags: [snapshots]
       operationId: delete-snapshots
       summary: Delete old snapshots, and the storage only they held
+      deprecated: true
       description: |
-        Expires every snapshot older than `olderThan` (never the latest), which
-        retires the data files only those snapshots referenced. Then deletes the
-        files that have been retired for longer than the catalog's
-        `fileDeletionGrace` (`1 day` when it records none), so a reader still
-        scanning a file of a just-expired snapshot is not cut off; files this
-        call retires go on a later call. Only files the catalog itself recorded
-        and retired are deleted, never an untracked file under the data path.
+        Deprecated: send `{"olderThan": …}` to `POST …/snapshot-expirations`,
+        which this does, with the same answer but for two things. When the
+        expiry committed but deleting the retired files failed, this answers
+        `500` (`FILE_CLEANUP_FAILED`), where the `POST` answers `200` with
+        `fileCleanupError`. And the `POST` is stricter about `olderThan`: it
+        needs a real date, a time and a zone, where this also reads a date alone
+        or a time with no zone. A request body is not read here.
       parameters:
         - name: olderThan
           in: query
           required: true
-          description: Expire the snapshots taken before this time.
+          description: Expire the snapshots taken before this time, never the latest or a tagged one.
           schema:
             type: string
             format: date-time
       responses:
         "200":
           description: What was reclaimed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SnapshotDeletion"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: The server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`); or the catalog's file-deletion grace is not an interval Postgres reads (`CATALOG_SETTING_UNREADABLE`), so set it with PATCH; or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          $ref: "#/components/responses/NotConfigured"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /catalogs/{catalogName}/snapshot-expirations:
+    parameters:
+      - $ref: "#/components/parameters/catalogName"
+    post:
+      tags: [snapshots]
+      operationId: expire-snapshots
+      summary: Expire snapshots, and delete the storage only they held
+      description: |
+        Expires the snapshots the body names, which retires the data files only
+        they referenced. Then deletes the files that have been retired for
+        longer than the catalog's `fileDeletionGrace` (`1 day` when it records
+        none), so a reader still scanning a file of a just-expired snapshot is
+        not cut off; files this call retires go on a later call. Only files the
+        catalog itself recorded and retired are deleted, never an untracked file
+        under the data path. It takes no query parameter.
+
+        The body is exactly one of two selectors.
+
+        `olderThan` expires every snapshot taken before it, except the latest
+        and every tagged one (an extract generation's commit), on every
+        listener. It reads no manifest and no run history, and `kept` lists only
+        the latest, when the latest is older than the cutoff.
+
+        `snapshotIds` expires the listed snapshots, except the latest and the
+        protected ones, which depend on the listener asked. The admin API of a
+        process that serves environments protects every tagged snapshot and
+        keeps it as `SERVING_LISTENER`, which is final there: use an admin-only
+        server. An admin-only process (`role: admin`) protects only the newest
+        tagged snapshot that changed each live generation table
+        (`EXTRACT_GENERATION`). So a combined-only server in orchestrated
+        mode needs an admin-only process on the catalog to expire extract
+        generations; `auto` mode expires its own, except superseded incremental
+        deltas, which stay while their chain does. `kept` says what was not
+        expired and why, and `notFound` which listed ids the catalog has no
+        snapshot for.
+
+        Dropping a table frees no storage by itself. A dropped table's files go
+        once no surviving snapshot falls in that table's lifetime, from the
+        commit that created it up to the one that dropped it, whoever
+        committed that snapshot. So a host that wants them gone lists every
+        snapshot of the catalog (`GET …/snapshots`) that no stored or bound
+        manifest and no serving replica of its own names, not only the dropped
+        generation's.
+
+        On an admin-only process, beyond the latest and each live generation
+        table's newest, the host's list is the only guard: no manifest is read.
+        Before expiring, after the last rebind, wait out running queries (the
+        larger of `query.maxTimeoutMs`, `query.timeoutMs` and one hour; with
+        `query.maxTimeoutMs` 0 a request may ask for longer, so set a limit or
+        check that none still runs), and keep the previous generation if you
+        want to roll back to it. A replica whose `/status` names no `snapshot`
+        for an extract it has served (`awaiting_build` just after a rebind, or
+        `catalog_unreadable`) may still read one: expire none of that extract's
+        until it does. Deleting
+        the newest materialization rolls a package back to the one before it,
+        which reads nothing once its snapshot is expired.
+
+        Some warnings. On a catalog others write, a list of every snapshot your
+        manifests do not name holds theirs, so own that catalog's retention.
+        And a build in flight has committed a snapshot no manifest names yet, so
+        take the list from the snapshots older than any running build. That
+        build also reads snapshots, which can be older: never list the
+        `extract.snapshot` of an entry it starts from (its base generation's, or
+        an upstream extract's), even once no manifest names it. A listed
+        snapshot may carry a load's record and idempotency key, which end with
+        it, or the newest fence epoch of an address: leave that one off the list
+        while an older owner may still run, or its build is no longer refused.
+
+        Repeating a call is safe: a listed id that is already expired comes back
+        in `notFound`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SnapshotExpirationRequest"
+      responses:
+        "200":
+          description: What was expired, what was kept, and what was reclaimed
           content:
             application/json:
               schema:
@@ -1310,7 +1424,7 @@ components:
           description: Writes of up to this many rows are kept in the catalog database rather than as files
         fileDeletionGrace:
           type: string
-          description: How long a retired file is kept before a snapshot delete removes it, e.g. `1 day`
+          description: How long a retired file is kept before a snapshot expiration removes it, e.g. `1 day`
         sizeBytes:
           type: integer
           format: int64
@@ -1795,15 +1909,105 @@ components:
         commitMessage:
           type: ["string", "null"]
           description: The message the commit carried, such as a load's `commitMessage`; null when none was set
+        extractGeneration:
+          type: object
+          description: The extract generation this snapshot committed; absent on any other snapshot
+          required: [address, generation]
+          properties:
+            address:
+              type: string
+            generation:
+              type: integer
+              format: int64
+
+    SnapshotExpirationRequest:
+      type: object
+      description: Exactly one of `olderThan` and `snapshotIds`
+      additionalProperties: false
+      minProperties: 1
+      maxProperties: 1
+      properties:
+        olderThan:
+          type: string
+          format: date-time
+          description: Expire the snapshots taken before this time.
+        snapshotIds:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          items:
+            type: integer
+            format: int64
+            minimum: 0
+          description: The snapshots to expire, as `GET …/snapshots` gives their `id`. A repeated id counts once.
 
     SnapshotDeletion:
       type: object
-      required: [snapshotsExpired, filesDeleted]
+      required: [snapshotsExpired, expired, kept, notFound, filesDeleted]
       properties:
         snapshotsExpired:
           type: integer
+          description: How many snapshots were expired
+        expired:
+          type: array
+          items:
+            type: integer
+            format: int64
+          description: The ids expired
+        kept:
+          type: array
+          items:
+            $ref: "#/components/schemas/KeptSnapshot"
+          description: |
+            The snapshots asked for that this release keeps. With `olderThan`,
+            only the latest, when it is older than the cutoff.
+        notFound:
+          type: array
+          items:
+            type: integer
+            format: int64
+          description: The listed ids the catalog has no snapshot for
         filesDeleted:
           type: integer
+          description: How many retired files this call deleted
+        fileCleanupError:
+          $ref: "#/components/schemas/FileCleanupError"
+
+    FileCleanupError:
+      type: object
+      description: |
+        The file deletion failed after the expiry committed; absent when it ran.
+        The expiry stands, `filesDeleted` is 0 whatever went before the failure,
+        and a later expiry deletes the files. A deletion that failed after
+        nothing was expired, or on the deprecated `DELETE …/snapshots`, is
+        answered as an error instead.
+      required: [reason, message]
+      properties:
+        reason:
+          type: string
+          description: "`FILE_CLEANUP_FAILED`. Reasons may be added."
+        message:
+          type: string
+          description: What went wrong, for a person.
+
+    KeptSnapshot:
+      type: object
+      required: [snapshotId, reason]
+      properties:
+        snapshotId:
+          type: integer
+          format: int64
+        reason:
+          type: string
+          description: |
+            Why this release kept it. Reasons may be added; a client treats one
+            it does not know as kept. `LATEST`: the catalog's newest snapshot,
+            which DuckLake never expires. `SERVING_LISTENER`: a tagged snapshot,
+            which the admin API of a process that serves environments never
+            expires by id; use an admin-only server. `EXTRACT_GENERATION`: on an
+            admin-only server, a live generation table's newest tagged snapshot;
+            it can stop applying once that table has a newer generation commit
+            or is dropped.
 
     WatchMode:
       type: object
@@ -1841,7 +2045,7 @@ components:
           description: |
             Machine-readable: CATALOG_NOT_FOUND, CATALOG_EXISTS,
             CATALOG_DATABASE_NOT_CONFIGURED, CATALOG_OWNER_UNSUPPORTED,
-            CATALOG_SETTING_UNREADABLE, SCHEMA_NOT_FOUND, TABLE_NOT_FOUND,
+            CATALOG_SETTING_UNREADABLE, FILE_CLEANUP_FAILED, SCHEMA_NOT_FOUND, TABLE_NOT_FOUND,
             TABLE_EXISTS, TABLE_NAME_CASE_CONFLICT, OBJECT_OUTSIDE_DATA_PATH,
             INVALID_REQUEST, SCHEMA_EXISTS, SCHEMA_RESERVED,
             SCHEMA_IS_DESTINATION, LOAD_BUSY, LOAD_IN_PROGRESS,

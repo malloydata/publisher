@@ -216,7 +216,7 @@ describe.skipIf(!SUPERUSER)(
             .filter((kv) => /^(host|port)=/.test(kv))
             .join(" ");
          catalogDatabase = `${host} dbname=${DB} user=${DB}_admin password=${PASSWORD}`;
-         admin = new CatalogAdmin({ catalogDatabase });
+         admin = new CatalogAdmin({ catalogDatabase }, "admin-only");
          mkdirSync(join(root, "ds_owned"), { recursive: true });
          writeFileSync(
             join(root, "ds_owned", "orders.csv"),
@@ -563,6 +563,7 @@ describe.skipIf(!SUPERUSER)(
          const over = (destinations: unknown[], connections: unknown[] = []) =>
             new CatalogAdmin(
                { catalogDatabase },
+               "serving",
                fakeOf<LoadedEnvironmentsReader>({
                   getLoadedEnvironments: () => [
                      fakeOf<Environment>({
@@ -1235,16 +1236,19 @@ describe.skipIf(!SUPERUSER)(
                   DB,
                );
             }
-            const s3Admin = new CatalogAdmin({
-               catalogDatabase,
-               storage: {
-                  s3Connection: {
-                     provider: "config",
-                     accessKeyId: "AKID",
-                     secretAccessKey: "SECRET",
+            const s3Admin = new CatalogAdmin(
+               {
+                  catalogDatabase,
+                  storage: {
+                     s3Connection: {
+                        provider: "config",
+                        accessKeyId: "AKID",
+                        secretAccessKey: "SECRET",
+                     },
                   },
                },
-            });
+               "admin-only",
+            );
             const proto = IsolatedSessionConnection.prototype as unknown as {
                runSQL: (sql: string, ...rest: unknown[]) => Promise<unknown>;
             };

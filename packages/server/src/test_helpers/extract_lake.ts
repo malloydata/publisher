@@ -19,6 +19,7 @@ import { join } from "node:path";
 import type { components } from "../api";
 import * as connection from "../service/connections/connection";
 import * as lockdown from "../service/duckdb/duckdb_lockdown";
+import { tagCommitSql } from "../service/materialization/domain/extract_snapshots";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -29,6 +30,12 @@ export interface FileLake {
    environmentPath: string;
    /** Run statements on a session of its own, the catalog attached as `name`. */
    query(...statements: string[]): Promise<Record<string, unknown>[]>;
+   /** Commit `statements` as generation `generation` of `address`; the commit's snapshot. */
+   commit(
+      address: string,
+      generation: number,
+      ...statements: string[]
+   ): Promise<number>;
    restore(): void;
 }
 
@@ -79,26 +86,49 @@ export async function fileLake(
          storage: { bucketUrl: `${data}/` },
       },
    } as ApiConnection;
-   const query = async (...statements: string[]) => {
+   const onSession = async <T>(
+      body: (
+         run: (sql: string) => Promise<Record<string, unknown>[]>,
+      ) => Promise<T>,
+   ): Promise<T> => {
       const s = new DuckDBConnection(`lake_query_${Date.now()}`, ":memory:");
       try {
          await attach(s, name);
-         let rows: Record<string, unknown>[] = [];
-         for (const sql of statements) {
-            rows = (await s.runSQL(sql, { rowLimit: 1_000_000 }))
-               .rows as Record<string, unknown>[];
-         }
-         return rows;
+         return await body(
+            async (sql) =>
+               (await s.runSQL(sql, { rowLimit: 1_000_000 })).rows as Record<
+                  string,
+                  unknown
+               >[],
+         );
       } finally {
          await s.runSQL(`DETACH "${name}"`).catch(() => undefined);
          await s.close();
       }
    };
+   const query = (...statements: string[]) =>
+      onSession(async (run) => {
+         let rows: Record<string, unknown>[] = [];
+         for (const sql of statements) rows = await run(sql);
+         return rows;
+      });
+   const commit: FileLake["commit"] = (address, generation, ...statements) =>
+      onSession(async (run) => {
+         await run("BEGIN TRANSACTION");
+         for (const sql of statements) await run(sql);
+         await run(tagCommitSql(name, address, generation));
+         await run("COMMIT");
+         const [row] = await run(
+            `SELECT max(snapshot_id)::BIGINT AS s FROM ducklake_snapshots('${name}')`,
+         );
+         return Number(row.s);
+      });
    return {
       name,
       destination,
       environmentPath: dir,
       query,
+      commit,
       restore: () => {
          for (const spy of spies) spy.mockRestore();
          rmSync(dir, { recursive: true, force: true });

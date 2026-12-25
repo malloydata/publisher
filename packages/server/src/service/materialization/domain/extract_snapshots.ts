@@ -147,9 +147,31 @@ export interface TaggedSnapshot {
    fence?: number;
 }
 
+const unreadable = () =>
+   new Error("The catalog's snapshots could not be read.");
+
+/**
+ * The items of a `list()` answer: none only from SQL NULL, which it is over
+ * no rows. Any other shape throws, since a caller that expires snapshots
+ * would read "none" as nothing to protect.
+ */
+export function listedItems(value: unknown): unknown[] {
+   if (value === null) return [];
+   if (!Array.isArray(value)) throw unreadable();
+   return value;
+}
+
+/** A snapshot id a list answers, or a throw. */
+export function snapshotIdOf(value: unknown): number {
+   const id = /^\d+$/.test(String(value)) ? Number(value) : NaN;
+   if (!Number.isSafeInteger(id)) throw unreadable();
+   return id;
+}
+
 /**
  * The snapshots of catalog `catalog` (an attach alias) a build tagged with
  * one of `addresses`' generations, read through `run`. Ordered by snapshot.
+ * Throws when the answer is not a list of snapshots.
  */
 export async function taggedSnapshots(
    run: (sql: string) => Promise<readonly Record<string, unknown>[]>,
@@ -167,20 +189,16 @@ export async function taggedSnapshots(
       `SELECT list({'s': snapshot_id::VARCHAR, 'i': commit_extra_info, 'm': commit_message} ORDER BY snapshot_id) AS l FROM ducklake_snapshots(${duckdbString(catalog)}) ` +
          `WHERE author = ${duckdbString(SNAPSHOT_AUTHOR)}`,
    );
-   const listed = Array.isArray(row?.l)
-      ? (row.l as { s?: unknown; i?: unknown; m?: unknown }[])
-      : [];
+   const listed = listedItems(row?.l) as ({
+      s?: unknown;
+      i?: unknown;
+      m?: unknown;
+   } | null)[];
    const tagged: TaggedSnapshot[] = [];
    for (const item of listed) {
+      const snapshot = snapshotIdOf(item?.s);
       const tag = readSnapshotTag(item?.i);
-      const snapshot = Number(item?.s);
-      if (
-         !tag ||
-         (wanted && !wanted.has(tag.address)) ||
-         !Number.isSafeInteger(snapshot)
-      ) {
-         continue;
-      }
+      if (!tag || (wanted && !wanted.has(tag.address))) continue;
       const nonce = commitNonce(item?.m);
       tagged.push({
          address: tag.address,
@@ -212,12 +230,17 @@ export function snapshotsChangingEachSql(
    );
 }
 
-/** The snapshot ids a `snapshotsChangingEachSql` row lists, oldest first. */
-export function snapshotIdsOf(
-   row: Record<string, unknown> | undefined,
-): number[] {
-   return (Array.isArray(row?.l) ? (row.l as unknown[]) : [])
-      .map((s) => Number(s))
-      .filter((n) => Number.isSafeInteger(n))
-      .sort((a, b) => a - b);
+/**
+ * One entry of a `snapshotsChangingEachSql` answer: the table it names, by
+ * `tableOf`, and the snapshots that changed it. Throws when it is not one.
+ */
+export function entryChanges(
+   change: unknown,
+   tableOf: ReadonlyMap<string, number>,
+): { table: number; snapshots: number[] } {
+   const { e, l } = (change ?? {}) as { e?: unknown; l?: unknown };
+   const table = tableOf.get(String(e));
+   // The statement answers only entries it was asked, each with a snapshot: here a null is a misread.
+   if (table === undefined || l === null) throw unreadable();
+   return { table, snapshots: listedItems(l).map(snapshotIdOf) };
 }
