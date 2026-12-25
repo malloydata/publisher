@@ -41,6 +41,7 @@ const author: AuthorModelInput = {
    kind: "author",
    path: "reports/orders.malloy",
    textHash: HASH,
+   over: null,
    imports: [
       { path: "base.malloy", key: HASH },
       { path: "dates.malloy", key: OTHER },
@@ -118,6 +119,7 @@ describe("the key of a compiled model", () => {
          {
             path: ["orders.malloy"],
             textHash: [OTHER],
+            over: [HASH, OTHER],
             imports: [
                [],
                [author.imports[0]],
@@ -314,7 +316,7 @@ describe("the keys that name files on disk", () => {
          revision: servedRevisionKey(HASH, { manifestDigest: OTHER }),
       }).toEqual({
          author:
-            "1b7dde91912538b23b081a2f06266c3c4ba0836d890e44c3cd10d1ede002be58",
+            "860d23b2226b4e869aae85b1d73014a6f7a5eb336934703ea94f2687316999e1",
          written:
             "4de5b62e3ac2eae890a43da1171a5a6433b13ecd2d70025f2622ecef94a3aea6",
          inputs:

@@ -32,8 +32,11 @@ const BUSY_WAIT_MS = 20;
 type SaveRead =
    | ({ found: true } & Unpacked)
    | { found: false; reason: "missing" }
-   /** The file is there and cannot be used. `error` says why. */
-   | { found: false; reason: "damaged"; error: Error };
+   /**
+    * `unreadable`: the read failed, and the file may be sound. `damaged`: it
+    * was read and is not a sound save of the key. `error` says why.
+    */
+   | { found: false; reason: "unreadable" | "damaged"; error: Error };
 
 function errorCode(error: unknown): string | undefined {
    return (error as NodeJS.ErrnoException | undefined)?.code;
@@ -58,8 +61,9 @@ export class SaveStore {
 
    /**
     * Save `value` under `key`, in place of any file there. A reader sees the
-    * old file or the new one, never a part of one, and the file is on disk
-    * when this returns. Throws when `value` cannot be kept exactly
+    * old file or the new one, never a part of one. The file's content is
+    * flushed before the rename. The folder's entry may not be: a crash can lose
+    * the save, which is then made again. Throws when `value` cannot be kept exactly
     * (`NotEncodableError`) or the disk refuses it (its own error, with its code).
     */
    async put(
@@ -76,13 +80,18 @@ export class SaveStore {
    /** What is saved for `key`. Decoding is synchronous (save_file.ts). */
    async get(key: string): Promise<SaveRead> {
       const target = this.fileOf(key);
+      let bytes: Uint8Array;
       try {
-         const bytes = await whileBusy(() => fs.promises.readFile(target));
-         return { found: true, ...unpackSave(key, bytes) };
+         bytes = await whileBusy(() => fs.promises.readFile(target));
       } catch (error) {
          if (errorCode(error) === "ENOENT") {
             return { found: false, reason: "missing" };
          }
+         return { found: false, reason: "unreadable", error: error as Error };
+      }
+      try {
+         return { found: true, ...unpackSave(key, bytes) };
+      } catch (error) {
          return { found: false, reason: "damaged", error: error as Error };
       }
    }

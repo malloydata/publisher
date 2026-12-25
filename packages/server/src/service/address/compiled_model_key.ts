@@ -41,6 +41,12 @@ export interface AuthorModelInput {
    path: string;
    /** The text's `sha256Hex`. */
    textHash: string;
+   /**
+    * The key of the model the text extends: a notebook cell's is the model of
+    * the cells before it, a report tile's is its report. Null: a file, which
+    * extends none.
+    */
+   over: string | null;
    /** The files it imports itself, each with its model's key. Null: no such file. */
    imports: readonly { path: string; key: string | null }[];
    /** What the text reads itself. An import's key covers what the import reads. */
@@ -62,7 +68,12 @@ export interface WrittenModelInput {
    /** `form`: the base file over stored tables. The others: the small model that reads one. */
    kind: "form" | "rollup" | "view" | "query";
    baseKey: string;
-   /** The bindings of the stored tables the text reads. */
+   /**
+    * The bindings of the stored tables the text reads. Their `sourceIDs` hold
+    * file URLs, so they must come from a compile under one fixed root, the same
+    * for every version. Under a version's own folder each version gets a key of
+    * its own, and shares no save, with no error.
+    */
    storedTables: readonly object[];
    /** Which block of joins the text is written for. */
    block: number;

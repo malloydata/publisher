@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { recordFlushes } from "../../../test_helpers/flushes";
+import { failFlushOf, recordFlushes } from "../../../test_helpers/flushes";
 import { sha256Hex } from "../../address/digest";
 import { NotEncodableError } from "./object_graph";
 import { SaveStore } from "./save_store";
@@ -138,6 +138,64 @@ describe("the store of saves", () => {
          NotEncodableError,
       );
       expect(await store.get(KEY)).toEqual({ found: false, reason: "missing" });
+   });
+
+   it("says a failed read is one, and not that the save is damaged", async () => {
+      await store.put(KEY, MODEL);
+      const error = Object.assign(new Error("too many"), { code: "EMFILE" });
+      const reads = spyOn(fs.promises, "readFile").mockRejectedValueOnce(error);
+      try {
+         expect(await store.get(KEY)).toEqual({
+            found: false,
+            reason: "unreadable",
+            error,
+         });
+      } finally {
+         reads.mockRestore();
+      }
+      expect((await store.get(KEY)).found).toBe(true);
+   });
+
+   it("keeps the old save when the disk is full at the write or the flush", async () => {
+      await store.put(KEY, MODEL);
+      const before = fs.readFileSync(fileOf(KEY));
+      const flushes = failFlushOf((file) => file.endsWith(".tmp"), "ENOSPC");
+      try {
+         await expect(store.put(KEY, "other")).rejects.toMatchObject({
+            code: "ENOSPC",
+         });
+      } finally {
+         flushes.mockRestore();
+      }
+      const open = fs.promises.open;
+      const opens = spyOn(fs.promises, "open").mockImplementation(
+         async (file, flags) => {
+            const handle = await open(file, flags);
+            handle.writeFile = async () => {
+               await handle.write("half");
+               throw Object.assign(new Error("full"), { code: "ENOSPC" });
+            };
+            return handle;
+         },
+      );
+      try {
+         await expect(store.put(KEY, "other")).rejects.toMatchObject({
+            code: "ENOSPC",
+         });
+      } finally {
+         opens.mockRestore();
+      }
+      expect(fs.readdirSync(folder)).toEqual([KEY]);
+      expect(fs.readFileSync(fileOf(KEY))).toEqual(before);
+   });
+
+   it("keeps one whole save when two puts of a key run at once", async () => {
+      const values = Array.from({ length: 8 }, (_, i) => ({ i, MODEL }));
+      await Promise.all(values.map((value) => store.put(KEY, value)));
+      const read = await store.get(KEY);
+      if (!read.found) throw new Error(read.reason);
+      expect(values).toContainEqual(read.value as (typeof values)[number]);
+      expect(fs.readdirSync(folder)).toEqual([KEY]);
    });
 
    it("fails with the disk's own error, and leaves no file behind", async () => {

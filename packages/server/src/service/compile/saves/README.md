@@ -19,16 +19,35 @@ Nothing serves from it yet.
 **Public files:** none
 
 - [`save_store.ts`](./save_store.ts): `SaveStore(directory)`:
-   - `put(key, value)` returns when the file is on disk. It throws
+   - `put(key, value)` flushes the file, then renames it into place. It throws
      `NotEncodableError` for a value a save cannot keep exactly, and the file
      system's own error, with its `code`, when the disk refuses.
-   - `get(key)` answers the value, or `missing`, or `damaged` with the reason.
-     Either way the caller makes the save again.
+   - `get(key)` answers the value, or that the save is `missing`, `damaged` (it is
+     to be made again) or `unreadable` (the read failed, and the file may be
+     sound). The last two carry the error.
    - `list()` answers each save's size by key, and reads no save.
    - `delete(key)`, and `deleteUnfinished()` for what a killed `put` left.
 
 `put` and `get` encode and decode synchronously, which takes tens of
 milliseconds for a large model: call them on a worker.
+
+What a caller must know:
+
+- **One directory, one kind of file.** `list()` cannot tell a version's own file
+  from a saved model, and skips folders. So version files go in a second
+  `SaveStore`, on the `versions/` folder inside the first one's directory.
+- **A save made again can have another size**: Bun and Node compress differently.
+  When a size differs from the one a version's file states, read the save. It is
+  no reason to compile.
+- **`list()` includes files of a format this release does not know**, which a
+  later release left before a rollback. Whether a usable save exists is decided
+  from the file's first line, not from its name. Otherwise nobody makes the save
+  that nobody can read.
+- **Keys need one fixed root.** The key of a text Publisher writes holds its
+  tables' `sourceIDs`, which are `name@file URL`. Unless every version compiles
+  under the same root, no two versions share such a save, and nothing reports it.
+  The change that first makes these keys owes a test: two versions with equal
+  files and equal stored tables give one `form` key.
 
 ## Domain model
 
