@@ -27,12 +27,12 @@
  */
 
 import path from "path";
-import { fileURLToPath } from "url";
 import type { components } from "../api";
 import { CHECK_COULD_NOT_RUN, checkErrorLine } from "./check_signals";
 import { type TemporaryLoadMode, withTemporaryLoad } from "./load_and_exit";
 import { logger } from "../logger";
 import { redactSecrets } from "../redaction";
+import { diskFile, inPackageFolder } from "../service/core/compile_root";
 import { externalEnv, Settings } from "../settings";
 import type { EnvironmentStore } from "../service/server_root/environment_store";
 import type { MaterializationSummary } from "../service/materialization";
@@ -244,7 +244,7 @@ export function problemFinding(
    let absolute = path.join(where.packageDir, where.modelPath);
    if (url?.startsWith("file:")) {
       try {
-         absolute = fileURLToPath(url);
+         absolute = diskFile(where.packageDir, new URL(url));
       } catch {
          // An unparseable url: the model the problem was reported on stands.
       }
@@ -259,7 +259,10 @@ export function problemFinding(
       ...(typeof start?.character === "number"
          ? { column: start.character + 1 }
          : {}),
-      message: problem.message ?? "The model did not compile.",
+      message: inPackageFolder(
+         problem.message ?? "The model did not compile.",
+         where.packageDir,
+      ),
       ...(problem.code !== undefined ? { code: problem.code } : {}),
    };
 }

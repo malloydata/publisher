@@ -138,13 +138,18 @@ import {
    PARAMETER_DEFAULT_NOT_LITERAL_CODE,
    undescribableParameterDefaults,
 } from "../model/model_info";
-import { overlayKey, overlayKeyOfPath } from "../core/overlay_key";
+import { overlayKey } from "../core/overlay_key";
 import { withPackageSandboxUse } from "../duckdb/package_sandbox_use";
 import {
    overlayByUrl,
    overlaidText,
    type OverlayFile,
 } from "./request_overlay";
+import {
+   compileURL,
+   diskFile,
+   valueInPackageFolder,
+} from "../core/compile_root";
 
 /**
  * The warning a `/compile` with `includeSql` carries when it withholds the
@@ -444,7 +449,7 @@ function packageRelativeProblem(
 ): TaggedLogMessage {
    const at = (problem as { at?: { url?: string } }).at;
    return {
-      ...problem,
+      ...valueInPackageFolder(problem, packagePath),
       message: callerVisibleText(
          withheldFatalText(problem.message) ?? problem.message,
          packagePath,
@@ -592,14 +597,12 @@ async function openCompileContext(
    // "append": a virtual file beside the model (so relative imports resolve)
    // holding the model plus the source. "file" (and "package" with a
    // source): the virtual file IS modelPath, so importers compile against
-   // the new text. `pathToFileURL`, not a hand-built `file://`: on Windows
-   // that round-trips differently from the runtime's URL and breaks the
-   // intercepting reader's string comparison.
-   const modelDir = path.dirname(modelPath);
+   // the new text.
+   const modelUrl = compileURL(modelName);
    const virtualUrl =
       scope === "append"
-         ? pathToFileURL(path.join(modelDir, "__compile_check.malloy"))
-         : pathToFileURL(modelPath);
+         ? new URL("__compile_check.malloy", modelUrl)
+         : modelUrl;
    const virtualUri = virtualUrl.toString();
 
    // Every package file compiles as the package compiles it: an extract
@@ -622,10 +625,10 @@ async function openCompileContext(
       scope === "append"
          ? await appendToSavedModel(
               packagePath,
-              modelPath,
+              modelName,
               source,
               virtualUri,
-              (text) => asCompiled(pathToFileURL(modelPath), text),
+              (text) => asCompiled(modelUrl, text),
            )
          : {
               fullSource:
@@ -639,7 +642,7 @@ async function openCompileContext(
    // read everything else from disk; at "package" with no source, the virtual
    // file is not substituted.
    const substitute = scope !== "package" || source !== undefined;
-   const overlaid = overlayByUrl(packagePath, overlay);
+   const overlaid = overlayByUrl(overlay);
    const diskReader = packageURLReader(packagePath);
    const interceptingReader = {
       readURL: async (url: URL) => {
@@ -739,7 +742,7 @@ async function openCompileContext(
             try {
                model = packageRelativeModelPath(
                   packagePath,
-                  fileURLToPath(url),
+                  diskFile(packagePath, url),
                );
             } catch {
                // Not a resolvable file URL — leave the tag off.
@@ -771,7 +774,7 @@ async function openCompileContext(
             scope === "append" && t.modelPath === modelName
                ? virtualUri
                : t.modelPath !== undefined
-                 ? pathToFileURL(path.join(packagePath, t.modelPath)).href
+                 ? compileURL(t.modelPath).href
                  : t.viewAt.url;
          return {
             ...t,
@@ -804,6 +807,7 @@ async function openCompileContext(
  */
 async function appendToSavedModel(
    packagePath: string,
+   /** Package-relative. */
    modelPath: string,
    source: string | undefined,
    virtualUri: string,
@@ -816,7 +820,7 @@ async function appendToSavedModel(
       // Confined: a saved model that links out of the package is not read.
       if (!notebook) {
          modelContent = await compiled(
-            await readPackageURL(packagePath, pathToFileURL(modelPath)),
+            await readPackageURL(packagePath, compileURL(modelPath)),
          );
       }
    } catch {
@@ -847,9 +851,7 @@ async function appendToSavedModel(
       // 0-based: the appended text starts on the line after the model's.
       fromLine: modelContent ? modelContent.split("\n").length : 0,
       text: source ?? "",
-      ...(modelContent
-         ? { savedUrl: pathToFileURL(modelPath).toString() }
-         : {}),
+      ...(modelContent ? { savedUrl: compileURL(modelPath).href } : {}),
    };
    return { fullSource, callerRegion };
 }
@@ -870,7 +872,7 @@ async function resolveGateModel(
    // gates are the overlaid namespace's, so the model is compiled against it.
    if (overlaid.size > 0 && source !== undefined) {
       const withTarget = new Map(overlaid);
-      withTarget.set(overlayKeyOfPath(modelPath), source);
+      withTarget.set(overlayKey(compileURL(modelName)), source);
       return {
          gateModel: await Model.create(
             packageName,
@@ -1204,7 +1206,7 @@ async function loadAppendBase(
    try {
       const appendBase = modelName.endsWith(NOTEBOOK_FILE_SUFFIX)
          ? await loadNotebookBase(ctx)
-         : runtime.loadModel(pathToFileURL(modelPath));
+         : runtime.loadModel(compileURL(modelName));
       const baseModel = await appendBase.getModel();
       return { appendBase, baseModel };
    } catch (thrown) {
@@ -1273,8 +1275,8 @@ async function loadAppendBase(
 async function loadNotebookBase(
    ctx: CompileContext,
 ): Promise<ModelMaterializer> {
-   const { runtime, modelPath, modelName } = ctx;
-   const modelUrl = pathToFileURL(modelPath);
+   const { runtime, modelName } = ctx;
+   const modelUrl = compileURL(modelName);
    // Through the compile's reader: confined to the package, overlay first.
    const text = await ctx.readText(modelUrl.toString());
    if (text === undefined) {
@@ -1967,9 +1969,7 @@ async function compilePackageDryRun(
                  compiled.modelPath,
                  compiled.modelSourceText,
                  compiled.modelDef as ModelDef,
-                 pathToFileURL(
-                    path.join(packagePath, compiled.modelPath),
-                 ).toString(),
+                 compileURL(compiled.modelPath).href,
               )
             : undefined;
       if (readerProblem) collect([readerProblem], compiled.modelPath);
@@ -2009,9 +2009,7 @@ async function compilePackageDryRun(
             notebookLintProblems(
                compiled.modelPath,
                lintText,
-               pathToFileURL(
-                  path.join(packagePath, compiled.modelPath),
-               ).toString(),
+               compileURL(compiled.modelPath).href,
             ).filter(
                (problem) =>
                   !reportedByDashboardLint(

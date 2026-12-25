@@ -273,6 +273,7 @@ const TEXT_MAY_IMPORT = (m) =>
    /^service\/model\/ir(\/|$)/.test(m) ||
    m === "service/core/malloy_text" ||
    m === "service/core/overlay_key" ||
+   m === "service/core/compile_root" ||
    m === "service/core/annotations/annotation_reader" ||
    // The annotation bundle's texts, which a variant's view notes read.
    m === "service/core/annotations/annotations" ||
@@ -391,7 +392,7 @@ export const IMPORT_DIRECTION_RULES = [
       to: (m) => !MZ_TEXT.test(m) && !TEXT_MAY_IMPORT(m),
       allowTypeImports: false,
       message:
-         "materialization/text/ imports only domain/, model/ir, malloy_text.ts, overlay_key.ts, annotation_reader.ts, annotations.ts, model_runtime.ts (the Compiler port's factory), malloy_lexer_core.ts, source_identity.ts and compile_facts.ts (K-1 inspection facts)",
+         "materialization/text/ imports only domain/, model/ir, malloy_text.ts, overlay_key.ts, compile_root.ts, annotation_reader.ts, annotations.ts, model_runtime.ts (the Compiler port's factory), malloy_lexer_core.ts, source_identity.ts and compile_facts.ts (K-1 inspection facts)",
    },
    {
       id: "R11",

@@ -189,6 +189,7 @@ import { readRunHistory } from "./run_history";
 import { withSessionScope } from "../../sessions/scope";
 import { buildSessionWaitUntil } from "./build_session_wait";
 import { locks } from "../../locks";
+import { inCompileFolder } from "../../core/compile_root";
 
 /** What a run is asked to do: createMaterialization's options, resolved. */
 export interface RunBuildOptions {
@@ -1334,7 +1335,15 @@ export class MaterializationService {
             ? (pkg.getPackageMetadata().scope ?? "package")
             : null;
 
-      const buildInstructions = options.buildInstructions;
+      // Named as the plan it was sent names its sources.
+      const buildInstructions = options.buildInstructions?.map((i) =>
+         i.sourceID === undefined
+            ? i
+            : {
+                 ...i,
+                 sourceID: inCompileFolder(i.sourceID, pkg.getPackagePath()),
+              },
+      );
       // The caller's ledger, less the entries validateInstructions finds
       // stale; and what the controller dropped as malformed, with the stale
       // entries whose source seeds for it.

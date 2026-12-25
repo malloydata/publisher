@@ -20,6 +20,7 @@ import {
 } from "../../package/load/package_load_pool";
 import { installSettings } from "../../../test_helpers/settings_env";
 import { writeTempPackage } from "../../../test_helpers/temp_package";
+import { COMPILE_ROOT } from "../../core/compile_root";
 import { Package } from "../../package/package";
 import { materializeRefusal } from "./materialize_plan";
 import { queryRefusal, viewRefusal } from "./persisted_view";
@@ -87,12 +88,12 @@ describe("refusal findings, byte for byte", () => {
       fs.rmSync(tempDir, { recursive: true, force: true });
    });
 
-   /** `value` as JSON with the package directory written `<DIR>`. */
+   /** `value` as JSON with the package directory, and the folder it compiles under, written `<DIR>`. */
    function normalized(value: unknown): unknown {
       // A source's URL spells the directory as a file URL (`file:///D:/…` on
       // Windows, where the path itself has backslashes and a drive letter),
       // so replace that form first, then the plain path as JSON escapes it.
-      const dirUrl = pathToFileURL(tempDir).href;
+      const dirUrl = pathToFileURL(COMPILE_ROOT).href;
       const dirJson = JSON.stringify(tempDir).slice(1, -1);
       return JSON.parse(
          JSON.stringify(value)

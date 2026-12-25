@@ -36,7 +36,7 @@ import {
 } from "../query/model_serving";
 import { createRequire } from "module";
 import * as path from "path";
-import { fileURLToPath, pathToFileURL } from "url";
+import { pathToFileURL } from "url";
 import { components } from "../../api";
 import { getQueryMetadataMode } from "../../config";
 import {
@@ -277,6 +277,7 @@ import {
    routeGroup,
 } from "../core/annotations/annotation_reader";
 import { isTooLargeToSerialize } from "../query/model_limits";
+import { diskFile, inPackageFolder } from "../core/compile_root";
 export { QueryPrivileges } from "../query/model_query_request";
 export type { QueryRequest } from "../query/model_query_request";
 
@@ -418,10 +419,10 @@ export interface ModelState {
     */
    gateRuntime?: HydrationRuntime;
    /**
-    * The model file's absolute path, which tells a source this file declares
-    * from one an import brought in. Absent: no source counts as declared here.
+    * The folder the package's files are in, which an answer names them in.
+    * Absent: no source counts as declared in the model's own file.
     */
-   modelFile?: string;
+   folder?: string;
 }
 
 /** A `#(filter)` note a file declares that the query path cannot apply as written. */
@@ -471,8 +472,8 @@ export class Model {
    private modelType: ModelType;
    private modelMaterializer: ModelMaterializer | undefined;
    private modelDef: ModelDef | undefined;
-   /** See {@link ModelState.modelFile}. */
-   private modelFile: string | undefined;
+   /** See {@link ModelState.folder}. */
+   private folder: string | undefined;
    private modelInfo: Malloy.ModelInfo | undefined;
    /**
     * Bindings this model serves in place of its package's (see
@@ -769,7 +770,7 @@ export class Model {
       this.dataStyles = state.dataStyles;
       this.modelType = state.modelType;
       this.modelDef = state.modelDef;
-      this.modelFile = state.modelFile;
+      this.folder = state.folder;
       this.modelMaterializer = state.modelMaterializer;
       this.sources = state.sources;
       // A query the extracts compile generates is never discovered.
@@ -886,9 +887,12 @@ export class Model {
     * `sub/models/a.malloy`, imported here, for `models/a.malloy`.
     */
    private declaredHere(url: string): boolean {
-      if (this.modelFile === undefined) return false;
+      if (this.folder === undefined) return false;
       try {
-         return path.resolve(fileURLToPath(url)) === this.modelFile;
+         return (
+            path.resolve(diskFile(this.folder, url)) ===
+            path.resolve(this.folder, this.modelPath)
+         );
       } catch {
          return false;
       }
@@ -1134,7 +1138,7 @@ export class Model {
             modelType,
             modelMaterializer,
             modelDef,
-            modelFile: path.resolve(packagePath, modelPath),
+            folder: packagePath,
             sources,
             queries,
             sourceInfos,
@@ -1266,7 +1270,7 @@ export class Model {
          modelType: data.modelType,
          modelMaterializer,
          modelDef,
-         modelFile: path.resolve(packagePath, data.modelPath),
+         folder: packagePath,
          sources,
          queries,
          sourceInfos,
@@ -4385,7 +4389,10 @@ export class Model {
          );
          return undefined;
       }
-      return this.withoutExtractInternals(text);
+      const named = this.withoutExtractInternals(text);
+      return this.folder === undefined
+         ? named
+         : inPackageFolder(named, this.folder);
    }
 
    /**

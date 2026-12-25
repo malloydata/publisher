@@ -21,8 +21,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
-import { pathToFileURL } from "url";
 import type { Binding } from "../materialization/domain/binding";
+import { compileURL } from "../core/compile_root";
 import { Model } from "./model";
 import { installSettings } from "../../test_helpers/settings_env";
 import { QueryPrivileges } from "../query/model_query_request";
@@ -82,7 +82,7 @@ beforeAll(async () => {
    // declaration text, which the serve path reads from the model file.
    dir = await fs.mkdtemp(path.join(os.tmpdir(), "lift-isolation-"));
    await fs.writeFile(path.join(dir, "m.malloy"), MODEL);
-   modelUrl = pathToFileURL(path.join(dir, "m.malloy"));
+   modelUrl = compileURL("m.malloy");
 });
 
 afterAll(async () => {

@@ -34,6 +34,7 @@ import {
    derivePackagePlan,
    type FinishedBuildPlan,
 } from "../../../src/service/materialization/plan/build_plan";
+import { COMPILE_ROOT } from "../../../src/service/core/compile_root";
 import { planCorpusModel } from "../../../src/test_helpers/corpus_plan";
 import {
    closeCorpus,
@@ -73,7 +74,11 @@ interface Planned {
  * (`planCorpusModel`), and render its goldens.
  */
 async function planModel(model: CorpusModel, root: string): Promise<Planned> {
-   const normalizer = new Normalizer().addRoot(root, "<hammer>");
+   // The package compiles in the fixed folder: named as its own here.
+   const packageName = model.label.split("/")[2];
+   const normalizer = new Normalizer()
+      .addRoot(root, "<hammer>")
+      .addRoot(COMPILE_ROOT, `<hammer>/${packageName}`);
    const generated = new GeneratedFiles();
    let compiled: FinishedBuildPlan;
    try {

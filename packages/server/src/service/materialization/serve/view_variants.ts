@@ -109,6 +109,7 @@ import {
 } from "../stored_column_types";
 
 import { reportedVariantCompile } from "./compile_timing";
+import { compileFile } from "../../core/compile_root";
 
 type VirtualMap = Map<string, Map<string, string>>;
 
@@ -696,7 +697,7 @@ export async function compilePersistedResultVariant(args: {
    const sourceTimezone = shape.sourceTimezone
       ? `\n  timezone: ${stringLiteral(shape.sourceTimezone)}`
       : "";
-   const modelFile = path.join(packagePath, args.modelPath);
+   const modelFile = compileFile(args.modelPath);
    return compileDeclaringFileVariant({
       packagePath,
       modelPath: args.modelPath,

@@ -48,6 +48,7 @@ import {
 import { groupAliasesByName, planSourceIds } from "../domain/source_aliases";
 import type { ApiConnection } from "../../package/model";
 import { packageRelativeText } from "../../../package_relative_text";
+import { valueInPackageFolder } from "../../core/compile_root";
 
 /**
  * What a build needs from the plan about stored tables: which reached sources
@@ -583,8 +584,14 @@ export function packageRelativeRun(
    return {
       entries: run.entries,
       failures: each(run.failures, (f) => ({ ...f, reason: rel(f.reason) })),
-      refused: each(run.refused, (r) =>
-         typeof r.message === "string" ? { ...r, message: rel(r.message) } : r,
+      // By sourceID, which names the file in the package's own folder.
+      refused: valueInPackageFolder(
+         each(run.refused, (r) =>
+            typeof r.message === "string"
+               ? { ...r, message: rel(r.message) }
+               : r,
+         ),
+         packagePath,
       ),
    };
 }

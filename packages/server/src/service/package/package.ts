@@ -169,7 +169,7 @@ import {
 import * as fs from "fs/promises";
 import { realpathSync } from "fs";
 import * as path from "path";
-import { fileURLToPath, pathToFileURL } from "url";
+import { pathToFileURL } from "url";
 
 import "@malloydata/db-duckdb/native";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -473,6 +473,12 @@ import {
    sessionCapFindingsOf,
 } from "../sessions/cap_findings";
 import { sha256Hex } from "../address/digest";
+import {
+   compileFile,
+   compileURL,
+   diskFile,
+   inCompileFolder,
+} from "../core/compile_root";
 
 type ApiDatabase = components["schemas"]["Database"];
 type ApiModel = components["schemas"]["Model"];
@@ -810,7 +816,7 @@ export function importedFileOf(
       if (typeof url !== "string") continue;
       let file: string;
       try {
-         file = canonicalPath(fileURLToPath(url));
+         file = canonicalPath(diskFile(packagePath, url));
       } catch {
          continue;
       }
@@ -1694,13 +1700,12 @@ export class Package implements LoadGatedPackage {
    private applySiblingModelResolverToModels(): void {
       const byUrl = new Map<string, Model>();
       for (const [modelPath, model] of this.models) {
-         byUrl.set(
-            pathToFileURL(path.join(this.packagePath, modelPath)).toString(),
-            model,
-         );
+         byUrl.set(compileURL(modelPath).href, model);
       }
       this.modelPolicy.setSiblingModelDefResolver(
-         (url: string): ModelDef | undefined => byUrl.get(url)?.getModelDef(),
+         // An import may spell the package's own absolute path.
+         (url: string): ModelDef | undefined =>
+            byUrl.get(inCompileFolder(url, this.packagePath))?.getModelDef(),
       );
    }
 
@@ -4547,7 +4552,7 @@ export class Package implements LoadGatedPackage {
       const modelFiles: EntitiesModelFile[] = [];
       for (const [modelPath, model] of this.models) {
          if (!modelPath.endsWith(MODEL_FILE_SUFFIX)) continue;
-         const absolutePath = path.join(this.packagePath, modelPath);
+         const absolutePath = compileFile(modelPath);
          const modelDef = model.getModelDef();
          const compilationError = model.getCompilationError();
          if (compilationError !== undefined || modelDef === undefined) {
@@ -5292,7 +5297,7 @@ export class Package implements LoadGatedPackage {
          (url) => {
             let file: string;
             try {
-               file = path.resolve(fileURLToPath(url));
+               file = path.resolve(diskFile(root, url));
             } catch {
                return undefined;
             }
@@ -5324,7 +5329,7 @@ export class Package implements LoadGatedPackage {
     */
    public async formatAuthorSqlRefusals(): Promise<string> {
       const warnings = new Map<string, ApiPackageWarning>();
-      const byUrl = this.modelPathsByImportUrl();
+      const modelPathOf = this.modelPathByImportUrl();
       const refusals = await Package.authorSqlRefusalText(
          (connectionName) => this.getMalloyConnection(connectionName),
          [...this.models].map(([modelPath, model]) => [
@@ -5333,7 +5338,7 @@ export class Package implements LoadGatedPackage {
          ]),
          (modelPath, { at, code, message }) => {
             // An imported query is named in its own file, once.
-            const written = (at && byUrl.get(at.url)) ?? modelPath;
+            const written = (at && modelPathOf(at.url)) ?? modelPath;
             const line = at && this.models.get(written)?.fileLine(at);
             const where =
                line === undefined ? written : `${written}, line ${line}`;
@@ -6548,7 +6553,7 @@ export class Package implements LoadGatedPackage {
       for (const [modelPath] of compiled) {
          for (const [url, digest] of this.compiledFrom.get(modelPath)!) {
             const text = await fs
-               .readFile(new URL(url), "utf8")
+               .readFile(diskFile(this.packagePath, url), "utf8")
                .catch(() => undefined);
             if (text === undefined || sha256Hex(text) !== digest) {
                return false;
@@ -6616,7 +6621,7 @@ export class Package implements LoadGatedPackage {
          if (!files) return false;
          for (const [url, digest] of files) {
             const text = await fs
-               .readFile(new URL(url), "utf8")
+               .readFile(diskFile(this.packagePath, url), "utf8")
                .catch(() => undefined);
             if (text === undefined || sha256Hex(text) !== digest) {
                return false;
@@ -6660,7 +6665,10 @@ export class Package implements LoadGatedPackage {
       for (const files of this.compiledFrom.values()) {
          for (const [url, digest] of files) {
             try {
-               byPath.set(canonicalPath(fileURLToPath(url)), digest);
+               byPath.set(
+                  canonicalPath(diskFile(this.packagePath, url)),
+                  digest,
+               );
             } catch {
                // Not a file URL: nothing on disk to compare.
             }
@@ -6836,7 +6844,7 @@ export class Package implements LoadGatedPackage {
          const modelDef = model.getModelDef();
          if (model.getCompilationError() || !modelDef) continue;
          const urls = modelReadKeys(
-            pathToFileURL(path.join(this.packagePath, modelPath)).href,
+            compileURL(modelPath).href,
             modelDef.dependencies,
          );
          const read = new Map<string, string>();
@@ -7051,7 +7059,7 @@ export class Package implements LoadGatedPackage {
          try {
             const relative = path.relative(
                this.packagePath,
-               fileURLToPath(imported.importURL),
+               diskFile(this.packagePath, imported.importURL),
             );
             // Outside the package: `..` itself or `..` and a separator (a
             // file named `..notes.malloy` at the root is inside).
@@ -7070,15 +7078,13 @@ export class Package implements LoadGatedPackage {
    }
 
    /** Each `.malloy` / `.malloynb` in the package by the file URL an import names it with. */
-   private modelPathsByImportUrl(): Map<string, string> {
+   private modelPathByImportUrl(): (url: string) => string | undefined {
       const byUrl = new Map<string, string>();
       for (const modelPath of this.models.keys()) {
-         byUrl.set(
-            pathToFileURL(path.join(this.packagePath, modelPath)).toString(),
-            modelPath,
-         );
+         byUrl.set(compileURL(modelPath).href, modelPath);
       }
-      return byUrl;
+      // An import may spell the package's own absolute path.
+      return (url) => byUrl.get(inCompileFolder(url, this.packagePath));
    }
 
    /**
@@ -7788,7 +7794,7 @@ export class Package implements LoadGatedPackage {
     */
    private surfaceImporters(): Map<string, string> {
       const importers = new Map<string, string>();
-      const byUrl = this.modelPathsByImportUrl();
+      const modelPathOf = this.modelPathByImportUrl();
       const index = this.models.get(INDEX_MODEL_NAME)?.getModelDef();
       const queue: [string, ModelDef][] = index
          ? [[INDEX_MODEL_NAME, index]]
@@ -7796,7 +7802,7 @@ export class Package implements LoadGatedPackage {
       while (queue.length > 0) {
          const [importer, def] = queue.shift()!;
          for (const imported of def.imports ?? []) {
-            const modelPath = byUrl.get(imported.importURL);
+            const modelPath = modelPathOf(imported.importURL);
             if (
                !modelPath ||
                modelPath === INDEX_MODEL_NAME ||

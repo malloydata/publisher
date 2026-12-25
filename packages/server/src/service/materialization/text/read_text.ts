@@ -18,7 +18,6 @@
 
 import { mkSourceID, parseSourceID } from "../../core/source_identity";
 import * as path from "path";
-import { fileURLToPath } from "url";
 import {
    annotationTexts,
    type AnnotationsDef,
@@ -55,6 +54,7 @@ import {
    type PersistedViewPlan,
    type RollupVariantPlan,
 } from "../domain/table_plans";
+import { diskFile } from "../../core/compile_root";
 
 /** The companion URL for a declaring file, as an `href`. */
 export function persistedViewCompanionHref(declaringURL: string): string {
@@ -205,7 +205,7 @@ export function packageRelativeSourceID(
    const at = parseSourceID(sourceID);
    if (!at) return sourceID;
    try {
-      const file = fileURLToPath(at.url);
+      const file = diskFile(packagePath, at.url);
       const relative = path
          .relative(path.resolve(packagePath), file)
          .split(path.sep)

@@ -80,6 +80,7 @@ import {
    parsePackageName,
    VersionRef,
 } from "../service/core/identity";
+import { valueInPackageFolder } from "../service/core/compile_root";
 
 type ApiPackage = components["schemas"]["Package"];
 type PackageListEntry = components["schemas"]["PackageListEntry"];
@@ -553,7 +554,7 @@ export class PackageController {
                "Retrying the read does not.",
          );
       }
-      return pkg.getBuildPlan();
+      return valueInPackageFolder(pkg.getBuildPlan(), pkg.getPackagePath());
    }
 
    /**
@@ -880,8 +881,13 @@ export class PackageController {
                         recorded: true,
                      }),
                      ...(versionId !== undefined && { versionId }),
-                     ...(buildPlan && { buildPlan }),
-                     ...(serveVerdicts.length > 0 && { serveVerdicts }),
+                     ...valueInPackageFolder(
+                        {
+                           ...(buildPlan && { buildPlan }),
+                           ...(serveVerdicts.length > 0 && { serveVerdicts }),
+                        },
+                        pkg.getPackagePath(),
+                     ),
                      ...(materializationSummary && { materializationSummary }),
                      ...pkg.inputsAnswer(),
                      ...loadFindingsAnswer(pkg),

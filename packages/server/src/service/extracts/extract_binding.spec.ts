@@ -56,6 +56,7 @@ import {
    LOAD_DESCRIBE_CONCURRENCY,
    WHAT_IF_DESCRIBE_TIMEOUT_MS,
 } from "./describe_timeout";
+import { compileURL } from "../core/compile_root";
 import { VIEW_AUTHOR_COPY_SUFFIX } from "../core/variant_copy";
 import {
    BadRequestError,
@@ -3602,7 +3603,7 @@ describe("a declaring file's text a compile on this thread reads", () => {
       expect(await binder.rerootedText("plain.malloy", plain)).toBe(plain);
 
       // A variant's overlay of the declaring file is refused, never live.
-      const declaring = pathToFileURL(path.join(dir, "s.malloy")).href;
+      const declaring = compileURL("s.malloy").href;
       const variant = await createModelRuntime(dir, "s.malloy", config, {
          overlay: new Map([[declaring, edited]]),
       });
@@ -3626,9 +3627,7 @@ describe("a declaring file's text a compile on this thread reads", () => {
       // A variant's copy of it, holding the text the scan read, re-roots.
       const copyPath = `s.malloy${VIEW_AUTHOR_COPY_SUFFIX}`;
       const copy = await createModelRuntime(dir, copyPath, config, {
-         overlay: new Map([
-            [pathToFileURL(path.join(dir, copyPath)).href, text],
-         ]),
+         overlay: new Map([[compileURL(copyPath).href, text]]),
       });
       await copy.runtime
          .loadModel(copy.modelURL)

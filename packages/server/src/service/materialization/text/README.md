@@ -93,7 +93,8 @@ The only state is `SourceMap`'s per-model memo (a `WeakMap`). No locks, no
 persistence, no settings (rule H6), no logging (rule H5).
 
 Imports (rule R6): itself, `domain/`, `model/ir`, `core/malloy_text.ts`,
-`core/overlay_key.ts`, `core/annotations/annotation_reader.ts`,
+`core/overlay_key.ts`, `core/compile_root.ts`,
+`core/annotations/annotation_reader.ts`,
 `core/annotations/annotations.ts`, `model/model_runtime.ts`,
 `core/malloy_lexer_core.ts`, `core/source_identity.ts` and
 `model/compile_facts.ts`. It reads the compiled IR only through `model/ir`.

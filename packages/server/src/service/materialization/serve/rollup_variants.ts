@@ -235,6 +235,7 @@ import {
    storedRollupDeclaration,
 } from "./rollup_variant_text";
 import { zoneDecline } from "./rollup_zone";
+import { compileFile } from "../../core/compile_root";
 
 export { liveEntryPointGates };
 
@@ -1730,7 +1731,7 @@ export class RollupVariantServe {
       const packageConfig = this.packageConfig;
       if (!packagePath || !packageConfig) return { error: "no context" };
       const modelPath = this.host.modelPath();
-      const modelFile = path.join(packagePath, modelPath);
+      const modelFile = compileFile(modelPath);
       const queryModelURL = pathToFileURL(`${modelFile}.rollup.malloy`);
       const reads = table.binding
          ? storedRollupReads(

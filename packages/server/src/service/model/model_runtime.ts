@@ -12,7 +12,7 @@ import {
    type QueryMaterializer,
    Runtime,
 } from "@malloydata/malloy";
-import { fileURLToPath, pathToFileURL } from "url";
+import { fileURLToPath } from "url";
 import * as Malloy from "@malloydata/malloy-interfaces";
 import { DataStyles } from "@malloydata/render";
 import * as fs from "fs/promises";
@@ -32,7 +32,8 @@ import {
    readPackageURL,
 } from "../../utils";
 import { parseMalloynb } from "../deprecated/malloynb";
-import { overlayKey, overlayKeyOfPath } from "../core/overlay_key";
+import { compileURL } from "../core/compile_root";
+import { overlayKey } from "../core/overlay_key";
 import { extractRerooterOf } from "../extracts/extract_rerooter";
 import { copiedFileOf } from "../core/variant_copy";
 import {
@@ -93,9 +94,9 @@ export async function createModelRuntime(
    } catch {
       throw new ModelNotFoundError(`${modelPath} does not exist.`);
    }
+   const modelURL = compileURL(modelPath);
    // A model the overlay holds is the overlay's, whether or not it is on disk.
-   const overlaidModel =
-      options?.overlay?.has(overlayKeyOfPath(fullModelPath)) === true;
+   const overlaidModel = options?.overlay?.has(overlayKey(modelURL)) === true;
    if (!overlaidModel) {
       // A model file that is a link out of the package is refused before it
       // is looked at, the same whether or not its target exists.
@@ -106,7 +107,7 @@ export async function createModelRuntime(
          throw new ModelNotFoundError(`${modelPath} does not exist.`);
       }
       try {
-         await confinedPackagePath(packagePath, pathToFileURL(fullModelPath));
+         await confinedPackagePath(packagePath, modelURL);
       } catch (error) {
          if (error instanceof ImportOutsidePackageError) {
             throw importOutsidePackageProblem();
@@ -133,9 +134,6 @@ export async function createModelRuntime(
       );
    }
 
-   // `pathToFileURL`, as /compile's virtual file is: a hand-built `file://`
-   // differs for a path with `%`, `#` or `?`, and on Windows.
-   const modelURL = pathToFileURL(fullModelPath);
    const baseUrl = new URL(".", modelURL);
    const importBaseURL = baseUrl;
    const overlay = options?.overlay;

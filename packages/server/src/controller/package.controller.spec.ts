@@ -3,6 +3,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import sinon from "sinon";
+import { pathToFileURL } from "url";
 
 import type { components } from "../api";
 import {
@@ -21,6 +22,7 @@ import {
 } from "../errors";
 import { logger } from "../logger";
 import { installSettings } from "../test_helpers/settings_env";
+import { compileURL } from "../service/core/compile_root";
 import { PackageController } from "./package.controller";
 import { fakeOf } from "../test_helpers/store_fakes";
 import type { PackageAdmin } from "../service/server_root/environment_ports";
@@ -1286,6 +1288,7 @@ describe("PackageController.getPackageBuildPlan", () => {
          getEnvironment: sinon.stub().resolves({
             getPackage: sinon.stub().resolves({
                whenBuildPlanCurrent: () => Promise.resolve(),
+               getPackagePath: () => "/data/env/pkg",
                ...pkg,
             }),
             replanIfContainersAppeared,
@@ -1298,13 +1301,19 @@ describe("PackageController.getPackageBuildPlan", () => {
    }
 
    it("is the load's plan", async () => {
-      // The very object the load derived, not a copy.
-      const plan = { graphs: [], sources: {} };
+      // Its files named in the package's folder, not the one it compiles in.
+      const inFolder = (url: string) => ({
+         graphs: [],
+         sources: { [`s@${url}`]: {} },
+      });
+      const plan = inFolder(compileURL("m.malloy").href);
       const controller = controllerServing({
          getBuildPlan: () => plan,
          isBuildPlanUnavailable: () => false,
       });
-      expect(await controller.getPackageBuildPlan("env", "pkg")).toBe(plan);
+      expect(await controller.getPackageBuildPlan("env", "pkg")).toEqual(
+         inFolder(pathToFileURL("/data/env/pkg/m.malloy").href) as never,
+      );
    });
 
    it("re-derives a plan whose refused container exists now before handing it out", async () => {
@@ -1328,7 +1337,7 @@ describe("PackageController.getPackageBuildPlan", () => {
             return true;
          },
       );
-      expect(await controller.getPackageBuildPlan("env", "pkg")).toBe(
+      expect(await controller.getPackageBuildPlan("env", "pkg")).toEqual(
          replanned,
       );
    });
@@ -1377,7 +1386,7 @@ describe("PackageController.getPackageBuildPlan", () => {
       // Let the route reach the plan read before the refresh lands.
       await new Promise((resolve) => setTimeout(resolve, 10));
       finish();
-      expect(await read).toBe(fresh as unknown as Awaited<typeof read>);
+      expect(await read).toEqual(fresh as unknown as Awaited<typeof read>);
    });
 
    it("answers 503 with Retry-After when the re-derivation outlasts the wait (BuildPlanRefreshingError)", async () => {
@@ -1412,7 +1421,7 @@ describe("PackageController.getPackageBuildPlan", () => {
          getBuildPlan: () => served,
          isBuildPlanUnavailable: () => false,
       });
-      expect(await controller.getPackageBuildPlan("env", "pkg")).toBe(
+      expect(await controller.getPackageBuildPlan("env", "pkg")).toEqual(
          served as never,
       );
    });
@@ -1525,6 +1534,7 @@ describe("PackageController.dryRunPackage", () => {
       inputsAnswer: () => ({}),
       // Nor any finding of its load.
       getInputFindings: () => [],
+      getPackagePath: () => "/data/env/pkg",
       materialization: () => ({
          previewServeVerdicts: async () => verdicts,
          materializationSummary: (draft: unknown, judged: unknown[]) => {
@@ -1764,7 +1774,7 @@ describe("PackageController.dryRunPackage", () => {
          ),
       );
       const answer = await controller.dryRunPackage("env", body);
-      expect((answer as { buildPlan?: unknown }).buildPlan).toBe(served);
+      expect((answer as { buildPlan?: unknown }).buildPlan).toEqual(served);
    });
 
    it("answers a plan that holds only a file omission, so the caller sees the failure", async () => {
@@ -1782,7 +1792,7 @@ describe("PackageController.dryRunPackage", () => {
          ),
       );
       const answer = await controller.dryRunPackage("env", body);
-      expect((answer as { buildPlan?: unknown }).buildPlan).toBe(plan);
+      expect((answer as { buildPlan?: unknown }).buildPlan).toEqual(plan);
    });
 
    it("M-15: answers no plan when the persist plan could not be derived, though extracts are planned", async () => {

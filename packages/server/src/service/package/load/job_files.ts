@@ -20,10 +20,11 @@ import {
 } from "@malloydata/malloy";
 import type { DataStyles } from "@malloydata/render";
 import * as path from "path";
-import { fileURLToPath, pathToFileURL } from "url";
+import { fileURLToPath } from "url";
 import { MODEL_FILE_SUFFIX } from "../../../constants";
 import { dataStylesForFile } from "../../model/data_styles";
 import { sha256Hex } from "../../address/digest";
+import { compileURL, diskFile } from "../../core/compile_root";
 
 type TextReader = {
    readURL: (url: URL) => Promise<string>;
@@ -345,7 +346,7 @@ export async function compileOrder(
    const inPackage = new Set(malloy);
    const imports = new Map<string, string[]>();
    for (const modelPath of malloy) {
-      const url = pathToFileURL(path.join(packagePath, modelPath));
+      const url = compileURL(modelPath);
       let text = "";
       try {
          text = await reader.readURL(url);
@@ -361,7 +362,7 @@ export async function compileOrder(
             if (resolved.protocol !== "file:") continue;
             // Spelled as the worker lists model paths: `/` on every platform.
             const rel = path
-               .relative(packagePath, fileURLToPath(resolved))
+               .relative(packagePath, diskFile(packagePath, resolved))
                .replace(/\\/g, "/");
             if (inPackage.has(rel)) {
                deps.push(rel);

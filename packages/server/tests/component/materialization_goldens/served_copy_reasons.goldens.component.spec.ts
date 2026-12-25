@@ -19,6 +19,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
+import { COMPILE_ROOT } from "../../../src/service/core/compile_root";
 import {
    buildScenario,
    disposeScenarios,
@@ -449,7 +450,9 @@ describe("served-copy reason goldens", () => {
          }, 180_000);
 
          it("matches its golden", async () => {
-            const normalizer = new Normalizer().addRoot(fixture.packagePath);
+            const normalizer = new Normalizer()
+               .addRoot(fixture.packagePath)
+               .addRoot(COMPILE_ROOT);
             const problems = await fixture.servedCopyProblems();
             for (const reason of c.reasons) {
                expect(problems.map((p) => p.reason)).toContain(reason);

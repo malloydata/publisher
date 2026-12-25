@@ -22,7 +22,6 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { pathToFileURL } from "url";
 import {
    managedSchemas,
    recordConnectionType,
@@ -31,6 +30,7 @@ import { recordManagedScope } from "../connections/types/ducklake_catalog";
 import { snapshotsChangingTables } from "../materialization/run/extract_catalog";
 import { UnconfiguredConnectionError } from "../../errors";
 import { buildSQL, declaredBuild } from "../governance/build_statement";
+import { compileURL } from "../core/compile_root";
 import { identifier } from "../core/malloy_text";
 import { setEventLoopYieldBudgetMsForTesting } from "../core/event_loop_yield";
 import {
@@ -286,7 +286,7 @@ afterAll(async () => {
 
 describe("a package of many extracts over one large source", () => {
    it("translates the shared source once per binder operation, each declaring file once, and keeps none of it after", async () => {
-      const { binder, dir } = binderOver("once");
+      const { binder } = binderOver("once");
       const sourceTranslations = (of: Map<string, number>) =>
          [...of.entries()]
             .filter(([key]) => key.includes("source: spine is"))
@@ -347,8 +347,8 @@ describe("a package of many extracts over one large source", () => {
       // Each declaring file, compiled as written for its outputs' notes: once,
       // whatever number of extracts it declares.
       for (let f = 0; f < FILES; f++) {
-         const url = pathToFileURL(path.join(dir, `tiles_${f}.malloy`));
-         expect(rerooted.get(url.toString())).toBe(1);
+         const url = compileURL(`tiles_${f}.malloy`);
+         expect(rerooted.get(url.href)).toBe(1);
       }
 
       // Nothing outlives an operation: a re-root after the plan (a reload, a

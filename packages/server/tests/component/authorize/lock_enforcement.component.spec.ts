@@ -26,12 +26,12 @@ import {
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
-import { pathToFileURL } from "url";
 import {
    BYPASS_AUTHORIZE_HEADER,
    BYPASS_AUTHORIZE_SECRET_ENV,
    readBypassAuthorize,
 } from "../../../src/routes/authorize_bypass_header";
+import { compileURL } from "../../../src/service/core/compile_root";
 import { resetAuthorizeGuardTelemetryForTesting } from "../../../src/service/governance/authorize_metrics";
 import {
    AccessDeniedError,
@@ -2165,7 +2165,7 @@ source: plain is duckdb.table('customers') extend {
             files.map(
                async (f) =>
                   [
-                     pathToFileURL(path.join(TEST_PKG_DIR, f)).toString(),
+                     compileURL(f).href,
                      (await loadModel(f)).getModelDef(),
                   ] as const,
             ),

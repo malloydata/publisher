@@ -20,8 +20,6 @@ import type { PlanDiagnostic } from "../domain/plan_diagnostic";
 import { modelDefOf, primaryKeyOf } from "../../model/ir/compiled_model";
 import { MODEL_FILE_SUFFIX } from "../../../constants";
 import type { PackageAnnotationFinding } from "../../core/annotations/annotation_reader";
-import * as path from "path";
-import { pathToFileURL } from "url";
 import {
    collectModelBuildPlan,
    modelPlanArgs,
@@ -64,6 +62,7 @@ import { reachableSourceIDs, SourceMap } from "../text/source_map";
 import type { SourceJoin } from "../../model/ir/source_graph";
 import { createEventLoopYielder } from "../../core/event_loop_yield";
 import { packageFiles } from "../text/package_files";
+import { compileURL } from "../../core/compile_root";
 import type { ModelMaterializer } from "@malloydata/malloy";
 
 /**
@@ -214,10 +213,7 @@ async function collectPackageParts(
       if (!modelPath.endsWith(MODEL_FILE_SUFFIX)) continue;
       if (refused?.has(modelPath)) {
          parts.omittedSources.push(
-            ...refusedFileOmissions(
-               pathToFileURL(path.resolve(pkg.getPackagePath(), modelPath))
-                  .href,
-            ),
+            ...refusedFileOmissions(compileURL(modelPath).href),
          );
          continue;
       }
