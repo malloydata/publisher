@@ -23,15 +23,18 @@
 # build. It takes all its places or none: when it cannot get them all it gives
 # back what it took and tries again after a random pause, so two such runs never
 # hold one each and wait. It asks for at most $SPEC_SLOTS places, so it still runs
-# where there is one. While it waits, runs of one place stand back for it.
+# where there is one. While it waits, runs of one place stand back for it, so a
+# steady stream of such runs holds the others back.
 #
 # With its slot in hand, a run waits while the machine is busy: while the
 # one-minute load average is $SPEC_SLOT_LOAD_MAX or more. The default is twice
-# the number of cores: one suite may keep every core busy, which is no reason to
-# wait, and at two per core as much work waits as runs. 0 turns the check off. After
-# $SPEC_SLOT_LOAD_WAIT seconds (default 1800) it gives up and exits 75, and the
-# command has not run. The wait holds the slot, so runs do not all start at once
-# when the load falls, and time spent queueing is not counted.
+# the number of cores. An 18-core machine at normal work with several agents
+# showed 16 to 28, which is no reason to wait, and 58 to 97 when it was
+# overloaded; the default there is 36. 0 turns the check off. After
+# $SPEC_SLOT_LOAD_WAIT seconds (default 1800) the run starts all the same, with a
+# warning: the wait lets a peak pass, and a machine that stays busy must not turn
+# work away. The slots still bound how many run. The wait holds the slot, so runs
+# do not all start at once when the load falls.
 #
 # A run may take $SPEC_SLOT_TIME_LIMIT seconds (default 10800, 3 hours; 0 for no
 # limit), then it is stopped and exits 124. The longest normal run, a full
@@ -70,7 +73,9 @@
 # Never make a run wait for every slot to drain at once. An exclusive run that
 # needed all slots waited 94 minutes while plain runs kept refilling them.
 # Serialize only what actually conflicts: here, the one local Postgres. --places
-# may ask for every slot; it does not starve only because single runs stand back.
+# may ask for every slot, and does not starve only because single runs stand back.
+# An older copy of this script does not know the wide-<pid> marker and keeps taking
+# the slot that comes free: beside one, a --places run can still wait for ever.
 #
 # The slot folder. Another project's script on this machine may share it, to take
 # places in the same queue. spec-slot.spec.ts pins this format; change neither
@@ -181,7 +186,7 @@ case "$N" in '' | *[!0-9]* | 0*)
   ;;
 esac
 for setting in GRACE LOAD_WAIT TIME_LIMIT LOAD_MAX; do
-  case "${!setting}" in '' | *[!0-9]*)
+  case "${!setting}" in '' | *[!0-9]* | 0?*) # bash would read 08 as octal
     echo "spec-slot.sh: SPEC_SLOT_$setting must be a whole number, got '${!setting}'" >&2
     exit 2
     ;;
@@ -310,7 +315,11 @@ take_slots() {
 }
 
 # Does a run that needs several places wait? Its marker counts for a minute.
-wide_waits() { [ -n "$(find "$DIR" -maxdepth 1 -name 'wide-*' ! -mmin +1 2>/dev/null)" ]; }
+# One that has lapsed is deleted: its owner died, or will write it again.
+wide_waits() {
+  find "$DIR" -maxdepth 1 -type f -name 'wide-[0-9]*' -mmin +1 -delete 2>/dev/null || true
+  [ -n "$(find "$DIR" -maxdepth 1 -name 'wide-*' ! -mmin +1 2>/dev/null)" ]
+}
 
 status() {
   local i
@@ -365,6 +374,7 @@ if [ -t 0 ]; then exec </dev/null; fi # another process group cannot read the te
 # Every way out goes through here. $! is the guard, set as soon as it exists;
 # before that bash 3.2 calls it unbound.
 child=""
+collected=0
 finish() {
   trap '' INT TERM
   rm -f "$DIR/wide-$$"
@@ -372,9 +382,11 @@ finish() {
   local guard="$!"
   set -u
   if [ -n "$guard" ]; then
-    # Once collected, its pid may be another process's: that one is not our child.
-    if [ "$(ps -o ppid= -p "$guard" 2>/dev/null | tr -d ' ')" = "$$" ]; then kill "$guard" 2>/dev/null || true; fi
-    wait "$guard" 2>/dev/null || true
+    # Once collected, its pid may be another process's.
+    if [ "$collected" = 0 ]; then
+      kill "$guard" 2>/dev/null || true
+      wait "$guard" 2>/dev/null || true
+    fi
     child=$(cat "${held[0]}/child" 2>/dev/null || true)
   fi
   if run_alive "$child"; then
@@ -427,8 +439,8 @@ if [ "$LOAD_MAX" -gt 0 ]; then
   end=$((SECONDS + LOAD_WAIT))
   while now=$(load) && [ -n "$now" ] && [ "$now" -ge "$LOAD_MAX" ]; do
     if [ "$SECONDS" -ge "$end" ]; then
-      echo "spec-slot: gave up: the load average was still $now after $LOAD_WAIT s, and the limit is $LOAD_MAX (SPEC_SLOT_LOAD_MAX). The command did not run; try again later" >&2
-      exit 75
+      echo "spec-slot: warning: the load average is still $now after $LOAD_WAIT s, and the limit is $LOAD_MAX (SPEC_SLOT_LOAD_MAX). The run starts all the same; a timeout in it may be the machine's" >&2
+      break
     fi
     if [ "$waiting" = 0 ]; then
       echo "spec-slot: $$ waits: the load average is $now, and the limit is $LOAD_MAX" >&2
@@ -474,7 +486,7 @@ perl -e '
     close $go;
     exec { $ARGV[0] } @ARGV or do { warn "spec-slot.sh: $ARGV[0]: $!\n"; exit 127 };
   }
-  $0 = "spec-slot.sh guard of $owner";
+  # Never set $0 here: on macOS, ps would then show the environment to everyone.
   close $go;
   setpgrp($pid, $pid);
   if (getppid() == $owner) {
@@ -514,5 +526,7 @@ perl -e '
   exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
 ' -- "$$" "$TIME_LIMIT" "$GRACE" "${#held[@]}" "${held[@]}" "$@" <&0 &
 rc=0
-wait "$!" || rc=$?
+# If the guard is killed, bash would print its whole program here.
+wait "$!" 2>/dev/null || rc=$?
+collected=1
 exit "$rc"

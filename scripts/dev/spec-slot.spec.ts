@@ -425,6 +425,58 @@ describe.skipIf(process.platform === "win32")("spec-slot.sh", () => {
     }
   }, 20_000);
 
+  it("stops a run even when ps fails", async () => {
+    const bin = path.join(root, "bin");
+    mkdirSync(bin);
+    writeFileSync(path.join(bin, "ps"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    const run = tree(STUBBORN, 1, "wait", {
+      PATH: `${bin}:${process.env.PATH}`,
+    });
+    await appears("started-gc");
+    run.kill("SIGTERM");
+    expect(await run.exited).toBe(143);
+    expect(running(grandchild())).toBe(false);
+  }, 20_000);
+
+  // A program that renames itself can make ps show its environment on macOS.
+  // The run gets a made-up variable and otherwise only PATH, and a failure
+  // prints no process list.
+  it("lets no process of a run show its environment in ps", async () => {
+    const marker = `made-up-${path.basename(root)}`;
+    const run = Bun.spawn(["bash", SCRIPT, "run", "--", "sleep", "20"], {
+      env: {
+        PATH: process.env.PATH,
+        SPEC_SLOT_DIR: slots,
+        SPEC_SLOTS: "1",
+        SPEC_SLOT_LOAD_MAX: "0",
+        SPEC_SLOT_TEST_MARKER: marker,
+      },
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    const child = path.join(slots, "slot1", "child");
+    for (let i = 0; i < 200 && !existsSync(child); i++) await Bun.sleep(25);
+    await Bun.sleep(300);
+    const list = spawnSync("ps", ["-axww", "-o", "pid=,command="], {
+      encoding: "utf8",
+      maxBuffer: 256 * 1024 * 1024,
+    }).stdout;
+    run.kill("SIGTERM");
+    await run.exited;
+    const lists = (pid: number) => new RegExp(`^ *${pid} `, "m").test(list);
+    expect(lists(run.pid)).toBe(true);
+    expect(list.includes(marker)).toBe(false);
+  }, 20_000);
+
+  it("refuses a number with a leading zero, which bash reads as octal", () => {
+    const r = spawnSync("bash", [SCRIPT, "status"], {
+      env: { ...env(1), SPEC_SLOT_LOAD_WAIT: "08" },
+      encoding: "utf8",
+    });
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain("SPEC_SLOT_LOAD_WAIT must be a whole number");
+  });
+
   it("stops waiting when the slot folder goes", async () => {
     plant(path.join(slots, "slot1"), "owner", `${process.pid} ${STAMP} live\n`);
     const run = queue(1, "a", 0);
@@ -487,6 +539,8 @@ describe.skipIf(process.platform === "win32")("spec-slot.sh", () => {
       expect(readdirSync(slots)).toEqual([]);
     });
 
+    // An older copy of this script leaves the same two files, and reads ours by
+    // the same rules, so this and the test above also stand for old beside new.
     it("lets another program hold a place through its child's group", async () => {
       const other = Bun.spawn(["perl", "-e", "setpgrp(0, 0); sleep 30"]);
       try {
@@ -512,6 +566,7 @@ describe.skipIf(process.platform === "win32")("spec-slot.sh", () => {
       const then = new Date(Date.now() - 180_000);
       utimesSync(marker, then, then);
       expect(await run.exited).toBe(0);
+      expect(existsSync(marker)).toBe(false);
     }, 20_000);
   });
 
@@ -584,12 +639,12 @@ describe.skipIf(process.platform === "win32")("spec-slot.sh", () => {
       ["macOS", MAC],
       ["Linux", LINUX],
     ] as const) {
-      it(`gives up with exit code 75, as ${name} prints the load`, async () => {
+      it(`starts with a warning when the wait is over, as ${name} prints the load`, async () => {
         const run = busy(format, "0");
         const err = await new Response(run.stderr).text();
-        expect(await run.exited).toBe(75);
-        expect(err).toContain("gave up: the load average was still 36");
-        expect(ran()).toBe(false);
+        expect(await run.exited).toBe(0);
+        expect(err).toContain("warning: the load average is still 36");
+        expect(ran()).toBe(true);
         expect(readdirSync(slots)).toEqual([]);
       });
     }
