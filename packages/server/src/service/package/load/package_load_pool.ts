@@ -22,7 +22,7 @@
  * - A job past its limit terminates its worker rather than leave a zombie
  *   compile burning CPU, and the worker is retired so no queued load goes to it
  *   while it exits. * - A served copy's pass (`compileServedCopy`) takes only a worker that is
- *   ready and idle now, with nothing queued, and never queues or spawns: a
+ *   ready and idle now, with nothing queued, and never queues or waits for one: a
  *   query may be waiting on it, and its caller compiles inline instead.
  */
 import { trackBackgroundWork } from "../../core/background_work";
@@ -843,7 +843,16 @@ export class PackageLoadPool {
          // one for the passes after this one, or each would hold this thread
          // until the next package load.
          if (this.stoppedForMemory && this.workers.length === 0) {
-            this.workers.push(this.spawnWorker());
+            // Only a later pass needs it: a start that throws (no thread or
+            // memory left) must not fail this one, which compiles inline.
+            try {
+               this.workers.push(this.spawnWorker());
+            } catch (error) {
+               logger.warn(
+                  "PackageLoadPool: could not start a worker for served copies; they compile on the main thread",
+                  { code: errorCodeOf(error) },
+               );
+            }
          }
          return undefined;
       }
