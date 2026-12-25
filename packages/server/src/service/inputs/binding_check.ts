@@ -35,9 +35,8 @@ import type {
 } from "./contract";
 import type { InputKind } from "../model/ir/column_reads";
 // The leaf modules, not the barrel: the barrel imports this module's callers.
-import { spelledType } from "../materialization/domain/column_contract";
-import { losslessWidening } from "../materialization/domain/lossless_widening";
 import { releaseSpelling } from "../materialization/domain/native_synonyms";
+import { nativeRelation } from "./native_relation";
 import { currentRelease, releaseText } from "./release";
 import { redactSecrets } from "../../redaction";
 import { findingWording } from "../../finding_wording";
@@ -47,11 +46,7 @@ import {
    namesOf,
 } from "../materialization/domain/column_diff";
 import { contractColumnOf, nativeTypeOf } from "./contract";
-import {
-   alignDuckdbTypes,
-   duckdb1TypeName,
-   ranDuckdb1,
-} from "./duckdb_contract_types";
+import { alignDuckdbTypes, ranDuckdb1 } from "./duckdb_contract_types";
 import {
    fewerColumnsNote,
    unnamedColumnNote,
@@ -163,23 +158,6 @@ function decimalOf(t: string): { p: number; s: number } | undefined {
          t,
       );
    return m ? { p: Number(m[1]), s: Number(m[2] ?? 0) } : undefined;
-}
-
-/**
- * How native type `to` relates to `from`: `same` (one spelling, case and
- * spacing aside), `widened` (every value of `from` is one of `to`, by the one
- * rule, {@link losslessWidening}), or `changed`.
- */
-export function nativeChange(
-   from: string,
-   to: string,
-): "same" | "widened" | "changed" {
-   from = duckdb1TypeName(from);
-   to = duckdb1TypeName(to);
-   if (spelledType(from, undefined) === spelledType(to, undefined)) {
-      return "same";
-   }
-   return losslessWidening(from, to) ? "widened" : "changed";
 }
 
 function fieldsOf(schema: unknown): { name?: unknown }[] {
@@ -328,26 +306,6 @@ export function spellsMembers(nativeType: string): boolean {
    return /^(?:STRUCT|ROW|OBJECT|MAP|LIST|ARRAY|UNION)\s*[(<]\s*[^)>\s]/i.test(
       t,
    );
-}
-
-/**
- * How a live column's native type relates to a contract's, as this release
- * reads both: `same` spelled alike, `remapped` when they are two spellings
- * of one type on `dialect` (a release's reading, never the warehouse's),
- * else `widened` or `changed` ({@link nativeChange}, on either spelling).
- */
-function nativeRelation(
-   from: string,
-   to: string,
-   dialect: string | undefined,
-): "same" | "remapped" | "widened" | "changed" {
-   const raw = nativeChange(from, to);
-   if (raw === "same") return "same";
-   const a = releaseSpelling(duckdb1TypeName(from), dialect);
-   const b = releaseSpelling(duckdb1TypeName(to), dialect);
-   if (a === b) return "remapped";
-   if (raw === "widened") return "widened";
-   return losslessWidening(a, b) ? "widened" : "changed";
 }
 
 /**

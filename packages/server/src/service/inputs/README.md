@@ -100,6 +100,11 @@ The other outside imports below are ratchet entries in
 - [`uncached_schema_read.ts`](./uncached_schema_read.ts): used by
   `package/load/package_load_pool.ts`, `extracts/extract_binding.ts` and
   `materialization/run/live_upstream_types.ts`.
+- [`judge.ts`](./judge.ts): `judge`, a pure function: an input's contract, the
+  last observation of its table and its connection's settings in; bound,
+  waiting or broken out. Nothing calls it yet.
+- [`native_relation.ts`](./native_relation.ts): how two native types of one
+  column relate, for `binding_check.ts` and `judge.ts`.
 - [`inputs_metrics.ts`](./inputs_metrics.ts): used by `environment/`,
   `package/`, `query/` and `server_root/environment_store.ts`.
 
