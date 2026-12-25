@@ -145,7 +145,7 @@ def check_pins(dlt_version: str, pyarrow_version: str, json_writer: str) -> list
     if json_writer != "meteorjson":  # orjson itself has CVE-2026-120506, and without either dlt falls back to simplejson, which fails on a nested NaN
         raise Refusal(
             f"dlt would write rows with {json_writer}, not meteorjson",
-            "install meteorjson[orjson]==3.13.0 in this Python, or start the script with `uv run`",
+            "install meteorjson[orjson]==3.13.0 in this Python, or start the script with `uv run`; unset DLT_USE_JSON if it is set",
         )
     if int(pyarrow_version.split(".")[0]) < MIN_PYARROW_MAJOR:
         raise Refusal(
