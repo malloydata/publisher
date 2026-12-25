@@ -706,7 +706,8 @@ Then read the rows above that apply to you, and check:
 
 ## 5. Known problems
 
-The first six problems are in earlier releases too, except that we have not checked earlier releases for the fourth.
+These problems are in earlier releases too. We have not checked earlier releases for the fourth, and checked the
+seventh only by reading the code.
 
 - **A power loss can cut short the files of packages created with an environment.** If the machine loses power
   within seconds of `POST /environments`, or of a reload of such a package from its location, a CSV can come
@@ -738,7 +739,9 @@ The first six problems are in earlier releases too, except that we have not chec
   [#3195](https://github.com/malloydata/publisher/issues/3195)).
 - **An `#(extract)` can store wrong rows after a column its query reads changes type.** The next build can succeed
   with nothing reported. For example, an extract keeps rows `where: qty > min_qty`, and both columns change from
-  number to text: the filter then compares text, so 10 > 9 is false. Stop that extract's builds before the change; the
-  copy it has keeps answering the right rows. Start them again only once the query casts the columns in the SQL text of
-  a `.sql()` source, such as `CAST(qty AS integer) AS qty`. Publishing again, a Malloy cast (`qty::number`) or
-  exposing the origin table as a source does not help. ([#3241](https://github.com/malloydata/publisher/issues/3241))
+  number to text: the filter then compares text, so 10 > 9 is false. First publish a version whose extract casts the
+  column in the SQL text of a `.sql()` source, such as `CAST(qty AS integer) AS qty`, and only then change the column.
+  If you cannot do that first, stop that extract's builds before the change: its copy keeps answering the right rows.
+  We have not run a cast that is added after the change. Publishing the same text again, a Malloy cast
+  (`qty::number`) or exposing the origin table as a source does not help. Once the fix ships, publish again any
+  version published before it. ([#3241](https://github.com/malloydata/publisher/issues/3241))
