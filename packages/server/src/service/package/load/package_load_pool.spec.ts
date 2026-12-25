@@ -2628,19 +2628,41 @@ describe("PackageLoadPool.stopIdleWorkers", () => {
       expect(await pool.stopIdleWorkers()).toBe(0);
    });
 
+   const pass = async () => {
+      const { MalloyConfig } = await import("@malloydata/malloy");
+      return pool.compileServedCopy({
+         packagePath: "/nowhere",
+         environmentName: "env",
+         malloyConfig: new MalloyConfig({ connections: {} }),
+         defaultConnectionName: "duckdb",
+         modelPath: "m.malloy",
+         files: new Map(),
+      });
+   };
+
+   for (const first of ["the stop", "the cancelled load"] as const) {
+      it(`starts one again for served copies when the last worker went with a cancelled load, ${first} first`, async () => {
+         open(2);
+         await Promise.all([load("a"), load("b")]);
+         const cancel = new AbortController();
+         const loading = load("c", cancel.signal).catch(
+            (e: Error) => e.message,
+         );
+         await until(() => workers().some((w) => w.inFlight.size === 1));
+         let stopping: Promise<number> | undefined;
+         if (first === "the stop") stopping = pool.stopIdleWorkers();
+         cancel.abort(new Error("gone"));
+         stopping ??= pool.stopIdleWorkers();
+         expect(await stopping).toBe(1);
+         expect(await loading).toBe("gone");
+         await until(() => pool.size === 0);
+         expect(await pass()).toBeUndefined();
+         expect(pool.size).toBe(1);
+      });
+   }
+
    it("starts one again after a served copy found none, for the passes after it", async () => {
       open(1);
-      const pass = async () => {
-         const { MalloyConfig } = await import("@malloydata/malloy");
-         return pool.compileServedCopy({
-            packagePath: "/nowhere",
-            environmentName: "env",
-            malloyConfig: new MalloyConfig({ connections: {} }),
-            defaultConnectionName: "duckdb",
-            modelPath: "m.malloy",
-            files: new Map(),
-         });
-      };
       // Before any load there was no worker, and a pass makes none.
       expect(await pass()).toBeUndefined();
       expect(pool.size).toBe(0);

@@ -651,8 +651,8 @@ export class PackageLoadPool {
    private nextWorkerId = 0;
    private nextJobId = 0;
    private shuttingDown = false;
-   /** The last worker went to {@link stopIdleWorkers} and none was made since. */
-   private emptied = false;
+   /** {@link stopIdleWorkers} has stopped a worker: a pool left with none may owe it to that. */
+   private stoppedForMemory = false;
    private readonly workerScript: URL;
    private readonly schemaCacheBytes: number;
    private readonly mainThreadWorkBudgetMs: number;
@@ -839,9 +839,10 @@ export class PackageLoadPool {
          (w) => w.isReady && !w.exited && !w.retiring && w.inFlight.size === 0,
       );
       if (!idle) {
-         // None is left after a stop: start one for the passes after this
-         // one, or each would hold this thread until the next package load.
-         if (this.emptied && this.workers.length === 0) {
+         // None is left after a stop, whichever way the last one went: start
+         // one for the passes after this one, or each would hold this thread
+         // until the next package load.
+         if (this.stoppedForMemory && this.workers.length === 0) {
             this.workers.push(this.spawnWorker());
          }
          return undefined;
@@ -881,7 +882,7 @@ export class PackageLoadPool {
          void pw.worker.terminate();
          return exited;
       });
-      this.emptied = idle.length === this.workers.length;
+      this.stoppedForMemory = true;
       logger.info(
          `PackageLoadPool: stopped ${idle.length} idle package-load worker(s) to give back memory; the next load starts one again`,
          { stoppedWorkers: idle.length },
@@ -1302,7 +1303,6 @@ export class PackageLoadPool {
    /** {@link spawnWorker}'s work. */
    private spawnWorkerMetered(): PoolWorker {
       this.nextWorkerId += 1;
-      this.emptied = false;
       const id = this.nextWorkerId;
       logger.info(
          `PackageLoadPool: spawning worker #${id} (script=${this.workerScript.toString()})`,
