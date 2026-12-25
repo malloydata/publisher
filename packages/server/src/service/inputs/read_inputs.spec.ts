@@ -10,6 +10,7 @@ import {
    nativeTypes,
    type NativeTypes,
    readInputs,
+   tableReading,
 } from "./read_inputs";
 
 const ORDERS: InputName = {
@@ -95,14 +96,23 @@ describe("readInputs", () => {
       for (const reading of [
          failed("something new"),
          failed("remaining connection slots are reserved"),
-         { unread: "ambiguous" },
-         { unread: "unparseable" },
          { unread: "connection_failed", detail: ABSENT },
       ] satisfies Tables[]) {
          const { types } = answering({ tables: [reading] });
          const [read] = await readInputs(types, [ORDERS], 0);
          expect(read).toHaveProperty("notFinished");
       }
+   });
+
+   it("tells a table that cannot be listed from one to read again", () => {
+      for (const reading of [
+         { unread: "ambiguous" },
+         { unread: "unparseable" },
+         { unread: "catalog_query_failed", detail: "no", refused: true },
+      ] satisfies Tables[]) {
+         expect(tableReading(reading)).toHaveProperty("notListable");
+      }
+      expect(tableReading(failed("no"))).toHaveProperty("notFinished");
    });
 
    it("finds a text gone when its describe says that it no longer holds", async () => {
@@ -201,6 +211,23 @@ describe("nativeTypes", () => {
       ]);
       expect(sent).toHaveLength(1);
       expect(described).toEqual(["SELECT * FROM `p.d.events_*`"]);
+   });
+
+   it("does not take a catalog closed to the login for a table that is gone", async () => {
+      const denied = Object.assign(
+         new Error("Access Denied: Table p:d.INFORMATION_SCHEMA.COLUMNS"),
+         { code: 403, errors: [{ reason: "accessDenied" }] },
+      );
+      const bigquery = {
+         name: "bq",
+         dialectName: "standardsql",
+         runSQL: () => Promise.reject(denied),
+      } as unknown as Connection;
+      const types = nativeTypes(async () => bigquery, describeDuckdb);
+      const table = { ...ORDERS, connectionName: "bq", asked: "p.d.t" };
+      expect(await readInputs(types, [table], 0)).toEqual([
+         { notListable: denied.message },
+      ]);
    });
 
    it("says why a connection that does not open read nothing, with no secret", async () => {

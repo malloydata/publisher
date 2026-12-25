@@ -11,8 +11,8 @@
  * under its own name (a file DuckDB reads, a BigQuery wildcard) is described,
  * which runs nothing.
  *
- * {@link readInputs} then says of each input whether it was read, is gone, or
- * could not be read this time. "Gone" also means "closed to this login", and
+ * {@link readInputs} then says of each input whether it was read, is gone,
+ * cannot be listed, or could not be read this time. "Gone" also means "closed to this login", and
  * is believed only when a second read, a few seconds later, says so too.
  */
 
@@ -130,6 +130,9 @@ export function nativeTypes(
                        ...(table.detail !== undefined
                           ? { detail: table.detail }
                           : {}),
+                       ...(table.refused || table.denied
+                          ? { refused: true as const }
+                          : {}),
                     };
          }
          return out;
@@ -153,7 +156,13 @@ type Reading =
    | { columns: ObservedColumn[] }
    /** Gone, or closed to this login. */
    | { gone: true; detail?: string }
-   /** Nothing is known of it this time. */
+   /**
+    * Its database does not list its columns, and reading again changes
+    * nothing: its name is in more than one schema, or gives no catalog to
+    * ask, or the login may not read the catalog. It may well be there.
+    */
+   | { notListable: string }
+   /** Nothing is known of it this time; the next read may tell. */
    | { notFinished: string }
    /** A `.sql()` text whose database can describe none: never read again. */
    | { notRechecked: true };
@@ -201,11 +210,19 @@ async function readOnce(
    );
 }
 
-function tableReading(read: UpstreamSchemaReading | undefined): Reading {
+/** What one read of a table found. */
+export function tableReading(read: UpstreamSchemaReading | undefined): Reading {
    if (!read) return { notFinished: "not read" };
    if ("columns" in read) return { columns: read.columns };
    if (read.unread === "not_found") return { gone: true };
    const why = read.detail ?? read.unread;
+   if (
+      read.refused ||
+      read.unread === "ambiguous" ||
+      read.unread === "unparseable"
+   ) {
+      return { notListable: redactSecrets(why) };
+   }
    return read.unread === "catalog_query_failed"
       ? failedReading(why, "table")
       : { notFinished: redactSecrets(why) };

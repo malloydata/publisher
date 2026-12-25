@@ -91,10 +91,7 @@ describe("judge", () => {
       const unfinished = { ...passed, checkedAt: undefined };
       expect(judge(input, undefined, NOW)).toEqual(WAITING);
       expect(judge(input, unfinished, NOW)).toEqual(WAITING);
-      for (const changed of [
-         { identity: "b" },
-         { readerVersion: 2 },
-      ]) {
+      for (const changed of [{ identity: "b" }, { readerVersion: 2 }]) {
          expect(judge(input, passed, { ...NOW, ...changed })).toEqual(WAITING);
       }
    });

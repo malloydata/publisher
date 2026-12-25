@@ -8,6 +8,7 @@ import {
    isDuckDBSqlRefused,
    isDuckDBRelationMissing,
    isMissingRelation,
+   isAccessDenied,
    isGoneOrClosed,
    isTableAbsent,
    isTypeRejection,
@@ -452,6 +453,55 @@ describe("isGoneOrClosed", () => {
                `${message}: false`,
             );
          }
+      }
+   });
+});
+
+describe("isAccessDenied", () => {
+   const error = (message: string, fields: object = {}) =>
+      Object.assign(new Error(message), fields);
+
+   it("goes by the driver's code where it keeps one", () => {
+      for (const [fields, denied] of [
+         [{ code: "42501" }, true],
+         [{ code: "003001", sqlState: "42501" }, true],
+         [{ code: 403, errors: [{ reason: "accessDenied" }] }, true],
+         [{ number: 229 }, true],
+         [{ code: "42P01" }, false],
+         [{ code: "002003", sqlState: "02000" }, false],
+         [{ code: 403, errors: [{ reason: "quotaExceeded" }] }, false],
+         [{ number: 208 }, false],
+      ] as const) {
+         // Words that say the opposite of the code do not count.
+         const message = denied ? "no" : "permission denied";
+         expect({
+            fields,
+            denied: isAccessDenied(error(message, fields)),
+         }).toEqual({ fields, denied });
+      }
+   });
+
+   it("goes by the words of a driver that keeps no code", () => {
+      expect(
+         isAccessDenied(
+            error("Error: SELECT command denied to user 'u'@'h' for table 't'"),
+         ),
+      ).toBe(true);
+      expect(
+         isAccessDenied(error("Access Denied: Cannot select from table x.y")),
+      ).toBe(true);
+      expect(isAccessDenied(error("line 1:1: mismatched input"))).toBe(false);
+   });
+
+   it("is false for the login, and for the right to run a statement", () => {
+      for (const err of [
+         error("Access denied for user 'u'@'h' (using password: YES)"),
+         error("User does not have bigquery.jobs.create permission", {
+            code: 403,
+            errors: [{ reason: "accessDenied" }],
+         }),
+      ]) {
+         expect(isAccessDenied(err)).toBe(false);
       }
    });
 });

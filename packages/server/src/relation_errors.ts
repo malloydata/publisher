@@ -179,6 +179,37 @@ export function isGoneOrClosed(
    );
 }
 
+/**
+ * Whether `err` is the database denying the login a right to what a statement
+ * reads, told by the driver's own code where it keeps one, else by the words
+ * (the MySQL and Trino drivers keep only those). Not a login refused, nor a
+ * right to run any statement at all.
+ */
+export function isAccessDenied(err: unknown): boolean {
+   const message = errMessage(err);
+   if (isConnectionLevelFailure(message)) return false;
+   if (NOT_THE_OBJECT.some((re) => re.test(message))) return false;
+   const e = err as {
+      code?: unknown;
+      sqlState?: unknown;
+      number?: unknown;
+      errors?: unknown;
+   } | null;
+   // BigQuery answers 403 to a quota spent as well: its reason tells.
+   if (Array.isArray(e?.errors) && e.errors.length > 0) {
+      return e.errors.some((x) => x?.reason === "accessDenied");
+   }
+   // SQL Server: an object, a column, a database.
+   if (typeof e?.number === "number") return [229, 230, 916].includes(e.number);
+   // Postgres has its SQLSTATE in `code`; Snowflake, whose `code` is a
+   // number of its own, in `sqlState`.
+   const state = e?.sqlState ?? e?.code;
+   if (typeof state === "string" && /^[0-9A-Z]{5}$/.test(state)) {
+      return state === "42501";
+   }
+   return PERMISSION_DENIED.test(message);
+}
+
 /** A right the login lacks to run anything, and a dataset asked for in the wrong place. */
 const NOT_THE_OBJECT: readonly RegExp[] = [
    /\bbigquery\.jobs\./i,

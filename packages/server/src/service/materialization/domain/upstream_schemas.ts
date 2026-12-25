@@ -70,6 +70,12 @@ export type UpstreamSchemaReading =
          * an address.
          */
         brokerRefused?: true;
+        /**
+         * With a failed read made for a version's inputs: reading again
+         * would be refused again, by Publisher, or by the database for want
+         * of a right to its catalog. Never folded into an address.
+         */
+        refused?: true;
      };
 
 /** Every table a plan's sources read, by {@link upstreamTableKey}. */
