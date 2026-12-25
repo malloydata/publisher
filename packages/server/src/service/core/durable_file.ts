@@ -173,7 +173,8 @@ export async function flushTree(
  */
 export async function writeFileDurably(
    target: string,
-   content: string,
+   /** Text is written as UTF-8. */
+   content: string | Uint8Array,
 ): Promise<void> {
    const dir = path.dirname(target);
    const temporary = path.join(
@@ -183,7 +184,7 @@ export async function writeFileDurably(
    try {
       const handle = await fs.promises.open(temporary, "w");
       try {
-         await handle.writeFile(content, "utf-8");
+         await handle.writeFile(content);
          await handle.sync();
       } finally {
          await handle.close();
