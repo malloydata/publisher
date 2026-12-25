@@ -4982,7 +4982,7 @@ source: s(who::string is 'Acme') is raw extend { where: name = who }
                   "EXTRACT_REFUSED",
                );
             } else {
-               expect((await read(p.address)).rows).toEqual([{ id: 1 }]);
+               expect((await read(p.address)).rows).toEqual([{ id: "1" }]);
             }
          }
          expect(
