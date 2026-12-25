@@ -1719,8 +1719,19 @@ export function isGovernanceRoute(route: string): boolean {
    return GOVERNANCE_ROUTES.has(route);
 }
 
-/** The release that acts on the spellings that only warn until then. */
-export const NEAR_MISS_ENFORCED_IN = "0.31.0";
+/**
+ * Whether `route` governs access, and not classification
+ * ({@link RouteSpec.governs}).
+ */
+export function isAccessRoute(route: string): boolean {
+   return PUBLISHER_ROUTES[route]?.governs === "access";
+}
+
+/** The release that acts on an access note that only warns until then. */
+export const ACCESS_NEAR_MISS_ENFORCED_IN = "0.31.0";
+
+/** The release that acts on every other near miss that only warns until then. */
+export const NEAR_MISS_ENFORCED_IN = "0.32.0";
 
 /** What `release` does with a harmless note: only a new publish is refused. */
 export function newPublishRefused(release: string): string {
@@ -1817,11 +1828,15 @@ const MASKING_WORDS: ReadonlySet<string> = new Set([
 
 /**
  * The advice for a note whose bracketed name is one of {@link ACCESS_WORDS},
- * in any case or spacing, or `undefined`. A name with a `/`, `.` or `:`
+ * in any case or spacing, or `undefined`, and whether the word asks for
+ * protection (`access`) rather than only says what class a field is
+ * (`#(pii)`, whose one advice is `#(classification)`). A name with a `/`, `.` or `:`
  * (`#(acme/private)`) is another tool's and never matches; nor does a bare tag
  * (`# private`), which is the renderer's.
  */
-export function accessWordAdvice(text: string): string | undefined {
+export function accessWordAdvice(
+   text: string,
+): { advice: string; access: boolean } | undefined {
    const note = text.trimStart();
    if (!BRACKETED_NOTE.test(note.replace(/^##/, "#"))) return undefined;
    const opened = INDEX_ROUTE_WORD.exec(note);
@@ -1834,16 +1849,19 @@ export function accessWordAdvice(text: string): string | undefined {
    if (routeOfNote(note) === "" && !/^\s*[)\]>]/.test(after)) return undefined;
    const folded = foldRouteName(word);
    if (!Object.hasOwn(ACCESS_WORDS, folded)) return undefined;
-   const uses = ACCESS_WORDS[folded]
+   const pointers = ACCESS_WORDS[folded];
+   const uses = pointers
       .map(({ use, does }) => `${use}, which ${does}`)
       .join(", or ");
-   return (
-      (MASKING_WORDS.has(folded)
-         ? "nothing in Publisher masks a value: "
-         : "") +
-      `use ${uses}; for another tool's annotation, put the tool's name in ` +
-      `it, as in \`#(acme/${word})\``
-   );
+   return {
+      advice:
+         (MASKING_WORDS.has(folded)
+            ? "nothing in Publisher masks a value: "
+            : "") +
+         `use ${uses}; for another tool's annotation, put the tool's name in ` +
+         `it, as in \`#(acme/${word})\``,
+      access: pointers.some((pointer) => pointer !== USE_CLASSIFICATION),
+   };
 }
 
 /**

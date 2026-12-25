@@ -11,6 +11,7 @@
  */
 
 import {
+   ACCESS_NEAR_MISS_ENFORCED_IN,
    everyLoadRefused,
    EVERY_PLACEMENT,
    type KeySpec,
@@ -104,7 +105,7 @@ function attachesLine(route: string, spec: RouteSpec): string {
               `Anywhere else: ${code(invalidCode(route))}, ${outcome(spec)}` +
                  (spec.governs === "none"
                     ? ""
-                    : `; inside a query, on its output or on a \`type:\`, where annotations of its kind do not go, if the load is not refused, the \`annotation-near-miss\` warning above, and ${everyLoadRefused(NEAR_MISS_ENFORCED_IN)}`),
+                    : `; inside a query, on its output or on a \`type:\`, where annotations of its kind do not go, if the load is not refused, the \`annotation-near-miss\` warning above, and ${everyLoadRefused(spec.governs === "access" ? ACCESS_NEAR_MISS_ENFORCED_IN : NEAR_MISS_ENFORCED_IN)}`),
            ]
          : []),
    ];
