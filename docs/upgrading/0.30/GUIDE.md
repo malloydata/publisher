@@ -169,6 +169,9 @@ Stored tables:
 - A day, week or month that a stored table cut in one time zone is no longer cut again in another: such
   a query is answered live. A stored table built on another one no longer holds days cut in the wrong
   time zone; it is built once more ([0.29](../../upgrading-to-0.29.md#1-package-authors-models), 0.29.3).
+- A stored source with a parameter default is read from its table only at that default. A query with
+  another argument is answered live, and a stored table built on such a read is built once more
+  ([0.29](../../upgrading-to-0.29.md#1-package-authors-models), 0.29.7).
 - A published version answers before its tables are checked for drift ([below](#2-api-clients-and-hosts)).
 - A `#(materialize)` source whose target schema does not exist is reported by the publish and by the
   build, not at each load ([below](#1-package-authors-models)).

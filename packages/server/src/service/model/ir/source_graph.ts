@@ -778,6 +778,55 @@ export function parametersOf(def: unknown): Readonly<Record<string, unknown>> {
       : {};
 }
 
+/** The keys a compiled definition names another source by. */
+export const SOURCE_NAMES = [
+   "sourceID",
+   "referenceID",
+   "extends",
+   "structRef",
+] as const;
+
+/**
+ * Every place anything `root` reads binds arguments to a source, a join's
+ * and a query's included, each with that source, and the names it reaches
+ * sources by. A source named rather than written in place is `resolve`d.
+ */
+export function sourceCallsFrom(
+   root: unknown,
+   resolve: (name: string) => readonly unknown[],
+): { calls: { source: unknown; args: object }[]; named: Set<string> } {
+   const calls: { source: unknown; args: object }[] = [];
+   const call = (source: unknown, args: unknown) => {
+      if (args !== null && typeof args === "object") {
+         calls.push({ source, args });
+      }
+   };
+   const named = new Set<string>();
+   const seen = new Set<unknown>();
+   const pending = [root];
+   while (pending.length > 0) {
+      const node = pending.pop();
+      if (node === null || typeof node !== "object" || seen.has(node)) continue;
+      seen.add(node);
+      const def = node as Record<string, unknown>;
+      call(node, def.arguments);
+      call(
+         typeof def.structRef === "string"
+            ? resolve(def.structRef)[0]
+            : def.structRef,
+         def.sourceArguments,
+      );
+      for (const key of SOURCE_NAMES) {
+         const name = def[key];
+         if (typeof name !== "string" || named.has(name)) continue;
+         named.add(name);
+         pending.push(...resolve(name));
+      }
+      for (const value of Object.values(def)) pending.push(value);
+   }
+   return { calls, named };
+}
+
 /** An IR node as text, its source locations left out: equal when the nodes are. */
 function irText(node: unknown): string {
    return JSON.stringify(node, (key, value) =>
