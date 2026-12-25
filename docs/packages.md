@@ -348,8 +348,8 @@ Search these yourself, because no warning covers them:
 changed in 0.30.0:** 0.29.x took a name with a match in any part, and 0.30.0 takes only a name that
 matches as a whole, so columns can be missing with no error from the query. Each use gets a
 `duckdb-star-regex-match` warning that names the source. A model that uses a missing column does not load,
-and a version published on 0.29.x answers 409 `SOURCE_REFUSED` for that source; both errors say what to
-write:
+and the error says what to write. A version published on 0.29.x answers 409 `SOURCE_REFUSED` for that source,
+which says only that a column is missing. Write:
 
 | In your SQL                                        | Write, for a match in any part as in 0.29.x                                |
 | -------------------------------------------------- | -------------------------------------------------------------------------- |
