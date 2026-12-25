@@ -53,9 +53,11 @@ diff needs ([Review depth](../../../docs/release-process.md#review-depth)).
    read its "Red first" section, then run that test yourself in a scratch worktree, at the base
    commit, where it must fail, and at the head, where it must pass. Record both runs (command and
    result) in your report; a fix with no "Red first" section, or whose test passes at the base, is a
-   blocking finding. A security fix keeps the test and both runs in its private advisory
-   ([the rule](../../../docs/release-process.md#2-build-the-release-branch)): run it from there, and
-   report the runs and any finding about them privately, never on the PR.
+   blocking finding. A security fix shows a neutral test there, where one exists, and
+   keeps the revealing test and both its runs in its private advisory
+   ([the rule](../../../docs/release-process.md#2-build-the-release-branch)): run that test from there,
+   and report its runs, and any finding about it or about a missing neutral test, privately, never on
+   the PR.
 2. **The full review** reads the whole change, walks every item of REVIEW.md's checklist for every
    changed file, and raises every finding in that one review. Also check what the process asks of
    a PR: the upgrade-guide row and changeset for anything user-visible, the plan's Consumers row

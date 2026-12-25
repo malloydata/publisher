@@ -453,9 +453,10 @@ features with no bug are exempt.
 **A public pull request for a security fix stays neutral**
 ([decision of 2026-12-25](process-decisions/accepted/2026-12-25-a-public-security-fix-stays-neutral.md)). It says what
 changes, but not that it is a security fix or how the problem could be used, and neither do its commits, changeset
-and comments. The failing test and its results go in the private advisory instead, where the reviewers read them. They
-become public only if the maintainer publishes the advisory after the release. The code itself is public, so such a fix merges
-shortly before its release.
+and comments. It keeps its "Red first" section, with a neutral test of the changed behavior where one exists. The revealing
+test, the one that shows how the problem could be used, stays with its results in the private advisory, where the reviewers read
+them. It joins the public tests when the maintainer publishes the advisory, or in neutral form with the next release if they do
+not. The code itself is public, so such a fix merges shortly before its release.
 
 **A fault found during a release and not fixed in it** gets a GitHub issue the same day, before the work moves on
 ([decision of 2026-12-25](process-decisions/accepted/2026-12-25-a-fault-not-fixed-in-a-release-is-recorded.md)). It has the versions affected, what a user sees, a workaround if

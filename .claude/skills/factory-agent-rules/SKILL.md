@@ -112,8 +112,9 @@ The repository is public.
 
 - No deployment names, customer names or metric values; link private evidence by reference.
 - No security framing for a fix ("vulnerability", "exploit", "bypass") until the maintainer publishes
-  its advisory. Describe the behavior that changed. Its failing test and the results go in the private
-  advisory, not in the PR ([the rule](../../../docs/release-process.md#2-build-the-release-branch)).
+  its advisory. Describe the behavior that changed. The PR's "Red first" section shows a neutral test,
+  where one exists; the revealing test and its results stay in the private advisory
+  ([the rule](../../../docs/release-process.md#2-build-the-release-branch)).
 
 ## Repo-specific (Publisher)
 
