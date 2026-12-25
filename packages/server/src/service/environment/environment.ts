@@ -2270,6 +2270,14 @@ export class Environment {
       options: Parameters<typeof Package.create>[5],
    ): Promise<Package> {
       const generation = this.connectionGeneration;
+      const replaced =
+         options?.versionId === undefined
+            ? this.packages.get(packageKeyOf(packageName))
+            : this.versionService?.cache.peek(packageName, options.versionId);
+      if (options?.extracts && replaced) {
+         const differed = replaced.extractsThatDiffer();
+         options = { ...options, extracts: { ...options.extracts, differed } };
+      }
       const created = await Package.create(
          this.environmentName,
          packageName,

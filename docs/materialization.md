@@ -757,8 +757,12 @@ such as a 64-bit integer when its values fit.
 A stored table's content address is its text address, `publisher-stored/1`: a digest of its
 environment and package, its connection's stored identity, the Malloy text that defines it (its
 declaration without its name, each ancestor's text, the imports' renames, the `given:` declarations
-it reads, the compiler flags, and the `#(materialize)` keys that define content, such as
-`inline=`), the upstream columns it reads with their types, and the package files it reads. It
+it reads and those their defaults read, the compiler flags, and the `#(materialize)` keys that
+define content, such as `inline=`), the upstream columns it reads with their types, and the
+package files it reads. An imported name is followed as Malloy resolves it, through each file's
+`export { … }`, to the file that declares it; where two definitions share a name, the address also
+holds which one each name stands for. A definition that reads a name no import resolves has no
+address: no table is built for it (`address_unresolved`) and it is answered live. The address
 never reads the SQL a Malloy release compiles to or how a release spells a type, so an upgrade
 that changes only those moves no address; a deliberate per-dialect epoch bump, named in the
 release notes, is the one way a release rebuilds what it changes. The connection's identity names

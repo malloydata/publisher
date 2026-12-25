@@ -43,9 +43,57 @@ import type {
 } from "../materialization/domain/extract_generation";
 import type { BuildPlan } from "../materialization/domain/types";
 import { queryNameOfBuildName } from "../materialization/domain/table_name";
+import { EXTRACT_GATE_REFUSAL } from "../materialization/domain/gate_refusal";
 
 /** The code an extract is refused with when the build plan refused a stored table it reads. */
 export const EXTRACT_UPSTREAM_REFUSED = "extract-upstream-refused";
+
+const WITHHOLDING: ReadonlySet<string> = new Set([
+   EXTRACT_UPSTREAM_REFUSED,
+   "extract-invalid",
+   EXTRACT_GATE_REFUSAL,
+]);
+
+/**
+ * Whether a plan's `refusal` is one no reader is served past: the extract's
+ * build is not known to match its live query, so a bound generation is not
+ * read either. Any other is of the origin's state (a database that is down),
+ * which a bound generation outlasts, and never stands in for one of these.
+ */
+export function withholdsCopy(
+   refusal: PlannedExtract["refusal"] | undefined,
+): boolean {
+   return refusal?.undecided === "read" || decidedAgainst(refusal);
+}
+
+/** How much `refusal` withholds: the more, the sooner it is the one told and passed on. */
+export function withholds(
+   refusal: PlannedExtract["refusal"] | undefined,
+): number {
+   if (decidedAgainst(refusal)) return 3;
+   if (refusal?.undecided) return refusal.undecided === "read" ? 2 : 1;
+   return 0;
+}
+
+/** {@link withholdsCopy}, for good: until its text changes. */
+export function decidedAgainst(
+   refusal: PlannedExtract["refusal"] | undefined,
+): boolean {
+   return (
+      refusal !== undefined &&
+      !refusal.undecided &&
+      WITHHOLDING.has(refusal.code)
+   );
+}
+
+/** Why `plan` serves no reader the copy of the extract into `target`, or undefined. */
+export function withheldFrom(
+   plan: readonly PlannedExtract[],
+   target: string,
+): PlannedExtract["refusal"] | undefined {
+   const refusal = plan.find((p) => p.target === target)?.refusal;
+   return withholdsCopy(refusal) ? refusal : undefined;
+}
 
 type PlanSource = NonNullable<BuildPlan["sources"]>[string];
 type Refused = NonNullable<BuildPlan["refusedSources"]>[string];
@@ -81,38 +129,49 @@ type Stored =
 /**
  * `plan` with each extract's stored upstreams, and each one whose stored
  * upstream the build plan refused refused alone (`extract-upstream-refused`).
- * An extract already refused keeps its refusal.
+ * An extract already refused keeps its refusal where that one withholds its
+ * copy too ({@link withholdsCopy}). One planned only to be refused
+ * (`argumentsUnread`, `copiesUnread`) is left out when nothing refuses it.
  */
 export function withStoredUpstreams(
    plan: readonly PlannedExtract[],
    buildPlan: Pick<BuildPlan, "sources" | "refusedSources"> | null | undefined,
    names: PlanNames = {},
 ): PlannedExtract[] {
-   const joined = plan.flatMap((p): PlannedExtract[] => {
+   const joined = plan.map((p): PlannedExtract => {
       const found = storedUpstreamsOf(p, buildPlan, names);
       if (found.upstreams.length === 0 && !found.refused) {
          const { storedUpstreams: _none, ...rest } = p;
-         return p.argumentsUnread ? [] : [rest];
+         return rest;
       }
       // An extract reading both another extract and a stored table is
       // refused at plan time: no build reads both.
       const refused =
          found.refused ??
-         (p.argumentsUnread
-            ? unreadArgumentRefusal(p.target, found.upstreams[0].label)
+         (p.argumentsUnread === "query" ||
+         (p.argumentsUnread === "origin" &&
+            mayPassAnother(p, found.answering ?? new Set()))
+            ? unreadArgumentRefusal(
+                 p.target,
+                 found.upstreams[0].label,
+                 p.argumentsUnread,
+                 p.unreadWhy,
+              )
             : undefined) ??
          (found.upstreams.length > 0 && (p.upstreams ?? []).length > 0
             ? mixedChainRefusal(p.target, p.upstreams, found.upstreams)
             : undefined);
-      return [
-         {
-            ...p,
-            storedUpstreams: found.upstreams,
-            ...(refused && !p.refusal ? { refusal: refused } : {}),
-         },
-      ];
+      return {
+         ...p,
+         storedUpstreams: found.upstreams,
+         ...(withholds(refused) > withholds(p.refusal)
+            ? { refusal: refused }
+            : {}),
+      };
    });
-   return withArgumentsPassedOn(joined);
+   return withArgumentsPassedOn(joined).filter(
+      (p) => p.refusal || !(p.argumentsUnread || p.copiesUnread),
+   );
 }
 
 /**
@@ -121,27 +180,29 @@ export function withStoredUpstreams(
  * copy may hold what the refused one's did.
  */
 function withArgumentsPassedOn(plan: PlannedExtract[]): PlannedExtract[] {
-   const refused = new Set(
+   const refused = new Map(
       plan
          .filter((p) => p.refusal?.why === ARGUMENT_WHY)
-         .map((p) => p.target.toLowerCase()),
+         .map((p) => [p.target.toLowerCase(), p.refusal!]),
    );
    const out = [...plan];
    for (let grew = refused.size > 0; grew; ) {
       grew = false;
       out.forEach((p, i) => {
-         const from = p.upstreams?.find((u) => refused.has(u));
-         if (!from || p.refusal) return;
-         out[i] = {
-            ...p,
-            refusal: {
-               code: EXTRACT_UPSTREAM_REFUSED,
-               message: `${p.target} reads the extract ${from}, which is refused because it reads a stored source with an argument other than its default: an extract is built from the copy of the extract it reads, so it is not built. Correct ${from}, as its own finding says`,
-               why: ARGUMENT_WHY,
-               fix: [],
-            },
+         const from = [...(p.upstreams ?? []), ...(p.copiesUnread ?? [])].find(
+            (u) => withholds(refused.get(u)) > withholds(p.refusal),
+         );
+         if (!from) return;
+         const { undecided } = refused.get(from)!;
+         const refusal = {
+            code: EXTRACT_UPSTREAM_REFUSED,
+            message: `${p.target} reads the extract ${from}, which is refused because it reads a stored source with an argument other than its default: an extract is built from the copy of the extract it reads, so it is not built. Correct ${from}, as its own finding says`,
+            why: ARGUMENT_WHY,
+            fix: [],
+            ...(undecided ? { undecided } : {}),
          };
-         refused.add(p.target.toLowerCase());
+         out[i] = { ...p, refusal };
+         refused.set(p.target.toLowerCase(), refusal);
          grew = true;
       });
    }
@@ -155,12 +216,18 @@ const ARGUMENT_WHY =
 function unreadArgumentRefusal(
    target: string,
    source: string,
+   unread: "query" | "origin",
+   what = "its database did not answer",
 ): NonNullable<PlannedExtract["refusal"]> {
    return {
       code: EXTRACT_UPSTREAM_REFUSED,
-      message: `${target} reads ${source}, a source or one built on it with an argument, and its query does not compile, so it cannot be told whether it asks for the rows of the default, which the stored table of ${source} holds. Correct the query; Malloy keeps no argument past a second definition over the call`,
+      message:
+         unread === "origin"
+            ? `${target} reads ${source}, and may read it with an argument other than its default. Its query could not be compiled to tell (${what}), and the stored table of ${source} holds the rows of the default. It is tried again, and served once that shows the argument is the default`
+            : `${target} reads ${source}, a source or one built on it with an argument, and its query does not compile, so it cannot be told whether it asks for the rows of the default, which the stored table of ${source} holds. Correct the query; Malloy keeps no argument past a second definition over the call`,
       why: ARGUMENT_WHY,
       fix: [],
+      ...(unread === "origin" ? { undecided: "read" as const } : {}),
    };
 }
 
@@ -212,7 +279,12 @@ export function storedUpstreamsOf(
    >,
    buildPlan: Pick<BuildPlan, "sources" | "refusedSources"> | null | undefined,
    names: PlanNames = {},
-): { upstreams: StoredUpstreamPlan[]; refused?: PlannedExtract["refusal"] } {
+): {
+   upstreams: StoredUpstreamPlan[];
+   refused?: PlannedExtract["refusal"];
+   /** The sources those tables hold rows of ({@link keyOf}), when not refused. */
+   answering?: ReadonlySet<string>;
+} {
    const reads = p.reads ?? [];
    const read = new Set(reads.map((r) => keyOf(r.modelPath, r.name)));
    const readsName = (modelPath: string | undefined, name: string) =>
@@ -460,6 +532,7 @@ export function storedUpstreamsOf(
    const first = refusals[0];
    return {
       upstreams,
+      ...(upstreams.length > 0 ? { answering } : {}),
       ...(first
          ? {
               refused: {
@@ -574,6 +647,104 @@ const DEFINED = new RegExp(
    `^\\s*(?:(?:source|query)\\s*:\\s*)?${IDENTIFIER}\\s+is\\s+`,
    "i",
 );
+
+/**
+ * Whether the text of `p`'s query, or of a definition it reads, may ask one
+ * of the `stored` sources for another value than a parameter's default: some
+ * text gives a parameter of that name, in a call or as its own default, a
+ * value not written as the stored source's default is. A stored source's own
+ * text counts too, also where only its table reads it. All texts are
+ * canonical, one space between tokens. What cannot be read is a yes.
+ */
+export function mayPassAnother(
+   p: Pick<PlannedExtract, "reads" | "queryExpression">,
+   stored: ReadonlySet<string>,
+): boolean {
+   const isStored = (r: { modelPath: string; name: string }) =>
+      stored.has(keyOf(r.modelPath, r.name));
+   const reads = p.reads ?? [];
+   // A quoted name may hold an escaped backtick, which nothing here reads.
+   if (reads.filter(isStored).some((r) => /`[^`]*\\/.test(r.text))) return true;
+   const defaults = new Map<string, string | undefined>();
+   for (const r of reads.filter(isStored)) {
+      const declared = parametersOf(r.text);
+      if (!declared) return true;
+      for (const [name, value] of declared) {
+         const other = defaults.has(name) && defaults.get(name) !== value;
+         defaults.set(name, other ? undefined : value);
+      }
+   }
+   if (defaults.size === 0) return false;
+   if (p.queryExpression === undefined) return true;
+   const texts = [p.queryExpression, ...reads.map((r) => r.text)];
+   if (texts.some((t) => /`[^`]*\\/.test(t))) return true;
+   return [...defaults].some(([name, value]) => {
+      const n = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const named = new RegExp(
+         `(?:\`${n}\`|(?<![\\p{L}\\p{N}_])${n}(?![\\p{L}\\p{N}_]))\\s*(?=::|is\\b)`,
+         "giu",
+      );
+      return texts.some((text) =>
+         [...text.matchAll(named)].some((m) => {
+            const rest = text.slice(m.index + m[0].length);
+            const is = /^(?:::[^,()]*?\s)?is\s*/i.exec(rest);
+            if (!is || value === undefined) return true;
+            const given = rest.slice(is[0].length);
+            return (
+               !given.startsWith(value) ||
+               !/^\s*[,)]/.test(given.slice(value.length))
+            );
+         }),
+      );
+   });
+}
+
+/**
+ * The parameters `text`, a source's canonical definition, declares, by name,
+ * each with its default as written (undefined: none). Undefined when they
+ * cannot be read.
+ */
+function parametersOf(
+   text: string,
+): [name: string, value: string | undefined][] | undefined {
+   const head = new RegExp(
+      `^\\s*(?:source\\s*:\\s*)?(?:\`[^\`]*\`|[^\\s(\`]+)\\s*`,
+      "i",
+   ).exec(text);
+   if (!head) return undefined;
+   const rest = text.slice(head[0].length);
+   if (!rest.startsWith("(")) return [];
+   const parts: string[] = [];
+   let depth = 0;
+   let part = "";
+   // A quoted piece whole, else one character.
+   for (const [piece] of rest.matchAll(
+      /"""[\s\S]*?"""|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`[^`]*`|[\s\S]/g,
+   )) {
+      if (/^['"`]$/.test(piece)) return undefined;
+      if (/^[([{]$/.test(piece) && depth++ === 0) continue;
+      if (/^[)\]}]$/.test(piece) && --depth === 0) {
+         parts.push(part);
+         const out = parts.map(
+            (s): [string, string | undefined] | undefined => {
+               const m =
+                  /^\s*(`[^`]*`|[^\s:`]+)\s*(?:::[^=]*?)??(?:\sis\s+([\s\S]*?))?\s*$/i.exec(
+                     s,
+                  );
+               return m ? [unquoted(m[1]), m[2]] : undefined;
+            },
+         );
+         return out.some((o) => !o)
+            ? undefined
+            : (out as [string, string | undefined][]);
+      }
+      if (piece === "," && depth === 1) {
+         parts.push(part);
+         part = "";
+      } else part += piece;
+   }
+   return undefined;
+}
 
 function unquoted(name: string): string {
    return name.startsWith("`") ? name.slice(1, -1).replace(/``/g, "`") : name;

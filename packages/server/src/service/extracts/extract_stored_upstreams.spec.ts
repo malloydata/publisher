@@ -11,6 +11,7 @@ import type { BuildPlan } from "../materialization/domain/types";
 import type { PlannedExtract } from "../materialization/domain/extract_generation";
 import {
    EXTRACT_UPSTREAM_REFUSED,
+   mayPassAnother,
    storedUpstreamsOf,
    withStoredUpstreams,
 } from "./extract_stored_upstreams";
@@ -719,5 +720,82 @@ describe("an extract that reads a stored source with another argument", () => {
       expect(out[0]?.message).toContain(
          "credible.a reads the extract credible.b, which is refused",
       );
+   });
+});
+
+describe("an argument other than a stored source's default, by text alone", () => {
+   const S =
+      "source: s(who::string is 'Acme') is raw extend { where: name = who }";
+   const may = (
+      queryExpression: string | undefined,
+      stored: string[] = [S],
+      others: string[] = [],
+   ) => {
+      const read = (text: string) => ({
+         modelPath: "m.malloy",
+         name: /^source: ([^\s(]+)/.exec(text)![1],
+         text,
+      });
+      return mayPassAnother(
+         { queryExpression, reads: [...stored, ...others].map(read) },
+         new Set(stored.map((t) => `m.malloy\0${read(t).name}`)),
+      );
+   };
+
+   it("is none where the default is written out, or the name is no parameter of it", () => {
+      expect(may("s -> { select: id }")).toBe(false);
+      expect(may("s(who is 'Acme') -> { select: id }")).toBe(false);
+      expect(may("pp(least is 3) -> { select: id }")).toBe(false);
+      expect(may("s -> { select: id }", ["source: s is raw"])).toBe(false);
+   });
+
+   it("is one for another value, however it is written", () => {
+      for (const query of [
+         "s(who is 'Other') -> { select: id }",
+         "s(who IS 'Other') -> { select: id }",
+         "s(`who` is 'Other') -> { select: id }",
+         "s(who is'Other') -> { select: id }",
+         "s(who is 'Acme' + 'x') -> { select: id }",
+         "s(who is $WHO) -> { select: id }",
+      ]) {
+         expect([query, may(query)]).toEqual([query, true]);
+      }
+      const n =
+         "source: s(least::number is 50) is raw extend { where: id > least }";
+      expect(may("s(least is 50.0) -> { select: id }", [n])).toBe(true);
+      const accent =
+         "source: s(été::number is 1) is raw extend { where: id > été }";
+      expect(may("s(été is 2) -> { select: id }", [accent])).toBe(true);
+      expect(may("s(été is 1) -> { select: id }", [accent])).toBe(false);
+   });
+
+   it("is one through a parameter of its name with another default, passed on by name", () => {
+      const own = (value: string) => [
+         `source: own(who::string is ${value}) is s(who) extend {}`,
+      ];
+      expect(may("own -> { select: id }", [S], own("'Other'"))).toBe(true);
+      expect(may("own -> { select: id }", [S], own("'Acme'"))).toBe(false);
+   });
+
+   it("is one in a stored source's body, or in what it is built on", () => {
+      const body =
+         "source: j is raw extend { join_cross: z is s(who is 'Other') }";
+      expect(may("j -> { select: id }", [S, body])).toBe(true);
+      const base = "source: j is s(who is 'Other')";
+      expect(may("j -> { select: id }", [S, base])).toBe(true);
+      const asDeclared = "source: j is s(who is 'Acme')";
+      expect(may("j -> { select: id }", [S, asDeclared])).toBe(false);
+   });
+
+   it("is one where a quoted name holds an escape", () => {
+      const escaped = S.replace("s(", "`a\\`b`(");
+      expect(may("s(who is 'Other') -> { select: id }", [escaped])).toBe(true);
+   });
+
+   it("is one where the text cannot tell", () => {
+      expect(may(undefined)).toBe(true);
+      const two =
+         "source: s2(who::string is 'Other') is raw extend { where: name = who }";
+      expect(may("s(who is 'Acme') -> { select: id }", [S, two])).toBe(true);
    });
 });

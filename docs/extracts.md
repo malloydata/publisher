@@ -378,8 +378,9 @@ through its leg, as a query would be answered. The extract is built from that an
   uses, is refused alone the same way (`extract-upstream-refused`). So is an extract built from its
   copy, and one that passes an argument and does not compile (Malloy keeps no argument past a second
   definition over the call). A parameter of the same name that a source over it declares with another
-  default counts as another argument. No copy of them is served, one built before included. Write it over what the source is
-  built from, with a `where:` for the rows it needs.
+  default counts as another argument, and so does a source that passes its own parameter on
+  (`own(region::string is 'US') is sales(region)`), at any value. No copy of them is served, one built
+  before included. Write it over what the source is built from, with a `where:` for the rows it needs.
 - Which persisted views it reads is read from its compiled query: a view is read wherever the
   query reaches it, by a call, a nest, a join to it, a query-shaped source over it
   (`source: s is v -> by_id`), an extension it is called through, or another view built on it,
@@ -1360,6 +1361,25 @@ manifest's):
 | the author's text or the configuration: `extract-caller-dependent`, `extract-key-not-output`, `extract-table-unqualified`, `extract-file-outside-package`, `extract-connection-identity-incomplete`, `extract-origin-unsupported`, and every declaration finding (`extract-not-query`, `extract-invalid`, `extract-destination-unconfigured`, `extract-origin-unconfigured`, `extract-into-invalid`, `extract-unknown-key`, `extract-refined`, `extract-refinement-filters-output`, `extract-target-duplicate`, `extract-in-notebook`, `extract-and-stored`, `extract-unparseable`) | the package's load fails | the package's load fails |
 | the origin's state: `extract-origin-unreachable`, `extract-origin-incompatible`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged`, `extract-collation-unsupported`, `extract-watermark-unsupported` | that extract alone is refused: its readers fail `SOURCE_REFUSED` (its own `extract-*` finding), `/status` reports it `refused` with its `finding`, and the rest of the package serves | it holds: it stays `bound` and keeps serving that generation, with `finding` set and a package warning naming the finding. What its next build does depends on the finding. One its load's column prediction makes (from Malloy's own result types, or its incremental settings: `extract-type-unmapped`, `extract-watermark-unsupported`) marks it refused in the build plan, so no build is attempted: a standalone run skips it, and a host's run whose instructions name it is refused when created (400 `build_instructions_invalid`). Any other leaves its build to run, and one whose origin still cannot be reached or described fails. Under a host's run, whose manifest keeps naming that generation, neither changes what serves. A standalone run of every source that does not build it (it skips it, or its build fails) writes a manifest with no entry for the extract, so once that manifest binds it has no generation bound (a run that wrote no entry at all and failed a build fails instead, and the manifest bound before stays): it is refused (409 `SOURCE_REFUSED` (its own `extract-*` finding)) while a check still finds the finding, and awaits its build (409 `SOURCE_REFUSED` (`load-table-unbuilt`)) once one no longer does. A standalone run of named sources carries forward the entry of each extract it does not build, so the extract keeps serving that generation (until its `freshness.max=`, if any, passes) unless the run attempts to build it and that build fails |
 | `extract-upstream-refused` | that extract alone is refused, as above | that extract alone is refused: it reads a stored table the build plan refused, and is never built from the origin's raw rows |
+
+**An extract is compared with its live query.** Each load compiles an extract's query as its build
+reads it and as a live query does, both without stored tables, and compares the SQL, exactly, and the
+connection read. An extract whose two forms differ is refused alone, whatever is bound: it is never
+built, its readers fail 409 `SOURCE_REFUSED`, `/status` reports it `refused`, and an `extract-refused`
+package warning says what to change. An extract that copies it, by name or by table, is refused with
+it, with the same code. The code is `extract-invalid` or `extract-caller-dependent`; here neither fails
+the load. Make the change, publish a new version and build it.
+
+The comparison is of text, not of rows: two queries written differently that return the same rows
+differ too.
+
+**An extract that could not be compared is not built.** This is so while its database is down or does
+not answer in time, and where a table it reads is missing or may not be read; its warning says which.
+Its readers get its copy, or, where the comparison has to come first, a 503 `BUILD_PLAN_REFRESHING` with
+`Retry-After`; one found to differ before stays refused (409). The server compares it again in the
+background, less often each time and at least about once a minute while the extract is read, and serves
+it once it matches. A reload (`?reload=true`) compares it at once, also for a published version, whose
+answer says `reloadMode: unchanged`.
 
 **A query that cannot compile against its origin is refused alone too.** An origin-state finding
 refuses only its extract while the extract's columns can still be predicted: its query compiles,

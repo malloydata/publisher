@@ -274,7 +274,11 @@ import {
 } from "../duckdb/duckdb_instance_sharing";
 import { formatDuration, logger } from "../../logger";
 import { errorCodeOf } from "../../error_code";
-import { EXTRACT_UPSTREAM_REFUSED } from "../extracts/extract_stored_upstreams";
+import {
+   decidedAgainst,
+   withheldFrom,
+   withholdsCopy,
+} from "../extracts/extract_stored_upstreams";
 import { ExtractStatusCache } from "../extracts/extract_status_cache";
 import type { PlannedExtract } from "../materialization/domain/extract_generation";
 import {
@@ -2828,8 +2832,8 @@ export class Package implements LoadGatedPackage {
          );
          // An extract whose stored upstream the build plan refused is
          // refused alone: its readers answer 409 naming that upstream.
-         extractBinderOf(malloyConfig)?.setUpstreamRefusals((address) =>
-            pkg.storedUpstreamRefusal(address),
+         extractBinderOf(malloyConfig)?.setUpstreamRefusals((target) =>
+            pkg.storedUpstreamRefusal(target),
          );
          // What the build plan and `/status` say of each extract.
          enterLoadPhase("reading the package's extracts");
@@ -4074,6 +4078,7 @@ export class Package implements LoadGatedPackage {
     * BuildPlanRefreshingError (materialization/extract_plan_state.ts).
     */
    public getExtractPlan(): readonly PlannedExtract[] {
+      this.replanUndecided();
       return this.mz.plan.extractPlan;
    }
 
@@ -4107,21 +4112,30 @@ export class Package implements LoadGatedPackage {
    }
 
    /**
-    * Why the extract at `address` is refused for a stored upstream the
-    * build plan refused (`extract-upstream-refused`); undefined when it is
-    * not, or while the extract plan is still being made.
+    * Why the plan refuses the extract into `target` whatever generation is
+    * bound (`withheldFrom`): for a stored upstream, or because its text does
+    * not match what a live query reads. The last plan answers while a later
+    * one is made; before the first, the text alone does, and what it cannot
+    * clear is undecided.
     */
    public storedUpstreamRefusal(
-      address: string,
+      target: string,
    ): PlannedExtract["refusal"] | undefined {
-      let plan: readonly PlannedExtract[];
-      try {
-         plan = this.getExtractPlan();
-      } catch {
-         return undefined;
-      }
-      const refusal = plan.find((p) => p.address === address)?.refusal;
-      return refusal?.code === EXTRACT_UPSTREAM_REFUSED ? refusal : undefined;
+      this.replanUndecided();
+      const last = this.mz.plan.lastExtractPlan;
+      if (last) return withheldFrom(last, target);
+      const byText = extractBinderOf(this.malloyConfig)?.planByText();
+      if (!byText) return undefined;
+      const refusal = this.mz.plan
+         .joinedExtracts(byText)
+         .find((p) => p.target === target)?.refusal;
+      if (!withholdsCopy(refusal)) return undefined;
+      if (decidedAgainst(refusal)) return refusal;
+      return {
+         code: "extract-origin-unreachable",
+         message: "its package's extracts are not planned yet",
+         undecided: "read",
+      };
    }
 
    /**
@@ -4290,27 +4304,56 @@ export class Package implements LoadGatedPackage {
    public async refreshExtracts(): Promise<void> {
       const binder = extractBinderOf(this.malloyConfig);
       if (!binder) return;
-      await this.mz.plan.refreshExtractPlan(async () =>
-         (await binder.planExtracts()).map((planned) => {
-            // Its own file's and source's, never another's: a query against
-            // that source carries the same layers.
-            const model = this.getModel(planned.modelPath);
-            const modelQueryMetadata = model?.getDeclaredQueryMetadata();
-            const sourceName = planned.sourceName ?? planned.runTargetSource;
-            const sourceQueryMetadata = sourceName
-               ? model
-                    ?.getDeclaredSourceQueryMetadata()
-                    .find((s) => s.sourceName === sourceName)?.queryMetadata
-               : undefined;
-            return {
-               ...planned,
-               ...(modelQueryMetadata ? { modelQueryMetadata } : {}),
-               ...(sourceQueryMetadata ? { sourceQueryMetadata } : {}),
-            };
-         }),
+      await this.mz.plan.refreshExtractPlan(() =>
+         this.planExtractsOver(binder),
       );
       await this.refreshExtractStatuses();
    }
+
+   /** See `ExtractBinder.extractsThatDiffer`. */
+   public extractsThatDiffer(): ReturnType<
+      ExtractBinder["extractsThatDiffer"]
+   > {
+      return (
+         extractBinderOf(this.malloyConfig)?.extractsThatDiffer() ?? new Map()
+      );
+   }
+
+   private async planExtractsOver(
+      binder: ExtractBinder,
+   ): Promise<PlannedExtract[]> {
+      return (await binder.planExtracts()).map((planned) => {
+         // Its own file's and source's, never another's: a query against
+         // that source carries the same layers.
+         const model = this.getModel(planned.modelPath);
+         const modelQueryMetadata = model?.getDeclaredQueryMetadata();
+         const sourceName = planned.sourceName ?? planned.runTargetSource;
+         const sourceQueryMetadata = sourceName
+            ? model
+                 ?.getDeclaredSourceQueryMetadata()
+                 .find((s) => s.sourceName === sourceName)?.queryMetadata
+            : undefined;
+         return {
+            ...planned,
+            ...(modelQueryMetadata ? { modelQueryMetadata } : {}),
+            ...(sourceQueryMetadata ? { sourceQueryMetadata } : {}),
+         };
+      });
+   }
+
+   /** Plan the extracts again in the background, while one is undecided. */
+   private replanUndecided(): void {
+      const binder = extractBinderOf(this.malloyConfig);
+      if (!binder || this.released) return;
+      if (!binder.planUndecided && !this.mz.plan.extractPlanFailed) return;
+      this.mz.plan.replanExtracts(
+         () => this.planExtractsOver(binder),
+         () => this.refreshExtractStatuses(),
+      );
+   }
+
+   /** Set once its connections are released: nothing plans it again. */
+   private released = false;
 
    /** `/status`'s extract states, made once the package binds extracts. */
    private extractStatusCache: ExtractStatusCache | undefined;
@@ -6268,6 +6311,7 @@ export class Package implements LoadGatedPackage {
     * package's and stay open.
     */
    public releaseConnections(): Promise<void> {
+      this.released = true;
       this.endInputCheckWait();
       this.mz.binding.dispose();
       return closeMalloyConfig(this.malloyConfig);
