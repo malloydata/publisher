@@ -254,7 +254,7 @@ import {
    readPreparedQuery,
    viewRunTarget,
 } from "../model/ir/prepared_query";
-import { modelDefOf } from "../model/ir/compiled_model";
+import { modelDefOf, modelDefOfModel } from "../model/ir/compiled_model";
 import {
    EXTRACT_DECLARATIONS_HEADER,
    boundExtractFiles,
@@ -5789,7 +5789,7 @@ export class ExtractBinder {
       try {
          const model = await this.ownTextModel(d, scan).getModel();
          const reads = new ColumnReads();
-         reads.addSource(modelDefOf(model), d.compileQueryName);
+         reads.addSource(modelDefOfModel(model), d.compileQueryName);
          return {
             inputs: [
                ...new Set(
