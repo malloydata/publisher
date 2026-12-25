@@ -28,7 +28,10 @@ import { inMetadataLane } from "../sessions/scope";
 import type { Connection } from "@malloydata/malloy";
 import type { OutputTypes } from "../inputs/capture";
 import type { ExtractDescribeColumn } from "../model/ir/extract_query_shape";
-import { connectionTypeOf } from "../connections/connection_type";
+import {
+   connectionConfigOf,
+   connectionTypeOf,
+} from "../connections/connection_type";
 import { sessionBrokerRefusal } from "../../errors";
 import { packageLoadDeadlineEpochMs } from "../sessions/package_load_deadline";
 import { markTurnedAway } from "./describe_turned_away";
@@ -158,10 +161,19 @@ export function describerRelayTable(): RelayTable {
 }
 
 /**
+ * Whether {@link describeOutputTypes} can describe a SELECT on a connection of
+ * configured `type` and Malloy `dialect`; it needs no open connection. Behind a
+ * `publisher` proxy it cannot, which describes only an extract.
+ */
+export const describesOutput = (
+   type: string | undefined,
+   dialect: string,
+): boolean => type !== "publisher" && Object.hasOwn(ORIGIN_DESCRIBERS, dialect);
+
+/**
  * The columns of `sql` as `connection`'s database types them, in its own
  * words, by the describe its extracts use, which runs nothing. `unsupported`:
- * the database has none, or it is behind a proxy, which describes only an
- * extract. `failed`: it did not answer this time.
+ * it has none ({@link describesOutput}). `failed`: it did not answer this time.
  */
 export async function describeOutputTypes(
    connection: Connection,
@@ -169,12 +181,10 @@ export async function describeOutputTypes(
    timeoutMs = DEFAULT_DESCRIBE_TIMEOUT_MS,
 ): Promise<OutputTypes> {
    const dialect = connection.dialectName;
-   if (
-      proxyConfigOf(connection) ||
-      !Object.hasOwn(ORIGIN_DESCRIBERS, dialect)
-   ) {
-      return { unsupported: true };
-   }
+   const config = connectionConfigOf(connection) as
+      | { type?: string }
+      | undefined;
+   if (!describesOutput(config?.type, dialect)) return { unsupported: true };
    try {
       const columns = await describeAtOrigin(
          ORIGIN_DESCRIBERS[dialect],

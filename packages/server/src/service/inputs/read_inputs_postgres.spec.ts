@@ -16,6 +16,7 @@ import { Client } from "pg";
 import { EnvironmentPooledPostgresConnection } from "../connections/connection";
 import { describeOutputTypes } from "../extracts/describe_extract";
 import { Capture } from "./capture";
+import type { InputContract } from "./contract";
 import { judge } from "./judge";
 import { nativeTypes, readInputs } from "./read_inputs";
 
@@ -37,9 +38,10 @@ describe.skipIf(!PG_URL)("a login that may not read Postgres's catalog", () => {
       admin = new Client({ connectionString: url.href });
       await admin.connect();
       await admin.query(`
-         CREATE TABLE orders (id INTEGER, paid NUMERIC(9,2));
+         CREATE TYPE mood AS ENUM ('good', 'bad');
+         CREATE TABLE orders (id INTEGER, paid NUMERIC(9,2), mood mood);
          CREATE TABLE hidden (id INTEGER);
-         INSERT INTO orders VALUES (1, 2.5);
+         INSERT INTO orders VALUES (1, 2.5, 'good');
          GRANT SELECT ON orders TO ${name};
          REVOKE SELECT ON pg_attribute FROM PUBLIC;`);
       login = new EnvironmentPooledPostgresConnection({
@@ -81,6 +83,22 @@ describe.skipIf(!PG_URL)("a login that may not read Postgres's catalog", () => {
       return captured.finish(model ? [model._modelDef] : [], types);
    }
 
+   /** How `input` stands after a check now, as the first under its login. */
+   async function verdictOf(input: InputContract) {
+      const reading = await readingOf("public.orders");
+      if (!("columns" in reading)) throw new Error(JSON.stringify(reading));
+      const seen = {
+         connectionIdentity: "a",
+         readerVersion: 1,
+         checkedAt: new Date(0),
+         columns: reading.columns,
+      };
+      const now = { identity: "a", dialect: "postgres", readerVersion: 1 };
+      return judge(input, seen, now);
+   }
+   const BY_MALLOY = { state: "bound", widened: [], malloyTypesOnly: true };
+   let byMalloy: InputContract;
+
    it("captures and checks the table by Malloy's types", async () => {
       expect(
          (
@@ -99,23 +117,17 @@ describe.skipIf(!PG_URL)("a login that may not read Postgres's catalog", () => {
       expect(inputs[0].columns).toEqual([
          { name: "id", type: "number", numberKind: "integer" },
          { name: "paid", type: "number", numberKind: "float" },
+         { name: "mood", type: "sql native" },
       ]);
+      byMalloy = inputs[0];
 
-      const state = async () => {
-         const reading = await readingOf("public.orders");
-         if (!("columns" in reading)) throw new Error(JSON.stringify(reading));
-         const seen = {
-            connectionIdentity: "a",
-            readerVersion: 1,
-            checkedAt: new Date(0),
-            columns: reading.columns,
-         };
-         const now = { identity: "a", dialect: "postgres", readerVersion: 1 };
-         return judge(inputs[0], seen, now).state;
-      };
-      expect(await state()).toBe("bound");
+      expect(await readingOf("public.orders")).toHaveProperty(
+         "catalogRefused",
+         expect.stringContaining("permission denied"),
+      );
+      expect(await verdictOf(byMalloy)).toEqual(BY_MALLOY as never);
       await admin.query("ALTER TABLE orders ALTER id TYPE TEXT");
-      expect(await state()).toBe("broken");
+      expect((await verdictOf(byMalloy)).state).toBe("broken");
       await admin.query(
          "ALTER TABLE orders ALTER id TYPE INTEGER USING id::int",
       );
@@ -141,7 +153,34 @@ describe.skipIf(!PG_URL)("a login that may not read Postgres's catalog", () => {
          columns: [
             { name: "id", nativeType: "integer" },
             { name: "paid", nativeType: "numeric(9,2)" },
+            { name: "mood", nativeType: "mood" },
          ],
+      });
+      // Nor is what was captured without them broken by them.
+      expect(await verdictOf(byMalloy)).toEqual({
+         state: "bound",
+         widened: [],
+      });
+   });
+
+   it("serves a contract with the database's types after its login lost the catalog", async () => {
+      const [native] = (await capture("public.orders")).inputs;
+      expect(native.columns.map((c) => c.nativeType)).toEqual([
+         "integer",
+         "numeric(9,2)",
+         "mood",
+      ]);
+      await admin.query(`REVOKE SELECT ON pg_attribute FROM ${name}`);
+      expect(await verdictOf(native)).toEqual(BY_MALLOY as never);
+      await admin.query("ALTER TABLE orders ALTER id TYPE TEXT");
+      expect(await verdictOf(native)).toMatchObject({
+         finding: {
+            columns: [{ name: "id", expected: "integer", found: "string" }],
+         },
+      });
+      await admin.query("ALTER TABLE orders DROP id");
+      expect(await verdictOf(native)).toMatchObject({
+         finding: { columns: [{ name: "id", expected: "integer" }] },
       });
    });
 });

@@ -259,14 +259,14 @@ describe("a type that Publisher cannot name", () => {
       );
       expect(failed).toBeUndefined();
       expect(JSON.stringify(model?._modelDef)).not.toContain("weird");
-      // With no describe, the text that the schema had is what is watched.
+      // With no describe, Malloy's types are what is watched.
       const { inputs } = await finish({
          output: async () => ({ unsupported: true }),
       });
-      expect(inputs[0].columns.map((c) => c.name)).toEqual(["l", "r"]);
-      for (const column of inputs[0].columns) {
-         expect(column.nativeText).toContain(TEXT);
-      }
+      expect(inputs[0].columns).toEqual([
+         { name: "l", type: "array" },
+         { name: "r", type: "record" },
+      ]);
    });
 });
 
@@ -399,9 +399,14 @@ describe("a capture that is not whole", () => {
       ).toEndWith(
          "grant the connection's login bigquery.tables.get (as roles/bigquery.dataViewer has) on t.",
       );
-      expect(await detailOf("duckdb", "permission denied for t")).toEndWith(
+      expect(await detailOf("postgres", "permission denied for t")).toEndWith(
          "grant the connection's login SELECT on t.",
       );
+      // A file has no such right, and its link no place here.
+      const file = "permission denied: https://h/f?X-Amz-Signature=SEAL";
+      const detail = await detailOf("duckdb", file);
+      expect(detail).toStartWith("permission denied");
+      expect(detail).not.toMatch(/grant|SEAL/);
       expect(await detailOf("duckdb", "timed out")).toBe("timed out");
    });
 

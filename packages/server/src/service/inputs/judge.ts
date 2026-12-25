@@ -73,8 +73,11 @@ type Finding =
    | { kind: "columns"; columns: BrokenColumn[] };
 
 type Verdict =
-   /** `widened`: columns whose type now holds more, and every value it held. */
-   | { state: "bound"; widened: string[] }
+   /**
+    * `widened`: columns whose type now holds more, and every value it held.
+    * `malloyTypesOnly`: the check could not read the database's own types.
+    */
+   | { state: "bound"; widened: string[]; malloyTypesOnly?: true }
    | { state: "waiting" }
    | { state: "broken"; finding: Finding };
 
@@ -103,57 +106,70 @@ export function judge(
    const diff = diffColumns(
       input.columns,
       seen.columns,
-      (want, got) => changeOf(want, got, now.dialect, input.handle),
+      (want, got) => changeOf(input, want, got, now.dialect),
       "unmatched",
    );
    const columns = diff.flatMap((d): BrokenColumn[] => {
-      if (d.kind === "widened" || d.kind === "unknown") return [];
+      if (d.kind === "widened") return [];
       const { name } = d.captured;
       // The table is there, and its own list of columns may lack these.
       if (d.kind === "gone" && isPseudoColumn(now.dialect, name)) return [];
-      const expected = typeText(d.captured);
-      return d.kind === "gone"
-         ? [{ name, expected }]
-         : [{ name, expected, found: typeText(d.observed) }];
+      if (d.kind === "gone") return [{ name, expected: typeText(d.captured) }];
+      // Both in the words of what was compared.
+      const inMalloy = d.observed.nativeType === undefined;
+      const expected = inMalloy ? malloyText(d.captured) : typeText(d.captured);
+      return [{ name, expected, found: typeText(d.observed) }];
    });
    if (columns.length > 0) return broken({ kind: "columns", columns });
-   return namesOf(diff, "unknown").length > 0
-      ? { state: "waiting" }
-      : { state: "bound", widened: namesOf(diff, "widened") };
+   return {
+      state: "bound",
+      widened: namesOf(diff, "widened"),
+      ...(seen.columns.some((c) => c.nativeType === undefined)
+         ? { malloyTypesOnly: true as const }
+         : {}),
+   };
 }
 
 const broken = (finding: Finding): Verdict => ({ state: "broken", finding });
 
 function typeText(column: ContractColumn | ObservedColumn): string {
    if (column.nativeType !== undefined) return column.nativeType;
-   const { nativeText, numberKind, type } = column as ContractColumn;
-   return nativeText ?? numberKind ?? type;
+   return (column as ContractColumn).nativeText ?? malloyText(column);
 }
 
+const malloyText = ({
+   numberKind,
+   type,
+}: Pick<ContractColumn, "type" | "numberKind">): string => numberKind ?? type;
+
 /**
- * How `found` differs from `want`; undefined when it does not, and
- * `unknown` where the contract has a native type and the observation none.
+ * How `found` differs from `want`, a column of `input`; undefined when it does
+ * not. By Malloy's types alone, a change inside a list or a record, or of a
+ * decimal's precision, is not seen.
  */
 function changeOf(
+   input: InputContract,
    want: ContractColumn,
    found: ObservedColumn,
    dialect: string,
-   handle: string,
-): "changed" | "widened" | "unknown" | undefined {
+): "changed" | "widened" | undefined {
    if (found.nativeType === undefined) {
-      return want.nativeType !== undefined || want.nativeText !== undefined
-         ? "unknown"
+      // Snowflake says no type inside a VARIANT, so Malloy takes one from
+      // sampled rows: another sample may give another.
+      return dialect === "snowflake" &&
+         !(PLAIN.has(want.type) && PLAIN.has(found.type))
+         ? undefined
          : malloyChange(want, found);
    }
    const text = found.nativeType;
    if (want.nativeText !== undefined) {
       // It is no type name, so nothing says that two texts mean one type. The
       // capture renamed it so.
-      return asDuckdb1Named(text, handle) === want.nativeText
+      return asDuckdb1Named(text, input.handle) === want.nativeText
          ? undefined
          : "changed";
    }
-   if (want.nativeType !== undefined) {
+   if (want.nativeType !== undefined && !isMalloysText(input, want)) {
       const relation = nativeRelation(want.nativeType, text, dialect);
       return relation === "changed" || relation === "widened"
          ? relation
@@ -173,6 +189,21 @@ function changeOf(
          : {}),
    });
 }
+
+/**
+ * Whether `want` of a `.sql()` text has as its native type only the text that
+ * Malloy keeps for a type it cannot name, as 0.30.x captured it. A describe
+ * may have other words for the same type.
+ */
+const isMalloysText = (
+   { kind, schema }: InputContract,
+   want: ContractColumn,
+): boolean =>
+   kind === "sql" &&
+   (
+      (schema ?? {}) as { fields?: { name?: string; rawType?: string }[] }
+   ).fields?.find(({ name }) => name === want.name)?.rawType ===
+      want.nativeType;
 
 function malloyChange(
    want: ContractColumn,

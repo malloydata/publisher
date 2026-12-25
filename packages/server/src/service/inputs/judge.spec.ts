@@ -169,33 +169,80 @@ describe("judge", () => {
       });
    });
 
-   it("compares Malloy's types with Malloy's, and waits where only the contract has native ones", () => {
+   it("compares Malloy's types where only those were read, and says so", () => {
       const read = (...columns: ObservedColumn[]): Observation => ({
          ...seen({}),
          columns,
       });
       const id = (numberKind: "integer" | "bigint" | "float") =>
          read({ name: "id", type: "number", numberKind });
-      const plain = inputOf({ ...ID, nativeType: undefined });
-      expect(judge(plain, id("integer"), NOW)).toEqual(BOUND);
-      expect(judge(plain, id("bigint"), NOW)).toEqual({
-         state: "bound",
-         widened: ["id"],
-      });
-      expect(judge(plain, id("float"), NOW)).toEqual({
-         state: "broken",
-         finding: {
-            kind: "columns",
-            columns: [{ name: "id", expected: "integer", found: "float" }],
-         },
-      });
-      expect(judge(inputOf(ID), id("integer"), NOW)).toEqual(WAITING);
-      const text = { ...ID, nativeType: undefined, nativeText: "ENUM('a')" };
-      expect(judge(inputOf(text), id("integer"), NOW)).toEqual(WAITING);
-      // A column that is not there is gone, whatever types were read.
+      const bound = { ...BOUND, malloyTypesOnly: true } as const;
+      for (const native of [
+         { nativeType: "INTEGER" },
+         { nativeType: undefined },
+         { nativeType: undefined, nativeText: "ENUM('a')" },
+      ]) {
+         const input = inputOf({ ...ID, ...native });
+         expect(judge(input, id("integer"), NOW)).toEqual(bound);
+         expect(judge(input, id("bigint"), NOW)).toEqual({
+            ...bound,
+            widened: ["id"],
+         });
+         expect(judge(input, id("float"), NOW)).toEqual({
+            state: "broken",
+            finding: {
+               kind: "columns",
+               columns: [{ name: "id", expected: "integer", found: "float" }],
+            },
+         });
+      }
+      // Of another login, it counts for nothing.
+      expect(
+         judge(inputOf(ID), id("integer"), { ...NOW, identity: "b" }),
+      ).toEqual(WAITING);
       expect(judge(inputOf(ID, DAY), id("integer"), NOW)).toMatchObject({
          finding: { columns: [{ name: "day", expected: "DATE" }] },
       });
+   });
+
+   it("takes no other sample of a Snowflake VARIANT for a change", () => {
+      const state = (want: string, type: string, dialect: string) =>
+         judge(
+            {
+               ...inputOf({ name: "v", type: want, nativeType: "VARIANT" }),
+               schema: { dialect },
+            },
+            { ...seen({}), columns: [{ name: "v", type }] },
+            { ...NOW, dialect },
+         ).state;
+      expect(state("record", "sql native", "snowflake")).toBe("bound");
+      expect(state("string", "date", "snowflake")).toBe("broken");
+      expect(state("record", "sql native", "duckdb")).toBe("broken");
+   });
+
+   it("does not compare Malloy's own word for a text's type with the database's", () => {
+      // As 0.30.x captured it: Malloy keeps no size.
+      const code = {
+         name: "code",
+         type: "sql native",
+         nativeType: "varbinary",
+      };
+      const input = (kind: "sql" | "table"): InputContract => ({
+         ...inputOf(code),
+         kind,
+         schema: {
+            dialect: "mysql",
+            fields: [
+               { name: "code", type: "sql native", rawType: "varbinary" },
+            ],
+         },
+      });
+      const state = (kind: "sql" | "table", type: string) =>
+         judge(input(kind), seen({ code: type }), { ...NOW, dialect: "mysql" })
+            .state;
+      expect(state("sql", "varbinary(16)")).toBe("bound");
+      expect(state("sql", "int")).toBe("broken");
+      expect(state("table", "blob")).toBe("broken");
    });
 
    it("lets a type that Malloy cannot name from its text pass there", () => {

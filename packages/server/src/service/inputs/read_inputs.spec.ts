@@ -7,7 +7,10 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { describeOutputTypes } from "../extracts/describe_extract";
+import {
+   describeOutputTypes,
+   describesOutput,
+} from "../extracts/describe_extract";
 import { upstreamTableKey } from "../materialization/domain/upstream_schemas";
 import { Capture, type NativeTypeReader } from "./capture";
 import { judge } from "./judge";
@@ -84,7 +87,8 @@ describe("readInputs", () => {
          });
          return (await readInputs(types, [ORDERS], 0))[0];
       };
-      expect(await read({ unread: "not_found" })).toEqual({ gone: true });
+      const gone = { gone: true, byCatalogOnly: true } as const;
+      expect(await read({ unread: "not_found" })).toEqual(gone);
       expect(await read({ columns: COLUMNS })).toEqual({ columns: COLUMNS });
       expect(await read({ unread: "timed_out" })).toEqual({
          notFinished: "timed_out",
@@ -127,10 +131,19 @@ describe("readInputs", () => {
             expect(await read({ unread }, schema)).toEqual(schema);
          }
       }
-      expect(await read({ unread: "not_found" }, columns)).toEqual(columns);
-      expect(await read({ unread: "not_found" }, late)).toEqual({ gone: true });
+      expect(await read({ unread: "not_found" }, columns)).toEqual({
+         ...columns,
+         notInCatalog: true,
+      });
+      expect(await read({ unread: "not_found" }, late)).toEqual({
+         gone: true,
+         byCatalogOnly: true,
+      });
       const refused = { ...failed("no"), refused: true } as Tables;
-      expect(await read(refused, columns)).toEqual(columns);
+      expect(await read(refused, columns)).toEqual({
+         ...columns,
+         catalogRefused: "no",
+      });
       expect(await read(refused, late)).toEqual(late);
       expect(await read(failed("no"), columns)).toEqual({ notFinished: "no" });
    });
@@ -276,17 +289,50 @@ describe("nativeTypes", () => {
       }
    });
 
-   it("reads no schema on Snowflake, where that can start a warehouse", async () => {
-      let read = 0;
+   it("reads a schema on Snowflake only for an input that may start a warehouse", async () => {
+      const read: string[] = [];
       const snowflake = {
          dialectName: "snowflake",
-         fetchTableSchema: async () => void read++,
+         uncachedSqlRead: () => {},
+         uncachedSchemaRead: async ({ table }: { table: string }) => {
+            read.push(table);
+            const fields = [{ name: "ID", type: "string" }];
+            return { schemas: { table: { fields } }, errors: {} };
+         },
       } as unknown as Connection;
-      const types = nativeTypes(async () => snowflake, describeOutputTypes);
+      const types = {
+         ...nativeTypes(async () => snowflake, describeOutputTypes),
+         tables: async (tables: Parameters<Reader["tables"]>[0]) =>
+            Object.fromEntries(
+               tables.map((t) => [
+                  upstreamTableKey(t),
+                  { unread: t.table === "gone" ? "not_found" : "ambiguous" },
+               ]),
+            ) as Awaited<ReturnType<Reader["tables"]>>,
+      };
+      const input = { ...ORDERS, connectionName: "sf" };
       expect(
-         await types.schema({ connectionName: "sf", table: "a.b.c" }),
-      ).toHaveProperty("notFinished");
-      expect(read).toBe(0);
+         await readInputs(
+            types,
+            [
+               { ...input, asked: "waited", mayWakeCompute: true },
+               { ...input, asked: "aged" },
+               { ...input, asked: "gone" },
+            ],
+            0,
+         ),
+      ).toEqual([
+         { columns: [{ name: "ID", type: "string" }] },
+         { notFinished: expect.stringContaining("can start a warehouse") },
+         { gone: true, byCatalogOnly: true },
+      ]);
+      expect(read).toEqual(["waited"]);
+   });
+
+   it("says without a connection whether its texts can be described", () => {
+      expect(describesOutput("postgres", "postgres")).toBe(true);
+      expect(describesOutput("publisher", "postgres")).toBe(false);
+      expect(describesOutput("other", "constructor")).toBe(false);
    });
 
    it("asks the catalog for a table where nothing can be described, and not for a file", async () => {

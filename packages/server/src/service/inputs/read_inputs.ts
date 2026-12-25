@@ -10,8 +10,8 @@
  * for as many tables as the dialect allows; a relation that no catalog lists
  * under its own name (a file DuckDB reads, a BigQuery wildcard) is described,
  * which runs nothing. Where no catalog lists a table and nothing can be
- * described (behind a proxy), or the login may not read the catalog, a check reads its schema as a compile does, and
- * has only Malloy's types.
+ * described (behind a proxy), or the login may not read the catalog, a check
+ * reads its schema as a compile does, and has only Malloy's types.
  *
  * {@link readInputs} then says of each input whether it was read, is gone, or
  * could not be read this time. "Gone" is the database's
@@ -35,11 +35,11 @@ import { inMetadataLane } from "../sessions/scope";
 import { within } from "../core/deadline";
 import { runBounded } from "../materialization/domain/bounded_pool";
 import {
-   capturedColumn,
+   malloyColumn,
    type NativeTypeReader,
    type OutputTypes,
 } from "./capture";
-import { defShape, takeUnnamedTypes } from "./schema_shape";
+import { defShape } from "./schema_shape";
 import { hasUncachedSchemaRead, uncachedReader } from "./uncached_schema_read";
 import type { ObservedColumn } from "./judge";
 
@@ -51,8 +51,12 @@ type DescribeOutput = (
 
 /** Reads what an input holds now, never an earlier reading. */
 interface InputReader extends NativeTypeReader {
-   /** A table's columns as Malloy types them, read as a compile reads them but past its cache. */
-   schema(table: UpstreamTable): Promise<Reading>;
+   /**
+    * A table's columns as Malloy types them, read as a compile reads them but
+    * past its cache. Where that can start a warehouse, it reads only when
+    * `mayWakeCompute`.
+    */
+   schema(table: UpstreamTable, mayWakeCompute: boolean): Promise<Reading>;
 }
 
 /** How long Malloy's read of one table's schema may take. */
@@ -114,7 +118,7 @@ export function nativeTypes(
    };
    return {
       output,
-      async schema({ connectionName, table }) {
+      async schema({ connectionName, table }, mayWakeCompute) {
          let opened: Connection;
          try {
             opened = await connection(connectionName);
@@ -122,9 +126,10 @@ export function nativeTypes(
             return { notFinished: redactSecrets(messageOf(error)) };
          }
          // Malloy samples rows there, which can start a warehouse.
-         if (opened.dialectName === "snowflake") {
+         if (opened.dialectName === "snowflake" && !mayWakeCompute) {
             return {
-               notFinished: "No check reads this table's schema on Snowflake.",
+               notFinished:
+                  "Snowflake's catalog gave no types for this table, and reading its schema can start a warehouse, so only a check that a query, a build or a request waits for reads it.",
             };
          }
          const reads = uncachedReader(opened);
@@ -194,20 +199,14 @@ export function nativeTypes(
    };
 }
 
-/** The columns of `schema`, in the words that a capture with no native types has for them. */
+/** The columns of `schema`, as a capture with no native types has them. */
 function malloyColumns(schema: unknown): ObservedColumn[] {
-   const { fields } = structuredClone(
-      defShape(schema, "table"),
-   ) as TableSourceDef;
+   const { fields } = defShape(schema, "table") as TableSourceDef;
    return fields.map((field): ObservedColumn => {
-      const texts = takeUnnamedTypes(field);
-      const column = capturedColumn(field, texts.join("; ") || undefined);
+      const column = malloyColumn(field);
       if (!column)
          throw new Error("A column of the schema has no name or type.");
-      const { name, type, numberKind } = column;
-      const nativeType = column.nativeType ?? column.nativeText;
-      if (nativeType !== undefined) return { name, nativeType };
-      return { name, type, ...(numberKind ? { numberKind } : {}) };
+      return column;
    });
 }
 
@@ -220,13 +219,29 @@ export interface InputName {
    connectionName: string;
    kind: "table" | "sql";
    asked: string;
+   /**
+    * Whether this read may start a warehouse: a query, a build or a request
+    * waits for it. A check that only age starts never may.
+    */
+   mayWakeCompute?: boolean;
 }
 
 /** What one read, or two, found of an input. */
 export type Reading =
-   | { columns: ObservedColumn[] }
+   | {
+        columns: ObservedColumn[];
+        /** Why its catalog gave none, where these are Malloy's: the database's own error, for the log. */
+        catalogRefused?: string;
+        /** Malloy read them, and the catalog says that there is no such table. */
+        notInCatalog?: true;
+     }
    /** The database says that it does not exist, as some say of one closed to this login. */
-   | { gone: true; detail?: string }
+   | {
+        gone: true;
+        detail?: string;
+        /** Only its catalog says so, and Malloy's own read gave no answer. */
+        byCatalogOnly?: true;
+     }
    /** Nothing is known of it this time; the next read may tell. */
    | { notFinished: string }
    /** A `.sql()` text whose database can describe none: never read again. */
@@ -275,7 +290,10 @@ async function readOnce(
    );
    const unlisted = readings.flatMap((r, i) => ("unlisted" in r ? [i] : []));
    const schemas = await runBounded(
-      unlisted.map((i) => () => types.schema(tableOf(inputs[i]))),
+      unlisted.map(
+         (i) => () =>
+            types.schema(tableOf(inputs[i]), inputs[i].mayWakeCompute === true),
+      ),
       SCHEMA_READS,
    );
    const out = readings as Reading[];
@@ -283,8 +301,14 @@ async function readOnce(
       const read = schemas[n];
       // A catalog that has no such table has said that it is gone, unless
       // Malloy reads it all the same.
-      const absent = (readings[i] as Unlisted).unlisted === "not_found";
-      out[i] = absent && !("columns" in read) ? { gone: true } : read;
+      const { unlisted: why, detail } = readings[i] as Unlisted;
+      if (why === "not_found" && "notFinished" in read) {
+         out[i] = { gone: true, byCatalogOnly: true };
+      } else if (why === "not_found" && "columns" in read) {
+         out[i] = { ...read, notInCatalog: true };
+      } else if (detail !== undefined && "columns" in read) {
+         out[i] = { ...read, catalogRefused: redactSecrets(detail) };
+      } else out[i] = read;
    });
    return out;
 }
@@ -292,6 +316,7 @@ async function readOnce(
 /** No catalog lists the table, or none that the login may read; reading it again says the same. */
 type Unlisted = {
    unlisted: "not_found" | "ambiguous" | "unparseable" | "refused";
+   detail?: string;
 };
 
 /** What one read of a table found. */
@@ -301,7 +326,9 @@ function tableReading(
    if (!read) return { notFinished: "not read" };
    if ("columns" in read) return { columns: read.columns };
    const { unread } = read;
-   if (read.refused) return { unlisted: "refused" };
+   if (read.refused) {
+      return { unlisted: "refused", detail: read.detail ?? unread };
+   }
    if (
       unread === "not_found" ||
       unread === "ambiguous" ||

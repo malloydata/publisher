@@ -24,6 +24,7 @@ import type {
    SQLSourceDef,
    TableSourceDef,
 } from "@malloydata/malloy";
+import { redactSecrets } from "../../redaction";
 import { isMaybeHidden } from "../../relation_errors";
 import { columnNamed } from "../materialization/domain/column_diff";
 import { isFailedRead } from "../materialization/domain/types";
@@ -87,7 +88,7 @@ interface MissingInput {
    /** The table's path as asked for, or the SQL text. */
    asked: string;
    reason: MissingReason;
-   /** What the database said; it may name what a caller may not see. */
+   /** What the database said, with no credential; it may name what a caller may not see. */
    detail?: string;
 }
 
@@ -100,19 +101,13 @@ interface CaptureResult {
    missing: MissingInput[];
 }
 
-interface StoredSchema {
-   schema: TableSourceDef | SQLSourceDef;
-   /** The type texts taken out of the schema, by column. */
-   unnamed: ReadonlyMap<string, string>;
-}
-
 /** One table or SQL text a compile asked for; no answer while it is being read. */
 interface Asked {
    connectionName: string;
    kind: "table" | "sql";
    asked: string;
    dialect: string;
-   answer?: StoredSchema | { refused: string };
+   answer?: { schema: TableSourceDef | SQLSourceDef } | { refused: string };
 }
 
 const AFTER_FINISH =
@@ -183,7 +178,7 @@ export class Capture {
    ): Promise<CaptureResult> {
       this.#finished = true;
       const missing: MissingInput[] = [];
-      const read: { from: Asked; stored: StoredSchema }[] = [];
+      const read: { from: Asked; schema: TableSourceDef | SQLSourceDef }[] = [];
       for (const from of this.#asked.values()) {
          const { answer } = from;
          if (!answer) missing.push(missingInput(from, "not_finished"));
@@ -197,9 +192,9 @@ export class Capture {
                     )
                   : missingInput(from, "sql_refused", answer.refused),
             );
-         } else read.push({ from, stored: answer });
+         } else read.push({ from, schema: answer.schema });
       }
-      const tables = read.flatMap(({ stored: { schema } }) =>
+      const tables = read.flatMap(({ schema }) =>
          schema.type === "table" ? [schema] : [],
       );
       const nativeTypes =
@@ -216,8 +211,7 @@ export class Capture {
       );
       const inputs: InputContract[] = [];
       await Promise.all(
-         read.map(async ({ from, stored }) => {
-            const { schema } = stored;
+         read.map(async ({ from, schema }) => {
             const native =
                schema.type === "table"
                   ? tableTypes(nativeTypes, schema)
@@ -227,7 +221,7 @@ export class Capture {
                return;
             }
             const input = inputOf(
-               stored,
+               schema,
                native.columns,
                schema.type === "table"
                   ? watched.get(inputKey(schema.connection, schema.tablePath))
@@ -249,16 +243,12 @@ export class Capture {
 function storedForm(
    schema: TableSourceDef | SQLSourceDef,
    kind: "table" | "sql_select",
-): StoredSchema | { refused: string } {
+): { schema: TableSourceDef | SQLSourceDef } | { refused: string } {
    const shaped = structuredClone(defShape(schema, kind)) as typeof schema;
-   const unnamed = new Map<string, string>();
-   for (const field of shaped.fields) {
-      const texts = takeUnnamedTypes(field);
-      if (texts.length > 0) unnamed.set(field.name, texts.join("; "));
-   }
+   for (const field of shaped.fields) takeUnnamedTypes(field);
    const why = schemaRefusal(shaped, kind);
    return why === undefined
-      ? { schema: shaped, unnamed }
+      ? { schema: shaped }
       : { refused: `Publisher cannot store this schema: ${why}.` };
 }
 
@@ -304,24 +294,38 @@ async function outputTypes(
 }
 
 /** `field` as a contract column of native type `type`, which may be no type name. */
-export function capturedColumn(
+function capturedColumn(
    field: Parameters<typeof contractColumnOf>[0],
    type: string | undefined,
 ): ContractColumn | undefined {
+   if (type === undefined) return malloyColumn(field);
    const column = contractColumnOf(field, type);
-   return column && type !== undefined && rawTypeRefusal(type) !== undefined
+   return column && rawTypeRefusal(type) !== undefined
       ? { ...column, nativeText: type }
       : column;
 }
 
-/** The input `stored` is, or undefined when `native` lacks a column that it watches. */
+/**
+ * `field` with Malloy's type alone. Malloy keeps a text for a type it cannot
+ * name, but in other words than the database's catalog (Postgres's enum is
+ * `USER-DEFINED`), so a later check would take it for a change.
+ */
+export function malloyColumn(
+   field: Parameters<typeof contractColumnOf>[0],
+): Pick<ContractColumn, "name" | "type" | "numberKind"> | undefined {
+   const column = contractColumnOf(field);
+   if (!column) return undefined;
+   const { name, type, numberKind } = column;
+   return { name, type, ...(numberKind ? { numberKind } : {}) };
+}
+
+/** The input that `schema` is, or undefined when `native` lacks a column that it watches. */
 function inputOf(
-   stored: StoredSchema,
+   schema: TableSourceDef | SQLSourceDef,
    native: NativeColumn[] | undefined,
    /** Undefined: every column. */
    watched: ReadonlySet<string> | undefined,
 ): InputContract | undefined {
-   const { schema, unnamed } = stored;
    const handle =
       schema.type === "table" ? schema.tablePath : `sql:${schema.name}`;
    const columns: ContractColumn[] = [];
@@ -336,8 +340,7 @@ function inputOf(
       ) {
          return undefined;
       }
-      const type = asDuckdb1Named(said, handle) ?? unnamed.get(field.name);
-      const column = capturedColumn(field, type);
+      const column = capturedColumn(field, asDuckdb1Named(said, handle));
       if (!column) return undefined;
       columns.push(column);
    }
@@ -356,7 +359,8 @@ function inputOf(
 
 /** `refused`, with the right to give where the database may have hidden the table from its login. */
 function withGrant(refused: string, { asked, dialect }: Asked): string {
-   if (!isMaybeHidden(refused)) return refused;
+   // DuckDB reads files, on which no such right is given.
+   if (dialect === "duckdb" || !isMaybeHidden(refused)) return refused;
    const right =
       dialect === "standardsql"
          ? "bigquery.tables.get (as roles/bigquery.dataViewer has)"
@@ -373,7 +377,7 @@ const missingInput = (
    kind,
    asked,
    reason,
-   ...(detail !== undefined ? { detail } : {}),
+   ...(detail !== undefined ? { detail: redactSecrets(detail) } : {}),
 });
 const missingKey = (m: MissingInput) =>
    readKey(m.connectionName, m.kind, m.asked);

@@ -152,12 +152,28 @@ function after(
    if (!("columns" in reading || "gone" in reading)) {
       return { ...last, ...attempt, unfinished: reading.notFinished };
    }
+   if (
+      "gone" in reading &&
+      reading.byCatalogOnly &&
+      last?.columns &&
+      !allNative(last.columns)
+   ) {
+      // The table was read though no catalog listed it, so that says nothing.
+      return {
+         ...last,
+         ...attempt,
+         unfinished:
+            "the database's catalog does not list the table, and its schema was not read",
+      };
+   }
    const columns = "columns" in reading ? sorted(reading.columns) : undefined;
    if (
       last?.columns &&
       columns &&
       allNative(last.columns) &&
-      !allNative(columns)
+      !allNative(columns) &&
+      // Of a table that the catalog no longer lists, what it said is past.
+      !("notInCatalog" in reading)
    ) {
       // It says less than what is kept, and would hide a change that only the
       // database's own types show.

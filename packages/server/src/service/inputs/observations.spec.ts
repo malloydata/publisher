@@ -156,6 +156,28 @@ describe("InputObservations", () => {
       expect(seen()).toMatchObject({ columns: malloy, changedAt: at(5) });
    });
 
+   it("does not lose to its catalog a table that no catalog listed", async () => {
+      const byCatalog: Reading = { gone: true, byCatalogOnly: true };
+      const malloy = [{ name: "id", type: "number" }];
+      await record(1, { columns: malloy });
+      await record(2, byCatalog);
+      expect(seen()).toMatchObject({
+         checkedAt: at(1),
+         lastAttempt: at(2),
+         columns: malloy,
+         unfinished: expect.any(String),
+      });
+      // One that its catalog did list, and no longer does, is as Malloy reads it.
+      await record(3, { columns: TWO });
+      await record(4, { columns: malloy, notInCatalog: true });
+      expect(seen()).toMatchObject({ checkedAt: at(4), columns: malloy });
+      // Or gone.
+      await record(5, { columns: ID });
+      await record(6, byCatalog);
+      expect(seen()?.checkedAt).toEqual(at(6));
+      expect(seen()?.columns).toBeUndefined();
+   });
+
    it("begins again under another identity or reader", async () => {
       for (const over of [{ value: "b" }, { readerVersion: 2 }]) {
          await record(1, { columns: ID });
