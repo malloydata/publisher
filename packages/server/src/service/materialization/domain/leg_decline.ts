@@ -115,6 +115,8 @@ const DECLINES = {
    query_stale: { reason: "STALE" },
    served_copy_time_zone: { reason: "TIME_ZONE" },
    served_copy_stale: { reason: "STALE" },
+   // The rollup's reason for the same rule.
+   served_copy_other_arguments: { reason: "GRAIN_TOO_COARSE" },
    // The same words as the serve verdict for a table the served copy does
    // not re-root; the `served-copy-not-served` warning says why.
    served_copy_not_served: { reason: "NOT_SERVED", code: "served_copy" },
