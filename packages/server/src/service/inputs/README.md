@@ -35,7 +35,7 @@ What it does not do:
 
 **Public files:** `binding_check.ts`, `check_file.ts`, `check_state.ts`,
 `contract.ts`, `contract_config.ts`, `duckdb_contract_types.ts`,
-`duckdb_release_reads.ts` and `uncached_schema_read.ts`.
+`duckdb_release_reads.ts`, `schema_reader.ts`, `schema_source.ts` and `uncached_schema_read.ts`.
 
 The other outside imports below are ratchet entries in
 `MODULE_PUBLIC_ALLOWLIST`.
@@ -81,6 +81,17 @@ The other outside imports below are ratchet entries in
   may type otherwise than the one the contract was captured on: held until a
   check reads them, and never built from while refused. Used by
   `package/package.ts`.
+- [`schema_source.ts`](./schema_source.ts): `SchemaSource`, what a compiler
+  is given: it answers schemas and cannot run SQL. Its maker says what a read
+  it does not hold gets (`OnMiss`): an error, or a read that is recorded.
+  Used by `package/load/run_binding_check.ts`. The other compiles still take
+  a package's connections; those over a contract name
+  `READ_LIVE_UNRECORDED`, which goes with the last of them.
+- [`schema_reader.ts`](./schema_reader.ts): the one way to ask a connection for
+  a schema, and `withSchemaReads` to answer for one. Used by `controller/`,
+  `connections/`, `extracts/`, `materialization/` and `package/load/`. The
+  drivers' own methods and catalog SQL are listed in
+  [`schema_read_sites.spec.ts`](./schema_read_sites.spec.ts).
 - [`uncached_schema_read.ts`](./uncached_schema_read.ts): used by
   `package/load/package_load_pool.ts`, `extracts/extract_binding.ts` and
   `materialization/run/live_upstream_types.ts`.

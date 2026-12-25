@@ -26,6 +26,7 @@
  *   query may be waiting on it, and its caller compiles inline instead.
  */
 import { trackBackgroundWork } from "../../core/background_work";
+import { readSqlSchema, readTableSchemas } from "../../inputs/schema_reader";
 import { errorCodeOf } from "../../../error_code";
 import {
    upstreamTableKey,
@@ -41,6 +42,7 @@ import type {
    LookupConnection,
    MalloyConfig,
    ModelDef,
+   SQLSchemaRequest,
    SQLSourceDef,
    TableSourceDef,
 } from "@malloydata/malloy";
@@ -2333,7 +2335,7 @@ export class PackageLoadPool {
                                 options,
                                 retryRequestedAt ?? ctx.refreshRequestedAt,
                              )
-                           : conn.fetchSchemaForTables(table, options),
+                           : readTableSchemas(conn, table, options),
                   ),
             ),
          );
@@ -2383,7 +2385,8 @@ export class PackageLoadPool {
             const asked = Object.entries(tables).filter(([, p]) =>
                wanted.has(p),
             );
-            const read = await conn.fetchSchemaForTables(
+            const read = await readTableSchemas(
+               conn,
                Object.fromEntries(asked),
                options,
             );
@@ -2459,9 +2462,7 @@ export class PackageLoadPool {
             reply(busySql(busyNow));
             return;
          }
-         const sentence = msg.sentence as Parameters<
-            InfoConnection["fetchSchemaForSQLStruct"]
-         >[0];
+         const sentence = msg.sentence as SQLSchemaRequest;
          const options = buildFetchOptions(msg.options);
          const requestedAt = ctx.refreshRequestedAt;
          const readSql = async (
@@ -2484,10 +2485,7 @@ export class PackageLoadPool {
                      new Map([
                         [
                            key,
-                           (await conn.fetchSchemaForSQLStruct(
-                              sentence,
-                              options,
-                           )) as {
+                           (await readSqlSchema(conn, sentence, options)) as {
                               structDef?: SQLSourceDef;
                               error?: string;
                            },
@@ -2498,7 +2496,7 @@ export class PackageLoadPool {
                   error: "No schema returned for the SQL",
                };
             } else {
-               result = await conn.fetchSchemaForSQLStruct(sentence, options);
+               result = await readSqlSchema(conn, sentence, options);
             }
             return result;
          };

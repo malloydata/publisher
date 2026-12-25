@@ -16,6 +16,10 @@ import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";
 import { TablePath } from "../../core/quoting";
 import {
+   readTableSchemas,
+   type TableSchemaReader,
+} from "../../inputs/schema_reader";
+import {
    capturedOfNative,
    storedColumnsOfOutput,
 } from "../stored_column_types";
@@ -33,7 +37,7 @@ type Column = { name: string; type: string };
  * again, or spells or derives the columns instead.
  */
 export async function capturedDatabaseSchema(args: {
-   connection: Pick<MalloyConnection, "fetchSchemaForTables">;
+   connection: TableSchemaReader;
    physicalTableName: string;
    dialect: string;
    sourceName: string;
@@ -43,7 +47,8 @@ export async function capturedDatabaseSchema(args: {
    // case-folding warehouse (Snowflake) keeps in its case is found.
    const tablePath = TablePath.renderManifest(key, args.dialect);
    try {
-      const read = await args.connection.fetchSchemaForTables(
+      const read = await readTableSchemas(
+         args.connection,
          { [key]: tablePath },
          { refreshTimestamp: Date.now() },
       );
@@ -91,7 +96,7 @@ export async function capturedDatabaseSchema(args: {
  */
 export async function builtTableSchema(args: {
    /** The table's connection; absent, nothing is read back. */
-   connection?: Pick<MalloyConnection, "fetchSchemaForTables">;
+   connection?: TableSchemaReader;
    physicalTableName: string;
    dialect: string;
    sourceName: string;
@@ -146,9 +151,7 @@ export async function carriedEntrySchemas(
    carried: Iterable<string>,
    connectionOf: (
       name: string | undefined,
-   ) =>
-      | Pick<MalloyConnection, "fetchSchemaForTables" | "dialectName">
-      | undefined,
+   ) => (TableSchemaReader & Pick<MalloyConnection, "dialectName">) | undefined,
 ): Promise<void> {
    for (const address of carried) {
       const entry = entries[address];

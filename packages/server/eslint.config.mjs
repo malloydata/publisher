@@ -1075,6 +1075,31 @@ const UNBOUNDED_RUN_SQL = [
    },
 ];
 
+// Only service/inputs/ asks a connection for a schema, and the drivers, which
+// are the ones that answer. src/service/inputs/schema_read_sites.spec.ts holds
+// the same line for a method named in a string, and lists each driver's use.
+const SCHEMA_READ_MESSAGE =
+   "Read a schema through src/service/inputs/schema_reader.ts (readTableSchemas, readSqlSchema, describeTable, describeSelect).";
+const SCHEMA_READ = [
+   {
+      selector:
+         "MemberExpression[property.name=/^(fetchSchemaForTables|fetchSchemaForSQLStruct|fetchTableSchema|fetchSelectSchema)$/]",
+      message: SCHEMA_READ_MESSAGE,
+   },
+   {
+      selector:
+         "ObjectPattern > Property[key.name=/^(fetchSchemaForTables|fetchSchemaForSQLStruct|fetchTableSchema|fetchSelectSchema)$/]",
+      message: SCHEMA_READ_MESSAGE,
+   },
+];
+const SCHEMA_READ_FILES = [
+   "src/service/inputs/**/*.ts",
+   "src/service/connections/connection.ts",
+   "src/service/connections/snowflake_connection.ts",
+   "src/service/connections/sqlserver_connection.ts",
+   "src/service/duckdb/duckdb_lockdown.ts",
+];
+
 export default [
    {
       ignores: [
@@ -1248,13 +1273,29 @@ export default [
       // UNBOUNDED_RUN_SQL; specs and test helpers are exempt. The same rule
       // refuses a hand-built file URL (HAND_BUILT_FILE_URL), and a
       // deprecation signalled outside the register
-      // (DEPRECATION_THROUGH_REGISTER).
+      // (DEPRECATION_THROUGH_REGISTER). So is a schema read outside
+      // service/inputs/ (SCHEMA_READ).
       files: ["src/**/*.ts"],
       ignores: [
          "src/**/*.spec.ts",
          "src/test_helpers/**",
          "src/service/package/load/test_fixtures/**",
       ],
+      rules: {
+         "no-restricted-syntax": [
+            "error",
+            ...UNBOUNDED_RUN_SQL,
+            ...HAND_BUILT_FILE_URL,
+            ...DEPRECATION_THROUGH_REGISTER,
+            ...SCHEMA_READ,
+         ],
+      },
+   },
+   {
+      // The files that may read a schema (SCHEMA_READ_FILES) keep the block
+      // above without SCHEMA_READ.
+      files: SCHEMA_READ_FILES,
+      ignores: ["src/**/*.spec.ts"],
       rules: {
          "no-restricted-syntax": [
             "error",

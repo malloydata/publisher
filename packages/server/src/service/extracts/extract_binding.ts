@@ -69,6 +69,11 @@ import {
    buildSQL,
    declaredBuild,
 } from "../governance/build_statement";
+import {
+   readSqlSchema,
+   readTableSchemas,
+   withSchemaReads,
+} from "../inputs/schema_reader";
 import { readSqlOn, readTablesOn } from "../inputs/uncached_schema_read";
 import { mkSourceID } from "../core/source_identity";
 import { runBounded } from "../materialization/domain/bounded_pool";
@@ -2001,11 +2006,12 @@ export class ExtractBoundConnection implements Connection {
                `CAST(NULL AS ${c.duckdbType}) AS ${quoteIdentifier(c.name, "duckdb")}`,
          )
          .join(", ");
-      const struct = await destination.fetchSchemaForSQLStruct(
+      const struct = await readSqlSchema(
+         destination,
          {
             connection: this.args.destination.name,
             selectStr: `SELECT ${select}`,
-         } as Parameters<Connection["fetchSchemaForSQLStruct"]>[0],
+         },
          {},
       );
       if (struct.error || !struct.structDef) {
@@ -3056,40 +3062,27 @@ function readsRecorded(
       (unreachableError(error) ? reads.unreachable : reads.incompatible).push(
          `${name}: ${failureTextOf(error)}`,
       );
-   const failed = (result: unknown) => {
-      for (const message of Object.values(
-         ((result ?? {}) as { errors?: Record<string, unknown> }).errors ?? {},
-      )) {
-         record(message);
+   const recorded = async <T>(read: Promise<T>): Promise<T> => {
+      let result: T;
+      try {
+         result = await read;
+      } catch (error) {
+         record(error);
+         throw error;
       }
-      const error = (result as { error?: unknown } | undefined)?.error;
+      const { errors, error } = (result ?? {}) as {
+         errors?: Record<string, unknown>;
+         error?: unknown;
+      };
+      for (const message of Object.values(errors ?? {})) record(message);
       if (error !== undefined) record(error);
       return result;
    };
-   return new Proxy(connection, {
-      get(target, prop) {
-         const value = Reflect.get(target, prop, target) as unknown;
-         if (typeof value !== "function") return value;
-         if (
-            prop === "fetchSchemaForTables" ||
-            prop === "fetchSchemaForSQLStruct"
-         ) {
-            return async (...args: unknown[]) => {
-               try {
-                  return failed(
-                     await (value as (...a: unknown[]) => unknown).apply(
-                        target,
-                        args,
-                     ),
-                  );
-               } catch (error) {
-                  record(error);
-                  throw error;
-               }
-            };
-         }
-         return (value as (...a: unknown[]) => unknown).bind(target);
-      },
+   return withSchemaReads(connection, {
+      tables: async (tables, options) =>
+         recorded(readTableSchemas(connection, tables, options)),
+      sql: async (sentence, options) =>
+         recorded(readSqlSchema(connection, sentence, options)),
    });
 }
 

@@ -19,12 +19,16 @@
  * Effects: catalog reads on the source's connections, never cached.
  */
 
-import type { FetchSchemaOptions, SQLSchemaRequest } from "@malloydata/malloy";
 import type { SourceColumnRead } from "../../address/source_column_reads";
 import {
    type UpstreamColumns,
    upstreamFold,
 } from "../../address/stored_address";
+import {
+   describesSql,
+   readSqlSchema,
+   type SqlSchemaReader,
+} from "../../inputs/schema_reader";
 import {
    hasUncachedSchemaRead,
    uncachedReader,
@@ -48,12 +52,7 @@ import { readUpstreamSchemas } from "./upstream_schema_read";
 import { describedNativeTypeReads } from "./warehouse_sql";
 
 /** A connection a live read runs on: its catalog and its `.sql()` describes. */
-type LiveConnection = UpstreamReadConnection & {
-   fetchSchemaForSQLStruct?(
-      sentence: SQLSchemaRequest,
-      options: FetchSchemaOptions,
-   ): Promise<{ structDef?: unknown; error?: string }>;
-};
+type LiveConnection = UpstreamReadConnection & Partial<SqlSchemaReader>;
 
 /**
  * The types `planned` reads, live now. Throws when one could not be read,
@@ -127,11 +126,11 @@ async function liveSqlOutput(
       const uncached = uncachedReader(conn);
       if (uncached) return uncached.sql(sentence);
       if (hasUncachedSchemaRead(conn)) return conn.uncachedSqlRead(sentence);
-      if (!conn.fetchSchemaForSQLStruct) {
+      if (!describesSql(conn)) {
          return { error: "the connection describes no SQL" };
       }
       // A fetch of its own: a refresh stamp newer than any entry it caches.
-      return conn.fetchSchemaForSQLStruct(sentence as SQLSchemaRequest, {
+      return readSqlSchema(conn, sentence, {
          refreshTimestamp: Date.now() + 1,
       });
    });

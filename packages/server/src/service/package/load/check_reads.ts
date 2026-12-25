@@ -8,7 +8,7 @@
  * (decided 2026-12-12).
  */
 
-import type { FetchSchemaOptions, InfoConnection } from "@malloydata/malloy";
+import type { FetchSchemaOptions, SQLSchemaRequest } from "@malloydata/malloy";
 import { databaseBusyMarker } from "../../../errors";
 import { logger } from "../../../logger";
 import { within } from "../../core/deadline";
@@ -21,6 +21,12 @@ import {
    type SqlRead,
 } from "../../inputs/binding_check";
 import type { InputContract } from "../../inputs/contract";
+import {
+   readSqlSchema,
+   readTableSchemas,
+   type SqlSchemaReader,
+   type TableSchemaReader,
+} from "../../inputs/schema_reader";
 import {
    hasUncachedSchemaRead,
    uncachedReader,
@@ -265,7 +271,8 @@ export async function diagnosticTableRead(
    // reads fresh through its own resolution (docs/inputs.md).
    if (hasUncachedSchemaRead(conn)) return conn.uncachedSchemaRead(tables);
    notCheckedFresh(conn);
-   return (conn as InfoConnection).fetchSchemaForTables(
+   return readTableSchemas(
+      conn as TableSchemaReader,
       tables,
       withoutRefresh(options),
    );
@@ -274,14 +281,15 @@ export async function diagnosticTableRead(
 /** {@link diagnosticTableRead} for an `.sql()` source's output. */
 export async function diagnosticSqlRead(
    conn: unknown,
-   sentence: Parameters<InfoConnection["fetchSchemaForSQLStruct"]>[0],
+   sentence: SQLSchemaRequest,
    options: FetchSchemaOptions = {},
 ): Promise<{ structDef?: unknown; error?: string }> {
    const uncached = uncachedReader(conn);
    if (uncached) return uncached.sql(sentence);
    if (hasUncachedSchemaRead(conn)) return conn.uncachedSqlRead(sentence);
    notCheckedFresh(conn);
-   return (conn as InfoConnection).fetchSchemaForSQLStruct(
+   return readSqlSchema(
+      conn as SqlSchemaReader,
       sentence,
       withoutRefresh(options),
    );

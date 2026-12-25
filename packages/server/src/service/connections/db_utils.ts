@@ -19,6 +19,7 @@ import {
    type SchemaField,
 } from "./introspection_helpers";
 import { sqlLiteralForType } from "./introspection_sql";
+import { readTableSchemas } from "../inputs/schema_reader";
 import { ApiConnection } from "../package/model";
 import { RECORD_COLUMN_TYPE } from "./record_column_type";
 import { inMetadataLane, withStatementDeadline } from "../sessions/scope";
@@ -261,7 +262,8 @@ async function withRecordMembers(
          }
          let error: unknown;
          try {
-            const read = await malloyConnection.fetchSchemaForTables(
+            const read = await readTableSchemas(
+               malloyConnection,
                { [resource]: resource },
                { refreshTimestamp },
             );
