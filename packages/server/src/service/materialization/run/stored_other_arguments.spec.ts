@@ -194,6 +194,12 @@ for (const shape of SHAPES) {
          const built = await build();
          expect(built.status).toBe("MANIFEST_FILE_READY");
          expect(await answers()).toEqual(live);
+         // The rollup over that read is refused alone, and its warning names it.
+         const rollup = (await env.getPackage(parsePackageName("pa"), false))
+            .getPackageMetadata()
+            .warnings?.find((w) => w.subject?.startsWith("unstored_b__rollup"));
+         expect(rollup?.code).toBe("rollup-not-built");
+         expect(rollup?.message).toContain("argument other than its default");
          // An extract's build has no live answer: no stored table answers one
          // that reads the parent with another argument.
          const pkg = await env.getPackage(parsePackageName("pa"), false);

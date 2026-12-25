@@ -373,6 +373,11 @@ through its leg, as a query would be answered. The extract is built from that an
   names the extracts that read it, and a run fails both. Until a run builds the extract its readers
   answer 409 `SOURCE_REFUSED` (`load-table-unbuilt`), never the origin's rows. Once the schema
   exists, the next run builds both, with no reload.
+- A stored table holds the rows of its source's default arguments. An extract that reads the source
+  with another argument (`sales(region is 'EU')`), itself, through an extension or in a join its query
+  uses, is refused alone the same way (`extract-upstream-refused`), and so is an extract built from
+  its copy: no copy of either is served, one built before included. Write it over what the source is
+  built from, with a `where:` for the rows it needs.
 - Which persisted views it reads is read from its compiled query: a view is read wherever the
   query reaches it, by a call, a nest, a join to it, a query-shaped source over it
   (`source: s is v -> by_id`), an extension it is called through, or another view built on it,

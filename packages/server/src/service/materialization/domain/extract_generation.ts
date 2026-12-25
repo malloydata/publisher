@@ -148,6 +148,18 @@ export interface PlannedExtract {
       unlocated?: boolean;
    }[];
    /**
+    * The sources its compiled query reads with an argument other than their
+    * default, by name and file, with those parameters, and the query-shaped
+    * sources each read is inside (model/ir/extract_view_reads.ts). A stored
+    * table holds the rows of the defaults. Never on the wire.
+    */
+   argumentReads?: {
+      modelPath: string;
+      source: string;
+      arguments: string[];
+      within: { modelPath: string; source: string }[];
+   }[];
+   /**
     * The package's stored tables its query reads (a `#(materialize)` or
     * `#@ persist` source, a `#(rollup)` rollup's base, a `#@ persist` view it
     * calls or query it reads): its build reads their tables, never its

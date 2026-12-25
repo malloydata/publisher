@@ -677,6 +677,8 @@ export interface QueryStages {
     * each with the arguments bound where it is read.
     */
    reads: { source: Record<string, unknown>; arguments: unknown[] }[];
+   /** The query-shaped sources this query is the one of, outermost first; none for the caller's. */
+   within: Record<string, unknown>[];
 }
 
 /**
@@ -700,17 +702,18 @@ export function queriesRun(
    const visit = (
       v: PreparedQueryView,
       gates: ReadonlySet<string> | undefined,
+      within: Obj[],
    ): void => {
       const relations: Obj[] = [];
       const reads: QueryStages["reads"] = [];
-      out.push({ view: v, relations, reads });
+      out.push({ view: v, relations, reads, within });
       const active = activeJoinPaths(v.pipeline);
       const reached = (path: readonly string[], name: string) =>
          active === undefined ||
          gates === undefined ||
          active.has(JSON.stringify(path)) ||
          gates.has(name);
-      const inner = (query: IrQueryLike): void => {
+      const inner = (query: IrQueryLike, of?: Obj): void => {
          if (seen.has(query)) return;
          seen.add(query);
          // `query` without the source it reads, whose zones are not its own.
@@ -725,11 +728,12 @@ export function queriesRun(
                modelDef: v.modelDef,
             },
             gates,
+            of ? [...within, of] : within,
          );
       };
       const relation = (struct: Obj, call?: unknown): void => {
          reads.push({ source: struct, arguments: [struct.arguments, call] });
-         if (struct.query) return inner(struct.query as IrQueryLike);
+         if (struct.query) return inner(struct.query as IrQueryLike, struct);
          relations.push(struct);
          // An `.sql()` source's embeds, a composite's members.
          for (const part of [
@@ -758,7 +762,7 @@ export function queriesRun(
       }
       for (const stage of objectsOf(v.pipeline)) joins(stage.extendSource, []);
    };
-   visit(view, gateNames);
+   visit(view, gateNames, []);
    return out;
 }
 

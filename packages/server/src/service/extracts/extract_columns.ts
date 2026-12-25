@@ -19,6 +19,7 @@
  */
 
 import type { FieldDef } from "@malloydata/malloy";
+import type { PreparedQueryView } from "../model/ir/prepared_query";
 import type { ExtractDeclaration } from "./extract_scan";
 import { quoteIdentifier } from "../core/quoting";
 import {
@@ -52,6 +53,8 @@ export interface CompiledExtractQuery {
     * name.
     */
    runTargetSource?: string;
+   /** The query as compiled, which tells the arguments it reads a source with. */
+   view?: PreparedQueryView;
 }
 
 /**
