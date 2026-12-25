@@ -367,6 +367,13 @@ through its leg, as a query would be answered. The extract is built from that an
 - When the build plan refused the stored table it reads (for a rollup base, every rollup of it),
   the extract alone is refused, `extract-upstream-refused`: its readers fail 409 `SOURCE_REFUSED` (its own `extract-*` finding)
   naming that upstream, and the package still loads.
+- A stored table holds the rows of its source's default arguments. An extract that reads the source
+  with another argument (`sales(region is 'EU')`), itself, through an extension or in a join its query
+  uses, is refused alone the same way (`extract-upstream-refused`). So is an extract built from its
+  copy, and one that passes an argument and does not compile (Malloy keeps no argument past a second
+  definition over the call). A parameter of the same name that a source over it declares with another
+  default counts as another argument. No copy of them is served, one built before included. Write it over what the source is
+  built from, with a `where:` for the rows it needs.
 - Which persisted views it reads is read from its compiled query: a view is read wherever the
   query reaches it, by a call, a nest, a join to it, a query-shaped source over it
   (`source: s is v -> by_id`), an extension it is called through, or another view built on it,

@@ -246,8 +246,12 @@ import {
    LOAD_DESCRIBE_CONCURRENCY,
    WHAT_IF_DESCRIBE_TIMEOUT_MS,
 } from "./describe_timeout";
-import { viewReadsOf } from "../model/ir/extract_view_reads";
-import { runTargetSourceOf } from "../model/ir/prepared_query";
+import { argumentReadsOf, viewReadsOf } from "../model/ir/extract_view_reads";
+import {
+   type PreparedQueryView,
+   readPreparedQuery,
+   viewRunTarget,
+} from "../model/ir/prepared_query";
 import { modelDefOf } from "../model/ir/compiled_model";
 import {
    EXTRACT_DECLARATIONS_HEADER,
@@ -3055,6 +3059,60 @@ function keptModel(
    return model;
 }
 
+const NAME = "([^\\s(),:`]+|`[^`]*`)";
+/** `s(name is …)`, a keyword in any case. */
+const PASSES = new RegExp(`\\(\\s*${NAME}\\s+is\\b`, "i");
+const DECLARES = new RegExp(`[(,]\\s*${NAME}\\s*::`, "g");
+
+/**
+ * Whether the text of an extract, or of a definition it reads, passes an
+ * argument (`s(cat is …)`), or two of them declare a parameter of one name,
+ * whose default a source under them may read (`t(cat::string is …) is s`).
+ */
+function passesAnArgument(d: ExtractDeclaration): boolean {
+   const texts = [...new Set([d.queryText, ...d.ancestors.map((a) => a.text)])];
+   const declared = texts.flatMap((text) => [
+      ...new Set(
+         [...text.matchAll(DECLARES)].map(([, name]) => name.replace(/`/g, "")),
+      ),
+   ]);
+   return (
+      new Set(declared).size < declared.length ||
+      texts.some((text) => PASSES.test(text))
+   );
+}
+
+/**
+ * The sources an extract's compiled query reads with an argument other than
+ * their default, by file.
+ */
+function argumentReadsIn(
+   d: ExtractDeclaration,
+   view: PreparedQueryView,
+): Pick<PlannedExtract, "argumentReads"> {
+   const reads = view.modelDef ? argumentReadsOf(view, view.modelDef) : [];
+   if (reads.length === 0) return {};
+   // Two files may each declare a source of the name.
+   const placed = (source: string) => {
+      const files = d.ancestors.filter((a) => a.name === source);
+      return (files.length > 0 ? files : [d]).map(({ modelPath }) => ({
+         source,
+         modelPath,
+      }));
+   };
+   return {
+      argumentReads: reads.flatMap((r) =>
+         placed(r.source).map((read) => ({
+            ...read,
+            arguments: r.arguments,
+            within: r.within
+               .map(placed)
+               .flatMap((at) => (at.length === 1 ? at : [])),
+         })),
+      ),
+   };
+}
+
 /**
  * A package's extract bindings: which targets it declares, read at each
  * compile, and the bound connection each set of targets compiles against.
@@ -5078,7 +5136,8 @@ export class ExtractBinder {
     * columns, the package's extracts it reads (a chained extract, whose SQL
     * names their addresses until a build renames them), and why it was
     * refused at load, when it was. An extract whose query does not compile
-    * on its own is left out: nothing could build it.
+    * on its own is left out, since nothing could build it, unless it may read
+    * a stored source with an argument (`argumentsUnread`).
     */
    async planExtracts(): Promise<PlannedExtract[]> {
       if (!translationScope.getStore()?.open) {
@@ -5149,11 +5208,13 @@ export class ExtractBinder {
          // it, so it is planned refused with that finding (F-58), and its
          // warning, summary row and verdict name it.
          const refusal = held ?? (compiled ? undefined : undescribed);
-         if (!compiled && !refusal) continue;
          const sql = compiled
             ? await this.buildSqlOf(d, scan).catch(() => undefined)
-            : "";
-         if (sql === undefined && !refusal) continue;
+            : undefined;
+         // Which arguments it reads its sources with is then not known.
+         const argumentsUnread =
+            !refusal && sql === undefined && passesAnArgument(d);
+         if (sql === undefined && !refusal && !argumentsUnread) continue;
          const lower = (sql ?? "").toLowerCase();
          const upstreams = all.filter(
             (u) =>
@@ -5210,6 +5271,8 @@ export class ExtractBinder {
                ? { queryExpression: queryExpressionOf(d) }
                : {}),
             ...(compiled ? await this.viewReadsOf(d, scan) : {}),
+            ...(compiled?.view ? argumentReadsIn(d, compiled.view) : {}),
+            ...(argumentsUnread ? { argumentsUnread } : {}),
             ...(d.incrementalBuild
                ? {
                     incremental: plannedIncremental(
@@ -5301,7 +5364,8 @@ export class ExtractBinder {
       );
       // The extract's build query: an author declaration, no caller.
       const prepared = await buildPrepared(declaredBuild(query));
-      const runTargetSource = await runTargetSourceOf(query);
+      const view = await readPreparedQuery(query);
+      const runTargetSource = viewRunTarget(view);
       const structDef = prepared.resultExplore.structDef as {
          fields: readonly FieldDef[];
          queryTimezone?: string;
@@ -5320,6 +5384,7 @@ export class ExtractBinder {
             ? { queryTimezone: structDef.queryTimezone }
             : {}),
          ...(runTargetSource ? { runTargetSource } : {}),
+         view,
       };
    }
 
@@ -5593,7 +5658,7 @@ function copyStage(
 function queryExpressionOf(
    d: Pick<ExtractDeclaration, "queryText">,
 ): string | undefined {
-   const named = /^(?:`(?:[^`]|``)*`|[^\s`]+)\s+is\s+/.exec(d.queryText);
+   const named = /^(?:`(?:[^`]|``)*`|[^\s`]+)\s+is\s+/i.exec(d.queryText);
    const expression = named ? d.queryText.slice(named[0].length).trim() : "";
    return expression.length > 0 ? expression : undefined;
 }

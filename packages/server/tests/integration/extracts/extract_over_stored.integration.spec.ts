@@ -529,6 +529,21 @@ query: e_zr_extract is by_day -> { group_by: id, order_day }
 source: e_zr is credible.table('e_zr') extend { measure: n is count() }
 `,
    },
+   // A stored source read at its default, and with another argument.
+   other_argument: {
+      text: `##! experimental { persistence parameters }
+#(materialize)
+source: one(which::number is 1) is pg.table('public.orders') extend { where: id = which }
+
+#(extract) into="credible.e_arg_default" freshness.window="1h"
+query: e_arg_default_extract is one(which is 1) -> { group_by: id }
+#(extract) into="credible.e_arg_other" freshness.window="1h"
+query: e_arg_other_extract is one(which is 2) -> { group_by: id }
+
+source: e_arg_default is credible.table('e_arg_default') extend { measure: n is count() }
+source: e_arg_other is credible.table('e_arg_other') extend { measure: n is count() }
+`,
+   },
    // No stored table answers: it groups finer than the rollup's grain.
    finer: {
       text: `${H}source: f is pg.table('public.orders') extend {
@@ -933,6 +948,31 @@ describe.skipIf(!url)("an extract over a stored source", () => {
       // The rest of the package serves.
       const live = await query("refused", "run: g -> { aggregate: total }");
       expect(live.status).toBe(200);
+   });
+
+   it("refuses, alone, an extract that reads a stored source with another argument than its default", async () => {
+      const p = await plan("other_argument");
+      const refused = Object.values(p.refusedSources ?? {}).filter(
+         (r) => r.extractFinding,
+      );
+      expect(refused.map((r) => r.extractFinding?.code)).toEqual([
+         "extract-upstream-refused",
+      ]);
+      await run("other_argument");
+      const answer = await query(
+         "other_argument",
+         "run: e_arg_other -> { aggregate: n }",
+      );
+      expect(answer.status).toBe(409);
+      expect(
+         String((answer as { body: Record<string, unknown> }).body.message),
+      ).toContain("with an argument other than its default (which)");
+      expect(
+         await query(
+            "other_argument",
+            "run: e_arg_default -> { group_by: id }",
+         ),
+      ).toEqual({ status: 200, rows: [{ id: 1 }] as never[] });
    });
 
    it("refuses an extract over a view whose build source collides with another's", async () => {
