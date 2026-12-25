@@ -113,6 +113,8 @@ export function rawTypeRefusal(raw: unknown): string | undefined {
       return "a raw type is empty or too long";
    }
    if (!/^[A-Za-z_"]/.test(raw)) return "a raw type does not start with a word";
+   // DuckDB's union column, as Malloy names it: the whole text is that word.
+   if (raw.toUpperCase() === "UNION") return undefined;
    const close: Record<string, string> = { "(": ")", "<": ">", "[": "]" };
    const stack: string[] = [];
    let i = 0;
@@ -164,10 +166,11 @@ export function rawTypeRefusal(raw: unknown): string | undefined {
       }
       if (c === "'") {
          // A parameter's literal (ClickHouse's `DateTime64(3, 'UTC')`):
-         // only inside parameters, with no quote, backslash or control
-         // character in it.
+         // only inside parameters, or as the name after COLLATE (Snowflake,
+         // BigQuery), with no quote, backslash or control character in it.
          const end = raw.indexOf("'", i + 1);
-         if (stack.length === 0 || end < 0) {
+         const collation = /\bCOLLATE +$/i.test(raw.slice(0, i));
+         if ((stack.length === 0 && !collation) || end < 0) {
             return "a raw type holds a literal outside its parameters";
          }
          // eslint-disable-next-line no-control-regex
@@ -357,6 +360,28 @@ export function columnShape(field: unknown): unknown {
       }
    }
    return out;
+}
+
+/**
+ * Takes out of `field` (a column, a member or an element type, changed in
+ * place) each type text that does not read as a type name, and returns it:
+ * Malloy then has the column as one whose type it cannot name.
+ */
+export function takeUnnamedTypes(field: unknown): string[] {
+   if (!isRecord(field)) return [];
+   const taken: string[] = [];
+   if (
+      field.rawType !== undefined &&
+      rawTypeRefusal(field.rawType) !== undefined
+   ) {
+      taken.push(String(field.rawType));
+      delete field.rawType;
+   }
+   taken.push(...takeUnnamedTypes(field.elementTypeDef));
+   if (Array.isArray(field.fields)) {
+      taken.push(...field.fields.flatMap(takeUnnamedTypes));
+   }
+   return taken;
 }
 
 /** `schema` with only the keys a stored `kind` def keeps (a capture's). */

@@ -5,8 +5,19 @@
 // element), and a contract is the host's to keep: each must read as a type
 // name, or the contract is refused (docs/inputs.md, decided 2026-12-12).
 import { describe, expect, it } from "bun:test";
-import { rawTypeRefusal } from "./schema_shape";
+import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { getDialect } from "@malloydata/malloy";
+import {
+   REAL,
+   REFUSED_BY_MALLOY,
+   REFUSED_HERE,
+} from "../../test_helpers/native_type_examples";
+import { NATIVE_TYPE_DIALECTS } from "../core/native_type_names";
+import { acceptBundledExperimentalDialects } from "../model/experimental_dialects";
+import { rawTypeRefusal, takeUnnamedTypes } from "./schema_shape";
 import { buildContract, decodeContract } from "./contract";
+
+acceptBundledExperimentalDialects();
 
 describe("a native type in a contract", () => {
    it.each([
@@ -31,6 +42,9 @@ describe("a native type in a contract", () => {
       "STRUCT(u UNION(a INTEGER, b VARCHAR))",
       // Postgres's enum, composite and range columns, as Malloy reports them.
       "USER-DEFINED",
+      // Its union column, as Malloy reports it.
+      "UNION",
+      "VARCHAR(16) COLLATE 'de'",
    ])("reads %p as a type name", (t) => {
       expect(rawTypeRefusal(t)).toBeUndefined();
    });
@@ -42,6 +56,10 @@ describe("a native type in a contract", () => {
       "USER--DEFINED",
       "INT) UNION (SELECT 1",
       "INT UNION",
+      "UNION INT",
+      "VARCHAR COLLATE 'de' 'x",
+      "VARCHAR COLLATE 'de''x'",
+      "VARCHAR 'de'",
       "UNION(SELECT 1)",
       "VARCHAR(1)/* x */",
       "INT, BIGINT",
@@ -56,6 +74,48 @@ describe("a native type in a contract", () => {
       "x".repeat(513),
    ])("refuses %p", (t) => {
       expect(rawTypeRefusal(t)).toBeDefined();
+   });
+
+   it("reads every type name that a database documents, as Malloy has the column too", () => {
+      const unread = NATIVE_TYPE_DIALECTS.flatMap((name) =>
+         [
+            ...REAL[name],
+            ...(REFUSED_BY_MALLOY[name] ?? []),
+            ...((REFUSED_HERE as Record<string, string[]>)[name] ?? []),
+         ].flatMap((type) => {
+            const column = { ...getDialect(name).sqlTypeToMalloyType(type) };
+            return rawTypeRefusal(type) || takeUnnamedTypes(column).length > 0
+               ? [[name, type]]
+               : [];
+         }),
+      );
+      expect(unread).toEqual([]);
+   });
+
+   it("reads the type of every DuckDB column as its connection gives it", async () => {
+      const types = [
+         ...REAL.duckdb,
+         ...REFUSED_BY_MALLOY.duckdb!,
+         "union(a int, b varchar)[]",
+         "struct(u union(a int))",
+         "map(varchar, union(a int))",
+      ];
+      const connection = new DuckDBConnection("duckdb", ":memory:");
+      try {
+         const columns = types.map((type, i) => `c${i} ${type}`);
+         await connection.runSQL(
+            `CREATE TABLE every_type (${columns.join(", ")})`,
+         );
+         const { schemas } = await connection.fetchSchemaForTables(
+            { every_type: "every_type" },
+            {},
+         );
+         const { fields } = schemas.every_type;
+         expect(fields).toHaveLength(types.length);
+         expect(fields.flatMap(takeUnnamedTypes)).toEqual([]);
+      } finally {
+         await connection.close();
+      }
    });
 
    const contractWith = (column: Record<string, unknown>) => ({
