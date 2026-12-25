@@ -16,8 +16,7 @@ run. [CONTRIBUTING.md](../CONTRIBUTING.md) covers contributions from outside the
 stated in one of these files, and the others link to it.
 
 A minor's release branch is `release/<major>.<minor>`, such as `release/0.29` for 0.29.0. Ledger
-branches write a version without its dots: 0.29.0's ledger is on `release-state/0290`. (The retired
-merge train's branches, such as `train/0280`, did too.)
+branches write a version without its dots: 0.29.0's ledger is on `release-state/0290`.
 
 At a glance:
 
@@ -375,6 +374,12 @@ release (section 3).
    `gh workflow run release-gates.yml --ref release/<minor>` and
    `gh workflow run hammer-nightly.yml --ref release/<minor>` (the hammer's scenario suite; the
    gates' upgrade check runs only its upgrade scenario).
+8. **Load test early, on what ships** (from 0.31.0). The first full load test of a minor runs when
+   half of its plan's PR rows have merged, not at the end, so there is time to fix what it finds.
+   Every load test runs on the release image, or at least on that image's exact runtime version,
+   never on whatever runtime the machine has. A result names the image, the runtime and its version,
+   the number of runs and the machine's state (its cores and memory, and what else was running). A
+   result without all four does not count. The plan has the first run as a step (part 16).
 
 **Migration numbers are assigned at merge.** Authors keep writing the next number they see, so two
 PRs can both add `0034`. The merging agent runs `node scripts/release/renumber-migrations.mjs` after
@@ -420,6 +425,13 @@ previous release read what this one writes? When it cannot, the change is staged
 remove, across releases; the release plan states its rollback floor (the oldest release that can
 still run on the data); and the PR says so ([REVIEW.md](../REVIEW.md), item 5). The upgrade gate
 also starts the previous release again on the data the new one wrote ([Roll out](#roll-out)).
+
+**Comparing engine versions** (from 0.31.0). Before a PR with a major upgrade of an engine (DuckDB,
+Malloy or Bun) merges, a few thousand generated queries run on the old version and on the new one,
+and their answers are compared. They cover every file format Publisher reads, and the paths that
+store data as well as the live ones. Every difference is fixed, or listed in the upgrade guide,
+before the merge. The PR says how many queries ran, how to run them again, and what became of each
+difference. The plan says which upgrades count as major and which PR row each one is (part 8).
 
 ### Annotation and API changes
 
@@ -567,7 +579,7 @@ describes, never on a release branch.
 | Branch   | Full Linux CI, Playwright, the security scans, path-filtered suites     | Pushes to a release branch, coalesced: every merge covered, never cancelled | about 135 Linux minutes                              |
 | Dry run  | The landing report against `main`, advisory; no suite and no gate       | Each push to a release branch                                               | a few Linux minutes                                  |
 | Heavy    | Windows and macOS, the upgrade test, the hammer                         | After a risky PR merges, and at release (by hand)                           | about 150 Windows and macOS minutes, plus the hammer |
-| Consumer | The consumer's load test and plan-diff against the release branch       | At the last heavy run before release                                        | about 20 minutes on a dev box                        |
+| Consumer | The consumer's load test and plan-diff against the release branch       | The load test first halfway (step 8); both at the last heavy run            | about 20 minutes on a dev box                        |
 | Release  | The release gates on the branch's tip, reused on `main` for the landing | At release                                                                  | the gates' own run                                   |
 
 `build.yml`, `app-playwright.yml` and the scans run nothing for a PR into `release/**`, and run on
@@ -806,13 +818,20 @@ your own lines.
 Unchanged: independent review, changesets deciding the version, the release gates and the
 `hold-release` label, and patch releases merging one PR at a time.
 
-### The retired merge train
+### Heavy test jobs
 
-Until 0.28.0 a minor was built on a merge train: `train/<minor>`, `train.mjs`
-(`build`, `add`, `replay`, `bisect`, `drop`, `checkpoint`), and a maintainer-run replay of the
-squashes onto `main`. It is retired for every minor from 0.29.0. The code and the `train/**` CI
-trigger stay until 0.28's train branch is gone; [RELEASING.md](../RELEASING.md#minor-releases-the-merge-train)
-keeps its reference for that branch only.
+From 0.31.0, every heavy test job has an owner, a time limit and a priority, listed in part 8 of the
+plan (in the ledger, for a patch). A heavy job is a load test, an engine comparison, a run of the
+heavy tier, or a full suite run on a shared machine. The owner reads the result and stops the job
+at its time limit. When two jobs want the same machine or runners, the higher priority goes first:
+
+1. the final checks of a release;
+2. fixes in review;
+3. work for later releases.
+
+Start a job on a shared machine through
+[`scripts/dev/spec-slot.sh`](../scripts/dev/spec-slot.sh). It stops what the job leaves behind, and
+its header says how.
 
 ## 3. Release
 
