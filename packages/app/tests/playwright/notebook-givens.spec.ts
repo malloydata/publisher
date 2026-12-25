@@ -28,7 +28,7 @@ const FIXTURE_NOTEBOOK = "test_givens_notebook.malloy";
 
 const MODEL_SOURCE = `##! experimental.givens
 
-#(description="Product category to spotlight")
+#(doc) Product category to spotlight
 given: target_code :: string is 'Jeans'
 given: cutoff :: date is @2024-01-01
 given: include_x :: boolean is true

@@ -18,6 +18,7 @@ import {
    type DomainServer,
    settlesWithin,
 } from "../../test_helpers/domain_harness";
+import { inputChecksSettled } from "../../test_helpers/input_checks";
 import { PackageRegistry } from "./package_node";
 import { environmentKeyOf, packageKeyOf } from "../core/registry_keys";
 
@@ -214,6 +215,8 @@ describe("an environment's package nodes", () => {
       await server.settle();
       const node = org.packageNode("anchor")!;
       await org.closeAllConnections();
+      // A check of the version's inputs still running keeps it until it ends.
+      await inputChecksSettled(org, "anchor", "1.0.0");
       expect(node.life).toBe("dead");
       expect(org.packageNode("anchor")).toBeUndefined();
    });

@@ -144,7 +144,11 @@ import {
    PENDING_PLACEMENTS_DIR,
    VersionStore,
 } from "../versions/version_store";
-import { syncDirectory, writeFileDurably } from "../core/durable_file";
+import {
+   makeDirectoryDurably,
+   syncDirectory,
+   writeFileDurably,
+} from "../core/durable_file";
 import {
    keptTablesResolverFor,
    runStoreBindingResolverFor,
@@ -425,6 +429,18 @@ function namedSettingsOf(list: ApiConnection[]) {
       type: entry.type as string,
       config: entry as Record<string, unknown>,
    }));
+}
+
+/** The lists `change` carries, as the store takes them. */
+function storedListsOf(change: EnvironmentUpdate) {
+   return {
+      ...(change.connections
+         ? { connections: namedSettingsOf(change.connections) }
+         : {}),
+      ...(change.storageDestinations
+         ? { storageDestinations: namedSettingsOf(change.storageDestinations) }
+         : {}),
+   };
 }
 
 /**
@@ -2950,7 +2966,9 @@ export class EnvironmentStore
             ...extractErrorDataFromError(listsFailed),
          },
       );
-      if (syncPath === "request") throw error;
+      if (syncPath === "request") {
+         throw listsFailed instanceof BadRequestError ? listsFailed : error;
+      }
    }
 
    /**
@@ -3149,7 +3167,18 @@ export class EnvironmentStore
       );
 
       if (!existingPackage) {
-         await purgeAlone();
+         // No row, but its first publish may have failed and be listed.
+         await this.deleteRowsWithPurge(
+            "package",
+            { environmentName, packageName },
+            purge,
+            (within) =>
+               repository.deleteFailedFirstPublish(
+                  dbEnvironment.id,
+                  packageName,
+                  within,
+               ),
+         );
          return [];
       }
       // The package's row and retrieval's rows for it go in one commit: a
@@ -3308,7 +3337,9 @@ export class EnvironmentStore
       }
 
       const uploadDocsPath = path.join(this.serverRootPath, PUBLISHER_DATA_DIR);
-      await fs.promises.mkdir(uploadDocsPath, { recursive: true });
+      // On disk in the server root: with a catalog on Postgres, a power loss
+      // would otherwise keep the rows and could lose the whole folder.
+      await makeDirectoryDurably(uploadDocsPath);
    }
 
    public async listEnvironments(
@@ -3898,7 +3929,9 @@ export class EnvironmentStore
          if (existing) {
             return this.withStoredSyncs(
                environmentName,
-               await existing.previewUpdate(environment),
+               await existing.previewUpdate(environment, (change) =>
+                  this.refuseStoredChange(environmentName, change),
+               ),
             );
          }
          assertNoCaseVariantEnvironment(environmentName, [
@@ -3908,7 +3941,7 @@ export class EnvironmentStore
          const packages = await this.packagesToCreate(environment);
          return this.withStoredSyncs(
             environmentName,
-            Environment.previewCreate(
+            await Environment.previewCreate(
                environmentName,
                safeJoinUnderRoot(
                   this.serverRootPath,
@@ -3917,6 +3950,7 @@ export class EnvironmentStore
                ),
                environment.connections || [],
                environment.storageDestinations || [],
+               (change) => this.refuseStoredChange(environmentName, change),
                // The write stores a readme only for an environment created with no packages.
                packages ? "" : environment.readme || "",
             ),
@@ -4196,7 +4230,10 @@ export class EnvironmentStore
 
       environment?.packages?.forEach((_package) => {
          if (_package.name) {
-            newEnvironment.registerConfiguredPackage(_package.name);
+            newEnvironment.registerConfiguredPackage(
+               _package.name,
+               _package.location ?? undefined,
+            );
          }
       });
 
@@ -4324,9 +4361,24 @@ export class EnvironmentStore
          }
          return this.withStoredSyncs(
             environmentName,
-            await existing.previewUpdate(environment),
+            await existing.previewUpdate(environment, (change) =>
+               this.refuseStoredChange(environmentName, change),
+            ),
          );
       });
+   }
+
+   /** What the store would refuse of `change` to the environment `environmentName`, whether or not it has a row; writes nothing. */
+   private async refuseStoredChange(
+      environmentName: string,
+      change: EnvironmentUpdate,
+   ): Promise<void> {
+      const repository = this.storageManager.getRepository();
+      const row = await repository.getEnvironmentByName(environmentName);
+      await repository.refuseEnvironmentChange(
+         row?.id ?? null,
+         storedListsOf(change),
+      );
    }
 
    /** `environment` with its name's stored syncs, in their public view. */
@@ -4442,7 +4494,8 @@ export class EnvironmentStore
     * One environment request's change, written in one transaction, with the
     * request's syncs when `syncs` is its plan. A failure changes nothing, in the
     * database or (the caller has not applied it yet) in memory, and answers a
-    * ConnectionSaveError the caller can retry.
+    * ConnectionSaveError the caller can retry, or the store's own 400 for a
+    * request it refuses.
     */
    private async persistEnvironmentUpdate(
       environmentName: string,
@@ -4457,19 +4510,13 @@ export class EnvironmentStore
                ...(change.readme !== undefined
                   ? { description: change.readme }
                   : {}),
-               ...(change.connections
-                  ? { connections: namedSettingsOf(change.connections) }
-                  : {}),
-               ...(change.storageDestinations
-                  ? {
-                       storageDestinations: namedSettingsOf(
-                          change.storageDestinations,
-                       ),
-                    }
-                  : {}),
+               ...storedListsOf(change),
                ...(syncs ? { syncs: syncs.decide } : {}),
             });
       } catch (error) {
+         // The store refused what the request sent (a secret no key opens): a
+         // retry sends the same again.
+         if (error instanceof BadRequestError) throw error;
          connectionSaveFailureCounter().add(1, { path: "request" });
          logger.error(
             `Environment "${environmentName}" was not updated: its change could not be saved`,
@@ -5476,7 +5523,9 @@ function versionContractStoreOf(
    return repository.getVersionContract &&
       repository.putCapturedVersionContract &&
       repository.setVersionContractLocation &&
-      repository.deleteVersionContract
+      repository.deleteVersionContract &&
+      repository.getVersionInputChecks &&
+      repository.putVersionInputChecks
       ? (repository as VersionContractStore)
       : undefined;
 }
@@ -5586,7 +5635,7 @@ async function refuseCaseVariantStorePackages(
  * Warn, code `store_environment_name_case_variant`, for each pair of
  * environments the store holds whose names differ only in letter case (rows
  * an earlier release wrote from a config pair). Both still restore and serve
- * in 0.29.0; 0.30.0 adds a remedy and refuses the boot.
+ * until 0.31.0 refuses the boot. A remedy ships before that.
  */
 async function warnOnCaseVariantStoreEnvironments(
    repository: ResourceRepository,
@@ -5596,7 +5645,7 @@ async function warnOnCaseVariantStoreEnvironments(
       const variant = caseVariantOf(row.name, seen);
       if (variant !== undefined) {
          logger.warn(
-            `The store holds two environments whose names differ only in letter case, ${variant} and ${row.name}. Both are served, but on a case-insensitive file system they share one directory. Remove or rename one in publisher.config.json and start once with --init, which resets the store, to clear the pair; 0.30.0 refuses to start with it.`,
+            `The store holds two environments whose names differ only in letter case, ${variant} and ${row.name}. Both are served, but on a case-insensitive file system they share one directory. Remove or rename one in publisher.config.json and start once with --init, which resets the store, to clear the pair; 0.31.0 refuses to start with it.`,
             {
                code: "store_environment_name_case_variant",
                environments: [variant, row.name],

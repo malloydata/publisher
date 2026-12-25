@@ -20,8 +20,8 @@
  * with backoff, within one read's timeout, unless Publisher refused its
  * statement as a bad request (`isRefusedRead`), which a retry would only
  * repeat. A read that still fails keeps the
- * table's last reading, so a transient failure never moves an address; with
- * none, the table reads what failed (`connection_failed`, `timed_out`,
+ * table's last reading, marked as standing in for it (`standIn`), so a
+ * transient failure never moves an address; with none, the table reads what failed (`connection_failed`, `timed_out`,
  * `catalog_query_failed`, `not_read`), and the plan refuses each source that
  * reads it (`upstream_unread`) rather than address it, until a read
  * succeeds. A table the dialect gives no catalog to read reads `unparseable`,
@@ -273,7 +273,11 @@ export async function readUpstreamSchemas(
                   remembered,
                );
             }
-            out[key] = keep ? remembered : (last ?? remembered);
+            out[key] = keep
+               ? remembered
+               : sameColumns(last, remembered)
+                 ? last
+                 : standIn(last);
          } else if (!isFailedRead(remembered.unread)) {
             // What the catalog holds (a table gone, `not_found`): answered
             // as itself, never the table's last columns, refresh or not.
@@ -281,7 +285,7 @@ export async function readUpstreamSchemas(
          } else {
             // A failed read: the last reading stands in, as for a read,
             // a refreshing one included.
-            out[key] = keepLast && last ? last : remembered;
+            out[key] = keepLast && last ? standIn(last) : remembered;
          }
          continue;
       }
@@ -367,14 +371,29 @@ export async function readUpstreamSchemas(
             code,
             packageName: args.packageName,
          });
-         if (last) reading = last;
-         else {
+         if (last) {
+            reading = standIn(last);
+            // Until a read succeeds, whoever is answered it is told so.
+            readings.set(t.cached, reading);
+         } else {
             if (detail !== undefined) reading = { ...reading, detail };
             if (brokerRefused) reading = { ...reading, brokerRefused };
          }
       }
       into[t.key] = reading;
    }
+}
+
+/** Whether two readings of a table hold the same columns and types. */
+function sameColumns(a: ColumnsReading, b: ColumnsReading): boolean {
+   const text = ({ columns }: ColumnsReading) =>
+      JSON.stringify(columns.map((c) => [c.name, c.nativeType]));
+   return text(a) === text(b);
+}
+
+/** `last` in place of a newer read ({@link UpstreamSchemaReading}'s `standIn`). */
+function standIn(last: ColumnsReading): ColumnsReading {
+   return { ...last, standIn: true };
 }
 
 /**

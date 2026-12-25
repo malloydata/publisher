@@ -65,7 +65,7 @@ on:
         type: boolean
         default: false
       version:
-        description: "release only: the Publisher version to release, such as 0.19.1, in place of the computed one (repo admins only)"
+        description: "release only: the Publisher version to release, such as 0.19.1, in place of the computed one (repo admins only). An older line's next patch, with commit, when an entry in docs/process-decisions/older-lines/ allows it"
         type: string
         required: false
       commit:
@@ -532,6 +532,8 @@ jobs:
       tags: ${{ steps.plan.outputs.tags }}
       digest: ${{ steps.plan.outputs.digest }}
       draft_id: ${{ steps.plan.outputs.draft_id }}
+      older_line: ${{ steps.plan.outputs.older_line }}
+      head: ${{ steps.plan.outputs.head }}
     steps:
       - name: Release App token
         id: app
@@ -617,7 +619,8 @@ jobs:
             set -- "$@" --version "$VERSION" --actor "$who"
           fi
           # The commit to release, chosen in place of the newest marked one.
-          # The script refuses one that is off main's line or lacks its marks.
+          # The script refuses one that is off main's line or lacks its marks,
+          # but for an older line's that main holds an entry for (older-line.mjs).
           if [ -n "$COMMIT" ]; then
             if ! [[ "$COMMIT" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
               echo "::error title=Release::commit is not a git sha"
@@ -758,7 +761,8 @@ jobs:
       current_version: ${{ needs.plan.outputs.publisher_version }}
       ref: ${{ needs.plan.outputs.sha }}
       stage_tag: stage-${{ needs.plan.outputs.publisher_version }}
-      update_description: true
+      # The page describes the current line, so an older line's leaves it.
+      update_description: ${{ needs.plan.outputs.older_line != 'true' }}
 
   stage-draft:
     name: Stage the draft release
@@ -895,7 +899,8 @@ jobs:
             --computed "$COMPUTED" staged-npm/*.tgz
 
       # A resumed release's tags must already carry its record, on the commit
-      # the plan resumes, on main. Tags are created one at a time, so a run can
+      # the plan resumes, on the branch it releases from (main, but for an older
+      # line's). Tags are created one at a time, so a run can
       # stop partway: any tag the record lists that does not exist yet is
       # created now, from the record alone.
       - name: The resumed release's record
@@ -904,9 +909,10 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           TAG: ${{ needs.plan.outputs.primary }}
           SHA: ${{ needs.plan.outputs.sha }}
+          HEAD_REF: ${{ needs.plan.outputs.head }}
         run: |
           set -euo pipefail
-          node scripts/release/record.mjs verify --tag "$TAG" --head origin/main
+          node scripts/release/record.mjs verify --tag "$TAG" --head "$HEAD_REF"
           if [ "$(git rev-list -n 1 "refs/tags/$TAG")" != "$SHA" ]; then
             echo "::error title=Release record::$TAG does not name $SHA"
             exit 1
@@ -986,6 +992,7 @@ jobs:
         env:
           VERSION: ${{ needs.plan.outputs.publisher_version }}
           DIGEST: ${{ needs.stage-docker.outputs.digest || needs.plan.outputs.digest }}
+          OLDER_LINE: ${{ needs.plan.outputs.older_line }}
         run: |
           set -euo pipefail
           if [ -z "$DIGEST" ]; then
@@ -996,7 +1003,7 @@ jobs:
           eval "$(node scripts/release/forward.mjs --version "$VERSION")"
           tags=("$VERSION")
           [ "$line" = true ] && tags+=("${VERSION%.*}")
-          [ "$latest" = true ] && tags+=(latest)
+          [ "$latest" = true ] && [ "$OLDER_LINE" != true ] && tags+=(latest)
           scripts/release/tag-image.sh "$DOCKER_IMAGE" "$DIGEST" "${tags[@]}"
 
   github-release:
@@ -1110,7 +1117,8 @@ jobs:
           path: release-plan
       # Each finished step marks the commit. A release tagged but not finished
       # marks `publisher/release` failed, with this run's link; the next release
-      # run finishes it from its draft.
+      # run finishes it from its draft. An older line's is finished only by the
+      # dispatch that started it (older-line.mjs).
       - name: Mark the commit
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
@@ -1120,6 +1128,7 @@ jobs:
           NPM: ${{ needs.publish-npm.result }}
           DOCKER: ${{ needs.publish-docker.result }}
           GITHUB_RELEASE: ${{ needs.github-release.result }}
+          OLDER_LINE: ${{ needs.plan.outputs.older_line }}
           RELEASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ needs.plan.outputs.primary }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
@@ -1137,8 +1146,12 @@ jobs:
           if [ "$GITHUB_RELEASE" = success ]; then
             mark --context publisher/release --state success --description "$TAG" --url "$RELEASE_URL"
           else
+            finishes="the next release run finishes it"
+            if [ "$OLDER_LINE" = true ]; then
+              finishes="the same dispatch (version and commit) finishes it"
+            fi
             mark --context publisher/release --state failure \
-              --description "$TAG is tagged but not finished; the next release run finishes it" --url "$RUN_URL"
+              --description "$TAG is tagged but not finished; $finishes" --url "$RUN_URL"
           fi
 
   # Gives up on a release that was tagged but cannot be finished, and of which

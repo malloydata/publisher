@@ -99,6 +99,8 @@ interface PlanRecord {
    rollupsKeepingGates: ReadonlySet<string>;
    refusedRollups: Record<string, RefusedRollup>;
    refusalNotices: RefusalNotices;
+   /** See PackagePlan.neverLiveUnknown. */
+   neverLiveUnknown: ReadonlySet<string>;
    compilerKeys: Record<string, string>;
    annotationFindings: PackageAnnotationFinding[];
    /**
@@ -149,6 +151,7 @@ const EMPTY_RECORD: PlanRecord = {
    rollupsKeepingGates: new Set(),
    refusedRollups: {},
    refusalNotices: {},
+   neverLiveUnknown: new Set(),
    compilerKeys: {},
    annotationFindings: [],
    databaseSourceEligibility: undefined,
@@ -382,6 +385,10 @@ export class PlanLifecycle {
    get refusalNotices(): RefusalNotices {
       return this.serving().refusalNotices;
    }
+   /** See PackagePlan.neverLiveUnknown. */
+   get neverLiveUnknown(): ReadonlySet<string> {
+      return this.serving().neverLiveUnknown;
+   }
    /** See PackagePlan.compilerKeys. */
    get compilerKeys(): Record<string, string> {
       return this.serving().compilerKeys;
@@ -566,7 +573,15 @@ export class PlanLifecycle {
          // the one for a plan that could not be derived: a DuckDB INTERNAL or
          // FATAL error's text can quote a value or a server path, so it is
          // recorded as fixed words.
-         this.lastFailure = withheldFatalMessage(err) ?? errMessage(err);
+         const message = withheldFatalMessage(err) ?? errMessage(err);
+         const modelPath = (
+            workerPlan && !workerPlan.ok ? workerPlan.diagnostics : found
+         ).find((d) => d.code === "plan_failed_on_model")?.fields.modelPath;
+         this.lastFailure =
+            typeof modelPath === "string" &&
+            !message.startsWith(`${modelPath}: `)
+               ? `${modelPath}: ${message}`
+               : message;
          recordBuildPlanComputeFailed();
          logger.warn("Failed to compute build plan", {
             packageName: this.owner.packageName(),
@@ -586,6 +601,7 @@ export class PlanLifecycle {
          rollupsKeepingGates: new Set(outcome.rollupsKeepingGates),
          refusedRollups: outcome.refusedRollups,
          refusalNotices: outcome.refusalNotices,
+         neverLiveUnknown: new Set(outcome.neverLiveUnknown),
          compilerKeys: outcome.compilerKeys,
          annotationFindings: outcome.annotationFindings,
          databaseSourceEligibility: outcome.databaseSourceEligibility,

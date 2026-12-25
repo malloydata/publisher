@@ -12,17 +12,24 @@ import { logger } from "../../logger";
 import type { Row } from "./rows";
 
 const COLUMNS =
-   "materialization_id, source_entity_id, environment_id, kind, address, generation, physical_name, staging_name, phase, statement_handles, entry, delta_range, owes, updated_at";
+   "materialization_id, source_entity_id, environment_id, kind, address, generation, physical_name, staging_name, phase, statement_handles, entry, delta_range, owes, updated_at, started_at";
 
 /**
- * The `materialization_targets` table (migration 0032): one row per table a
- * run builds, keyed by the run, the source entity and the table, each phase written
- * before the warehouse step it guards. A run's rows go with its record
+ * The `materialization_targets` table (migration 0032, and
+ * `materialization_target_started_at`): one row per table a run builds, keyed
+ * by the run, the source entity and the table, each phase written before the
+ * warehouse step it guards. A run's rows go with its record
  * (MaterializationRepository and the package and version deletes prune what
- * no record names).
+ * no record names). `updated_at` also moves on each renewal of the run's
+ * lease while the target is in flight (MaterializationRepository.renewLease);
+ * `started_at` is written on the first `building` and never again.
  */
 export class MaterializationTargetRepository {
-   constructor(private readonly db: CatalogDriver) {}
+   constructor(
+      private readonly db: CatalogDriver,
+      // Epoch millis: the run lease's clock, so a spec decides the time.
+      private readonly now: () => number = () => Date.now(),
+   ) {}
 
    /**
     * Write one target's row. A write naming `kind` and `address` inserts
@@ -32,7 +39,7 @@ export class MaterializationTargetRepository {
     * for a target the run never planned). A field left out keeps its value.
     */
    async write(write: MaterializationTargetWrite): Promise<void> {
-      await writeTarget(this.db, write);
+      await writeTarget(this.db, write, this.now());
    }
 
    /** Several targets' rows, in one transaction: all of them or none. */
@@ -41,7 +48,8 @@ export class MaterializationTargetRepository {
    ): Promise<void> {
       if (writes.length === 0) return;
       await this.db.transaction(async (tx) => {
-         for (const write of writes) await writeTarget(tx, write);
+         const now = this.now();
+         for (const write of writes) await writeTarget(tx, write, now);
       });
    }
 
@@ -102,7 +110,7 @@ export class MaterializationTargetRepository {
            WHERE materialization_id = ? AND source_entity_id = ? AND physical_name = ?`,
          [
             JSON.stringify(handles),
-            new Date().toISOString(),
+            new Date(this.now()).toISOString(),
             key.materializationId,
             key.sourceEntityId,
             key.physicalTableName,
@@ -122,12 +130,17 @@ export class MaterializationTargetRepository {
    }
 }
 
-/** {@link MaterializationTargetRepository.write}, on `db` or a transaction. */
+/**
+ * {@link MaterializationTargetRepository.write}, on `db` or a transaction, at
+ * `nowMs`. A write of `building` sets `started_at` when the row has none.
+ */
 async function writeTarget(
    db: CatalogQueries,
    write: MaterializationTargetWrite,
+   nowMs: number,
 ): Promise<void> {
-   const now = new Date().toISOString();
+   const now = new Date(nowMs).toISOString();
+   const startedAt = write.phase === "building" ? now : null;
    const json = (value: object | null | undefined) =>
       value === undefined || value === null ? null : JSON.stringify(value);
    const nullable = [
@@ -142,7 +155,7 @@ async function writeTarget(
    if (write.kind !== undefined && write.address !== undefined) {
       await db.run(
          `INSERT INTO materialization_targets (${COLUMNS})
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT (materialization_id, source_entity_id, physical_name) DO UPDATE SET
              kind = excluded.kind,
              address = excluded.address,
@@ -153,7 +166,8 @@ async function writeTarget(
              entry = coalesce(excluded.entry, materialization_targets.entry),
              delta_range = coalesce(excluded.delta_range, materialization_targets.delta_range),
              owes = coalesce(excluded.owes, materialization_targets.owes),
-             updated_at = excluded.updated_at`,
+             updated_at = excluded.updated_at,
+             started_at = coalesce(materialization_targets.started_at, excluded.started_at)`,
          [
             write.materializationId,
             write.sourceEntityId,
@@ -169,6 +183,7 @@ async function writeTarget(
             nullable[4],
             nullable[5],
             now,
+            startedAt,
          ],
       );
       return;
@@ -182,13 +197,15 @@ async function writeTarget(
           entry = coalesce(?, entry),
           delta_range = coalesce(?, delta_range),
           owes = coalesce(?, owes),
-          updated_at = ?
+          updated_at = ?,
+          started_at = coalesce(started_at, ?)
         WHERE materialization_id = ? AND source_entity_id = ? AND physical_name = ?
         RETURNING source_entity_id`,
       [
          write.phase,
          ...nullable,
          now,
+         startedAt,
          write.materializationId,
          write.sourceEntityId,
          write.physicalTableName,
@@ -247,6 +264,8 @@ function mapRow(row: Row): MaterializationTarget {
       ),
       owes: parsed<string[]>(row.owes, "owes", id),
       updatedAt: new Date(row.updated_at as string),
+      startedAt:
+         row.started_at != null ? new Date(row.started_at as string) : null,
    };
 }
 

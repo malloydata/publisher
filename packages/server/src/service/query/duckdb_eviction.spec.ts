@@ -41,6 +41,7 @@ import {
    kill,
    killBySibling,
    onNativeConnect,
+   strandInstance,
 } from "../../test_helpers/duckdb_fatal_fake";
 import { holdDownConnection } from "../../test_helpers/held_down_connection";
 import { rawSQL } from "../../test_helpers/ducklake_fake";
@@ -690,7 +691,9 @@ describe("an environment's DuckDB connection whose instance died", () => {
          envPath,
          async (current) => {
             wrapper = current;
-            await rawSQL(current, "ATTACH ':memory:' AS x");
+            // Its own setup ends first: until it does, no sibling gets past its own.
+            await rawSQL(current, "SELECT 1");
+            await strandInstance(activeDBOf(current));
             // The step's own statement is in flight when another statement kills the instance, and fails with a killer's text afterwards.
             handleOf(current).run = async () => {
                entered();
@@ -748,7 +751,9 @@ describe("an environment's DuckDB connection whose instance died", () => {
          envPath,
          async (current) => {
             wrapper = current;
-            await rawSQL(current, "ATTACH ':memory:' AS x");
+            // Its own setup ends first: until it does, no sibling gets past its own.
+            await rawSQL(current, "SELECT 1");
+            await strandInstance(activeDBOf(current));
             handleOf(current).run = async () => {
                entered();
                await held;
@@ -814,8 +819,8 @@ describe("an environment's DuckDB connection whose instance died", () => {
       const env = environment();
       const abandonedBefore = abandonedDuckDBInstanceCount();
       const setup = interceptSessionSetup(envPath, async (wrapper) => {
-         // An attached catalog makes the dying instance one DuckDB never frees.
-         await rawSQL(wrapper, "ATTACH ':memory:' AS x");
+         // A probe left in an unknown state makes the dying instance one Publisher never frees.
+         await strandInstance(activeDBOf(wrapper));
          invalidateInstanceOf(handleOf(wrapper));
          handleOf(wrapper).run = () =>
             Promise.reject(new Error(INTERNAL_ERROR));
@@ -1348,8 +1353,8 @@ describe("an environment's DuckDB connection whose instance died", () => {
       const dead = activeDBOf(first);
       const handle = handleOf(first);
       const run = handle.run.bind(handle);
-      // An instance that attached a catalog is abandoned when it dies, with no transaction open.
-      await rawSQL(first, "ATTACH ':memory:' AS x");
+      // An instance a probe left in an unknown state is abandoned when it dies.
+      await strandInstance(activeDBOf(first));
       await kill(first);
       try {
          expect(await deadInstanceClosed(dead)).toBe("abandoned");
@@ -1379,7 +1384,7 @@ describe("an environment's DuckDB connection whose instance died", () => {
       const dead = activeDBOf(first);
       const handle = handleOf(first);
       const run = handle.run.bind(handle);
-      await rawSQL(first, "ATTACH ':memory:' AS x");
+      await strandInstance(activeDBOf(first));
       await kill(first);
       try {
          expect(await deadInstanceClosed(dead)).toBe("abandoned");

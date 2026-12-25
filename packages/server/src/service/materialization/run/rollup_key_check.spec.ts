@@ -663,6 +663,7 @@ function declaring(
       servedCopyProblems: () => [],
       gateLoadWarnings: () => [],
       physicalTableReads: () => [],
+      duckDBOldSqlUses: () => ({ placed: [], literals: [], compiled: [] }),
       storedColumnTypeMismatches: () => [],
       getModelDef: () => ({ contents }),
    };

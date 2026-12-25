@@ -6,7 +6,7 @@
 // and a destination whose locked instance lost its catalog must reopen on the
 // next lookup. Before the fix, an overlapping lookup's refused storage secret
 // detached the catalog from the locked instance, and every later read failed
-// with `Catalog "credible" does not exist` until the process restarted.
+// with a missing-catalog binder error until the process restarted.
 //
 // Opt-in: set PUBLISHER_TEST_POSTGRES_URL to a Postgres the test may create
 // and drop schemas in.
@@ -214,7 +214,7 @@ describe.skipIf(!PG_URL)(
             );
             expect(read).toBeInstanceOf(DuckLakeCatalogUnavailableError);
             expect(String((read as Error).cause)).toContain(
-               'Catalog "credible" does not exist',
+               'does not exist because schema "credible',
             );
 
             // No restart: the next lookup reopens onto a fresh instance and

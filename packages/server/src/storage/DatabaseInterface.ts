@@ -9,6 +9,11 @@ import type { CatalogQueries } from "./catalog_driver";
 import type { RevisionedWrite } from "./revision";
 import type { ConnectionRecord } from "./records/connection";
 import type { EnvironmentRecord } from "./records/environment";
+import type {
+   LastCompile,
+   PackageListRecord,
+   ReadOutcome,
+} from "./records/last_compile";
 import type { PackageRecord } from "./records/package";
 import type { StorageDestination } from "./records/storage_destination";
 import type { SyncInput, SyncRecord } from "./records/sync";
@@ -22,6 +27,11 @@ import type {
 // callers.
 export type { ConnectionRecord } from "./records/connection";
 export type { EnvironmentRecord } from "./records/environment";
+export type {
+   LastCompile,
+   PackageListRecord,
+   ReadOutcome,
+} from "./records/last_compile";
 export type { PackageRecord } from "./records/package";
 export type { StorageDestination } from "./records/storage_destination";
 export type { SyncInput, SyncRecord } from "./records/sync";
@@ -58,6 +68,14 @@ export interface CapturedVersionContract {
    contract: string;
 }
 
+/** What a version's last binding check found, as `version_input_checks` keeps it. */
+export interface StoredVersionInputChecks {
+   /** The content the check was of. */
+   contentHash: string | null;
+   /** JSON (service/inputs/check_state.ts). */
+   checkState: string;
+}
+
 /** The version contract store; a repository without one keeps none. */
 export interface VersionContractStore {
    getVersionContract(
@@ -86,6 +104,18 @@ export interface VersionContractStore {
       environmentId: string,
       packageName: string,
       versionId: string,
+   ): Promise<void>;
+   getVersionInputChecks(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+   ): Promise<StoredVersionInputChecks | null>;
+   /** Kept only while the version is registered with `contentHash`. */
+   putVersionInputChecks(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+      checks: StoredVersionInputChecks,
    ): Promise<void>;
 }
 
@@ -127,11 +157,57 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
       environmentId: string,
       change: EnvironmentChange,
    ): Promise<void>;
+   /** Refuse what `applyEnvironmentChange` would refuse of the lists `change` carries, and write nothing. A null `environmentId` is an environment with no row. */
+   refuseEnvironmentChange(
+      environmentId: string | null,
+      change: Pick<EnvironmentChange, "connections" | "storageDestinations">,
+   ): Promise<void>;
    /**
     * A row for the package if it has none, and nothing otherwise: it never
     * writes over a row, a versioned package's included.
     */
    ensurePackage(environmentId: string, name: string): Promise<void>;
+
+   // Package lists (PackageListRepository)
+   /** What every package list answers: each package's row and its latest version's. */
+   listPackageEntries(environmentId: string): Promise<PackageListRecord[]>;
+   /** Record how a version's compile ended, for the content it compiled. */
+   recordVersionCompile(
+      environmentId: string,
+      packageName: string,
+      version: { versionId: string; contentHash: string },
+      compile: LastCompile | ReadOutcome,
+   ): Promise<void>;
+   /**
+    * Record how a compile of a package with no version ended, holding its
+    * lock. A success creates its row if it has none; a failure of a package
+    * with no row is kept as a failed first publish.
+    */
+   recordPackageCompile(
+      environmentId: string,
+      packageName: string,
+      compile: LastCompile | (ReadOutcome & { result: "unread" }),
+      facts?: { location?: string; description?: string },
+   ): Promise<void>;
+   /**
+    * Record that a package's first publish failed, on the row it has or as a
+    * failed first publish; nothing when it has versions.
+    */
+   recordFailedFirstPublish(
+      environmentId: string,
+      packageName: string,
+      compile: (LastCompile | ReadOutcome) & { result: "failed" | "unread" },
+      location: string | null,
+   ): Promise<void>;
+   /**
+    * Forget a failed first publish of a package with no row. `within` runs on
+    * the same transaction, after the delete.
+    */
+   deleteFailedFirstPublish(
+      environmentId: string,
+      packageName: string,
+      within?: (tx: CatalogQueries) => Promise<void>,
+   ): Promise<void>;
 
    // Packages
    listPackages(environmentId: string): Promise<PackageRecord[]>;
@@ -205,7 +281,9 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
     * `capturedContract`, when given, is the contract the publish's load
     * captured, for the version's content, written in the same transaction:
     * a version never serves with no baseline, which its next load would
-    * capture from the warehouse as it is then.
+    * capture from the warehouse as it is then. The version's `lastCompile`
+    * is written with its row, and a failed first publish of the package is
+    * forgotten in the same transaction.
     */
    commitPublish(
       version: NewVersion,
@@ -471,6 +549,16 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
    renewMaterializationLease(id: string): Promise<boolean>;
    deleteMaterialization(id: string): Promise<void>;
    /**
+    * The highest generation any run of the package recorded writing at each
+    * address (`stored_generation_marks`, raised with the record that names
+    * it and kept when the record is deleted): what a standalone run mints
+    * past beside its run history (docs/design/stored-generations.md, W5).
+    */
+   listStoredGenerationMarks(
+      environmentId: string,
+      packageName: string,
+   ): Promise<{ address: string; generation: number }[]>;
+   /**
     * Write one target's row (insert, or update the row of the same run and
     * source entity). Throws when the store does not take it: the build does
     * not take the step the phase guards.
@@ -651,7 +739,18 @@ export interface MaterializationTarget {
     * must settle; empty or null when it owes none.
     */
    owes: string[] | null;
+   /**
+    * When the row last changed: a phase or a statement handle written, or a
+    * renewal of the run's lease while the target is `building`, `built`,
+    * `swapping` or `parked`. That renewal shows the process running the
+    * build is alive and holds the run, not that its statement is advancing.
+    */
    updatedAt: Date;
+   /**
+    * When the target first entered `building`, never overwritten; null
+    * before then, and on a row a release without the column wrote.
+    */
+   startedAt: Date | null;
 }
 
 /**

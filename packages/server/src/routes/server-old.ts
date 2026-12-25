@@ -332,26 +332,7 @@ export function registerLegacyRoutes(
             ),
          ),
       );
-      // queryData (GET) was removed from the modern surface.
-      app.get(
-         `${prefix}/queryData`,
-         querySlots.middleware,
-         querySlots.guard(
-            apiRoute((req, res) =>
-               connectionController.getConnectionQueryData(
-                  req.params.projectName,
-                  req.params.connectionName,
-                  req.query.sqlStatement as string,
-                  req.query.options as string,
-                  packageName(req),
-                  undefined,
-                  undefined,
-                  accessIdentityOf(req.headers),
-                  disconnectSignal(res),
-               ),
-            ),
-         ),
-      );
+      // No GET queryData: POST sqlQuery takes the SQL in the body.
       app.post(
          `${prefix}/sqlQuery`,
          querySlots.middleware,
@@ -422,13 +403,18 @@ export function registerLegacyRoutes(
             // As the /environments route: a publish also answers what the
             // version reads and the contract it captured (docs/inputs.md, §2),
             // and what its load refused (§4, §5).
-            return _package
-               ? {
-                    ..._package.getPackageMetadata(),
-                    ..._package.inputsAnswer(),
-                    ...loadFindingsAnswer(_package),
-                 }
-               : undefined;
+            if (!_package) return undefined;
+            const environment = await environmentStore.getEnvironment(
+               parseEnvironmentName(req.params.projectName),
+               false,
+            );
+            const contentHash = environment.contentHashOf(_package);
+            return {
+               ..._package.getPackageMetadata(),
+               ...(contentHash === undefined ? {} : { contentHash }),
+               ..._package.inputsAnswer(),
+               ...loadFindingsAnswer(_package),
+            };
          },
          { cancelOnDisconnect: true },
       ),

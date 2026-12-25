@@ -89,6 +89,30 @@ describe("parseDuckdbType", () => {
       });
    });
 
+   it("reads DuckDB 2.0's quoted NULL type, alone, in a list and in a struct", () => {
+      expect(parseDuckdbType('"NULL"')).toEqual({
+         kind: "named",
+         name: "NULL",
+         text: '"NULL"',
+      });
+      expect(parseDuckdbType('"NULL"[]')).toEqual({
+         kind: "list",
+         text: '"NULL"[]',
+         element: { kind: "named", name: "NULL", text: '"NULL"' },
+      });
+      expect(parseDuckdbType('STRUCT(x "NULL")')).toEqual({
+         kind: "struct",
+         text: 'STRUCT(x "NULL")',
+         fields: [
+            {
+               name: "x",
+               type: { kind: "named", name: "NULL", text: '"NULL"' },
+            },
+         ],
+      });
+      expect(() => parseDuckdbType('"NULL')).toThrow();
+   });
+
    it("requires a comma between struct fields, and bounds an array's size", () => {
       expect(() => parseDuckdbType("STRUCT(a INTEGER b VARCHAR)")).toThrow();
       expect(() => parseDuckdbType("INTEGER[0]")).toThrow();
@@ -273,6 +297,23 @@ describe("describeExtractColumns on DuckDB", () => {
             acknowledged: true,
          },
       ]);
+   });
+
+   it("stores DuckDB 2.0's NULL type, an untyped NULL, as the INTEGER DuckDB 1.x called it", async () => {
+      const d = await describeExtractColumns(
+         duck,
+         {
+            sql: "SELECT NULL AS a, [NULL] AS l, {'x': NULL} AS s",
+            columns: [],
+         },
+         { target: { queryName: "q" } },
+      );
+      expect(d.findings).toEqual([]);
+      expect(types(d)).toEqual({
+         a: "INTEGER",
+         l: "INTEGER[]",
+         s: 'STRUCT("x" INTEGER)',
+      });
    });
 
    it("reports a multi-column describe's findings in column order", async () => {

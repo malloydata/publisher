@@ -15,10 +15,13 @@
  */
 
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
-import { errorCodeOf } from "../../../error_code";
+import { bigQueryReasonOf, errorCodeOf } from "../../../error_code";
 import { logger } from "../../../logger";
 import { applicationName } from "../../sessions/postgres_sessions";
-import type { StatementHandles } from "../../../storage/DatabaseInterface";
+import type {
+   Materialization,
+   StatementHandles,
+} from "../../../storage/DatabaseInterface";
 import { PUBLISHER_RUN_PROPERTY } from "./build_query_tag";
 import { capabilitiesOf, type DialectRow } from "../domain/dialect";
 import { inMetadataLane } from "../../sessions/scope";
@@ -31,6 +34,23 @@ const ORPHAN_ROW_LIMIT = 1000;
 const CONFIRM_TRIES = 10;
 const CONFIRM_INTERVAL_MS = 500;
 
+/**
+ * How far back, by BigQuery's own clock, a job that has not finished can have
+ * been created: a query runs for up to 6 hours, 18 with BigQuery's own
+ * retries, so 7 days leaves days for one that waits in a queue.
+ */
+const BIGQUERY_JOB_WINDOW_DAYS = 7;
+
+/**
+ * How long before its run's recorded time a statement is looked for: more
+ * than this server's clock, or a stored time read in another time zone, is
+ * off from BigQuery's.
+ */
+const RUN_START_MARGIN_MS = 24 * 60 * 60 * 1000;
+
+/** An interrupted run, as its statements are looked for. */
+type InterruptedRun = Pick<Materialization, "id" | "createdAt" | "startedAt">;
+
 type Run = (sql: string) => Promise<Record<string, unknown>[]>;
 
 /** A SQL string literal: the value with its single quotes doubled. */
@@ -42,6 +62,25 @@ function literal(value: string): string {
 function column(row: Record<string, unknown>, name: string): unknown {
    const key = Object.keys(row).find((k) => k.toLowerCase() === name);
    return key === undefined ? undefined : row[key];
+}
+
+/**
+ * The `creation_time` filter of a BigQuery job lookup. The view keeps 180 days
+ * of the project's jobs, partitioned by that column, and a read without the
+ * filter scans them all: slow, billed, and refused under a connection's
+ * `maximumBytesBilled`. Each bound is the bare column against a constant, so
+ * BigQuery prunes on it, and neither leaves out a job that can still run:
+ * none is older than the fixed window, and none of the run's was created
+ * before the run. A run whose time cannot be read has the window alone.
+ */
+function bigQueryCreatedSince(run: InterruptedRun): string {
+   const window = `creation_time >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${BIGQUERY_JOB_WINDOW_DAYS} DAY)`;
+   const times = [run.createdAt, run.startedAt]
+      .map((t) => t?.getTime())
+      .filter((t): t is number => t !== undefined && Number.isFinite(t));
+   if (times.length === 0) return window;
+   const since = new Date(Math.min(...times) - RUN_START_MARGIN_MS);
+   return `${window} AND creation_time >= TIMESTAMP ${literal(since.toISOString())}`;
 }
 
 /** A Postgres backend a target recorded (`backend`, target_checkpoints.ts). */
@@ -62,18 +101,19 @@ function recordedBackend(
 }
 
 /**
- * Per dialect: the statements still running for run `runId` (`list`, each
+ * Per dialect: the statements still running for `run` (`list`, each
  * row naming one), the cancel of one (`cancel`), and the key a row names it
  * by. Undefined for a dialect whose statements cannot be found.
  */
 function orphanQueries(
    lookup: DialectRow["orphanStatements"],
-   runId: string,
+   run: InterruptedRun,
    handles: StatementHandles,
    connection: MalloyConnection,
 ):
    | { list: string; cancel: (row: Record<string, unknown>) => string }
    | undefined {
+   const runId = run.id;
    switch (lookup) {
       case "backend": {
          // The build session's name for this run, and the backend it
@@ -108,7 +148,8 @@ function orphanQueries(
          return {
             list:
                `SELECT job_id FROM \`region-${location.toLowerCase()}\`.INFORMATION_SCHEMA.JOBS_BY_PROJECT ` +
-               `WHERE state != 'DONE' AND EXISTS (SELECT 1 FROM UNNEST(labels) AS l ` +
+               `WHERE ${bigQueryCreatedSince(run)} ` +
+               `AND state != 'DONE' AND EXISTS (SELECT 1 FROM UNNEST(labels) AS l ` +
                `WHERE l.key = ${literal(PUBLISHER_RUN_PROPERTY)} AND l.value = ${literal(label)})`,
             cancel: (row) =>
                `CALL BQ.JOBS.CANCEL(${literal(String(column(row, "job_id")))})`,
@@ -129,22 +170,23 @@ function orphanQueries(
 }
 
 /**
- * Cancel what run `runId` left running on `connection` and confirm none
+ * Cancel what `interrupted` left running on `connection` and confirm none
  * is: true when nothing is left (a DuckDB statement died with its
  * process), false when it cannot be confirmed. Never throws.
  */
 export async function cancelOrphanedStatements(
    connection: MalloyConnection,
-   runId: string,
+   interrupted: InterruptedRun,
    handles: StatementHandles,
    sleep: (ms: number) => Promise<void> = (ms) =>
       new Promise((resolve) => setTimeout(resolve, ms)),
 ): Promise<boolean> {
+   const runId = interrupted.id;
    const dialect = connection.dialectName;
    const lookup = capabilitiesOf(dialect).orphanStatements;
    // In-process: its statements went with the process.
    if (lookup === "in_process") return true;
-   const queries = orphanQueries(lookup, runId, handles, connection);
+   const queries = orphanQueries(lookup, interrupted, handles, connection);
    if (!queries) return false;
    // Reads of committed state (and a cancel, which writes no data), on a
    // catalog session where the connection is brokered.
@@ -173,9 +215,16 @@ export async function cancelOrphanedStatements(
       }
       return running.length === 0;
    } catch (err) {
+      // Which refusal it was: a permission, or a byte limit.
+      const reason = bigQueryReasonOf(err);
       logger.warn(
          "Could not find or cancel the statements an interrupted run left running; its staging table stays owed",
-         { runId, dialect, code: errorCodeOf(err) },
+         {
+            runId,
+            dialect,
+            code: errorCodeOf(err),
+            ...(reason !== undefined ? { reason } : {}),
+         },
       );
       return false;
    }

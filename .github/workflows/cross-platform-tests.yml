@@ -65,6 +65,14 @@ on:
         type: string
         required: false
         default: ""
+      older_line:
+        description: >-
+          release-gates.yml on an older line's commit: that tree has no flake
+          quarantine and no test-report action, so every macOS and Windows test
+          runs, none quarantined, and no report is made of them.
+        type: boolean
+        required: false
+        default: false
 
 permissions: {}
 
@@ -490,6 +498,12 @@ jobs:
         with:
           restore-cache: ${{ inputs.restore_cache }}
 
+      # An older line's setup-workspace does not make it.
+      - name: Make the JUnit directory
+        if: inputs.older_line
+        run: mkdir -p "$RUNNER_TEMP/junit"
+        shell: bash
+
       # The client suites come first: they take about two minutes, read
       # nothing the server suites write, and build nothing the server suites
       # read. A failure among them skips the client steps after it, as in a
@@ -602,10 +616,14 @@ jobs:
         env:
           USERPROFILE: ${{ runner.os == 'Windows' && env.WINDOWS_USERPROFILE || '' }}
           SHARD: ${{ matrix.shard }}/${{ matrix.of }}
+          OLDER_LINE: ${{ inputs.older_line }}
         run: |
           timings=tests/shard-timings.json
           # The flake quarantine: listed specs are skipped (CONTEXT.md).
-          quarantined=$(bun scripts/ci/quarantine.mjs ignore-args)
+          quarantined=""
+          if [ "$OLDER_LINE" != true ]; then
+            quarantined=$(bun scripts/ci/quarantine.mjs ignore-args)
+          fi
           unit_log="$RUNNER_TEMP/server-unit-tests.log"
           # shellcheck disable=SC2086 # $quarantined is spliced unquoted on purpose: one --path-ignore-patterns per listed file (quarantine.mjs checks each path is safe to split)
           bun run --cwd packages/server test:unit --serial $quarantined \
@@ -649,7 +667,7 @@ jobs:
       # The failed specs by name, and the JUnit files, whatever the logs above
       # kept. Last, so it sees every step's report.
       - uses: ./.github/actions/test-report
-        if: ${{ always() && steps.setup.outcome == 'success' }}
+        if: ${{ always() && steps.setup.outcome == 'success' && !inputs.older_line }}
         with:
           name: cross-${{ matrix.os }}-${{ matrix.shard && format('server-{0}', matrix.shard) || 'clients' }}${{ matrix.shard && matrix.clients && '-clients' || '' }}
           expect: ${{ matrix.shard && 'unit,component,integration' || '' }}

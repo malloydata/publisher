@@ -19,7 +19,7 @@
  * create and drop databases on.
  */
 
-import { DuckDBInstance } from "@duckdb/node-api";
+import { type DuckDBConnection, DuckDBInstance } from "@duckdb/node-api";
 import { PostgresConnection } from "@malloydata/db-postgres";
 import {
    afterAll,
@@ -117,6 +117,30 @@ source: b is duckdb.table('data/orders.csv') -> { select: id }
       destination: "lake",
       stored: "b",
    },
+   // Columns whose DuckDB 2.0 types a format 1.0 catalog refuses, stored as
+   // DuckDB 1.5 stored them.
+   duck_types: {
+      text: `#(extract) into="credible.dt_a"
+query: a is duckdb.table('data/times.parquet') -> { select: id, at, note is null }
+
+#(materialize)
+source: b is duckdb.table('data/orders.csv') -> { select: id }
+`,
+      extract: "a",
+      destination: "lake",
+      stored: "b",
+   },
+   duck_json: {
+      text: `#(extract) into="credible.dj_a"
+query: a is duckdb.table('data/notes.json') -> { select: id, note }
+
+#(materialize)
+source: b is duckdb.table('data/orders.csv') -> { select: id }
+`,
+      extract: "a",
+      destination: "lake",
+      stored: "b",
+   },
 };
 
 interface Run {
@@ -139,6 +163,27 @@ describe.skipIf(!url)("an extract and a stored source in one file", () => {
    const cleanups: (() => void)[] = [];
    const dirs: Record<string, string> = {};
    let server: SpawnedServer;
+   let dataPath: string;
+
+   /** A session on the catalog, which its first use makes, in format 1.0. */
+   async function withLake<T>(
+      fn: (w: DuckDBConnection) => Promise<T>,
+   ): Promise<T> {
+      const instance = await DuckDBInstance.create(":memory:");
+      const w = await instance.connect();
+      try {
+         await w.run(
+            "INSTALL ducklake; LOAD ducklake; INSTALL postgres; LOAD postgres;",
+         );
+         await w.run(
+            `ATTACH 'ducklake:postgres:host=${pg.host} port=${pg.port} dbname=${catalogDb} user=${pg.userName} password=${pg.password}' AS lake (DATA_PATH '${dataPath}', DUCKLAKE_VERSION '1.0')`,
+         );
+         return await fn(w);
+      } finally {
+         w.closeSync();
+         instance.closeSync();
+      }
+   }
 
    const api = (pkg: string) =>
       `${server.baseUrl}/api/v0/environments/${ENV}/packages/${pkg}`;
@@ -202,18 +247,14 @@ describe.skipIf(!url)("an extract and a stored source in one file", () => {
       await warehouse.close();
       const data = tempDir("mixed-file-data-");
       cleanups.push(data.cleanup);
-      const dataPath = data.dir + "/";
-      const instance = await DuckDBInstance.create(":memory:");
-      const w = await instance.connect();
-      await w.run(
-         "INSTALL ducklake; LOAD ducklake; INSTALL postgres; LOAD postgres;",
-      );
-      await w.run(
-         `ATTACH 'ducklake:postgres:host=${pg.host} port=${pg.port} dbname=${catalogDb} user=${pg.userName} password=${pg.password}' AS lake (DATA_PATH '${dataPath}')`,
-      );
-      await w.run("CREATE SCHEMA lake.extracts");
-      w.closeSync();
-      instance.closeSync();
+      dataPath = data.dir + "/";
+      const times = path.join(data.dir, "times.parquet");
+      await withLake(async (w) => {
+         await w.run("CREATE SCHEMA lake.extracts");
+         await w.run(
+            `COPY (SELECT 1 AS id, '2024-01-02 03:04:05.123456789+00'::TIMESTAMPTZ_NS AS at) TO '${times}'`,
+         );
+      });
       for (const [name, { text, files }] of Object.entries(PACKAGES)) {
          const dir = tempDir(`mixed-file-${name}-`);
          cleanups.push(dir.cleanup);
@@ -225,6 +266,11 @@ describe.skipIf(!url)("an extract and a stored source in one file", () => {
          fs.writeFileSync(
             path.join(dir.dir, "data", "orders.csv"),
             "id,amount\n1,1.5\n2,2.25\n",
+         );
+         fs.copyFileSync(times, path.join(dir.dir, "data", "times.parquet"));
+         fs.writeFileSync(
+            path.join(dir.dir, "data", "notes.json"),
+            '{"id": 1, "note": null}\n{"id": 2, "note": null}\n',
          );
          fs.writeFileSync(
             path.join(dir.dir, "publisher.json"),
@@ -368,6 +414,31 @@ describe.skipIf(!url)("an extract and a stored source in one file", () => {
          });
       });
    }
+
+   it("an extract's untyped NULL and UTC nanoseconds are stored as DuckDB 1.5 stored them", async () => {
+      const types = async (pkg: string) => {
+         const table = `lake.extracts."${(await buildOnce(pkg)).extractAddress}__g1"`;
+         return withLake(async (w) =>
+            (await w.runAndReadAll(`DESCRIBE ${table}`))
+               .getRowObjects()
+               .map((c) => [c.column_name, c.column_type]),
+         );
+      };
+      expect(await types("duck_types")).toEqual([
+         ["id", "INTEGER"],
+         ["at", "TIMESTAMP WITH TIME ZONE"],
+         ["note", "INTEGER"],
+      ]);
+      expect(await types("duck_json")).toEqual([
+         ["id", "BIGINT"],
+         ["note", "JSON"],
+      ]);
+      const table = `lake.extracts."${(await buildOnce("duck_types")).extractAddress}__g1"`;
+      const cut = await withLake((w) =>
+         w.runAndReadAll(`SELECT epoch_us("at")::VARCHAR AS us FROM ${table}`),
+      );
+      expect(cut.getRowObjects()).toEqual([{ us: "1704164645123456" }]);
+   });
 
    for (const pkg of ["extract_materialize", "extract_reads_materialize"]) {
       it(`F-56: ${pkg}: bound, the stored source answers from its table, and the extract from its copy`, async () => {

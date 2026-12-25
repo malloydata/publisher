@@ -48,6 +48,8 @@ import {
 } from "../build_read_cost";
 import { BIGQUERY_COST_COLUMNS } from "../warehouse_sql";
 import { runSQLBounded } from "../../../core/bounded_sql";
+import { quoteIdentifier } from "../../../core/quoting";
+import { STORAGE_DIALECT } from "../../domain/dialect";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -490,8 +492,8 @@ export async function prepareBigQueryRead(
 /**
  * The split read of `buildSQL` under `label`: `bigquery_execute` runs it in a
  * script that sets `@@query_label` first, then `bigquery_scan` reads the
- * anonymous result table the job record names. Returns what the CTAS selects
- * from, the child job's id and what it cost.
+ * anonymous result table the job record names, through the same attachment.
+ * Returns what the CTAS selects from, the child job's id and what it cost.
  */
 export async function splitBigQueryRead(
    session: DuckDBConnection,
@@ -536,7 +538,9 @@ export async function splitBigQueryRead(
             WHERE job_type = 'QUERY')
       ORDER BY creation_time DESC`,
       );
-      const row = resultRows(child).find((r) => str(r.dataset) && str(r.table));
+      const row = resultRows(child).find(
+         (r) => str(r.project) && str(r.dataset) && str(r.table),
+      );
       if (row === undefined) {
          // Retried: a listing can answer 200 before it enumerates the child.
          throw new Error(
@@ -547,16 +551,40 @@ export async function splitBigQueryRead(
    }, parentJobId);
 
    const path = [
-      str(located.project) ?? handle,
+      str(located.project),
       str(located.dataset),
       str(located.table),
    ].join(".");
    const jobId = str(located.job_id);
+   // Scanned through the federation's attachment (bigquery_scan's
+   // two-argument form): under the lockdown (enable_external_access=false)
+   // the extension answers only through an attachment made before it
+   // (bigQueryAttachSQL), and the one-argument form names a project, which
+   // it refuses. The table's project must be the attachment's, or the
+   // extension refuses the scan.
    return {
-      selectSQL: `SELECT * FROM bigquery_scan('${escapeSQL(path)}')`,
+      selectSQL: `SELECT * FROM bigquery_scan('${escapeSQL(handle)}', '${escapeSQL(path)}')`,
       jobId,
       cost: bigQueryReadCost(located, jobId, parentJobId),
    };
+}
+
+/**
+ * Detach the federation's attachment (`handle`) once the CREATE has read
+ * through it. Left attached, a read of the session's catalog after it
+ * (`duckdb_tables()`, which the build's column contract reads) has the
+ * extension list the source project's datasets and tables over HTTP: a cost
+ * on every build, and a failure ("No datasets provided") on a project that
+ * holds none. Nothing reads through it after the CREATE: the job record
+ * lookups ran before it, and a cancel goes through BigQuery's API.
+ */
+export async function detachBigQuerySource(
+   session: DuckDBConnection,
+   handle: string,
+): Promise<void> {
+   await session.runSQL(
+      `DETACH DATABASE IF EXISTS ${quoteIdentifier(handle, STORAGE_DIALECT)}`,
+   );
 }
 
 /** One named column from the first row, or null when it is absent or empty. */
@@ -566,10 +594,38 @@ function firstColumn(result: unknown, column: string): string | null {
 }
 
 /**
+ * The project a BigQuery connection's reads run in, as its federation
+ * resolves it: the key's own project, else `defaultProjectId`; undefined when
+ * neither resolves. Never throws: a key the federation would refuse has
+ * already failed the build before anything asks.
+ */
+function bigQueryReadProject(
+   config: ApiConnection["bigqueryConnection"],
+): string | undefined {
+   let keyProject: unknown;
+   try {
+      keyProject = config?.serviceAccountKeyJson
+         ? (
+              JSON.parse(config.serviceAccountKeyJson) as {
+                 project_id?: unknown;
+              }
+           ).project_id
+         : undefined;
+   } catch {
+      keyProject = undefined;
+   }
+   return (
+      (typeof keyProject === "string" && keyProject) ||
+      config?.defaultProjectId ||
+      undefined
+   );
+}
+
+/**
  * Track the BigQuery jobs a build session starts reading `connection` through
- * `handle` (the project the read runs in), and cancel them when `signal`
- * aborts, under the connection's own key; `listerFactory` replaces BigQuery's
- * jobs API in a test.
+ * `handle` (the attachment the federation made), and cancel them when
+ * `signal` aborts, under the connection's own key, in the project the reads
+ * run in; `listerFactory` replaces BigQuery's jobs API in a test.
  */
 export function trackBigQueryBuildJobs(
    session: DuckDBConnection,
@@ -578,9 +634,11 @@ export function trackBigQueryBuildJobs(
    connection: ApiConnection,
    listerFactory: BigQueryJobListerFactory = bigQueryJobLister,
 ): () => Promise<void> {
+   // The handle is an attachment alias, which BigQuery's API does not know.
+   const project = bigQueryReadProject(connection.bigqueryConnection) ?? handle;
    return trackBigQueryJobs(session, signal, () =>
       listerFactory(
-         handle,
+         project,
          connection.bigqueryConnection?.serviceAccountKeyJson,
       ),
    );

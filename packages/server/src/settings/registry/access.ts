@@ -76,7 +76,7 @@ export const access = [
       default: false,
       description:
          "Leave /metrics open to requests without a token while auth.bearerTokens is set.",
-      notes: "With `auth.bearerTokens` set, `/metrics` (on the REST port, and on the admin port where it serves one) needs a token like every other route. Set this to `true` to leave it open, for a scraper that cannot send a header; the metrics carry counts and timings, and route and environment names as labels. Ignored while `auth.bearerTokens` is unset.",
+      notes: "With `auth.bearerTokens` set, `/metrics` (on the REST port, and on the admin port where it serves one) needs a token like every other route. Set this to `true` to leave it open, for a scraper that cannot send a header; the metrics carry counts, timings and memory sizes, and route and environment names as labels. Ignored while `auth.bearerTokens` is unset.",
    }),
    setting({
       key: "authorize.bypassSecret",

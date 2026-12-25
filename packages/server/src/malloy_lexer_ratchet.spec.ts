@@ -81,6 +81,7 @@ const IMPORTERS: Record<string, number> = {
    "server/src/service/materialization/text/malloy_lexer.ts": 1,
    "server/src/service/materialization/text/persist_blanking.ts": 2,
    "server/src/service/materialization/text/read_text.ts": 1,
+   "server/src/service/model/duckdb_old_sql.ts": 1,
    "server/src/service/package/join_bypass.ts": 1,
 };
 
@@ -89,7 +90,7 @@ const TOKENIZERS: Record<string, number> = {
    "sdk/src/components/ModelViewer/modelGivens.ts": 1,
    "server/src/service/core/malloy_lexer_core.ts": 1,
    "server/src/service/core/query_text.ts": 1,
-   "server/src/service/duckdb/duckdb_tokens.ts": 1,
+   "server/src/service/duckdb/duckdb_lockdown.ts": 1,
    "server/src/service/governance/authorize.ts": 2,
    "server/src/service/governance/filter.ts": 1,
    "server/src/service/materialization/plan/rollup_measure_grammar.ts": 1,

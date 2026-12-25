@@ -4,9 +4,8 @@
 /**
  * The contract-backed connection's answers (docs/inputs.md, §8): a served
  * version compiles a table or `.sql()` read its stored contract holds
- * against the schema captured for it, under enforce. In observe mode a load
- * compiles live, exactly as before contracts, and the stored schema is only
- * compared against (the package-load worker). Malloy fetches every
+ * against the schema captured for it, whether or not drift refuses
+ * (`refuseOnDrift`). Malloy fetches every
  * table schema through `fetchSchemaForTables` and every `.sql()` output
  * through `fetchSchemaForSQLStruct`; the package-load worker's connection
  * answers both from here, so the version compiles as it did when the
@@ -24,12 +23,39 @@
 
 import { getDialect } from "@malloydata/malloy";
 import type { SQLSourceDef, TableSourceDef } from "@malloydata/malloy";
+import { extractTargetTableOf } from "../extracts/extract_scan";
 import { inputKey } from "../model/ir/column_reads";
+import {
+   destinationTablePath,
+   type DestinationMove,
+} from "../materialization/domain/destination_table_path";
 import type { VersionContract } from "./contract";
 import { schemaRefusal } from "./schema_shape";
 
+/** What says where a connection reads the table a compile asks it for. */
+export interface ConnectionReads {
+   name: string;
+   connectionType?: string;
+   /** How it moves an ordinary table to its storage destination, when it does. */
+   movesTo?: DestinationMove;
+   /**
+    * The path it answers each of its package's extract targets at, by target
+    * (`extractTargetTableOf`), both lower case.
+    */
+   extractAddresses: ReadonlyMap<string, string>;
+}
+
+/** Where the contract holds the table a compile asked for. */
+interface HeldTable {
+   handle: string;
+   /** It is an extract's target, whose state is the extract binder's. */
+   extractTarget?: true;
+}
+
 export class ContractSchemas {
    private readonly tables = new Map<string, unknown>();
+   /** The handles held for a path another than the handle, by the path asked. */
+   private readonly readElsewhere = new Map<string, string[]>();
    private readonly sql = new Map<string, unknown>();
 
    constructor(contract: VersionContract) {
@@ -40,6 +66,22 @@ export class ContractSchemas {
                inputKey(input.connectionName, input.handle),
                input.schema,
             );
+            const name = (input.schema as { name?: unknown } | null)?.name;
+            const prefix = `${input.connectionName}:`;
+            if (
+               typeof name === "string" &&
+               name.startsWith(prefix) &&
+               name !== prefix + input.handle
+            ) {
+               const asked = inputKey(
+                  input.connectionName,
+                  name.slice(prefix.length),
+               );
+               this.readElsewhere.set(asked, [
+                  ...(this.readElsewhere.get(asked) ?? []),
+                  input.handle,
+               ]);
+            }
          } else if (input.kind === "sql" && input.selectStr !== undefined) {
             this.sql.set(
                inputKey(input.connectionName, input.selectStr),
@@ -55,20 +97,38 @@ export class ContractSchemas {
    }
 
    /**
-    * Whether the contract holds table `handle` on `connectionName` as the
-    * answer to a read of `asked`: a table the connection reads at another
-    * path than the one the compile asked for, named, as Malloy names every
-    * table read, for the path asked (`<connection>:<asked>`).
+    * Where the contract holds the compile's read of `path` on connection
+    * `on`: at `path` itself, or at the path the connection reads `path` at,
+    * derived from the connection, never from the contract alone. An extract's
+    * target is held at that extract's own address and nowhere else, so a
+    * contract that names another table for it leaves the read to the extract
+    * binder. Any other table: on a connection with a storage destination,
+    * where it moves the table to (`destinationTablePath`); on any other
+    * DuckLake connection, under its own catalog (`<connection>.<path>`). Only
+    * when the contract holds the table there as read for `path` (named, as
+    * Malloy names every table read, `<connection>:<path>`). Undefined when it
+    * does not hold the read.
     */
-   holdsTableReadAs(
-      connectionName: string,
-      handle: string,
-      asked: string,
-   ): boolean {
-      const schema = this.tables.get(inputKey(connectionName, handle)) as
-         | { name?: unknown }
-         | undefined;
-      return schema?.name === `${connectionName}:${asked}`;
+   heldTable(on: ConnectionReads, path: string): HeldTable | undefined {
+      const held = this.readElsewhere.get(inputKey(on.name, path)) ?? [];
+      const target = extractTargetTableOf(on.name, path);
+      const address =
+         target === undefined ? undefined : on.extractAddresses.get(target);
+      if (address !== undefined) {
+         const handle = held.find((h) => h.toLowerCase() === address);
+         return handle === undefined
+            ? undefined
+            : { handle, extractTarget: true };
+      }
+      if (this.holdsTable(on.name, path)) return { handle: path };
+      const readAt = on.movesTo
+         ? destinationTablePath(path, on.movesTo)
+         : on.connectionType === "ducklake"
+           ? `${on.name}.${path}`
+           : undefined;
+      return readAt !== undefined && held.includes(readAt)
+         ? { handle: readAt }
+         : undefined;
    }
 
    /** Whether the contract holds the `.sql()` read of `selectStr` on `connectionName`. */
@@ -81,8 +141,7 @@ export class ContractSchemas {
     * for, canonical), on `connectionName` in `dialectName`: its captured
     * schema, or why it may not answer. Undefined when the contract does not
     * hold the table. `handle` is the path the connection reads `tablePath`
-    * at, when that is another ({@link holdsTableReadAs}), which the
-    * caller derives from the connection, never from the contract.
+    * at, when that is another ({@link heldTable}).
     */
    answerTable(
       connectionName: string,

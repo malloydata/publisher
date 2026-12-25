@@ -4,7 +4,7 @@
 /**
  * One compiled model's annotation findings: the near-miss scan
  * (`annotationNearMisses`) over the notes its own file wrote
- * (`authoredNotes`), and a gate written before a `run:` statement
+ * (`authoredNotes`), and the notes on its `run:` statements
  * (`gateBeforeRunFindings`). The load worker runs it once per model and ships the
  * answer with the model (`SerializedModel.annotationFindings`), so the main
  * thread never walks the IR for it; the build plan reads the same answer.
@@ -21,9 +21,12 @@ import type { ModelDef } from "@malloydata/malloy";
 import {
    annotationNearMisses,
    authoredNotes,
-   gateBeforeRunFindings,
+   givenNotes,
+   runAccessFindings,
+   withRunFindings,
 } from "./annotation_near_miss";
 import type { AnnotationFinding } from "../core/annotations/annotation_reader";
+import { notePositionKey } from "../core/annotations/annotations";
 import { sha256Hex } from "../address/digest";
 
 /** The findings of each IR, so the plan and the result share one scan. */
@@ -53,22 +56,58 @@ export function modelAnnotationFindings(
    const memo = notebook ? byNotebookModelDef : byModelDef;
    let findings = memo.get(modelDef);
    if (findings === undefined) {
-      const run = gateBeforeRunFindings(modelDef);
-      findings = findingsOfNotes(authoredNotes(modelDef), notebook);
-      // A gate before a `run:` is not a declaration's note, so it is
-      // judged off the query list, outside the notes' digest.
-      if (run.length > 0) findings = [...findings, ...run];
+      // A note on a `run:` is not a declaration's, so it is judged off the
+      // query list, outside the notes' digest.
+      findings = withRunFindings(
+         findingsOfNotes(
+            authoredNotes(modelDef),
+            givenNotes(modelDef),
+            notebook,
+         ),
+         modelDef,
+      );
       memo.set(modelDef, findings);
+   }
+   return findings;
+}
+
+/**
+ * A notebook's findings: its model's, and the access near misses on every
+ * cell's `run:` statements. The notebook's model keeps the last cell's
+ * `run:` only, so each cell's are read against its own cell's model.
+ */
+export function notebookAnnotationFindings(
+   modelDef: ModelDef,
+   cellModelDefs: readonly (ModelDef | undefined)[],
+): readonly AnnotationFinding[] {
+   const findings = [...modelAnnotationFindings(modelDef, { notebook: true })];
+   const placed = new Set(
+      findings.flatMap((f) => (f.at ? [notePositionKey(f.at)] : [])),
+   );
+   for (const cell of cellModelDefs) {
+      for (const finding of cell
+         ? runAccessFindings(cell, { unrefused: true })
+         : []) {
+         const key = finding.at && notePositionKey(finding.at);
+         if (key !== undefined) {
+            if (placed.has(key)) continue;
+            placed.add(key);
+         }
+         findings.push(finding);
+      }
    }
    return findings;
 }
 
 function findingsOfNotes(
    notes: ReturnType<typeof authoredNotes>,
+   givens: ReturnType<typeof givenNotes>,
    notebook: boolean,
 ): readonly AnnotationFinding[] {
    // Its own JSON, kept: a per-process memo key.
-   const key = sha256Hex(JSON.stringify([notebook, notes]));
+   const key = sha256Hex(
+      JSON.stringify([notebook, notes, notesByGiven(givens)]),
+   );
    const cached = byNotes.get(key);
    if (cached !== undefined) {
       annotationFindingsCacheStats.hits++;
@@ -77,12 +116,40 @@ function findingsOfNotes(
       return cached;
    }
    annotationFindingsCacheStats.misses++;
-   const findings = annotationNearMisses(notes, { rollupKeys: notebook });
+   const findings = annotationNearMisses(notes, {
+      rollupKeys: notebook,
+      givens,
+   });
    byNotes.set(key, findings);
    if (byNotes.size > MAX_CACHED_MODELS) {
       byNotes.delete(byNotes.keys().next().value as string);
    }
    return findings;
+}
+
+/**
+ * Which notes are on which given, for the digest: each distinct list of
+ * positions once, and each given's lists by number. The advice for an old
+ * description depends on it, and the notes alone name one given each.
+ */
+function notesByGiven(givens: ReturnType<typeof givenNotes>) {
+   const numbers = new Map<object, number>();
+   const positions: (string | undefined)[][] = [];
+   const on = givens.map(({ name, lists }) => [
+      name,
+      ...lists.map((list) => {
+         let number = numbers.get(list);
+         if (number === undefined) {
+            number = positions.length;
+            numbers.set(list, number);
+            positions.push(
+               list.map(({ at }) => (at ? notePositionKey(at) : undefined)),
+            );
+         }
+         return number;
+      }),
+   ]);
+   return [positions, on];
 }
 
 /** A `.malloynb` cell as far as placing a finding goes. */

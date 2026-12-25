@@ -523,6 +523,102 @@ describe("?dryRun=true on an environment write", () => {
          }
       });
 
+      it("answers the store's own refusal: a stored secret no key opens that the body leaves out, or a sealed value it sends", async () => {
+         let current = await openStore();
+         await current.addEnvironment({
+            name: ENV,
+            connections: [lake()],
+            storageDestinations: [lake("dest")],
+         } as never);
+         await current.storageManager
+            .getDuckDbConnection()
+            .run("UPDATE secrets SET ciphertext = '$pubsec$damaged'");
+         current = await openStore();
+         const app = routes(current);
+         const spies = spyOnWrites(current);
+         const moved = (name: string): Entry => ({
+            name,
+            type: "postgres",
+            postgresConnection: { host: "elsewhere.internal" },
+         });
+         const sealed: Entry = {
+            ...lake("sealed"),
+            postgresConnection: {
+               ...(lake().postgresConnection as Entry),
+               password: "$pubsec$damaged",
+            },
+         };
+         const bodies: Array<[string, "post" | "patch", Entry, number]> = [
+            [
+               "a changed connection without its secret",
+               "patch",
+               { name: ENV, connections: [moved("lake")] },
+               400,
+            ],
+            [
+               "the same, as a create of the loaded name",
+               "post",
+               { name: ENV, connections: [moved("lake")] },
+               400,
+            ],
+            [
+               "a changed destination without its secret",
+               "patch",
+               {
+                  name: ENV,
+                  storageDestinations: [
+                     {
+                        ...lake("dest"),
+                        postgresConnection: { host: "elsewhere.internal" },
+                     },
+                  ],
+               },
+               400,
+            ],
+            [
+               "a new connection whose secret is a sealed value",
+               "patch",
+               { name: ENV, connections: [sealed] },
+               400,
+            ],
+            [
+               "the same, on a create",
+               "post",
+               { name: "fresh_env", connections: [sealed] },
+               400,
+            ],
+            [
+               "an unchanged connection, sent as a read shows it",
+               "patch",
+               { name: ENV, connections: [{ name: "lake", type: "postgres" }] },
+               200,
+            ],
+            [
+               "a changed connection with its secret",
+               "patch",
+               { name: ENV, connections: [lake()] },
+               200,
+            ],
+         ];
+         const target = (method: "post" | "patch") =>
+            method === "post" ? "/api/v0/environments" : url;
+         const dry = [];
+         for (const [label, method, body] of bodies) {
+            dry.push(
+               await request(app)
+                  [method](`${target(method)}?dryRun=true`)
+                  .send(body),
+            );
+            expect(wrote(spies), label).toEqual([]);
+         }
+         for (const [i, [label, method, body, status]] of bodies.entries()) {
+            const real = await request(app)[method](target(method)).send(body);
+            expect(real.status, label).toBe(status);
+            expect(dry[i].status, label).toBe(status);
+            expect(dry[i].body.message, label).toBe(real.body.message);
+         }
+      });
+
       it("answers the environment the write leaves: its connections, destinations, syncs and readme", async () => {
          const current = await openStore();
          await add(current, [twilio()], [lake()]);
