@@ -11,10 +11,9 @@
  * ({@link diskFile}), and a name that leaves the server is turned back into
  * that folder's ({@link inPackageFolder}).
  *
- * One file has one URL here unless an import spells the package's own folder
- * (its absolute path, or `../<its folder>/x.malloy`). That import still reads
- * the file, under a second URL, by which its stored tables are not found, and
- * the package is warned of it (model/own_folder_import.ts).
+ * An import that names the package's own folder (its absolute path, or
+ * `../<its folder>/x.malloy`) would give a file a second URL, outside this one, so
+ * the readers a compile uses refuse it (utils.ts, refuseOwnFolderImport).
  *
  * Imports no driver, so the package-load worker reads it too.
  */
@@ -44,8 +43,8 @@ export function compileURL(modelPath: string): URL {
 
 /**
  * Where the file `file` names (a path, or a `file:` URL) is on disk, for the
- * package in `packagePath`. One outside the compile folder is itself: an
- * import may spell the package's own absolute path.
+ * package in `packagePath`. One outside the compile folder is itself: our own
+ * code may name a file by its path on disk.
  */
 export function diskFile(packagePath: string, file: string | URL): string {
    const named =
@@ -116,30 +115,25 @@ export function valueInPackageFolder<T>(value: T, packagePath: string): T {
    return read(value) as T;
 }
 
+/** Whether `file` is in the compile folder, where every import of a package file leads. */
+export function isCompileFile(file: string): boolean {
+   return !stepsOutside(path.relative(COMPILE_ROOT, file));
+}
+
 /**
- * `text` with the package's folder, however its URL spells it, turned into the
- * compile folder: a name a caller sends back, or one an import gave a file.
- *
- * The folder's own URL is read encoded and decoded, because Malloy decodes the
- * URL of an import: a plan of 0.30 and before named a source of an imported
- * file by the decoded one. An import that leaves the package and comes back
- * (`../<its folder>/x.malloy`) names it in the compile folder's parents.
+ * `text` with the package's own folder's URL turned into the compile folder's:
+ * a name a caller sends back. The URL is read encoded and decoded, because
+ * Malloy decodes the URL of an import: a plan of 0.30 and before named a source
+ * of an imported file by the decoded one.
  */
 export function inCompileFolder(text: string, packagePath: string): string {
-   const own = path.resolve(packagePath);
-   const spelled = new Set([pathToFileURL(own).href]);
-   for (const up of ["..", "../..", "../../.."]) {
-      const back = path.relative(path.join(own, up), own);
-      spelled.add(pathToFileURL(path.join(COMPILE_ROOT, up, back)).href);
-   }
-   let named = text;
-   for (const href of spelled) {
-      for (const form of new Set([href, decodeURI(href)])) {
-         named = named.replaceAll(
-            `${form}/`,
+   const own = pathToFileURL(path.resolve(packagePath)).href;
+   return [own, decodeURI(own)].reduce(
+      (named, href) =>
+         named.replaceAll(
+            `${href}/`,
             () => `${pathToFileURL(COMPILE_ROOT).href}/`,
-         );
-      }
-   }
-   return named;
+         ),
+      text,
+   );
 }

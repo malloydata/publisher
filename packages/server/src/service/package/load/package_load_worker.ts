@@ -116,6 +116,7 @@ import {
    listPackageTree,
    packageRelativePath,
    readPackageURL,
+   refuseOwnFolderImport,
 } from "../../../utils";
 import {
    declaresExtract,
@@ -1026,6 +1027,7 @@ function makeUnrewrittenReader(
    return {
       readURL: async (url: URL): Promise<string> => {
          if (url.protocol === "file:") {
+            await refuseOwnFolderImport(job.packagePath, url);
             const filePath = diskFile(job.packagePath, url);
             const held = inMemory.get(path.resolve(filePath));
             if (held !== undefined) return held;

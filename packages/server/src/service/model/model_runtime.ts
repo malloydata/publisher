@@ -29,7 +29,6 @@ import {
    importOutsidePackageProblem,
    packageRelativePath,
    packageURLReader,
-   readPackageURL,
 } from "../../utils";
 import { parseMalloynb } from "../deprecated/malloynb";
 import { compileURL } from "../core/compile_root";
@@ -361,9 +360,15 @@ export function makeHydrationRuntime(
    // A compile on the hydrated model that reads a file reads it as every
    // other compile of the package does.
    const asCompiled = packageCompiledText(packagePath, malloyConfig);
+   const diskReader = packageURLReader(packagePath);
    const urlReader = new HackyDataStylesAccumulator({
-      readURL: async (url: URL) =>
-         asCompiled(url, await readPackageURL(packagePath, url)),
+      readURL: async (url: URL) => {
+         const read = await diskReader.readURL(url);
+         return asCompiled(
+            url,
+            typeof read === "string" ? read : read.contents,
+         );
+      },
    });
    const config = toMalloyConfig(malloyConfig);
    // Malloy substitutes a persisted source for its materialized table at

@@ -7,7 +7,7 @@ import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { stepsOutside } from "./path_safety";
 import { sha256Hex } from "./service/address/digest";
-import { diskFile } from "./service/core/compile_root";
+import { diskFile, isCompileFile } from "./service/core/compile_root";
 
 /**
  * What a package's model is told when it reads a file outside the package.
@@ -529,9 +529,34 @@ export function compiledTextsOf(
       : undefined;
 }
 
+/**
+ * Refuses the import of a package file by the package's own folder (its
+ * absolute path, or `../<its folder>/x.malloy`), which would give the file a
+ * second URL in the compiled model. Every import that keeps to paths inside
+ * the package leads into the compile folder. One that leads out of the package
+ * gets that refusal instead, so this message is only ever about its own files.
+ */
+export async function refuseOwnFolderImport(
+   packageRoot: string,
+   url: URL,
+): Promise<void> {
+   if (url.protocol !== "file:" || isCompileFile(fileURLToPath(url))) return;
+   await confinedPackagePath(packageRoot, url);
+   const named = packageRelativePath(packageRoot, fileURLToPath(url));
+   throw new Error(
+      "the import names the package's own folder: write the path from the importing file instead" +
+         (named ? ` (from the package's top folder, "${named}")` : ""),
+   );
+}
+
 /** The URL reader for the models of the package at `packageRoot`; see {@link readPackageURL}. */
 export function packageURLReader(packageRoot: string): URLReader {
-   return { readURL: (url: URL) => readPackageURL(packageRoot, url) };
+   return {
+      readURL: async (url: URL) => {
+         await refuseOwnFolderImport(packageRoot, url);
+         return readPackageURL(packageRoot, url);
+      },
+   };
 }
 
 /**

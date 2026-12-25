@@ -2,8 +2,8 @@
 "@malloy-publisher/server": minor
 ---
 
-An import that spells the package's own folder no longer finds the stored tables of the file it names
+An import that names the package's own folder is refused
 
-**[breaking] Write such an import as the plain path between the two files.** A package's files now compile under one fixed folder, whatever folder the package is in. An import that names the package's own folder, by its absolute path or as `../<package folder>/shared/base.malloy`, still reads the file and gives the same rows. Through it, a source marked `#(materialize)` in that file is answered live, not from its table, and a stored view or `#(rollup)` over that source is not built.
+**[breaking] Write such an import as the plain path between the two files.** An import may no longer name a file of its own package by the package's folder: by its absolute path (`/srv/.../1.0.0/shared/base.malloy`, or the same as a `file:` URL), or by leaving the folder and coming back (`../1.0.0/shared/base.malloy`). The publish is refused, a package that has one already does not load, and a compile reports it. The error gives the file, the line and the path to write, such as `shared/base.malloy`.
 
-The package gets an `import-by-own-folder` warning when it is published and on each load, with the file that has the import and the path to write, such as `import "shared/base.malloy"`. A package with plain relative imports is not affected: its stored tables keep their addresses, and nothing is built again.
+A package's files now compile under one fixed folder, whatever folder the package is in, so its own folder's name is no part of its model. Imports that stay inside the package, `../` between its folders included, are not affected.

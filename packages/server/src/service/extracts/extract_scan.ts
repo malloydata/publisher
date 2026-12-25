@@ -41,7 +41,7 @@ import { destinationTablePath } from "../materialization/domain/destination_tabl
 import { Annotations, MalloyTranslator } from "@malloydata/malloy";
 import { ParseUtil, type Tag } from "@malloydata/malloy-tag";
 import * as path from "path";
-import { pathToFileURL } from "url";
+import { fileURLToPath, pathToFileURL } from "url";
 import { MalloySQLStatementType } from "@malloydata/malloy-sql";
 import type { components } from "../../api";
 import { MODEL_FILE_SUFFIX, NOTEBOOK_FILE_SUFFIX } from "../../constants";
@@ -99,7 +99,7 @@ import {
    type StorageRewriteContext,
 } from "./storage_rewrite";
 import { sha256Hex } from "../address/digest";
-import { compileURL, diskFile, inCompileFolder } from "../core/compile_root";
+import { compileURL, diskFile, isCompileFile } from "../core/compile_root";
 
 /** The route an extract is declared on: `#(extract)`. */
 const EXTRACT_ROUTE = "extract";
@@ -820,11 +820,7 @@ function viewRefinementsOf(
    return undefined;
 }
 
-/**
- * `file`'s statements. An import that spells the folder of the package at
- * `root` names the file it reads, as a plain import of it does.
- */
-function statementsOf(file: ParsedFile, root: string): FileStatements {
+function statementsOf(file: ParsedFile): FileStatements {
    const definitions: Definition[] = [];
    const imports: FileStatements["imports"] = [];
    const flags: string[] = [];
@@ -863,9 +859,8 @@ function statementsOf(file: ParsedFile, root: string): FileStatements {
          const urlText = textOf(file, call(importStatement, "importURL"));
          let resolved: string | undefined;
          try {
-            resolved = inCompileFolder(
-               decodeURI(new URL(stringValue(urlText), file.url).toString()),
-               root,
+            resolved = decodeURI(
+               new URL(stringValue(urlText), file.url).toString(),
             );
          } catch {
             resolved = undefined;
@@ -1149,12 +1144,11 @@ function statementsOfText(
    url: string,
    modelPath: string,
    text: string,
-   root: string,
 ): FileStatements | undefined {
    const file = parseFile(url, modelPath, text);
    if (!file) return undefined;
    try {
-      return statementsOf(file, root);
+      return statementsOf(file);
    } catch {
       return undefined;
    }
@@ -1229,7 +1223,6 @@ export async function scanExtracts(
                compileURL(path.relative(root, abs)).href,
                path.relative(root, abs).replace(/\\/g, "/"),
                text,
-               root,
             ) ?? null,
          );
       }
@@ -1366,7 +1359,7 @@ export async function scanExtracts(
       const file = parseFile(before.file.url, modelPath, text);
       if (!file) continue;
       originals.set(modelPath, before.file.text);
-      parsed.set(abs, statementsOf(file, root));
+      parsed.set(abs, statementsOf(file));
    }
    const scan = declarationsOf(
       [...parsed.values()].filter((s): s is FileStatements => !!s),
@@ -1384,6 +1377,7 @@ export async function scanExtracts(
    // In a stable order, whichever file a load finished reading first: by
    // file, then line, in the order each file's findings were found.
    const files = [...parsed.values()].filter((s): s is FileStatements => !!s);
+   const refused = new Set(filesRefused(files).map((f) => f.file.modelPath));
    const findings = [
       ...notebooks,
       ...(storage ?? []),
@@ -1391,6 +1385,7 @@ export async function scanExtracts(
       // One finding per source: its query-shape pass already said why.
       ...scan.findings.filter(
          (f) =>
+            !(refused.has(f.modelPath) && f.code === "extract-refined") &&
             !queryRooted?.findings.some(
                (q) => q.modelPath === f.modelPath && q.line === f.line,
             ),
@@ -1632,6 +1627,31 @@ async function readIfPresent(
 
 /** A package's files by URL. */
 type StatementsByUrl = Pick<ReadonlyMap<string, FileStatements>, "get">;
+
+/**
+ * The files that no compile accepts, because their import statements, or those
+ * of a file they import, lead out of the compile folder: the package's reader
+ * refuses that import and says why, so a target one of them does not find is
+ * left to that message. A file nothing compiles counts for itself alone.
+ */
+function filesRefused(files: readonly FileStatements[]): FileStatements[] {
+   const byUrl = new Map(files.map((f) => [f.file.url, f]));
+   const leadsOut = (url: string) => {
+      try {
+         return !isCompileFile(fileURLToPath(url));
+      } catch {
+         return false;
+      }
+   };
+   const refused = (file: FileStatements, seen: Set<FileStatements>): boolean =>
+      !seen.has(file) &&
+      !!seen.add(file) &&
+      file.imports.some(({ url }) => {
+         const imported = byUrl.get(url);
+         return leadsOut(url) || (!!imported && refused(imported, seen));
+      });
+   return files.filter((file) => refused(file, new Set()));
+}
 
 /** The definitions a file names, by the name it reads each by. */
 type Scope = Map<string, { file: FileStatements; def: Definition }>;
@@ -3735,10 +3755,7 @@ export async function storedDeclarationTexts(
       get: (url) => {
          const file = texts.get(url);
          if (file && !parsed.has(url)) {
-            parsed.set(
-               url,
-               statementsOfText(url, file.modelPath, file.text, root),
-            );
+            parsed.set(url, statementsOfText(url, file.modelPath, file.text));
          }
          return parsed.get(url);
       },

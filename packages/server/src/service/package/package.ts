@@ -360,7 +360,6 @@ import {
    recordDeprecatedFormatUsage,
 } from "../deprecated/lints";
 import { duckDBOldSqlWarnings } from "../model/duckdb_old_sql";
-import { ownFolderImportWarnings } from "../model/own_folder_import";
 import {
    isPublisherTableName,
    PHYSICAL_TABLE_READ_BY_NAME,
@@ -605,7 +604,6 @@ interface ClassificationMemo {
    warnings?: ApiPackageWarning[];
    joinBypass?: string[];
    duckDBOldSql?: ApiPackageWarning[];
-   ownFolderImports?: ApiPackageWarning[];
 }
 type ApiWorkflow = components["schemas"]["Workflow"];
 type ApiWorkflowSummary = components["schemas"]["WorkflowSummary"];
@@ -2382,7 +2380,6 @@ export class Package implements LoadGatedPackage {
             renderTagWarnings: pkg.surfacedRenderTagWarnings(renderTagWarnings),
             reportWarnings: [
                ...pkg.duckDBOldSqlWarnings(),
-               ...pkg.ownFolderImportWarnings(),
                {
                   code: "report-lint-incomplete",
                   message:
@@ -2410,7 +2407,6 @@ export class Package implements LoadGatedPackage {
             ...pkg.reportWarnings,
             ...pkg.entitiesWarnings,
             ...pkg.duckDBOldSqlWarnings(),
-            ...pkg.ownFolderImportWarnings(),
          ],
       };
    }
@@ -4692,7 +4688,6 @@ export class Package implements LoadGatedPackage {
          ...this.inputContractWarnings(),
          ...this.physicalTableReadWarnings(),
          ...this.duckDBOldSqlWarnings(),
-         ...this.ownFolderImportWarnings(),
          ...this.authorSqlWarnings,
          // The 404s a broken surface causes name models that are not broken.
          ...this.brokenSurfaceWarnings(),
@@ -5555,19 +5550,6 @@ export class Package implements LoadGatedPackage {
          ]),
       );
       return memo.duckDBOldSql;
-   }
-
-   /** One for each import that spells the package's own folder (own_folder_import.ts). */
-   private ownFolderImportWarnings(): ApiPackageWarning[] {
-      const memo = this.currentClassificationMemo();
-      memo.ownFolderImports ??= ownFolderImportWarnings(
-         Array.from(this.models, ([modelPath, model]) => [
-            modelPath,
-            model.getModelDef(),
-         ]),
-         this.packagePath,
-      );
-      return memo.ownFolderImports;
    }
 
    /**
