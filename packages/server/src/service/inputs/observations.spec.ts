@@ -77,15 +77,42 @@ describe("InputObservations", () => {
    it("changes only the last attempt when a check did not finish", async () => {
       await record(1, { columns: ID });
       const before = seen();
-      for (const [minute, reading] of [
-         [2, UNFINISHED],
-         [3, { notListable: "ambiguous" }],
+      for (const [minute, reading, unfinished] of [
+         [2, UNFINISHED, "timed out"],
+         [3, { notListable: "ambiguous" }, "ambiguous"],
       ] as const) {
          await record(minute, reading);
-         expect(seen()).toEqual({ ...before!, lastAttempt: at(minute) });
+         const lastAttempt = at(minute);
+         expect(seen()).toEqual({ ...before!, lastAttempt, unfinished });
       }
+      // The reason is not stored.
       await restart();
       expect(seen()).toEqual({ ...before!, lastAttempt: at(3) });
+      await record(4, UNFINISHED);
+      await record(5, { columns: ID });
+      expect(seen()).not.toHaveProperty("unfinished");
+   });
+
+   it("goes from the store with its connection, and with no other", async () => {
+      const connection = await storage.repo.createConnection({
+         environmentId: "e",
+         name: "db",
+         type: "duckdb",
+         config: { name: "db", type: "duckdb" },
+      });
+      await record(1, { columns: ID });
+      await observations.record(
+         "e",
+         "other",
+         {
+            startedAt: at(1),
+            identity: { value: "a", lasting: true },
+            readerVersion: 1,
+         },
+         [{ input: ORDERS, reading: { columns: ID } }],
+      );
+      await storage.repo.deleteConnection(connection.id);
+      expect(await rows()).toMatchObject([{ connection_name: "other" }]);
    });
 
    it("says when what it finds changed, and nothing before it has", async () => {
@@ -137,7 +164,7 @@ describe("InputObservations", () => {
       expect(await rows()).toEqual([]);
    });
 
-   it("stores no credential: not of a path, a text or a column's name, nor a digest of one", async () => {
+   it("stores no credential that the redactor finds: not of a path, a text or a column's name, nor a digest of one", async () => {
       const signed = "https://b.s3.amazonaws.com/x?X-Amz-Signature=SEAL";
       for (const input of [
          { kind: "table", asked: signed },
@@ -157,6 +184,15 @@ describe("InputObservations", () => {
          { checked_at: null, observed_schema: null },
       ]);
       expect(JSON.stringify(await rows())).not.toContain("SEAL");
+   });
+
+   it("starts without a row that it cannot read", async () => {
+      await record(1, { columns: ID });
+      await storage.db.run(
+         "UPDATE input_observations SET observed_schema = '['",
+      );
+      await restart();
+      expect(seen()).toBeUndefined();
    });
 
    it("stores the names and types of columns, and no path", async () => {

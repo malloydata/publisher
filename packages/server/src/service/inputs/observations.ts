@@ -9,6 +9,10 @@
  * Reads answer from memory, which holds every row from the start on, since
  * each query asks. A check writes once, when it ends.
  *
+ * A package's own DuckDB (the connection every package has under one name) has
+ * no observations: the key could not tell two packages apart, so a caller
+ * passes none.
+ *
  * Some observations stay in memory: those of a connection whose identity
  * holds in this process alone, and those whose path, text or column names
  * hold a credential (a signed link). After a restart they wait for a check.
@@ -37,6 +41,12 @@ interface Kept extends Observation {
    lastAttempt: Date;
    /** When a finished check last found other than the one before it. */
    changedAt?: Date;
+   /**
+    * Why the last check did not finish, for the operator, with no credential.
+    * Absent when it finished, and after a restart until the next check: it is
+    * not stored.
+    */
+   unfinished?: string;
 }
 
 /** An input, without the connection it is read through. */
@@ -52,9 +62,11 @@ export class InputObservations {
    static async open(store: InputObservationStore): Promise<InputObservations> {
       const kept = new Map<string, Kept>();
       for (const row of await store.listInputObservations()) {
+         const observation = fromRow(row);
+         if (!observation) continue;
          kept.set(
             keyOf(row.environmentId, row.connectionName, row.inputKey),
-            fromRow(row),
+            observation,
          );
       }
       return new InputObservations(store, kept);
@@ -72,8 +84,8 @@ export class InputObservations {
    }
 
    /**
-    * What `check` found. A reading that did not finish changes only the time
-    * of the last attempt; one older than what is kept changes nothing.
+    * What `check` found. A reading that did not finish changes only the last
+    * attempt, its time and why; one older than what is kept changes nothing.
     */
    async record(
       environmentId: string,
@@ -105,7 +117,11 @@ export class InputObservations {
 
 const keyOf = (...parts: string[]): string => JSON.stringify(parts);
 
-function after(before: Kept | undefined, check: Check, reading: Reading): Kept {
+function after(
+   before: Kept | undefined,
+   check: Check,
+   reading: Exclude<Reading, { notRechecked: true }>,
+): Kept {
    const { startedAt, readerVersion } = check;
    const connectionIdentity = check.identity.value;
    // What was read elsewhere, by another login or by another reader says
@@ -121,7 +137,9 @@ function after(before: Kept | undefined, check: Check, reading: Reading): Kept {
       lastAttempt: startedAt,
    };
    if (!("columns" in reading || "gone" in reading)) {
-      return { ...last, ...attempt };
+      const unfinished =
+         "notListable" in reading ? reading.notListable : reading.notFinished;
+      return { ...last, ...attempt, unfinished };
    }
    const columns = "columns" in reading ? sorted(reading.columns) : undefined;
    const changed =
@@ -166,16 +184,23 @@ function toRow(
    };
 }
 
-function fromRow(row: StoredInputObservation): Kept {
+/** Undefined for a row that cannot be read: its input waits for a check, and no start fails. */
+function fromRow(row: StoredInputObservation): Kept | undefined {
    const { connectionIdentity, readerVersion, lastAttempt } = row;
+   let columns: ObservedColumn[] | undefined;
+   if (row.observedSchema !== null) {
+      try {
+         columns = JSON.parse(row.observedSchema) as ObservedColumn[];
+      } catch {
+         return undefined;
+      }
+   }
    return {
       connectionIdentity,
       readerVersion,
       lastAttempt,
       ...(row.checkedAt ? { checkedAt: row.checkedAt } : {}),
-      ...(row.observedSchema !== null
-         ? { columns: JSON.parse(row.observedSchema) as ObservedColumn[] }
-         : {}),
+      ...(columns ? { columns } : {}),
       ...(row.changedAt ? { changedAt: row.changedAt } : {}),
    };
 }
