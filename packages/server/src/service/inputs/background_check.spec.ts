@@ -775,6 +775,95 @@ describe("a version published on an earlier DuckDB, loaded before its check runs
    });
 });
 
+describe("a load that finds no contract, after a check refused an input", () => {
+   /** Published with its contract at a host's location; the column gone, and that refused and stored. */
+   async function refusedUnderLocation(): Promise<{
+      location: string;
+      contract: string;
+   }> {
+      await published();
+      const row = (await store.getVersionContract(ENV_ID, PKG, V))!;
+      const contract = JSON.stringify({ schema: JSON.parse(row.contract!) });
+      const location = path.join(envPath, "contract.json");
+      fs.writeFileSync(location, contract);
+      await repo.markVersionHostOwned(ENV_ID, PKG, V);
+      await store.setVersionContractLocation(
+         ENV_ID,
+         PKG,
+         V,
+         location,
+         row.contentHash,
+      );
+      table(COLUMN_GONE);
+      const env = await server();
+      expect((await load(env)).getInputContract()).toBeDefined();
+      await inputChecksSettled(env, PKG, V);
+      expect((await verdicts()) ?? []).toEqual(["refused"]);
+      await env.closeAllConnections();
+      return { location, contract };
+   }
+   const verdicts = async () =>
+      (await stored())?.verdicts?.map((v) => v.verdict);
+
+   it("refuses nothing itself, and leaves the stored refusal for the next load with the contract", async () => {
+      const { location, contract } = await refusedUnderLocation();
+      const before = await stored();
+      fs.rmSync(location);
+      const env = await server();
+      const unheld = await load(env);
+      await inputChecksSettled(env, PKG, V);
+      expect(unheld.getInputContract()).toBeUndefined();
+      expect(unheld.refusedInputCount()).toBe(0);
+      expect(await verdicts()).toEqual(["refused"]);
+      expect((await stored())?.checkedAt).toBe(before!.checkedAt);
+
+      // The next load, on this server and after a restart alike.
+      fs.writeFileSync(location, contract);
+      const unfinished = unfinishedChecks();
+      try {
+         const held = await env.recheckVersion(PKG, V, "route");
+         expect(held).not.toBe(unheld);
+         expect(held.refusedInputCount()).toBe(1);
+         await env.closeAllConnections();
+         expect((await load(await server())).refusedInputCount()).toBe(1);
+      } finally {
+         unfinished.mockRestore();
+      }
+   });
+
+   it("is cleared by the check after that load, once the table is repaired", async () => {
+      const { location, contract } = await refusedUnderLocation();
+      fs.rmSync(location);
+      const env = await server();
+      await load(env);
+      await inputChecksSettled(env, PKG, V);
+      await env.closeAllConnections();
+      fs.writeFileSync(location, contract);
+      table(AS_PUBLISHED);
+      const next = await server();
+      const loaded = await load(next);
+      await inputChecksSettled(next, PKG, V);
+      expect(loaded.refusedInputCount()).toBe(0);
+      expect(await verdicts()).toEqual(["bound"]);
+   });
+
+   it("writes nothing when the store cannot say what it holds", async () => {
+      const { location } = await refusedUnderLocation();
+      fs.rmSync(location);
+      const env = await server();
+      const read = spyOn(store, "getVersionInputChecks").mockRejectedValue(
+         new Error("store down"),
+      );
+      try {
+         await load(env);
+         await inputChecksSettled(env, PKG, V);
+      } finally {
+         read.mockRestore();
+      }
+      expect(await verdicts()).toEqual(["refused"]);
+   });
+});
+
 describe("a check the store could not take", () => {
    it("is what the next load starts from, not the older one stored", async () => {
       await published();
@@ -1023,6 +1112,30 @@ describe("a loaded version", () => {
             await reloaded,
          );
          await inputChecksSettled(env, PKG, V);
+      } finally {
+         release();
+         spy.mockRestore();
+      }
+   });
+
+   it("is loaded again for a reload that waits beside a run, when only a load settles it", async () => {
+      await published();
+      const env = await server();
+      const { spy, release } = heldChecks();
+      try {
+         const loaded = await load(env);
+         expect(await pollUntil(() => spy.mock.calls.length === 1)).toBe(true);
+         spyOn(loaded, "checkNeedsLoad").mockReturnValue(true);
+         const forRun = env.checkInputsForRun(loaded);
+         const reloaded = env.recheckVersion(PKG, V, "reload");
+         release();
+         expect(await reloaded).not.toBe(loaded);
+         expect(await forRun).toBe(await reloaded);
+         await inputChecksSettled(env, PKG, V);
+         // A run alone checks the copy served, and loads nothing.
+         const now = await reloaded;
+         spyOn(now, "checkNeedsLoad").mockReturnValue(true);
+         expect(await env.checkInputsForRun(now)).toBe(now);
       } finally {
          release();
          spy.mockRestore();

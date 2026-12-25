@@ -5,8 +5,9 @@
  * Notes an author may take for protection and Publisher does not read: words
  * that sound like an access rule, and near misses of the routes that govern
  * access or classification. Each warns with `annotation-access-near-miss` in
- * its `codes` and says 0.31.0 fails the load on it; every other near miss
- * says a published version keeps loading. Nothing here changes what loads.
+ * its `codes` and says which release fails the load on it: 0.31.0 for a note
+ * about access, 0.32.0 for one about classification. Every other near miss says
+ * a published version keeps loading. Nothing here changes what loads.
  */
 
 import { afterAll, afterEach, describe, expect, it } from "bun:test";
@@ -19,6 +20,7 @@ import {
    InMemoryURLReader,
    Runtime,
 } from "@malloydata/malloy";
+import { ACCESS_NOTE_TABLE } from "../../test_helpers/access_note_table";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { testFileURL } from "../../test_helpers/test_file_url";
 import {
@@ -43,10 +45,11 @@ const ACCESS_CODES = [
    ANNOTATION_NEAR_MISS_CODE,
    ANNOTATION_ACCESS_NEAR_MISS_CODE,
 ];
-const EVERY_LOAD =
-   "0.31.0 fails the load on it, versions already published included";
-const NEW_PUBLISH =
-   "0.31.0 refuses a new publish with it, and a version already published keeps loading, with this warning";
+/** What the warning on `note` says a later release does with it. */
+const everyLoad = (note: string) =>
+   `${/clas|carr|sensitive|confidential|pii|phi/i.test(note) ? "0.32.0" : "0.31.0"} fails the load on it, versions already published included`;
+const newPublish = (release: string) =>
+   `${release} refuses a new publish with it, and a version already published keeps loading, with this warning`;
 
 /** Each word, and every annotation (or file) its warning names. */
 const WORDS: [string, string[]][] = [
@@ -91,7 +94,7 @@ describe("a word that sounds like an access rule", () => {
                codes: ACCESS_CODES,
                outcome: "unservable",
             });
-            expect(findings[0].message).toContain(EVERY_LOAD);
+            expect(findings[0].message).toContain(everyLoad(text));
             for (const name of names) {
                expect(findings[0].rewrite).toContain(`${name}\``);
             }
@@ -181,7 +184,46 @@ describe("a near miss", () => {
             codes: ACCESS_CODES,
             outcome: "unservable",
          });
-         expect(findings[0].message).toContain(EVERY_LOAD);
+         expect(findings[0].message).toContain(everyLoad(text));
+      }
+   });
+
+   it("is not another tool's ordinary word, which loads", () => {
+      for (const word of ["score", "secret", "sure", "cure", "scare"]) {
+         for (const text of [
+            `#(${word}) x`,
+            `# (${word}) x`,
+            `##(${word}) x`,
+         ]) {
+            expect({ text, found: scan(text) }).toEqual({ text, found: [] });
+         }
+      }
+      // Malloy cannot route these, whatever the word: a warning.
+      for (const text of ["#score", "#sure", "#secret", "#secured"]) {
+         expect({
+            text,
+            found: scan(text).map((f) => [f.code, f.outcome]),
+         }).toEqual({
+            text,
+            found: [["annotation-malformed-route", "unservable"]],
+         });
+      }
+   });
+
+   it("warns that 0.31.0 fails the load on exactly what 0.31.0 refuses", () => {
+      const says = (text: string) => {
+         const access = scan(text).filter((f) =>
+            f.codes?.includes(ANNOTATION_ACCESS_NEAR_MISS_CODE),
+         );
+         if (access.length === 0) return "other";
+         return access.some((f) => f.message.includes("0.31.0 fails the load"))
+            ? "refused"
+            : "classification";
+      };
+      for (const [kind, notes] of Object.entries(ACCESS_NOTE_TABLE)) {
+         for (const text of notes) {
+            expect([text, says(text)]).toEqual([text, kind]);
+         }
       }
    });
 
@@ -191,7 +233,7 @@ describe("a near miss", () => {
          expect(rest).toEqual([]);
          expect(finding.code).toBe(ANNOTATION_NEAR_MISS_CODE);
          expect(finding.codes).toBeUndefined();
-         expect(finding.message).toContain(NEW_PUBLISH);
+         expect(finding.message).toContain(newPublish("0.32.0"));
       }
    });
 
@@ -201,7 +243,7 @@ describe("a near miss", () => {
          code: "materialization-near-miss",
          outcome: "malformed",
       });
-      expect(finding.message).not.toContain("0.31.0");
+      expect(finding.message).not.toMatch(/0\.3[12]\.0/);
    });
 });
 
@@ -310,7 +352,7 @@ describe("on a query's output", () => {
             expect(found.map((f) => [f.codes, f.outcome])).toEqual([
                [ACCESS_CODES, "unservable"],
             ]);
-            expect(found[0].message).toContain(EVERY_LOAD);
+            expect(found[0].message).toContain(everyLoad(note));
          });
       }
    }
@@ -366,7 +408,7 @@ describe("on a query's output", () => {
             expect(found.map((f) => [f.codes, f.outcome])).toEqual([
                [ACCESS_CODES, "unservable"],
             ]);
-            expect(found[0].message).toContain(EVERY_LOAD);
+            expect(found[0].message).toContain(everyLoad(note));
             expect(found[0].rewrite).toBe(
                `write \`#(${route})\` on a source, or remove it`,
             );
@@ -434,7 +476,7 @@ describe("on a query's output", () => {
                note,
                found: found.map((f) => [f.codes, f.outcome]),
             }).toEqual({ note, found: [[ACCESS_CODES, "unservable"]] });
-            expect(found[0].message).toContain(EVERY_LOAD);
+            expect(found[0].message).toContain(everyLoad(note));
             if (rewrite) expect(found[0].rewrite).toBe(rewrite);
          }
          expect(await findings(S + model("#(docs) x"))).toEqual([]);
@@ -546,7 +588,7 @@ describe("on a query's output", () => {
             expect(found[0].message).toContain(
                "where it is not read, so it does nothing",
             );
-            expect(found[0].message).toContain(EVERY_LOAD);
+            expect(found[0].message).toContain(everyLoad(note));
          }
       });
    }
@@ -814,7 +856,7 @@ describe("a loaded package", () => {
       ]);
    });
 
-   it("gives #(agent-hidden) both its codes, and says what 0.31.0 does", async () => {
+   it("gives #(agent-hidden) both its codes, and says what 0.32.0 does", async () => {
       const warnings = await load(`${RAW}#(agent-hidden)\nsource: s is raw\n`);
       const [warning] = warnings.filter(
          (w) => w.code === "deprecated-agent-hidden",
@@ -823,7 +865,7 @@ describe("a loaded package", () => {
          "deprecated-agent-hidden",
          "agent-hidden-deprecated",
       ]);
-      expect(warning?.message).toContain(NEW_PUBLISH);
+      expect(warning?.message).toContain(newPublish("0.32.0"));
    });
 
    it("still loads with an access near miss in a view's stage", async () => {

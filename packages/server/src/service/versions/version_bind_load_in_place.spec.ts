@@ -200,7 +200,8 @@ afterEach(async () => {
 describe("a bind that loads a copy in place of the one served", () => {
    it("reports the new copy served exactly once", async () => {
       const { svc, first } = await published();
-      await settled();
+      // The publish's own report.
+      await nextServed;
       servedReports = [];
       armServed();
       const bound = await svc.setManifest(PKG, V, null, "gs://host/other.json");

@@ -8,6 +8,10 @@
  * reaches the file fails as its own failure with code `source_refused`, in
  * every kind of run, and what reads no such file builds. Before the file's
  * first check the same failure may be retried.
+ *
+ * The same for any other input that no longer holds what the version needs: a
+ * run checks the inputs before it builds, and the table built before stays
+ * and goes on answering.
  */
 
 import {
@@ -23,6 +27,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { parsePackageName, VersionRef } from "../../src/service/core/identity";
 import { Environment } from "../../src/service/environment/environment";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
 import type { PlannedExtract } from "../../src/service/materialization/domain/extract_generation";
 import type { MaterializationService } from "../../src/service/materialization/run/materialization_service";
 import type { Package } from "../../src/service/package/package";
@@ -74,6 +79,22 @@ query: asked is kept -> { group_by: id; aggregate: n }
 source: fine is duckdb.sql("SELECT 1 AS a") -> { select: a }
 `;
 
+const KEPT_MODEL = `
+source: orders is duckdb.table('data/orders.csv')
+source: other is duckdb.table('data/other.csv')
+
+#(materialize)
+source: stored is orders -> { group_by: id, amount }
+
+#(materialize)
+source: over_stored is stored -> { group_by: id }
+
+#(materialize)
+source: fine is other -> { group_by: id }
+`;
+const ORDERS = "id,amount\n1,10\n";
+const AMOUNT_GONE = "id\n1\n2\n";
+
 type Failure = {
    sourceName: string;
    code?: string;
@@ -107,18 +128,10 @@ describe("a build that reaches an input refused for the DuckDB release", () => {
          versionId: VersionRef.parse(V),
       });
 
-   /** Publish the version, then restart over the contract 0.29.6 would have left of it. */
-   async function publishedOnDuckdb1(model = MODEL): Promise<void> {
+   /** Publish the version from `files`, and let its first check end. */
+   async function published(files: Record<string, string>): Promise<void> {
       const dir = path.join(root, "source");
-      writePackageFiles(
-         dir,
-         {
-            "data/calls.json":
-               '{"id":1,"at":"2024-01-02T03:04:05Z"}\n{"id":2,"at":"2024-01-03T03:04:05Z"}\n',
-            "m.malloy": model,
-         },
-         { manifest: { name: PKG, version: V } },
-      );
+      writePackageFiles(dir, files, { manifest: { name: PKG, version: V } });
       env = await server();
       await env.getVersionService()!.publish(
          PKG,
@@ -128,6 +141,15 @@ describe("a build that reaches an input refused for the DuckDB release", () => {
          { sourceLocation: dir, promotion: "on-publish" },
       );
       await inputChecksSettled(env, PKG, V);
+   }
+
+   /** Publish the version, then restart over the contract 0.29.6 would have left of it. */
+   async function publishedOnDuckdb1(model = MODEL): Promise<void> {
+      await published({
+         "data/calls.json":
+            '{"id":1,"at":"2024-01-02T03:04:05Z"}\n{"id":2,"at":"2024-01-03T03:04:05Z"}\n',
+         "m.malloy": model,
+      });
       await env.closeAllConnections();
       const store = repo as VersionContractStore;
       const row = (await store.getVersionContract(ENV_ID, PKG, V))!;
@@ -182,12 +204,18 @@ describe("a build that reaches an input refused for the DuckDB release", () => {
          );
       }, 60_000);
       const manifest = settled!.manifest as {
-         entries?: Record<string, { sourceName: string }>;
+         entries?: Record<string, { sourceName: string; dataAsOf?: string }>;
          failures?: Record<string, Failure>;
       } | null;
       return {
          status: settled!.status as string,
          built: Object.values(manifest?.entries ?? {}).map((e) => e.sourceName),
+         dataAsOf: Object.fromEntries(
+            Object.values(manifest?.entries ?? {}).map((e) => [
+               e.sourceName,
+               e.dataAsOf ?? "",
+            ]),
+         ),
          failures: Object.values(manifest?.failures ?? {}),
       };
    }
@@ -281,7 +309,7 @@ describe("a build that reaches an input refused for the DuckDB release", () => {
       const spy = spyOn(bindingCheck, "runBindingCheck").mockImplementation(
          async (job) => {
             await gate;
-            return original(job);
+            return original({ ...job, deadline: performance.now() + 60_000 });
          },
       );
       restores.push(() => {
@@ -289,6 +317,12 @@ describe("a build that reaches an input refused for the DuckDB release", () => {
          spy.mockRestore();
       });
       await load();
+      // A run waits for a check no longer than one may take.
+      restores.push(
+         installSettings({
+            env: { PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS: "2000" },
+         }).restore,
+      );
       const ran = await run({ sourceNames: ["stored"] });
       expect([ran.status, ran.built]).toEqual(["FAILED", []]);
       expect(shown(ran.failures)).toEqual([["source_refused", true, false]]);
@@ -311,5 +345,157 @@ describe("a build that reaches an input refused for the DuckDB release", () => {
       await inputChecksSettled(env, PKG, V);
       const ran = await run({ sourceNames: ["stored"] });
       expect([ran.status, ran.failures]).toEqual(["MANIFEST_FILE_READY", []]);
+   });
+
+   describe("when a table it reads changed since the publish", () => {
+      const table = (name: string, text: string) =>
+         fs.writeFileSync(path.join(envPath, PKG, V, "data", name), text);
+
+      /** Published, and each stored source built. */
+      async function built() {
+         await published({
+            "data/orders.csv": ORDERS,
+            "data/other.csv": "id\n1\n",
+            "m.malloy": KEPT_MODEL,
+         });
+         const ran = await run();
+         expect([ran.built.sort(), ran.failures]).toEqual([
+            ["fine", "over_stored", "stored"],
+            [],
+         ]);
+         return ran;
+      }
+
+      /** The rows of `query`, or the code that refused it. */
+      async function answer(query: string): Promise<unknown> {
+         const pkg = await load();
+         try {
+            const { compactResult } = await pkg
+               .getModel("m.malloy")!
+               .runQuery(unrecordedAudit(), { query });
+            return JSON.parse(
+               JSON.stringify(compactResult, (_key, value) =>
+                  typeof value === "bigint" ? Number(value) : value,
+               ),
+            );
+         } catch (error) {
+            return (error as { finding?: { code: string } }).finding?.code;
+         }
+      }
+      const STORED = "run: stored -> { group_by: id, amount }";
+      const OVER = "run: over_stored -> { group_by: id }";
+      const FINE = "run: fine -> { group_by: id }";
+
+      it("finds it before it builds, fails what reads it, builds the rest, and keeps the table that answers", async () => {
+         const first = await built();
+         table("orders.csv", AMOUNT_GONE);
+         table("other.csv", "id\n1\n2\n");
+         // No check has seen the change: the run's own does.
+         expect((await load()).refusedInputCount()).toBe(0);
+         for (let runs = 0; runs < 2; runs++) {
+            const ran = await run({ forceRefresh: true });
+            expect(ran.status).toBe("MANIFEST_FILE_READY");
+            expect(ran.failures.map((f) => f.sourceName).sort()).toEqual([
+               "over_stored",
+               "stored",
+            ]);
+            // The manifest still names the table of each one it failed, as
+            // old as it was.
+            expect(ran.built.sort()).toEqual(["fine", "over_stored", "stored"]);
+            expect(ran.dataAsOf.stored).toBe(first.dataAsOf.stored);
+            expect(ran.dataAsOf.fine > first.dataAsOf.fine).toBe(true);
+            expect(shown(ran.failures)).toEqual([
+               ["source_refused", false, false],
+               ["source_refused", false, false],
+            ]);
+            expect(await answer(FINE)).toEqual([{ id: 1 }, { id: 2 }]);
+            expect(await answer(STORED)).toEqual([{ id: 1, amount: 10 }]);
+            expect(await answer(OVER)).toEqual([{ id: 1 }]);
+            expect(await answer("run: orders -> { group_by: id }")).toBe(
+               "load-type-field-missing",
+            );
+         }
+      });
+
+      it("keeps the table when the run built nothing", async () => {
+         await built();
+         table("orders.csv", AMOUNT_GONE);
+         const ran = await run({
+            sourceNames: ["stored"],
+            forceRefresh: true,
+         });
+         expect([ran.status, ran.built]).toEqual(["FAILED", []]);
+         expect(shown(ran.failures)).toEqual([
+            ["source_refused", false, false],
+         ]);
+         expect(await answer(STORED)).toEqual([{ id: 1, amount: 10 }]);
+         // Its entry was not given up either: the next run carries it.
+         const next = await run({ sourceNames: ["stored"] });
+         expect([next.status, next.failures]).toEqual([
+            "MANIFEST_FILE_READY",
+            [],
+         ]);
+         expect(await answer(STORED)).toEqual([{ id: 1, amount: 10 }]);
+      });
+
+      it("leaves the tables a run of one source does not name as old as they were", async () => {
+         const first = await built();
+         table("orders.csv", AMOUNT_GONE);
+         const ran = await run({ sourceNames: ["fine"], forceRefresh: true });
+         expect(ran.failures).toEqual([]);
+         expect(ran.dataAsOf.stored).toBe(first.dataAsOf.stored);
+         expect(await answer(STORED)).toEqual([{ id: 1, amount: 10 }]);
+      });
+
+      it("builds again on the first run after the table is repaired", async () => {
+         await built();
+         table("orders.csv", AMOUNT_GONE);
+         await run({ forceRefresh: true });
+         table("orders.csv", "id,amount\n1,11\n");
+         const ran = await run({ forceRefresh: true });
+         expect([ran.built.sort(), ran.failures]).toEqual([
+            ["fine", "over_stored", "stored"],
+            [],
+         ]);
+         expect(await answer(STORED)).toEqual([{ id: 1, amount: 11 }]);
+      });
+
+      it("builds when the check cannot finish, and nothing was refused before", async () => {
+         await built();
+         const original = bindingCheck.runBindingCheck;
+         const spy = spyOn(bindingCheck, "runBindingCheck").mockImplementation(
+            (job) => original({ ...job, deadline: performance.now() - 1 }),
+         );
+         restores.push(() => spy.mockRestore());
+         const ran = await run({ forceRefresh: true });
+         expect(ran.failures).toEqual([]);
+         expect(spy).toHaveBeenCalled();
+      });
+
+      it("builds when the check itself fails", async () => {
+         await built();
+         const spy = spyOn(env, "recheckVersion").mockRejectedValue(
+            new Error("no check"),
+         );
+         restores.push(() => spy.mockRestore());
+         const ran = await run({ forceRefresh: true });
+         expect(ran.failures).toEqual([]);
+         expect(spy).toHaveBeenCalledTimes(1);
+      });
+
+      it("only reports it with refuseOnDrift off, and starts no check", async () => {
+         await built();
+         restores.push(
+            installSettings({ env: { PUBLISHER_REFUSE_ON_DRIFT: "false" } })
+               .restore,
+         );
+         await env.recheckVersion(PKG, V, "route");
+         const check = spyOn(env, "recheckVersion");
+         restores.push(() => check.mockRestore());
+         table("orders.csv", "id,amount\n1,ten\n");
+         const ran = await run({ forceRefresh: true });
+         expect(ran.failures).toEqual([]);
+         expect(check).not.toHaveBeenCalled();
+      });
    });
 });
