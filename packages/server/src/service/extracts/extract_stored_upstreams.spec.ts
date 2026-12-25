@@ -620,3 +620,76 @@ describe("an extract's stored upstreams", () => {
       expect(stored.refusal).toBeUndefined();
    });
 });
+
+describe("an extract that reads a stored source with another argument", () => {
+   const m = { modelPath: "m.malloy" };
+   const read = (within: string[] = [], source = "s") => ({
+      ...m,
+      source,
+      arguments: ["cat"],
+      within: within.map((w) => ({ ...m, source: w })),
+   });
+   const planned = (
+      target: string,
+      over: Partial<PlannedExtract>,
+   ): PlannedExtract =>
+      ({
+         target,
+         upstreams: [],
+         reads: ["s", "d"].map((name) => ({ ...m, name, text: "" })),
+         ...over,
+      }) as unknown as PlannedExtract;
+   const stored = plan([source({ name: "s" }), source({ name: "d" })]);
+   const refusals = (extracts: PlannedExtract[], of = stored) =>
+      withStoredUpstreams(extracts, of).map((p) => p.refusal);
+
+   it("is refused, naming the source, its parameter and what to write instead", () => {
+      const [refusal] = refusals([
+         planned("credible.e", { argumentReads: [read()] }),
+      ]);
+      expect(refusal).toMatchObject({ code: EXTRACT_UPSTREAM_REFUSED });
+      expect(refusal?.message).toBe(
+         "credible.e reads s with an argument other than its default (cat), and the stored table of s holds the rows of the default: an extract is built over the stored table its query reads, never from the origin's raw rows, so it is not built. Write the extract over what s is built from, with a `where:` for the rows it needs, or read s at its default",
+      );
+   });
+
+   it("is not refused where another stored source's table answers, or the source is not stored", () => {
+      expect(
+         refusals([planned("credible.e", { argumentReads: [read(["d"])] })]),
+      ).toEqual([undefined]);
+      expect(
+         refusals(
+            [planned("credible.e", { argumentReads: [read(["d"])] })],
+            plan([source({ name: "s" })]),
+         ).map((r) => r?.code),
+      ).toEqual([EXTRACT_UPSTREAM_REFUSED]);
+      expect(
+         refusals(
+            [planned("credible.e", { argumentReads: [read()] })],
+            plan([source({ name: "d" })]),
+         ),
+      ).toEqual([undefined]);
+   });
+
+   it("refuses each extract built from its copy, through a chain, and no other", () => {
+      const chained = (target: string, upstream: string) =>
+         planned(target, { reads: [], upstreams: [upstream] });
+      const out = refusals([
+         chained("credible.a", "credible.b"),
+         chained("credible.b", "credible.e"),
+         planned("credible.e", { argumentReads: [read()] }),
+         planned("credible.ok", {}),
+         chained("credible.z", "credible.ok"),
+      ]);
+      expect(out.map((r) => r?.code)).toEqual([
+         EXTRACT_UPSTREAM_REFUSED,
+         EXTRACT_UPSTREAM_REFUSED,
+         EXTRACT_UPSTREAM_REFUSED,
+         undefined,
+         undefined,
+      ]);
+      expect(out[0]?.message).toContain(
+         "credible.a reads the extract credible.b, which is refused",
+      );
+   });
+});

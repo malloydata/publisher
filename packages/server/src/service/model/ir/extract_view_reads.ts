@@ -1,7 +1,13 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import type { ModelDef } from "@malloydata/malloy";
 import { parseSourceID } from "../../core/source_identity";
+import { queriesRun, type PreparedQueryView } from "./prepared_query";
+import {
+   nextSourceInChain,
+   ownArgumentsOtherThanDefaults,
+} from "./source_graph";
 
 /**
  * Which views an extract's compiled query reaches, read from the compiled
@@ -300,4 +306,54 @@ export function viewReadsOf(
       }
    }
    return reads;
+}
+
+/**
+ * Each source the compiled query `view` reads with an argument other than
+ * its default (`s(cat is 'B')`), itself, through an extension or in a join
+ * it uses, with the parameters bound so. `within` names the query-shaped
+ * sources the read is inside, extensions of one by it too: a stored table of
+ * one of those answers in that read's place.
+ */
+export function argumentReadsOf(
+   view: PreparedQueryView,
+   modelDef: ModelDef,
+): { source: string; arguments: string[]; within: string[] }[] {
+   const contents = modelDef.contents as Record<string, unknown>;
+   const nameOf = (id: unknown) =>
+      typeof id === "string" ? (parseSourceID(id)?.name ?? id) : undefined;
+   // The sources `def` is, or extends or renames; never what its query reads.
+   const isA = (def: Json | undefined, out: string[] = []): string[] => {
+      const { sourceID, extends: base, referenceID } = def ?? {};
+      for (const name of [sourceID, base, referenceID].map(nameOf)) {
+         if (name === undefined || out.includes(name)) continue;
+         out.push(name);
+         isA(contents[name] as Json | undefined, out);
+      }
+      return out;
+   };
+   return queriesRun(view, modelDef, new Set()).flatMap((query) =>
+      query.reads.flatMap(({ source, arguments: calls }) => {
+         const found: ReturnType<typeof argumentReadsOf> = [];
+         const seen = new Set<unknown>();
+         let def: unknown = source;
+         while (def && !seen.has(def)) {
+            seen.add(def);
+            const name = nameOf((def as Json).sourceID);
+            const declared = name === undefined ? undefined : contents[name];
+            const bound = calls.flatMap((args) =>
+               ownArgumentsOtherThanDefaults(args, declared),
+            );
+            if (name !== undefined && bound.length > 0) {
+               found.push({
+                  source: name,
+                  arguments: [...new Set(bound)],
+                  within: query.within.flatMap((w) => isA(w)),
+               });
+            }
+            def = nextSourceInChain(def, modelDef);
+         }
+         return found;
+      }),
+   );
 }
