@@ -26,15 +26,16 @@ sources, and each can let more rows through a filter or an access rule, so searc
 queries and reports for them first. `--check` does not find them:
 
 - **`round(x, n)` of a floating-point number** rounds the number as it is stored, so 4.55 to one place is
-  4.5, not 4.6. Search for `round(` with a second argument. Write `round(x::"DECIMAL(18,6)", 1)` in Malloy
-  or `round(x::DECIMAL(18,6), 1)` in SQL ([below](#1-package-authors-models)).
+  4.5, not 4.6. Search for `round(` with a second argument. `round_even(x, n)` changes too. Write
+  `round(x::"DECIMAL(18,6)", 1)` in Malloy or `round(x::DECIMAL(18,6), 1)` in SQL
+  ([below](#1-package-authors-models)).
 - **`substr(s, start, length)` with a negative start,** on a text shorter than `start` goes back, gives a
   shorter text or an empty one. Search for `substr(` with a negative second argument. Write
   `substr(s, greatest(-5, -length(s)), 3)` ([below](#1-package-authors-models)).
 - **A time with a zone, cast to text and compared with a text that is not a full time,** such as
-  `tz::string > '2024-03'`, now matches rows, where it matched none. In
-  hand-written SQL, `NOT (tz::varchar = 'x')` now keeps rows too. Search for `::string` and `::varchar`
-  on such a time. Compare the time itself: `tz >= @2024-03-01 00:00:00[UTC]`
+  `tz::string > '2024-03'`, now matches rows, where it matched none. In hand-written SQL,
+  `NOT (tz::varchar = 'x')`, `<>`, `NOT LIKE 'x'` and `IS DISTINCT FROM 'x'` can keep more rows too. Search
+  for `::string` and `::varchar` on such a time. Compare the time itself: `tz >= @2024-03-01 00:00:00[UTC]`
   ([below](#1-package-authors-models)).
 - **SQL that filters on a file's time with a zone, or makes a text of it, and does not return the time,** in a
   `.sql()` source, or in a view or a macro that `setupSQL` makes. This is so for a JSON file, and for a CSV

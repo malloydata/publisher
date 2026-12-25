@@ -1,5 +1,5 @@
 ---
-"@malloy-publisher/server": patch
+"@malloy-publisher/server": minor
 ---
 
 A stored source with a parameter answers other arguments with their own rows
