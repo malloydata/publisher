@@ -295,7 +295,8 @@ async function readLiveInputs(
       live.set(key, relation);
    }
    for (const [key, relation] of live) {
-      if (relation !== AWAITING_BUILD) live.set(key, unreadForNow(relation));
+      if (relation !== AWAITING_BUILD)
+         live.set(key, unreadForNow(relation, reads.get(key)?.kind));
    }
    // A table read as missing is refused only if a second read, a few seconds
    // later, still finds it missing: a deploy's create-or-replace is not a

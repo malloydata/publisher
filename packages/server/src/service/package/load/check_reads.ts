@@ -81,18 +81,22 @@ export function applyNativeReadings(
 
 /**
  * `relation` as the check reads it: a failed read is a refusal only when the
- * database says that one table is not there ({@link affirmativeUnreadCode}).
+ * database says that one table is not there, or that a `.sql()` input's SQL is
+ * itself wrong ({@link affirmativeUnreadCode}).
  * Any other failure (unreachable, busy, out of sessions, its statement
  * timeout, rate-limited, resuming, a permission denied, a schema or catalog
  * missing, or an error this does not know) says nothing of the table, so it
  * is incomplete like a read past the deadline, and keeps the verdict the
  * input had.
  */
-export function unreadForNow(relation: LiveRelation): LiveRelation {
+export function unreadForNow(
+   relation: LiveRelation,
+   kind?: InputContract["kind"],
+): LiveRelation {
    if (relation.schema !== undefined) return relation;
    if (
       !turnedAwayForNow(relation.error) &&
-      affirmativeUnreadCode(relation.error) !== undefined
+      affirmativeUnreadCode(relation.error, kind) !== undefined
    ) {
       return relation;
    }

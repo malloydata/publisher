@@ -5,6 +5,7 @@ import { describe, expect, it } from "bun:test";
 import {
    isContainerGone,
    isDuckDBCatalogMissing,
+   isDuckDBSqlRefused,
    isDuckDBRelationMissing,
    isMissingRelation,
    isTableAbsent,
@@ -355,6 +356,31 @@ describe("isContainerGone: a reclaim's drop whose dataset or schema is gone", ()
             { message, gone: false },
          );
       }
+   });
+});
+
+describe("isDuckDBSqlRefused: an error of the SQL itself", () => {
+   it.each([
+      'Parser Error: syntax error at or near "WHERE"',
+      "Binder Error: No function matches the given name and argument types '~~(TIMESTAMP WITH TIME ZONE, STRING_LITERAL)'. You might need to add explicit type casts.",
+      "Binder Error: Cannot compare values of type INTEGER and type INTEGER[] - an explicit cast is required",
+      "Binder Error: Deprecated lambda arrow (->) detected. Please transition to the new lambda syntax",
+      "Catalog Error: Table Function with name nofn does not exist!",
+   ])("is one: %s", (message) => {
+      expect(isDuckDBSqlRefused(message)).toBe(true);
+   });
+
+   it.each([
+      'Binder Error: Referenced column "c" not found in FROM clause!',
+      'Binder Error: Catalog "c" does not exist!',
+      "Catalog Error: Table with name t does not exist!",
+      'Catalog Error: Scalar Function with name "st_point" is not in the catalog, but it exists in the spatial extension.',
+      "IO Error: Permission denied",
+      "HTTP Error: HTTP GET error (HTTP 403 Forbidden)",
+      "Out of Memory Error: failed to allocate data",
+      "INTERRUPT Error: Interrupted!",
+   ])("may pass: %s", (message) => {
+      expect(isDuckDBSqlRefused(message)).toBe(false);
    });
 });
 

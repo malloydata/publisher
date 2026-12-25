@@ -586,7 +586,8 @@ no stored table satisfies. The freshness keys follow the annotation pass
   handles, or `mode: gates` to read the collations gates compare.
 - **On Publisher's own timer** (0.25.1): a loaded version holding a refusal a missing table made
   (`load-table-missing`), or, since 0.27.0, a contract column dropped or retyped
-  (`load-type-field-missing`, `load-type-field-mismatch`), is re-checked by the same path as
+  (`load-type-field-missing`, `load-type-field-mismatch`), or, since 0.30.0, SQL DuckDB refuses
+  (`load-sql-refused`), is re-checked by the same path as
   `mode: refused`, first about two minutes after the refusal, then backing off, doubling each time
   it is still refused, to every 30 minutes, each delay spread by a fifth either way; an environment
   runs at most two at once. The intervals are fixed, not settings. When the table is back, the
@@ -1318,7 +1319,8 @@ Decided 2026-12-12, for the enforcing release (0.25.0):
     (unreachable, busy, out of sessions, rate-limited, its statement timeout, a permission denied, a
     schema, dataset, database or catalog missing, a credential, extension or download failure, or an
     error Publisher does not know), reports the warning `load-check-incomplete`. A failed read
-    refuses only as `load-table-missing`, when the database says that one table is not there
+    refuses only as `load-table-missing`, when the database says that one table is not there, or,
+    since 0.30.0, as `load-sql-refused`, when DuckDB says a `.sql()` input's own SQL is wrong
     (0.25.1; 0.25.0 also refused a permission denial as `load-table-unreadable`, and read any "does
     not exist" or "not found" as a missing table). It never heals a refused handle and never refuses
     a bound one; on a first load it is bound, with the warning.
@@ -1399,6 +1401,7 @@ code upper-cased.
 | `load-type-field-remapped` | warn | under an inferred contract, a column reads, on this release, as another spelling of the same type than the release that captured the contract read (a native-type synonym on its dialect, another case, another number kind or zoned-timestamp reading over one native type, `sql native` on one side and a type of its own on the other over the same native type, in either direction, a record's or an array's members likewise); cause `contract`, `detail.capturedBy` the capturing release when recorded ([§6](#a-contract-captured-by-another-release)) | nothing |
 | `load-type-field-precision` | warn | a declared `number` over a bigint, or over a decimal beyond 2^53; values beyond 2^53 are rounded. Never on an inferred contract | nothing |
 | `load-table-missing` | error | the bound table does not exist: the database's own error for that one table (DuckDB's `Table with name … does not exist`, Postgres's `relation "…" does not exist` or db-postgres's empty schema read, BigQuery's `Not found: Table`, MySQL's `doesn't exist`, SQL Server's `Invalid object name`, Databricks's `TABLE_OR_VIEW_NOT_FOUND`, Trino's `Table '…' does not exist`, a local file not found), still missing on a second read a few seconds later (0.25.1) | the sources on the handle, with dependents |
+| `load-sql-refused` | error | DuckDB says the SQL of a `.sql()` input is itself wrong: a syntax error, a function it does not have, or one that does not take the types it is given (0.30.0). The finding carries DuckDB's error, redacted. The timer re-checks it, since the types an input is read with can come back | the same |
 | `load-table-unreadable` | error | a declared contract's type check failed other than by a missing field or a type mismatch, or an extract the binder refused with no code of its own. Since 0.25.1 a read the database refused (permission denied, or Snowflake's `does not exist or not authorized`) is no longer reported as it: it is `load-check-incomplete` | the same |
 | `load-connection-unavailable` | error | not reported by the binding check in 0.25.0: a read that fails without saying the table is gone, an unreachable connection included, is `load-check-incomplete` | the same |
 | `load-table-unbuilt` | error | a stored table whose `freshness.fallback` is `refuse` has never been built here, so no stored table satisfies its source's contract | the source, with dependents, and a query a `refuse` rollup, persisted view or named query covers, until a build lands and passes the check: never answered live ([§5](#5-serving-and-refusal)) |

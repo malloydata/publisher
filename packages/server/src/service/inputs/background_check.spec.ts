@@ -98,13 +98,16 @@ async function server(): Promise<Environment> {
 }
 
 /** Publish the version, its table as the contract says, and stop that server. */
-async function published(): Promise<void> {
+async function published(
+   model = "source: t is duckdb.table('data/t.csv')\n",
+   csv = AS_PUBLISHED,
+): Promise<void> {
    const dir = path.join(root, "source");
    writePackageFiles(
       dir,
       {
-         "data/t.csv": AS_PUBLISHED,
-         "model.malloy": "source: t is duckdb.table('data/t.csv')\n",
+         "data/t.csv": csv,
+         "model.malloy": model,
       },
       { manifest: { name: PKG, version: V } },
    );
@@ -374,8 +377,10 @@ describe("a published version loaded after a restart", () => {
 
 describe("a version published on an earlier DuckDB, loaded before its check runs", () => {
    /** The store as 0.29.6 left it: its contract, and no check. */
-   async function publishedOnDuckdb1(): Promise<void> {
-      await published();
+   async function publishedOnDuckdb1(
+      ...as: Parameters<typeof published>
+   ): Promise<void> {
+      await published(...as);
       const row = (await store.getVersionContract(ENV_ID, PKG, V))!;
       const contract = {
          ...JSON.parse(row.contract!),
@@ -431,6 +436,24 @@ describe("a version published on an earlier DuckDB, loaded before its check runs
          held.release();
          held.spy.mockRestore();
       }
+   });
+
+   it("ends the check, and says to change the SQL, where DuckDB refuses it", async () => {
+      // `seen` is text to the release that published it, a TIMESTAMPTZ to this one.
+      await publishedOnDuckdb1(
+         `source: t is duckdb.sql("SELECT id, substr(seen, 1, 10) AS d FROM 'data/t.csv'")\n`,
+         "id,seen\n1,a\n",
+      );
+      table("id,seen\n1,2024-01-02 03:04+00\n");
+      const env = await server();
+      const loaded = await load(env);
+      await inputChecksSettled(env, PKG, V);
+      const REFUSED = [409, "SOURCE_REFUSED", "load-sql-refused", "none"];
+      expect(await answer(loaded)).toEqual(REFUSED);
+      const [finding] = loaded.getInputFindings();
+      expect(finding.why).toContain("publish the package again");
+      expect(finding.why).toContain("'substr(TIMESTAMP WITH TIME ZONE");
+      expect(finding.why).not.toContain("LINE 1");
    });
 
    /** A query through the use case REST and MCP share, and the slots it takes. */

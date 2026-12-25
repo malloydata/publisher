@@ -106,6 +106,23 @@ describe("a check read the database turned away", () => {
       }
    });
 
+   it("stays a failed read when DuckDB refuses a .sql()'s own SQL, and only then", () => {
+      const lasting =
+         "Catalog Error: Scalar Function with name f does not exist!";
+      expect(unreadForNow({ error: lasting }, "sql")).toEqual({
+         error: lasting,
+      });
+      for (const [error, kind] of [
+         [lasting, "table"],
+         ["IO Error: Permission denied", "sql"],
+      ] as const) {
+         expect(unreadForNow({ error }, kind)).toEqual({
+            incomplete: ["structure"],
+            error,
+         });
+      }
+   });
+
    it("refuses each dialect's missing table, in the driver's own words", () => {
       for (const error of [
          // db-postgres: postgres_connection.js:291 throws it when

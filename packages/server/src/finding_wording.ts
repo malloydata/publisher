@@ -119,6 +119,11 @@ function wordingFor(
             message: `${s.its("input")} does not exist.`,
             why: "The table the version's contract is bound to was not found. Restore it, or republish the version against the table that replaced it.",
          };
+      case "load-sql-refused":
+         return {
+            message: `The SQL of ${s.its("input")} is refused by its database.`,
+            why: "DuckDB cannot run the SQL written in the model's `.sql()`, and reading it again gives the same answer. Change the SQL and publish the package again as a new version.",
+         };
       case "load-virtual-type-conflict":
          return {
             message: `${s.it} declares a column of its input with another type than a source before it.`,

@@ -7760,6 +7760,8 @@ components:
             `load-type-field-precision`,
             `load-table-missing` (the database says the bound table is not
             there, still so on a second read a few seconds later),
+            `load-sql-refused` (since 0.30.0: DuckDB says the SQL of a `.sql()`
+            input is itself wrong; change it and publish a new version),
             `load-table-unreadable` (a declared contract's type check failed
             other than by a missing field or a type mismatch, or an extract
             was refused with no code of its own; a read the database denies
