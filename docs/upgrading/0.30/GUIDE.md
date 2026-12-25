@@ -408,7 +408,7 @@ Then read the rows above that apply to you, and check:
 
 ## 5. Known problems
 
-These problems are in earlier releases too, except that we have not checked earlier releases for the fourth.
+The first six problems are in earlier releases too, except that we have not checked earlier releases for the fourth.
 
 - **A power loss can cut short the files of packages created with an environment.** If the machine loses power
   within seconds of `POST /environments`, or of a reload of such a package from its location, a CSV can come
@@ -438,3 +438,9 @@ These problems are in earlier releases too, except that we have not checked earl
   ([#3240](https://github.com/malloydata/publisher/issues/3240)) 0.30.0 fixed the same fault for stored tables
   ([what to know](#a-stored-source-read-with-another-argument),
   [#3195](https://github.com/malloydata/publisher/issues/3195)).
+- **An `#(extract)` can store wrong rows after a column its query reads changes type.** The next build can succeed
+  with nothing reported. For example, an extract keeps rows `where: qty > min_qty`, and both columns change from
+  number to text: the filter then compares text, so 10 > 9 is false. Stop that extract's builds before the change; the
+  copy it has keeps answering the right rows. Start them again only once the query casts the columns in the SQL text of
+  a `.sql()` source, such as `CAST(qty AS integer) AS qty`. Publishing again, a Malloy cast (`qty::number`) or
+  exposing the origin table as a source does not help. ([#3241](https://github.com/malloydata/publisher/issues/3241))
