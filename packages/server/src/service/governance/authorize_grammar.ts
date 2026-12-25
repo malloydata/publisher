@@ -713,7 +713,7 @@ export function containsRetiredRouteTag(texts: string[]): string | undefined {
 }
 
 /** Depth cap for {@link reachesRetiredRouteTagBelow}, matching the other IR walks. */
-const MAX_RETIRED_ROUTE_WALK_DEPTH = 200;
+export const MAX_RETIRED_ROUTE_WALK_DEPTH = 200;
 
 /**
  * Whether a retired-route marker (see {@link RETIRED_ROUTES}) sits ANYWHERE

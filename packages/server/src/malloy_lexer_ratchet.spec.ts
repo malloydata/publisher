@@ -65,6 +65,8 @@ const IMPORTERS: Record<string, number> = {
    "server/src/service/governance/access_gates.ts": 1,
    "server/src/service/governance/authorize.ts": 2,
    "server/src/service/governance/gate_classification.ts": 1,
+   // Which models the retired-route check above has to read.
+   "server/src/service/governance/load_walk.ts": 1,
    "server/src/service/materialization/plan/materialize_build_copy.ts": 1,
    "server/src/service/materialization/plan/materialize_read_time.ts": 1,
    "server/src/service/materialization/plan/rollup_measure_grammar.ts": 1,

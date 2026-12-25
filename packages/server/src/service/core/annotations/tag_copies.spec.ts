@@ -12,6 +12,7 @@ import {
    deserializeError,
    serializeError,
 } from "../../package/load/error_wire";
+import { walkForLoadChecks } from "../../governance/load_walk";
 import { parseBounded } from "./motly";
 import {
    assertModelTagCopies,
@@ -229,8 +230,8 @@ describe("a model's tags", () => {
    const compile = async (text: string) => {
       const runtime = new SingleConnectionRuntime({ connection });
       const model = await runtime.loadModel(text).getModel();
-      return () =>
-         assertModelTagCopies(model._modelDef, model.modelAnnotations);
+      const { referring } = walkForLoadChecks(model._modelDef);
+      return () => assertModelTagCopies(model.modelAnnotations, referring);
    };
    /** A model with `lines`, on `route`, where `place` says. */
    const modelWith = (place: string, lines: string[], route = "") => {
