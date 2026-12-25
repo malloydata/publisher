@@ -206,27 +206,34 @@ function after(
    if (columns && keepsNative) {
       columns = withNative(columns, stillSaid(last.columns!, columns));
    }
-   // A column that the catalog never listed is not gone by its silence.
-   const hidden =
+   // A column that the catalog never listed is not gone by its silence. It is
+   // kept where Malloy was to read it and could not, and else let go: nobody
+   // asked for it.
+   const unseen =
       columns?.some(isNative) && !columns.some((c) => c.type !== undefined)
          ? (last?.columns ?? []).filter(
               (c) => !isNative(c) && !columnNamed(columns!, c.name),
            )
          : [];
-   if (columns && hidden.length > 0) columns = sorted([...columns, ...hidden]);
+   const kept = "unread" in reading ? unseen : [];
+   if (columns && kept.length > 0) columns = sorted([...columns, ...kept]);
    const unfinished = keepsNative
       ? "only Malloy's types were read"
-      : hidden.length > 0 || (columns?.some(isNative) && "unread" in reading)
+      : columns?.some(isNative) && "unread" in reading
         ? "the database's catalog does not list a column, and the table's schema was not read"
         : undefined;
    const changed =
-      last?.checkedAt !== undefined && !sameColumns(last.columns, columns);
+      last?.checkedAt !== undefined &&
+      !sameColumns(
+         last.columns?.filter((c) => kept.includes(c) || !unseen.includes(c)),
+         columns,
+      );
    const changedAt = changed ? startedAt : last?.changedAt;
    return {
       ...attempt,
       // Without the native types, which show more, or a column that was known,
       // no check has finished.
-      checkedAt: keepsNative || hidden.length > 0 ? last?.checkedAt : startedAt,
+      checkedAt: keepsNative || kept.length > 0 ? last?.checkedAt : startedAt,
       ...(unfinished !== undefined ? { unfinished } : {}),
       ...(columns ? { columns } : {}),
       ...(changedAt ? { changedAt } : {}),

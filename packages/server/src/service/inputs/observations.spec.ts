@@ -233,13 +233,28 @@ describe("InputObservations", () => {
       });
       await restart();
       expect(states()).toEqual(["bound", "bound"]);
+      // A column added since, which that check could not see.
+      expect(judge(inputOf("id", "added"), seen(), now)).toEqual({
+         state: "waiting",
+         notLookedFor: true,
+      });
       await record(4, { columns: [both] });
       expect(seen()).toMatchObject({ checkedAt: at(4), changedAt: at(4) });
       expect(states()).toEqual(["bound", "broken"]);
+      // One that no check looks for any more is let go, and is no change.
+      await record(5, { columns: [both, hidden] });
+      await record(6, { columns: ID });
+      expect(seen()).toMatchObject({
+         checkedAt: at(6),
+         changedAt: at(5),
+         columns: ID,
+      });
+      expect(seen()?.unfinished).toBeUndefined();
+      expect(states()).toEqual(["bound", "waiting"]);
       // One that the catalog did list is gone by its silence.
-      await record(5, { columns: TWO });
-      await record(6, { columns: ID, unread: "late" });
-      expect(seen()).toMatchObject({ checkedAt: at(6), columns: ID });
+      await record(7, { columns: TWO });
+      await record(8, { columns: ID, unread: "late" });
+      expect(seen()).toMatchObject({ checkedAt: at(8), columns: ID });
    });
 
    it("lets go of a native type once Malloy sees the column change", async () => {

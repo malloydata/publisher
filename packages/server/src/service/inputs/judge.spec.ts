@@ -212,6 +212,11 @@ describe("judge", () => {
          judge(input, { ...seen({}), columns }, NOW);
       expect(over(id)).toEqual({ state: "waiting", notLookedFor: true });
       expect(over(id, hidden)).toEqual(BOUND);
+      // Another that the catalog hides, kept from an earlier check.
+      expect(over(id, { name: "other", type: "string" })).toEqual({
+         state: "waiting",
+         notLookedFor: true,
+      });
       expect(over({ ...id, type: "number" })).toEqual({
          state: "broken",
          finding: {

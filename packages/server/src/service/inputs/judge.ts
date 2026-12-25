@@ -111,8 +111,12 @@ export function judge(
       "unmatched",
    );
    // A catalog that hid a column at the publish does not say that it is gone.
-   // Only Malloy's read does, which leaves its types.
-   const malloyRead = seen.columns.some((c) => c.type !== undefined);
+   // Only Malloy's read does, which gives its type to each column. Where some
+   // have native types alone, one with Malloy's alone is from an earlier check.
+   const native = seen.columns.filter((c) => c.nativeType !== undefined);
+   const malloyRead = (native.length > 0 ? native : seen.columns).some(
+      (c) => c.type !== undefined,
+   );
    const isHidden = ({ kind, captured }: (typeof diff)[number]): boolean =>
       kind === "gone" &&
       input.kind === "table" &&
