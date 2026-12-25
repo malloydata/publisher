@@ -47,10 +47,19 @@ const env = (n: number) => ({
   SPEC_SLOT_DIR: slots,
   SPEC_SLOTS: String(n),
   SPEC_SLOT_POLL: "0.1",
+  SPEC_SLOT_LOAD_MAX: "0", // the machine's own load must not decide a test
 });
 
-function queue(n: number, id: string, secs: number, exclusive = false) {
-  const args = [SCRIPT, "run", ...(exclusive ? ["--exclusive"] : []), "--"];
+function queue(
+  n: number,
+  id: string,
+  secs: number,
+  exclusive = false,
+  places = 1,
+) {
+  const args = [SCRIPT, "run", ...(exclusive ? ["--exclusive"] : [])];
+  if (places > 1) args.push("--places", `${places}`);
+  args.push("--");
   return Bun.spawn(["bash", ...args, "sh", "-c", STEP, out, id, `${secs}`], {
     env: env(n),
     stdout: "pipe",
@@ -308,7 +317,7 @@ describe.skipIf(process.platform === "win32")("spec-slot.sh", () => {
   const STUBBORN = `trap "" TERM; ${ANNOUNCE}; ${loop(":")}`;
 
   // A run of `sh`, whose child is the grandchild `script`, then `then`.
-  const tree = (script: string, grace: number, then = "wait") =>
+  const tree = (script: string, grace: number, then = "wait", more = {}) =>
     Bun.spawn(
       [
         "bash",
@@ -317,7 +326,7 @@ describe.skipIf(process.platform === "win32")("spec-slot.sh", () => {
         ...[out, script],
       ],
       {
-        env: { ...env(1), SPEC_SLOT_GRACE: String(grace) },
+        env: { ...env(1), SPEC_SLOT_GRACE: String(grace), ...more },
         stdout: "ignore",
         stderr: "ignore",
       },
@@ -380,20 +389,220 @@ describe.skipIf(process.platform === "win32")("spec-slot.sh", () => {
   it("does not reclaim a dead owner's slot while a grandchild is left", async () => {
     const run = tree(STAYS, 60);
     await appears("started-gc");
-    const command = Number(
-      readFileSync(path.join(slots, "slot1", "child"), "utf8"),
-    );
     run.kill("SIGKILL");
     await run.exited;
-    process.kill(command, "SIGKILL");
+    await appears("term");
     const next = queue(1, "next", 0);
     await Bun.sleep(400);
     expect(existsSync(path.join(out, "started-next"))).toBe(false);
     writeFileSync(path.join(out, "go"), "");
-    process.kill(grandchild(), "SIGTERM");
     expect(await next.exited).toBe(0);
     expect(seen("next")).toContain("done-gc");
   }, 20_000);
+
+  it("stops the whole run when the wrapper is killed with KILL", async () => {
+    const run = tree(STUBBORN, 1);
+    await appears("started-gc");
+    run.kill("SIGKILL");
+    await run.exited;
+    const next = queue(1, "next", 0);
+    expect(await next.exited).toBe(0);
+    expect(running(grandchild())).toBe(false);
+    expect(readdirSync(slots)).toEqual(["reclaim.lock"]);
+  }, 20_000);
+
+  it("stops a run at its time limit, and nothing it did not start", async () => {
+    const other = Bun.spawn(["sleep", "30"]);
+    try {
+      const run = tree(STUBBORN, 1, "wait", { SPEC_SLOT_TIME_LIMIT: "1" });
+      await appears("started-gc");
+      expect(await run.exited).toBe(124);
+      expect(running(grandchild())).toBe(false);
+      expect(running(other.pid)).toBe(true);
+      expect(readdirSync(slots)).toEqual([]);
+    } finally {
+      other.kill();
+    }
+  }, 20_000);
+
+  it("stops waiting when the slot folder goes", async () => {
+    plant(path.join(slots, "slot1"), "owner", `${process.pid} ${STAMP} live\n`);
+    const run = queue(1, "a", 0);
+    await Bun.sleep(400);
+    rmSync(slots, { recursive: true });
+    expect(await new Response(run.stderr).text()).toContain("is gone");
+    expect(await run.exited).toBe(2);
+  }, 20_000);
+
+  it("says which folder and commit it runs in", () => {
+    const run = (cwd: string) =>
+      spawnSync("bash", [SCRIPT, "run", "--", "true"], {
+        cwd,
+        env: { ...env(1), GIT_CEILING_DIRECTORIES: path.dirname(root) },
+        encoding: "utf8",
+      }).stderr;
+    const git = (...args: string[]) =>
+      spawnSync(
+        "git",
+        ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args],
+        { cwd: out, encoding: "utf8" },
+      ).stdout.trim();
+    expect(run(out)).toContain(`runs in ${out}, which has no git commit`);
+    git("init", "-q");
+    git("-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-mx");
+    const line = `runs in ${out} at commit ${git("rev-parse", "HEAD")}`;
+    expect(run(out)).toContain(`${line}\n`);
+    writeFileSync(path.join(out, "new"), "");
+    expect(run(out)).toContain(`${line} with uncommitted changes\n`);
+  });
+
+  // The folder's format, as the script's header gives it to other projects.
+  describe("slot folder format", () => {
+    it("is owner and child in each place a run holds", async () => {
+      const command =
+        'cd "$SPEC_SLOT_DIR"; ls -d *; cat */owner */child; ps -o pgid= -p $$';
+      const run = Bun.spawn(
+        [
+          "bash",
+          ...[SCRIPT, "run", "--exclusive", "--places", "2"],
+          ...["--", "sh", "-c", command],
+        ],
+        {
+          env: { ...env(2), SPEC_SLOT_LABEL: "me" },
+          stdout: "pipe",
+          stderr: "ignore",
+        },
+      );
+      const lines = (await new Response(run.stdout).text()).trim().split("\n");
+      expect(lines.slice(0, 3)).toEqual(["pg", "slot1", "slot2"]);
+      const [owner] = lines.slice(3, 6);
+      expect(owner).toMatch(
+        new RegExp(
+          `^${run.pid} \\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ me$`,
+        ),
+      );
+      const group = lines[9].trim();
+      expect(lines.slice(6, 9)).toEqual([group, group, group]);
+      expect(await run.exited).toBe(0);
+      expect(readdirSync(slots)).toEqual([]);
+    });
+
+    it("lets another program hold a place through its child's group", async () => {
+      const other = Bun.spawn(["perl", "-e", "setpgrp(0, 0); sleep 30"]);
+      try {
+        const slot = path.join(slots, "slot1");
+        plant(slot, "owner", `${deadPid()} ${STAMP} \n`);
+        writeFileSync(path.join(slot, "child"), `${other.pid}\n`);
+        const run = queue(1, "a", 0);
+        await Bun.sleep(400);
+        expect(existsSync(path.join(out, "started-a"))).toBe(false);
+        other.kill();
+        expect(await run.exited).toBe(0);
+      } finally {
+        other.kill();
+      }
+    }, 20_000);
+
+    it("lets a fresh wide-<pid> marker hold single runs back, and no old one", async () => {
+      const marker = path.join(slots, "wide-1");
+      writeFileSync(marker, "");
+      const run = queue(2, "a", 0);
+      await Bun.sleep(400);
+      expect(existsSync(path.join(out, "started-a"))).toBe(false);
+      const then = new Date(Date.now() - 180_000);
+      utimesSync(marker, then, then);
+      expect(await run.exited).toBe(0);
+    }, 20_000);
+  });
+
+  describe("--places 2", () => {
+    it("runs two such runs one after the other on two slots", async () => {
+      const runs = [queue(2, "a", 1, false, 2), queue(2, "b", 1, false, 2)];
+      expect(await Promise.all(runs.map((r) => r.exited))).toEqual([0, 0]);
+      expect([...seen("a"), ...seen("b")]).toHaveLength(1);
+      expect(readdirSync(slots)).toEqual([]);
+    }, 20_000);
+
+    it("takes the one place there is", async () => {
+      expect(await queue(1, "a", 0, false, 2).exited).toBe(0);
+    });
+
+    it("takes over the place of an owner that died with one", async () => {
+      plant(path.join(slots, "slot1"), "owner", `${deadPid()} ${STAMP} \n`);
+      expect(await queue(2, "a", 0, false, 2).exited).toBe(0);
+      expect(readdirSync(slots)).toEqual(["reclaim.lock"]);
+    });
+
+    it("holds nothing while it waits, and goes before a later single run", async () => {
+      const first = queue(2, "first", 2);
+      await started("first");
+      const wide = queue(2, "wide", 0, false, 2);
+      for (let i = 0; i < 200; i++) {
+        if (existsSync(path.join(slots, `wide-${wide.pid}`))) break;
+        await Bun.sleep(25);
+      }
+      const single = queue(2, "single", 0);
+      const all = [first, wide, single].map((r) => r.exited);
+      expect(await Promise.all(all)).toEqual([0, 0, 0]);
+      expect(seen("wide")).toEqual(["done-first"]);
+      expect(seen("single")).toContain("done-wide");
+      expect(readdirSync(slots)).toEqual([]);
+    }, 20_000);
+  });
+
+  // A stub `uptime` first on PATH prints the load in `file`.
+  describe("load limit", () => {
+    const busy = (format: string, wait: string) => {
+      const bin = path.join(root, "bin");
+      mkdirSync(bin);
+      writeFileSync(path.join(root, "load"), "36.02");
+      writeFileSync(
+        path.join(bin, "uptime"),
+        `#!/bin/sh\nprintf '${format}\\n' "$(cat "${root}/load")"\n`,
+        { mode: 0o755 },
+      );
+      return Bun.spawn(
+        ["bash", SCRIPT, "run", "--", "touch", path.join(out, "ran")],
+        {
+          env: {
+            ...env(1),
+            PATH: `${bin}:${process.env.PATH}`,
+            SPEC_SLOT_LOAD_MAX: "36",
+            SPEC_SLOT_LOAD_WAIT: wait,
+          },
+          stdout: "ignore",
+          stderr: "pipe",
+        },
+      );
+    };
+    const ran = () => existsSync(path.join(out, "ran"));
+    const MAC =
+      "20:52  up 2 days, 22:29, 4 users, load averages: %s 57.84 97.40";
+    const LINUX = " 20:52:01 up 2 days, 1 user,  load average: %s, 0.58, 0.59";
+
+    for (const [name, format] of [
+      ["macOS", MAC],
+      ["Linux", LINUX],
+    ] as const) {
+      it(`gives up with exit code 75, as ${name} prints the load`, async () => {
+        const run = busy(format, "0");
+        const err = await new Response(run.stderr).text();
+        expect(await run.exited).toBe(75);
+        expect(err).toContain("gave up: the load average was still 36");
+        expect(ran()).toBe(false);
+        expect(readdirSync(slots)).toEqual([]);
+      });
+    }
+
+    it("runs the command once the load has fallen", async () => {
+      const run = busy(MAC, "60");
+      await Bun.sleep(500);
+      expect(ran()).toBe(false);
+      writeFileSync(path.join(root, "load"), "35.99");
+      expect(await run.exited).toBe(0);
+      expect(ran()).toBe(true);
+    }, 20_000);
+  });
 
   it("rejects a slot count with a leading zero", () => {
     const r = spawnSync("bash", [SCRIPT, "status"], {

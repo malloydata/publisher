@@ -52,13 +52,13 @@ name the blocked step in your report.
 - **Let the pre-push checks run** (`test:scripts`, `test:drift`, prettier on changed files). `SKIP_PREPUSH=1` is
   for a person who knows why a check fails, not a way past a red one.
 - **Full suites run in PR CI.** Locally, run only the specs your change touches.
-- **Queue local specs when agents share a machine**: `scripts/dev/spec-slot.sh run [--exclusive] -- <cmd>`, with `--exclusive` only for a run against the local Postgres (`PG_URL`).
+- **Queue local specs when agents share a machine**: `scripts/dev/spec-slot.sh run [--exclusive] [--places 2] -- <cmd>`, with `--exclusive` only for a run against the local Postgres (`PG_URL`) and `--places 2` for one with containers or a JVM build.
+  Exit code 75 means the machine was too busy and nothing ran; 124 means the time limit stopped the run.
   Never run a suite, review-tier or a load loop outside it. The pre-push checks are suites, so queue
   the push too: `scripts/dev/spec-slot.sh run -- git push …`.
 - **A merging release goes first.** While one is merging, its spec runs take the next free slot before
   new patch or planning work ([the rule](../../../docs/release-process.md#batches-of-prs-that-share-files)).
-- **Size slots to memory.** A slot limits runs, not processes, and one run starts many. The default
-  counts total memory less Docker's VM; before raising `SPEC_SLOTS`, count what is free, Docker included.
+- **Before raising `SPEC_SLOTS`**, count what memory is free, Docker included.
 
 ## Shared pages
 

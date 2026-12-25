@@ -6,24 +6,48 @@
 # running in parallel on one machine queue their spec runs instead of starving
 # it.
 #
-#   scripts/dev/spec-slot.sh run [--exclusive] -- <command...>
+#   scripts/dev/spec-slot.sh run [--exclusive] [--places <n>] -- <command...>
 #   scripts/dev/spec-slot.sh status
 #
 # A plain run takes the first free slot of $SPEC_SLOTS and frees it on exit,
 # even if the command fails or is killed; the run exits with the command's
 # code. --exclusive (a run that uses the local Postgres, i.e. sets PG_URL)
-# takes the Postgres lock plus one slot: Postgres runs are serialized against
+# takes the Postgres lock plus its slot: Postgres runs are serialized against
 # each other only. Plain runs never read Postgres (its specs skip
 # without PG_URL), so they run beside it. A slot or lock whose owner process is
-# gone, with everything it started, is reclaimed. Waits poll every
-# $SPEC_SLOT_POLL seconds (default 20), with no time limit.
+# gone, with everything it started, is reclaimed. Waits for a slot poll every
+# $SPEC_SLOT_POLL seconds (default 20), in no order and with no time limit; they
+# end if the slot folder goes.
+#
+# --places 2 is for a run as heavy as two, such as one with containers or a JVM
+# build. It takes all its places or none: when it cannot get them all it gives
+# back what it took and tries again after a random pause, so two such runs never
+# hold one each and wait. It asks for at most $SPEC_SLOTS places, so it still runs
+# where there is one. While it waits, runs of one place stand back for it.
+#
+# With its slot in hand, a run waits while the machine is busy: while the
+# one-minute load average is $SPEC_SLOT_LOAD_MAX or more. The default is twice
+# the number of cores: one suite may keep every core busy, which is no reason to
+# wait, and at two per core as much work waits as runs. 0 turns the check off. After
+# $SPEC_SLOT_LOAD_WAIT seconds (default 1800) it gives up and exits 75, and the
+# command has not run. The wait holds the slot, so runs do not all start at once
+# when the load falls, and time spent queueing is not counted.
+#
+# A run may take $SPEC_SLOT_TIME_LIMIT seconds (default 10800, 3 hours; 0 for no
+# limit), then it is stopped and exits 124. The longest normal run, a full
+# review tier on a busy machine, has taken about 100 minutes. Set it higher for
+# a load run of hours. Time the machine spends asleep does not count.
 #
 # A slot is held until every process of the run is gone, or the next run would
-# start beside them. The command gets its own process group. When the command
-# ends, or the wrapper gets INT or TERM, whatever is left in the group gets TERM,
-# then KILL after $SPEC_SLOT_GRACE seconds (default 10). If something is still
-# there after as long again, the wrapper says so and exits, and the slot stays
-# taken until it goes. A process that moves to a group of its own is not seen.
+# start beside them. The command gets its own process group, and a guard process
+# outside it watches. When the command ends, passes the time limit, or the
+# wrapper gets INT or TERM or is gone, even by KILL, the guard sends whatever is
+# left in the group TERM, then KILL after $SPEC_SLOT_GRACE seconds (default 10).
+# If something is still there after as long again, the wrapper says so and exits,
+# and the slot stays taken until it goes. The guard is the command's parent and
+# collects its exit code last, so the group's number cannot pass to a process of
+# someone else while signals go to it. Not covered: a process that moves to a
+# group of its own, and a guard that is itself killed with KILL.
 #
 # A slot limits runs, not processes: one suite or review-tier run starts many.
 # So $SPEC_SLOTS, unless set, is sized to the machine's memory:
@@ -45,16 +69,41 @@
 #
 # Never make a run wait for every slot to drain at once. An exclusive run that
 # needed all slots waited 94 minutes while plain runs kept refilling them.
-# Serialize only what actually conflicts: here, the one local Postgres.
+# Serialize only what actually conflicts: here, the one local Postgres. --places
+# may ask for every slot; it does not starve only because single runs stand back.
 #
-# The slots live in $SPEC_SLOT_DIR, by default publisher-spec-slots-<user id> in
-# ${TMPDIR:-/tmp}, which every agent on the machine must share. It is created with
-# mode 700; one that is a symlink, belongs to someone else, or that others can
-# write to is refused, since files written there could be redirected. A slot is a
-# folder holding only an `owner` file this script wrote and a `child` file; it
-# removes nothing else, and refuses to run when something else has a slot's name.
-# $SPEC_SLOT_LABEL, if set, is written beside the owner's pid so `status` says
-# whose run holds a slot.
+# The slot folder. Another project's script on this machine may share it, to take
+# places in the same queue. spec-slot.spec.ts pins this format; change neither
+# alone.
+#
+#   path         $SPEC_SLOT_DIR, by default publisher-spec-slots-<user id> in
+#                ${TMPDIR:-/tmp}. Everyone must use the same one, so set the
+#                variable where TMPDIR differs. Mode 700 and owned by the user; a
+#                symlink, or a folder others own or can write to, is refused,
+#                since files written there could be redirected.
+#   slot1..slotN a taken place is a folder with that name; a free one does not
+#                exist. N is $SPEC_SLOTS and is not stored: everyone must use the
+#                same number, so set the variable for all.
+#   pg           the same kind of folder, for the local Postgres.
+#   */owner      one line, "<pid> <UTC time as 2026-01-02T03:04:05Z> <label>": the
+#                process that holds the place. The label is $SPEC_SLOT_LABEL or
+#                empty; `status` shows it.
+#   */child      the number of the process group the holder started. Absent until
+#                there is one. A holder of several places writes the same owner
+#                and child in each.
+#   wide-<pid>   an empty file: that process waits for several places. While one
+#                was touched within the last minute, do not take a single place.
+#                Its owner touches it at every try, so it lapses if the owner dies.
+#   reclaim.lock, take.*, gone.*  this script's own working files; leave them.
+#
+# To take a place, make the folder with its owner file under a name of your own
+# in the slot folder, then rename(2) it to slot<i>, which fails if it is taken. To
+# free it, rename it away, then delete it. A place is stale when the owner's pid
+# and every process of the child group are gone. Remove a stale one only while
+# holding flock(2) on reclaim.lock, and look again once you have it. A slot folder
+# holds nothing but those two files: this script removes nothing else, and
+# refuses to run when something else has a slot's name.
+#
 # Needs perl and ps.
 
 set -euo pipefail
@@ -123,16 +172,21 @@ default_slots() {
 N="${SPEC_SLOTS:-$(default_slots)}"
 POLL="${SPEC_SLOT_POLL:-20}"
 GRACE="${SPEC_SLOT_GRACE:-10}"
+LOAD_WAIT="${SPEC_SLOT_LOAD_WAIT:-1800}"
+TIME_LIMIT="${SPEC_SLOT_TIME_LIMIT:-10800}"
+LOAD_MAX="${SPEC_SLOT_LOAD_MAX:-$(($(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 0) * 2))}"
 case "$N" in '' | *[!0-9]* | 0*)
   echo "spec-slot.sh: SPEC_SLOTS must be a positive integer, got '$N'" >&2
   exit 2
   ;;
 esac
-case "$GRACE" in '' | *[!0-9]*)
-  echo "spec-slot.sh: SPEC_SLOT_GRACE must be whole seconds, got '$GRACE'" >&2
-  exit 2
-  ;;
-esac
+for setting in GRACE LOAD_WAIT TIME_LIMIT LOAD_MAX; do
+  case "${!setting}" in '' | *[!0-9]*)
+    echo "spec-slot.sh: SPEC_SLOT_$setting must be a whole number, got '${!setting}'" >&2
+    exit 2
+    ;;
+  esac
+done
 refuse() {
   echo "spec-slot.sh: $1" >&2
   exit 2
@@ -150,15 +204,13 @@ alive() { [ -n "${1:-}" ] && kill -0 "$1" 2>/dev/null; }
 owner_pid() { awk '{print $1}' "$1/owner" 2>/dev/null || true; }
 older_than_a_minute() { [ -n "$(find "$1" -maxdepth 0 -mmin +1 2>/dev/null)" ]; }
 
-# Is anything left of the run whose command had pid $1, which is also its process
-# group? The pid itself counts only while it is our child, before it has its
-# group: later the system may give it to another process. Zombies hold no memory
+# Is anything left of the run whose process group is $1? Zombies hold no memory
 # and do not count. If ps fails, assume so.
 run_alive() {
   local list
   [ -n "${1:-}" ] || return 1
   list=$(ps -axo pgid=,pid=,stat=,ppid= 2>/dev/null) || return 0
-  awk -v g="$1" -v me="$$" '($1 == g || ($2 == g && $4 == me)) && $3 !~ /^Z/ { found = 1 } END { exit !found }' <<<"$list"
+  awk -v g="$1" '$1 == g && $3 !~ /^Z/ { found = 1 } END { exit !found }' <<<"$list"
 }
 
 # Is $1 a slot this script made: a real folder of ours, holding nothing but the
@@ -176,8 +228,12 @@ ours() {
 
 # A slot is stale when its owner and the owner's whole run are both gone.
 stale() {
-  local d="$1"
-  ours "$d" && ! alive "$(owner_pid "$d")" && ! run_alive "$(cat "$d/child" 2>/dev/null || true)"
+  local d="$1" pid
+  ours "$d" || return 1
+  pid=$(owner_pid "$d")
+  if [ -z "$pid" ] || alive "$pid" || run_alive "$(cat "$d/child" 2>/dev/null || true)"; then return 1; fi
+  # Freed and taken again meanwhile? Then what we read is of two owners.
+  [ "$(owner_pid "$d")" = "$pid" ]
 }
 
 # Remove slot $1, which must be ours. It is moved aside whole, so nobody sees half
@@ -239,7 +295,22 @@ release() {
       discard "$d" || true
     fi
   done
+  held=()
 }
+
+# Take $places slots or none.
+take_slots() {
+  local i got=0
+  for i in $(seq 1 "$N"); do
+    if try_take "$DIR/slot$i"; then got=$((got + 1)); fi
+    if [ "$got" = "$places" ]; then return 0; fi
+  done
+  release
+  return 1
+}
+
+# Does a run that needs several places wait? Its marker counts for a minute.
+wide_waits() { [ -n "$(find "$DIR" -maxdepth 1 -name 'wide-*' ! -mmin +1 2>/dev/null)" ]; }
 
 status() {
   local i
@@ -249,7 +320,7 @@ status() {
   printf 'postgres lock: %s\n' "$(cat "$DIR/pg/owner" 2>/dev/null || echo free)"
 }
 
-usage="usage: spec-slot.sh run [--exclusive] -- <command...> | status"
+usage="usage: spec-slot.sh run [--exclusive] [--places <n>] -- <command...> | status"
 case "${1:-}" in
   status)
     status
@@ -263,10 +334,20 @@ case "${1:-}" in
 esac
 
 excl=0
-if [ "${1:-}" = "--exclusive" ]; then
-  excl=1
+places=1
+while :; do
+  case "${1:-}" in
+    --exclusive) excl=1 ;;
+    --places)
+      places="${2:-}"
+      case "$places" in '' | *[!0-9]* | 0*) refuse "--places needs a positive integer, got '$places'" ;; esac
+      shift
+      ;;
+    *) break ;;
+  esac
   shift
-fi
+done
+if [ "$places" -gt "$N" ]; then places="$N"; fi
 if [ "${1:-}" = "--" ]; then shift; fi
 if [ $# -eq 0 ]; then
   echo "spec-slot.sh: no command" >&2
@@ -281,74 +362,157 @@ for tool in perl ps; do
 done
 if [ -t 0 ]; then exec </dev/null; fi # another process group cannot read the terminal
 
-signal_run() { # $1 = signal, $2 = the run; the pid alone if it has no group yet
-  if kill "-$1" -- "-$2" 2>/dev/null; then return; fi
-  # Alive now means it is still our child, so the pid cannot be another process.
-  if run_alive "$2"; then kill "-$1" "$2" 2>/dev/null || true; fi
-}
-
-wait_gone() { # $1 = the run; fails if it is still there after $GRACE seconds
-  local end=$((SECONDS + GRACE))
-  while run_alive "$1"; do
-    if [ "$SECONDS" -ge "$end" ]; then return 1; fi
-    sleep 0.2
-  done
-}
-
-end_run() { # $1 = the run; fails if some of it will not die
-  if ! run_alive "$1"; then return 0; fi
-  signal_run TERM "$1"
-  if wait_gone "$1"; then return 0; fi
-  signal_run KILL "$1"
-  wait_gone "$1"
-}
-
-# Every way out goes through here. $! is the command, set as soon as it exists;
+# Every way out goes through here. $! is the guard, set as soon as it exists;
 # before that bash 3.2 calls it unbound.
+child=""
 finish() {
   trap '' INT TERM
+  rm -f "$DIR/wide-$$"
   set +u
-  local run="$!"
+  local guard="$!"
   set -u
-  if [ -n "$run" ] && ! end_run "$run"; then
-    echo "spec-slot: process group $run survived KILL; ${held[*]} stays taken until it is gone" >&2
+  if [ -n "$guard" ]; then
+    # Once collected, its pid may be another process's: that one is not our child.
+    if [ "$(ps -o ppid= -p "$guard" 2>/dev/null | tr -d ' ')" = "$$" ]; then kill "$guard" 2>/dev/null || true; fi
+    wait "$guard" 2>/dev/null || true
+    child=$(cat "${held[0]}/child" 2>/dev/null || true)
+  fi
+  if run_alive "$child"; then
+    echo "spec-slot: process group $child is still running; ${held[*]} ${pg_held[*]:-} stays taken until it is gone" >&2
     return
   fi
   release
+  held=("${pg_held[@]:-}")
+  release
 }
+pg_held=()
 trap finish EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
 queued=0
-wait_turn() { # $1 = what we wait for
+wait_turn() { # $1 = what we wait for, $2 = seconds
   if [ "$queued" = 0 ]; then
     echo "spec-slot: $$ waits for $1 in $DIR" >&2
     queued=1
   fi
-  sleep "$POLL"
+  sleep "$2"
+  # With its folder gone, a run would wait for ever.
+  if ! [ -d "$DIR" ]; then refuse "$DIR is gone"; fi
 }
 
 if [ "$excl" = 1 ]; then
-  until try_take "$DIR/pg"; do wait_turn "the Postgres lock"; done
+  until try_take "$DIR/pg"; do wait_turn "the Postgres lock" "$POLL"; done
+  pg_held=("${held[@]}")
+  held=()
   queued=0
 fi
-while :; do
-  for i in $(seq 1 "$N"); do
-    if try_take "$DIR/slot$i"; then break 2; fi
+if [ "$places" = 1 ]; then
+  while wide_waits || ! take_slots; do wait_turn "one of $N slots" "$POLL"; done
+else
+  until take_slots; do
+    touch "$DIR/wide-$$"
+    # Half to one and a half polls, so that two such runs fall out of step.
+    pause=$(perl -e 'printf "%.2f", $ARGV[0] * (0.5 + rand)' "$POLL")
+    wait_turn "$places of $N slots" "$pause"
   done
-  wait_turn "one of $N slots"
-done
+  rm -f "$DIR/wide-$$"
+fi
 
+load() { # the one-minute load average, rounded down; empty if unknown
+  LC_ALL=C uptime 2>/dev/null | sed -nE 's/.*load averages?: *([0-9]+).*/\1/p' || true
+}
+if [ "$LOAD_MAX" -gt 0 ]; then
+  waiting=0
+  end=$((SECONDS + LOAD_WAIT))
+  while now=$(load) && [ -n "$now" ] && [ "$now" -ge "$LOAD_MAX" ]; do
+    if [ "$SECONDS" -ge "$end" ]; then
+      echo "spec-slot: gave up: the load average was still $now after $LOAD_WAIT s, and the limit is $LOAD_MAX (SPEC_SLOT_LOAD_MAX). The command did not run; try again later" >&2
+      exit 75
+    fi
+    if [ "$waiting" = 0 ]; then
+      echo "spec-slot: $$ waits: the load average is $now, and the limit is $LOAD_MAX" >&2
+      waiting=1
+    fi
+    sleep "$POLL"
+  done
+fi
+
+if [ "$excl" = 1 ]; then held+=("${pg_held[@]}"); pg_held=(); fi
 echo "spec-slot: $$ holds ${held[*]}" >&2
-# The command runs in the background so a signal reaches the trap at once, and
-# its pid is recorded so a slot is not reclaimed while it outlives a killed
-# wrapper. The explicit <&0 keeps its stdin. perl gives it its own process group
-# and restores SIGINT, which a script's background command starts with ignored
-# (bash cannot undo that), then execs it under the same pid.
-perl -e 'setpgrp(0, 0); $SIG{INT} = "DEFAULT"; exec { $ARGV[0] } @ARGV or do { warn "spec-slot.sh: $ARGV[0]: $!\n"; exit 127 }' -- "$@" <&0 &
-child=$!
-for d in "${held[@]}"; do echo "$child" >"$d/child"; done
+# Read now, not when the wait began: the folder may have moved on since.
+if commit=$(git rev-parse HEAD 2>/dev/null) && top=$(git rev-parse --show-toplevel 2>/dev/null); then
+  if [ -n "$(GIT_OPTIONAL_LOCKS=0 git status --porcelain 2>/dev/null)" ]; then commit="$commit with uncommitted changes"; fi
+  echo "spec-slot: runs in $top at commit $commit" >&2
+else
+  echo "spec-slot: runs in $PWD, which has no git commit" >&2
+fi
+
+# The guard, described at the top. It runs in the background so a signal reaches
+# the trap at once. The explicit <&0 keeps the command's stdin. The command waits
+# for its group and the child files before it starts, so a slot is not reclaimed
+# while it outlives a killed wrapper; and it gets SIGINT back, which a script's
+# background command starts with ignored.
+perl -e '
+  use strict;
+  use POSIX ();
+  my ($owner, $limit, $grace, $n) = splice @ARGV, 0, 4;
+  my @slots = splice @ARGV, 0, $n;
+  my ($why, $ended) = ("", 0);
+  $SIG{TERM} = sub { $why ||= "asked" };
+  # Only when it ends, not when it is stopped or goes on.
+  my $on_end = POSIX::SigAction->new(sub { $ended = 1 }, POSIX::SigSet->new, POSIX::SA_NOCLDSTOP());
+  $on_end->safe(1); # or perl runs it in the middle of anything, and crashes
+  POSIX::sigaction(POSIX::SIGCHLD(), $on_end);
+  setpgrp(0, 0);
+  pipe(my $go, my $tell) or die "spec-slot.sh: pipe: $!\n";
+  my $pid = fork() // die "spec-slot.sh: fork: $!\n";
+  if (!$pid) {
+    $SIG{$_} = "DEFAULT" for qw(TERM CHLD INT);
+    close $tell;
+    <$go> or exit 1;
+    close $go;
+    exec { $ARGV[0] } @ARGV or do { warn "spec-slot.sh: $ARGV[0]: $!\n"; exit 127 };
+  }
+  $0 = "spec-slot.sh guard of $owner";
+  close $go;
+  setpgrp($pid, $pid);
+  if (getppid() == $owner) {
+    for my $slot (@slots) {
+      my $f;
+      open($f, ">", "$slot/child") && print($f "$pid\n") && close($f) or die "spec-slot.sh: $slot/child: $!\n";
+    }
+    print $tell "go\n";
+  }
+  close $tell;
+
+  my ($ran, $last) = (0, time);
+  until ($ended || $why) {
+    select(undef, undef, undef, 0.2);
+    my $step = time - $last;
+    $last += $step;
+    $ran += $step if $step > 0 && $step < 60; # more is sleep, or a changed clock
+    if (getppid() != $owner) { $why = "gone" }
+    elsif ($limit && $ran >= $limit) { $why = "late" }
+  }
+  warn "spec-slot: the run passed its limit of $limit s (SPEC_SLOT_TIME_LIMIT); stopping it\n" if $why eq "late";
+
+  # The command is not collected yet, so its number, and its group, are still its own.
+  sub left {
+    my @list = qx(ps -axo pgid=,pid=,stat= 2>/dev/null);
+    return 1 if $? || !@list;
+    return scalar grep { /^\s*$pid\s+\d+\s+[^Z\s]/ } @list;
+  }
+  for my $signal ("TERM", "KILL") {
+    last if !left();
+    kill("-$signal", $pid);
+    my $end = time + $grace;
+    select(undef, undef, undef, 0.2) while left() && time < $end;
+  }
+  exit 124 if $why eq "late";
+  exit 143 if $why || waitpid($pid, POSIX::WNOHANG()) != $pid;
+  exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
+' -- "$$" "$TIME_LIMIT" "$GRACE" "${#held[@]}" "${held[@]}" "$@" <&0 &
 rc=0
-wait "$child" || rc=$?
+wait "$!" || rc=$?
 exit "$rc"
