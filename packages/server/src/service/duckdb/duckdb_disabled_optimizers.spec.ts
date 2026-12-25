@@ -10,7 +10,7 @@
 import { DuckDBInstance } from "@duckdb/node-api";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { SingleConnectionRuntime } from "@malloydata/malloy";
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -280,12 +280,57 @@ describe("a setupSQL that sets disabled_optimizers", () => {
       expect(await disabledOn(connection)).toEqual(both);
    });
 
-   it("fails the setup when one statement drops the list and locks it", async () => {
+   it("reads typed values in the same line as the SET, and before a lock there", async () => {
       const connection = connect({
-         setupSQL: "SET disabled_optimizers=''; SET lock_configuration=true;",
+         setupSQL: `SET disabled_optimizers=''; /* ; */ CREATE TABLE c AS ${castsOf(csv)}; SET lock_configuration=true; -- optimizer; done`,
       });
-      expect(connection.runSQL("SELECT 1")).rejects.toThrow(
-         /disabled_optimizers/,
+      const { rows } = await connection.runSQL("SELECT * FROM c ORDER BY id");
+      expect(rows).toEqual(TYPED_CASTS);
+      expect(await disabledOn(connection)).toEqual(["type_pushdown"]);
+   });
+});
+
+describe("a MotherDuck connection", () => {
+   /** Open `md:db` with DuckDB's own open replaced: `refusal` answers any that carries the option. */
+   async function openOver(refusal: string): Promise<{
+      options: (string | undefined)[];
+      connection: DuckDBConnection;
+   }> {
+      const options: (string | undefined)[] = [];
+      const create = DuckDBInstance.create.bind(DuckDBInstance);
+      const spy = spyOn(DuckDBInstance, "create").mockImplementation(
+         async (_path, given) => {
+            options.push(given?.disabled_optimizers);
+            if (given?.disabled_optimizers) throw new Error(refusal);
+            return create(":memory:");
+         },
       );
+      try {
+         const connection = connect({
+            databasePath: "md:db",
+            ...networkedDuckDBOptions("motherduck", refusal),
+         });
+         await (connection as unknown as { connecting: Promise<void> })
+            .connecting;
+         return { options, connection };
+      } finally {
+         spy.mockRestore();
+      }
+   }
+
+   it("opens without the option when its open refuses it by name", async () => {
+      const { options, connection } = await openOver(
+         "The following options were not recognized: disabled_optimizers",
+      );
+      expect(options).toEqual(["type_pushdown", undefined]);
+      expect(
+         (connection as unknown as { setupError?: Error }).setupError,
+      ).toBeUndefined();
+   });
+
+   it("is not opened twice for any other failure", async () => {
+      const { options, connection } = await openOver("Invalid token");
+      expect(options).toEqual(["type_pushdown"]);
+      expect(connection.runSQL("SELECT 1")).rejects.toThrow("Invalid token");
    });
 });

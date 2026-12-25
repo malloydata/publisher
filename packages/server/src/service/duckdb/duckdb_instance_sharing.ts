@@ -101,6 +101,7 @@ import {
    removeInstanceSecretDirectory,
    runAsInternalStatement,
    runAsOperatorSetup,
+   tokenizeDuckDBSQL,
 } from "./duckdb_lockdown";
 import { recordRenderedDuckDBInstanceMemoryLimit } from "./duckdb_instance_caps";
 import { sqlString } from "../core/quoting";
@@ -150,6 +151,24 @@ async function recordSetupMemoryLimit(
    }
 }
 
+/** The statements of `sql`, those that are only a comment left out. */
+function statementsOf(sql: string): string[] {
+   const statements: string[] = [];
+   let start = 0;
+   let empty = true;
+   for (const token of tokenizeDuckDBSQL(sql)) {
+      if (token.kind === "punct" && token.value === ";") {
+         if (!empty) statements.push(sql.slice(start, token.start));
+         start = token.start + 1;
+         empty = true;
+      } else if (token.kind !== "comment") {
+         empty = false;
+      }
+   }
+   if (!empty) statements.push(sql.slice(start));
+   return statements;
+}
+
 const DISABLED_OPTIMIZERS_SQL =
    "SELECT current_setting('disabled_optimizers') AS disabled";
 
@@ -157,11 +176,11 @@ const DISABLED_OPTIMIZERS_SQL =
  * Run a connection's `setup`, keeping Publisher's disabled optimizers
  * (config.ts, DUCKDB_DISABLED_OPTIMIZERS) in the instance's list. The instance
  * opens with them, but a `SET` or `RESET` of `disabled_optimizers` in the
- * setupSQL replaces the whole list. They are added back after each statement
- * that names an optimizer, so before the next one reads data and before any
- * lock Malloy takes, and checked once more at the end. A setupSQL that drops
- * them and locks the configuration in one statement fails the setup: DuckDB
- * refuses the `SET`, and the connection would answer with other values.
+ * setupSQL replaces the whole list. Text that names an optimizer runs one
+ * statement at a time (Malloy splits only at a `;` before a line break), and
+ * they are added back after each: before the next one reads data or locks the
+ * configuration. The list is checked once more at the end, where a lock that
+ * keeps them out fails the setup.
  */
 async function keepingOptimizersDisabled(
    connection: DuckDBConnectionInternals,
@@ -187,8 +206,12 @@ async function keepingOptimizersDisabled(
    // Setup's own statements all go through this method, and every other
    // statement of the connection waits for the setup.
    connection.runDuckDBQuery = async (sql) => {
-      const result = await run.call(connection, sql);
-      if (/optimizer/i.test(sql)) await restore();
+      if (!/optimizer/i.test(sql)) return run.call(connection, sql);
+      let result: unknown;
+      for (const statement of statementsOf(sql)) {
+         result = await run.call(connection, statement);
+         await restore();
+      }
       return result;
    };
    try {
@@ -197,6 +220,35 @@ async function keepingOptimizersDisabled(
    } finally {
       delete (connection as Partial<DuckDBConnectionInternals>).runDuckDBQuery;
    }
+}
+
+let optimizersRefusalLogged = false;
+
+/**
+ * Whether `connection`'s open failed because MotherDuck refused
+ * `disabled_optimizers`, by an error that names it. DuckDB itself knows the
+ * option, so any other instance that refuses it fails, but MotherDuck's
+ * extension is not ours to test: it answers without the list rather than not
+ * at all. Any other failure (a bad token) is not tried twice.
+ */
+function refusesDisabledOptimizers(
+   connection: DuckDBConnectionInternals,
+): boolean {
+   if (
+      !isMotherDuckDatabasePath(connection.normalized.databasePath) ||
+      connection.disabledOptimizersRefused ||
+      !/disabled_optimizers/i.test(connection.setupError?.message ?? "")
+   ) {
+      return false;
+   }
+   if (!optimizersRefusalLogged) {
+      optimizersRefusalLogged = true;
+      logger.warn(
+         "MotherDuck refused disabled_optimizers, so its connections open without it: a cast of a CSV column may read the file's text. This is not logged again",
+         { connection: connection.name },
+      );
+   }
+   return true;
 }
 
 /** A connection's settings, as `@malloydata/db-duckdb` normalized them. */
@@ -214,6 +266,8 @@ interface DuckDBConnectionInternals {
    connection: { run(sql: string): Promise<unknown> } | null;
    shareKey: string;
    setupError?: Error;
+   /** Publisher's own mark: MotherDuck refused `disabled_optimizers`, so this connection opens without it. */
+   disabledOptimizersRefused?: boolean;
    connecting?: Promise<void>;
    /** `@malloydata/db-duckdb`'s private memo of the setup its statements wait for. */
    isSetup?: Promise<void>;
@@ -623,7 +677,9 @@ export function installDuckDBInstanceSharing(): void {
             ),
          ),
          ...lockdown,
-         disabled_optimizers: withDisabledOptimizers(),
+         ...(this.disabledOptimizersRefused
+            ? {}
+            : { disabled_optimizers: withDisabledOptimizers() }),
       };
    };
 
@@ -635,14 +691,22 @@ export function installDuckDBInstanceSharing(): void {
    const initThenPreload = function (
       this: DuckDBConnectionInternals,
    ): Promise<void> {
-      opening.add(this);
-      let initialized: Promise<void>;
-      try {
-         initialized = init.call(this);
-      } finally {
-         opening.delete(this);
-      }
-      return initialized.then(async () => {
+      const openInstance = (): Promise<void> => {
+         opening.add(this);
+         try {
+            return init.call(this);
+         } finally {
+            opening.delete(this);
+         }
+      };
+      const opened = openInstance().then(() => {
+         if (!refusesDisabledOptimizers(this)) return;
+         keepSecretDirectory(this, undefined);
+         this.disabledOptimizersRefused = true;
+         this.setupError = undefined;
+         return openInstance();
+      });
+      return opened.then(async () => {
          // Read before the awaits below: a joiner can kill the instance meanwhile, dropping its share key.
          const registered = DuckDBConnection.activeDBs[this.shareKey];
          if (registered) registeredOn.set(this, registered);
