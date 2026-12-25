@@ -193,6 +193,8 @@ export const SPEC_ONLY_EXPORTS = {
    "service/extracts/describe_extract.ts#describeOutputTypes": SPEC_ONLY,
    // What asks the judge before a query runs calls it, and comes next.
    "service/inputs/judge.ts#judge": SPEC_ONLY,
+   "service/address/connection_identity.ts#connectionIdentity": SPEC_ONLY,
+   "service/address/connection_identity.ts#sameDestination": SPEC_ONLY,
    // What starts a check calls these, and comes next.
    "service/inputs/read_inputs.ts#nativeTypes": SPEC_ONLY,
    "service/inputs/read_inputs.ts#readInputs": SPEC_ONLY,

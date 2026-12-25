@@ -38,8 +38,8 @@ export interface Observation {
 export type ConnectionNow =
    | { removed: true }
    | {
-        /** Undefined where the settings cannot tell which place or login it is. */
-        identity: string | undefined;
+        /** The `value` of its `connectionIdentity`. */
+        identity: string;
         dialect: string;
         readerVersion: number;
      };
