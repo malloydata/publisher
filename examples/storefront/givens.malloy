@@ -20,8 +20,8 @@
 // anything: the server returns it as `Given.description`, and every control
 // (the report builder, a notebook's Parameters panel, public/index.html) shows
 // it under the input. The older `# description="…"` and `#(description="…")`
-// spellings warn from 0.30.0, each naming the `#(doc)` line to write, and 0.31.0
-// fails the load on them.
+// spellings warn from 0.30.0, each naming the `#(doc)` line to write, and 0.32.0
+// refuses a new publish with them.
 // See docs/givens.md §Annotations.
 ##! experimental.givens
 
