@@ -19,8 +19,9 @@ patches defined here. It is not the catalog store's DuckDB driver, which is
 ## Interface
 
 **Public files:** `duckdb_file_names.ts`, `duckdb_instance_sharing.ts`,
-`duckdb_lockdown.ts`, `duckdb_regex_match.ts`, `duckdb_schema_names.ts`,
-`duckdb_session_setup.ts` and `duckdb_type_names.ts`.
+`duckdb_lockdown.ts`, `duckdb_old_sql_forms.ts`, `duckdb_schema_names.ts`,
+`duckdb_session_setup.ts`, `duckdb_star_pattern.ts` and
+`duckdb_type_names.ts`.
 
 Other files are imported from outside only on allowlisted edges.
 
@@ -31,9 +32,12 @@ Other files are imported from outside only on allowlisted edges.
   `connections/` and `connections/types/`, `admin/`, `extracts/`,
   `logs/`, `materialization/run/`, `materialization/serve/collation/` and
   `boot/`.
-- [`duckdb_regex_match.ts`](./duckdb_regex_match.ts): `duckDBRegexMatches`,
-  where SQL uses `~` or `!~` as the match operator. Used by `model/` for the
-  `duckdb-regex-partial-match` warning.
+- [`duckdb_old_sql_forms.ts`](./duckdb_old_sql_forms.ts): `duckDBOldForms`,
+  where SQL uses a form that DuckDB 2 reads as 1.5 did only under Publisher's
+  options. Used by `model/` for its warnings.
+- [`duckdb_star_pattern.ts`](./duckdb_star_pattern.ts): `fewerColumnsNote`,
+  what a load error adds for SQL that picks columns by a pattern. Used by
+  `model/` and `inputs/`.
 - [`duckdb_session_setup.ts`](./duckdb_session_setup.ts):
   `applySessionResourceLimits`, `applyExtensionSessionSettings`,
   `installAndLoadExtension`, `escapeSQL`, `runSQLRows`. Used by

@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A build stores the typed value of a CSV column's cast: a stored table in a
- * DuckDB file, in a package's own DuckDB and in a DuckLake, and an extract
- * into a DuckLake. A value read as the file spells it would stay stored.
+ * A build stores what DuckDB 1.5 did: the typed value of a CSV column's cast,
+ * and SQL's old answers (config.ts, DUCKDB_1_5_SQL_OPTIONS). In a DuckDB file,
+ * in a package's own DuckDB and in a DuckLake, and an extract into a DuckLake.
+ * A wrong value would stay stored. The package loads in a load worker.
  */
 
 import { DuckDBConnection as MalloyDuckDBConnection } from "@malloydata/db-duckdb";
@@ -40,6 +41,13 @@ const CASTS = `SELECT id, d::VARCHAR AS d_text, ts::DATE AS ts_day, n::VARCHAR A
 const STORED = [
    { id: "1", d_text: "2024-01-02", ts_day: "2024-01-02", n_text: "0.5" },
    { id: "2", d_text: "2024-01-03", ts_day: "2024-01-03", n_text: "1.5" },
+];
+/** SQL whose answer DuckDB 2.0 changes: `~`, a division by zero, and an arrow lambda. */
+const OLD_SQL =
+   "SELECT id, org, id % 0 AS r, list_transform([id], x -> x + 1)[1] AS l FROM (VALUES (1, 'acme'), (2, 'acme-eu')) t(id, org)";
+const OLD_SQL_STORED = [
+   { id: "1", org: "acme", whole: true, r: null, l: "2" },
+   { id: "2", org: "acme-eu", whole: false, r: null, l: "3" },
 ];
 const READ = `SELECT id::VARCHAR AS id, d_text, ts_day::VARCHAR AS ts_day, n_text`;
 
@@ -100,7 +108,7 @@ describe("a stored table built over a CSV", () => {
                path.join(envPath, PKG),
                {
                   "data/t.csv": CSV,
-                  "m.malloy": `##! experimental.persistence
+                  "m.malloy": `##! experimental { persistence sql_functions givens }
 source: raw is ${connection}.table('${file}') extend {
    dimension: d_text is d::string
    dimension: ts_day is ts::date
@@ -112,6 +120,22 @@ source: casts is raw -> { select: id, d_text, ts_day, n_text }
 
 #(materialize) name="stored_later"
 source: later is casts -> { where: d_text != '2024-01-02'; select: id }
+
+given: TEAM :: string
+given: ROLE :: string is sql_string("CASE WHEN 'acme-eu' ~ 'acme' THEN 'analyst' ELSE 'none' END")
+
+source: orgs is ${connection}.sql("""${OLD_SQL}""") extend {
+   dimension: whole is sql_boolean("\${org} ~ 'acme'")
+   dimension: team is sql_string("CASE WHEN \${org} ~ 'acme' THEN 'acme' ELSE 'other' END")
+}
+
+#(materialize) name="stored_old_sql"
+source: old_sql is orgs -> { select: id, org, whole, r, l }
+
+#(access_filter) team = $TEAM
+source: by_team is orgs extend {}
+
+source: by_default is orgs extend { where: $ROLE = 'analyst' }
 `,
                },
                { manifest: { name: PKG, description: "fixture" } },
@@ -157,12 +181,15 @@ source: later is casts -> { where: d_text != '2024-01-02'; select: id }
                null,
             ]);
             const pkg = await env.getPackage(parsePackageName(PKG), false);
-            const ask = async (query: string) => {
+            const ask = async (
+               query: string,
+               givens?: Record<string, string>,
+            ) => {
                const answer = await pkg
                   .getModel("m.malloy")!
                   .runQuery(
                      unrecordedAudit(),
-                     { query } as never,
+                     { query, givens } as never,
                      QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
                   );
                return {
@@ -186,6 +213,26 @@ source: later is casts -> { where: d_text != '2024-01-02'; select: id }
                      .slice(0, 10),
                })),
             ).toEqual(STORED);
+            const old = await ask(
+               "run: old_sql -> { select: *; order_by: id }",
+            );
+            expect(old.from).toBe("database");
+            expect(
+               old.rows.map((row) => ({
+                  ...row,
+                  id: String(row.id),
+                  l: String(row.l),
+               })),
+            ).toEqual(OLD_SQL_STORED);
+            // Live, over a column that uses `~`.
+            const byTeam = await ask("run: by_team -> { select: org }", {
+               TEAM: "acme",
+            });
+            expect(byTeam.from).toBeNull();
+            expect(byTeam.rows).toEqual([{ org: "acme" }]);
+            // A given's default that uses it: 'none', so no row.
+            const byDefault = await ask("run: by_default -> { select: org }");
+            expect(byDefault.rows).toEqual([]);
             const later = await ask("run: later -> { select: id }");
             expect(later.from).toBe("database");
             expect(later.rows.map((row) => String(row.id))).toEqual(["2"]);
@@ -220,13 +267,16 @@ describe("an extract over a CSV into a DuckLake", () => {
             destination: { name: "lake", schema: "main" },
             originConnection: "duck",
             originDialect: "duckdb",
-            sql: `${CASTS} FROM '${csv}'`,
+            sql: `${CASTS}, d::VARCHAR ~ '2024' AS part, id % 0 AS r, list_transform([id], x -> x + 1)[1] AS l FROM '${csv}'`,
             columns: [
                { name: "id", type: "number" },
                { name: "d_text", type: "string" },
                { name: "ts_day", type: "date" },
                { name: "n_text", type: "string" },
                { name: "n_int", type: "number" },
+               { name: "part", type: "boolean" },
+               { name: "r", type: "number" },
+               { name: "l", type: "number" },
             ],
             upstreams: [],
             upstreamAddresses: {},
@@ -266,11 +316,11 @@ describe("an extract over a CSV into a DuckLake", () => {
          expect(built.failures).toEqual({});
          expect(
             await lake.query(
-               `${READ}, n_int::VARCHAR AS n_int FROM lake.main."${address}__g1" ORDER BY 1`,
+               `${READ}, n_int::VARCHAR AS n_int, part, r, l::VARCHAR AS l FROM lake.main."${address}__g1" ORDER BY 1`,
             ),
          ).toEqual([
-            { ...STORED[0], n_int: "0" },
-            { ...STORED[1], n_int: "2" },
+            { ...STORED[0], n_int: "0", part: false, r: null, l: "2" },
+            { ...STORED[1], n_int: "2", part: false, r: null, l: "3" },
          ]);
       } finally {
          lake.restore();

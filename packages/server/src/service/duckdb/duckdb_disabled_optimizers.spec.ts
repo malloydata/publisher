@@ -10,7 +10,7 @@
 import { DuckDBInstance } from "@duckdb/node-api";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { SingleConnectionRuntime } from "@malloydata/malloy";
-import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -290,47 +290,28 @@ describe("a setupSQL that sets disabled_optimizers", () => {
    });
 });
 
-describe("a MotherDuck connection", () => {
-   /** Open `md:db` with DuckDB's own open replaced: `refusal` answers any that carries the option. */
-   async function openOver(refusal: string): Promise<{
-      options: (string | undefined)[];
-      connection: DuckDBConnection;
-   }> {
-      const options: (string | undefined)[] = [];
-      const create = DuckDBInstance.create.bind(DuckDBInstance);
-      const spy = spyOn(DuckDBInstance, "create").mockImplementation(
-         async (_path, given) => {
-            options.push(given?.disabled_optimizers);
-            if (given?.disabled_optimizers) throw new Error(refusal);
-            return create(":memory:");
-         },
-      );
-      try {
-         const connection = connect({
-            databasePath: "md:db",
-            ...networkedDuckDBOptions("motherduck", refusal),
-         });
-         await (connection as unknown as { connecting: Promise<void> })
-            .connecting;
-         return { options, connection };
-      } finally {
-         spy.mockRestore();
-      }
+describe("the end of a connection's setup", () => {
+   /** A file instance whose list another session has emptied, then a connection that joins it. */
+   async function joinAfterEmptied(then = ""): Promise<DuckDBConnection> {
+      const options = {
+         databasePath: path.join(root, "joined.duckdb"),
+         setupSQL: "SELECT 1;",
+      };
+      const first = connect(options);
+      await first.runRawSQL("SET GLOBAL disabled_optimizers=''");
+      if (then) await first.runRawSQL(then);
+      return connect(options);
    }
 
-   it("opens without the option when its open refuses it by name", async () => {
-      const { options, connection } = await openOver(
-         "The following options were not recognized: disabled_optimizers",
-      );
-      expect(options).toEqual(["type_pushdown", undefined]);
-      expect(
-         (connection as unknown as { setupError?: Error }).setupError,
-      ).toBeUndefined();
+   it("adds the list back when no statement of its own named it", async () => {
+      const joiner = await joinAfterEmptied();
+      expect(await disabledOn(joiner)).toEqual(["type_pushdown"]);
    });
 
-   it("is not opened twice for any other failure", async () => {
-      const { options, connection } = await openOver("Invalid token");
-      expect(options).toEqual(["type_pushdown"]);
-      expect(connection.runSQL("SELECT 1")).rejects.toThrow("Invalid token");
+   it("fails when the configuration is locked without the list", async () => {
+      const joiner = await joinAfterEmptied("SET lock_configuration=true");
+      expect(joiner.runSQL("SELECT 1")).rejects.toThrow(
+         "configuration has been locked",
+      );
    });
 });

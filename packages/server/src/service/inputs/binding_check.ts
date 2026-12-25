@@ -48,6 +48,7 @@ import {
 } from "../materialization/domain/column_diff";
 import { contractColumnOf, nativeTypeOf } from "./contract";
 import { alignDuckdbTypes, duckdb1TypeName } from "./duckdb_contract_types";
+import { fewerColumnsNote } from "../duckdb/duckdb_star_pattern";
 import { isPostgresSchemaUnread, isTableAbsent } from "../../relation_errors";
 import { assertTestSeam } from "../../test_seam";
 import { canonicalJson, sha256Hex, short } from "../address/digest";
@@ -448,6 +449,16 @@ export function affirmativeUnreadCode(
    return isTableAbsent(error) ? "load-table-missing" : undefined;
 }
 
+/** What `load-type-field-missing` adds for DuckDB SQL that may itself have dropped the column. */
+function missingWhy(input: InputContract): string | undefined {
+   const { dialect } = (input.schema ?? {}) as { dialect?: unknown };
+   if (dialect !== "duckdb" || input.selectStr === undefined) return undefined;
+   const note = fewerColumnsNote(input.selectStr);
+   return (
+      note && `${findingWording("load-type-field-missing", "").why} ${note}`
+   );
+}
+
 /** A draft per `sources` reading the input, one per code. */
 function drafts(
    input: InputContract,
@@ -641,6 +652,7 @@ export function checkInferred(
       ...(missing.length
          ? drafts(input, sources, "load-type-field-missing", "error", {
               columns: missing,
+              why: missingWhy(input),
            })
          : []),
       ...(mismatched.length

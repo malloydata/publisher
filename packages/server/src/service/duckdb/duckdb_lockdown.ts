@@ -1962,8 +1962,15 @@ class AdmittedStatements {
 }
 const admitted = new AdmittedStatements();
 
+/** A connection with a check of its own for each statement it runs, its setupSQL included. */
+export interface CheckedConnection {
+   /** Throws to refuse the statement. */
+   checkStatement?: (sql: string) => void;
+}
+
 /**
- * Refuse `sql` on `connection` unless it may run: on a locked instance, the
+ * Refuse `sql` on `connection` unless it may run: by the connection's own
+ * check, if it has one ({@link CheckedConnection}), and on a locked instance the
  * statements {@link refusedOnLockedInstance} or DuckDB's own parser
  * ({@link refusedByParser}) names are refused before they reach DuckDB. An
  * instance not locked (still in its own setup, or a server-owned build
@@ -1978,6 +1985,7 @@ export async function assertStatementAllowed(
    connection: unknown,
    sql: string,
 ): Promise<void> {
+   (connection as CheckedConnection | undefined)?.checkStatement?.(sql);
    if (!isConfigurationFrozen(connection)) return;
    const digest = AdmittedStatements.digest(sql);
    if (admitted.has(digest)) return;

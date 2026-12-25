@@ -134,7 +134,7 @@ describe("Package serving identity", () => {
                   servedCopyProblems: () => [],
                   gateLoadWarnings: () => [],
                   physicalTableReads: () => [],
-                  duckDBRegexUses: () => ({
+                  duckDBOldSqlUses: () => ({
                      placed: [],
                      literals: [],
                      compiled: [],

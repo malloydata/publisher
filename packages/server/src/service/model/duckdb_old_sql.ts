@@ -2,22 +2,25 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The package warning `duckdb-regex-partial-match`: hand-written DuckDB SQL
- * uses `~` or `!~`. DuckDB 1.5 matched the whole text with them and DuckDB 2
- * matches any part of it, so a filter can return more rows with no error.
- * Nothing is refused and no SQL is rewritten.
+ * The package warnings on hand-written DuckDB SQL that a later release will
+ * read otherwise: `duckdb-regex-partial-match` (`~`, `!~`),
+ * `duckdb-star-regex-match` (columns picked with one, `* ~ 'x'`),
+ * `duckdb-arrow-lambda` (`x -> x + 1`) and `duckdb-division-by-zero` (`//`,
+ * `%`, `mod()`, `divide()`). DuckDB 2 changed all three, and Publisher opens
+ * it with options that keep DuckDB 1.5's reading (config.ts,
+ * DUCKDB_1_5_SQL_OPTIONS) for as long as DuckDB has them. Nothing is refused
+ * and no SQL is rewritten.
  *
- * Only these two changed without an error, checked on DuckDB 1.5.5 and 2.0.1
- * (duckdb_regex_operator.spec.ts pins 2.0.1's side):
- * - `~*` and `!~*` did not exist in 1.5.5, so no SQL can rely on an old
- *   meaning; `OPERATOR(~)` is an error in 2.0.1.
- * - `SIMILAR TO`, `~~`, `!~~`, `~~*`, `!~~*`, `~~~` and the prefix `~`
- *   (bitwise not) mean what they meant.
+ * DuckDB 1.5.5 had no `~*` and `!~*`: with the option they match the whole
+ * text as well, so they are named too. `* ~ 'x'` matched any part of a column's
+ * name in 1.5.5 and with the option matches the whole of it, as `* SIMILAR TO`
+ * does in DuckDB 2 with or without it. `SIMILAR TO` of a text, `~~`, `!~~`, `~~*`, `!~~*`, `~~~` and the prefix `~` (bitwise
+ * not) mean what they meant.
  *
  * Which SQL DuckDB runs is the model's author SQL inventory
  * (author_sql_inventory.ts), which holds DuckDB-dialect text only and which
- * the load worker has already read. A model whose inventory holds no `~`
- * costs a substring search. For the others the file's own string literals are
+ * the load worker has already read. A model whose inventory holds no old form
+ * costs a text search. For the others the file's own string literals are
  * read, for the position, and for what the author wrote: the SQL Malloy
  * writes for a `%{ … }` is not hand-written.
  */
@@ -28,39 +31,56 @@ import {
    type Token,
 } from "../core/malloy_lexer_core";
 import {
-   duckDBRegexMatches,
-   type DuckDBRegexMatch,
-} from "../duckdb/duckdb_regex_match";
+   duckDBOldForms,
+   mayUseDuckDBOldForm,
+   regexRewrites,
+   type DuckDBOldForm,
+} from "../duckdb/duckdb_old_sql_forms";
 import type { AuthorSqlInventory } from "./author_sql_inventory";
 
-/** `PackageWarning.code` of a use of DuckDB's `~` or `!~`. */
-const DUCKDB_REGEX_PARTIAL_MATCH = "duckdb-regex-partial-match";
+/** The `PackageWarning.code` of a use of each form. */
+const CODE_OF: Readonly<Record<DuckDBOldForm, string>> = {
+   "~": "duckdb-regex-partial-match",
+   "!~": "duckdb-regex-partial-match",
+   "~*": "duckdb-regex-partial-match",
+   "!~*": "duckdb-regex-partial-match",
+   "* ~": "duckdb-star-regex-match",
+   "* !~": "duckdb-star-regex-match",
+   "* EXCLUDE ~": "duckdb-star-regex-match",
+   "* EXCLUDE !~": "duckdb-star-regex-match",
+   "* SIMILAR TO": "duckdb-star-regex-match",
+   "->": "duckdb-arrow-lambda",
+   "//": "duckdb-division-by-zero",
+   "%": "duckdb-division-by-zero",
+   "mod()": "duckdb-division-by-zero",
+   "divide()": "duckdb-division-by-zero",
+};
 
-/** The most uses listed for one package; one more warning counts the rest. */
-export const DUCKDB_REGEX_USES_LISTED = 20;
-
-type Operator = DuckDBRegexMatch["operator"];
+/** The most uses listed for one package and code; one more warning counts the rest. */
+export const DUCKDB_OLD_SQL_USES_LISTED = 20;
 
 /** One use, where the model file writes it; line and column count from 1. */
 interface PlacedUse {
-   operator: Operator;
+   form: DuckDBOldForm;
    line: number;
    column: number;
+   /** The source the SQL defines, when the statement says so. */
+   source?: string;
 }
 
 /** `.sql()`, or a `sql_*` function. */
 type SqlForm = "source" | "expression";
 
-/** What one model says of the operators. */
-export interface DuckDBRegexUses {
+/** The old forms one model uses. */
+export interface DuckDBOldSqlUses {
    placed: PlacedUse[];
-   /** Each literal of this file that uses one. */
+   /** Each literal of this file that uses one, or embeds Malloy, whose SQL may. */
    literals: { from: SqlForm; pieces: string[] }[];
    /** The compiled SQL that uses one, whichever file wrote it. */
-   compiled: { from: SqlForm; text: string; operators: Operator[] }[];
+   compiled: { from: SqlForm; text: string; forms: DuckDBOldForm[] }[];
 }
 
-const NONE: DuckDBRegexUses = { placed: [], literals: [], compiled: [] };
+const NONE: DuckDBOldSqlUses = { placed: [], literals: [], compiled: [] };
 
 /** Malloy's functions that take SQL as text. */
 const SQL_FUNCTION = /^sql_(number|string|date|timestamp|boolean)$/i;
@@ -72,40 +92,39 @@ const NESTED_BLOCKS_READ = 16;
 const FIELD_MARK = "\0";
 
 /**
- * The uses of `~` and `!~` in one model: in its IR's `inventory`, and in its
+ * The uses of an old form in one model: in its IR's `inventory`, and in its
  * own file's `source` when that is known.
  */
-export function duckDBRegexUses(
+export function duckDBOldSqlUses(
    inventory: AuthorSqlInventory,
    source: string | undefined,
-): DuckDBRegexUses {
-   const compiled: DuckDBRegexUses["compiled"] = [];
+): DuckDBOldSqlUses {
+   const compiled: DuckDBOldSqlUses["compiled"] = [];
    const add = (from: SqlForm, sql: string, text: string) => {
-      const operators = [
-         ...new Set(duckDBRegexMatches(sql).map((m) => m.operator)),
-      ];
-      if (operators.length > 0) compiled.push({ from, text, operators });
+      const forms = [...new Set(duckDBOldForms(sql).map((use) => use.form))];
+      if (forms.length > 0) compiled.push({ from, text, forms });
    };
    for (const sql of inventory.sqlSources) {
-      if (sql.includes("~")) add("source", sql, oneSpace(sql));
+      if (mayUseDuckDBOldForm(sql)) add("source", sql, oneSpace(sql));
    }
    for (const { fragments } of inventory.expressions) {
-      if (fragments.some((f) => f.includes("~"))) {
+      if (fragments.some(mayUseDuckDBOldForm)) {
          add("expression", fragments.join(" NULL "), expressionKey(fragments));
       }
    }
    if (compiled.length === 0) return NONE;
    const placed: PlacedUse[] = [];
-   const literals: DuckDBRegexUses["literals"] = [];
+   const literals: DuckDBOldSqlUses["literals"] = [];
    if (source !== undefined) {
       const lineStarts = lineStartsOf(source);
       for (const literal of duckDBLiterals(source, 0, inventory)) {
-         const uses = duckDBRegexMatches(literal.sql);
-         if (uses.length === 0) continue;
+         const uses = duckDBOldForms(literal.sql);
+         if (uses.length === 0 && literal.pieces.length === 1) continue;
          literals.push({ from: literal.from, pieces: literal.pieces });
          for (const use of uses) {
             placed.push({
-               operator: use.operator,
+               form: use.form,
+               ...(literal.source ? { source: literal.source } : {}),
                ...positionAt(lineStarts, literal.offsets[use.start]),
             });
          }
@@ -119,6 +138,8 @@ export function duckDBRegexUses(
 interface Literal {
    from: SqlForm;
    sql: string;
+   /** The source it defines: `s is duckdb.sql(…)`. */
+   source?: string;
    /** The offset in the file of each character of `sql`. */
    offsets: number[];
    /** The author's text between its interpolations, as {@link oneSpace} reads it. */
@@ -126,7 +147,7 @@ interface Literal {
 }
 
 /**
- * The SQL literals in `text` that DuckDB runs and that hold a `~`: the
+ * The SQL literals in `text` that DuckDB runs and that may hold an old form: the
  * argument of `.sql()` on a connection of `inventory`, and of a `sql_*`
  * function whose text the inventory holds (the same text written on another
  * database in the same file cannot be told apart, and counts). `base` is
@@ -146,7 +167,8 @@ function duckDBLiterals(
       const tokens = lexAll(part) ?? [];
       for (let k = 0; k < tokens.length; k++) {
          const token = tokens[k];
-         if (!/^['"]/.test(token.text) || !token.text.includes("~")) continue;
+         if (!/^['"]/.test(token.text) || !mayUseDuckDBOldForm(token.text))
+            continue;
          const block = token.text.startsWith('"""');
          const malloy = block ? interpolationsOf(token.text) : [];
          for (const { start, end } of malloy) {
@@ -166,7 +188,10 @@ function duckDBLiterals(
             : quotedLiteral(token, from);
          if (callee.text === "sql" && tokens[k - 3]?.text === ".") {
             const name = tokens[k - 4];
-            if (name && connections.has(nameOf(name))) found.push(literal);
+            if (!name || !connections.has(nameOf(name))) continue;
+            const named =
+               tokens[k - 5]?.text === "is" ? tokens[k - 6] : undefined;
+            found.push(named ? { ...literal, source: nameOf(named) } : literal);
          } else if (SQL_FUNCTION.test(callee.text)) {
             const { fragments, sql } = withoutFields(literal.sql);
             const key = expressionKey(fragments);
@@ -334,15 +359,49 @@ function startsInOrder(text: string, pieces: readonly string[]): boolean {
    return true;
 }
 
-/** What the warning says of `operator`. */
-function adviceFor(operator: Operator): string {
-   const not = operator === "!~" ? "NOT " : "";
-   return (
-      `hand-written DuckDB SQL uses \`${operator}\`. In DuckDB 2 it matches any part of the text, ` +
-      `where DuckDB 1.5 matched the whole text. For the old meaning use ` +
-      `\`${not}regexp_full_match(text, pattern)\`; to keep a partial match and silence ` +
-      `this warning use \`${not}regexp_matches(text, pattern)\``
-   );
+/** What the warning says of `form`. */
+function adviceFor(form: DuckDBOldForm): string {
+   switch (form) {
+      case "* ~":
+      case "* SIMILAR TO": {
+         const { whole, part } = regexRewrites(form);
+         return (
+            `hand-written DuckDB SQL picks columns with \`${form} 'x'\`. It takes only those whose whole name matches, ` +
+            `and Publisher 0.29 took those with a match in any part, so columns may be missing. Write \`${part}\` ` +
+            `for a match in any part, as in 0.29, or \`${whole}\` for the whole name`
+         );
+      }
+      case "* !~":
+      case "* EXCLUDE ~":
+      case "* EXCLUDE !~":
+         return (
+            `hand-written DuckDB SQL picks columns with \`${form} 'x'\`. It matches the whole name, as in DuckDB 1.5; ` +
+            `a later release will match any part of it, as DuckDB 2 does. To keep the meaning write ` +
+            `\`${regexRewrites(form).whole}\``
+         );
+      case "~":
+      case "!~":
+      case "~*":
+      case "!~*": {
+         const { whole, part } = regexRewrites(form);
+         return (
+            `hand-written DuckDB SQL uses \`${form}\`. It matches the whole text, as in DuckDB 1.5; ` +
+            `a later release will match any part of it, as DuckDB 2 does. To keep the meaning write ` +
+            `\`${whole}\`; for a match of any part write \`${part}\``
+         );
+      }
+      case "->":
+         return (
+            "hand-written DuckDB SQL writes a lambda with `->`. A later release will refuse it, " +
+            "as DuckDB 2 does by default. Write `lambda x: x + 1` in place of `x -> x + 1`"
+         );
+      default:
+         return (
+            `hand-written DuckDB SQL uses \`${form}\` with a divisor that may be zero. The answer is then null; ` +
+            "in a later release the query will fail, as in DuckDB 2 by default. Write `nullif(d, 0)` " +
+            "in place of a divisor `d`"
+         );
+   }
 }
 
 /**
@@ -350,17 +409,19 @@ function adviceFor(operator: Operator): string {
  * that no file's text accounts for (a notebook cell's, say) is reported once,
  * with no position, on the first model that compiles it.
  */
-export function duckDBRegexWarnings(
-   models: Iterable<readonly [modelPath: string, uses: DuckDBRegexUses]>,
+export function duckDBOldSqlWarnings(
+   models: Iterable<readonly [modelPath: string, uses: DuckDBOldSqlUses]>,
 ): { model: string; code: string; severity: "warn"; message: string }[] {
    const using = [...models].filter(([, uses]) => uses.compiled.length > 0);
    if (using.length === 0) return [];
-   const found = using.flatMap(([model, { placed }]) =>
-      placed.map((use) => ({
-         model,
-         message: `line ${use.line}, column ${use.column}: ${adviceFor(use.operator)}`,
-      })),
-   );
+   const found: { model: string; code: string; message: string }[] =
+      using.flatMap(([model, { placed }]) =>
+         placed.map((use) => ({
+            model,
+            code: CODE_OF[use.form],
+            message: `line ${use.line}, column ${use.column}${use.source && CODE_OF[use.form] === "duckdb-star-regex-match" ? ` (source \`${use.source}\`)` : ""}: ${adviceFor(use.form)}`,
+         })),
+      );
    const whole = new Set<string>();
    /** The `.sql()` blocks with embedded Malloy, known only by their pieces. */
    const inPieces: string[][] = [];
@@ -370,7 +431,7 @@ export function duckDBRegexWarnings(
    }
    const reported = new Set<string>();
    for (const [model, { compiled }] of using) {
-      for (const { from, text, operators } of compiled) {
+      for (const { from, text, forms } of compiled) {
          const key = `${from} ${text}`;
          if (reported.has(key)) continue;
          reported.add(key);
@@ -379,26 +440,30 @@ export function duckDBRegexWarnings(
             (from === "source" &&
                inPieces.some((pieces) => startsInOrder(text, pieces)));
          if (written) continue;
-         for (const operator of operators) {
-            found.push({ model, message: adviceFor(operator) });
+         for (const form of forms) {
+            found.push({
+               model,
+               code: CODE_OF[form],
+               message: adviceFor(form),
+            });
          }
       }
    }
-   const listed = found.slice(0, DUCKDB_REGEX_USES_LISTED);
-   const rest = found.slice(DUCKDB_REGEX_USES_LISTED);
-   if (rest.length > 0) {
-      const files = [...new Set(rest.map((use) => use.model))];
-      const more = files.length - 5;
-      listed.push({
-         model: rest[0].model,
-         message:
-            `${rest.length} more uses of \`~\` or \`!~\` in hand-written DuckDB SQL are not listed, in ` +
-            `${files.slice(0, 5).join(", ")}${more > 0 ? ` and ${more} more files` : ""}`,
-      });
-   }
-   return listed.map((use) => ({
-      ...use,
-      code: DUCKDB_REGEX_PARTIAL_MATCH,
-      severity: "warn" as const,
-   }));
+   return [...new Set(Object.values(CODE_OF))].flatMap((code) => {
+      const uses = found.filter((use) => use.code === code);
+      const listed = uses.slice(0, DUCKDB_OLD_SQL_USES_LISTED);
+      const rest = uses.slice(DUCKDB_OLD_SQL_USES_LISTED);
+      if (rest.length > 0) {
+         const files = [...new Set(rest.map((use) => use.model))];
+         const more = files.length - 5;
+         listed.push({
+            model: rest[0].model,
+            code,
+            message:
+               `${rest.length} more uses in hand-written DuckDB SQL are not listed, in ` +
+               `${files.slice(0, 5).join(", ")}${more > 0 ? ` and ${more} more files` : ""}`,
+         });
+      }
+      return listed.map((use) => ({ ...use, severity: "warn" as const }));
+   });
 }

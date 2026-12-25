@@ -358,7 +358,7 @@ import {
    deprecatedFormatWarnings,
    recordDeprecatedFormatUsage,
 } from "../deprecated/lints";
-import { duckDBRegexWarnings } from "../model/duckdb_regex_operator";
+import { duckDBOldSqlWarnings } from "../model/duckdb_old_sql";
 import {
    isPublisherTableName,
    PHYSICAL_TABLE_READ_BY_NAME,
@@ -596,7 +596,7 @@ interface ClassificationMemo {
    summary?: { value: ApiClassificationSummary | undefined };
    warnings?: ApiPackageWarning[];
    joinBypass?: string[];
-   duckDBRegex?: ApiPackageWarning[];
+   duckDBOldSql?: ApiPackageWarning[];
 }
 type ApiWorkflow = components["schemas"]["Workflow"];
 type ApiWorkflowSummary = components["schemas"]["WorkflowSummary"];
@@ -2371,7 +2371,7 @@ export class Package implements LoadGatedPackage {
          return {
             renderTagWarnings: pkg.surfacedRenderTagWarnings(renderTagWarnings),
             reportWarnings: [
-               ...pkg.duckDBRegexWarnings(),
+               ...pkg.duckDBOldSqlWarnings(),
                {
                   code: "report-lint-incomplete",
                   message:
@@ -2398,7 +2398,7 @@ export class Package implements LoadGatedPackage {
          reportWarnings: [
             ...pkg.reportWarnings,
             ...pkg.entitiesWarnings,
-            ...pkg.duckDBRegexWarnings(),
+            ...pkg.duckDBOldSqlWarnings(),
          ],
       };
    }
@@ -4658,7 +4658,7 @@ export class Package implements LoadGatedPackage {
          ...this.gateLoadWarnings(),
          ...this.inputContractWarnings(),
          ...this.physicalTableReadWarnings(),
-         ...this.duckDBRegexWarnings(),
+         ...this.duckDBOldSqlWarnings(),
          ...this.authorSqlWarnings,
          // The 404s a broken surface causes name models that are not broken.
          ...this.brokenSurfaceWarnings(),
@@ -5511,16 +5511,16 @@ export class Package implements LoadGatedPackage {
       return warnings;
    }
 
-   /** One for each use of DuckDB's `~` or `!~` in the package's SQL (duckdb_regex_operator.ts). */
-   private duckDBRegexWarnings(): ApiPackageWarning[] {
+   /** One for each use in the package's DuckDB SQL of a form a later release changes (duckdb_old_sql.ts). */
+   private duckDBOldSqlWarnings(): ApiPackageWarning[] {
       const memo = this.currentClassificationMemo();
-      memo.duckDBRegex ??= duckDBRegexWarnings(
+      memo.duckDBOldSql ??= duckDBOldSqlWarnings(
          Array.from(this.models, ([modelPath, model]) => [
             modelPath,
-            model.duckDBRegexUses(),
+            model.duckDBOldSqlUses(),
          ]),
       );
-      return memo.duckDBRegex;
+      return memo.duckDBOldSql;
    }
 
    /**

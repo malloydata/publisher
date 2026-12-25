@@ -480,6 +480,24 @@ source: items is duckdb.table('data/items.parquet')::ItemT
       expect(checkInferred(input, live("id"), ["s"])).toEqual([]);
    });
 
+   it("says what to write when DuckDB SQL picks its columns by a pattern", () => {
+      const why = (selectStr: string, dialect: string) =>
+         checkInferred(
+            {
+               ...input,
+               kind: "sql",
+               selectStr,
+               schema: { ...input.schema, dialect },
+            },
+            live("memo"),
+            ["s"],
+         )[0].why;
+      const picks = "SELECT * ~ 'memo|id' FROM t";
+      expect(why(picks, "duckdb")).toContain("write `COLUMNS('x')` instead");
+      expect(why(picks, "postgres")).not.toContain("COLUMNS");
+      expect(why("SELECT * FROM t", "duckdb")).not.toContain("COLUMNS");
+   });
+
    it("is not a column whose name only changed case", () => {
       expect(checkInferred(input, live("ID", "Memo"), ["s"])).toEqual([]);
    });

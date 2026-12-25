@@ -81,7 +81,7 @@ const IMPORTERS: Record<string, number> = {
    "server/src/service/materialization/text/malloy_lexer.ts": 1,
    "server/src/service/materialization/text/persist_blanking.ts": 2,
    "server/src/service/materialization/text/read_text.ts": 1,
-   "server/src/service/model/duckdb_regex_operator.ts": 1,
+   "server/src/service/model/duckdb_old_sql.ts": 1,
    "server/src/service/package/join_bypass.ts": 1,
 };
 

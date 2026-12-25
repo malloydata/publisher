@@ -9712,10 +9712,23 @@ components:
             nothing reads (one per note; `warn`).
             `duckdb-regex-partial-match`: a `~` or `!~` in hand-written SQL
             that DuckDB runs (`.sql()` and the `sql_*` functions), which
-            matches any part of the text in DuckDB 2 and matched the whole
-            text in DuckDB 1.5 (one per use, `model` its file and the
-            message its line and column; at most 20 for a package, then one
-            that counts the rest; `warn`).
+            matches the whole text and in a later release any part of it
+            (one per use, `model` its file and the message its line and
+            column; at most 20 for a package, then one that counts the
+            rest; `warn`).
+            `duckdb-star-regex-match`: columns picked by a pattern in such
+            SQL. `* ~ 'x'` and `* SIMILAR TO 'x'` take only the columns
+            whose whole name matches, where 0.29 took a match in any part;
+            `* !~ 'x'` and `* EXCLUDE (a) ~ 'x'` match the whole name, and
+            in a later release any part of it (listed the same way, with
+            the source's name; `warn`).
+            `duckdb-arrow-lambda`: a lambda written `x -> x + 1` in such
+            SQL, which a later release refuses (listed the same way;
+            `warn`).
+            `duckdb-division-by-zero`: a `//`, `%`, `mod()` or `divide()`
+            in such SQL whose divisor may be zero, which answers null and
+            in a later release fails the query (listed the same way;
+            `warn`).
             `given-control-unknown-key`, `drill-unknown-key` and
             `dashboard-unknown-key`: a key on a tag Publisher owns on the
             `#` route that it does not read: on a given, any key that is
