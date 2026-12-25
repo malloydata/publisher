@@ -10,7 +10,10 @@
  * DuckDB keeps what it has read and built up to each instance's
  * `memory_limit`, and on Linux its bundled jemalloc keeps what DuckDB frees
  * until something flushes it. An idle instance gives nothing back on its own.
- * Three releases, cheapest first:
+ * Before DuckDB's own, a pass stops the package-load workers that have no job:
+ * the loads they are kept for are refused while it runs, each holds a JS heap
+ * that its idle thread seldom collects, and the next load starts one again.
+ * Then three releases, cheapest first:
  *
  * 1. **Flush the allocator**, every pass. Changing `memory_limit` on any
  *    DuckDB instance ends in DuckDB's `Allocator::FlushAll`, which purges
@@ -622,6 +625,7 @@ export function rotatedPast(
 
 /** What one release pass did. */
 interface MemoryReleaseOutcome {
+   stoppedLoadWorkers: number;
    flushed: boolean;
    squeeze: SqueezeOutcome;
    unloaded?: Pick<
@@ -632,6 +636,8 @@ interface MemoryReleaseOutcome {
 
 /** What a release pass reaches; injectable for tests. */
 export interface MemoryReleaseDeps {
+   /** Stops the package-load workers with no job; answers how many, once they are gone. */
+   stopIdleLoadWorkers(): Promise<number>;
    flush(): Promise<void>;
    squeezeTargets(): Iterable<SqueezeTarget>;
    /** The loaded versions, with what pins them. */
@@ -641,7 +647,7 @@ export interface MemoryReleaseDeps {
 }
 
 /**
- * One release pass: flush, squeeze the idle unlocked instances, and, when
+ * One release pass: stop the idle package-load workers, flush, squeeze the idle unlocked instances, and, when
  * `unload()` answers true after those (pressure still sustained, sampled
  * afresh), unload one least recently used version.
  * Counts each release, logs what was released, and never throws.
@@ -650,6 +656,14 @@ export async function releaseDuckDBMemory(
    deps: MemoryReleaseDeps,
    { unload }: { unload: () => boolean },
 ): Promise<MemoryReleaseOutcome> {
+   let stoppedLoadWorkers = 0;
+   try {
+      stoppedLoadWorkers = await deps.stopIdleLoadWorkers();
+   } catch (error) {
+      logger.warn("Could not stop the idle package-load workers", {
+         errorCode: errorCodeOf(error),
+      });
+   }
    let flushed = false;
    try {
       await deps.flush();
@@ -679,7 +693,11 @@ export async function releaseDuckDBMemory(
    if (squeeze.squeezed > 0) {
       releases().add(squeeze.squeezed, { action: "squeeze" });
    }
-   const outcome: MemoryReleaseOutcome = { flushed, squeeze };
+   const outcome: MemoryReleaseOutcome = {
+      stoppedLoadWorkers,
+      flushed,
+      squeeze,
+   };
    let mayUnload = false;
    try {
       mayUnload = unload();
@@ -711,6 +729,7 @@ export async function releaseDuckDBMemory(
       }
    }
    logger.info("Released memory under pressure", {
+      stoppedLoadWorkers,
       flushed,
       squeezedInstances: squeeze.squeezed,
       partiallySqueezedInstances: squeeze.partial,

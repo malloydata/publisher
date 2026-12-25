@@ -66,6 +66,7 @@ import {
    withSettings,
 } from "../../../test_helpers/settings_env";
 import { writeTempPackage } from "../../../test_helpers/temp_package";
+import { logger } from "../../../logger";
 import { metricsAreSuppressed, withoutMetrics } from "../../../telemetry";
 
 // ──────────────────────────────────────────────────────────────────────
@@ -2466,6 +2467,213 @@ describe("PackageLoadPool (shutdown)", () => {
             defaultConnectionName: "duckdb",
          }),
       ).rejects.toThrow("shutting down");
+   });
+});
+
+describe("PackageLoadPool.stopIdleWorkers", () => {
+   // A stand-in that takes 200 ms to start and 50 ms a load, and answers with
+   // its own thread id as the package name.
+   const SLOW = new URL(
+      "./test_fixtures/slow_ready_worker.ts",
+      import.meta.url,
+   );
+   let pool: PackageLoadPool;
+   let info: ReturnType<typeof spyOn<typeof logger, "info">>;
+   let warn: ReturnType<typeof spyOn<typeof logger, "warn">>;
+
+   const open = (size: number) => (pool = new PackageLoadPool(size, SLOW));
+   async function load(packageName = "p", signal?: AbortSignal) {
+      const { MalloyConfig } = await import("@malloydata/malloy");
+      const outcome = await pool.loadPackage({
+         packagePath: `/nowhere/${packageName}`,
+         packageName,
+         environmentName: "env",
+         malloyConfig: new MalloyConfig({ connections: {} }),
+         defaultConnectionName: "duckdb",
+         ...(signal ? { signal } : {}),
+      });
+      return outcome.packageMetadata.name;
+   }
+   const workers = () =>
+      (
+         pool as unknown as {
+            workers: {
+               isReady: boolean;
+               inFlight: Set<string>;
+               worker: Worker;
+            }[];
+         }
+      ).workers;
+   async function until(met: () => boolean): Promise<void> {
+      const end = Date.now() + 5_000;
+      while (!met()) {
+         if (Date.now() > end) throw new Error("never came");
+         await new Promise((r) => setTimeout(r, 2));
+      }
+   }
+   const said = (spy: typeof info | typeof warn, text: string) =>
+      spy.mock.calls.filter(([m]) => String(m).includes(text));
+
+   beforeEach(() => {
+      info = spyOn(logger, "info");
+      warn = spyOn(logger, "warn");
+   });
+   afterEach(async () => {
+      await pool.shutdown();
+      info.mockRestore();
+      warn.mockRestore();
+   });
+
+   it("stops every idle worker, takes their heap off the gauge, and says so once, not as a fault", async () => {
+      open(2);
+      await Promise.all([load("a"), load("b")]);
+      expect(pool.size).toBe(2);
+      expect(await pool.workerHeapUsedBytes(2_000)).toBeGreaterThan(0);
+
+      const began = performance.now();
+      expect(await pool.stopIdleWorkers()).toBe(2);
+      // It waits for the memory too, which comes after the exits.
+      expect(performance.now() - began).toBeGreaterThan(450);
+      expect(pool.size).toBe(0);
+      expect(pool.lastWorkerHeapUsedBytes).toBe(0);
+      expect(await pool.workerHeapUsedBytes()).toBe(0);
+      const lines = said(info, "stopped 2 idle");
+      expect(lines).toHaveLength(1);
+      expect((lines[0] as unknown[])[1]).toEqual({ stoppedWorkers: 2 });
+      expect(said(warn, "exited")).toEqual([]);
+
+      // With none left there is nothing to stop, or to say.
+      expect(await pool.stopIdleWorkers()).toBe(0);
+      expect(said(info, "stopped")).toHaveLength(1);
+   });
+
+   it("starts a worker again for the next load, any number of times", async () => {
+      open(1);
+      const served = new Set<string | undefined>();
+      for (let i = 0; i < 4; i++) {
+         served.add(await load());
+         expect(await pool.stopIdleWorkers()).toBe(1);
+      }
+      expect(served.size).toBe(4);
+   });
+
+   it("leaves a worker that is starting with its load, and one that runs a load", async () => {
+      open(1);
+      const loading = load();
+      await until(() => pool.size === 1);
+      expect(workers()[0]?.isReady).toBe(false);
+      expect(await pool.stopIdleWorkers()).toBe(0);
+      await until(() => workers()[0]?.isReady === true);
+      expect(workers()[0]?.inFlight.size).toBe(1);
+      expect(await pool.stopIdleWorkers()).toBe(0);
+      expect(await loading).toStartWith("thread-");
+      expect(pool.size).toBe(1);
+   });
+
+   it("leaves a starting worker whose load was cancelled until it is ready", async () => {
+      open(1);
+      const cancel = new AbortController();
+      const loading = load("p", cancel.signal).catch((e: Error) => e.message);
+      await until(() => pool.size === 1);
+      cancel.abort(new Error("gone"));
+      expect(await loading).toBe("gone");
+      expect(await pool.stopIdleWorkers()).toBe(0);
+      expect(pool.size).toBe(1);
+      await until(
+         () =>
+            workers()[0]?.isReady === true && workers()[0]?.inFlight.size === 0,
+      );
+      expect(await pool.stopIdleWorkers()).toBe(1);
+   });
+
+   it("stops only the idle worker beside a busy one", async () => {
+      open(2);
+      await Promise.all([load("a"), load("b")]);
+      const loading = load("c");
+      await until(() => workers().some((w) => w.inFlight.size === 1));
+      expect(await pool.stopIdleWorkers()).toBe(1);
+      expect(await loading).toStartWith("thread-");
+      expect(pool.size).toBe(1);
+   });
+
+   it("serves a load that comes at the moment of the stop, on either side of it", async () => {
+      open(1);
+      const first = await load();
+      // Asked for just before: whichever takes the worker first, it is served.
+      const before = load();
+      const stopping = pool.stopIdleWorkers();
+      // And while the stopped worker is still on its way out.
+      const during = load();
+      const [a, b] = await Promise.all([before, during, stopping]);
+      expect(a).toStartWith("thread-");
+      expect(b).toStartWith("thread-");
+      expect(b).not.toBe(first);
+      expect(pool.size).toBe(1);
+      expect(said(warn, "exited")).toEqual([]);
+   });
+
+   it("closes during a stop, and stops nothing once closed", async () => {
+      open(2);
+      await Promise.all([load("a"), load("b")]);
+      const posts = workers().map((w) => spyOn(w.worker, "postMessage"));
+      const stopping = pool.stopIdleWorkers();
+      const began = performance.now();
+      await pool.shutdown();
+      // Stopped already: a message to them could throw and fail the close.
+      for (const post of posts) expect(post).not.toHaveBeenCalled();
+      // Not the ten seconds a worker that will not exit is given.
+      expect(performance.now() - began).toBeLessThan(5_000);
+      expect(await stopping).toBe(2);
+      expect(pool.size).toBe(0);
+      expect(await pool.stopIdleWorkers()).toBe(0);
+   });
+
+   const pass = async () => {
+      const { MalloyConfig } = await import("@malloydata/malloy");
+      return pool.compileServedCopy({
+         packagePath: "/nowhere",
+         environmentName: "env",
+         malloyConfig: new MalloyConfig({ connections: {} }),
+         defaultConnectionName: "duckdb",
+         modelPath: "m.malloy",
+         files: new Map(),
+      });
+   };
+
+   for (const first of ["the stop", "the cancelled load"] as const) {
+      it(`starts one again for served copies when the last worker went with a cancelled load, ${first} first`, async () => {
+         open(2);
+         await Promise.all([load("a"), load("b")]);
+         const cancel = new AbortController();
+         const loading = load("c", cancel.signal).catch(
+            (e: Error) => e.message,
+         );
+         await until(() => workers().some((w) => w.inFlight.size === 1));
+         let stopping: Promise<number> | undefined;
+         if (first === "the stop") stopping = pool.stopIdleWorkers();
+         cancel.abort(new Error("gone"));
+         stopping ??= pool.stopIdleWorkers();
+         expect(await stopping).toBe(1);
+         expect(await loading).toBe("gone");
+         await until(() => pool.size === 0);
+         expect(await pass()).toBeUndefined();
+         expect(pool.size).toBe(1);
+      });
+   }
+
+   it("starts one again after a served copy found none, for the passes after it", async () => {
+      open(1);
+      // Before any load there was no worker, and a pass makes none.
+      expect(await pass()).toBeUndefined();
+      expect(pool.size).toBe(0);
+      await load();
+      await pool.stopIdleWorkers();
+      expect(await pass()).toBeUndefined();
+      expect(await pass()).toBeUndefined();
+      expect(pool.size).toBe(1);
+      // It has no job, and is left to start.
+      expect(await pool.stopIdleWorkers()).toBe(0);
+      await until(() => workers()[0]?.isReady === true);
    });
 });
 

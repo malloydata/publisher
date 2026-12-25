@@ -22,7 +22,7 @@
  * - A job past its limit terminates its worker rather than leave a zombie
  *   compile burning CPU, and the worker is retired so no queued load goes to it
  *   while it exits. * - A served copy's pass (`compileServedCopy`) takes only a worker that is
- *   ready and idle now, with nothing queued, and never queues or spawns: a
+ *   ready and idle now, with nothing queued, and never queues or waits for one: a
  *   query may be waiting on it, and its caller compiles inline instead.
  */
 import { trackBackgroundWork } from "../../core/background_work";
@@ -366,6 +366,12 @@ type QueuedJob =
         reject: (err: Error) => void;
      };
 
+/**
+ * A worker's exit comes before its heap is unmapped: on Linux with Bun 1.4.4
+ * RSS had barely moved at the exit and fell within half a second of it.
+ */
+const STOPPED_WORKER_SETTLE_MS = 500;
+
 interface PoolWorker {
    id: number;
    worker: Worker;
@@ -375,11 +381,13 @@ interface PoolWorker {
    /** Its `ready` handshake arrived: a job dispatched to it starts now. */
    isReady: boolean;
    /**
-    * Stopping and not yet exited: terminated after a job timeout, or failed to
-    * start or errored. It takes no new job, but holds its slot until it exits,
+    * Stopping and not yet exited: terminated after a job timeout or while idle
+    * (stopIdleWorkers), or failed to start or errored. It takes no new job, but holds its slot until it exits,
     * so the pool never runs more than `maxWorkers` threads.
     */
    retiring: boolean;
+   /** Retired by {@link PackageLoadPool.stopIdleWorkers}: its exit is no fault. */
+   stopped?: true;
    /** Its JS heap in use at the last reading (see workerHeapUsedBytes). */
    heapUsedBytes?: number;
    /** A heap reading it has not answered yet. */
@@ -643,6 +651,8 @@ export class PackageLoadPool {
    private nextWorkerId = 0;
    private nextJobId = 0;
    private shuttingDown = false;
+   /** {@link stopIdleWorkers} has stopped a worker: a pool left with none may owe it to that. */
+   private stoppedForMemory = false;
    private readonly workerScript: URL;
    private readonly schemaCacheBytes: number;
    private readonly mainThreadWorkBudgetMs: number;
@@ -716,7 +726,7 @@ export class PackageLoadPool {
     */
    async workerHeapUsedBytes(waitMs = 250): Promise<number> {
       const readings = this.workers
-         .filter((w) => w.isReady && !w.exited)
+         .filter((w) => w.isReady && !w.exited && !w.retiring)
          .map(
             (w) =>
                (w.heapReading ??= w.worker
@@ -828,7 +838,24 @@ export class PackageLoadPool {
       const idle = this.workers.find(
          (w) => w.isReady && !w.exited && !w.retiring && w.inFlight.size === 0,
       );
-      if (!idle) return undefined;
+      if (!idle) {
+         // None is left after a stop, whichever way the last one went: start
+         // one for the passes after this one, or each would hold this thread
+         // until the next package load.
+         if (this.stoppedForMemory && this.workers.length === 0) {
+            // Only a later pass needs it: a start that throws (no thread or
+            // memory left) must not fail this one, which compiles inline.
+            try {
+               this.workers.push(this.spawnWorker());
+            } catch (error) {
+               logger.warn(
+                  "PackageLoadPool: could not start a worker for served copies; they compile on the main thread",
+                  { code: errorCodeOf(error) },
+               );
+            }
+         }
+         return undefined;
+      }
       return new Promise<CompileServedCopyResult>((resolve, reject) => {
          void this.dispatchToWorker(idle, {
             kind: "served-copy",
@@ -837,6 +864,50 @@ export class PackageLoadPool {
             reject,
          });
       });
+   }
+
+   /**
+    * Stop every worker that is ready and has no job, to give back the heap it
+    * keeps, and answer how many: what the memory governor does while it
+    * refuses loads. A worker starting, running a job or promised one stays: a
+    * job takes its worker in one step (`inFlight`), as this does
+    * (`retiring`), so a job that comes at the same moment has one already or
+    * waits for the slot and gets a new worker. The next load starts a worker
+    * again. Resolves once they have exited, or after `waitMs`, and
+    * {@link STOPPED_WORKER_SETTLE_MS} more, so that who reads RSS next sees it.
+    */
+   async stopIdleWorkers(waitMs = 2_000): Promise<number> {
+      if (this.shuttingDown || this.queue.length > 0) return 0;
+      const idle = this.workers.filter(
+         (w) => w.isReady && !w.exited && !w.retiring && w.inFlight.size === 0,
+      );
+      if (idle.length === 0) return 0;
+      const exits = idle.map((pw) => {
+         pw.retiring = true;
+         pw.stopped = true;
+         const exited = new Promise<void>((resolve) =>
+            pw.worker.once("exit", () => resolve()),
+         );
+         void pw.worker.terminate();
+         return exited;
+      });
+      this.stoppedForMemory = true;
+      logger.info(
+         `PackageLoadPool: stopped ${idle.length} idle package-load worker(s) to give back memory; the next load starts one again`,
+         { stoppedWorkers: idle.length },
+      );
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+         Promise.all(exits),
+         new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, waitMs);
+         }),
+      ]);
+      clearTimeout(timer);
+      await new Promise((resolve) =>
+         setTimeout(resolve, STOPPED_WORKER_SETTLE_MS),
+      );
+      return idle.length;
    }
 
    /**
@@ -859,8 +930,11 @@ export class PackageLoadPool {
                   return;
                }
                pw.worker.once("exit", () => resolve());
-               const msg: { type: "shutdown" } = { type: "shutdown" };
-               pw.worker.postMessage(msg);
+               // One being stopped is on its way out and reads nothing more.
+               if (!pw.stopped) {
+                  const msg: { type: "shutdown" } = { type: "shutdown" };
+                  pw.worker.postMessage(msg);
+               }
                // Hard ceiling — if a worker won't exit, terminate it.
                setTimeout(() => {
                   if (!pw.exited) {
@@ -1321,9 +1395,11 @@ export class PackageLoadPool {
                `Package-load worker #${id} exited before becoming ready (code=${code})`,
             ),
          );
-         logger.warn(
-            `PackageLoadPool: worker #${id} exited (code=${code}, inFlight=${pw.inFlight.size})`,
-         );
+         if (!pw.stopped) {
+            logger.warn(
+               `PackageLoadPool: worker #${id} exited (code=${code}, inFlight=${pw.inFlight.size})`,
+            );
+         }
          for (const jobId of Array.from(pw.inFlight)) {
             this.failJob(
                jobId,
