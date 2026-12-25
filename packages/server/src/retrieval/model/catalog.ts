@@ -20,7 +20,7 @@
  * themselves; here it is one source with three model paths.
  */
 
-import { inPackageFolder } from "../../service/core/compile_root";
+import { valueInPackageFolder } from "../../service/core/compile_root";
 import { mkSourceID, parseSourceID } from "../../service/core/source_identity";
 import { isSourceDef, type ModelDef } from "@malloydata/malloy";
 import {
@@ -1419,8 +1419,9 @@ export function readDefinitionOf(
 ): string | undefined {
    const compiled = compiledSource(modelDef, name);
    if (!compiled) return undefined;
+   const read = [compiled, modelDef?.givens ?? null];
    const text = JSON.stringify(
-      [compiled, modelDef?.givens ?? null],
+      packagePath ? valueInPackageFolder(read, packagePath) : read,
       (key, value: unknown) => {
          if (key === "location" || key === "at") return undefined;
          if (typeof value === "string")
@@ -1438,7 +1439,7 @@ export function readDefinitionOf(
       },
    );
    // Its own JSON, kept: a stored value read's key, its replacer scrubbing what moves on every compile.
-   return sha256Hex(packagePath ? inPackageFolder(text, packagePath) : text);
+   return sha256Hex(text);
 }
 
 const SCALAR_GIVEN_TYPES = new Set([
