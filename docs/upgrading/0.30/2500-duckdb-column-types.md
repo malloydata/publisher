@@ -3,7 +3,7 @@ section: authors
 breaking: yes
 situation: A DuckDB source with a column that DuckDB 2.0.1 reads as another type from the same data, in a version published before the upgrade, such as `x'00'`, `row(1, 2)` or a 42-digit integer literal in `.sql()`, or a JSON file's times with a zone (`2024-01-02T03:04:05Z`)
 before: the source answers
-after: The value itself is another one ([which ones](#duckdb-columns-that-change-type)), so the source, and every source that joins or extends it, answers 409 `SOURCE_REFUSED` with the finding `load-type-field-mismatch`. The package's other sources answer. For a moment after the upgrade, until a background check has read the file, a source of such a version waits for that check, up to 5 seconds, when it reads a JSON file with a text or time column, a CSV file with a text or decimal column, a DuckDB table or view by name with a column of one of those types (`setupSQL` may make it of a file), or another column in the list. If the check takes longer or cannot read the file, the query answers 409 `SOURCE_REFUSED` with `load-check-incomplete` and `retry: same_target`: send it again. A build of a stored table, view, query, rollup or extract over a refused source fails with `code: source_refused`, and its previous table keeps serving. With `refuseOnDrift` off, and in watch mode, nothing is refused and builds run, with the new value. A new publish loads, with the new type and value
+after: The value itself is another one ([which ones](#duckdb-columns-that-change-type)), so the source, and every source that joins or extends it, answers 409 `SOURCE_REFUSED` with the finding `load-type-field-mismatch`. The package's other sources answer. For a moment after the upgrade, until a background check has read the file, a source of such a version waits for that check, up to 5 seconds, when it reads a JSON file with a text or time column, a CSV file with a text or decimal column, any DuckDB table or view by name (`setupSQL` may make it of a file), or another column in the list. If the check takes longer or cannot read the file, the query answers 409 `SOURCE_REFUSED` with `load-check-incomplete` and `retry: same_target`: send it again. A build of a stored table, view, query, rollup or extract over a refused source fails with `code: source_refused`, and its previous table keeps serving. With `refuseOnDrift` off, and in watch mode, nothing is refused and builds run, with the new value. A new publish loads, with the new type and value
 action: write the type you want, which reads the same on both releases ([what to write](#duckdb-columns-that-change-type)), and publish a new version, before the upgrade if you can. For a JSON file's times with a zone, first check each `where:` and access rule that compares such a time ([how](#filters-over-a-json-files-times-with-a-zone)): once published again, one written for 0.29.x can let more rows through
 check: Search your models' DuckDB SQL for `x'`, `row(` and integers of 39 digits or more, and your JSON files for times that end in `Z` or an offset. `--check` does not find them: it compiles the package afresh, with the new types. After the upgrade, a minute after the server is serving, run `curl -s http://localhost:4000/api/v0/status | jq .degraded` and look for `load-type-field-mismatch`.
 rollback: A version first published on 0.30.0 with a DuckDB column that 2.0.1 reads as another type ([which ones](#duckdb-columns-that-change-type)), such as `x'00'`, `row(1, 2)`, a 42-digit integer literal or a JSON file's time with a zone, holds the new type, so 0.29.x refuses its source. With the type written out, it answers on both.
@@ -17,8 +17,10 @@ DuckDB file, and for literals in SQL. The list may not be complete.
 | Column                                                                                                                                           | Type in 0.29.x                        | Type in 0.30.0                                 | What to write                                                                                                                                                                                                                              |
 | ------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `x'00'`                                                                                                                                          | `VARCHAR`, the text `x00`             | `BLOB`, the byte                               | `'\x00'::BLOB` for the byte, `'x00'` for the text                                                                                                                                                                                          |
-| `row(1, 2)`                                                                                                                                      | `STRUCT` with unnamed fields          | `TUPLE`                                        | name the fields: `{'a': 1, 'b': 2}`                                                                                                                                                                                                        |
+| `row(1, 2)`, `(1, 2)`, `struct_values()`, and `list_zip()`, which gives a list of them                                                           | `STRUCT` with unnamed fields          | `TUPLE`                                        | name the fields: `{'a': 1, 'b': 2}`                                                                                                                                                                                                        |
 | An integer literal of 39 digits or more that no integer type holds                                                                               | `DOUBLE`, rounded                     | `BIGNUM`, exact                                | `'…'::DOUBLE`, or `'…'::VARCHAR` to keep every digit                                                                                                                                                                                       |
+| `avg()` of a `DATE`                                                                                                                              | `TIMESTAMP`                           | `TIMESTAMP_NS`                                 | `avg(d)::TIMESTAMP`                                                                                                                                                                                                                        |
+| `date_part(p, t)` with the part in a column, not written out                                                                                     | `BIGINT`                              | `DOUBLE`                                       | `date_part(p, t)::BIGINT`                                                                                                                                                                                                                  |
 | A CSV column of whole numbers, one of them past `BIGINT`, such as `12345678901234567890` and `1`                                                 | `DOUBLE`, rounded                     | `HUGEINT`, or `BIGNUM` past that, exact        | `read_csv('data/x.csv', types = {'n': 'DOUBLE'})` in `.sql()`                                                                                                                                                                              |
 | A JSON field of times with a zone that 0.29.x read as text: more than one form in the column, digits past the microsecond, no seconds, or `+02`  | `VARCHAR`                             | `TIMESTAMP WITH TIME ZONE`                     | `read_json('data/x.json', columns = {…})` in `.sql()`, with the type of each field                                                                                                                                                         |
 | A CSV column with a whole number past `BIGINT` beside a value 0.29.x read as text: `0x1F`, `0b101` or `"1 "`                                     | `VARCHAR`                             | `HUGEINT`, or `BIGNUM` past that; `0x1F` is 31 | `read_csv(…, types = {'n': 'VARCHAR'})` in `.sql()`                                                                                                                                                                                        |
@@ -31,26 +33,42 @@ In the files compared, every other CSV column of text or decimals reads the same
 amounts such as `$1.50`, decimals such as `1.5` or `1e3`, times with a zone and seconds, and a column with
 one value that is no number and no time.
 
+#### SQL that filters inside itself
+
+**Search for this before you upgrade: nothing holds or refuses it, before or after the check.** The check
+compares the columns a source returns. SQL that compares a changed value inside itself, and returns only
+columns that keep their type, passes it. For a file with `{"id": 1, "t": "2024-01-02T03:04:05Z"}`:
+
+```sql
+SELECT id FROM 'calls.json' WHERE t::VARCHAR <> '2024-01-02 03:04:05'
+```
+
+DuckDB 1.5.5 leaves row 1 out. DuckDB 2.0.1 reads `t` with its zone, so the text is
+`2024-01-02 03:04:05+00` and row 1 is returned, for as long as the version serves. The same holds for a
+view or a table `setupSQL` makes, and for a macro. Search each `.sql()`, `setupSQL` and macro that reads a
+file for a `WHERE`, a `JOIN`, a `HAVING` or a `CASE` that compares a column in the list above, and write
+[a filter that reads the same on both](#filters-over-a-json-files-times-with-a-zone).
+
 #### DuckDB tables and views read by name
 
-A view, or a table that `setupSQL` makes, can read a JSON or CSV file, and the version's stored contract
-holds only its name. So in a version published before the upgrade:
+A view, or a table that `setupSQL` makes, can read a file, and the version's stored contract holds only
+its name. So in a version published before the upgrade, **every DuckDB, MotherDuck and DuckLake table or
+view read by name** waits for the first check, an ordinary table too. The first query can take up to
+5 seconds longer, and answers 409 `SOURCE_REFUSED` with `retry: same_target` if the check is not done by
+then.
 
-- **Every DuckDB, MotherDuck and DuckLake table or view read by name** waits for the first check when it
-  has a text, `TIMESTAMP` or `DOUBLE` column, an ordinary table too. The first query can take up to
-  5 seconds longer, and answers 409 `SOURCE_REFUSED` with `retry: same_target` if the check is not done
-  by then.
-- **A build over such a table fails with `source_refused`** when a text, `TIMESTAMP` or `DOUBLE` column
-  now has another type, even if someone changed the table and DuckDB did not. Before, the build ran with
-  the new type. Restore the type, or publish a new version. A build over any other warehouse is unchanged.
+A build waits in the same way. After the check it fails with `source_refused` only when a column has a type
+DuckDB 2.0.1 itself makes of the old one, such as `TIMESTAMP` to `TIMESTAMP WITH TIME ZONE` or `DOUBLE` to
+`HUGEINT`, even if someone made that change to the table by hand. Then publish a new version. Over a column
+with any other new type, and over any other warehouse, a build runs as before.
 
-Two cases do not wait, so a query can answer with a changed type until the check ends. Check them before
-you upgrade:
+Two cases do not wait at all:
 
-- a view over an Avro, Delta or Iceberg table or file, none of which was compared, when the view has no
-  text, `TIMESTAMP` or `DOUBLE` column.
-- a scalar macro that reads a file, such as `CREATE MACRO latest() AS (SELECT max(t) FROM 'x.json')`, used
-  in `.sql()` that reads nothing else by name.
+- a macro that reads a file, in `.sql()` that reads nothing else by name, such as
+  `SELECT latest() AS t` after `CREATE MACRO latest() AS (SELECT max(t) FROM 'x.json')`. If the type of
+  a column it returns changed, the source is refused once the check ends; until then it answers.
+- a version with no stored input contract. It compiles from the files as DuckDB 2.0.1 reads them, so it
+  answers with the new types and nothing is refused. Publish a new version to give it one.
 
 #### Filters over a JSON file's times with a zone
 

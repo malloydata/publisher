@@ -557,11 +557,14 @@ no stored table satisfies. The freshness keys follow the annotation pass
   file, or a `.sql()` query, through DuckDB with a column DuckDB 2.0 may read as another type than 1.x did. Its
   contract holds the type and no value, so the kind of file and the type say which: text and a `TIMESTAMP` in a
   JSON file; text and a `DOUBLE` in a CSV file; a `UNION` in a Parquet file; what `x'00'`, `row(1, 2)` and an
-  integer literal of 39 digits or more give in `.sql()`; text, a `TIMESTAMP` and a `DOUBLE` in a table or a view
-  read by name, which `setupSQL` or an attached database may make of a file; and any column of a file that is none
+  integer literal of 39 digits or more give in `.sql()`, with `avg()` of a date and `date_part()` of a part in a
+  column; every column of a table or a view read by name, which `setupSQL` or an attached database may make of a
+  file; and any column of a file that is none
   of these and not Excel. The sources over such an input, and what joins or
   extends them, answer 409 `SOURCE_REFUSED` with `load-check-incomplete` and `retry: same_target`
-  until a check has read it, usually well under a second. A query, a value read or a build that reaches one
+  until a check has read it. These inputs are read on their own, each connection's apart, so the wait is for
+  their reads alone, not for the version's other connections or its extracts; it is as long as DuckDB takes to
+  read the columns of those files. A query, a value read or a build that reaches one
   while the version's first check runs waits for it, up to 5 seconds and within the query's own time limit,
   holding no query slot, so most callers never see that answer. While no check can read it they stay
   refused, and the check runs again on the timer below. The rest of the version answers at once, and
@@ -793,8 +796,9 @@ generations mode the generation does not bind ([dbt §4](dbt.md#4-plan-run-and-m
 
 **A build checks its origin first.** Before a build starts, it checks its origin against the
 source's input contract. A mismatch fails the build, never the table that is serving. In 0.30.0 this
-holds for one mismatch: a column this server's DuckDB reads as another type than the version was
-published with, and an input still waiting for its first check after such an upgrade
+holds for one mismatch: a column whose new type is one DuckDB 2.0 itself makes of the type the version was
+published with (`TIMESTAMP` to `TIMESTAMP WITH TIME ZONE`, `DOUBLE` to `HUGEINT`), named in the finding's
+`detail.retypedByRelease`, and an input still waiting for its first check after such an upgrade
 ([§4](#4-the-binding-check), after each load). The build fails with `code: source_refused`
 ([materialization.md](materialization.md#build-failure-codes)). A build over an input that drifted in
 any other way still reads it as it is; the rest of this rule is for a later release.
