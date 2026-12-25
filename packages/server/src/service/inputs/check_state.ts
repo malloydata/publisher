@@ -55,19 +55,22 @@ export function decodeCheckState(text: string): InputCheckState | undefined {
       typeof state.checkedAt !== "string" ||
       !Array.isArray(state.findings) ||
       !(state.checked === undefined || Array.isArray(state.checked)) ||
+      !(state.read === undefined || Array.isArray(state.read)) ||
       !(state.verdicts === undefined || Array.isArray(state.verdicts)) ||
       state.extracts === null ||
       typeof state.extracts !== "object"
    ) {
       return undefined;
    }
-   const { checkedAt, contract, findings, checked, verdicts, extracts } = state;
+   const { checkedAt, contract, findings, checked, read, verdicts, extracts } =
+      state;
    return {
       checkedAt,
       findings,
       extracts,
       ...(contract !== undefined ? { contract } : {}),
       ...(checked ? { checked } : {}),
+      ...(read ? { read } : {}),
       ...(verdicts ? { verdicts } : {}),
    };
 }

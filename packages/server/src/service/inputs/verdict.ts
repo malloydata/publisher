@@ -130,6 +130,8 @@ export interface InputCheckState {
    findings: LoadFinding[];
    /** The inputs it read, by `inputKey`; absent when nothing was checked. */
    checked?: string[];
+   /** The `.sql()` inputs a check has ever read here under this contract, by `inputKey`; absent for none. */
+   read?: string[];
    /** Each input's verdict; absent when nothing is refused (`refuseOnDrift` off). */
    verdicts?: InputVerdict[];
    /** What each extract's describe found, by the extract's address: none, when it found nothing. */

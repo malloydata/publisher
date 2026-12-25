@@ -53,6 +53,7 @@ import { Package } from "../package/package";
 import { getPackageLoadPool } from "../package/load/package_load_pool";
 import * as bindingCheck from "../package/load/run_binding_check";
 import { unrecordedAudit } from "../governance/access_record";
+import { statusFinding } from "./binding_check";
 import { decodeCheckState } from "./check_state";
 import { markRecorded } from "./verdict";
 
@@ -100,12 +101,13 @@ async function server(): Promise<Environment> {
 /** Publish the version, its table as the contract says, and stop that server. */
 async function published(
    model = "source: t is duckdb.table('data/t.csv')\n",
+   csv = AS_PUBLISHED,
 ): Promise<void> {
    const dir = path.join(root, "source");
    writePackageFiles(
       dir,
       {
-         "data/t.csv": AS_PUBLISHED,
+         "data/t.csv": csv,
          "model.malloy": model,
       },
       { manifest: { name: PKG, version: V } },
@@ -378,9 +380,10 @@ describe("a version published on an earlier DuckDB, loaded before its check runs
    /** The store as 0.29.6 left it: its contract, and no check. `rename` writes a column's name as it was. */
    async function publishedOnDuckdb1(
       model?: string,
+      csv?: string,
       rename: (name: string) => string = (name) => name,
    ): Promise<void> {
-      await published(model);
+      await published(model, csv);
       const row = (await store.getVersionContract(ENV_ID, PKG, V))!;
       const contract = {
          ...JSON.parse(row.contract!, (key, value) =>
@@ -405,17 +408,20 @@ describe("a version published on an earlier DuckDB, loaded before its check runs
       query = "run: t -> { group_by: id }",
    ) => {
       try {
-         await loaded
-            .getModel("model.malloy")!
-            .runQuery(unrecordedAudit(), { query });
+         await loaded.getModel("model.malloy")!.runQuery(unrecordedAudit(), {
+            query,
+         });
          return "rows";
       } catch (error) {
          const { status, json } = internalErrorToHttpError(error as Error, {
             log: false,
          });
+         refusals.push(json);
          return [status, json.reason, json.finding?.code, json.retry];
       }
    };
+   /** Each refusal `answer` got, whole. */
+   const refusals: unknown[] = [];
    const HELD = [409, "SOURCE_REFUSED", "load-check-incomplete", "same_target"];
 
    it("answers a refusal to retry until the check ends, then rows, and rows at once after the next restart", async () => {
@@ -441,6 +447,77 @@ describe("a version published on an earlier DuckDB, loaded before its check runs
          held.release();
          held.spy.mockRestore();
       }
+   });
+
+   it("ends the check, and says to change the SQL, where DuckDB refuses it", async () => {
+      // `seen` is text to the release that published it, a TIMESTAMPTZ to this one.
+      await publishedOnDuckdb1(
+         `source: t is duckdb.sql("""SELECT id, CASE WHEN id = 1 THEN seen ELSE 'gold'::ENUM('gold', 'silver') END AS d, 'plainword' AS w FROM 'data/t.csv'""")\nsource: joins is duckdb.sql("SELECT 1 AS id") extend { join_one: t on t.id = id }\n`,
+         "id,seen\n1,a\n",
+      );
+      table("id,seen\n1,2024-01-02 03:04+00\n");
+      const env = await server();
+      const loaded = await load(env);
+      await inputChecksSettled(env, PKG, V);
+      const REFUSED = [409, "SOURCE_REFUSED", "load-sql-refused", "none"];
+      expect(await answer(loaded)).toEqual(REFUSED);
+      expect(await answer(loaded, "run: joins -> { group_by: t.id }")).toEqual(
+         REFUSED,
+      );
+      // DuckDB's error names the ENUM's values and quotes the SQL: for the log.
+      const findings = loaded.getInputFindings();
+      expect(findings[0].why).toContain("ENUM('gold', 'silver')");
+      const told = JSON.stringify([findings.map(statusFinding), refusals]);
+      expect(told).toContain("publish the package again");
+      expect(told).not.toMatch(/gold|plainword|ENUM/);
+   });
+
+   const SUM = [
+      `source: t is duckdb.sql("SELECT id, sum(label) AS total FROM 'data/t.csv' GROUP BY id")\n`,
+      "id,label\n1,2\n",
+   ] as const;
+   for (const [on, publish] of [
+      ["this DuckDB", () => published(...SUM)],
+      [
+         "DuckDB 1.x, and read here since",
+         async () => {
+            await publishedOnDuckdb1(...SUM);
+            const env = await server();
+            await load(env);
+            await inputChecksSettled(env, PKG, V);
+            await env.closeAllConnections();
+         },
+      ],
+   ] as const) {
+      it(`answers again as soon as the data is back, where only the data made the SQL fail: published on ${on}`, async () => {
+         await publish();
+         // No row yet: DuckDB reads each column as text, and sums none.
+         table("id,label\n");
+         // Two checks fail so: the input stays one that has been read here.
+         for (let restart = 0; restart < 2; restart++) {
+            const env = await server();
+            const loaded = await load(env);
+            await inputChecksSettled(env, PKG, V);
+            expect(loaded.refusedInputCount()).toBe(0);
+            if (restart === 1) {
+               table("id,label\n1,2\n");
+               expect(await answer(loaded)).toBe("rows");
+            }
+            await env.closeAllConnections();
+         }
+      });
+   }
+
+   it("refuses SQL whose first check here fails so, until a check reads it", async () => {
+      await publishedOnDuckdb1(...SUM);
+      table("id,label\n");
+      const env = await server();
+      const loaded = await load(env);
+      await inputChecksSettled(env, PKG, V);
+      expect((await answer(loaded))[2]).toBe("load-sql-refused");
+      table("id,label\n1,2\n");
+      const checked = await env.recheckVersion(PKG, V, "route");
+      expect(await answer(checked)).toBe("rows");
    });
 
    /** A query through the use case REST and MCP share, and the slots it takes. */
@@ -532,6 +609,7 @@ describe("a version published on an earlier DuckDB, loaded before its check runs
    it("answers an error for a column DuckDB now names otherwise, never another column's rows, and then says what to write", async () => {
       await publishedOnDuckdb1(
          `source: t is duckdb.sql("""SELECT id, trim(n) FROM (VALUES (1, ' a ')) v(id, n)""")\n`,
+         undefined,
          (name) => (name === '"trim"(n)' ? `main.${name}` : name),
       );
       const env = await server();
