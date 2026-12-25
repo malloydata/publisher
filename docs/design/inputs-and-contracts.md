@@ -251,7 +251,7 @@ No timer starts a check. A read does, by the age of the input's last finished ch
 | over an hour             | waits up to 5 seconds for a check, if none was tried in the last hour, then answers. If the check did not finish, the answer carries `inputsCheckedAt`, the time of the last one |
 | never checked, or broken | waits up to 5 seconds for a check, if none started in the last minute; then gives rows, the explanation or the 503                                                               |
 
-The interval of 15 minutes can be set for the server and for a connection. With an interval of an hour or more, the
+The interval of 15 minutes can be set, for the whole server. With an interval of an hour or more, the
 second limit is twice the interval. **With 0, age starts no check and no query waits for one.** Builds still check,
 `POST …/checks` still works, and the first query after a load or after an edit of the connection starts one check beside
 it.
@@ -286,15 +286,16 @@ connection.
 
 A broken input answers with one record in two parts:
 
-| Part       | Holds                                                                                                                                       | Where it is shown                                                          |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| Caller's   | the fields affected, the expected and found types, when the table's schema last changed, whether it can clear by itself, and who can fix it | a query, a report tile, a value search, `compile_model`; over REST and MCP |
-| Operator's | also the connection, the table, its columns and database types, and the contract's hash                                                     | `…/inputs`, `POST …/checks`, the record of a build                         |
+| Part       | Holds                                                                                                       | Where it is shown                                                          |
+| ---------- | ----------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| Caller's   | the fields affected, the expected and found types, when the table's schema last changed, and who can fix it | a query, a report tile, a value search, `compile_model`; over REST and MCP |
+| Operator's | also the connection, the table, its columns and database types, and the contract's hash                     | `…/inputs`, `POST …/checks`, the record of a build                         |
 
-The caller's part names only fields that this caller can see, and counts the others. Access rules are decided first: a
-caller they deny gets the denial and nothing else. A source with an access rule refuses when any input it
-reads is broken, under every policy ([part 9](#9-behind-a-host)), and the caller's part then names only the source. The
-contract does not record which columns a rule reads, so a rule's source can refuse for a column its rule does not use.
+The caller's part names only fields that this caller can see. A broken source answers again, with no publish, once a
+check finds that its table matches the contract again. Access rules are decided first: a caller they deny gets the
+denial and nothing else. A source with an access rule refuses when any input it reads is broken, under every policy
+([part 9](#9-behind-a-host)), and the caller's part then names only the source. The contract does not record which
+columns a rule reads, so a rule's source can refuse for a column its rule does not use.
 
 ## 8. The API
 
@@ -323,11 +324,10 @@ until the table can be read. A copy of the version that is already serving goes 
 | `POST …/checks`        | checks now. It also tries the capture of a version without a contract                                                                                                                                       |
 | `GET …/contract`       | `contractFile`, the exact text; `contractHash`; `origin`, `captured` or `host`, for who the contract comes from; and `capturedAt`. Without a whole contract: 404, with each input in the way and its reason |
 
-| Setting                                      | Meaning                                                                               |
-| -------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `inputs.checkIntervalSeconds`                | how old a check may be before a read starts another. 900 by default; 0 turns this off |
-| `inputCheckIntervalSeconds`, on a connection | the same for one connection                                                           |
-| `inputs.policy`                              | `standalone`, `host` or `require` ([part 9](#9-behind-a-host))                        |
+| Setting                       | Meaning                                                                               |
+| ----------------------------- | ------------------------------------------------------------------------------------- |
+| `inputs.checkIntervalSeconds` | how old a check may be before a read starts another. 900 by default; 0 turns this off |
+| `inputs.policy`               | `standalone`, `host` or `require` ([part 9](#9-behind-a-host))                        |
 
 Two shipped settings end. `refuseOnDrift: false` stays for one more release and means "report everything,
 except for a source with an access rule". `inputs.recheckSweepSeconds` does nothing in 0.31.0, since no timer starts a
