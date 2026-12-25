@@ -17,6 +17,7 @@ import {
    hammerModels,
    releasingEach,
 } from "../../../test_helpers/persist_corpus";
+import { argumentsBoundOver } from "../../model/ir/source_graph";
 import { reachableSourceIDs, SourceMap, sourceChain } from "./source_map";
 import { materializationFixture } from "../../../test_helpers/materialization_fixture";
 
@@ -113,6 +114,55 @@ describe("SourceMap", () => {
       expect(map.refinementChain(id("orders"))).toEqual([id("orders")]);
       // An id the map does not hold is still the chain's start.
       expect(map.refinementChain("absent@m")).toEqual(["absent@m"]);
+   });
+
+   it("finds an argument bound anywhere between a source and its base", async () => {
+      const modelDef = await mz.compile(
+         {
+            "model.malloy": `##! experimental.parameters
+source: s(k::string is 'A') is duckdb.sql("SELECT 'A' AS c") extend { where: c = k }
+source: plain is s extend { dimension: d1 is 1 }
+source: other is s(k is 'B') extend { dimension: d2 is 1 }
+source: other2 is other extend { dimension: d3 is 1 }
+source: renamed is other2
+source: passes(q::string is 'A') is s(k is q) extend { dimension: d4 is 1 }
+source: over_passes is passes extend { dimension: d5 is 1 }
+source: own(k::string is 'C') is s(k is 'B') extend { dimension: d6 is k }
+`,
+         },
+         { entry: "model.malloy" },
+      );
+      const map = SourceMap.of(modelDef);
+      const bound = (name: string, base = "s") => {
+         const above = map.definitionsAbove(
+            modelDef.contents[name],
+            map.sourceIDOf(base)!,
+         );
+         return above && argumentsBoundOver(above, modelDef.contents[base]);
+      };
+      expect(bound("plain")).toEqual([]);
+      for (const name of ["other", "other2", "renamed"]) {
+         expect([name, bound(name)]).toEqual([name, ["k"]]);
+      }
+      expect(bound("passes")).toEqual(["k"]);
+      expect(bound("over_passes")).toContain("k");
+      // Another source, or one the chain does not reach, is not known.
+      expect(bound("s", "other")).toBeUndefined();
+      // A source's own default says what it is read at, not the argument it
+      // binds its base's parameter of the same name to.
+      const own = modelDef.contents["own"];
+      const at = (literal: string) =>
+         argumentsBoundOver(
+            [
+               {
+                  arguments: {
+                     k: { value: { node: "stringLiteral", literal } },
+                  },
+               },
+            ],
+            own,
+         );
+      expect([at("C"), at("B")]).toEqual([[], ["k"]]);
    });
 
    it("ends a refinement chain after a base the map does not hold", () => {

@@ -98,6 +98,7 @@ import {
 import {
    optsOutOwn,
    readsInATimeZone,
+   readsWithOtherArguments,
    UPSTREAM_TABLE_UNUSABLE_REASON,
 } from "./downstream_upstreams";
 import {
@@ -1859,11 +1860,12 @@ export function planModelMaterialize(
    const chained = chainExtensionTables(plans, map, zoned, unbuilt);
    refused.push(...chained.refused);
    recordJoinedStored(chained.plans, map, zoned);
-   const cycles = storedJoinCycleRefusals(chained.plans);
+   const linked = withOriginalsPassedOn(chained.plans);
+   const cycles = storedJoinCycleRefusals(linked);
    refused.push(...cycles);
    const onCycle = new Set(cycles.map((r) => r.sourceID));
    return {
-      plans: chained.plans.filter((p) => !onCycle.has(p.sourceID)),
+      plans: linked.filter((p) => !onCycle.has(p.sourceID)),
       refused,
    };
 }
@@ -2819,7 +2821,7 @@ const INCREMENTAL_KEYS = ["refresh", "watermark", "merge_key", "lookback"];
 function chainExtensionTables(
    plans: MaterializePlan[],
    map: SourceMap,
-   /** The sources that read the original data, never a parent's table. */
+   /** The sources a time zone makes read the original data, never a table. */
    zoned: ReadonlySet<string>,
    /**
     * The `#(materialize)` sources refused for an unbound parameter or an
@@ -2831,6 +2833,12 @@ function chainExtensionTables(
    const byID = new Map(plans.map((p) => [p.sourceID, p]));
    const declarationOfID = (sourceID: string) =>
       declarationOf(map.node(sourceID)?.def as SourceDefLike);
+   const overOriginal = (plan: MaterializePlan, parentID: string) =>
+      zoned.has(plan.sourceID) ||
+      readsWithOtherArguments(map.node(plan.sourceID)?.def, map.model(), map, {
+         sourceID: parentID,
+         def: map.node(parentID)?.def,
+      });
    const refused: MaterializeRefusal[] = [];
    for (const plan of plans) {
       // A query over a stored source (`b is a -> { … }`) reads its table:
@@ -2859,7 +2867,7 @@ function chainExtensionTables(
             !("refuse" in verdict) &&
             !verdict.link.leftOutParentTerms?.length
          ) {
-            if (zoned.has(plan.sourceID)) {
+            if (overOriginal(plan, over.sourceID)) {
                plan.readsOriginals = true;
                continue;
             }
@@ -2917,7 +2925,7 @@ function chainExtensionTables(
          );
          continue;
       }
-      if (zoned.has(plan.sourceID)) {
+      if (overOriginal(plan, parent.sourceID)) {
          plan.readsOriginals = true;
          continue;
       }
@@ -3040,9 +3048,8 @@ function overOriginals(plan: MaterializePlan): MaterializePlan {
 /**
  * `plans` with each that builds over one of them that reads the original
  * data reading it too, through a chain of any length: its parent's address
- * moved, and so must its own. Only a plan marked for what another file holds
- * leaves one unmarked, since in one file a source reaches every zone the
- * source beneath it does.
+ * moved, and so must its own. A zone in one file already marks both; an
+ * argument (`readsWithOtherArguments`) or another file's mark does not.
  */
 export function withOriginalsPassedOn(
    plans: readonly MaterializePlan[],
