@@ -43,13 +43,6 @@ export type UpstreamSchemaReading =
          * address.
          */
         standIn?: true;
-        /**
-         * The table's columns that this reading lacks and Malloy's read of the
-         * table has: the catalog hides them. A source that reads one has no
-         * address, which could not tell when its type changes. Never folded
-         * into an address, nor in a manifest entry.
-         */
-        unlisted?: string[];
      }
    | {
         /**

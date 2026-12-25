@@ -9,6 +9,7 @@ import {
    type Observation,
    type ObservedColumn,
 } from "./judge";
+import { foundBy } from "./observations";
 
 const ID: ContractColumn = {
    name: "id",
@@ -35,10 +36,17 @@ const seen = (types: Record<string, string>): Observation => ({
    connectionIdentity: "a",
    readerVersion: 1,
    checkedAt: new Date(0),
-   columns: Object.entries(types).map(([name, nativeType]) => ({
+   catalog: Object.entries(types).map(([name, nativeType]) => ({
       name,
       nativeType,
    })),
+});
+/** What a check that read `columns` leaves. */
+const over = (...columns: ObservedColumn[]): Observation => ({
+   connectionIdentity: "a",
+   readerVersion: 1,
+   checkedAt: new Date(0),
+   ...foundBy({ columns }),
 });
 const BOUND = { state: "bound", widened: [] as string[] } as const;
 const WAITING = { state: "waiting" } as const;
@@ -66,7 +74,7 @@ describe("judge", () => {
          finding: {
             kind: "columns",
             columns: [
-               { name: "id", expected: "INTEGER" },
+               { name: "id", expected: "INTEGER", unlisted: true },
                { name: "day", expected: "DATE", found: "TIMESTAMP" },
             ],
          },
@@ -83,7 +91,7 @@ describe("judge", () => {
    });
 
    it("is broken when the last finished check found no table to read", () => {
-      const gone = { ...seen({}), columns: undefined };
+      const gone = { ...seen({}), catalog: null, malloy: null };
       expect(judge(inputOf(ID), gone, NOW)).toEqual({
          state: "broken",
          finding: { kind: "gone" },
@@ -170,12 +178,8 @@ describe("judge", () => {
    });
 
    it("compares Malloy's types where only those were read, and says so", () => {
-      const read = (...columns: ObservedColumn[]): Observation => ({
-         ...seen({}),
-         columns,
-      });
       const id = (numberKind: "integer" | "bigint" | "float") =>
-         read({ name: "id", type: "number", numberKind });
+         over({ name: "id", type: "number", numberKind });
       for (const native of [
          { nativeType: "INTEGER" },
          { nativeType: undefined },
@@ -208,27 +212,79 @@ describe("judge", () => {
       const hidden = { name: "hidden", type: "string" };
       const input = inputOf(ID, hidden);
       const id = { name: "id", nativeType: "INTEGER" };
-      const over = (...columns: ObservedColumn[]) =>
-         judge(input, { ...seen({}), columns }, NOW);
-      expect(over(id)).toEqual({ state: "waiting", notLookedFor: true });
-      expect(over(id, hidden)).toEqual(BOUND);
-      // Another that the catalog hides, kept from an earlier check.
-      expect(over(id, { name: "other", type: "string" })).toEqual({
-         state: "waiting",
-         notLookedFor: true,
-      });
-      expect(over({ ...id, type: "number" })).toEqual({
+      const by = (seen: Observation) => judge(input, seen, NOW);
+      const waits = { state: "waiting", notLookedFor: true } as const;
+      expect(by(over(id))).toEqual(waits);
+      expect(by(over({ ...id, type: "number" }, hidden))).toEqual(BOUND);
+      const gone = {
          state: "broken",
          finding: {
             kind: "columns",
             columns: [{ name: "hidden", expected: "string" }],
          },
-      });
-      // What is surely gone comes first, and a describe hides nothing.
-      expect(over({ ...id, nativeType: "DATE" }).state).toBe("broken");
+      };
+      expect(by(over({ ...id, type: "number" }))).toEqual(gone as never);
+      // What is left of an earlier read by Malloy says nothing of another.
+      const other = over(id, { name: "other", type: "string" });
+      expect(by({ ...other, old: "malloy" })).toEqual(waits);
+      expect(by(other)).toEqual(gone as never);
+      // Once its right is given, by the catalog, with no read by Malloy.
+      expect(by(over(id, { name: "hidden", nativeType: "VARCHAR" }))).toEqual(
+         BOUND,
+      );
       expect(
-         judge({ ...input, kind: "sql" }, seen({ id: "INTEGER" }), NOW).state,
-      ).toBe("broken");
+         by(over(id, { name: "hidden", nativeType: "DATE" })),
+      ).toMatchObject({ finding: { columns: [{ found: "DATE" }] } });
+      // What is surely gone comes first, and a describe hides nothing.
+      expect(by(over({ ...id, nativeType: "DATE" })).state).toBe("broken");
+      expect(
+         judge({ ...input, kind: "sql" }, seen({ id: "INTEGER" }), NOW),
+      ).toEqual(gone as never);
+   });
+
+   it("refuses a contract with the database's type for a column no longer listed", () => {
+      const id = { name: "id", nativeType: "INTEGER", type: "number" };
+      const day = { name: "day", type: "date" };
+      const refused = (unlisted?: true) => ({
+         state: "broken",
+         finding: {
+            kind: "columns",
+            columns: [
+               { name: "day", expected: "DATE", ...(unlisted && { unlisted }) },
+            ],
+         },
+      });
+      const input = inputOf(ID, DAY);
+      expect(judge(input, over(id, day), NOW)).toEqual(refused(true) as never);
+      expect(judge(input, seen({ id: "INTEGER" }), NOW)).toEqual(
+         refused(true) as never,
+      );
+      // Where Malloy lacks it too, it was dropped.
+      expect(judge(input, over(id), NOW)).toEqual(refused() as never);
+      expect(judge(inputOf(ID), over(id, day), NOW)).toEqual(BOUND);
+   });
+
+   it("lets the database's type decide where both sides have it", () => {
+      // The driver reads as a whole number what its text says is a decimal.
+      const total: ContractColumn = {
+         name: "total",
+         type: "number",
+         numberKind: "integer",
+         nativeType: "int",
+      };
+      const state = (type: string) =>
+         judge(
+            { ...inputOf(total), schema: { dialect: "databricks" } },
+            over({
+               name: "total",
+               nativeType: type,
+               type: "number",
+               numberKind: "integer",
+            }),
+            { ...NOW, dialect: "databricks" },
+         ).state;
+      expect(state("int")).toBe("bound");
+      expect(state("decimal(5,0)")).toBe("broken");
    });
 
    it("takes no other sample of a Snowflake VARIANT for a change", () => {
@@ -243,7 +299,7 @@ describe("judge", () => {
                ...inputOf({ name: "v", type: want, nativeType }),
                schema: { dialect },
             },
-            { ...seen({}), columns: [{ name: "v", type }] },
+            over({ name: "v", type }),
             { ...NOW, dialect },
          ).state;
       expect(state("record", "sql native", "snowflake")).toBe("bound");

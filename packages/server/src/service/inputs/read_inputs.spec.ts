@@ -20,6 +20,7 @@ import {
    type Reading,
    readInputs,
 } from "./read_inputs";
+import { foundBy } from "./observations";
 
 const ORDERS: InputName = {
    connectionName: "db",
@@ -260,7 +261,7 @@ describe("nativeTypes", () => {
             connectionIdentity: "a",
             readerVersion: 1,
             checkedAt: new Date(0),
-            ...("columns" in read ? { columns: read.columns } : {}),
+            ...("columns" in read ? foundBy(read) : {}),
          };
          const now = { identity: "a", dialect: "duckdb", readerVersion: 1 };
          return judge(input, seen, now).state;
@@ -301,7 +302,7 @@ describe("nativeTypes", () => {
                connectionIdentity: "a",
                readerVersion: 1,
                checkedAt: new Date(0),
-               ...("columns" in reading ? { columns: reading.columns } : {}),
+               ...("columns" in reading ? foundBy(reading) : {}),
             };
             const now = { identity: "a", dialect: "duckdb", readerVersion: 1 };
             return judge(inputs[0], seen, now).state;

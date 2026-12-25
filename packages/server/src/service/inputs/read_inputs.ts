@@ -365,7 +365,7 @@ const withListed = (
 ];
 
 /** `columns` as Malloy reads them, each with its native type in `listed`. */
-export const withNative = (
+const withNative = (
    columns: readonly ObservedColumn[],
    listed: readonly ObservedColumn[],
 ): ObservedColumn[] =>

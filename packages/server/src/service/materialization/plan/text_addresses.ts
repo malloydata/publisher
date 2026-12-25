@@ -13,6 +13,7 @@
  */
 
 import { redactSecrets } from "../../../redaction";
+import { isPseudoColumn } from "../../inputs/contract";
 import {
    materializeContent,
    type MaterializeContent,
@@ -40,6 +41,7 @@ import type {
    PersistedQueryName,
    PersistedViewName,
 } from "../domain/package_plan";
+import { columnNamed } from "../domain/column_diff";
 import { readsOriginals, type TablePlan } from "../domain/table_plans";
 import { isFailedRead } from "../domain/types";
 import {
@@ -65,6 +67,11 @@ export interface AddressReads {
       string,
       { columns: UpstreamColumns; dialect?: string; selectStr?: string }
    >;
+   /**
+    * The columns of each table read whole (`all`), as the compile has them, by
+    * the read's place in `reads`: a catalog may hide one.
+    */
+   tableColumns?: Record<number, readonly string[]>;
 }
 
 /** Which compiled source a table's build reads, and which definition its text is. */
@@ -173,6 +180,48 @@ function sqlOutputOf(
    return undefined;
 }
 
+/** The types of a table's own columns, as Malloy names them. */
+const COLUMN_TYPES: ReadonlySet<unknown> = new Set([
+   "string",
+   "number",
+   "boolean",
+   "date",
+   "timestamp",
+   "timestamptz",
+   "json",
+   "sql native",
+   "array",
+   "record",
+]);
+
+/**
+ * The columns of the table `read` names, from every struct of it that the
+ * model holds, since a source may leave some out (`except:`).
+ */
+function tableColumnsOf(contents: unknown, read: SourceColumnRead): string[] {
+   const names = new Set<string>();
+   for (const obj of objectsOf(contents)) {
+      if (
+         obj.type !== "table" ||
+         obj.tablePath !== read.handle ||
+         obj.connection !== read.connectionName ||
+         !Array.isArray(obj.fields)
+      ) {
+         continue;
+      }
+      for (const f of obj.fields as Record<string, unknown>[]) {
+         if (
+            typeof f?.name === "string" &&
+            f.e === undefined &&
+            COLUMN_TYPES.has(f.type)
+         ) {
+            names.add(f.name);
+         }
+      }
+   }
+   return [...names].sort();
+}
+
 /**
  * The parts of a compiled model the reads are read from: its definitions
  * and its source registry, plain data, never the compiled model itself.
@@ -211,11 +260,19 @@ export function collectAddressReads(
             sqlOutputOf(contents, read.handle);
          if (output) sqlOutputs[read.handle] = output;
       }
+      const tableColumns = Object.fromEntries(
+         reads.flatMap((read, i) =>
+            read.kind === "table" && read.columns === "all"
+               ? [[i, tableColumnsOf(contents, read)]]
+               : [],
+         ),
+      );
       const input = SourceMap.of(model).queryInputSourceID(sourceID);
       const inputName = input && parseSourceID(input)?.name;
       into[sourceID] = {
          reads,
          sqlOutputs,
+         ...(Object.keys(tableColumns).length > 0 ? { tableColumns } : {}),
          ...(inputName ? { input: inputName } : {}),
       };
    }
@@ -418,12 +475,19 @@ export function textAddressesOf(
       }
       // A column that the catalog hides would be left out of the fold, and a
       // change of its type would move no address.
-      const hidden = reads.reads.flatMap((read) => {
+      const hidden = reads.reads.flatMap((read, i) => {
          const reading = read.kind === "table" ? readingOf(read) : undefined;
+         if (!reading || !("columns" in reading)) return [];
          const names =
-            reading && "columns" in reading ? (reading.unlisted ?? []) : [];
+            read.columns === "all"
+               ? (reads.tableColumns?.[i] ?? [])
+               : read.columns;
          return names
-            .filter((n) => read.columns === "all" || read.columns.includes(n))
+            .filter(
+               (name) =>
+                  !isPseudoColumn(reading.dialect, name) &&
+                  !columnNamed(reading.columns, name),
+            )
             .map((column) => ({ read, column }));
       })[0];
       if (hidden) {

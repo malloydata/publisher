@@ -30,8 +30,8 @@ import { inputKey } from "../address/input_key";
 import { PACKAGE_SANDBOX_CONNECTION } from "../connections/connection_config";
 import { columnNamed } from "../materialization/domain/column_diff";
 import type { ConnectionIdentity } from "../address/connection_identity";
-import type { Observation, ObservedColumn } from "./judge";
-import { type InputName, type Reading, withNative } from "./read_inputs";
+import { isGone, type Observation, type ObservedColumn } from "./judge";
+import type { InputName, Reading } from "./read_inputs";
 
 /** One check of a connection, by what held when it began. */
 interface Check {
@@ -161,6 +161,36 @@ function logByMalloy(
    });
 }
 
+type Found = Pick<Observation, "catalog" | "malloy" | "old">;
+
+/** What `reading` says by itself. */
+export function foundBy(
+   reading: Extract<Reading, { columns: unknown } | { gone: true }>,
+): Pick<Found, "catalog" | "malloy"> {
+   if ("gone" in reading) {
+      if (!reading.byCatalogOnly) return { malloy: null };
+      return reading.byCatalogOnly.malloyAnswered
+         ? { catalog: null, malloy: null }
+         : { catalog: null };
+   }
+   const catalog = reading.columns.flatMap(({ name, nativeType }) =>
+      nativeType === undefined ? [] : [{ name, nativeType }],
+   );
+   const malloy = reading.columns.flatMap(({ name, type, numberKind }) =>
+      type === undefined
+         ? []
+         : [{ name, type, ...(numberKind ? { numberKind } : {}) }],
+   );
+   return {
+      ...(reading.notInCatalog
+         ? { catalog: null }
+         : catalog.length > 0 || malloy.length === 0
+           ? { catalog: sorted(catalog) }
+           : {}),
+      ...(malloy.length > 0 ? { malloy: sorted(malloy) } : {}),
+   };
+}
+
 function after(
    before: Kept | undefined,
    check: Check,
@@ -180,152 +210,111 @@ function after(
       readerVersion,
       lastAttempt: startedAt,
    };
-   if (!("columns" in reading || "gone" in reading)) {
+   if ("notFinished" in reading) {
       return { ...last, ...attempt, unfinished: reading.notFinished };
    }
-   if (
-      "gone" in reading &&
-      reading.byCatalogOnly &&
-      !believed(last, reading.byCatalogOnly)
-   ) {
-      return {
-         ...last,
-         ...attempt,
-         unfinished:
-            "the database's catalog does not list the table, and its schema was not read",
-      };
-   }
-   let columns = "columns" in reading ? sorted(reading.columns) : undefined;
-   // A column that Malloy alone reads now keeps the native type that the catalog
-   // gave before. Of a table that it no longer lists, what it said is past.
-   const said =
-      columns && last?.columns && !("notInCatalog" in reading)
-         ? stillSaid(last.columns, columns)
-         : [];
-   const keepsNative = said.length > 0;
-   if (columns && keepsNative) columns = withNative(columns, said);
-   // A column that the catalog leaves out is kept where Malloy was to read it
-   // and could not: nothing new is known of it. Else it goes, and is a change
-   // only if the catalog did list it.
-   const unseen =
-      columns?.some(isNative) && !columns.some((c) => c.type !== undefined)
-         ? (last?.columns ?? []).filter((c) => !columnNamed(columns!, c.name))
-         : [];
-   // One with a native type goes without Malloy's, which would say that Malloy
-   // read the table now.
-   const kept =
-      "unread" in reading
-         ? unseen.map((c) =>
-              isNative(c) ? { name: c.name, nativeType: c.nativeType! } : c,
-           )
-         : [];
-   if (columns && kept.length > 0) columns = sorted([...columns, ...kept]);
-   const unfinished = keepsNative
-      ? "the database's own type of a column was not read, only Malloy's"
-      : columns?.some(isNative) && "unread" in reading
-        ? "the database's catalog does not list a column, and the table's schema was not read"
+   const now = foundBy(reading);
+   const isGoneNow = now.malloy === null;
+   // Whichever of the two was asked and gave no answer keeps its last one.
+   const catalogFailed =
+      !isGoneNow && now.catalog === undefined && last?.catalog !== undefined;
+   const malloyFailed =
+      now.malloy === undefined && ("unread" in reading || "gone" in reading);
+   const catalog =
+      now.catalog !== undefined
+         ? now.catalog
+         : isGoneNow && last?.catalog
+           ? null
+           : last?.catalog;
+   const malloy = malloyFailed ? restOf(last?.malloy, catalog) : now.malloy;
+   const old = catalogFailed
+      ? ("catalog" as const)
+      : malloyFailed && malloy !== undefined
+        ? ("malloy" as const)
         : undefined;
-   const changed =
-      last?.checkedAt !== undefined &&
-      !sameColumns(
-         last.columns?.filter(
-            (c) => kept.length > 0 || isNative(c) || !unseen.includes(c),
-         ),
-         columns,
-      );
-   const changedAt = changed ? startedAt : last?.changedAt;
+   const found: Found = {
+      ...(catalog !== undefined ? { catalog } : {}),
+      ...(malloy !== undefined ? { malloy } : {}),
+      ...(old ? { old } : {}),
+   };
+   const changedAt =
+      last?.checkedAt !== undefined && !isSame(last, found)
+         ? startedAt
+         : last?.changedAt;
+   const isFinished = !old && !(malloyFailed && !catalog);
+   const checkedAt = isFinished ? startedAt : last?.checkedAt;
+   const unfinished = catalogFailed
+      ? "only Malloy's types were read"
+      : malloyFailed
+        ? "the database's catalog does not list the table or a column of it, and the table's schema was not read"
+        : undefined;
    return {
       ...attempt,
-      // Without the native types, which show more, or a column that was known,
-      // no check has finished.
-      checkedAt: keepsNative || kept.length > 0 ? last?.checkedAt : startedAt,
-      ...(unfinished !== undefined ? { unfinished } : {}),
-      ...(columns ? { columns } : {}),
+      ...found,
+      ...(checkedAt ? { checkedAt } : {}),
       ...(changedAt ? { changedAt } : {}),
+      ...(unfinished ? { unfinished } : {}),
    };
 }
 
-/**
- * Whether a table is gone by its catalog's word alone: when the catalog did
- * list it, or it was gone already. With no check before, when Malloy's read
- * found nothing either: else its input would wait for ever. One that only
- * Malloy read stays as it was until Malloy's read ends, so a query of a dropped
- * one gets the database's own error.
- */
-function believed(
-   last: Kept | undefined,
-   { malloyAnswered }: { malloyAnswered: boolean },
-): boolean {
-   if (last?.checkedAt === undefined) return malloyAnswered;
-   return last.columns === undefined || last.columns.some(isNative);
+/** What Malloy read last of the columns that `catalog` does not list now. */
+function restOf(
+   malloy: Found["malloy"],
+   catalog: Found["catalog"],
+): Found["malloy"] {
+   if (!catalog) return malloy;
+   const rest = malloy?.filter((c) => !columnNamed(catalog, c.name));
+   return rest?.length ? rest : undefined;
 }
-
-/**
- * Those of `kept` whose native type still says something of a column of
- * `now`: where Malloy reads another type than it did beside it, the column has
- * changed since. With no earlier type of Malloy's to compare, it stays: a
- * column that was found changed, and was put right before Malloy first read it,
- * is broken until the catalog can be read again. And one that a check in
- * between did not look for is no longer in `kept`, nor what was found of it.
- */
-const stillSaid = (
-   kept: readonly ObservedColumn[],
-   now: readonly ObservedColumn[],
-): ObservedColumn[] =>
-   kept.filter((c) => {
-      const read = columnNamed(now, c.name);
-      return (
-         isNative(c) &&
-         read !== undefined &&
-         !isNative(read) &&
-         (c.type === undefined ||
-            (c.type === read.type && c.numberKind === read.numberKind))
-      );
-   });
 
 /** Whether Malloy's read gave some of the types, since the catalog did not give them all. */
 const byMalloy = (kept: Kept | undefined): boolean =>
-   kept?.columns?.some((c) => c.type !== undefined) ?? false;
+   !!kept?.malloy &&
+   (kept.old === "catalog" || !!restOf(kept.malloy, kept.catalog));
 
-const isNative = (c: ObservedColumn): boolean => c.nativeType !== undefined;
+/** Whether `now` has what `last` has, as far as both say. */
+const isSame = (last: Found, now: Found): boolean =>
+   isGone(last) === isGone(now) &&
+   isSameList(last.catalog, now.catalog) &&
+   // What is left of a list says nothing of a column that it lacks.
+   isSameList(
+      last.malloy,
+      now.malloy,
+      last.old === "malloy",
+      now.old === "malloy",
+   );
 
-/** Whether two readings agree in every kind of type that both have. */
-function sameColumns(
-   a: readonly ObservedColumn[] | undefined,
-   b: readonly ObservedColumn[] | undefined,
+function isSameList(
+   last: readonly { name: string }[] | null | undefined,
+   now: readonly { name: string }[] | null | undefined,
+   lastIsRest = false,
+   nowIsRest = false,
 ): boolean {
-   if (!a || !b) return a === b;
-   const same = (x: string | undefined, y: string | undefined) =>
-      x === undefined || y === undefined || x === y;
+   if (last === undefined || now === undefined) return true;
+   if (!last || !now) return last === now;
+   const texts = (list: readonly { name: string }[]) =>
+      new Map(list.map((c) => [c.name, JSON.stringify(c)]));
+   const was = texts(last);
+   const is = texts(now);
    return (
-      a.length === b.length &&
-      a.every(
-         (c, i) =>
-            c.name === b[i].name &&
-            same(c.nativeType, b[i].nativeType) &&
-            same(c.type, b[i].type) &&
-            same(c.numberKind, b[i].numberKind),
-      )
+      [...was].every(([name, column]) =>
+         is.has(name) ? is.get(name) === column : nowIsRest,
+      ) && [...is.keys()].every((name) => was.has(name) || lastIsRest)
    );
 }
 
-/** By name, since a catalog may list columns in any order; and nothing but the name and the types. */
-const sorted = (columns: readonly ObservedColumn[]): ObservedColumn[] =>
-   columns
-      .map(
-         ({ name, nativeType, type, numberKind }) =>
-            ({
-               name,
-               ...(nativeType !== undefined ? { nativeType } : {}),
-               ...(type !== undefined ? { type } : {}),
-               ...(numberKind !== undefined ? { numberKind } : {}),
-            }) as ObservedColumn,
-      )
-      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+const isNative = (c: ObservedColumn): boolean => c.nativeType !== undefined;
+
+/** By name, since a catalog may list columns in any order. */
+const sorted = <C extends { name: string }>(columns: readonly C[]): C[] =>
+   [...columns].sort((a, b) =>
+      a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+   );
 
 const holdsCredential = (text: string): boolean =>
    redactSecrets(text, "operator") !== text;
 
+/** The stored schema holds what the database and Malloy each said last; NULL, while neither did. */
 function toRow(
    kept: Kept,
 ): Omit<
@@ -333,7 +322,11 @@ function toRow(
    "environmentId" | "connectionName" | "inputKey"
 > {
    const { connectionIdentity, readerVersion, lastAttempt } = kept;
-   const schema = kept.columns ? JSON.stringify(kept.columns) : null;
+   const { catalog, malloy, old } = kept;
+   const schema =
+      catalog === undefined && malloy === undefined
+         ? null
+         : JSON.stringify({ catalog, malloy, old });
    // A database may name an output column by its expression, a signed link in
    // it included. The row then says that no check has finished.
    const withheld = schema !== null && holdsCredential(schema);
@@ -350,10 +343,10 @@ function toRow(
 /** Undefined for a row that cannot be read: its input waits for a check, and no start fails. */
 function fromRow(row: StoredInputObservation): Kept | undefined {
    const { connectionIdentity, readerVersion, lastAttempt } = row;
-   let columns: ObservedColumn[] | undefined;
+   let found: Found = {};
    if (row.observedSchema !== null) {
       try {
-         columns = JSON.parse(row.observedSchema) as ObservedColumn[];
+         found = JSON.parse(row.observedSchema) as Found;
       } catch {
          return undefined;
       }
@@ -363,7 +356,7 @@ function fromRow(row: StoredInputObservation): Kept | undefined {
       readerVersion,
       lastAttempt,
       ...(row.checkedAt ? { checkedAt: row.checkedAt } : {}),
-      ...(columns ? { columns } : {}),
+      ...found,
       ...(row.changedAt ? { changedAt: row.changedAt } : {}),
    };
 }

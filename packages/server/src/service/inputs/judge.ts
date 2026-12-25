@@ -11,23 +11,30 @@
  *
  * Only the contract's columns are compared. A column added, or a change to
  * one the contract does not hold, breaks nothing.
+ *
+ * Where both sides have the database's own type, that type decides. A contract
+ * that has one is refused once the catalog no longer lists its column, though
+ * Malloy may still read it: Malloy's types do not show every change. A right
+ * given back, or a new publish, cures that. A contract with none was captured
+ * while the catalog hid the column, and goes by what Malloy reads.
+ *
+ * So what a capture read has to be recorded as a check: a contract newer than
+ * the last one would be refused for a column added since.
  */
 
 import { getDialect } from "@malloydata/malloy";
-import { diffColumns, namesOf } from "../materialization/domain/column_diff";
+import { diffColumns } from "../materialization/domain/column_diff";
 import {
    asDuckdb1Named,
    type ContractColumn,
    type InputContract,
    type NumberKind,
+   type ContractRelease,
    isPseudoColumn,
 } from "./contract";
 import { nativeRelation } from "./native_relation";
 
-/**
- * One column, with its type as the database writes it, as Malloy reads it, or
- * both: where the database stopped saying, its last word and Malloy's now.
- */
+/** One column of a reading, with its type as the database writes it, as Malloy reads it, or both. */
 export type ObservedColumn =
    | ({ name: string; nativeType: string } & Partial<MalloyType>)
    | ({ name: string; nativeType?: undefined } & MalloyType);
@@ -43,8 +50,19 @@ export interface Observation {
    readerVersion: number;
    /** When the last check that finished began; absent while none has. */
    checkedAt?: Date;
-   /** What that check read; absent when the table was gone or closed to the login. */
-   columns?: readonly ObservedColumn[];
+   /**
+    * What the database last said of its columns: null where it has no such
+    * table, absent where it never said.
+    */
+   catalog?: readonly { name: string; nativeType: string }[] | null;
+   /** What Malloy last read, where it was needed: null where it found no table. */
+   malloy?: readonly ({ name: string } & MalloyType)[] | null;
+   /**
+    * Which of the two is from an earlier check, since the last one asked and
+    * got no answer. Malloy's is then what is left of it: the columns that the
+    * catalog does not list now.
+    */
+   old?: "catalog" | "malloy";
 }
 
 /** What the settings say of an input's connection now. */
@@ -57,11 +75,24 @@ export type ConnectionNow =
         readerVersion: number;
      };
 
+/** Whether the last finished check found no table to read. */
+export const isGone = ({
+   catalog,
+   malloy,
+}: Pick<Observation, "catalog" | "malloy">): boolean =>
+   malloy === null && !catalog;
+
 /** A contract column that no longer holds; `found` is absent when it is gone. */
 interface BrokenColumn {
    name: string;
    expected: string;
    found?: string;
+   /**
+    * The database's catalog no longer lists it: it was dropped, or the login
+    * may no longer see it there. Giving the right back, or publishing again,
+    * cures the second.
+    */
+   unlisted?: true;
 }
 
 /** Why an input is broken. */
@@ -86,6 +117,8 @@ export function judge(
    input: InputContract,
    seen: Observation | undefined,
    now: ConnectionNow,
+   /** The release that captured the contract; absent, one before 0.26.0. */
+   capturedBy?: ContractRelease,
 ): Verdict {
    if ("removed" in now) return broken({ kind: "connection_removed" });
    const { dialect } = (input.schema ?? {}) as { dialect?: string };
@@ -103,75 +136,153 @@ export function judge(
    ) {
       return { state: "waiting" };
    }
-   if (seen.columns === undefined) return broken({ kind: "gone" });
-   const diff = diffColumns(
-      input.columns,
-      seen.columns,
-      (want, got) => changeOf(input, want, got, now.dialect),
-      "unmatched",
-   );
-   // A catalog that hid a column at the publish does not say that it is gone.
-   // Only Malloy's read does, which gives its type to each column. Where some
-   // have native types alone, one with Malloy's alone is from an earlier check.
-   const native = seen.columns.filter((c) => c.nativeType !== undefined);
-   const malloyRead = (native.length > 0 ? native : seen.columns).some(
-      (c) => c.type !== undefined,
-   );
-   const isHidden = ({ kind, captured }: (typeof diff)[number]): boolean =>
-      kind === "gone" &&
-      input.kind === "table" &&
-      !malloyRead &&
-      captured.nativeType === undefined &&
-      captured.nativeText === undefined &&
-      !isPseudoColumn(now.dialect, captured.name);
-   const columns = diff.flatMap((d): BrokenColumn[] => {
-      if (d.kind === "widened" || isHidden(d)) return [];
-      const { name } = d.captured;
-      // The table is there, and its own list of columns may lack these.
-      if (d.kind === "gone" && isPseudoColumn(now.dialect, name)) return [];
-      if (d.kind === "gone") return [{ name, expected: typeText(d.captured) }];
-      // Both in the words of what was compared.
-      const text = d.kind === "changed" ? typeText : malloyText;
-      return [{ name, expected: text(d.captured), found: text(d.observed) }];
-   });
+   if (isGone(seen)) return broken({ kind: "gone" });
+   const listed = found(input, seen.catalog);
+   const read = found(input, seen.malloy);
+   const columns: BrokenColumn[] = [];
+   const widened: string[] = [];
+   let unknown = !seen.catalog && !seen.malloy;
+   for (const want of input.columns) {
+      const stand = standOf(
+         { input, want, capturedBy },
+         { seen, listed: listed.get(want), read: read.get(want) },
+         now.dialect,
+      );
+      if (stand === "unknown") unknown = true;
+      else if (stand === "widened") widened.push(want.name);
+      else if (stand) columns.push({ name: want.name, ...stand });
+   }
    if (columns.length > 0) return broken({ kind: "columns", columns });
-   return diff.some(isHidden)
+   return unknown
       ? { state: "waiting", notLookedFor: true }
-      : { state: "bound", widened: namesOf(diff, "widened") };
+      : { state: "bound", widened };
+}
+
+/** The column of `list` that each column of `input` is. */
+const found = <O extends { name: string }>(
+   { columns }: InputContract,
+   list: readonly O[] | null | undefined,
+): Map<ContractColumn, O> =>
+   new Map(
+      diffColumns(
+         columns,
+         list ?? [],
+         () => "found" as const,
+         "unmatched",
+      ).flatMap((d) =>
+         d.kind === "found" ? [[d.captured, d.observed] as const] : [],
+      ),
+   );
+
+/** How `want` stands; undefined when it is as the contract has it. */
+function standOf(
+   {
+      input,
+      want,
+      capturedBy,
+   }: {
+      input: InputContract;
+      want: ContractColumn;
+      capturedBy: ContractRelease | undefined;
+   },
+   {
+      seen: { catalog, malloy, old },
+      listed,
+      read,
+   }: {
+      seen: Observation;
+      listed: { nativeType: string } | undefined;
+      read: MalloyType | undefined;
+   },
+   dialect: string,
+): "widened" | "unknown" | Omit<BrokenColumn, "name"> | undefined {
+   const isTable = input.kind === "table";
+   const malloyLooked = malloy !== undefined && old !== "malloy";
+   // The table is there, and its own list of columns may lack these.
+   if (!listed && !read && isPseudoColumn(dialect, want.name)) return undefined;
+   const ofDatabase =
+      (want.nativeType ?? want.nativeText) !== undefined &&
+      (isTable || !isMalloysText(input, want));
+   // A describe hides no column, as a catalog may.
+   if (catalog !== undefined && !listed && (ofDatabase || !isTable)) {
+      const isMalloys =
+         isTable && isBefore031(capturedBy) && isMalloysText(input, want);
+      if (!isMalloys) {
+         const isDropped = !isTable || (malloyLooked && !read);
+         return {
+            expected: typeText(want),
+            ...(isDropped ? {} : { unlisted: true as const }),
+         };
+      }
+   }
+   const isListedNow = listed !== undefined && old !== "catalog";
+   const native =
+      listed && (isListedNow || ofDatabase)
+         ? nativeChange(input, want, listed.nativeType, dialect)
+         : undefined;
+   if (native === "changed") {
+      return { expected: typeText(want), found: listed!.nativeType };
+   }
+   if (isListedNow && (ofDatabase || !read)) return native;
+   if (!read) {
+      return malloyLooked ? { expected: typeText(want) } : "unknown";
+   }
+   if (dialect === "snowflake" && isSampled(want, read.type)) return native;
+   const byMalloy = readChange(want, read, dialect);
+   return byMalloy === "changed"
+      ? { expected: malloyText(want), found: malloyText(read) }
+      : (native ?? byMalloy);
 }
 
 const broken = (finding: Finding): Verdict => ({ state: "broken", finding });
 
-function typeText(column: ContractColumn | ObservedColumn): string {
-   if (column.nativeType !== undefined) return column.nativeType;
-   return ("nativeText" in column && column.nativeText) || malloyText(column);
-}
+const typeText = (want: ContractColumn): string =>
+   want.nativeType ?? want.nativeText ?? malloyText(want);
 
-const malloyText = ({
-   numberKind,
-   type,
-}: ContractColumn | ObservedColumn): string => numberKind ?? type ?? "";
+const malloyText = ({ numberKind, type }: MalloyType): string =>
+   numberKind ?? type;
 
 /**
- * How `found` differs from `want`, a column of `input`, by any of the types it
- * has; undefined when it does not. By Malloy's types alone, a change inside a
- * list or a record, or of a decimal's precision, is not seen.
+ * How what Malloy reads now differs from `want`, where the database does not
+ * say. A change inside a list or a record, or of a decimal's precision, is not
+ * seen. Another release may have read the contract's native type otherwise than
+ * this one does, which is no change.
  */
-function changeOf(
-   input: InputContract,
+function readChange(
    want: ContractColumn,
-   found: ObservedColumn,
+   read: MalloyType,
    dialect: string,
-): "changed" | "malloyChanged" | "widened" | undefined {
-   const { nativeType, type, numberKind } = found;
-   const native =
-      nativeType === undefined
+): "changed" | "widened" | undefined {
+   const change = malloyChange(want, read);
+   const asReadNow =
+      want.nativeType === undefined
          ? undefined
-         : nativeChange(input, want, nativeType, dialect);
-   if (native === "changed" || type === undefined) return native;
-   if (dialect === "snowflake" && isSampled(want, type)) return native;
-   const malloy = malloyChange(want, { type, numberKind });
-   return malloy === "changed" ? "malloyChanged" : (native ?? malloy);
+         : plainType(want.nativeType, dialect);
+   if (!change || !asReadNow) return change;
+   const changeNow = malloyChange(asReadNow, read);
+   return change === "changed" || !changeNow ? changeNow : change;
+}
+
+/**
+ * What Malloy makes of a native type's text, where that says all: it may read
+ * a list as its element, so a nested type is told by its text.
+ */
+function plainType(text: string, dialect: string): MalloyType | undefined {
+   const got = getDialect(dialect).sqlTypeToMalloyType(text);
+   const nested = /[[<(]/.test(text.replace(/\([\d, ]*\)/g, ""));
+   if (nested || !PLAIN.has(got.type)) return undefined;
+   return {
+      type: got.type,
+      ...(got.type === "number" && got.numberType
+         ? { numberKind: got.numberType }
+         : {}),
+   };
+}
+
+/** Whether a contract is from a release that took Malloy's own word for a table's native type. */
+function isBefore031(by: ContractRelease | undefined): boolean {
+   const [major, minor] = (by?.publisher ?? "0.0").split(".").map(Number);
+   return major === 0 && minor < 31;
 }
 
 /**
@@ -198,45 +309,40 @@ function nativeChange(
          ? undefined
          : "changed";
    }
-   if (want.nativeType !== undefined && !isMalloysText(input, want)) {
+   if (
+      want.nativeType !== undefined &&
+      (input.kind === "table" || !isMalloysText(input, want))
+   ) {
       const relation = nativeRelation(want.nativeType, text, dialect);
       return relation === "changed" || relation === "widened"
          ? relation
          : undefined;
    }
    // A contract with no native type has only Malloy's reading of it, so what
-   // is found is read the same way.
-   const got = getDialect(dialect).sqlTypeToMalloyType(text);
-   // A contract that says too little refuses nothing. Malloy may read a list
-   // as its element, so a nested type is told by its text.
-   const nested = /[[<(]/.test(text.replace(/\([\d, ]*\)/g, ""));
-   if (nested || !PLAIN.has(got.type)) return undefined;
-   return malloyChange(want, {
-      type: got.type,
-      ...(got.type === "number" && got.numberType
-         ? { numberKind: got.numberType }
-         : {}),
-   });
+   // is found is read the same way. One that says too little refuses nothing.
+   const got = plainType(text, dialect);
+   return got && malloyChange(want, got);
 }
 
 /**
- * Whether `want` of a `.sql()` text has as its native type only the text that
- * Malloy keeps for a type it cannot name, as 0.30.x captured it. A describe
+ * Whether `want` has as its native type only the text that Malloy keeps for a
+ * type it cannot name, as 0.30.x captured it. A describe of a `.sql()` text
  * may have other words for the same type, so a change from one type that Malloy
- * cannot name to another is not seen there.
+ * cannot name to another is not seen there, nor in a table column that no
+ * catalog lists.
  */
 const isMalloysText = (
-   { kind, schema }: InputContract,
+   { schema }: InputContract,
    want: ContractColumn,
 ): boolean =>
-   kind === "sql" &&
+   want.nativeType !== undefined &&
    (
       (schema ?? {}) as { fields?: { name?: string; rawType?: string }[] }
    ).fields?.find(({ name }) => name === want.name)?.rawType ===
       want.nativeType;
 
 function malloyChange(
-   want: ContractColumn,
+   want: MalloyType,
    { type, numberKind: kind }: MalloyType,
 ): "changed" | "widened" | undefined {
    if (family(type) !== family(want.type)) return "changed";

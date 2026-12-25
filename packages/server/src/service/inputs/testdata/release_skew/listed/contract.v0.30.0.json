@@ -1,0 +1,521 @@
+{
+   "formatVersion": 1,
+   "capturedAt": "2026-12-25T23:32:33.746Z",
+   "capturedBy": {
+      "publisher": "0.30.0",
+      "malloy": "0.0.442"
+   },
+   "inputs": [
+      {
+         "connectionName": "db",
+         "handle": "'$DIR/file.parquet'",
+         "kind": "table",
+         "origin": "inferred",
+         "columns": [
+            {
+               "name": "id",
+               "type": "number",
+               "numberKind": "integer",
+               "nativeType": "INTEGER"
+            },
+            {
+               "name": "big",
+               "type": "number",
+               "numberKind": "float",
+               "nativeType": "DOUBLE"
+            },
+            {
+               "name": "paid",
+               "type": "number",
+               "numberKind": "float",
+               "nativeType": "DECIMAL(10,2)"
+            },
+            {
+               "name": "tags",
+               "type": "array",
+               "nativeType": "VARCHAR[]"
+            },
+            {
+               "name": "address",
+               "type": "record",
+               "nativeType": "STRUCT(city VARCHAR, zip INTEGER)"
+            },
+            {
+               "name": "key",
+               "type": "sql native",
+               "nativeType": "UUID"
+            },
+            {
+               "name": "bytes",
+               "type": "sql native",
+               "nativeType": "BLOB"
+            },
+            {
+               "name": "span",
+               "type": "sql native",
+               "nativeType": "INTERVAL"
+            },
+            {
+               "name": "at",
+               "type": "timestamptz",
+               "nativeType": "TIMESTAMP WITH TIME ZONE"
+            }
+         ],
+         "schema": {
+            "type": "table",
+            "name": "db:'$DIR/file.parquet'",
+            "dialect": "duckdb",
+            "tablePath": "'$DIR/file.parquet'",
+            "connection": "db",
+            "fields": [
+               {
+                  "name": "id",
+                  "type": "number",
+                  "numberType": "integer"
+               },
+               {
+                  "name": "big",
+                  "type": "number",
+                  "numberType": "float"
+               },
+               {
+                  "name": "paid",
+                  "type": "number",
+                  "numberType": "float"
+               },
+               {
+                  "name": "tags",
+                  "type": "array",
+                  "fields": [
+                     {
+                        "name": "value",
+                        "type": "string"
+                     },
+                     {
+                        "name": "each",
+                        "type": "string",
+                        "e": {
+                           "node": "field",
+                           "path": [
+                              "value"
+                           ]
+                        }
+                     }
+                  ],
+                  "join": "many",
+                  "elementTypeDef": {
+                     "type": "string"
+                  }
+               },
+               {
+                  "name": "address",
+                  "type": "record",
+                  "fields": [
+                     {
+                        "name": "city",
+                        "type": "string"
+                     },
+                     {
+                        "name": "zip",
+                        "type": "number",
+                        "numberType": "integer"
+                     }
+                  ],
+                  "join": "one"
+               },
+               {
+                  "name": "key",
+                  "type": "sql native",
+                  "rawType": "UUID"
+               },
+               {
+                  "name": "bytes",
+                  "type": "sql native",
+                  "rawType": "BLOB"
+               },
+               {
+                  "name": "span",
+                  "type": "sql native",
+                  "rawType": "INTERVAL"
+               },
+               {
+                  "name": "at",
+                  "type": "timestamptz"
+               }
+            ]
+         }
+      },
+      {
+         "connectionName": "db",
+         "handle": "lk.main.plain",
+         "kind": "table",
+         "origin": "inferred",
+         "columns": [
+            {
+               "name": "id",
+               "type": "number",
+               "numberKind": "integer",
+               "nativeType": "INTEGER"
+            },
+            {
+               "name": "paid",
+               "type": "number",
+               "numberKind": "float",
+               "nativeType": "DECIMAL(10,2)"
+            },
+            {
+               "name": "tags",
+               "type": "array",
+               "nativeType": "VARCHAR[]"
+            },
+            {
+               "name": "address",
+               "type": "record",
+               "nativeType": "STRUCT(city VARCHAR, zip INTEGER)"
+            },
+            {
+               "name": "bytes",
+               "type": "sql native",
+               "nativeType": "BLOB"
+            }
+         ],
+         "schema": {
+            "type": "table",
+            "name": "db:lk.main.plain",
+            "dialect": "duckdb",
+            "tablePath": "lk.main.plain",
+            "connection": "db",
+            "fields": [
+               {
+                  "name": "id",
+                  "type": "number",
+                  "numberType": "integer"
+               },
+               {
+                  "name": "paid",
+                  "type": "number",
+                  "numberType": "float"
+               },
+               {
+                  "name": "tags",
+                  "type": "array",
+                  "fields": [
+                     {
+                        "name": "value",
+                        "type": "string"
+                     },
+                     {
+                        "name": "each",
+                        "type": "string",
+                        "e": {
+                           "node": "field",
+                           "path": [
+                              "value"
+                           ]
+                        }
+                     }
+                  ],
+                  "join": "many",
+                  "elementTypeDef": {
+                     "type": "string"
+                  }
+               },
+               {
+                  "name": "address",
+                  "type": "record",
+                  "fields": [
+                     {
+                        "name": "city",
+                        "type": "string"
+                     },
+                     {
+                        "name": "zip",
+                        "type": "number",
+                        "numberType": "integer"
+                     }
+                  ],
+                  "join": "one"
+               },
+               {
+                  "name": "bytes",
+                  "type": "sql native",
+                  "rawType": "BLOB"
+               }
+            ]
+         }
+      },
+      {
+         "connectionName": "db",
+         "handle": "plain",
+         "kind": "table",
+         "origin": "inferred",
+         "columns": [
+            {
+               "name": "id",
+               "type": "number",
+               "numberKind": "integer",
+               "nativeType": "INTEGER"
+            },
+            {
+               "name": "big",
+               "type": "number",
+               "numberKind": "bigint",
+               "nativeType": "HUGEINT"
+            },
+            {
+               "name": "paid",
+               "type": "number",
+               "numberKind": "float",
+               "nativeType": "DECIMAL(10,2)"
+            },
+            {
+               "name": "tags",
+               "type": "array",
+               "nativeType": "VARCHAR[]"
+            },
+            {
+               "name": "address",
+               "type": "record",
+               "nativeType": "STRUCT(city VARCHAR, zip INTEGER)"
+            },
+            {
+               "name": "key",
+               "type": "sql native",
+               "nativeType": "UUID"
+            },
+            {
+               "name": "bytes",
+               "type": "sql native",
+               "nativeType": "BLOB"
+            },
+            {
+               "name": "span",
+               "type": "sql native",
+               "nativeType": "INTERVAL"
+            },
+            {
+               "name": "at",
+               "type": "timestamptz",
+               "nativeType": "TIMESTAMP WITH TIME ZONE"
+            },
+            {
+               "name": "mood",
+               "type": "sql native",
+               "nativeType": "ENUM('low', 'high')"
+            }
+         ],
+         "schema": {
+            "type": "table",
+            "name": "db:plain",
+            "dialect": "duckdb",
+            "tablePath": "plain",
+            "connection": "db",
+            "fields": [
+               {
+                  "name": "id",
+                  "type": "number",
+                  "numberType": "integer"
+               },
+               {
+                  "name": "big",
+                  "type": "number",
+                  "numberType": "bigint"
+               },
+               {
+                  "name": "paid",
+                  "type": "number",
+                  "numberType": "float"
+               },
+               {
+                  "name": "tags",
+                  "type": "array",
+                  "fields": [
+                     {
+                        "name": "value",
+                        "type": "string"
+                     },
+                     {
+                        "name": "each",
+                        "type": "string",
+                        "e": {
+                           "node": "field",
+                           "path": [
+                              "value"
+                           ]
+                        }
+                     }
+                  ],
+                  "join": "many",
+                  "elementTypeDef": {
+                     "type": "string"
+                  }
+               },
+               {
+                  "name": "address",
+                  "type": "record",
+                  "fields": [
+                     {
+                        "name": "city",
+                        "type": "string"
+                     },
+                     {
+                        "name": "zip",
+                        "type": "number",
+                        "numberType": "integer"
+                     }
+                  ],
+                  "join": "one"
+               },
+               {
+                  "name": "key",
+                  "type": "sql native",
+                  "rawType": "UUID"
+               },
+               {
+                  "name": "bytes",
+                  "type": "sql native",
+                  "rawType": "BLOB"
+               },
+               {
+                  "name": "span",
+                  "type": "sql native",
+                  "rawType": "INTERVAL"
+               },
+               {
+                  "name": "at",
+                  "type": "timestamptz"
+               },
+               {
+                  "name": "mood",
+                  "type": "sql native",
+                  "rawType": "ENUM"
+               }
+            ]
+         }
+      },
+      {
+         "connectionName": "db",
+         "handle": "seen",
+         "kind": "table",
+         "origin": "inferred",
+         "columns": [
+            {
+               "name": "id",
+               "type": "number",
+               "numberKind": "integer",
+               "nativeType": "INTEGER"
+            },
+            {
+               "name": "big",
+               "type": "number",
+               "numberKind": "bigint",
+               "nativeType": "HUGEINT"
+            },
+            {
+               "name": "tags",
+               "type": "array",
+               "nativeType": "VARCHAR[]"
+            },
+            {
+               "name": "bytes",
+               "type": "sql native",
+               "nativeType": "BLOB"
+            }
+         ],
+         "schema": {
+            "type": "table",
+            "name": "db:seen",
+            "dialect": "duckdb",
+            "tablePath": "seen",
+            "connection": "db",
+            "fields": [
+               {
+                  "name": "id",
+                  "type": "number",
+                  "numberType": "integer"
+               },
+               {
+                  "name": "big",
+                  "type": "number",
+                  "numberType": "bigint"
+               },
+               {
+                  "name": "tags",
+                  "type": "array",
+                  "fields": [
+                     {
+                        "name": "value",
+                        "type": "string"
+                     },
+                     {
+                        "name": "each",
+                        "type": "string",
+                        "e": {
+                           "node": "field",
+                           "path": [
+                              "value"
+                           ]
+                        }
+                     }
+                  ],
+                  "join": "many",
+                  "elementTypeDef": {
+                     "type": "string"
+                  }
+               },
+               {
+                  "name": "bytes",
+                  "type": "sql native",
+                  "rawType": "BLOB"
+               }
+            ]
+         }
+      },
+      {
+         "connectionName": "bq",
+         "handle": "p.d.events_*",
+         "kind": "table",
+         "origin": "inferred",
+         "columns": [
+            {
+               "name": "id",
+               "type": "number",
+               "numberKind": "bigint"
+            },
+            {
+               "name": "place",
+               "type": "sql native",
+               "nativeType": "geography"
+            },
+            {
+               "name": "_TABLE_SUFFIX",
+               "type": "string"
+            }
+         ],
+         "wholeRelation": true,
+         "schema": {
+            "type": "table",
+            "name": "w",
+            "dialect": "standardsql",
+            "tablePath": "p.d.events_*",
+            "connection": "bq",
+            "fields": [
+               {
+                  "name": "id",
+                  "type": "number",
+                  "numberType": "bigint"
+               },
+               {
+                  "name": "place",
+                  "type": "sql native",
+                  "rawType": "geography"
+               },
+               {
+                  "name": "_TABLE_SUFFIX",
+                  "type": "string"
+               }
+            ]
+         }
+      }
+   ]
+}

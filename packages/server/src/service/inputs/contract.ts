@@ -910,12 +910,7 @@ function readingOf(value: unknown): UpstreamSchemaReading | undefined {
             typeof c.name === "string" &&
             typeof c.nativeType === "string",
       ) ||
-      (value.dialect !== undefined && typeof value.dialect !== "string") ||
-      (value.unlisted !== undefined &&
-         !(
-            Array.isArray(value.unlisted) &&
-            value.unlisted.every((name) => typeof name === "string")
-         ))
+      (value.dialect !== undefined && typeof value.dialect !== "string")
    ) {
       return undefined;
    }
@@ -925,9 +920,6 @@ function readingOf(value: unknown): UpstreamSchemaReading | undefined {
       ),
       ...(value.dialect !== undefined
          ? { dialect: value.dialect as string }
-         : {}),
-      ...(value.unlisted !== undefined
-         ? { unlisted: value.unlisted as string[] }
          : {}),
    };
 }

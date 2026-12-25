@@ -18,6 +18,7 @@ import { describeOutputTypes } from "../extracts/describe_extract";
 import { Capture } from "./capture";
 import type { InputContract } from "./contract";
 import { judge } from "./judge";
+import { foundBy } from "./observations";
 import { nativeTypes, readInputs } from "./read_inputs";
 
 const PG_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
@@ -91,7 +92,7 @@ describe.skipIf(!PG_URL)("a login that may not read Postgres's catalog", () => {
          connectionIdentity: "a",
          readerVersion: 1,
          checkedAt: new Date(0),
-         columns: reading.columns,
+         ...foundBy(reading),
       };
       const now = { identity: "a", dialect: "postgres", readerVersion: 1 };
       return judge(input, seen, now);
