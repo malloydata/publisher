@@ -11,7 +11,11 @@ import {
    recordInputCheckIncomplete,
 } from "../inputs/inputs_metrics";
 import { inputKey } from "../model/ir/column_reads";
-import { coverVerdict, type InputCheckState } from "../inputs/verdict";
+import {
+   awaitsCheck,
+   coverVerdict,
+   type InputCheckState,
+} from "../inputs/verdict";
 import { settings } from "../../settings";
 import {
    bindingRecordPassedOver,
@@ -35,12 +39,19 @@ import {
    ownVerdictOf,
    verdictMap,
 } from "../inputs/check_state";
+import {
+   heldForFirstCheck,
+   refusedToBuilds,
+   withHeld,
+} from "../inputs/duckdb_release_reads";
 import type { LoadInputsResult } from "./load/protocol";
 import {
    runBindingCheck,
    type BindingCheckResult,
 } from "./load/run_binding_check";
 import {
+   refusalFindingFor,
+   refusalOf,
    refusedSourcesOf,
    verdictsOf,
    type InputVerdict,
@@ -228,6 +239,7 @@ import {
    DuckDBInstanceReplacingError,
    DuckDBInstanceUnrecoverableError,
    SkillSetsUnavailableError,
+   SourceRefusedError,
    type SkillSetNotFoundReason,
    type WorkflowNotFoundReason,
 } from "../../errors";
@@ -679,6 +691,9 @@ export function buildPackageSandbox(packagePath: string): DuckDBConnection {
  */
 const CONTAINER_RECHECK_MS = 10_000;
 
+/** The longest a query or a run waits for a version's first input check. */
+const FIRST_CHECK_WAIT_MS = 5_000;
+
 /**
  * `work`, or past `ms` a rejection with `timedOut()`; `work` carries on
  * either way.
@@ -979,6 +994,8 @@ export class Package implements LoadGatedPackage {
    private inputsCheckedAt: string | undefined;
    /** Whether a check has read what the models installed now are bound to. */
    private inputsCheckedNow = false;
+   /** Settled when the check {@link firstInputCheck} waits for ends; undefined while nobody waits. */
+   private inputCheckEnded: PromiseWithResolvers<true> | undefined;
    /** The last check failed, or could not describe the extracts. */
    private inputCheckFailed = false;
    /**
@@ -3085,7 +3102,9 @@ export class Package implements LoadGatedPackage {
    /**
     * Start from what the version's last check found (docs/inputs.md, §4), so
     * drift it found is refused from the first answer. With none, from
-    * `previous`, the verdicts an earlier copy held.
+    * `previous`, the verdicts an earlier copy held. An input whose file this
+    * server's DuckDB may read otherwise than the contract's did is refused
+    * until a check has read it.
     */
    private installCheckState(
       last: InputCheckState | undefined,
@@ -3093,6 +3112,21 @@ export class Package implements LoadGatedPackage {
    ): void {
       const contract = this.inputs?.contract;
       const at = new Date(last?.checkedAt ?? Date.now());
+      if (contract) {
+         previous = withHeld(
+            previous,
+            heldForFirstCheck(
+               contract,
+               this.inputReads,
+               {
+                  environment: this.environmentName,
+                  package: this.packageName,
+                  versionId: this.getVersionId(),
+               },
+               new Date(),
+            ),
+         );
+      }
       if (contract && last && last.contract === contractIdentity(contract)) {
          this.checkFindings = last.findings;
          this.checkedInputs = last.checked && new Set(last.checked);
@@ -3189,6 +3223,7 @@ export class Package implements LoadGatedPackage {
       if (check.reads !== this.inputReads) return false;
       this.findingPhase = phase;
       this.inputsCheckedNow = true;
+      this.endInputCheckWait();
       // Each extract keeps what an earlier check found of it.
       this.inputCheckFailed = check.extracts === "unread";
       if (check.extracts && check.extracts !== "unread") {
@@ -3253,6 +3288,47 @@ export class Package implements LoadGatedPackage {
       };
    }
 
+   /**
+    * Wait for the check this copy's load started, when an input is refused
+    * only until it ends: true once it has. False when none is, when it has
+    * ended already, or when `signal`, `limitMs` or
+    * {@link FIRST_CHECK_WAIT_MS} comes first. Every caller shares one check.
+    */
+   public async firstInputCheck(
+      signal: AbortSignal | undefined,
+      limitMs = Infinity,
+   ): Promise<boolean> {
+      if (
+         this.inputsCheckedNow ||
+         this.inputCheckFailed ||
+         signal?.aborted ||
+         limitMs <= 0 ||
+         ![...(this.inputVerdicts?.values() ?? [])].some(awaitsCheck)
+      ) {
+         return false;
+      }
+      this.inputCheckEnded ??= Promise.withResolvers<true>();
+      const stopped = Promise.withResolvers<false>();
+      const stop = () => stopped.resolve(false);
+      const timer = setTimeout(stop, Math.min(FIRST_CHECK_WAIT_MS, limitMs));
+      signal?.addEventListener("abort", stop, { once: true });
+      try {
+         return await Promise.race([
+            this.inputCheckEnded.promise,
+            stopped.promise,
+         ]);
+      } finally {
+         clearTimeout(timer);
+         signal?.removeEventListener("abort", stop);
+      }
+   }
+
+   /** Let go whoever waits in {@link firstInputCheck}. */
+   private endInputCheckWait(): void {
+      this.inputCheckEnded?.resolve(true);
+      this.inputCheckEnded = undefined;
+   }
+
    /** Whether a check has read what this copy's models, and its extracts, are bound to, so none need start. */
    public inputsAreChecked(): boolean {
       return (
@@ -3287,6 +3363,7 @@ export class Package implements LoadGatedPackage {
    /** A check of this copy failed: it is unfinished until one installs. */
    public noteInputCheckFailed(): void {
       this.inputCheckFailed = true;
+      this.endInputCheckWait();
    }
 
    /** Whether the last check could not read all it checks: it is run again until it does. */
@@ -3401,6 +3478,10 @@ export class Package implements LoadGatedPackage {
          this.inputVerdicts ?? verdictsOf(contract, [], undefined, at),
       );
       for (const [key, verdict] of recorded) {
+         // A host's record of a handle no check here has read yet says how
+         // another DuckDB read it: the handle waits for its check.
+         const now = next.get(key);
+         if (verdict.verdict === "bound" && now && awaitsCheck(now)) continue;
          next.set(key, coverVerdict(verdict, next.get(key)));
       }
       this.inputVerdicts = next;
@@ -3991,6 +4072,45 @@ export class Package implements LoadGatedPackage {
       }
       const refusal = plan.find((p) => p.address === address)?.refusal;
       return refusal?.code === EXTRACT_UPSTREAM_REFUSED ? refusal : undefined;
+   }
+
+   /** See {@link MaterializationPackage.buildRefusal}. */
+   public buildRefusal(
+      name: string,
+      root: unknown,
+      modelDef: unknown,
+   ): SourceRefusedError | undefined {
+      const contract = this.inputs?.contract;
+      if (!contract || !this.inputVerdicts) return undefined;
+      const refusal = refusalOf(
+         root,
+         (modelDef as { contents?: Record<string, unknown> } | undefined)
+            ?.contents,
+         refusedToBuilds(contract, this.inputReads, this.inputVerdicts),
+      );
+      if (!refusal) return undefined;
+      const named = refusalFindingFor(refusal.verdict, name);
+      return new SourceRefusedError(
+         name,
+         named?.finding ?? refusal.finding,
+         undefined,
+         named?.readThrough ?? true,
+      );
+   }
+
+   /** See {@link MaterializationPackage.extractBuildRefusal}. */
+   public extractBuildRefusal(
+      planned: PlannedExtract,
+   ): SourceRefusedError | undefined {
+      const modelDef = this.getModel(planned.modelPath)?.getModelDef();
+      const contents = modelDef?.contents;
+      const name =
+         planned.sourceName ?? planned.runTargetSource ?? planned.queryName;
+      return this.buildRefusal(
+         name,
+         [contents?.[planned.queryName], contents?.[name]],
+         modelDef,
+      );
    }
 
    /** See {@link MaterializationPackage.extractPackageFilesChanged}. */

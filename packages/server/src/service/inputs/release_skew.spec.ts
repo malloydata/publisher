@@ -42,6 +42,7 @@ import {
 import { decodeContract, type InputContract } from "./contract";
 import { unrecordedAudit } from "../governance/access_record";
 import { currentRelease } from "./release";
+import { SourceRefusedError } from "../../errors";
 
 usePackageLoadPool();
 
@@ -206,7 +207,13 @@ describe("a contract from v0.29.6 over types DuckDB 2.0 names otherwise", () => 
 
    /** The fixture's files in a package of their own, with `parquet`'s SELECT and `calls`' rows. */
    async function load(
-      options: { contract?: typeof contract; text?: string } = {},
+      options: {
+         contract?: typeof contract;
+         text?: string;
+         /** Loaded as a restart loads it: its check has yet to run. */
+         check?: "later";
+         mode?: "observe";
+      } = {},
       parquet = names.parquet.events,
       calls: Record<string, unknown>[] = names.json.calls,
    ): Promise<Package> {
@@ -226,7 +233,7 @@ describe("a contract from v0.29.6 over types DuckDB 2.0 names otherwise", () => 
       } finally {
          await writer.close();
       }
-      setInputCheckModeForTests("enforce");
+      setInputCheckModeForTests(options.mode ?? "enforce");
       const pkg = await Package.create(
          "env",
          "skew",
@@ -236,7 +243,12 @@ describe("a contract from v0.29.6 over types DuckDB 2.0 names otherwise", () => 
          {
             versionId: "1.0.0",
             ...(options.contract
-               ? { inputs: { contract: options.contract } }
+               ? {
+                    inputs: {
+                       contract: options.contract,
+                       ...(options.check ? { check: options.check } : {}),
+                    },
+                 }
                : {}),
          },
       );
@@ -291,6 +303,86 @@ source: where_time is calls extend { where: at != @2024-01-02 03:04:05[UTC] }
       for (const source of ["where_text", "rule_text"]) {
          expect(await kept(old, source, "at.hour")).toBe("SourceRefusedError");
       }
+   });
+
+   it("answers from no source over a file until its first check ends, whatever reaches it", async () => {
+      const text = `${filtered}
+source: one_h is duckdb.sql("SELECT 3 AS h")
+source: joined is one_h extend { join_one: calls on h = hour(calls.at) }
+source: joined_twice is one_h extend { join_one: joined on h = joined.h }
+source: from_query is where_text -> { group_by: hh is at.hour }
+query: named is duckdb.table('data/calls.json') -> { group_by: k is at.hour }
+`;
+      const pkg = await load(
+         { contract, text, check: "later" },
+         undefined,
+         unzoned,
+      );
+      const reach: [source: string, by: string][] = [
+         ["calls", "at.hour"],
+         ["read_calls", "at.hour"],
+         ["typed_calls", "at.hour"],
+         ["where_text", "at.hour"],
+         ["rule_text", "at.hour"],
+         ["events", "id"],
+         ["read_events", "id"],
+         ["joined", "h"],
+         ["joined_twice", "h"],
+         ["from_query", "hh"],
+      ];
+      for (const [source, by] of reach) {
+         expect([source, await kept(pkg, source, by)]).toEqual([
+            source,
+            "SourceRefusedError",
+         ]);
+      }
+      const named = () =>
+         pkg.getModel("model.malloy")!.runQuery(unrecordedAudit(), {
+            queryName: "named",
+            givens: { SHOWN: "yes" },
+         });
+      await expect(named()).rejects.toThrow(SourceRefusedError);
+      // What reads no file answers at once.
+      expect(await kept(pkg, "one_h", "h")).toEqual([3]);
+      expect(await kept(pkg, "nulls", "p.b")).toEqual([1]);
+
+      const check = await pkg.readInputCheck({ extracts: false });
+      pkg.applyInputCheck(check, new Date(), "load", "recheck");
+      expect(pkg.refusedInputCount()).toBe(0);
+      for (const [source, by] of reach) {
+         expect([source, await kept(pkg, source, by)]).toEqual([
+            source,
+            expect.any(Array),
+         ]);
+      }
+      expect((await named()).compactResult).toHaveLength(2);
+      expect(
+         [...pkg.getInputVerdicts()!.values()].map((v) => v.reason),
+      ).not.toContain("healed");
+   });
+
+   it("still refuses such a time once its check ends", async () => {
+      const pkg = await load({ contract, text: filtered, check: "later" });
+      const check = await pkg.readInputCheck({ extracts: false });
+      pkg.applyInputCheck(check, new Date(), "load", "recheck");
+      expect(await kept(pkg, "where_text", "at.hour")).toBe(
+         "SourceRefusedError",
+      );
+      expect(await kept(pkg, "events", "id")).toEqual(expect.any(Array));
+   });
+
+   it("holds nothing of a contract this release captured, nor with refuseOnDrift off", async () => {
+      const text = withoutCall(filtered);
+      const own = (await load({ text })).getInputContract()!;
+      const again = await load({ contract: own, text, check: "later" });
+      expect(again.refusedInputCount()).toBe(0);
+      expect(await kept(again, "calls", "at.hour")).toEqual(expect.any(Array));
+      const observed = await load({
+         contract,
+         check: "later",
+         mode: "observe",
+      });
+      expect(observed.refusedInputCount()).toBe(0);
    });
 
    it("lets every row through them once published again, and the guide's filter does not", async () => {

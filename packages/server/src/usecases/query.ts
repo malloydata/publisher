@@ -26,6 +26,7 @@ import {
    BadRequestError,
    modelNotQueryable,
    StorageAccessDeniedError,
+   SourceRefusedError,
 } from "../errors";
 import {
    boundSlotHold,
@@ -338,61 +339,88 @@ export class QueryUseCase {
          // taken, so a full pool never tells a hidden file from a missing one.
          if (!command.includeHiddenFilesAndSources) model.assertFileOnSurface();
 
-         let querySlot: QuerySlotHandle | null = null;
-         try {
-            if (options.querySlotLabel !== undefined) {
-               // Let go at twice the query's own timeout if it never
-               // settles: a driver that ignores its abort would otherwise
-               // keep it for good. No timeout, no bound.
-               querySlot = boundSlotHold(
-                  this.querySlots.tryAcquire(options.querySlotLabel),
-                  options.querySlotLabel,
-                  command.timeoutMs ?? getQueryTimeoutMs(),
+         const answer = async (timeoutMs: number | undefined): Promise<T> => {
+            let querySlot: QuerySlotHandle | null = null;
+            try {
+               if (options.querySlotLabel !== undefined) {
+                  // Let go at twice the query's own timeout if it never
+                  // settles: a driver that ignores its abort would otherwise
+                  // keep it for good. No timeout, no bound.
+                  querySlot = boundSlotHold(
+                     this.querySlots.tryAcquire(options.querySlotLabel),
+                     options.querySlotLabel,
+                     timeoutMs ?? getQueryTimeoutMs(),
+                  );
+               }
+               const queryMetadataInput = buildQueryMetadataInput({
+                  environmentName: command.environmentName,
+                  environment,
+                  pkg,
+                  request: requestMetadata,
+                  queryClass,
+                  // The version that answered (latest when none was named),
+                  // not the raw request value.
+                  version,
+                  noLayersLogMessage: options.noLayersLogMessage,
+               });
+               const result = await withStaleModelNamed(
+                  environment,
+                  command.packageName,
+                  version,
+                  () =>
+                     withStorageRefusalJudged(environment, () =>
+                        runModelQuery(audit, pkg, command.modelPath, model, {
+                           sourceName: command.sourceName,
+                           queryName: command.queryName,
+                           query: command.query,
+                           filterParams: command.filterParams,
+                           bypassFilters: command.bypassFilters,
+                           givens: options.system
+                              ? declaredOnly(command.givens, model.getGivens())
+                              : command.givens,
+                           queryMetadataInput,
+                           shape: options.shape,
+                           bypassAuthorize: options.honorBypassAuthorize
+                              ? command.bypassAuthorize
+                              : false,
+                           includeHiddenFilesAndSources:
+                              command.includeHiddenFilesAndSources,
+                           clientSignal: command.clientSignal,
+                           timeoutMs,
+                           surface: options.surface,
+                        }),
+                     ),
                );
+               return await present({ pkg, version, result });
+            } finally {
+               // Idempotent, so a double-fault cannot double-decrement.
+               querySlot?.release();
             }
-            const queryMetadataInput = buildQueryMetadataInput({
-               environmentName: command.environmentName,
-               environment,
-               pkg,
-               request: requestMetadata,
-               queryClass,
-               // The version that answered (latest when none was named),
-               // not the raw request value.
-               version,
-               noLayersLogMessage: options.noLayersLogMessage,
-            });
-            const result = await withStaleModelNamed(
-               environment,
-               command.packageName,
-               version,
-               () =>
-                  withStorageRefusalJudged(environment, () =>
-                     runModelQuery(audit, pkg, command.modelPath, model, {
-                        sourceName: command.sourceName,
-                        queryName: command.queryName,
-                        query: command.query,
-                        filterParams: command.filterParams,
-                        bypassFilters: command.bypassFilters,
-                        givens: options.system
-                           ? declaredOnly(command.givens, model.getGivens())
-                           : command.givens,
-                        queryMetadataInput,
-                        shape: options.shape,
-                        bypassAuthorize: options.honorBypassAuthorize
-                           ? command.bypassAuthorize
-                           : false,
-                        includeHiddenFilesAndSources:
-                           command.includeHiddenFilesAndSources,
-                        clientSignal: command.clientSignal,
-                        timeoutMs: command.timeoutMs,
-                        surface: options.surface,
-                     }),
-                  ),
+         };
+         const started = performance.now();
+         try {
+            return await answer(command.timeoutMs);
+         } catch (error) {
+            // An input it reads waits for its first check: with the slot
+            // given back, wait for that check, then judge once more.
+            if (
+               !(error instanceof SourceRefusedError) ||
+               error.finding.code !== "load-check-incomplete"
+            ) {
+               throw error;
+            }
+            const limitMs = command.timeoutMs ?? getQueryTimeoutMs();
+            const leftMs = () =>
+               limitMs > 0
+                  ? Math.floor(limitMs - (performance.now() - started))
+                  : undefined;
+            const checked = await pkg.firstInputCheck(
+               command.clientSignal,
+               leftMs(),
             );
-            return await present({ pkg, version, result });
-         } finally {
-            // Idempotent, so a double-fault cannot double-decrement.
-            querySlot?.release();
+            const left = leftMs();
+            if (!checked || (left !== undefined && left <= 0)) throw error;
+            return answer(left ?? command.timeoutMs);
          }
       });
    }

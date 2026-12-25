@@ -34,8 +34,8 @@ What it does not do:
 ## Interface
 
 **Public files:** `binding_check.ts`, `check_file.ts`, `check_state.ts`,
-`contract.ts`, `contract_config.ts`, `duckdb_contract_types.ts` and
-`uncached_schema_read.ts`.
+`contract.ts`, `contract_config.ts`, `duckdb_contract_types.ts`,
+`duckdb_release_reads.ts` and `uncached_schema_read.ts`.
 
 The other outside imports below are ratchet entries in
 `MODULE_PUBLIC_ALLOWLIST`.
@@ -76,6 +76,11 @@ The other outside imports below are ratchet entries in
 - [`duckdb_contract_types.ts`](./duckdb_contract_types.ts):
   `alignDuckdbTypes`, a contract and a live schema with DuckDB's type names
   read one way. Used by `package/load/`.
+- [`duckdb_release_reads.ts`](./duckdb_release_reads.ts):
+  `heldForFirstCheck`, `withHeld`, `refusedToBuilds`, the inputs this DuckDB
+  may type otherwise than the one the contract was captured on: held until a
+  check reads them, and never built from while refused. Used by
+  `package/package.ts`.
 - [`uncached_schema_read.ts`](./uncached_schema_read.ts): used by
   `package/load/package_load_pool.ts`, `extracts/extract_binding.ts` and
   `materialization/run/live_upstream_types.ts`.

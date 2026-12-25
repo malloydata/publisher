@@ -7798,7 +7798,10 @@ components:
             an input by the load's deadline, or its read failed without
             saying that one table is gone, such as an unreachable
             connection, a permission denied, or a missing schema or dataset;
-            the source keeps the verdict it had), `load-virtual-type-conflict` (warn: two declarations of one
+            the source keeps the verdict it had. On a 409 `SOURCE_REFUSED`
+            it means an input the source reads through DuckDB, whose types
+            DuckDB 2.0 may read otherwise, has not been checked yet since a
+            version published before 0.30.0 was loaded: retry), `load-virtual-type-conflict` (warn: two declarations of one
             `virtual()` handle type a column differently, and only the first
             type is checked), `load-input-columns-added`, `load-model-refused`
             (a model file of an accepted version did not compile on a load
@@ -18365,6 +18368,14 @@ components:
             table or the extract's address, or, under the fence, the
             instruction's generation is older than the one its table holds;
             nothing was written; not `retryable`).
+            `source_refused` (from 0.30.0: the build reads an input, through
+            any source it extends or joins, that the source's queries are
+            refused for, because this server's DuckDB reads a column of it as
+            another type than the version was published with; nothing was
+            written. `retryable` is always sent with it: `false` when the
+            type changed, until a new version is published, and `true` while
+            the input waits for its first check. Never a refusal of the plan:
+            `refused` and `refusalReason` are absent).
             `schema_incompatible` (a build whose upstream's stored table is
             not what it was planned or built over: an upstream table altered
             since its build). It
