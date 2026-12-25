@@ -196,6 +196,21 @@ it is ready and ships with the next release, like a fix. A feature that adds or 
 setting or its default, an error code, a reason value or a message text) waits for the next minor's
 plan, as a PR row.
 
+**Malloy stays current** (once 0.30.0 is out,
+[decision of 2026-12-25](process-decisions/accepted/2026-12-25-malloy-is-updated-every-week.md)).
+`scripts/upgrade-malloy.sh` updates it, and `scripts/malloy-gaps.mjs` lists our copies of Malloy code that a new
+version may replace ([how](development.md#upgrading-malloy)).
+
+- **Every week the newest Malloy is tried** against the full tests and two checks. _Output:_ it compiles the same files
+  to the same model. _Compatibility:_ a model saved by the last release gives the same SQL and access decisions as a
+  fresh compile; this check starts with the first release that saves compiled models. A pass opens a pull request, a
+  failure an issue with the reason. Until a scheduled job does this, the release's agent does it by hand.
+- **The same output** merges when ready and ships with the next release. **Changed output, or a break for users,** goes
+  into the next minor. Once compiled models are saved, their format number also goes up, once for that minor.
+- **Every minor starts on the newest Malloy,** as its plan's first row, and never updates it after the scope closes.
+- **Never more than a month behind** without an issue saying why. An urgent Malloy fix for wrong data or an access hole
+  follows the [patch rules](#4-patch-releases) instead.
+
 ### The brief and the simplification review
 
 A minor starts with a one-page brief, never with its plan. In order:
@@ -631,19 +646,11 @@ from a maintenance branch would make every patch fix a backport, and the release
 A release branch's red run belongs to its branch watcher (below), and a pull request's to its PR.
 Every other red run, a scheduled workflow's or `build`'s on a push to `main`, opens or updates one
 issue for its workflow, titled `CI: <workflow file> is red on main` and labelled `ci:red-run` and
-`triage`, so the triage agent owns it. The issue names the failing jobs with their links, the first
-red run and how many in a row, and the last green run; the workflow's next green run closes it,
-and a later red run reopens it. A
-cancelled run says nothing. A run that fails at startup has no job, shows no check and does not wake
-`workflow_run`, so each completed watched run on `main` also sweeps for workflows whose last 3
-runs of this repository's own on one event, on any branch, all failed at startup, and opens one
-`CI: <workflow file> fails at startup on <event>` issue for each (at most 5 per sweep), closed
-once the workflow starts again on that event, or once the workflow on `main` no longer runs on
-that event.
+`triage`, so the triage agent owns it. The workflow's next green run closes it. Three startup failures in a row on one event open an
+issue too ([CONTEXT.md](../.github/workflows/CONTEXT.md)).
 [`red-run-issue.yml`](../.github/workflows/red-run-issue.yml) runs
 `scripts/ci/red-run-issue.mjs` on each completed run, and its spec fails when a scheduled workflow
-is not watched. Workflow files are linted with actionlint on change
-([`actionlint.yml`](../.github/workflows/actionlint.yml)).
+is not watched.
 
 ### The branch watcher
 
@@ -820,14 +827,6 @@ your own lines.
 
 Unchanged: independent review, changesets deciding the version, the release gates and the
 `hold-release` label, and patch releases merging one PR at a time.
-
-### The retired merge train
-
-Until 0.28.0 a minor was built on a merge train: `train/<minor>`, `train.mjs`
-(`build`, `add`, `replay`, `bisect`, `drop`, `checkpoint`), and a maintainer-run replay of the
-squashes onto `main`. It is retired for every minor from 0.29.0. The code and the `train/**` CI
-trigger stay until 0.28's train branch is gone; [RELEASING.md](../RELEASING.md#minor-releases-the-merge-train)
-keeps its reference for that branch only.
 
 ## 3. Release
 
@@ -1060,8 +1059,7 @@ each, beside the log of exceptions to this process, as described in
 [process-decisions.md](process-decisions.md). Each entry is a new file under
 `docs/process-decisions/<log>/`, so PRs that record decisions in parallel do not conflict
 ([adding an entry](process-decisions.md#adding-an-entry)). No table is generated or committed from
-them: `node scripts/release/process-decisions.mjs` prints the logs on demand, newest date first and,
-within one date, by file name (the slug, not the order the entries were written), and its `--check`
+them: `node scripts/release/process-decisions.mjs` prints the logs on demand, and its `--check`
 validates every entry on every pull request. Agents also propose a fix between releases when an
 incident costs a release time, rather than waiting for the review.
 
