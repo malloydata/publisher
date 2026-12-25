@@ -107,7 +107,10 @@ chart tag findings, report facts, extract definitions, the SQL of each probe, an
 is written only after every check of the file has passed, the trial compiles of access rules included. None of them runs
 again when the save is read.
 
-**A failure is a save too.** Its body is the error, so a broken file is not compiled again until its key changes.
+**A failure of the text is a save too.** Its body is the error, so a broken file is not compiled again until its key changes.
+A file with inputs that could not be read has no save: it is refused, and the version file names those inputs but gives no
+reason, since a stored reason could be out of date. The answer to a caller takes the reason from the last try to read them.
+The file's key changes once they can be read.
 
 **A save holds facts, never a verdict that depends on something outside its key.** Which tables an author's SQL reads is a
 fact, and is saved. Whether a stored table is fresh enough to answer is a verdict, and is not. A failure that depends on a
@@ -174,6 +177,10 @@ Read in one go instead of in steps, a save would hold the main thread for about 
 still read in one go, so a much larger file holds the main thread longer. And two things are not measured: how other
 requests fare between the steps, and two loads at once.
 
+**Missing inputs are read in one loop.** The maker answers what the inputs lack, the caller reads it, and the maker runs
+again, with at most 20 rounds of reading. A file that reads tables alone compiles once. Files that read SQL,
+and their imports, compile again in each round that finds a new SQL text in the version.
+
 **Memory is filled from the store only.** The maker writes a save, and the cache reads it. If a save cannot be written, its
 model is not served: the version reports `loaded: false` with the reason.
 
@@ -213,12 +220,13 @@ that was never captured sends none.
 ## 6. The start
 
 1. **Read the rows:** versions, contracts, bindings.
-2. **Look for each version's file.** If it is there and each save it lists has the stated size, the version is done. No save
-   is read.
+2. **Look for each version's file.** If it is there, and each save it lists is there with the size that the save's own first
+   line states, the version is done. No more of a save is read.
 3. **Make what is missing,** each distinct text once. A version with no whole contract compiles here too, if its 0.30.x
-   contract file holds all it asks for. A version whose compile fails gets a version file that holds the failure. A job that
-   runs out of time (`packageLoad.jobTimeoutMs`) fails. It is never finished on the main thread, and a result cut short is
-   never saved.
+   contract file holds all it asks for. A version whose compile fails because of its text gets a version file that holds the
+   failure. If a save fails for a reason that is neither the text nor an input, the version gets no version file, and is
+   tried again at the next start. A job that runs out of time (`packageLoad.jobTimeoutMs`) fails. It is never finished on the
+   main thread, and a result cut short is never saved.
 4. **Bind.** Read each manifest, all within 30 seconds. Work out the keys of the forms and small models, and make those that
    have no save. If a manifest cannot be read, use the binding row, and read the manifest again every minute. With neither,
    bind nothing. A version with no manifest takes its tables from this server's own run records.
