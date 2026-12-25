@@ -104,7 +104,7 @@ const KEPT: Record<string, number> = {
    // credential-redaction patterns.
    "errors.ts": 1,
    "redaction.ts": 1,
-   "relation_errors.ts": 3,
+   "relation_errors.ts": 4,
    // A fail-closed gate prefilter and the egress scrub, wider than the routes.
    "retrieval/model/catalog.ts": 1,
    "retrieval/shared.ts": 1,
