@@ -37,6 +37,7 @@ import {
    type ContractColumn,
    contractColumnOf,
    type InputContract,
+   isPseudoColumn,
 } from "./contract";
 import {
    defShape,
@@ -289,7 +290,7 @@ async function outputTypes(
    return { columns: "columns" in output ? output.columns : undefined };
 }
 
-/** The input `stored` is, or undefined when `native` lacks one of its columns. */
+/** The input `stored` is, or undefined when `native` lacks a column that it watches. */
 function inputOf(
    stored: StoredSchema,
    native: NativeColumn[] | undefined,
@@ -301,10 +302,16 @@ function inputOf(
       schema.type === "table" ? schema.tablePath : `sql:${schema.name}`;
    const columns: ContractColumn[] = [];
    for (const field of schema.fields) {
+      if (watched && !watched.has(field.name)) continue;
       const said =
          native && columnNamed(native, field.name, (c) => c.name)?.nativeType;
-      if (native && said === undefined) return undefined;
-      if (watched && !watched.has(field.name)) continue;
+      if (
+         native &&
+         said === undefined &&
+         !isPseudoColumn(schema.dialect, field.name)
+      ) {
+         return undefined;
+      }
       const type = asDuckdb1Named(said, handle) ?? unnamed.get(field.name);
       const column = contractColumnOf(field, type);
       if (!column) return undefined;

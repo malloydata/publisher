@@ -317,6 +317,49 @@ describe("a capture that is not whole", () => {
       expect(await reasons({})).toEqual(["not_finished"]);
    });
 
+   it("needs no type of a column that nothing watches", async () => {
+      const { finish } = await capture(SOURCE);
+      const { inputs, missing } = await finish({
+         tables: async (tables) => {
+            const read = await typesOf(connection).tables(tables);
+            for (const reading of Object.values(read)) {
+               if (!("columns" in reading)) continue;
+               reading.columns = reading.columns.filter(
+                  (c) => c.name !== "secret",
+               );
+            }
+            return read;
+         },
+      });
+      expect(missing).toEqual([]);
+      expect(inputs[0].columns.map((c) => c.name)).not.toContain("secret");
+   });
+
+   it("keeps Malloy's type of a column that Malloy adds to a BigQuery table", async () => {
+      const added = [
+         { type: "string", name: "_TABLE_SUFFIX" },
+         { type: "timestamp", name: "_PARTITIONTIME" },
+         { type: "date", name: "_PARTITIONDATE" },
+      ] as const;
+      const on = (dialect: string) =>
+         withTables((s) => {
+            s.dialect = dialect;
+            s.fields.push(...added);
+         }).on;
+      const all = "source: s is duckdb.table('t')";
+      const { inputs, missing } = await (
+         await capture(all, on("standardsql"))
+      ).finish(typesOf(connection));
+      expect(missing).toEqual([]);
+      expect(inputs[0].columns.slice(-3)).toEqual(
+         added.map(({ name, type }) => ({ name, type })),
+      );
+      const other = await capture(all, on("duckdb"));
+      expect((await other.finish(typesOf(connection))).missing).toMatchObject([
+         { reason: "columns_not_listable" },
+      ]);
+   });
+
    it("writes no weaker contract when a describe fails for now", async () => {
       const { finish } = await capture(
          'source: q is duckdb.sql("SELECT 1 AS one")',

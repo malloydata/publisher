@@ -197,6 +197,18 @@ export function asDuckdb1Named(
    return nativeType && renamedTypes(nativeType, duckdb1Names({ handle }));
 }
 
+/**
+ * Whether `name` is a column that Malloy adds to a BigQuery table of its own
+ * accord, for a wildcard table or one partitioned by ingestion time. A query
+ * may name it, and the table's own list of columns may lack it.
+ */
+export const isPseudoColumn = (
+   dialect: string | undefined,
+   name: string,
+): boolean =>
+   dialect === "standardsql" &&
+   ["_TABLE_SUFFIX", "_PARTITIONTIME", "_PARTITIONDATE"].includes(name);
+
 /** What a capture read, for {@link buildContract}. */
 export interface CapturedSchemas {
    /** The schema a table read was answered with, by connection and path. */
