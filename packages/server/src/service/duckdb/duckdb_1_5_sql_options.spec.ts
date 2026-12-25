@@ -173,7 +173,13 @@ describe("a DuckDB instance Publisher opens", () => {
          databasePath: path.join(root, "idle.duckdb"),
       });
       await expectAsOn15(connection);
+      const { connection: session } = connection as unknown as {
+         connection: { disconnectSync(): void };
+      };
       await connection.idle();
+      // db-duckdb's idle() alone keeps the file open until GC, and Windows
+      // refuses to open an open file again.
+      session.disconnectSync();
       await expectAsOn15(connection);
    });
 
