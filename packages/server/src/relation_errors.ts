@@ -146,6 +146,46 @@ export function isContainerGone(err: unknown): boolean {
    return CONTAINER_GONE.some((re) => re.test(message));
 }
 
+/**
+ * Whether a failed read says that what it names is gone, or closed to this
+ * login: a table, or the schema or database that holds it, not there, or a
+ * right to it denied. Some databases answer all of these alike, so they are
+ * one answer. False where the failure is of the connection as a whole (a
+ * login refused or expired, no right to run a statement or to use a
+ * warehouse), of the server for now, or not understood: nothing is then known
+ * of the table.
+ *
+ * For a `sql` text it is also true where the text itself no longer holds: a
+ * column it uses is gone or has another type.
+ *
+ * One such answer proves little, since a table that is being replaced reads
+ * as gone for a moment: ask again before believing it (`readInputs`).
+ */
+export function isGoneOrClosed(
+   message: string,
+   read: "table" | "sql",
+): boolean {
+   if (isConnectionLevelFailure(message)) return false;
+   if (NOT_THE_OBJECT.some((re) => re.test(message))) return false;
+   return (
+      isTableAbsent(message) ||
+      isContainerGone(message) ||
+      PERMISSION_DENIED.test(message) ||
+      /does not exist or not authorized/i.test(message) ||
+      (read === "sql" &&
+         (isMissingRelation(message) ||
+            isTypeRejection(message) ||
+            isDuckDBSqlRefused(message, true)))
+   );
+}
+
+/** A right the login lacks to run anything, and a dataset asked for in the wrong place. */
+const NOT_THE_OBJECT: readonly RegExp[] = [
+   /\bbigquery\.jobs\./i,
+   /\bon warehouse\b/i,
+   /\bnot found in location\b/i,
+];
+
 /** Failures that say nothing of one table, whatever else they say. */
 const NOT_ONE_TABLE: readonly RegExp[] = [
    // Snowflake answers a missing object and a revoked grant alike, at the

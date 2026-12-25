@@ -8,6 +8,7 @@ import {
    isDuckDBSqlRefused,
    isDuckDBRelationMissing,
    isMissingRelation,
+   isGoneOrClosed,
    isTableAbsent,
    isTypeRejection,
    startsInputRecheck,
@@ -411,6 +412,46 @@ describe("isDuckDBCatalogMissing", () => {
          'Binder Error: Referenced column "x" not found in FROM clause!',
       ]) {
          expect(isDuckDBCatalogMissing(message)).toBe(false);
+      }
+   });
+});
+
+describe("isGoneOrClosed", () => {
+   it("is true for an object missing or denied, in each database's words", () => {
+      for (const message of [
+         "Catalog Error: Table with name orders does not exist!",
+         "Not found: Table p:d.t",
+         "Not found: Dataset p:d",
+         "Access Denied: Table p:d.t: User does not have permission to query table p:d.t",
+         "SQL compilation error: Object 'D.S.T' does not exist or not authorized.",
+         "permission denied for schema sales",
+         'schema "sales" does not exist',
+         "[TABLE_OR_VIEW_NOT_FOUND] The table or view cannot be found",
+         "Table 'db.t' doesn't exist",
+      ]) {
+         expect(`${message}: ${isGoneOrClosed(message, "table")}`).toBe(
+            `${message}: true`,
+         );
+      }
+   });
+
+   it("is false for the connection, the login and what it does not know", () => {
+      for (const message of [
+         'password authentication failed for user "u"',
+         "Access denied for user 'u'@'h' (using password: YES)",
+         'permission denied for database "d"',
+         "Access Denied: Project p: User does not have bigquery.jobs.create permission in project p.",
+         "Insufficient privileges to operate on warehouse 'W'",
+         "The requested warehouse does not exist or not authorized.",
+         "Not found: Dataset p:d was not found in location EU",
+         "Authentication token has expired",
+         "ECONNREFUSED",
+      ]) {
+         for (const read of ["table", "sql"] as const) {
+            expect(`${message}: ${isGoneOrClosed(message, read)}`).toBe(
+               `${message}: false`,
+            );
+         }
       }
    });
 });

@@ -1,0 +1,218 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import { DuckDBConnection } from "@malloydata/db-duckdb";
+import type { Connection } from "@malloydata/malloy";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { upstreamTableKey } from "../materialization/domain/upstream_schemas";
+import {
+   type InputName,
+   nativeTypes,
+   type NativeTypes,
+   readInputs,
+} from "./read_inputs";
+
+const ORDERS: InputName = {
+   connectionName: "db",
+   kind: "table",
+   asked: "orders",
+};
+const TEXT: InputName = { ...ORDERS, kind: "sql", asked: "SELECT 1 AS one" };
+const COLUMNS = [{ name: "id", nativeType: "INTEGER" }];
+const ABSENT = "Catalog Error: Table with name orders does not exist!";
+
+type Tables = Awaited<ReturnType<NativeTypes["tables"]>>[string];
+type Output = Awaited<ReturnType<NativeTypes["output"]>>;
+
+/** Answers each read of `orders`, or of the text, with the next of `answers`. */
+function answering(answers: { tables?: Tables[]; output?: Output[] }) {
+   const asked: number[] = [];
+   const types: NativeTypes = {
+      tables: async (tables) => {
+         if (tables.length > 0) asked.push(tables.length);
+         return Object.fromEntries(
+            tables.map((t) => [upstreamTableKey(t), answers.tables!.shift()!]),
+         );
+      },
+      output: async () => answers.output!.shift()!,
+   };
+   return { types, asked };
+}
+const failed = (detail: string): Tables => ({
+   unread: "catalog_query_failed",
+   detail,
+});
+
+describe("readInputs", () => {
+   it("answers in the order asked, with one read of all the tables", async () => {
+      const { types, asked } = answering({
+         tables: [{ columns: COLUMNS }, { columns: [] }],
+         output: [{ columns: COLUMNS }, { unsupported: true }],
+      });
+      expect(
+         await readInputs(types, [
+            TEXT,
+            ORDERS,
+            { ...ORDERS, asked: "b" },
+            TEXT,
+         ]),
+      ).toEqual([
+         { columns: COLUMNS },
+         { columns: COLUMNS },
+         { columns: [] },
+         { notRechecked: true },
+      ]);
+      expect(asked).toEqual([2]);
+   });
+
+   it("believes that a table is gone only when a second read says so", async () => {
+      const read = async (second: Tables) => {
+         const { types } = answering({
+            tables: [{ unread: "not_found" }, second],
+         });
+         return (await readInputs(types, [ORDERS], 0))[0];
+      };
+      expect(await read({ unread: "not_found" })).toEqual({ gone: true });
+      expect(await read({ columns: COLUMNS })).toEqual({ columns: COLUMNS });
+      expect(await read({ unread: "timed_out" })).toEqual({
+         notFinished: "timed_out",
+      });
+   });
+
+   it("reads again only what read as gone", async () => {
+      const { types, asked } = answering({
+         tables: [
+            { columns: COLUMNS },
+            { unread: "not_found" },
+            { unread: "not_found" },
+         ],
+      });
+      await readInputs(types, [ORDERS, { ...ORDERS, asked: "b" }], 0);
+      expect(asked).toEqual([2, 1]);
+   });
+
+   it("knows nothing of a table whose read failed for another reason", async () => {
+      for (const reading of [
+         failed("something new"),
+         failed("remaining connection slots are reserved"),
+         { unread: "ambiguous" },
+         { unread: "unparseable" },
+         { unread: "connection_failed", detail: ABSENT },
+      ] satisfies Tables[]) {
+         const { types } = answering({ tables: [reading] });
+         const [read] = await readInputs(types, [ORDERS], 0);
+         expect(read).toHaveProperty("notFinished");
+      }
+   });
+
+   it("finds a text gone when its describe says that it no longer holds", async () => {
+      const wrong = {
+         failed:
+            'Binder Error: Referenced column "a" not found in FROM clause!',
+      };
+      const { types } = answering({ output: [wrong, wrong] });
+      expect(await readInputs(types, [TEXT], 0)).toEqual([
+         { gone: true, detail: wrong.failed },
+      ]);
+   });
+});
+
+/** DuckDB's own describe, as the extracts' describer sends it. */
+const describeDuckdb = async (connection: Connection, sql: string) => {
+   const { rows } = await connection.runSQL(`DESCRIBE ${sql}`);
+   return {
+      columns: rows.map((r) => ({
+         name: String(r.column_name),
+         nativeType: String(r.column_type),
+      })),
+   };
+};
+
+describe("nativeTypes", () => {
+   let duckdb: DuckDBConnection;
+   beforeAll(async () => {
+      duckdb = new DuckDBConnection("db", ":memory:");
+      await duckdb.runSQL(
+         "CREATE TABLE orders (id INTEGER, paid DECIMAL(9,2))",
+      );
+   });
+   afterAll(() => duckdb.close());
+
+   it("reads a table and a text that DuckDB describes, and finds one gone", async () => {
+      const types = nativeTypes(async () => duckdb, describeDuckdb);
+      expect(
+         await readInputs(
+            types,
+            [
+               ORDERS,
+               { ...TEXT, asked: "SELECT sum(id) AS n FROM orders" },
+               { ...ORDERS, asked: "nothing" },
+            ],
+            0,
+         ),
+      ).toEqual([
+         {
+            columns: [
+               { name: "id", nativeType: "INTEGER" },
+               { name: "paid", nativeType: "DECIMAL(9,2)" },
+            ],
+         },
+         { columns: [{ name: "n", nativeType: "HUGEINT" }] },
+         { gone: true, detail: expect.stringContaining("nothing") },
+      ]);
+   });
+
+   it("lists BigQuery's tables in one statement, and describes a wildcard", async () => {
+      const sent: string[] = [];
+      const bigquery = {
+         name: "bq",
+         dialectName: "standardsql",
+         runSQL: async (sql: string) => {
+            sent.push(sql);
+            const rows = ["a", "b"].map((table_name) => ({
+               table_name,
+               column_name: "id",
+               data_type: "INT64",
+            }));
+            return { rows, totalRows: rows.length };
+         },
+      } as unknown as Connection;
+      const described: string[] = [];
+      const types = nativeTypes(
+         async () => bigquery,
+         async (_, sql) => {
+            described.push(sql);
+            return { columns: [{ name: "id", nativeType: "INT64" }] };
+         },
+      );
+      const read = await readInputs(
+         types,
+         ["p.d.a", "p.d.b", "`p.d.events_*`"].map((asked) => ({
+            connectionName: "bq",
+            kind: "table",
+            asked,
+         })),
+      );
+      const id = { name: "id", nativeType: "INT64" };
+      expect(read).toEqual([
+         { columns: [id] },
+         { columns: [id] },
+         { columns: [id, { name: "_TABLE_SUFFIX", nativeType: "STRING" }] },
+      ]);
+      expect(sent).toHaveLength(1);
+      expect(described).toEqual(["SELECT * FROM `p.d.events_*`"]);
+   });
+
+   it("says why a connection that does not open read nothing, with no secret", async () => {
+      const types = nativeTypes(async () => {
+         throw new Error("no answer from postgres://u:hunter2@h/d");
+      }, describeDuckdb);
+      const read = await readInputs(types, [ORDERS, TEXT], 0);
+      expect(read.map((r) => Object.keys(r))).toEqual([
+         ["notFinished"],
+         ["notFinished"],
+      ]);
+      expect(JSON.stringify(read)).toContain("no answer");
+      expect(JSON.stringify(read)).not.toContain("hunter2");
+   });
+});

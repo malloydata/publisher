@@ -193,6 +193,9 @@ export const SPEC_ONLY_EXPORTS = {
    "service/extracts/describe_extract.ts#describeOutputTypes": SPEC_ONLY,
    // What asks the judge before a query runs calls it, and comes next.
    "service/inputs/judge.ts#judge": SPEC_ONLY,
+   // What starts a check calls these, and comes next.
+   "service/inputs/read_inputs.ts#nativeTypes": SPEC_ONLY,
+   "service/inputs/read_inputs.ts#readInputs": SPEC_ONLY,
    "constants.ts#TEMP_DIR_PATH": SPEC_ONLY,
    "deprecations/deprecation_notes.ts#markDeprecated": SPEC_ONLY,
    "deprecations/expiry.ts#dueAt": SPEC_ONLY,

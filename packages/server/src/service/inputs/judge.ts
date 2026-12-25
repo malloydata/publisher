@@ -19,7 +19,7 @@ import type { ContractColumn, InputContract } from "./contract";
 import { nativeRelation } from "./native_relation";
 
 /** One column, with its type as the database writes it. */
-interface ObservedColumn {
+export interface ObservedColumn {
    name: string;
    nativeType: string;
 }
