@@ -59,6 +59,8 @@ describe("a native type in a contract", () => {
       "UNION INT",
       "VARCHAR COLLATE 'de' 'x",
       "VARCHAR COLLATE 'de''x'",
+      "VARCHAR COLLATE 'de\\'",
+      "VARCHAR COLLATE 'de\n'",
       "VARCHAR 'de'",
       "UNION(SELECT 1)",
       "VARCHAR(1)/* x */",
