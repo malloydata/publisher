@@ -47,11 +47,7 @@ import {
    namesOf,
 } from "../materialization/domain/column_diff";
 import { contractColumnOf, nativeTypeOf } from "./contract";
-import {
-   alignDuckdbTypes,
-   duckdb1TypeName,
-   ranDuckdb1,
-} from "./duckdb_contract_types";
+import { alignDuckdbTypes, duckdb1TypeName } from "./duckdb_contract_types";
 import {
    isDuckDBSqlRefused,
    isPostgresSchemaUnread,
@@ -439,19 +435,9 @@ function postgresUnreadNote(error: string | undefined): string {
       : "";
 }
 
-/** A `.sql()` input's read, and whether its contract was captured on DuckDB 1.x. */
-interface SqlRead {
+/** A `.sql()` input's read, and whether its SQL is known to have run on DuckDB 1.x alone. */
+export interface SqlRead {
    ranDuckdb1: boolean;
-}
-
-/** {@link SqlRead} for `input`; undefined for one that is not a `.sql()`. */
-export function sqlRead(
-   input: { kind: InputContract["kind"] } | undefined,
-   capturedBy: ContractRelease | undefined,
-): SqlRead | undefined {
-   return input?.kind === "sql"
-      ? { ranDuckdb1: ranDuckdb1(capturedBy) }
-      : undefined;
 }
 
 /**
@@ -542,7 +528,8 @@ export function checkInferred(
    if (live.schema === undefined) {
       const code = affirmativeUnreadCode(
          live.error,
-         sqlRead(input, capturedBy),
+         // `unreadForNow` left only what it knows to be lasting.
+         input.kind === "sql" ? { ranDuckdb1: true } : undefined,
       );
       // A failure that says nothing of the table is unknown, never a refusal.
       if (!code) {

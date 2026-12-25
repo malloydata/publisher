@@ -43,6 +43,7 @@ const state: InputCheckState = {
    contract: "sha",
    findings: [finding],
    checked: ["k"],
+   read: ["k"],
    verdicts: [refused],
    extracts: {
       a__x1: [{ code: "extract-type-unmapped", message: "m" }],
@@ -53,7 +54,13 @@ const state: InputCheckState = {
 describe("a version's last check, as the store keeps it", () => {
    it("reads back as it was written", () => {
       expect(decodeCheckState(encodeCheckState(state))).toEqual(state);
-      const { contract: _c, checked: _k, verdicts: _v, ...bare } = state;
+      const {
+         contract: _c,
+         checked: _k,
+         read: _r,
+         verdicts: _v,
+         ...bare
+      } = state;
       expect(decodeCheckState(encodeCheckState(bare))).toEqual(bare);
    });
 

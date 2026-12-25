@@ -979,6 +979,8 @@ export class Package implements LoadGatedPackage {
    private inputsChecked = false;
    /** The inputs this copy's last check read, by handle key; undefined when it did not say. */
    private checkedInputs: ReadonlySet<string> | undefined;
+   /** The `.sql()` inputs a check has ever read here under this contract, by handle key. */
+   private inputsRead: ReadonlySet<string> = new Set();
    /**
     * What the serving models read of each input: what a check reads. A new
     * array each time the models are replaced, so a check started before is
@@ -3131,6 +3133,7 @@ export class Package implements LoadGatedPackage {
       if (contract && last && last.contract === contractIdentity(contract)) {
          this.checkFindings = last.findings;
          this.checkedInputs = last.checked && new Set(last.checked);
+         this.inputsRead = new Set(last.read);
          this.inputsChecked = last.checked !== undefined;
          this.inputsCheckedAt = last.checkedAt;
          this.installInputFindings(
@@ -3189,6 +3192,7 @@ export class Package implements LoadGatedPackage {
                        contractLargeColumns: settings.get(
                           "contractLargeColumns",
                        ),
+                       readBefore: this.inputsRead,
                        deadline:
                           started + settings.get("packageLoad.jobTimeoutMs"),
                     })
@@ -3236,6 +3240,12 @@ export class Package implements LoadGatedPackage {
             this.finished(draft, at),
          );
          this.checkedInputs = checkedInputsOf(check.inputs.checked);
+         this.inputsRead = new Set([
+            ...this.inputsRead,
+            ...check.inputs.checked
+               .filter((c) => c.read)
+               .map((c) => inputKey(c.connectionName, c.handle)),
+         ]);
          this.inputsChecked = true;
          this.installInputFindings(undefined, at);
          recordInputCheckDuration(
@@ -3291,6 +3301,9 @@ export class Package implements LoadGatedPackage {
                           inputKey(i.connectionName, i.handle),
                        )),
                  ],
+                 ...(this.inputsRead.size
+                    ? { read: [...this.inputsRead] }
+                    : {}),
               }
             : {}),
          ...(this.inputVerdicts

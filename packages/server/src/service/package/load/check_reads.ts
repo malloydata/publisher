@@ -18,7 +18,7 @@ import {
    declaredDrafts,
    type FindingDraft,
    type LiveRelation,
-   type sqlRead,
+   type SqlRead,
 } from "../../inputs/binding_check";
 import type { InputContract } from "../../inputs/contract";
 import {
@@ -92,7 +92,7 @@ export function applyNativeReadings(
  */
 export function unreadForNow(
    relation: LiveRelation,
-   sql?: ReturnType<typeof sqlRead>,
+   sql?: SqlRead,
 ): LiveRelation {
    if (relation.schema !== undefined) return relation;
    if (

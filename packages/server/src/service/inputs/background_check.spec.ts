@@ -468,19 +468,52 @@ describe("a version published on an earlier DuckDB, loaded before its check runs
       expect(told).not.toMatch(/gold|plainword|ENUM/);
    });
 
-   it("answers again as soon as the data is back, where only the data made the SQL fail", async () => {
-      await published(
-         `source: t is duckdb.sql("SELECT id, sum(label) AS total FROM 'data/t.csv' GROUP BY id")\n`,
-         "id,label\n1,2\n",
-      );
-      // No row yet: DuckDB reads each column as text, and sums none.
+   const SUM = [
+      `source: t is duckdb.sql("SELECT id, sum(label) AS total FROM 'data/t.csv' GROUP BY id")\n`,
+      "id,label\n1,2\n",
+   ] as const;
+   for (const [on, publish] of [
+      ["this DuckDB", () => published(...SUM)],
+      [
+         "DuckDB 1.x, and read here since",
+         async () => {
+            await publishedOnDuckdb1(...SUM);
+            const env = await server();
+            await load(env);
+            await inputChecksSettled(env, PKG, V);
+            await env.closeAllConnections();
+         },
+      ],
+   ] as const) {
+      it(`answers again as soon as the data is back, where only the data made the SQL fail: published on ${on}`, async () => {
+         await publish();
+         // No row yet: DuckDB reads each column as text, and sums none.
+         table("id,label\n");
+         // Two checks fail so: the input stays one that has been read here.
+         for (let restart = 0; restart < 2; restart++) {
+            const env = await server();
+            const loaded = await load(env);
+            await inputChecksSettled(env, PKG, V);
+            expect(loaded.refusedInputCount()).toBe(0);
+            if (restart === 1) {
+               table("id,label\n1,2\n");
+               expect(await answer(loaded)).toBe("rows");
+            }
+            await env.closeAllConnections();
+         }
+      });
+   }
+
+   it("refuses SQL whose first check here fails so, until a check reads it", async () => {
+      await publishedOnDuckdb1(...SUM);
       table("id,label\n");
       const env = await server();
       const loaded = await load(env);
       await inputChecksSettled(env, PKG, V);
-      expect(loaded.refusedInputCount()).toBe(0);
+      expect((await answer(loaded))[2]).toBe("load-sql-refused");
       table("id,label\n1,2\n");
-      expect(await answer(loaded)).toBe("rows");
+      const checked = await env.recheckVersion(PKG, V, "route");
+      expect(await answer(checked)).toBe("rows");
    });
 
    /** A query through the use case REST and MCP share, and the slots it takes. */
