@@ -1768,6 +1768,8 @@ export class MaterializationService {
          const target = await this.loadRunPackage(run, state);
          state.target = target;
          const { environmentId, pkg, compiled } = target;
+         // Nothing is held here, so an input's first check may end first.
+         await pkg.firstInputCheck?.(signal);
 
          // Assembled BEFORE the instructions because skip-if-unchanged consults
          // it: an incremental source is exempt from the carry-forward below.
@@ -2579,6 +2581,12 @@ export class MaterializationService {
                     target.pkg.extractPackageFilesChanged!(planned),
               }
             : {}),
+         ...(target.pkg.extractBuildRefusal
+            ? {
+                 refusedInput: (planned) =>
+                    target.pkg.extractBuildRefusal!(planned),
+              }
+            : {}),
          ...(target.pkg.describeExtractOrigin
             ? { describeOrigin: target.pkg.describeExtractOrigin }
             : {}),
@@ -2727,6 +2735,9 @@ export class MaterializationService {
       );
       return await this.collaborators.executeInstructedBuild({
          refusedAtPlan,
+         ...(pkg.buildRefusal
+            ? { buildRefusal: (...of) => pkg.buildRefusal!(...of) }
+            : {}),
          compiled,
          environment: withPackageScope(environment, pkg),
          instructions,

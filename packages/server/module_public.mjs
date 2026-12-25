@@ -56,6 +56,7 @@ export const MODULE_PUBLIC = {
       "check_file",
       "check_state",
       "duckdb_contract_types",
+      "duckdb_release_reads",
       "uncached_schema_read",
    ],
    "service/entities": ["plan", "extract", "to_api"],

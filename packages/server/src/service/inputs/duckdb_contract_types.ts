@@ -57,13 +57,13 @@ const PLAIN: Names = {
 };
 
 /** Whether `release`, a contract's, ran DuckDB 1.x: Publisher before 0.30.0. */
-function ranDuckdb1(release: ContractRelease | undefined): boolean {
+export function ranDuckdb1(release: ContractRelease | undefined): boolean {
    const [major, minor] = (release?.publisher ?? "0.1").split(".").map(Number);
    // A build from source is 0.0.0.
    return major === 0 && minor > 0 && minor < 30;
 }
 
-interface Field {
+export interface Field {
    name?: unknown;
    type?: unknown;
    numberType?: unknown;
@@ -116,7 +116,10 @@ function shapeOf(field: Field, top = true): string {
 }
 
 /** What the contract holds for `column`: its captured field, or its type alone. */
-function contractField(captured: unknown, column: ContractColumn): Field {
+export function contractField(
+   captured: unknown,
+   column: ContractColumn,
+): Field {
    const field = Array.isArray(captured)
       ? columnNamed(captured as { name: string }[], column.name)
       : undefined;

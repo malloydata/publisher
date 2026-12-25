@@ -11,13 +11,24 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import type { EnvironmentStore } from "../server_root/environment_store";
-import { EnvironmentNotFoundError } from "../../errors";
+import {
+   EnvironmentNotFoundError,
+   internalErrorToHttpError,
+   SourceRefusedError,
+} from "../../errors";
 import { PackageController } from "../../controller/package.controller";
 import type {
    ResourceRepository,
    VersionContractStore,
 } from "../../storage/DatabaseInterface";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
+import {
+   type QueryCommand,
+   QueryUseCase,
+   REST_QUERY_OPTIONS,
+} from "../../usecases/query";
+import { QuerySlots } from "../query/query_concurrency";
+import type { PackageLookup } from "../server_root/environment_ports";
 import { inputChecksSettled } from "../../test_helpers/input_checks";
 import { testRetrieval } from "../../test_helpers/test_retrieval";
 import { pollUntil } from "../../test_helpers/poll";
@@ -41,7 +52,9 @@ import { currentSessionScope } from "../sessions/scope";
 import { Package } from "../package/package";
 import { getPackageLoadPool } from "../package/load/package_load_pool";
 import * as bindingCheck from "../package/load/run_binding_check";
+import { unrecordedAudit } from "../governance/access_record";
 import { decodeCheckState } from "./check_state";
+import { markRecorded } from "./verdict";
 
 usePackageLoadPool();
 
@@ -355,6 +368,294 @@ describe("a published version loaded after a restart", () => {
          expect(loaded.refusedInputCount()).toBe(1);
       } finally {
          for (const spy of failing) spy.mockRestore();
+      }
+   });
+});
+
+describe("a version published on an earlier DuckDB, loaded before its check runs", () => {
+   /** The store as 0.29.6 left it: its contract, and no check. */
+   async function publishedOnDuckdb1(): Promise<void> {
+      await published();
+      const row = (await store.getVersionContract(ENV_ID, PKG, V))!;
+      const contract = {
+         ...JSON.parse(row.contract!),
+         capturedBy: { publisher: "0.29.6" },
+      };
+      spies.push(
+         spyOn(store, "getVersionContract").mockResolvedValue({
+            ...row,
+            contract: JSON.stringify(contract),
+         }),
+         spyOn(store, "getVersionInputChecks").mockResolvedValueOnce(null),
+      );
+   }
+   const spies: { mockRestore(): void }[] = [];
+   afterEach(() => {
+      for (const spy of spies.splice(0)) spy.mockRestore();
+   });
+   const answer = async (loaded: Package) => {
+      try {
+         await loaded.getModel("model.malloy")!.runQuery(unrecordedAudit(), {
+            query: "run: t -> { group_by: id }",
+         });
+         return "rows";
+      } catch (error) {
+         const { status, json } = internalErrorToHttpError(error as Error, {
+            log: false,
+         });
+         return [status, json.reason, json.finding?.code, json.retry];
+      }
+   };
+   const HELD = [409, "SOURCE_REFUSED", "load-check-incomplete", "same_target"];
+
+   it("answers a refusal to retry until the check ends, then rows, and rows at once after the next restart", async () => {
+      await publishedOnDuckdb1();
+      const env = await server();
+      const { spy, release } = heldChecks();
+      try {
+         const loaded = await load(env);
+         expect(await answer(loaded)).toEqual(HELD);
+         release();
+         await inputChecksSettled(env, PKG, V);
+         expect(await answer(loaded)).toBe("rows");
+         expect(loaded.getInputFindings()).toEqual([]);
+      } finally {
+         release();
+         spy.mockRestore();
+      }
+      await env.closeAllConnections();
+      const held = heldChecks();
+      try {
+         expect(await answer(await load(await server()))).toBe("rows");
+      } finally {
+         held.release();
+         held.spy.mockRestore();
+      }
+   });
+
+   /** A query through the use case REST and MCP share, and the slots it takes. */
+   function asking(env: Environment) {
+      const slots = new QuerySlots();
+      const queries = new QueryUseCase(
+         { getEnvironment: async () => env } as unknown as PackageLookup,
+         slots,
+      );
+      const ask = (over: Partial<QueryCommand> = {}) =>
+         queries
+            .run(
+               {
+                  environmentName: "testEnv",
+                  packageName: PKG,
+                  modelPath: "model.malloy",
+                  query: "run: t -> { group_by: id }",
+                  version: VersionRef.parse(V),
+                  identity: {},
+                  ...over,
+               },
+               { ...REST_QUERY_OPTIONS, shape: "compact", querySlotLabel: "q" },
+               () => "rows",
+            )
+            .catch((error: unknown) => {
+               if (!(error instanceof SourceRefusedError)) throw error;
+               return error.finding.code;
+            });
+      return { slots, ask };
+   }
+
+   /** Whether `waiting` is still waiting after `ms`. */
+   const waits = (waiting: Promise<unknown>, ms = 300) =>
+      Promise.race([
+         waiting.then(() => false),
+         new Promise<true>((resolve) => setTimeout(() => resolve(true), ms)),
+      ]);
+
+   it("makes a query wait for the one check that runs, holding no slot, then answers it", async () => {
+      await publishedOnDuckdb1();
+      const env = await server();
+      const { spy, release } = heldChecks();
+      try {
+         await load(env);
+         const { slots, ask } = asking(env);
+         const asked = Promise.all([ask(), ask(), ask()]);
+         expect(await waits(asked)).toBe(true);
+         expect(slots.active).toBe(0);
+         release();
+         expect(await asked).toEqual(["rows", "rows", "rows"]);
+         expect(spy.mock.calls).toHaveLength(1);
+         expect(slots.active).toBe(0);
+      } finally {
+         release();
+         spy.mockRestore();
+      }
+   });
+
+   it("refuses the waiting query for what the check found, or as before when it read nothing", async () => {
+      await publishedOnDuckdb1();
+      table(COLUMN_GONE.replace("id", "other"));
+      const env = await server();
+      const { spy, release } = heldChecks();
+      try {
+         await load(env);
+         const asked = asking(env).ask();
+         expect(await waits(asked)).toBe(true);
+         release();
+         expect(await asked).toBe("load-type-field-missing");
+      } finally {
+         release();
+         spy.mockRestore();
+      }
+      await env.closeAllConnections();
+      spies.push(
+         spyOn(store, "getVersionInputChecks").mockResolvedValue(null),
+         unfinishedChecks(),
+      );
+      const next = await server();
+      await load(next);
+      const started = performance.now();
+      expect(await asking(next).ask()).toBe("load-check-incomplete");
+      await inputChecksSettled(next, PKG, V);
+      // Its check has ended, so nothing is waited for.
+      expect(await asking(next).ask()).toBe("load-check-incomplete");
+      expect(performance.now() - started).toBeLessThan(4_000);
+   });
+
+   it("stops waiting when the client goes away, or the query's own time is up", async () => {
+      await publishedOnDuckdb1();
+      const env = await server();
+      const { spy, release } = heldChecks();
+      try {
+         const loaded = await load(env);
+         const { ask } = asking(env);
+         const client = new AbortController();
+         const left = ask({ clientSignal: client.signal });
+         expect(await waits(left)).toBe(true);
+         client.abort();
+         expect(await waits(left, 1_000)).toBe(false);
+         expect(await waits(ask({ timeoutMs: 1_000 }), 3_000)).toBe(false);
+         release();
+         await inputChecksSettled(env, PKG, V);
+         expect(await loaded.firstInputCheck(undefined)).toBe(false);
+      } finally {
+         release();
+         spy.mockRestore();
+      }
+   });
+
+   it("keeps refusing while no check can read the file, and answers on the timer's next one that does", async () => {
+      await publishedOnDuckdb1();
+      const env = await server();
+      quickTimer(env);
+      const unfinished = unfinishedChecks();
+      try {
+         const loaded = await load(env);
+         await inputChecksSettled(env, PKG, V);
+         expect(await answer(loaded)).toEqual(HELD);
+         unfinished.mockRestore();
+         expect(
+            await pollUntil(() => loaded.refusedInputCount() === 0, 20_000),
+         ).toBe(true);
+         expect(await answer(loaded)).toBe("rows");
+      } finally {
+         unfinished.mockRestore();
+      }
+   }, 60_000);
+
+   it("waits for its own check, whatever a host's record says of the input", async () => {
+      await publishedOnDuckdb1();
+      const env = await server();
+      const { spy, release } = heldChecks();
+      try {
+         const loaded = await load(env);
+         const [[key, verdict]] = [...loaded.getInputVerdicts()!];
+         const { connectionName, handle } = verdict;
+         loaded.applyRecordedVerdicts(
+            new Map([
+               [
+                  key,
+                  markRecorded({
+                     connectionName,
+                     handle,
+                     verdict: "bound",
+                     reason: "runtime-default",
+                     findings: [],
+                     at: new Date().toISOString(),
+                  }),
+               ],
+            ]),
+            new Date(),
+         );
+         expect(await answer(loaded)).toEqual(HELD);
+         // One it refuses first, then lifts, is held as before.
+         const recorded = (verdict: "refused" | "bound") =>
+            loaded.applyRecordedVerdicts(
+               new Map([[key, markRecorded(hosts(verdict))]]),
+               new Date(),
+            );
+         const hosts = (at: "refused" | "bound") => ({
+            connectionName,
+            handle,
+            verdict: at,
+            reason: at === "bound" ? ("runtime-default" as const) : at,
+            findings:
+               at === "bound"
+                  ? []
+                  : [{ ...verdict.findings[0], code: "load-table-missing" }],
+            at: new Date().toISOString(),
+         });
+         recorded("refused");
+         expect((await answer(loaded))[2]).toBe("load-table-missing");
+         const contents = loaded.getModel("model.malloy")!.getModelDef()!
+            .contents;
+         const build = () =>
+            loaded.buildRefusal("t", contents.t, { contents })?.finding.code;
+         expect(build()).toBe("load-check-incomplete");
+         recorded("bound");
+         expect(build()).toBe("load-check-incomplete");
+         expect(await answer(loaded)).toEqual(HELD);
+         release();
+         await inputChecksSettled(env, PKG, V);
+         expect(await answer(loaded)).toBe("rows");
+      } finally {
+         release();
+         spy.mockRestore();
+      }
+   });
+
+   it("judges once more when the wait runs out", async () => {
+      await publishedOnDuckdb1();
+      const env = await server();
+      const { spy, release } = heldChecks();
+      try {
+         const loaded = await load(env);
+         const wait = spyOn(loaded, "firstInputCheck").mockImplementation(
+            async () => {
+               release();
+               await inputChecksSettled(env, PKG, V);
+               return false;
+            },
+         );
+         expect(await asking(env).ask()).toBe("rows");
+         expect(wait).toHaveBeenCalledTimes(1);
+      } finally {
+         release();
+         spy.mockRestore();
+      }
+   });
+
+   it("lets a waiting query go when the copy it waits on is closed", async () => {
+      await publishedOnDuckdb1();
+      const env = await server();
+      const { spy, release } = heldChecks();
+      try {
+         const waiting = (await load(env)).firstInputCheck(undefined);
+         expect(await waits(waiting)).toBe(true);
+         const closed = env.closeAllConnections();
+         expect(await waits(waiting, 2_000)).toBe(false);
+         release();
+         await closed;
+      } finally {
+         release();
+         spy.mockRestore();
       }
    });
 });

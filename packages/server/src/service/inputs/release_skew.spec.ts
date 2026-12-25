@@ -28,6 +28,7 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { MalloyConfig, getDialect } from "@malloydata/malloy";
 import { afterAll, afterEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 import { Package } from "../package/package";
 import {
@@ -42,6 +43,7 @@ import {
 import { decodeContract, type InputContract } from "./contract";
 import { unrecordedAudit } from "../governance/access_record";
 import { currentRelease } from "./release";
+import { SourceRefusedError } from "../../errors";
 
 usePackageLoadPool();
 
@@ -206,7 +208,14 @@ describe("a contract from v0.29.6 over types DuckDB 2.0 names otherwise", () => 
 
    /** The fixture's files in a package of their own, with `parquet`'s SELECT and `calls`' rows. */
    async function load(
-      options: { contract?: typeof contract; text?: string } = {},
+      options: {
+         contract?: typeof contract;
+         text?: string;
+         /** Loaded as a restart loads it: its check has yet to run. */
+         check?: "later";
+         mode?: "observe";
+         connections?: Record<string, { is: string; setupSQL: string }>;
+      } = {},
       parquet = names.parquet.events,
       calls: Record<string, unknown>[] = names.json.calls,
    ): Promise<Package> {
@@ -226,17 +235,22 @@ describe("a contract from v0.29.6 over types DuckDB 2.0 names otherwise", () => 
       } finally {
          await writer.close();
       }
-      setInputCheckModeForTests("enforce");
+      setInputCheckModeForTests(options.mode ?? "enforce");
       const pkg = await Package.create(
          "env",
          "skew",
          temp.dir,
-         new MalloyConfig({ connections: {} }),
+         new MalloyConfig({ connections: options.connections ?? {} }),
          false,
          {
             versionId: "1.0.0",
             ...(options.contract
-               ? { inputs: { contract: options.contract } }
+               ? {
+                    inputs: {
+                       contract: options.contract,
+                       ...(options.check ? { check: options.check } : {}),
+                    },
+                 }
                : {}),
          },
       );
@@ -291,6 +305,192 @@ source: where_time is calls extend { where: at != @2024-01-02 03:04:05[UTC] }
       for (const source of ["where_text", "rule_text"]) {
          expect(await kept(old, source, "at.hour")).toBe("SourceRefusedError");
       }
+   });
+
+   it("answers from no source over a file until its first check ends, whatever reaches it", async () => {
+      const text = `${filtered}
+source: one_h is duckdb.sql("SELECT 3 AS h")
+source: joined is one_h extend { join_one: calls on h = hour(calls.at) }
+source: joined_twice is one_h extend { join_one: joined on h = joined.h }
+source: from_query is where_text -> { group_by: hh is at.hour }
+query: named is duckdb.table('data/calls.json') -> { group_by: k is at.hour }
+`;
+      const pkg = await load(
+         { contract, text, check: "later" },
+         undefined,
+         unzoned,
+      );
+      const reach: [source: string, by: string][] = [
+         ["calls", "at.hour"],
+         ["read_calls", "at.hour"],
+         ["typed_calls", "at.hour"],
+         ["where_text", "at.hour"],
+         ["rule_text", "at.hour"],
+         ["events", "id"],
+         ["read_events", "id"],
+         ["joined", "h"],
+         ["joined_twice", "h"],
+         ["from_query", "hh"],
+      ];
+      for (const [source, by] of reach) {
+         expect([source, await kept(pkg, source, by)]).toEqual([
+            source,
+            "SourceRefusedError",
+         ]);
+      }
+      const named = () =>
+         pkg.getModel("model.malloy")!.runQuery(unrecordedAudit(), {
+            queryName: "named",
+            givens: { SHOWN: "yes" },
+         });
+      await expect(named()).rejects.toThrow(SourceRefusedError);
+      // What reads no file answers at once.
+      expect(await kept(pkg, "one_h", "h")).toEqual([3]);
+      expect(await kept(pkg, "nulls", "p.b")).toEqual([1]);
+
+      const check = await pkg.readInputCheck({ extracts: false });
+      pkg.applyInputCheck(check, new Date(), "load", "recheck");
+      expect(pkg.refusedInputCount()).toBe(0);
+      for (const [source, by] of reach) {
+         expect([source, await kept(pkg, source, by)]).toEqual([
+            source,
+            expect.any(Array),
+         ]);
+      }
+      expect((await named()).compactResult).toHaveLength(2);
+      expect(
+         [...pkg.getInputVerdicts()!.values()].map((v) => v.reason),
+      ).not.toContain("healed");
+   });
+
+   it("answers from nothing over a view a connection's setupSQL makes of a file until its first check ends", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "setup-view-"));
+      temps.push({
+         cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
+      });
+      const data = path.join(dir, "calls.json");
+      fs.writeFileSync(data, '{"id":1,"seen":"2024-01-02T03:04:05Z"}\n');
+      const text = `##! experimental.givens
+given: SHOWN :: string
+source: viewed is made.table('v')
+source: selected is made.sql("SELECT id, seen FROM v")
+source: listed is made.sql("SELECT 1 AS id")
+`;
+      const connections = {
+         made: {
+            is: "duckdb",
+            setupSQL: `CREATE OR REPLACE VIEW v AS SELECT * FROM read_json('${data}')`,
+         },
+      };
+      const own = (await load({ text, connections })).getInputContract()!;
+      const old = JSON.parse(
+         JSON.stringify(own)
+            .replaceAll('"timestamptz"', '"timestamp"')
+            .replaceAll("TIMESTAMP WITH TIME ZONE", "TIMESTAMP"),
+      );
+      const pkg = await load({
+         contract: { ...old, capturedBy: { publisher: "0.29.6" } },
+         text,
+         connections,
+         check: "later",
+      });
+      expect(await kept(pkg, "viewed", "id")).toBe("SourceRefusedError");
+      expect(await kept(pkg, "selected", "id")).toBe("SourceRefusedError");
+      expect(await kept(pkg, "listed", "id")).toEqual([1]);
+   });
+
+   it("holds a view of a Parquet file's nanosecond times, and stops a build for the release's change alone", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "setup-view-"));
+      temps.push({
+         cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
+      });
+      const data = path.join(dir, "times.parquet");
+      const text = `##! experimental.givens
+given: SHOWN :: string
+source: timed is made.table('timed')
+source: drifted is made.table('drifted')
+source: plain is made.table('plain')
+`;
+      const connections = {
+         made: {
+            is: "duckdb",
+            setupSQL: `COPY (SELECT 1 AS id, '01:02:03.123456789'::TIME_NS AS t) TO '${data}' (FORMAT PARQUET);
+CREATE OR REPLACE VIEW timed AS SELECT * FROM '${data}';
+CREATE OR REPLACE TABLE drifted AS SELECT 1 AS id, DATE '2024-01-01' AS d;
+CREATE OR REPLACE TABLE plain AS SELECT 1 AS id`,
+         },
+      };
+      const old = structuredClone(
+         (await load({ text, connections })).getInputContract()!,
+      );
+      // As 0.29.6 captured them.
+      const as = (handle: string, name: string) => {
+         const at = old.inputs.find((i) => i.handle.includes(handle))!;
+         Object.assign(at.columns.find((c) => c.name === name)!, {
+            type: "string",
+            nativeType: name === "t" ? "TIME" : "VARCHAR",
+         });
+         const { fields } = at.schema as unknown as {
+            fields: { name: string }[];
+         };
+         fields[fields.findIndex((f) => f.name === name)] = {
+            name,
+            type: "string",
+         } as never;
+      };
+      as("timed", "t");
+      as("drifted", "d");
+      const pkg = await load({
+         contract: { ...old, capturedBy: { publisher: "0.29.6" } },
+         text,
+         connections,
+         check: "later",
+      });
+      const contents = pkg.getModel("model.malloy")!.getModelDef()!.contents;
+      const build = (name: string) =>
+         pkg.buildRefusal(name, contents[name], { contents })?.finding.code;
+      const HELD = "load-check-incomplete";
+      for (const name of ["timed", "drifted", "plain"]) {
+         expect([name, await kept(pkg, name, "id"), build(name)]).toEqual([
+            name,
+            "SourceRefusedError",
+            HELD,
+         ]);
+      }
+      const check = await pkg.readInputCheck({ extracts: false });
+      pkg.applyInputCheck(check, new Date(), "load", "recheck");
+      expect(await kept(pkg, "timed", "id")).toBe("SourceRefusedError");
+      expect(await kept(pkg, "drifted", "id")).toBe("SourceRefusedError");
+      expect(await kept(pkg, "plain", "id")).toEqual([1]);
+      expect(["timed", "drifted", "plain"].map(build)).toEqual([
+         "load-type-field-mismatch",
+         undefined,
+         undefined,
+      ]);
+   });
+
+   it("still refuses such a time once its check ends", async () => {
+      const pkg = await load({ contract, text: filtered, check: "later" });
+      const check = await pkg.readInputCheck({ extracts: false });
+      pkg.applyInputCheck(check, new Date(), "load", "recheck");
+      expect(await kept(pkg, "where_text", "at.hour")).toBe(
+         "SourceRefusedError",
+      );
+      expect(await kept(pkg, "events", "id")).toEqual(expect.any(Array));
+   });
+
+   it("holds nothing of a contract this release captured, nor with refuseOnDrift off", async () => {
+      const text = withoutCall(filtered);
+      const own = (await load({ text })).getInputContract()!;
+      const again = await load({ contract: own, text, check: "later" });
+      expect(again.refusedInputCount()).toBe(0);
+      expect(await kept(again, "calls", "at.hour")).toEqual(expect.any(Array));
+      const observed = await load({
+         contract,
+         check: "later",
+         mode: "observe",
+      });
+      expect(observed.refusedInputCount()).toBe(0);
    });
 
    it("lets every row through them once published again, and the guide's filter does not", async () => {

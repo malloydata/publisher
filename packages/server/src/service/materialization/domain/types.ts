@@ -107,6 +107,7 @@ export const SOURCE_FAILURE_CODES = [
    "cut_swap_unsettled",
    "fence_stale",
    "extract_finding",
+   "source_refused",
 ] as const;
 
 export type SourceFailureCode = (typeof SOURCE_FAILURE_CODES)[number];

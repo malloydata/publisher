@@ -5709,7 +5709,10 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    },
    source_refused: {
       retry: (error) =>
-         error.finding.code === "load-table-unbuilt" ? "same_target" : "none",
+         error.finding.code === "load-table-unbuilt" ||
+         error.finding.code === "load-check-incomplete"
+            ? "same_target"
+            : "none",
       scope: "all",
       status: 409,
       reason: "SOURCE_REFUSED",
@@ -5731,6 +5734,12 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
                      : error.finding.code === "load-table-expired"
                        ? "The extract's bound build is past its freshness bound. It answers again once a newer build of the extract is bound; a retry before that fails the same way."
                        : "The extract was refused when the package loaded; the message says why, and it answers once the package or its origin is fixed.",
+               ];
+            }
+            if (error.finding.code === "load-check-incomplete") {
+               return [
+                  "The query is fine. Do not rewrite it: a file this source reads has not been checked since the version was loaded.",
+                  "Retry in a few seconds: Publisher checks it in the background, and again until it can. The rest of the package still answers.",
                ];
             }
             const hostManifest = HOST_MANIFEST_SUGGESTIONS[error.finding.code];

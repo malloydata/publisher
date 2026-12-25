@@ -553,7 +553,23 @@ no stored table satisfies. The freshness keys follow the annotation pass
   warehouse holds up neither. At most four run at once in an environment, and two of those that read
   one connection (each package's own `duckdb` aside), so a connection that does not answer does not hold up the versions on the others.
   Until it ends, drift that began while the version was not loaded can
-  answer. A version whose publish captured its contract is checked again after it too. A bind that
+  answer. The exception is a version published on 0.29.x or earlier that reads a
+  file, or a `.sql()` query, through DuckDB with a column DuckDB 2.0 may read as another type than 1.x did. Its
+  contract holds the type and no value, so the kind of file and the type say which: text and a `TIMESTAMP` in a
+  JSON file; text and a `DOUBLE` in a CSV file; a `UNION` in a Parquet file; what `x'00'`, `row(1, 2)` and an
+  integer literal of 39 digits or more give in `.sql()`, with `avg()` of a date and `date_part()` of a part in a
+  column; every column of a table or a view read by name, which `setupSQL` or an attached database may make of a
+  file; and any column of a file that is none
+  of these and not Excel. The sources over such an input, and what joins or
+  extends them, answer 409 `SOURCE_REFUSED` with `load-check-incomplete` and `retry: same_target`
+  until a check has read it. One check reads all of the version's inputs
+  and its extracts' origins, so the wait is as long as the slowest of its connections, and 3 seconds longer when
+  a table is missing. A query, a value read or a build that reaches one
+  while the version's first check runs waits for it, up to 5 seconds and within the query's own time limit,
+  holding no query slot, and is judged again after it, so a version that reads only files
+  seldom gives that answer. While no check can read it they stay
+  refused, and the check runs again on the timer below. The rest of the version answers at once, and
+  so does everything under `refuseOnDrift` off. The next load starts from the stored check. A version whose publish captured its contract is checked again after it too. A bind that
   names the same tables and moves only their freshness reuses the compiled models and starts no
   check.
 - **On a reload** (`GET …/packages/{pkg}?reload=true`) of a published version (0.30.0): the answer
@@ -780,7 +796,13 @@ run's `failed[]`, its manifest entry is a failure, no stored table over it is re
 generations mode the generation does not bind ([dbt §4](dbt.md#4-plan-run-and-manifest)).
 
 **A build checks its origin first.** Before a build starts, it checks its origin against the
-source's input contract. A mismatch fails the build, never the table that is serving.
+source's input contract. A mismatch fails the build, never the table that is serving. In 0.30.0 this
+holds for one mismatch: a column whose new type is one DuckDB 2.0 itself makes of the type the version was
+published with (`TIMESTAMP` to `TIMESTAMP WITH TIME ZONE`, `DOUBLE` to `HUGEINT`), named in the finding's
+`detail.retypedByRelease`, and an input still waiting for its first check after such an upgrade
+([§4](#4-the-binding-check), after each load). The build fails with `code: source_refused`
+([materialization.md](materialization.md#build-failure-codes)). A build over an input that drifted in
+any other way still reads it as it is; the rest of this rule is for a later release.
 
 **A fixture has two checks.** `fixture-*` reports a fixture file checked against its type on its
 own, when it is captured or edited and by the static check. Once a test run loads with it, its
@@ -838,7 +860,8 @@ stored table keeps serving from it while that table satisfies the source's bindi
 when the broken binding is upstream, the input a build reads:
 
 - **Within the bound,** the source answers from its stored table: fresh within its window, marked
-  stale past it. Rebuilds over a broken upstream fail, and the table keeps serving.
+  stale past it. Rebuilds over a broken upstream fail (in 0.30.0, only when
+  DuckDB's release changed a type), and the table keeps serving.
 - **When no stored table satisfies the contract** (none built yet, past its freshness bound,
   explicit or the default of twice its declared window, or failing its check), what answers depends on where the data lives:
   - a **warehouse-backed** source (`#(materialize)`, a rollup) whose
@@ -1259,7 +1282,8 @@ Decided:
     capture load, standalone by its first load; a worker given a `contractLocation` never infers its
     own ([§2](#2-contracts)).
 17. **A build checks its origin against the contract before it starts;** a mismatch fails the
-    build, never the serving table. An environment rebind runs the binding check before it applies,
+    build, never the serving table. Built in 0.30.0 for a type that changed with DuckDB's release only
+    ([§4](#4-the-binding-check)). An environment rebind runs the binding check before it applies,
     and a binding no version reads warns.
 18. **Wide exported sources.** An inferred contract covers the whole exported surface. An author
     narrows it by curation, with `accept:` and `except:`.
@@ -1396,7 +1420,7 @@ code upper-cased.
 | `load-contract-unreadable` | warn | the version's contract (a recorded location, a stored contract, the store), or some of its inputs, could not be read; cause `contract`. What could not be read compiles live, unchecked, every other input is checked, and it is never captured again on its own | nothing |
 | `load-virtual-type-conflict` | warn | two declarations of one `virtual()` handle type a column differently: the contract holds the first type, so only it is checked against the table | nothing |
 | `load-input-type-unchecked` | warn | a stored or captured contract is refused because a declared input's type holds a column the binding check cannot declare (a `json` column, say); names the input and the columns. The version compiles live and runs with no input checks. Remove the column from the declared type, or cast it to a type a `type:` can declare. A host's placement naming such a contract is refused with 400 | nothing |
-| `load-check-incomplete` | warn | the check could not read all of an input (its columns, or their native types) by the check's deadline, or its read failed without saying that one table is gone: the database or its connection was unreachable or failed for now (busy, out of sessions, rate-limited, resuming, its statement timeout), the read was refused (permission denied, or Snowflake's `does not exist or not authorized`, at any level), a schema, dataset, database or catalog is missing, a credential, extension, download or HTTP read failed, a declared input's check file found missing a table the check's own reads had found (0.25.1), or the error is one Publisher does not know | nothing: the handle keeps the verdict it had |
+| `load-check-incomplete` | warn | the check could not read all of an input (its columns, or their native types) by the check's deadline, or its read failed without saying that one table is gone: the database or its connection was unreachable or failed for now (busy, out of sessions, rate-limited, resuming, its statement timeout), the read was refused (permission denied, or Snowflake's `does not exist or not authorized`, at any level), a schema, dataset, database or catalog is missing, a credential, extension, download or HTTP read failed, a declared input's check file found missing a table the check's own reads had found (0.25.1), or the error is one Publisher does not know; or no check has read an input DuckDB 2.0 may type otherwise since the version was published on 0.29.x or earlier (0.30.0) | nothing: the handle keeps the verdict it had, and such an input is refused, to queries and builds, until one reads it |
 | `load-input-columns-added` | info | under an inferred contract, the bound table or `.sql()` query has columns its schema did not have when the contract was captured; `detail.columnsAdded` names them. Publish a new version to serve them. Never on a declared contract, `virtual('h')::T` or `table('t')::T` | nothing |
 
 Query answers: `409 SOURCE_REFUSED`, `409 MODEL_REFUSED`, and a gate's own 403. Since 0.25.0 an

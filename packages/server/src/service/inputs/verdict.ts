@@ -80,6 +80,18 @@ export function ownRefusalOf(verdict: InputVerdict): InputVerdict | undefined {
 }
 
 /**
+ * Whether `verdict` refuses its handle only until a check reads it: no
+ * check found anything wrong with it.
+ */
+export function awaitsCheck(verdict: InputVerdict): boolean {
+   return (
+      verdict.verdict === "refused" &&
+      verdict.findings.length > 0 &&
+      verdict.findings.every((f) => f.code === "load-check-incomplete")
+   );
+}
+
+/**
  * Whether `after` refuses a handle `before` did not: what a query-started
  * re-check must find to count as drift, not the query's own mistake. A
  * version that already held a refusal, re-checked to the same refusals,

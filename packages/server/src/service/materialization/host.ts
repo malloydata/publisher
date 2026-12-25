@@ -22,6 +22,7 @@ import type {
    PackageName,
    VersionRef,
 } from "../core/identity";
+import type { SourceRefusedError } from "../../errors";
 import type { ApiConnection } from "../package/model";
 import type { ServingReader } from "./domain/serving_line";
 import type { BuildPlanPackage } from "./domain/plan_input";
@@ -136,6 +137,24 @@ export interface MaterializationPackage extends BuildPlanPackage {
    extractPackageFilesChanged?(
       planned: PlannedExtract,
    ): Promise<string | undefined>;
+   /**
+    * Why a build of the source `name`, compiled as `root` in
+    * `modelDef`, may not read its inputs: this server's DuckDB reads one as
+    * another type than the version was published with, or no check has read
+    * it yet (docs/inputs.md, §5). Undefined when it may. Absent: nothing is
+    * refused.
+    */
+   buildRefusal?(
+      name: string,
+      root: unknown,
+      modelDef: unknown,
+   ): SourceRefusedError | undefined;
+   /** Wait, for a few seconds at most, for the check {@link buildRefusal} may be waiting for. */
+   firstInputCheck?(signal: AbortSignal | undefined): Promise<boolean>;
+   /** {@link buildRefusal}, of an extract's query. */
+   extractBuildRefusal?(
+      planned: PlannedExtract,
+   ): SourceRefusedError | undefined;
    /**
     * An extract over stored tables' query routed over the stored tables
     * `entries` name, never run: the SQL of the leg that answers, its

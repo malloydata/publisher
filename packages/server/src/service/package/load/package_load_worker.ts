@@ -2251,13 +2251,15 @@ function checkReadsOf(
       [...jobInputs.reads.inputs.values()].map(async (read) => {
          const { connectionName, handle, kind } = read;
          let path = kind === "sql" ? undefined : handle;
+         let dialect: string | undefined;
          if (kind === "virtual") {
-            path = await malloyConfig.connections
+            dialect = await malloyConfig.connections
                .lookupConnection(connectionName)
                .then(
-                  (c) => boundPath(c.dialectName, handle),
+                  (c) => c.dialectName,
                   () => undefined,
                );
+            path = dialect && boundPath(dialect, handle);
          }
          const asked =
             path === undefined
@@ -2272,6 +2274,7 @@ function checkReadsOf(
                : {}),
             ...(path !== undefined ? { path } : {}),
             ...(asked !== path ? { asked } : {}),
+            ...(dialect ? { dialect } : {}),
             ...(path !== undefined &&
             jobInputs.isExtractTarget(connectionName, path)
                ? { extractTarget: true as const }

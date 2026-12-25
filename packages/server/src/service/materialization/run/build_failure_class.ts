@@ -39,6 +39,7 @@ import {
    CutSwapUnsettledError,
    FenceStaleError,
    SchemaIncompatibleError,
+   SourceRefusedError,
    UnsupportedCatalogFormatError,
    UpstreamConnectionUnprovenError,
    sessionBrokerRefusal,
@@ -206,6 +207,10 @@ export function classifyBuildError(err: unknown): BuildRetryable {
    if (err instanceof CutSwapUnsettledError) return true;
    // A newer owner's epoch wrote the table: the same run never may.
    if (err instanceof FenceStaleError) return false;
+   // An input it reads is refused: until its check, or until a new version.
+   if (err instanceof SourceRefusedError) {
+      return err.finding.code === "load-check-incomplete";
+   }
    // DuckDB stopped returning a stream's rows and the statement was interrupted.
    if (err instanceof DuckDBStreamStalledError) return true;
    // The plan was stale: the package derives it again, and a retry builds
