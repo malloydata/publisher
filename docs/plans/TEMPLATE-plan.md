@@ -148,7 +148,7 @@ ledger step, one tracking issue and one agent brief, generated when the plan mer
 A cell left empty, `TBD`, `unknown`, `unset`, `pending`, `to confirm` or ending in `?` is not
 filled; `none` is. A row whose PR cell starts `deferred`, `dropped` or `moved` is skipped.
 
-The first row updates Malloy to its newest version
+The first row updates Malloy to its newest version. If that also moves DuckDB, it is the minor's one big theme
 ([the rule](../release-process.md#1-plan-the-release)).
 
 | Order | PR  | Feature | Domains | Size | Depends on (real code dependency) | Design | Reservations | Consumers | Rollout | Monitoring |

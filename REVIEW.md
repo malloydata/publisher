@@ -182,7 +182,9 @@ mode runs at.
      changed test failing at the base commit, with the command and the failing output, and the
      test passes at the head. The independent reviewer runs that test again in its own scratch
      worktree, at the base, where it must fail, and at the head, where it must pass, and records
-     both in its summary. Exempt: documentation only, a refactor, and a feature with no bug.
+     both in its summary. Exempt: documentation only, a refactor, and a feature with no bug. A
+     security fix keeps this evidence in its private advisory, and nothing public says so
+     ([the rule](docs/release-process.md#2-build-the-release-branch)).
    - Where DuckDB or a warehouse defines the right answer → the conformance and integration
      suites test against the real engine.
 8. **Main thread and the load path.**

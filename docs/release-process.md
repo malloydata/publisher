@@ -202,14 +202,20 @@ plan, as a PR row.
 version may replace ([how](development.md#upgrading-malloy)).
 
 - **Every week the newest Malloy is tried** against the full tests and two checks. _Output:_ it compiles the same files
-  to the same model. _Compatibility:_ a model saved by the last release gives the same SQL and access decisions as a
+  to the same model. _Reuse:_ a model saved by the last release gives the same SQL and access decisions as a
   fresh compile; this check starts with the first release that saves compiled models. A pass opens a pull request, a
   failure an issue with the reason. Until a scheduled job does this, the release's agent does it by hand.
-- **The same output** merges when ready and ships with the next release. **Changed output, or a break for users,** goes
-  into the next minor. Once compiled models are saved, their format number also goes up, once for that minor.
+- **Until a release saves compiled models,** an update with the same output merges when ready and ships with the next
+  release. Changed output, or a break for users, goes into the next minor.
+- **From then on (proposed, not agreed yet),** an update raises the saved models' format number, once per minor. Every
+  version then compiles again once, so the update goes into the next minor. It keeps the number, and ships with the next release,
+  only when both checks pass, nothing breaks for users, its author has read Malloy's change list, and the reviewer
+  confirms that old saved models are safe to use.
 - **Every minor starts on the newest Malloy,** as its plan's first row, and never updates it after the scope closes.
-- **Never more than a month behind** without an issue saying why. An urgent Malloy fix for wrong data or an access hole
-  follows the [patch rules](#4-patch-releases) instead.
+  An update that also moves DuckDB is an engine upgrade: it is that minor's one big theme.
+- **Never more than a month behind,** counted from the release date of the oldest Malloy version not yet taken,
+  without an issue saying why. An urgent Malloy fix for wrong data or an access hole
+  follows the [patch rules](#4-patch-releases) instead, and raises the number unless it meets the same conditions.
 
 ### The brief and the simplification review
 
@@ -442,12 +448,19 @@ again in its scratch worktree, failing at the base and passing at the head, and 
 summary at that head ([REVIEW.md](../REVIEW.md), item 7). Documentation-only changes, refactors and
 features with no bug are exempt.
 
+**A public pull request for a security fix stays neutral**
+([decision of 2026-12-25](process-decisions/accepted/2026-12-25-a-public-security-fix-stays-neutral.md)). It says what
+changes, but not that it is a security fix or how the problem could be used, and neither do its commits, changeset
+and comments. The failing test and its results go in the private advisory instead, where the reviewers read them. They
+become public only if the maintainer publishes the advisory after the release. The code itself is public, so such a fix merges
+shortly before its release.
+
 **A fault found during a release and not fixed in it** gets a GitHub issue the same day, before the work moves on
 ([decision of 2026-12-25](process-decisions/accepted/2026-12-25-a-fault-not-fixed-in-a-release-is-recorded.md)). It has the versions affected, what a user sees, a workaround if
 there is one, labels from [the scheme](#issues-labels-and-states), and the milestone of the release that will fix it.
 A fault that can give wrong data is also listed under "Known problems" in the release's upgrade guide. A security
 fault, one that gives wrong data included, goes only into a private draft security advisory
-([SECURITY.md](../SECURITY.md)). Until its fix is released, no issue, upgrade guide, pull request, plan or ledger describes it.
+([SECURITY.md](../SECURITY.md)). Until the maintainer publishes it, no issue, upgrade guide, pull request, plan or ledger describes the fault.
 The request for the landing approval lists them all, the security ones privately, and a release is not published
 while one has no record.
 
@@ -576,7 +589,7 @@ enforces or keeps secret get three other controls:
   [`scripts/release/security-paths.mjs`](../scripts/release/security-paths.mjs) needs a fresh
   agent's security review ([its brief](../.claude/skills/security-review/SKILL.md)), posted as a
   comment with `<!-- security-review: pass @<full head sha> -->` naming the head. `merge-when-green.mjs`
-  refuses the PR without it. The list, confirmed by the maintainer on 2026-12-20, covers access
+  refuses the PR without it. The list covers access
   control (the gates, the SQL sites and what discovery shows), givens taken from requests,
   redaction, secrets and connection credentials, path traversal and the sandbox, the report write,
   CI and the release scripts that merge, mark or publish, the image, migrations, and the listener
@@ -584,10 +597,7 @@ enforces or keeps secret get three other controls:
   `branch-watch.mjs`, the ledger, REVIEW.md, the `pr-review` and `release-run` briefs and this
   document. Gate files from PRs not merged yet are in `PENDING_SECURITY_PATHS`, which count already
   and move to the main list when they land. Additions follow the 24-hour default rule
-  ([Decisions](#decisions)). It is one
-  list, read by the merge guard, the review tier, the standing reviews and the surface report, and
-  a drift spec fails an entry that names nothing in the tree, so a rename fails CI rather than
-  silently dropping coverage.
+  ([Decisions](#decisions)).
 - **The release review reads them first.** The surface report opens with every security-path
   change, PR by PR (section 3).
 
@@ -608,8 +618,7 @@ describes, never on a release branch.
 | Release  | The release gates on the branch's tip, reused on `main` for the landing | At release                                                                  | the gates' own run                                   |
 
 `build.yml`, `app-playwright.yml` and the scans run nothing for a PR into `release/**`, and run on
-every push to `release/**`, coalesced: every merge is covered by a run, and a running run is never
-cancelled by a newer push (cancelling a superseded run is for PRs and `main` only). Only the `Release`
+every push to `release/**`, coalesced: every merge is covered by a run. Only the `Release`
 title check (and a labelled platform run) still runs on such a PR, and nothing waits on it. The
 path-filtered suites (`connection-integration-tests.yml`, `main-thread-regression.yml`,
 `store-migrations.yml`, `skills-npm.yml`) run on the branch's push instead, on the same paths and
@@ -620,11 +629,10 @@ carries the failed check onto those merges until the suite reports again (`stick
 release branch's pushes (`PATH_FILTERED_WORKFLOWS`: these four, `upgrade-test.yml` and
 `image-scan.yml`, which take `paths-ignore`, and `cross-platform-nightly.yml`, whose suite runs only on
 a merge `scripts/ci/cross-platform-rules.json` matches); `release-branch-ci.spec.ts` fails when a path-filtered one is left
-out. It reads each suite's runs on its own, page by page. A re-run in progress of a red run keeps the
+out. A re-run in progress of a red run keeps the
 red; a re-run of a green or cancelled run is no verdict until it finishes. It reaches 100 merges back
 for a red one. A verdict out of reach, a red commit past that, or a re-run going reads as pending with
-`held`: merges wait, a `branch-fix` PR included (telling whether one fixes the held suite is not
-worth the machinery). The watcher prints each held suite, the commit it waits on and the command
+`held`: merges wait, a `branch-fix` PR included. The watcher prints each held suite, the commit it waits on and the command
 that clears it (`gh workflow run <file> --ref <branch>`), and after 60 minutes held it opens an issue
 for the branch with those lines, commenting when they change. `warehouse-conformance.yml` runs on neither, and no
 automatic run covers a release branch until the release gates take it (#2952). `cross-platform-nightly.yml` runs on a
@@ -648,9 +656,6 @@ Every other red run, a scheduled workflow's or `build`'s on a push to `main`, op
 issue for its workflow, titled `CI: <workflow file> is red on main` and labelled `ci:red-run` and
 `triage`, so the triage agent owns it. The workflow's next green run closes it. Three startup failures in a row on one event open an
 issue too ([CONTEXT.md](../.github/workflows/CONTEXT.md)).
-[`red-run-issue.yml`](../.github/workflows/red-run-issue.yml) runs
-`scripts/ci/red-run-issue.mjs` on each completed run, and its spec fails when a scheduled workflow
-is not watched.
 
 ### The branch watcher
 
@@ -1019,8 +1024,7 @@ release-branch landing, and the merge queue's method is squash.
 A release is done when it is healthy in every downstream deployment, not when it is tagged. The
 downstream consumer takes it in one bump PR and moves it through its own stages, each with a
 validation, a watch window, a promoter and a rollback trigger. Its steps and signals are rows in the
-plan and the ledger. The stages, signals and runnable queries live in the consumer's runbook (for
-Credible, in the Credible service repository), not here.
+plan and the ledger. The stages, signals and runnable queries live in the consumer's runbook, not here.
 
 A Publisher release does not move a downstream consumer. Each consumer pins its version and may hold
 at the previous release until its own prerequisites are met.
@@ -1034,12 +1038,10 @@ build has served and rebuilt what the last release built, the gate stops it and 
 release again on the same server root and data: the store after the new build's migrations, run
 records, manifests and stored tables. That release must reach `serving` with no load errors, read
 the package and every run record, and answer every probe with an answer it could have given,
-never an error. A failure fails the gate, and its description says so (`failure from 0.28.3;
-downgrade FAILED`). The plan declares its floor on a line of its own in part 9, `Rollback floor:
-vX.Y.Z` (`**0.28.x**` reads as 0.28.0). On a `release/<x.y>` branch, where the gate also runs on
+never an error. A failure fails the gate, and its description says so. The plan declares its floor on a line of its own in part 9, `Rollback floor:
+vX.Y.Z`. On a `release/<x.y>` branch, where the gate also runs on
 each push, it reads every plan between the last release and `x.y.0`. When the highest of their
-floors is above the last release, the downgrade is skipped, and the gate's description and job summary say which plan declared it
-(`downgrade skipped: rollback floor v0.29.0 declared in docs/plans/0.30.0-plan.md`). On `main`
+floors is above the last release, the downgrade is skipped, and the gate's description and job summary say which plan declared it. On `main`
 no floor applies and the downgrade always runs: `main` ships patches of the line npm's `latest` is
 on until the minor lands, and a patch must stay readable by the release before it.
 
@@ -1054,13 +1056,8 @@ re-approval, a broken or bypassed check, a rule exception, or a step that had to
 agent lists what cost time, from the ledger and the release's PRs, and brings each proposed change
 to the maintainer as one decision with a recommendation. An accepted change lands in this document,
 the agent rules or the tooling the same day; a declined one is recorded with its reason, so it is
-not proposed again without new evidence. Both are recorded with the evidence that would reopen
-each, beside the log of exceptions to this process, as described in
-[process-decisions.md](process-decisions.md). Each entry is a new file under
-`docs/process-decisions/<log>/`, so PRs that record decisions in parallel do not conflict
-([adding an entry](process-decisions.md#adding-an-entry)). No table is generated or committed from
-them: `node scripts/release/process-decisions.mjs` prints the logs on demand, and its `--check`
-validates every entry on every pull request. Agents also propose a fix between releases when an
+not proposed again without new evidence. Both are recorded in
+[the decision log](process-decisions.md#adding-an-entry), with the evidence that would reopen each. Agents also propose a fix between releases when an
 incident costs a release time, rather than waiting for the review.
 
 ### Review cases
