@@ -16,7 +16,7 @@ import type {
    ExtractColumnRef,
    ExtractDescribeColumn,
 } from "../model/ir/extract_query_shape";
-import { namesFile } from "./duckdb_describe";
+import { namesFile } from "../duckdb/duckdb_file_names";
 import type { ExtractTarget } from "./extract_findings";
 
 /**

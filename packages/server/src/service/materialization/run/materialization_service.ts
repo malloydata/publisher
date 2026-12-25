@@ -128,6 +128,7 @@ import {
    type IncrementalRunContext,
 } from "./incremental_build";
 import { boundParentReads, incrementalEntriesOf } from "./incremental_upstream";
+import { typesOfEntry } from "./live_upstream_types";
 import {
    INLINE_UNIQUENESS_KEY,
    uncontestedAutoRun,
@@ -136,6 +137,8 @@ import {
    withoutUniquenessPasses,
 } from "./inline_uniqueness";
 import { InstructedBuild, tableSiteContext } from "./instructed_build";
+import { mintPastStamps } from "./stamped_generations";
+import { statementRunOptions } from "./build_query_tag";
 import {
    ManifestCommitter,
    rebindsOwnVersionAfter,
@@ -404,7 +407,7 @@ async function storedReadFor(
          const entry = built.entries[id];
          const dataAsOf = anchors[id]?.dataAsOf;
          // The build read: its generation; an entry written before stored
-         // generations (read through 0.28.x) is named by its builtAt.
+         // generations (read through 0.30.x) is named by its builtAt.
          // deprecation:stored-entry-without-generation
          const generation = isGeneration(entry?.generation)
             ? entry.generation
@@ -1765,6 +1768,8 @@ export class MaterializationService {
          const target = await this.loadRunPackage(run, state);
          state.target = target;
          const { environmentId, pkg, compiled } = target;
+         // Nothing is held here, so an input's first check may end first.
+         await pkg.firstInputCheck?.(signal);
 
          // Assembled BEFORE the instructions because skip-if-unchanged consults
          // it: an incremental source is exempt from the carry-forward below.
@@ -1785,6 +1790,7 @@ export class MaterializationService {
             },
          );
          if (incremental) {
+            incremental.upstreamTypes = upstreamTypesOf(compiled, pkg);
             withBoundTables(incremental, pkg, {
                echoed: opts.ledger !== undefined,
                orchestrated,
@@ -2320,6 +2326,13 @@ export class MaterializationService {
                   },
                }),
          });
+         // Last, so a table moved back to the build has its stamp read too.
+         await mintPastStamps(
+            instructions,
+            compiled,
+            resumedGenerations,
+            (at) => statementRunOptions(environment, at, runQueryContext(run)),
+         );
       }
       const stood = skipsThatStood(skipped, carried, run);
       return {
@@ -2568,6 +2581,12 @@ export class MaterializationService {
                     target.pkg.extractPackageFilesChanged!(planned),
               }
             : {}),
+         ...(target.pkg.extractBuildRefusal
+            ? {
+                 refusedInput: (planned) =>
+                    target.pkg.extractBuildRefusal!(planned),
+              }
+            : {}),
          ...(target.pkg.describeExtractOrigin
             ? { describeOrigin: target.pkg.describeExtractOrigin }
             : {}),
@@ -2716,6 +2735,9 @@ export class MaterializationService {
       );
       return await this.collaborators.executeInstructedBuild({
          refusedAtPlan,
+         ...(pkg.buildRefusal
+            ? { buildRefusal: (...of) => pkg.buildRefusal!(...of) }
+            : {}),
          compiled,
          environment: withPackageScope(environment, pkg),
          instructions,
@@ -3813,6 +3835,33 @@ function withBoundTables(
          incremental.boundEntries.values(),
       );
    }
+}
+
+/**
+ * The upstream types the run's incremental refreshes compare and record
+ * ({@link IncrementalRunContext.upstreamTypes}); undefined for a package
+ * that reads none.
+ */
+function upstreamTypesOf(
+   compiled: Pick<RunPlan, "addressReads">,
+   pkg: Pick<MaterializationPackage, "readLiveUpstreamTypes">,
+): IncrementalRunContext["upstreamTypes"] {
+   if (!pkg.readLiveUpstreamTypes) return undefined;
+   const plannedOf = (sourceID: string) => {
+      const planned = compiled.addressReads?.[sourceID];
+      // A planned table with an address has them: the address folds them.
+      if (!planned) {
+         throw new Error(
+            `What the build of ${sourceID} reads was not recorded`,
+         );
+      }
+      return planned;
+   };
+   return {
+      live: async (sourceID) => pkg.readLiveUpstreamTypes!(plannedOf(sourceID)),
+      ofEntry: (sourceID, schemas) =>
+         typesOfEntry(plannedOf(sourceID), schemas),
+   };
 }
 
 /**

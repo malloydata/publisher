@@ -189,7 +189,8 @@ the package and comes back 424 with the compile errors when it does not compile,
 when a load check refuses it (a field whose class is outside a source's `#(carries)`). Any other
 non-2xx is a failed check too, and its `message` says what went wrong: a 404 for a package
 name this server does not serve, a 503 for a package it could not load at all. This lists
-what the server has loaded:
+what the server serves, a package that did not load included (`lastCompile.result` is `failed`, or it has
+`lastReadFailure` and no `lastCompile`):
 
 ```bash
 curl -s http://localhost:{{port}}/api/v0/environments/{{envName}}/packages

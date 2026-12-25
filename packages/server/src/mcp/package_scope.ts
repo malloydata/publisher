@@ -159,7 +159,7 @@ const DESCRIPTION_NOTES: Record<string, string> = {
    names: `${ON}, environmentName and packageName left out mean that package, and a call naming another is refused.`,
    scopes: `${ON}, scopes left out mean that package, and scopes naming another are refused.`,
    get_context: `${ON}, a call with no scopes answers for that package, and scopes or environment naming another package are refused.`,
-   list_packages: `${ON}, it lists only that package, with \`loading: true\` while it loads for the first time.`,
+   list_packages: `${ON}, it lists only that package. Before its first load ends the list can be empty; get_status says whether it is loading.`,
    get_status: `${ON}, it reports only that package and its environment, and names the package in the environment's \`loading\` while it loads for the first time.`,
 };
 

@@ -12,6 +12,11 @@ export interface SyncRecord {
    package: string;
    settings: Record<string, unknown>;
    secrets: Record<string, string>;
+   /**
+    * The stored secret could not be decrypted with the keys set, so
+    * `secrets` is empty: kept as stored by a write that sends none.
+    */
+   secretsUnreadable?: true;
    createdAt: Date;
    updatedAt: Date;
    /** Each write that changes the row adds 1; a sync is keyed by name, so no write names it. */

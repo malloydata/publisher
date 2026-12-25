@@ -3,7 +3,8 @@
 
 /**
  * The binding check (docs/inputs.md, §4): each input a version reads, held
- * to its contract after the version compiles, in the package-load worker.
+ * to its contract. `package/load/run_binding_check.ts` reads and runs it, in
+ * the background after a version loads.
  *
  * - An **inferred** contract is compared with the bound table's live schema
  *   column by column: Malloy type, number kind and native type, so
@@ -20,7 +21,8 @@
  *
  * **Enforce and observe.** Under `enforce` (the `refuseOnDrift` setting,
  * on by default), an error finding binds its input to the refusal provider
- * (refusal.ts). Under `observe` findings are only reported.
+ * (refusal.ts). Under `observe` findings are only reported. A version
+ * compiles from its contract under either.
  */
 
 import { settings } from "../../settings";
@@ -31,6 +33,7 @@ import type {
    InputContract,
    VersionContract,
 } from "./contract";
+import type { InputKind } from "../model/ir/column_reads";
 // The leaf modules, not the barrel: the barrel imports this module's callers.
 import { spelledType } from "../materialization/domain/column_contract";
 import { losslessWidening } from "../materialization/domain/lossless_widening";
@@ -44,7 +47,20 @@ import {
    namesOf,
 } from "../materialization/domain/column_diff";
 import { contractColumnOf, nativeTypeOf } from "./contract";
-import { isPostgresSchemaUnread, isTableAbsent } from "../../relation_errors";
+import {
+   alignDuckdbTypes,
+   duckdb1TypeName,
+   ranDuckdb1,
+} from "./duckdb_contract_types";
+import {
+   fewerColumnsNote,
+   unnamedColumnNote,
+} from "../duckdb/duckdb_star_pattern";
+import {
+   isDuckDBSqlRefused,
+   isPostgresSchemaUnread,
+   isTableAbsent,
+} from "../../relation_errors";
 import { assertTestSeam } from "../../test_seam";
 import { canonicalJson, sha256Hex, short } from "../address/digest";
 
@@ -84,6 +100,33 @@ export type LoadFinding = components["schemas"]["LoadFinding"];
 
 /** A finding as the worker drafts it; the main thread gives it its `id` and time. */
 export type FindingDraft = Omit<LoadFinding, "id" | "detectedAt" | "phase">;
+
+/**
+ * One input a version reads, as its compile bound it: what the binding check
+ * needs of the models, so it compiles none of them. Plain data, from the load
+ * worker.
+ */
+export interface CheckRead {
+   connectionName: string;
+   handle: string;
+   kind: InputKind;
+   /** An `.sql()` source's SELECT, as compiled. */
+   selectStr?: string;
+   /** The table path the handle is bound to; absent when it is not one. */
+   path?: string;
+   /** The path the compile asked for, when `path` answered it (a DuckLake table under its catalog). */
+   asked?: string;
+   /** A `virtual()` handle's connection's dialect, when it could be opened: its declared schema names none. */
+   dialect?: string;
+   /** The table is an extract's target: its binder answers for it. */
+   extractTarget?: true;
+   /** The sources that read it, sorted. */
+   sources: string[];
+   /** For a table, the sources with a plain read of it (see `InputRead.plainSources`). */
+   plainSources?: string[];
+   /** See `InputRead.typeConflicts`. */
+   typeConflicts?: string[];
+}
 
 /** What the check read of one input's bound relation. */
 export interface LiveRelation {
@@ -131,52 +174,12 @@ export function nativeChange(
    from: string,
    to: string,
 ): "same" | "widened" | "changed" {
-   from = withNullAsInteger(from);
-   to = withNullAsInteger(to);
+   from = duckdb1TypeName(from);
+   to = duckdb1TypeName(to);
    if (spelledType(from, undefined) === spelledType(to, undefined)) {
       return "same";
    }
    return losslessWidening(from, to) ? "widened" : "changed";
-}
-
-/**
- * `t` with DuckDB 2.0's spelling of an untyped `NULL` column, `"NULL"`
- * (alone, in an array or a struct), read as the `INTEGER` DuckDB 1.x
- * reported for it, as an extract's describe reads it (`NARROWED_TYPES`), so
- * a contract captured on one release holds on the other.
- */
-export function withNullAsInteger(t: string): string {
-   const bare = t.trim();
-   if (bare === "NULL" || bare === '"NULL"') return "INTEGER";
-   // Only where a type stands: before the end, `)`, `,` or `[`; never inside
-   // a quoted enum label, nor a member named "NULL", which a type follows.
-   return t.replace(/'(?:[^']|'')*'|"NULL"(?=\s*(?:$|[),[]))/g, (m) =>
-      m.startsWith("'") ? m : "INTEGER",
-   );
-}
-
-/**
- * `column` as a contract column of DuckDB 1.x's reading: an untyped `NULL`
- * column DuckDB 2.0 reports as `sql native` `"NULL"` is an `integer` number,
- * as 1.x reported it (see {@link withNullAsInteger}).
- */
-export function withNullColumnAsInteger(
-   column: ContractColumn,
-): ContractColumn {
-   if (
-      column.type === "sql native" &&
-      column.nativeType !== undefined &&
-      /NULL/.test(column.nativeType) &&
-      withNullAsInteger(column.nativeType) === "INTEGER"
-   ) {
-      return {
-         name: column.name,
-         type: "number",
-         numberKind: "integer",
-         nativeType: "INTEGER",
-      };
-   }
-   return column;
 }
 
 function fieldsOf(schema: unknown): { name?: unknown }[] {
@@ -189,6 +192,66 @@ function capturedField(input: InputContract, name: string): unknown {
    return columnNamed(fieldsOf(input.schema), name, (f) =>
       typeof f.name === "string" ? f.name : undefined,
    );
+}
+
+/**
+ * What an extract's target holds, `schema`, read as `input` predicted it.
+ * A contract captured before the first build holds columns predicted from the
+ * extract query's Malloy types, which say neither a number's kind nor whether
+ * a timestamp keeps its zone as the copy stores it (a Trino `integer` is
+ * predicted `BIGINT` and copied as `INTEGER`): those differences are the
+ * prediction's, at any depth, never the target's change.
+ */
+export function targetAsPredicted(
+   input: InputContract,
+   schema: unknown,
+): unknown {
+   type Field = {
+      name?: unknown;
+      type?: unknown;
+      numberType?: unknown;
+      fields?: unknown;
+      elementTypeDef?: unknown;
+   };
+   const align = (want: Field | undefined, got: Field): Field => {
+      if (!want || typeFamily(want.type) !== typeFamily(got.type)) return got;
+      const aligned: Field = { ...got, type: want.type };
+      if (got.type === "number") aligned.numberType = want.numberType;
+      if (Array.isArray(got.fields)) {
+         const members = fieldsOf(want) as Field[];
+         aligned.fields = (got.fields as Field[]).map((m) =>
+            align(
+               members.find((w) => w.name === m.name),
+               m,
+            ),
+         );
+      }
+      if (got.elementTypeDef !== undefined) {
+         aligned.elementTypeDef = align(
+            want.elementTypeDef as Field | undefined,
+            got.elementTypeDef as Field,
+         );
+      }
+      return aligned;
+   };
+   return {
+      ...(schema as object),
+      fields: (fieldsOf(schema) as Field[]).map((f) => {
+         const column = columnNamed(
+            input.columns,
+            String(f.name),
+            (c) => c.name,
+         );
+         return align(
+            column && {
+               ...(capturedField(input, column.name) as Field | undefined),
+               type: column.type,
+               numberType: column.numberKind,
+            },
+            f,
+         );
+      }),
+   };
 }
 
 /** The live schema field named `name`. */
@@ -280,8 +343,8 @@ function nativeRelation(
 ): "same" | "remapped" | "widened" | "changed" {
    const raw = nativeChange(from, to);
    if (raw === "same") return "same";
-   const a = releaseSpelling(withNullAsInteger(from), dialect);
-   const b = releaseSpelling(withNullAsInteger(to), dialect);
+   const a = releaseSpelling(duckdb1TypeName(from), dialect);
+   const b = releaseSpelling(duckdb1TypeName(to), dialect);
    if (a === b) return "remapped";
    if (raw === "widened") return "widened";
    return losslessWidening(a, b) ? "widened" : "changed";
@@ -332,19 +395,12 @@ function nestedShape(
          fields?: unknown;
          elementTypeDef?: unknown;
       };
-      // DuckDB 2.0's untyped `"NULL"` member is 1.x's integer.
-      const nullMember =
-         x?.type === "sql native" &&
-         typeof x.rawType === "string" &&
-         /NULL/.test(x.rawType) &&
-         withNullAsInteger(x.rawType) === "INTEGER";
       // As this release reads it: a member's raw type spelled one way on
       // its dialect, and, where a raw type says what the member is, Malloy's
       // reading of it (its type, `sql native` or one of its own, and its
       // number kind) left to that raw type. A member with a raw type on one
       // side only has no native type to compare, so it still differs.
-      const raw =
-         !nullMember && typeof x?.rawType === "string" ? x.rawType : undefined;
+      const raw = typeof x?.rawType === "string" ? x.rawType : undefined;
       if (asRead && raw !== undefined) {
          return {
             ...(top ? {} : { name: x?.name }),
@@ -353,7 +409,7 @@ function nestedShape(
             ...(asRead.exact
                ? {}
                : { type: typeFamily(x?.type), numberType: x?.numberType }),
-            rawType: releaseSpelling(withNullAsInteger(raw), asRead.dialect),
+            rawType: releaseSpelling(raw, asRead.dialect),
             ...(x?.type === "array"
                ? { element: shape(x.elementTypeDef) }
                : {}),
@@ -364,9 +420,9 @@ function nestedShape(
       }
       return {
          ...(top ? {} : { name: x?.name }),
-         type: nullMember ? "number" : x?.type,
-         numberType: nullMember ? "integer" : x?.numberType,
-         rawType: nullMember ? undefined : x?.rawType,
+         type: x?.type,
+         numberType: x?.numberType,
+         rawType: x?.rawType,
          ...(x?.type === "array" ? { element: shape(x.elementTypeDef) } : {}),
          // An array of records keeps its members on its own `fields`.
          ...(Array.isArray(x?.fields)
@@ -387,11 +443,17 @@ function postgresUnreadNote(error: string | undefined): string {
       : "";
 }
 
+/** A `.sql()` input's read, and whether its SQL is known to have run on DuckDB 1.x alone. */
+export interface SqlRead {
+   ranDuckdb1: boolean;
+}
+
 /**
  * The code of a failed read of a bound relation that says something of the
  * relation itself: `load-table-missing` when the database says that one
- * table is not there ({@link isTableAbsent}). Undefined for any other
- * failure: unreachable, timed out, rate-limited, resuming, a permission
+ * table is not there ({@link isTableAbsent}), and `load-sql-refused` when
+ * DuckDB says the SQL of a `.sql()` input is itself wrong
+ * ({@link isDuckDBSqlRefused}). Undefined for any other failure: unreachable, timed out, rate-limited, resuming, a permission
  * denied or "not authorized" at any level, a schema, dataset, database or
  * catalog missing, a credential, extension or download failure, or a
  * message this does not know. Such a read says nothing of the table, so it
@@ -399,9 +461,30 @@ function postgresUnreadNote(error: string | undefined): string {
  */
 export function affirmativeUnreadCode(
    error: string | undefined,
-): "load-table-missing" | undefined {
+   sql?: SqlRead,
+): "load-table-missing" | "load-sql-refused" | undefined {
    if (!error) return undefined;
+   if (sql && isDuckDBSqlRefused(error, sql.ranDuckdb1)) {
+      return "load-sql-refused";
+   }
    return isTableAbsent(error) ? "load-table-missing" : undefined;
+}
+
+/** What `load-type-field-missing` adds for DuckDB SQL that may itself have dropped `missing`. */
+function missingWhy(
+   input: InputContract,
+   missing: readonly string[],
+   capturedBy: ContractRelease | undefined,
+): string | undefined {
+   const { dialect } = (input.schema ?? {}) as { dialect?: unknown };
+   if (dialect !== "duckdb" || input.selectStr === undefined) return undefined;
+   const unnamed = ranDuckdb1(capturedBy)
+      ? missing.map(unnamedColumnNote).find(Boolean)
+      : undefined;
+   const notes = [fewerColumnsNote(input.selectStr), unnamed].filter(Boolean);
+   return notes.length
+      ? [findingWording("load-type-field-missing", "").why, ...notes].join(" ")
+      : undefined;
 }
 
 /** A draft per `sources` reading the input, one per code. */
@@ -425,11 +508,13 @@ function drafts(
          cause:
             code === "load-type-field-remapped"
                ? "contract"
-               : code.startsWith("load-type") ||
-                   code === "load-table-missing" ||
-                   code === "load-input-columns-added"
-                 ? "origin"
-                 : "connection",
+               : code === "load-sql-refused"
+                 ? "model_text"
+                 : code.startsWith("load-type") ||
+                     code === "load-table-missing" ||
+                     code === "load-input-columns-added"
+                   ? "origin"
+                   : "connection",
          code,
          severity,
          message: words.message,
@@ -466,7 +551,11 @@ export function checkInferred(
    capturedBy?: ContractRelease,
 ): FindingDraft[] {
    if (live.schema === undefined) {
-      const code = affirmativeUnreadCode(live.error);
+      const code = affirmativeUnreadCode(
+         live.error,
+         // `unreadForNow` left only what it knows to be lasting.
+         input.kind === "sql" ? { ranDuckdb1: true } : undefined,
+      );
       // A failure that says nothing of the table is unknown, never a refusal.
       if (!code) {
          return checkIncomplete(input, ["structure"], sources, live.error);
@@ -476,6 +565,8 @@ export function checkInferred(
          why: `${findingWording(code, sources[0] ?? "").why}${postgresUnreadNote(live.error)} The read failed: ${redactSecrets(live.error ?? "no schema")}`,
       });
    }
+   // DuckDB 2.0 names some types otherwise than 1.x did.
+   ({ input, live } = alignDuckdbTypes(input, live, capturedBy));
    const liveColumns: ContractColumn[] = [];
    // Each live column's native type as read, compared as text only: one a
    // contract could not hold (not a type name, or too long) is dropped from
@@ -491,7 +582,7 @@ export function checkInferred(
          said,
       );
       if (!column) continue;
-      liveColumns.push(withNullColumnAsInteger(column));
+      liveColumns.push(column);
       const field = f as { type?: unknown; rawType?: unknown };
       const raw =
          said ??
@@ -505,7 +596,7 @@ export function checkInferred(
    // A live column another contract column names exactly is that column's,
    // never a case-folded stand-in for this one ("unmatched").
    const diff = diffColumns(
-      input.columns.map(withNullColumnAsInteger),
+      input.columns,
       liveColumns,
       (want, got): "changed" | "widened" | "remapped" | undefined => {
          const gotNative = liveNative.get(got.name) ?? got.nativeType;
@@ -595,6 +686,7 @@ export function checkInferred(
       ...(missing.length
          ? drafts(input, sources, "load-type-field-missing", "error", {
               columns: missing,
+              why: missingWhy(input, missing, capturedBy),
            })
          : []),
       ...(mismatched.length

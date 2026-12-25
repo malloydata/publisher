@@ -7,7 +7,9 @@ import {
    DuckDBInstanceUnrecoverableError,
    QueryTimeoutError,
    ServiceUnavailableError,
+   SourceRefusedError,
 } from "../../errors";
+import type { LoadFinding } from "../../service/inputs/binding_check";
 import { createCatalogTables } from "../../storage/duckdb/schema";
 import {
    compileFcjFixture,
@@ -214,6 +216,32 @@ describe("value index build", () => {
          },
       ]);
       expect(index.size).toBe(0);
+   });
+});
+
+describe("value index build over a refused source", () => {
+   const refusedWith = async (code: string) =>
+      (
+         await buildValueIndex({
+            catalog: fixture.catalog,
+            parts: noParts,
+            cap: 100,
+            read: read(async (req) => {
+               throw new SourceRefusedError(req.source, {
+                  code,
+                  why: "",
+               } as LoadFinding);
+            }),
+         })
+      ).report;
+
+   it("reads again a source whose input is not checked yet, and not one its check refused", async () => {
+      const held = await refusedWith("load-check-incomplete");
+      expect(held.skipped).toEqual([]);
+      expect(held.failed.map((f) => f.dimension)).toEqual([CITY, ARRIVES]);
+      const refused = await refusedWith("load-type-field-mismatch");
+      expect(refused.failed).toEqual([]);
+      expect(refused.skipped.map((f) => f.dimension)).toEqual([CITY, ARRIVES]);
    });
 });
 

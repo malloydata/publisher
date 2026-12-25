@@ -550,6 +550,19 @@ jobs:
         run: |
           echo "→ npm link"
           npm link
+      # `npm link` above runs in the workspace, whose resolutions and patches an npm install does not get.
+      # So install the package as a user does: a second @duckdb/node-api there is an older DuckDB client on
+      # the server's engine, which breaks a connection at its first cut-short query.
+      - name: The packed server installs one DuckDB (npx only)
+        if: matrix.runtime == 'npx'
+        run: |
+          node scripts/release/pack-npm.mjs --out "$RUNNER_TEMP/packed" packages/server
+          mkdir "$RUNNER_TEMP/installed" && cd "$RUNNER_TEMP/installed"
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund --loglevel=error "$RUNNER_TEMP"/packed/*.tgz
+          found=$(find node_modules -path '*/@duckdb/node-api/package.json')
+          echo "$found"
+          [ "$(wc -l <<<"$found")" -eq 1 ] || { echo "::error::expected one @duckdb/node-api"; exit 1; }
       - name: Start server via ${{ matrix.runtime }}
         working-directory: packages/server
         run: |
@@ -612,7 +625,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if command -v duckdb >/dev/null; then
-            echo "duckdb is already on PATH"
+            echo "duckdb is already on PATH: $(duckdb --version)"
             exit 0
           fi
           version=$(node scripts/duckdb-version.js)
@@ -621,17 +634,28 @@ jobs:
             aarch64|arm64) arch=arm64 ;;
             *) echo "no DuckDB CLI build for $(uname -m)"; exit 1 ;;
           esac
-          asset="duckdb_cli-linux-${arch}.gz"
+          # DuckDB 2.0's asset name; 1.x published duckdb_cli-linux-<arch>.gz, a bare gzip.
+          asset="duckdb-cli-linux-${arch}.tar.gz"
           digest=$(gh api "repos/duckdb/duckdb/releases/tags/v${version}" \
-            --jq ".assets[] | select(.name == \"${asset}\") | .digest")
-          curl -fsSL -o "$RUNNER_TEMP/duckdb.gz" \
+            --jq ".assets[] | select(.name == \"${asset}\") | .digest // empty")
+          if [ -z "$digest" ]; then
+            echo "::error::DuckDB v${version} has no asset ${asset} with a digest"
+            exit 1
+          fi
+          curl -fsSL -o "$RUNNER_TEMP/duckdb.tar.gz" \
             "https://github.com/duckdb/duckdb/releases/download/v${version}/${asset}"
-          echo "${digest#sha256:}  $RUNNER_TEMP/duckdb.gz" | sha256sum -c -
+          echo "${digest#sha256:}  $RUNNER_TEMP/duckdb.tar.gz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/duckdb-cli"
-          gunzip -c "$RUNNER_TEMP/duckdb.gz" > "$RUNNER_TEMP/duckdb-cli/duckdb"
-          chmod +x "$RUNNER_TEMP/duckdb-cli/duckdb"
-          echo "$RUNNER_TEMP/duckdb-cli" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/duckdb-cli/duckdb" --version
+          tar -xzf "$RUNNER_TEMP/duckdb.tar.gz" -C "$RUNNER_TEMP/duckdb-cli"
+          # The binary may stand at the archive's root or in a directory of it.
+          cli=$(find "$RUNNER_TEMP/duckdb-cli" -type f -name duckdb | head -n 1)
+          if [ -z "$cli" ]; then
+            echo "::error::${asset} holds no duckdb binary"
+            exit 1
+          fi
+          chmod +x "$cli"
+          "$cli" --version
+          dirname "$cli" >> "$GITHUB_PATH"
       # The eval loop's history model, checked through Malloy: the tests build
       # the history package over a record the real writers made, serve it
       # with this job's built server and compare rows. The skills Python job
@@ -852,10 +876,12 @@ jobs:
             || { echo "✗ DuckDB CLI version != baked version"; exit 1; }
 
           # 2. Each core extension must LOAD with no network (--network none).
-          #    INSTALL is a no-op when already baked; LOAD proves it's usable.
+          #    LOAD only: DuckDB 2.0 refuses a plain INSTALL over an extension
+          #    baked from the CI mirror ("the origin is different"), which the
+          #    server's installAndLoadExtension tolerates before its LOAD.
           for ext in httpfs aws azure postgres ducklake excel; do
             docker run --rm --network none --entrypoint duckdb \
-              malloy-publisher:smoke-test -c "INSTALL $ext; LOAD $ext;" \
+              malloy-publisher:smoke-test -c "LOAD $ext;" \
               || { echo "✗ core extension '$ext' failed to load offline"; exit 1; }
             echo "✓ $ext loads offline"
           done

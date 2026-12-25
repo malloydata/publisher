@@ -13,7 +13,10 @@ import * as fs from "fs";
 import * as path from "path";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import type { ResourceRepository } from "../../storage/DatabaseInterface";
+import { VersionFilesMissingError } from "../../errors";
+import { failFlushOf } from "../../test_helpers/flushes";
 import { heldLocks } from "../locks";
+import { withPackageLoadDeadline } from "../sessions/package_load_deadline";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import {
    disposeTempStorage,
@@ -39,6 +42,8 @@ let store: VersionStore;
 let duringFetch: (() => Promise<void>) | undefined;
 /** The locks the fetch's context held when it ran. */
 let heldDuringFetch: string[] | undefined;
+/** How many fetches of a version's folder ran. */
+let fetches = 0;
 
 const slots = standaloneVersionSlots();
 
@@ -50,6 +55,7 @@ function host(): VersionHost<Loaded> {
       releaseVersion: () => {},
       bindVersionManifest: async () => {},
       downloaderFor: (_packageName, location) => async (stagingPath) => {
+         fetches++;
          heldDuringFetch = heldLocks();
          const during = duringFetch;
          duringFetch = undefined;
@@ -144,6 +150,7 @@ beforeEach(async () => {
    store = new VersionStore(envPath);
    duringFetch = undefined;
    heldDuringFetch = undefined;
+   fetches = 0;
 });
 
 afterEach(async () => {
@@ -186,6 +193,52 @@ describe("a lazy load's restore of a missing folder", () => {
       await expect(load).rejects.toThrow("Package sales has no version 1.0.0");
       expect(await store.isPlaced(PKG, "1.0.0")).toBe(false);
       expect(staged()).toEqual([]);
+   });
+
+   it("waits before it fetches again when what it fetched could not be placed", async () => {
+      const svc = await withMissingFolder();
+      const flushes = failFlushOf(
+         (p) => path.basename(p) === "model.malloy",
+         "EIO",
+      );
+      try {
+         await expect(svc.getLoaded(PKG, "1.0.0")).rejects.toMatchObject({
+            code: "EIO",
+         });
+         await expect(svc.getLoaded(PKG, "1.0.0")).rejects.toBeInstanceOf(
+            VersionFilesMissingError,
+         );
+      } finally {
+         flushes.mockRestore();
+      }
+      expect(fetches).toBe(1);
+      expect(staged()).toEqual([]);
+   });
+
+   it("fetches again at once when the client left while it was placed", async () => {
+      const svc = await withMissingFolder();
+      const client = new AbortController();
+      const flushes = failFlushOf(() => {
+         client.abort(new Error("the client left"));
+         return false;
+      }, "EIO");
+      try {
+         await expect(
+            // A read's restore outlives the reader; this one runs in the
+            // caller's own load.
+            withPackageLoadDeadline(
+               PKG,
+               () => svc.reloadBeside(PKG, "1.0.0", () => {}),
+               { disconnect: client.signal },
+            ),
+         ).rejects.toThrow("the client left");
+      } finally {
+         flushes.mockRestore();
+      }
+      expect((await svc.getLoaded(PKG, "1.0.0"))?.loaded.versionId).toBe(
+         "1.0.0",
+      );
+      expect(fetches).toBe(2);
    });
 
    it("keeps a folder placed while it fetched, and discards its own fetch", async () => {

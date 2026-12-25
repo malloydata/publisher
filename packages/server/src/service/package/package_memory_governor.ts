@@ -56,9 +56,9 @@ export const SUSTAINED_PRESSURE_MS = 60_000;
 const DEFAULT_RSS_SAMPLER: RssSampler = () => process.memoryUsage.rss();
 
 /**
- * The JS heap in use, read under back-pressure and at a metrics scrape; see
- * {@link heapUsedBytes} for why it is not `v8.getHeapStatistics()`, nor
- * `heapUsed` under Bun.
+ * This thread's JS heap in use, read under back-pressure and at a metrics
+ * scrape; see {@link heapUsedBytes} for why it is not
+ * `v8.getHeapStatistics()`, nor `heapUsed` under Bun.
  */
 const DEFAULT_HEAP_USED_SAMPLER: RssSampler = heapUsedBytes;
 
@@ -72,6 +72,12 @@ export const STUCK_RSS_FALL_FRACTION = 0.05;
 interface MemoryGovernorProbes {
    /** The JS heap in use, in bytes. */
    heapUsedSampler?: RssSampler;
+   /**
+    * The JS heap the package-load workers held at their last reading, which
+    * the native-memory gauge leaves out as it does this thread's heap. The
+    * stuck rule does not read it: it judges this thread's heap alone.
+    */
+   loadWorkerHeapUsed?: () => number;
    /**
     * A monotonic clock in ms (`performance.now()`), for the stuck rule's
     * waits: a wall clock that steps would cut a wait short or stretch it.
@@ -162,6 +168,7 @@ export class PackageMemoryGovernor {
    private readonly config: MemoryGovernorConfig;
    private readonly rssSampler: RssSampler;
    private readonly heapUsedSampler: RssSampler;
+   private readonly loadWorkerHeapUsed: () => number;
    private readonly now: () => number;
    private inFlight: () => number;
    private starting: () => number;
@@ -250,7 +257,7 @@ export class PackageMemoryGovernor {
          ),
          gauge(
             "publisher_memory_native_bytes",
-            "Process RSS less the JS heap in use: memory held by native allocators (DuckDB and the runtime). Under Bun, Buffer and ArrayBuffer memory counts here too. Compare with publisher_heap_used_bytes to tell native from heap pressure.",
+            "Process RSS less the JS heap in use on every thread: memory held by native allocators (DuckDB and the runtime). Under Bun, a Buffer's memory counts here until a garbage collection has seen it, and in the heap after. A package-load worker that is compiling counts at its last reading, so this reads high by the difference during a load. The governor's own rule counts the workers' heaps as native: see publisher_memory_pressure_source.",
             (g) => g.nativeBytesNow(),
             "By",
          ),
@@ -264,7 +271,7 @@ export class PackageMemoryGovernor {
                "publisher_memory_pressure_source",
                {
                   description:
-                     "1 for what holds the memory while back-pressure is active, 0 for the other. Label: source ('native'|'heap'). Both 0 when back-pressure is off.",
+                     "1 for what holds the memory while back-pressure is active, 0 for the other. Label: source ('native'|'heap'). Both 0 when back-pressure is off. It is native when RSS less the main thread's heap (publisher_memory_native_bytes plus publisher_load_worker_heap_used_bytes) is more than the main thread's heap (publisher_heap_used_bytes less publisher_load_worker_heap_used_bytes).",
                },
             );
             instrument.addCallback((observation) => {
@@ -291,6 +298,7 @@ export class PackageMemoryGovernor {
       this.rssSampler = rssSampler ?? DEFAULT_RSS_SAMPLER;
       this.heapUsedSampler =
          probes.heapUsedSampler ?? DEFAULT_HEAP_USED_SAMPLER;
+      this.loadWorkerHeapUsed = probes.loadWorkerHeapUsed ?? (() => 0);
       this.now = probes.now ?? (() => performance.now());
       this.inFlight = probes.inFlight ?? (() => 0);
       this.starting = probes.starting ?? (() => 0);
@@ -616,10 +624,15 @@ export class PackageMemoryGovernor {
       return this.stuckSince !== null;
    }
 
-   /** RSS less the heap in use, sampled now (a metrics scrape). */
+   /** RSS less the heaps in use on every thread, sampled now (a metrics scrape). */
    private nativeBytesNow(): number {
       try {
-         return Math.max(0, this.rssSampler() - this.heapUsedSampler());
+         return Math.max(
+            0,
+            this.rssSampler() -
+               this.heapUsedSampler() -
+               this.loadWorkerHeapUsed(),
+         );
       } catch {
          return 0;
       }

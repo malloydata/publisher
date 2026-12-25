@@ -944,6 +944,7 @@ describe("a version's serving state", () => {
                   "archived",
                   "boundManifestDigest",
                   "boundManifestUri",
+                  "contentHash",
                   "latestVersion",
                   "loaded",
                   "manifestBindingStatus",
