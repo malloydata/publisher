@@ -729,6 +729,6 @@ These problems are in earlier releases too, except that we have not checked earl
   release built the copy, and the extract reads a stored query, or a stored source written as a query, that itself
   reads another stored source with an argument other than its default. The copy then holds the rows for the default
   argument. We found this by reading the code and have not seen it on a running server. Build the stored table, then
-  the extract. 0.30.0 fixed the same fault for stored tables
-  ([what to know](#a-stored-source-read-with-another-argument),
+  the extract. ([#3240](https://github.com/malloydata/publisher/issues/3240)) 0.30.0 fixed the same fault for
+  stored tables ([what to know](#a-stored-source-read-with-another-argument),
   [#3195](https://github.com/malloydata/publisher/issues/3195)).
