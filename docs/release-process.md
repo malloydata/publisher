@@ -175,22 +175,24 @@ the plan PR, or in a reviewed plan edit after kickoff.
 
 **A fixed date and a small scope** (from 0.31.0,
 [decision of 2026-12-25](process-decisions/accepted/2026-12-25-a-minor-keeps-its-date-and-closes-its-scope.md)).
-A minor holds its breaking changes, plus one big theme. An engine upgrade is a theme and gets its own release.
+A minor holds its breaking changes, plus one big theme, and small API additions while its scope is open. An engine
+upgrade is a theme and gets its own release.
 
 - **The plan sets a target date at the start.** A plan without one is not ready to start. When something is
-  late, it moves, not the date. Part 12 has the date and the conditions the release must meet. A plan carries
+  late, it moves to the next minor, not the date. That move needs no new yes: it is logged under Decisions and is in
+  the next status to the maintainer. Part 12 has the date and the conditions the release must meet. A plan carries
   no effort estimate, and its caps default to the [Costs](#costs) rules.
-- **The scope closes three days before that date.** After that, only blockers go in. Only the maintainer can
-  add to a closed scope, and is told how much time it costs.
+- **The scope closes three days before that date.** After that, a blocker goes in without asking. Anything
+  else needs the maintainer's yes, and the request says how much time it costs.
 - **A blocker must be new in this release:** wrong data, an access hole, a crash, or a package that stops
   loading without a note in the upgrade guide. Older faults do not block.
-- **A later patch** takes serious problems that are already in the current release, and rare cases with a known
-  limit in the guide. **The next minor** takes everything else, including anything not ready on time.
+- **A later patch** takes serious problems that are already in the current release. A rare case with a known limit in
+  the guide goes along in such a patch, and never causes one alone. **The next minor** takes everything else, including anything not ready on time.
 
 **How features ship.** A feature that changes no surface the [patch gates](#limits) check merges when
-it is ready and ships with the next release, like a fix. No patch is cut for it. A feature that adds or changes the API (an endpoint, a wire field, an MCP tool, a
+it is ready and ships with the next release, like a fix. A feature that adds or changes the API (an endpoint, a wire field, an MCP tool, a
 setting or its default, an error code, a reason value or a message text) waits for the next minor's
-plan, as a PR row. Triage routes it there.
+plan, as a PR row.
 
 ### The brief and the simplification review
 
@@ -422,8 +424,8 @@ again in its scratch worktree, failing at the base and passing at the head, and 
 summary at that head ([REVIEW.md](../REVIEW.md), item 7). Documentation-only changes, refactors and
 features with no bug are exempt.
 
-**A fault found during a release and not fixed in it** (proposal, not yet confirmed by the maintainer) gets a
-GitHub issue the same day, before the work moves on. It has the versions affected, what a user sees, a workaround if
+**A fault found during a release and not fixed in it** gets a GitHub issue the same day, before the work moves on
+([decision of 2026-12-25](process-decisions/accepted/2026-12-25-a-fault-not-fixed-in-a-release-is-recorded.md)). It has the versions affected, what a user sees, a workaround if
 there is one, labels from [the scheme](#issues-labels-and-states), and the milestone of the release that will fix it.
 A fault that can give wrong data is also listed under "Known problems" in the release's upgrade guide. A security
 fault never becomes a public issue: it goes into a private draft security advisory ([SECURITY.md](../SECURITY.md)).
@@ -1075,7 +1077,7 @@ control of its own.
 
 ## 4. Patch releases
 
-A fix or a small addition merges when it is ready and ships with the next release, whichever that is.
+A fix or a small addition merges when it is ready and ships with the next release.
 No patch is cut for it alone. The rules for cutting one
 ([decision of 2026-12-25](process-decisions/accepted/2026-12-25-patches-only-for-serious-problems.md)):
 
@@ -1251,7 +1253,7 @@ or not.
   see counts. Behaviour-preserving work (a refactor, dead-code removal, tests, docs) that passes the
   patch gates above rides without a slot: its ledger `fix-` step (the id prefix is what the count reads) carries `"userVisible": false`, and once
   done it records the patch-gate pass in its evidence, or `ledger.mjs validate` fails. A change that
-  fails a patch gate is not behaviour-preserving, whatever its author calls it.
+  fails a patch gate is not behaviour-preserving.
 - A fix that fails its rollout check is reverted in the next release. A second failed fix for the same
   issue goes to a person.
 - A patch never carries a breaking changeset; the release check refuses one.
@@ -1297,7 +1299,7 @@ The steps, once the fix has merged into `release/<minor>`:
 
 ## 5. Community contributions
 
-PRs from outside the team do not follow this process, and they should not have to.
+PRs from outside the team do not follow this process.
 [CONTRIBUTING.md](../CONTRIBUTING.md) says what a contributor can expect: labelling, CI, triage, the
 decision, the follow-up work and credit. A maintainer reviews each one and decides whether it goes
 in and into which release. Labelling and the review request are automatic
@@ -1408,7 +1410,8 @@ The agent finishes everything it can before it asks anything.
   which part owns a decision, or a new mechanism. Not names, limits, or how approved behavior is
   implemented;
 - a change to access rules or to how secrets are handled;
-- what goes in a release, and moving a big item between releases;
+- what goes in a release, and moving a big item between releases, unless it moves because it is
+  [late](#1-plan-the-release);
 - deleting something the agents did not create, or spending money (a reached cap included);
 - a public statement in the maintainer's name, or a post on a colleague's PR.
 
@@ -1431,7 +1434,7 @@ branch's landing keeps [section 3](#3-release)'s rule.
 
 **Plan edits.** An edit under `docs/plans/` is asked about when it adds or removes a row, moves one
 between releases, or changes what a row promises to users. An edit that only records is not: a
-decision already made, a status, a sha, a corrected fact such as a wrong number or link. The independent reviewer says which: the
+late row's move to the next minor, a decision already made, a status, a sha, a corrected fact such as a wrong number or link. The independent reviewer says which: the
 review marker ends with `plan: records-only`, and with that field missing, or saying anything else,
 the script asks. A plan added, removed or renamed is always asked about. The rule is the same into
 `main` and into a release branch. A decision the maintainer gave in chat is recorded in the plan with
@@ -1516,8 +1519,6 @@ by reading the tracking issue.
   CI minutes and tool calls. At a cap the coordinator stops and asks.
 
 ### Costs
-
-Most of the cost was in waiting and in re-running work nobody needed.
 
 - **CI runners.** A PR's CI runs once on its own head; a merge into the release branch runs the
   branch tier once. Windows and macOS, the scarcest runners, run in the heavy tier only. The

@@ -321,7 +321,7 @@ start --first-parent <bad> <good>`) and revert the PR that broke it with a PR in
 - The plan and the ledger are public: no deployment cell names, customer names or metric values.
   Link the consumer's private records by reference.
 - Record a fault found and not fixed as
-  [section 2](../../../docs/release-process.md#2-build-the-release-branch) says (a proposal, not yet confirmed).
+  [section 2](../../../docs/release-process.md#2-build-the-release-branch) says, the same day.
 - Release: prepare the plan-against-result report (scope delivered and deferred, every deviation,
   the decision log, and each PR that departed from the plan or touched public API, a removal, a
   security property or a consumer contract), the scripted checks (every consumer confirmation
