@@ -299,17 +299,17 @@ columns a rule reads, so a rule's source can refuse for a column its rule does n
 
 ## 8. The API
 
-| Request                                                                            | Answer                                                                                  | New in 0.31.0   |
-| ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- | --------------- |
-| a query on a broken input                                                          | 409 `SOURCE_REFUSED`, or `MODEL_REFUSED` for a whole file, with the caller's part       | the explanation |
-| a query on an input that was never checked, when the check does not finish in time | 503 `INPUT_CHECK_PENDING` with `Retry-After`                                            | yes             |
-| a query on an input whose last check is too old                                    | 200 with `inputsCheckedAt`                                                              | the field       |
-| a publish with an input that cannot be read whole                                  | 424 `INPUTS_REFUSED`                                                                    | no              |
-| a build on a broken input                                                          | the run fails with `source_refused`; it can be retried only if the check did not finish | no              |
-| a placement or a bind that names a wrong contract                                  | 424 `CONTRACT_UNREADABLE`, with `detail.reason`                                         | the reason      |
-| the same, when the contract cannot be read now                                     | 503 `CONTRACT_UNAVAILABLE`                                                              | yes             |
-| a version with no contract, where the policy requires one                          | 424 `CONTRACT_REQUIRED`                                                                 | yes             |
-| an edit that moves a storage destination in use                                    | 409 `DESTINATION_IN_USE`                                                                | yes             |
+| Request                                                                                | Answer                                                                                  | New in 0.31.0   |
+| -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- | --------------- |
+| a query on a broken input                                                              | 409 `SOURCE_REFUSED`, or `MODEL_REFUSED` for a whole file, with the caller's part       | the explanation |
+| a query on an input that was never checked, when the check does not finish in time     | 503 `INPUT_CHECK_PENDING` with `Retry-After`                                            | yes             |
+| a query on an input whose last check is too old                                        | 200 with `inputsCheckedAt`                                                              | the field       |
+| a publish with an input that cannot be read whole                                      | 424 `INPUTS_REFUSED`                                                                    | no              |
+| a build on a broken input                                                              | the run fails with `source_refused`; it can be retried only if the check did not finish | no              |
+| a placement or a bind that names a wrong contract                                      | 424 `CONTRACT_UNREADABLE`, with `detail.reason`                                         | the reason      |
+| the same, when the contract cannot be read now                                         | 503 `CONTRACT_UNAVAILABLE`                                                              | yes             |
+| a query, where the policy requires a contract and this server has none for the version | 424 `CONTRACT_REQUIRED`                                                                 | yes             |
+| an edit that moves a storage destination in use                                        | 409 `DESTINATION_IN_USE`                                                                | yes             |
 
 A 503 can be sent again. A 409 or a 424 stays until somebody changes something: the table, the package, the settings or
 the contract.
@@ -358,6 +358,26 @@ A source with an access rule refuses in every row.
 A placement that carries `strict=false`, or names a contract, a manifest or a binding record, is a version that its host
 has accepted before. A table that cannot be read does not refuse it.
 
+**Which request gets which contract code.** Each server answers for its own copy of the version.
+
+| Code                                                              | A create, placement, bind or reload that names a `contractLocation` | A plain package read, a build plan read | A query              |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------- | --------------------------------------- | -------------------- |
+| 424 `CONTRACT_UNREADABLE`                                         | yes                                                                 | never                                   | never                |
+| 503 `CONTRACT_UNAVAILABLE`, `detail.reason` `storage_unavailable` | yes, and nothing changes                                            | never                                   | only under `require` |
+| 503 `CONTRACT_UNAVAILABLE`, `detail.reason` `table_unreadable`    | no: 200, with the input listed                                      | yes                                     | yes                  |
+| 424 `CONTRACT_REQUIRED`                                           | never                                                               | never                                   | only under `require` |
+
+- A plain read never fetches a contract's file, since the server keeps the content. Only a version that 0.30.x stored
+  can have a location and no content yet. The start reads that file once. While it cannot be read, a query under
+  `require` answers 503.
+- `CONTRACT_REQUIRED` refuses only what returns rows. Creates, placements, binds, reloads, package reads, build plan
+  reads and builds go on.
+- Under `require`, a host's version needs a contract that the host has named. A candidate does not count, since two
+  servers can have captured different ones.
+- So `CONTRACT_REQUIRED` can differ between servers: one was given the contract and another was not, or only one has
+  the policy. Try one other server, once, and name the contract on the one that refused. A host that names the same file
+  on every placement and bind, and sets the policy on every server, gets the same answer from each.
+
 **When upgrading,** set the policy with the variable `PUBLISHER_INPUTS_POLICY` while a return to 0.30.x is possible.
 0.30.x ignores a variable it does not know, but does not start with an unknown key in its settings file, or an unknown
 flag.
@@ -376,6 +396,8 @@ The change to `publisher.db` only adds, so 0.30.x can still open it.
 - **Nothing is stored for a package's own DuckDB,** nor for a connection whose settings do not show where it points.
 - **After a return to 0.30.x and back,** the new columns count only if 0.30.x changed nothing they were made from.
   Otherwise the older contract column is the source again, so an outdated contract never wins.
+  For a contract that a host named by its location they never count after such a return, as the file there may be another
+  one: the host names it again, or the server reads the file again.
 
 ## 11. Where this meets the storage design
 
