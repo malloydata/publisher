@@ -28,10 +28,10 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     stopped before its first candidate, and keeps its paid
                     checks. Refused unless the model served and the set's
                     goldens are what those checks measured (take_over)
-  R begin --resume W --rows DIR | --print-queries
-                    rebuild state from the run's stored rows (DIR holds them,
-                    one file or folder per table); --print-queries names the
-                    query that reads each table
+  R begin --resume W [--rows DIR]
+                    fetch the run's stored rows from the history server
+                    eval.toml's [truth] names, and rebuild state from them;
+                    DIR: a folder that holds them already (a local store's)
   R measure [--select all|focus] [--slice S] [--quick] [--confirm C] [--workload FILE]
             [--rewritten QIDS] [--minutes 7] [-- EXTRA]
                     quality: one eval run (a check is two: run a, run b) of
@@ -289,7 +289,7 @@ from record_schema import (  # noqa: E402
     ALL_ROWS, BASES, DRY_RUNS, FALLBACK_LABEL, FLIP_LABEL, FOCUS_MIN_SET, FOCUS_MIN_TARGETS, FROM_TABLE,
     HISTORY_INDEX, KEPT_STATES, KIND_CODE, LOAD_KEYS, MERGED_INTO, METRICS, PREFIX, RECORD_SCHEMA_VERSION,
     ROW_KINDS, SCHEMA, SERVE_EVENTS, SERVING_STATES, STEP_REASON_LABEL, TASK_KIND, TASK_LABEL, TEST_LABEL, as_kind,
-    as_stored, columns, hosted_database, kind_of, record_tables, resume_source, stored_table, table_columns)
+    as_stored, columns, hosted_database, kind_of, record_tables, stored_table, table_columns, RESUME_TABLES)
 from record_text import clip  # noqa: E402
 from refusals import CANDIDATE_GATES, GATE_WORDS, REFUSAL_CODES, Refused  # noqa: E402
 import search_rows  # noqa: E402
@@ -512,7 +512,7 @@ class State(dict):
     def wf(self) -> str:
         if not self.get("workflow"):
             raise Refused("no workflow run is open here.",
-                          "R begin --task <task> --target <target>, or R begin --resume <W> --rows <dir>")
+                          "R begin --task <task> --target <target>, or R begin --resume <W>")
         return self["workflow"]
 
     def next_seq(self) -> int:
@@ -941,11 +941,119 @@ def holds_whole_record(out: pathlib.Path) -> bool:
     return (record_io.read_rows(out, "workflow") or [{}])[-1].get("origin") == "local" and not (out / BATCHING).exists()
 
 
-def need_dir(path: pathlib.Path, what: str) -> pathlib.Path:
+def need_dir(path: pathlib.Path, what: str, fix: str) -> pathlib.Path:
+    """The folder of a run whose own files are needed (its answers judged or answered again), which the record
+    does not hold. A step that reads only what a run came to reads the record: runs_to_read, measured_subject,
+    run_facts."""
     if not (path / "run.json").is_file():
         raise Refused(f"{what} {path.name} is not here ({path}): it was on another machine, or "
-                      f"did not finish.", "measure the baseline again (R measure), then go on")
+                      f"did not finish.", fix)
     return path
+
+
+def fetch_rows(a, wf: str) -> pathlib.Path:
+    """Every stored row a resume of workflow run `wf` and its decisions read, fetched from the history package that
+    eval.toml's [truth] names, by the script that pulls the set (pull_set.py --answers), into a folder beside --out.
+    Refused when it cannot be read, or when a stored Scorecard or Comparison came without all of its questions."""
+    import config
+    from boxes import store as box_store
+    try:
+        cfg = config.load(a.set_dir)
+        url, env = cfg.truth_publisher(), cfg.get("truth", "environment")
+    except SystemExit as exc:
+        raise Refused(f"the set's eval.toml cannot be read ({exc}).", "fix it, then the same command") from None
+    target = a.target or set_target(a.set_dir)
+    if not url or not target:
+        raise Refused(f"the stored rows of {wf} are not here, and {a.set_dir / 'eval.toml'} does not say where to "
+                      f"fetch them.", "name the history server in it ([truth] publisher and environment) and the "
+                      "target ([model] package), or pass --rows <the local store's rows folder>")
+    out = pathlib.Path(a.out).resolve()
+    rows = out.with_name(f"{out.name}-rows")
+    rc, _ = call(["SCRIPT", "pull_set.py", "--target", target, "--out", str(a.set_dir), "--publisher", url,
+                  "--environment", str(env), "--package", cfg.set_meta.get("truthPackage") or HISTORY_PACKAGE,
+                  "--answers", wf, "--rows-out", str(rows)], a.env_file)
+    if rc:
+        raise Refused(f"the stored rows of {wf} could not be fetched from {url} (its message is above).",
+                      "make that server reachable, then the same command; or, with a local store, --rows <its rows folder>")
+    stored = box_store.Store(rows, target)
+    for r in stored.rows("scorecard", workflow_run_id=wf):
+        stored.scorecard(r["scorecard_id"])  # refuses one that is not whole (NoVerdicts, run_verb)
+    for r in stored.rows("comparison", workflow_run_id=wf):
+        stored.comparison(r["comparison_id"])
+    return rows
+
+
+def runs_to_read(a, st: State, labels: list[str]) -> list[str]:
+    """How `eval.py accept` is told to read each of these runs, as it is judged now (rejudged): its folder when it
+    is here, else `stored:<label>`, the Scorecard R measure stored for it. A judged copy (R repair) is never
+    stored, so with its folder gone it is refused: the run it was copied from was judged another way."""
+    store, out, stored = record_store(a, st, quiet=True), [], []
+    for lab in rejudged(st, labels):
+        d = run_dir(a, lab)
+        if (d / "run.json").is_file():
+            out.append(str(d))
+            continue
+        if lab not in labels:
+            raise Refused(f"run {lab} is not here ({d}). It is a run judged again after a repair, which the record "
+                          f"does not hold.", "copy that folder from the machine that repaired it, then R decide; or "
+                          "R reject the candidate")
+        if store.run_scorecard(lab) is None:  # one whose verdicts are missing refuses here (NoVerdicts, run_verb)
+            raise Refused(f"run {lab} is neither here ({d}) nor in the record's rows.",
+                          f"R begin --resume {st.wf}, which fetches them. A run "
+                          f"stored nowhere cannot be compared with: R reject the candidate, and begin a new run")
+        out.append(f"stored:{lab}")
+        stored.append(lab)
+    if stored:
+        print(f"# read from the record, with no run folder here: {', '.join(stored)}", file=sys.stderr)
+    return out
+
+
+def rows_folders(a, st: State) -> list[pathlib.Path]:
+    """The folders the record is read from (record_store): R's own, then the rows a resume read."""
+    return [pathlib.Path(a.out), *([pathlib.Path(st["rows_dir"])] if st.get("rows_dir") else [])]
+
+
+def measured_subject(a, st: State, label: str):
+    """The Subject an answer run measured: from its run.json, else as its Measurement in the record names it."""
+    from boxes import pin
+    f = run_dir(a, label) / "run.json"
+    if f.is_file():
+        return pin.subject_of_run(json.loads(f.read_text()))
+    store = record_store(a, st, quiet=True)
+    row = next((r for r in store.rows("measurement", run_id=label) if r.get("subject_id")), None)
+    if row is None:
+        raise Refused(f"run {label} is neither here ({f.parent}) nor in the record's rows.",
+                      f"R begin --resume {st.wf}")
+    return store.subject(row["subject_id"])
+
+
+def run_facts(a, st: State, label: str) -> dict:
+    """What an answer run's run.json says of the set and the judge it was scored with, from the file, else from the
+    record. Empty when neither holds the run."""
+    try:
+        return json.loads((run_dir(a, label) / "run.json").read_text())
+    except (OSError, ValueError):
+        pass
+    if not label:
+        return {}
+    store = record_store(a, st, quiet=True)
+    row = next(iter(store.rows("measurement", run_id=label)), None)
+    card = store.run_scorecard_row(label) if row else None
+    return {"datasetSha": row.get("set_sha"), **(json.loads(card["totals_json"]).get("settings") or {})} if card else {}
+
+
+def searches_of(a, st: State, runs: list[str], store) -> dict[str, dict[str, list[dict]]]:
+    """The stored get_context calls of the runs whose folders are gone (chain.stored_tries), refusing when one has
+    none stored: its questions would be searched with other searches, and nothing would say so."""
+    from boxes import chain
+    gone = [lab for lab in runs if not (run_dir(a, lab) / "events.jsonl").is_file()]
+    got = chain.stored_tries(store, gone) if gone else {}
+    lost = [lab for lab in gone if lab not in got]
+    if lost:
+        raise Refused(f"the searches of {', '.join(lost)} are not here: its run folder was on another machine, and no "
+                      f"search check of this run sent them.", "R measure --search --probe, which makes fresh ones (one "
+                      "small agent call a question)")
+    return got
 
 
 # ---------------------------------------------------------------- steps
@@ -1244,8 +1352,8 @@ def search_show(a, st: State, splits: dict[str, str], phase: dict | None = None)
     acc = search_account(a, st)
     if acc is None:
         return []
-    from boxes import diagnose_rules, search_loop, store as box_store
-    store = box_store.Store(a.out, st["target"], workflow_run_id=st.wf)
+    from boxes import diagnose_rules, search_loop
+    store = record_store(a, st, quiet=True)
     out = list(search_loop.account_lines(acc))
     # The search measure on the loop's current Scorecard: the one sentence per stored try, then the
     # questions that needed a listing, never got a field, or needed a second search, and those with no
@@ -1282,7 +1390,7 @@ def search_show(a, st: State, splits: dict[str, str], phase: dict | None = None)
                      # The kinds are the rule's (search_edit_kinds), the ones the next step names.
                      "; no open finding is moved by describing its field: this one first, by a "
                      f"{' or '.join(diagnose_rules.search_edit_kinds(f.cause, *facts(f.need)))} edit, or "
-                     "end the search phase with --why" if f.id == still[0] else "")
+                     f"end the search phase (R candidate {END_SEARCH})" if f.id == still[0] else "")
                   + f": {diagnose_rules.search_edit_words(f.cause, *facts(f.need))}")
                  if f.id in still else "not open: it names no working question")
         out.append(f"  {f.id}: {f.cause}: {f.need} "
@@ -1867,9 +1975,6 @@ def cmd_unlock(a) -> int:
 
 
 def cmd_begin(a) -> int:
-    if a.resume and getattr(a, "print_queries", False):
-        # Only prints what to fetch: it changes nothing, so it takes no lock.
-        return print_resume_queries(a.resume.strip())
     seal_held_out(a)
     me = holder_name()
     held_before = any((lk or {}).get("holder") == me for lk in map(read_lock, lock_places(a)))
@@ -2480,38 +2585,8 @@ def truthy(v) -> bool:
     return str(v).lower() == "true"
 
 
-# The tables resume reads: R's own, and the boxes' values the search phase is rebuilt from (the search
-# check's Scorecard row, each search decision's Comparison, the Workload the searches came from, and the
-# Subject a search probe pinned).
-# Each is read from its stored source (stored_source), never from a derived one. A test resumes a run from
-# these queries alone, through a Publisher, and fails when the resume reads a table that is not here.
-#
-# No verdict is read: a verdict holds the judge's reason, which quotes the golden, and the rows of these
-# queries land in a folder the conductor's session reads. A verb that needs a run's verdicts on another
-# machine gets them from a script (pull_set.py --answers), into files the golden audit counts.
-RESUME_TABLES = ("workflow", "workflow_event", "measurement", "check", "candidate", "decision", "golden",
-                 "log_sample", "option", "candidate_target", "scorecard", "comparison", "workload", "workload_item",
-                 "subject")
 # The kinds of row a resume reads out of those tables (record_schema.MERGED_INTO), each split off by its from_table.
 RESUME_KINDS = ("golden_pin", "run_copy", "spend", "step", "candidate_run", "candidate_event", "measurement_void")
-# The limit each printed query sets. With none, Publisher cuts a query at its default (1,000 rows) and says so
-# only in the response. This is Publisher's default row cap (`query.maxRows`), and a server with a lower cap
-# answers a longer result with HTTP 413, not with part of it. No table of one run comes near it, and a file
-# that holds this many rows was cut, so the resume refuses it.
-RESUME_ROW_LIMIT = 100_000
-
-
-def print_resume_queries(wf: str) -> int:
-    print(f"# Save each query's rows as <folder>/<table>.jsonl, one row a line, from the {HISTORY_PACKAGE} "
-          f"package's {HISTORY_INDEX}, then: R begin --resume {wf} --rows <folder>. Each query reads a stored "
-          f"table as stored and sets its own limit ({RESUME_ROW_LIMIT:,} rows): a response that says it was cut "
-          f"is not the table, and the resume refuses a file that long. No query returns a golden's value, "
-          f"query or rows, or a judge's reason: run them as printed.", file=sys.stderr)
-    for table in RESUME_TABLES:
-        print(json.dumps({"table": table, "file": f"{table}.jsonl",
-                          "query": f"run: {resume_source(table)} -> {{ where: workflow_run_id = '{wf}'; select: *; "
-                                   f"limit: {RESUME_ROW_LIMIT} }}"}))
-    return 0
 
 
 def rebuild_opened(st: State, R: dict[str, list[dict]]) -> dict[str, dict[str, dict]]:
@@ -2549,6 +2624,7 @@ def rebuild_opened(st: State, R: dict[str, list[dict]]) -> dict[str, dict[str, d
         c = st.cands().setdefault(str(n), {"id": r["candidate_id"], "last": "open", "kind": ""})
         # Where the candidate stands after this event (an outcome is read by time: the latest is its).
         c["last"] = decide_rules.standing_after(c.get("last", "open"), r["event"])
+        c["undecided_for"] = r.get("reason") if r["event"] == "undecided" else None
     return events
 
 
@@ -2559,29 +2635,19 @@ def resume(a) -> int:
     that finds no row of the run refuses, rather than starting over and
     writing over the run's own rows."""
     wf = a.resume.strip()
-    if getattr(a, "print_queries", False):
-        return print_resume_queries(wf)
-    if not a.rows or not pathlib.Path(a.rows).is_dir():
-        raise Refused("--resume needs --rows: a folder of the run's stored rows.",
-                      f"R begin --resume {wf} --print-queries says what to fetch; or pass the out folder "
-                      f"or the local store's rows folder")
-    rows_dir = pathlib.Path(a.rows).resolve()
+    if a.rows and not pathlib.Path(a.rows).is_dir():
+        raise Refused(f"--rows {a.rows} is no folder.", f"R begin --resume {wf}, which fetches the run's stored rows")
+    rows_dir = pathlib.Path(a.rows).resolve() if a.rows else fetch_rows(a, wf)
     R = {t: record_io.read_rows(rows_dir, t, workflow_run_id=wf) for t in (*RESUME_TABLES, *RESUME_KINDS)}
-    cut = [t for t in RESUME_TABLES if len(R[t]) >= RESUME_ROW_LIMIT]
-    if cut:
-        raise Refused(f"{cut[0]} holds {len(R[cut[0]]):,} rows, the limit of its query, so rows may be missing"
-                      + (f" (and {len(cut) - 1} more table(s) the same)" if len(cut) > 1 else "") + ".",
-                      f"read the table in pages (order_by its key, a limit a page) into the same file, or "
-                      f"resume from the stored rows themselves (--rows <the local store's rows folder>)")
     if not any(R[t] for t in ("workflow", "step", "measurement")):
         raise Refused(f"no stored row of workflow run {wf} in {rows_dir}.",
-                      "check the id (R ends every reply with it), and fetch its rows (--print-queries)")
+                      "check the id (R ends every reply with it)")
     if not R["workflow"]:
         # The run's own row says which record shape began it, and holds what a rewrite of it keeps (its caveat,
         # budget, origin): a resume without it would neither check the shape nor keep the row whole.
         raise Refused(f"no workflow row of workflow run {wf} in {rows_dir}: it says which record shape began the "
                       f"run, and a resume keeps it whole.",
-                      f"fetch it with the run's other rows (R begin --resume {wf} --print-queries), or begin a new run")
+                      f"R begin --resume {wf}, which fetches every row of the run, or begin a new run")
     # Any shape but this loop's is refused, a newer one too: a later loop may move rows to tables this one never
     # reads, and a resume that read only what it knows would rebuild the run without them.
     other = [r for r in R["workflow"] if str(r.get("record_shape") or "") != str(RECORD_SCHEMA_VERSION)]
@@ -2674,9 +2740,7 @@ def resume(a) -> int:
                                 "verdict": verdict, "a": a_runs, "b": b_runs,
                                 "mark": mark_of(a_runs + b_runs)}
         st["check_n"] = max(st["check_n"], n)
-    # A voided measurement is no run of its check or round. Not in
-    # RESUME_TABLES until the history model has a source for it, so only a
-    # folder of rows that holds the table says so.
+    # A voided measurement is no run of its check or round.
     voided = measure_rules.voided_measurements(record_io.read_rows(rows_dir, "measurement_void", workflow_run_id=wf))
     confirm_reruns: dict[int, dict] = {}  # confirm check -> the reruns it paid for, and their rounds
     for r in sorted(R["measurement"], key=lambda r: (r.get("started_at") or "", r["run_id"])):
@@ -2818,8 +2882,7 @@ def resume(a) -> int:
         bs = box_store.Store(rows_dir, target, workflow_run_id=wf)
         # Times compared to the second: a measurement's end in Z, a decision's in +00:00.
         st["search_n"], since = len(base_runs), (base_runs[-1].get("started_at") or "")[:19]
-        # The check's Scorecard by its row: its id, its Workload and its Subject. Its verdicts are not read
-        # (RESUME_TABLES).
+        # The check's Scorecard by its row: its id, its Workload and its Subject.
         sc = bs.run_scorecard_row(base_runs[-1]["run_id"])
         done = sorted((d for d in bs.rows("decision", workflow_run_id=wf) if d.get("instrument") == "search"),
                       key=lambda d: ((d.get("at") or "")[:19], cand_n(d["candidate_id"]) or 0))
@@ -3314,6 +3377,10 @@ def cmd_end(a) -> int:
     # conductor said stopped it, or the crash no later command got past.
     why = ((st.get("void") or {}).get("found", "") if strong else
            a.why or ((st.get("crashed") or [{}])[-1].get("why", "") if status == "stopped" else ""))
+    # A shared key the run's tables do not reach stays on the record, on the step that ends it.
+    beyond = beyond_fastest(a, st) if step["task"] == "improve-latency" else ""
+    if beyond and not strong:
+        why = f"{why.rstrip('.')}. {beyond}" if why else beyond
     write_step(a, st, step["seq"], "ended", step["task"], status=status, reason=reason, why=why)
     st.pop("crashed", None)
     st["step"] = None
@@ -3337,6 +3404,8 @@ def cmd_end(a) -> int:
         store_overfit(a, st)
         store_unstable(a, st)
     print(end_words(st, step["task"], status, reason, standing_words(a, st), after_end_words(a, st)), file=sys.stderr)
+    if beyond:
+        print(f"# {beyond}. Say it in your reply.", file=sys.stderr)
     # The numbers the run is read by, at its start and at its end: right answers, and search.
     if step["task"] == "improve-quality":
         untried = held_untried_words(a, st)
@@ -3387,14 +3456,13 @@ def model_reading(a, st: State) -> dict | None:
     and its Findings, whose parent is the Subject that was read. With no note, `ask` says whether R show
     still asks for the reading: only until an edit is kept."""
     import read_model
-    from boxes import store as box_store
     notes = read_model.read_in(a.out, st.get("workflow"))
     how = f"R exec -- SCRIPT read_model.py ask --set {a.set_dir} --record {a.out}"
     if not notes:
         return {"subject": "", "read": False, "findings": [], "how": how, "ask": not kept_quality(st),
                 "cost_usd": None}
     subject = notes[-1].get("subject") or ""
-    fs = box_store.Store(a.out, st["target"]).model_findings(subject) if pathlib.Path(a.out).is_dir() else []
+    fs = record_store(a, st, quiet=True).model_findings(subject) if pathlib.Path(a.out).is_dir() else []
     return {"subject": subject, "read": True, "findings": read_model.lines(fs), "how": how, "ask": False,
             "cost_usd": round(sum(float(n.get("cost_usd") or 0) for n in notes), 4) or None}
 
@@ -3405,8 +3473,8 @@ def own_searches(a, st: State, labels: list[str]) -> dict | None:
     and beside it `first_search` (did the first RANKED search find it, a listing made before it or not), each
     {"passed", "of", "unknown"}: `of` counts the known ones, `unknown` those whose record does not say. A
     question with no route is in neither. None when the record holds no such reading."""
-    from boxes import score_search, search_loop, store as box_store
-    store, calls, outcomes = box_store.Store(a.out, st["target"]), {}, {}
+    from boxes import score_search, search_loop
+    store, calls, outcomes = record_store(a, st, quiet=True), {}, {}
     for label in labels:
         sc = store.run_scorecard(label)
         for r in score_search.try_readings(sc) if sc is not None else []:
@@ -3450,8 +3518,7 @@ def headline(a, st: State, acc: dict | None = None) -> dict | None:
     now = right(*current_check(st)) if st.get("baseline_check") else None
     if acc is None:
         acc = search_account(a, st, closed=True)
-    from boxes import store as box_store
-    store = box_store.Store(a.out, st["target"])
+    store = record_store(a, st, quiet=True)
     model = lambda sc: store.subject(store.scorecard(sc).subject_id).content_hash  # noqa: E731
     search = None if not acc else {
         k: {"found": acc[side]["found"], "of": acc[side]["items"], "scorecard": acc[sc], "model": model(acc[sc])}
@@ -4467,7 +4534,7 @@ def diagnose_plan(a, st: State, n: int) -> dict:
     the base's (base_check): the check's two and every rerun of that model,
     as R show counts where the model stands. {"argv": EVAL's words, "qids",
     "left": the questions left to the search edits, "usd": its estimate};
-    argv is None when nothing is left to diagnose. Its --run is the check's
+    argv is None when nothing is left to diagnose, or a run's folder is not here (`gone`). Its --run is the check's
     run a; a --compare-run is each other run that adds a question wrong only
     there, run b always (diagnose.py, --both-arms)."""
     ck = st["checks"][str(n)]
@@ -4504,16 +4571,21 @@ def diagnose_plan(a, st: State, n: int) -> dict:
         costs = [x for x in costs if x > 0]
         per = sum(costs) / len(costs) if costs else None
     usd = measure_rules.diagnose_cost(len(qids), per)[0] if qids else 0.0
-    argv = None if not qids or run_a is None or not b_runs else [
+    # Diagnose reads a run's own events (what its answerer called and got), which the record does not hold whole.
+    gone = [lab for lab in (first, *arms) if lab and not (run_dir(a, lab) / "events.jsonl").is_file()]
+    argv = None if not qids or run_a is None or not b_runs or gone else [
         "EVAL", "diagnose", "--set", str(a.set_dir), "--run", str(run_a),
         *(w for lab in arms for w in ("--compare-run", str(run_dir(a, lab)))), "--both-arms",
         "--verdicts", ",".join(DIAGNOSE_VERDICTS), "--only", ",".join(qids)]
-    return {"argv": argv, "qids": qids, "left": left, "usd": usd}
+    return {"argv": argv, "qids": qids, "left": left, "usd": usd, "gone": gone if qids else []}
 
 
 def diagnose_words(a, st: State, n: int) -> str:
     """The one command that diagnoses check `n`, with what it covers and costs."""
     plan = diagnose_plan(a, st, n)
+    if plan["gone"]:
+        return (f"check {n} cannot be diagnosed here: diagnose reads the run folders of {', '.join(plan['gone'])}, "
+                f"which are on the machine that measured them. Read what each question's tries did in R show")
     if plan["argv"] is None:
         return ("nothing to diagnose: every question not right on every try is a search edit's target"
                 if plan["left"] else "nothing to diagnose: every working question was right on every try")
@@ -4585,7 +4657,7 @@ def choose_selection(a, st: State, role: str, cand: int | None) -> dict:
             raise Refused(f"the base is {c['base_candidate']}, whose check may have answered only its focus "
                           f"questions, and this state does not hold the baseline check of every question that "
                           f"focus is built from.",
-                          "R begin --resume <W> --rows <dir>, a folder holding the baseline check's rows; "
+                          "R begin --resume <W>, which fetches the baseline check's rows; "
                           "or R measure --select all")
         raise Refused("--select focus needs the baseline check of every question in this workflow run, and "
                       "this state holds none.", "R measure --select all")
@@ -4788,8 +4860,8 @@ def with_summary(a, r: dict, rows_dir: str | None = None, gone: Iterable[str] = 
         run = run_dir(a, r["label"])
         if not rows and not (run / "run.json").is_file():
             raise Refused(f"run {r['label']} is in neither the stored rows{' in ' + rows_dir if rows_dir else ''} "
-                          f"nor its run folder.", "fetch its stored answers (pull_set.py --answers <W>), or "
-                          "R check --abandon and measure again")
+                          f"nor its run folder.", "R begin --resume <W>, which fetches its stored answers; or R "
+                          f"check --abandon and measure again")
         q = stored_summary([x for x in rows if x["qid"] not in gone]) if rows else \
             quality_summary(run, a.set_dir, gone)
         r.update({k: v for k, v in q.items() if k != "rows"})
@@ -4932,10 +5004,9 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
         "model_sha": meta.get("modelSha"),
         **dict(zip(("latency_band", "min_delta_ms"), replay_bounds(a, meta) if base else (None, None)))}
     out: dict = {"label": rid, "slice": slice_, "status": meta.get("status")}
-    from boxes import store as box_store
     # A label measured again: the first run's rows are copied under their own name before any of this run's are
     # written, as the search rows below are written over before the Measurement is.
-    box_store.Store(a.out, st["target"], quiet=False, workflow_run_id=st.wf).keep_replaced(rid, "", meta.get("started"))
+    record_store(a, st).keep_replaced(rid, "", meta.get("started"))
     if kind == "quality":
         st["last_quality_run"] = rid
         import set_store
@@ -4946,8 +5017,8 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
             write_searches(a.out, base_row(st), rid, run, sc)
         write_issues(a, st, run, rid)
         # The run as values (boxes/chain.py): its Measurement carries this row.
-        from boxes import chain, pin, store as box_store
-        bst = box_store.Store(a.out, st["target"], quiet=False, workflow_run_id=st.wf)
+        from boxes import chain, pin
+        bst = record_store(a, st)
         if role == "candidate":
             routes_on_answer_path(a, st, bst, meta, cand)
         else:
@@ -4965,9 +5036,9 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
         # The replay as values (boxes/chain.py): each query's row whole in its
         # Measurement, which carries this row, and each checked against the
         # base replay's rows in its Scorecard.
-        from boxes import chain, store as box_store
+        from boxes import chain
         _, out["scorecard"] = chain.replay_run(
-            box_store.Store(a.out, st["target"], quiet=False, workflow_run_id=st.wf), run, base, bookkeeping=row,
+            record_store(a, st), run, base, bookkeeping=row,
             batch=measurement_batch(rid, role, cand))
         record_io.write(a.out, "build", rid, build_rows(st, rid, cid, meta.get("materialization") or {}))
         write_host_builds(a.out, base_row(st), rid, run, meta)
@@ -5743,7 +5814,7 @@ def cmd_measure(a) -> int:
         raise Refused(f"{cid} has had no search check, and this run checks search first, before any "
                       f"answer run is paid for.", f"R measure --search; or, for an edit that changes only a guide or a "
                                       f"convention, which search cannot see, R reject it and open it again "
-                                      f"with --skip-search \"<why>\"")
+                                      f"with {END_SEARCH}")
     p = st.get("pending")
     if kind == "quality" and role == "candidate" and not oc and not p and confirm_due(st):
         confirm_gate(a, st, cid)
@@ -6097,6 +6168,23 @@ def auto_recover(a, st: State, labels: list[str]) -> None:
                           "R check --abandon, serve the model to measure, and measure again")
 
 
+def edit_served_gate(a, st: State, cand: int | None) -> None:
+    """Refuse to measure a candidate while the model server serves the content its base's runs measured: the check
+    would be recorded as the edit's, and would say nothing of it."""
+    from boxes import pin
+    c = st.cands().get(str(cand)) or {}
+    base = c.get("base_labels") or base_check(st)[1]
+    try:
+        served, was = pin.subject(pin.server_of(a.set_dir)).content_hash, measured_subject(a, st, base[0]).content_hash
+    except (SystemExit, OSError, ValueError, IndexError, pin.PinRefused):
+        return  # what is served, or was measured, cannot be read: the run's own pins say it later
+    if served == was:
+        raise Refused(f"the model server serves the content {base[0]} measured ({served[:12]}), the model without "
+                      f"{c.get('id')}'s edit, so this would measure the base and be recorded as the edit. Nothing "
+                      f"was run.", "save the edit and reload the model, then R measure. The base needs no new "
+                      "measurement: R decide reads its runs from the record when their folders are gone")
+
+
 def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: list[str]) -> int:
     if a.workload:
         raise Refused("--workload is for a latency replay.", "drop it")
@@ -6123,6 +6211,8 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
     if p:
         unpicked_gate(a, st, [r["label"] for r in [*p["a"], *p["b"]]])
     early = not p and role == "candidate" and not a.confirm
+    if role == "candidate" and cid and not a.confirm:
+        edit_served_gate(a, st, cand)
     if early:
         # Before the candidate's check opens: the golden's routes on its edit (GO7), then the search
         # check of an edit that changed the model's fields (propose_rules.search_reach). A stop here
@@ -6142,7 +6232,7 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
     if p.get("selection") == "focus" and not p.get("members"):
         raise Refused(f"run a of check {p['n']} answered a focus selection, and its questions are not known "
                       f"here (its run folder and stored rows are both missing).",
-                      "R begin --resume <W> --rows <dir> with its answer rows, or R check --abandon")
+                      "R begin --resume <W>, which fetches its answer rows, or R check --abandon")
     side = "a" if not side_complete(p["a"], slices) else "b"
     if a.slice and a.slice not in slices.values():
         raise Refused(f"--slice {a.slice!r} is not in {a.set_dir}/slices.json.",
@@ -6266,8 +6356,8 @@ def search_account(a, st: State, new: tuple | None = None, closed: bool = False)
     sr = st.get("search") or (st.get("search_closed") if closed else None) or {}
     if not sr.get("base"):
         return None
-    from boxes import search_loop, store as box_store
-    store = box_store.Store(a.out, st["target"], workflow_run_id=st.wf)
+    from boxes import search_loop
+    store = record_store(a, st, quiet=True)
     steps = [(store.decision(d), store.comparison(c)) for d, c in sr.get("decisions") or []]
     if not st.get("search"):
         gone = {c["id"] for c in st.cands().values() if c.get("last") == "dropped"}
@@ -6287,8 +6377,8 @@ def actionable_search_findings(a, st: State, acc: dict) -> list:
     question (paid run 7, item 4). The first is the next to aim an edit at: one a description can move
     before one it cannot (diagnose_rules.search_edit_order), else as Diagnose listed them, largest
     first. What holds the search phase open is not this list: it is the questions (questions_not_found_first)."""
-    from boxes import diagnose_rules, store as box_store
-    store = box_store.Store(a.out, st["target"], workflow_run_id=st.wf)
+    from boxes import diagnose_rules
+    store = record_store(a, st, quiet=True)
     splits = case_splits(a.set_dir)
     out = []
     for f in store.findings(acc["current_scorecard_id"]):
@@ -6351,12 +6441,12 @@ def held_edits(a, st: State) -> list[dict]:
     `title`, `what`, `kind`, `later` (every question found later with it, held out or not) and `waits` (its text is
     in no edit an answer check decided, nor in the open candidate). Read from the stored decisions and the kept text,
     so a resume reads the same."""
-    from boxes import compare as compare_box, decide as decide_box, store as box_store
+    from boxes import compare as compare_box, decide as decide_box
     tried = sorted(((int(n), c) for n, c in st.cands().items()), key=lambda x: x[0])
     mine = [(n, c) for n, c in tried if (c.get("search") or {}).get("result") == "undecided"]
     if not mine:
         return []
-    store = box_store.Store(a.out, st["target"], workflow_run_id=st.wf)
+    store = record_store(a, st, quiet=True)
     rows = {r["candidate_id"]: r for r in stored_rows(a, "candidate")}
     # The models an answer candidate made since: kept, dropped or left undecided at its answer check, or open now.
     models = [(m, x, snapshot_tree(a) if x.get("last") == "open" else x.get("cand_tree")) for m, x in tried
@@ -6451,8 +6541,8 @@ def questions_not_found_first(a, st: State, acc: dict, ended: str = "") -> list[
     finding, field, owner, the evidence in one line, and why no search change acts on it, "" when one
     can), and where it stands (`state`, `why`: loop_rules.not_found_first_state). `ended` is the written
     reason the search phase was ended with."""
-    from boxes import diagnose_rules, loop_rules, store as box_store
-    store = box_store.Store(a.out, st["target"], workflow_run_id=st.wf)
+    from boxes import diagnose_rules, loop_rules
+    store = record_store(a, st, quiet=True)
     sc = store.scorecard(acc["current_scorecard_id"])
     working = {q for q, sp in case_splits(a.set_dir).items() if sp in WORKING_SPLITS}
     causes: dict[str, list[dict]] = {}
@@ -6476,11 +6566,11 @@ def not_found_first_lines(a, st: State, acc: dict, listed: list[dict], phase: di
     """R show's list of the questions the first search did not find: the count by state, then each
     question with its search outcome, each cause with its evidence, its state, and what moves it. When
     the search phase is stalled it says so, with what is left by cause."""
-    from boxes import diagnose_rules, loop_rules, store as box_store
+    from boxes import diagnose_rules, loop_rules
     if not listed:
         return [f"the questions the first search did not find, on {acc['current_scorecard_id']}: none. The first "
                 f"search finds every working question that has a route"]
-    facts = need_facts(a, box_store.Store(a.out, st["target"], workflow_run_id=st.wf), acc["current_scorecard_id"])
+    facts = need_facts(a, record_store(a, st, quiet=True), acc["current_scorecard_id"])
     n = {k: sum(1 for x in listed if x["state"] == k) for k in loop_rules.NOT_FOUND_FIRST_STATES}
     out = [f"the questions the first search did not find, on {acc['current_scorecard_id']} ({len(listed)}: "
            f"{n['open']} open, {n['aimed']} aimed at by a change not decided yet, {n['left']} left). The search "
@@ -6570,8 +6660,7 @@ def closed_search_findings(a, st: State, acc: dict) -> list[str]:
     """A line for each finding an edit kept at search closed: the search check before that edit raised
     it for a working question, and the check with the edit raises it for none. What closed it is the
     edit named; nothing else closes a finding."""
-    from boxes import store as box_store
-    store = box_store.Store(a.out, st["target"], workflow_run_id=st.wf)
+    store = record_store(a, st, quiet=True)
     splits = case_splits(a.set_dir)
 
     def raised(scorecard_id: str) -> dict[tuple, list[str]]:
@@ -6601,13 +6690,12 @@ def first_search_left(a, st: State) -> str:
     its cause and owner. A held-out question is counted, never named. "" for another objective."""
     if objective_of(st) != "first_search":
         return ""
-    from boxes import store as box_store
     acc = search_account(a, st, closed=True)
     if not acc:
         return "; the run has no search check, so nothing says what the first search finds"
     named = [f"{x['qid']} (" + (", ".join(dict.fromkeys(f"{c['cause']}, owner {c['owner']}" for c in x["causes"]))
                                 or "no cause named") + ")" for x in questions_not_found_first(a, st, acc)]
-    sc = box_store.Store(a.out, st["target"], workflow_run_id=st.wf).scorecard(acc["current_scorecard_id"])
+    sc = record_store(a, st, quiet=True).scorecard(acc["current_scorecard_id"])
     held = len(loop_rules.not_found_first(sc.items, {q for q, s in case_splits(a.set_dir).items()
                                                      if s not in WORKING_SPLITS}))
     return ("; the first search still does not find: " + ", ".join(named) if named else
@@ -6965,7 +7053,8 @@ def latency_steps(a, st: State) -> list[str]:
     to do, each after it the way on when the first does not apply. A kept
     candidate ends the loop: calibrate, propose it (step 4), then R end with
     no reason. `R end --reason nothing_to_do` is for a run whose fastest
-    option is the model as it is."""
+    option is the model as it is. A candidate opened after a kept one comes
+    first until it is decided."""
     begun = (st.get("replaying") or {}).get("label")
     if begun and (run_part_done(run_dir(a, begun)) or run_part_done(run_dir(a, f"{begun}b"))):
         return [f"{begun} has not ended: when nothing is running it, the same R measure command again goes on from the "
@@ -6983,25 +7072,32 @@ def latency_steps(a, st: State) -> list[str]:
     cands = [c for _, c in sorted(st.cands().items(), key=lambda x: int(x[0])) if c.get("kind") == "latency"]
     last = cands[-1] if cands else None
     end = f"R end, with no --reason ({IL}, step 5)"
-    kept = next((c for c in reversed(cands) if c.get("last") in KEPT_STATES), None)
-    if kept:
+    done = [c for c in reversed(cands) if c.get("last") in KEPT_STATES or awaits_approval(c)]
+    # The newest one still to be proposed; when each has its pull request, the newest.
+    kept = next((c for c in done if not c.get("pr_url") and (c.get("last") == "kept" or awaits_approval(c))),
+                done[0] if done else None)
+    going = bool(last) and last.get("last") in ("open", "predicted")
+    if kept and not going:
         if kept.get("pr_url"):
             return [end]
-        propose = (f"propose it ({IL}, step 4): a pull request of {kept['id']} opened from the copy, then R pr --url "
+        beyond = beyond_fastest(a, st) if kept is last and not awaits_approval(kept) else ""
+        after = [f"{beyond}. That new source is the one candidate that may follow this keep; then propose both"] if beyond else []
+        undo = "" if last in done else f"R undo, if the copy still holds the edit of {last['id']}; then "
+        propose = (f"{undo}propose it ({IL}, step 4): a pull request of {kept['id']} opened from the copy, then R pr --url "
                    f"<url>; where sending the edit publishes it, put the write-up in the reply and skip R pr. Then "
                    f"R end, with no --reason")
-        if kept.get("last") == "kept" and kept.get("confirm_replay") and not calibrated(a, kept):
+        if (kept.get("last") == "kept" or awaits_approval(kept)) and kept.get("confirm_replay") and not calibrated(a, kept):
             return [f"calibrate ({IL}, step 3.7): R exec -- EVAL simulate --set {a.set_dir} --check "
                     f"{kept.get('simulation') or '<the simulation>'} --against {kept['confirm_replay']} --option "
-                    f"{kept.get('option') or '<option>'}; then propose it (step 4)", propose]
-        return [propose]
+                    f"{kept.get('option') or '<option>'}; then propose it (step 4)", propose, *after]
+        return [propose, *after]
     base = st.get("base_replays") or []
     if retry:
         return [retry]
     if len(base) < 2 and not st.get("baseline_replay"):
         return [f"the baseline, two replays of the unchanged model ({IL}, step 1): R measure, then R measure again; "
                 f"the second is the base"]
-    if len(base) < 2:
+    if not going and len(base) < 2:
         return [f"the second replay of the unchanged model ({IL}, step 1): R measure; it is the base"]
     base_dir = run_dir(a, st["baseline_replay"])
     if last and last.get("last") == "open":
@@ -7019,8 +7115,8 @@ def latency_steps(a, st: State) -> list[str]:
         return [f"build and confirm ({IL}, step 3.7): {build_words(a, st)}, then R measure --confirm "
                 f"{last['id']}{workload}", f"on a proxy to a host: {propose}"]
     if last and int(st.get("confirm_n") or 0) > int(st.get("base_n") or 0):
-        again = [f"or, once what R measure --confirm printed is fixed, confirm it again: R measure --confirm "
-                 f"{last['id']}" + (f" --workload {last['workload']}" if last.get("workload") else "")] \
+        again = [f"or, once what R measure --confirm printed is fixed, confirm it again: "
+                 f"{confirm_again(a, st, last)}"] \
             if last.get("last") == "undecided" else []
         return [f"put the model back (R measure prints the command while the edit of {last['id']} is in the watched "
                 f"package), then R measure: the unchanged model again, so the next candidate's base is beside it "
@@ -7031,13 +7127,17 @@ def latency_steps(a, st: State) -> list[str]:
                 f"{workdir(a) / 'simulations' / ('sim-' + st['baseline_replay'])}"]
     if fastest_unchanged(a, st):
         return [f"fastest is the model as it is ({IL}, step 3.2): say why for each table (the simulate report does) "
-                f"and what would change it, then R end --reason nothing_to_do"]
+                f"and what would change it, then R end --reason nothing_to_do",
+                f"when the report names keys the slow queries share: propose a new source first ({IL}, \"A new source "
+                f"for a shared key\")"]
     if not has_fastest(a, st):
         return [f'choose the lead option ({IL}, step 3.2): R candidate --option <name> --title "<what the edit does>" '
                 f'--what "<why this option>"; no option is named fastest, so set objective = "latency" in '
                 f'[performance] (step 2) and simulate again']
+    beyond = beyond_fastest(a, st)
     return [f'choose fastest ({IL}, step 3.2): R candidate --option fastest --title "<what the edit does>" --what '
-            f'"<why this option>"']
+            f'"<why this option>"',
+            *([f"{beyond}. Do it as a candidate of its own, or say in the reply that it is open"] if beyond else [])]
 
 
 LATENCY_NEXT_VERBS = ("begin", "measure", "candidate", "predict", "reject", "options", "exec", "pr")
@@ -7101,6 +7201,10 @@ def next_steps(a, st: State, ph: dict) -> list[str]:
     return out + phase_steps(a, st, ph)
 
 
+# What ends the search phase on R candidate: the first makes it an answer candidate, the second is stored as why.
+END_SEARCH = ('--skip-search "<why an answer run decides it, not search>" --why "<why the search phase ends with '
+              'questions the first search did not find>"')
+
 # The kinds of edit, as a next step names the choice (propose_rules.KINDS_OF_EDIT).
 KIND_WORDS = "<" + "|".join(k["name"] for k in propose_rules.KINDS_OF_EDIT.values()) + ">"
 
@@ -7112,7 +7216,7 @@ def tried_words(tried: list[dict]) -> str:
         return ""
     named = ", ".join(f"{t['candidate']}" + (f" (a {t['kind']} edit)" if t["kind"] else "") for t in tried)
     return (f". Already tried for {'it' if len(tried) == 1 else 'them'} and dropped at the search check: {named}. "
-            f"Its notes say what it changed: try another way, or end the search phase with --why when none is left")
+            f"Its notes say what it changed: try another way, or end the search phase (R candidate {END_SEARCH}) when none is left")
 
 
 def phase_steps(a, st: State, ph: dict) -> list[str]:
@@ -7160,26 +7264,41 @@ def phase_steps(a, st: State, ph: dict) -> list[str]:
     waits = [] if right else [h for h in held_edits(a, st) if h["waits"]]
     targets = [] if right else list(dict.fromkeys([*diagnose_plan(a, st, n)["qids"],
                                                    *(q for h in waits for q in h["targets"])]))
+    # The search loop can only try again where a change was dropped, and held edits wait: the answer candidate first.
+    # The conductor ends the phase with it; nothing ends it here.
+    dropped = {q for s in (ph.get("account") or {}).get("steps") or [] if s["result"] == "dropped" for q in s["aims"]}
+    first = bool(phase == "search" and targets and held_due(a, st, waits) and ph["open"]
+                 and all(x["qid"] in dropped for x in ph["open"]))
     if targets:
         diag = undiagnosed_check(a, st)
-        if diag:
+        if diag and not first:
             out.append(f"{lead}diagnose check {diag}, once: {diagnose_words(a, st, diag)}")
             lead = "then "
-        # No --skip-search by default: the script decides whether search can see the edit, from its kind
-        # and whether the model's fields changed (propose_rules.search_reach). Only a describe, index or
-        # curate edit opened while the search phase is open has to say that search cannot see it.
+        # Only while the search phase is open does it carry --skip-search: every kind but define is a search
+        # candidate without it, whatever its --why. After, the script decides whether search can see the edit
+        # (propose_rules.search_reach).
         again = "; ".join(f"{h['id']} (aimed at {', '.join(h['targets'])})" + (
             f": git -C {shlex.quote(str(model_repo(a)))} apply {shlex.quote(str(f))}"
             if (f := held_patch(a, st, h["id"])) else "") for h in waits)
         again = again and (f". Make again in it each edit held for this phase that still looks right, by hand where "
                            f"its file no longer applies: {again}")
-        guide = (" (an edit that changes only a guide or a convention: --skip-search \"<why search cannot see "
-                 "it>\")" if phase == "search" else "")
-        out.append(f"{lead}one answer candidate, a target per failing question{stacked_words(ph.get('waiting') or [])}"
-                   f": R candidate{ended if searched else ''} --targets {','.join(targets)} --title \"<what the "
-                   f"edits do>\" --edit-kind {KIND_WORDS} (a define edit: --attested-by \"<who or what says "
-                   f"so>\"){guide}, edit, R measure (an edit that changed the model's fields is first sent the "
-                   f"searches already sent, with no answer run paid for), R measure, R check, R decide{again}")
+        kinds = {h["kind"] for h in waits}
+        kind = kinds.pop() if first and len(kinds) == 1 and "" not in kinds else KIND_WORDS
+        if first:
+            lead = (f"end the search phase: each question still open ({', '.join(x['qid'] for x in ph['open'])}) already "
+                    f"had a change tried and dropped, and {', '.join(h['id'] for h in waits)} wait for an answer run. ")
+        end_words = f" {END_SEARCH}" if ended else ""
+        attest = ' (a define edit: --attested-by "<who or what says so>")' if kind == KIND_WORDS else ""
+        step = (f"{lead}one answer candidate, a target per failing question{stacked_words(ph.get('waiting') or [])}"
+                f": R candidate --targets {','.join(targets)} --title \"<what the edits do>\" --edit-kind {kind}"
+                f"{end_words}{attest}, edit, R measure (an edit that changed the model's fields is first sent the "
+                f"searches already sent, with no answer run paid for), R measure, R check, R decide{again}")
+        if first and diag:
+            step += f". Diagnose check {diag} before it, once: {diagnose_words(a, st, diag)}"
+        if first:
+            out = [step, *(f"or {x.removeprefix('or ')}" for x in out)]
+        else:
+            out.append(step)
     elif ph.get("waiting"):
         out.append(f"{lead}no question is left to fix: the answer check of the edits kept at search alone "
                    f"({', '.join(ph['waiting'])}): R measure{ended}, R measure, R check, R decide")
@@ -7214,11 +7333,10 @@ def next_search_aim(a, st: State, ph: dict) -> dict | None:
     (diagnose_rules.search_edit_order), with every open question that shares the cause and the kinds of
     edit that move it. {"cause", "words", "qids", "kinds", "moves"}, or None when no open question has
     such a cause (each is aimed at by the change not decided yet, or none is left to aim at)."""
-    from boxes import store as box_store
     pool = [x for x in ph.get("not_found") or [] if x["state"] == "open"]
     if not pool or not ph.get("account"):
         return None
-    facts = need_facts(a, box_store.Store(a.out, st["target"], workflow_run_id=st.wf),
+    facts = need_facts(a, record_store(a, st, quiet=True),
                        ph["account"]["current_scorecard_id"])
     key = lambda c: (c["cause"], diagnose_rules.search_edit_kinds(c["cause"], *facts(c["need"])))  # noqa: E731
     able = [(diagnose_rules.search_edit_order(c["cause"], *facts(c["need"])), c) for x in pool for c in x["causes"]
@@ -7272,6 +7390,23 @@ def phase_gate(a, st: State, ph: dict) -> bool:
                                  f"for their own answer check ({ph['why']}).",
               "their answer check first: R measure, R measure, R check, R decide")
     return True
+
+
+def unused_why(a, edit_kind: str, gates: list[str]) -> None:
+    """A search candidate opened with `--why` while the search phase is open. The reason is for the gates it went
+    past. With none it would be dropped, and it was most likely meant to end the phase, which only an answer candidate
+    does: refused, with that command whole."""
+    if gates:
+        print("# the search phase stays open: your reason is stored for " + ", ".join(GATE_WORDS[g] for g in gates)
+              + f". Only an answer candidate ends the phase: {END_SEARCH}", file=sys.stderr)
+        return
+    q = shlex.quote
+    raise Refused("--why has nothing to go past: this is a search candidate, which needs no reason, and it does not "
+                  "end the search phase. Nothing is recorded.",
+                  f"to end the search phase with this edit: R candidate --targets {q(a.targets)} --title {q(a.title)}"
+                  + (f" --what {q(a.what)}" if a.what else "") + f" --edit-kind {edit_kind} --skip-search \"<why an "
+                  f"answer run decides it, not search>\" --why {q(why_given(a))}; to try it as a search change, the same "
+                  f"command with neither --skip-search nor --why")
 
 
 def confirm_gate(a, st: State, cid: str) -> None:
@@ -7360,7 +7495,7 @@ def measure_search(a, st: State) -> int:
         raise Refused(f"the search check could not pin the served model: {str(exc).splitlines()[0]}",
                       "serve the model and wait for its index, then R measure --search") from None
     s = pin.with_model(s, pathlib.Path(server.model_repo) if server.model_repo else None, a.set_dir)
-    store = box_store.Store(a.out, st["target"], quiet=False, workflow_run_id=st.wf)
+    store = record_store(a, st)
     if oc:
         pinned = store.subject(sr["subject"])
         if s.search_mode != pinned.search_mode:
@@ -7377,7 +7512,8 @@ def measure_search(a, st: State) -> int:
                           f"{oc[1]['id']}'s edit.", "save the edit and reload the target, then R measure --search")
         # The same searches as the base's: made again from the same runs and set.
         runs = sr["runs"]
-        w, k, where = chain.searched_workload(a.set_dir, [run_dir(a, lab) for lab in runs])
+        w, k, where = chain.searched_workload(a.set_dir, [run_dir(a, lab) for lab in runs],
+                                              chain.stored_tries(store, runs))
         if w.id != sr["workload"]:
             raise Refused(f"the set or the base's runs changed since the base's search check (workload "
                           f"{sr['workload']}, now {w.id}), so the two would not send the same searches.",
@@ -7387,8 +7523,7 @@ def measure_search(a, st: State) -> int:
         runs = [] if before_base else search_runs(st)
         # The base's searches are measured on the model its check measured. Before the base check there
         # is no such run: the probe's tries are made on the model served now.
-        measured = s if before_base else pin.subject_of_run(
-            json.loads((need_dir(run_dir(a, runs[0]), "Run") / "run.json").read_text()))
+        measured = s if before_base else measured_subject(a, st, runs[0])
         if measured.content_hash != s.content_hash:
             raise Refused(f"the model server serves content {s.content_hash[:12]}, and the base check's run "
                           f"{runs[0]} measured {measured.content_hash[:12]}.",
@@ -7402,7 +7537,8 @@ def measure_search(a, st: State) -> int:
         differs = stored_mode != s.search_mode
         if probe and (probing or differs):
             runs = [probe["label"]]
-        w, k, where = chain.searched_workload(a.set_dir, [run_dir(a, lab) for lab in runs])
+        w, k, where = chain.searched_workload(a.set_dir, [run_dir(a, lab) for lab in runs],
+                                              searches_of(a, st, runs, store))
         st.take("search_n")
         who, cid = f"base{st['search_n']}", ""
         n = {x: sum(1 for v in where.values() if v == x) for x in (chain.FROM_RUN, chain.FROM_SET, chain.FROM_NONE)}
@@ -7797,7 +7933,7 @@ def routes_before_answers(a, st: State, cand: int | None) -> None:
     are paid for, so the agent's cost is inside the budget and every try of the edit is scored against
     the same routes. Only the set's routes files are written here; the record keeps them once the run
     names its Subject (routes_on_answer_path). Best effort: a check that cannot run says so."""
-    from boxes import golden_rules, pin, store as box_store
+    from boxes import golden_rules, pin
     oc = st.cands().get(str(cand)) if cand is not None else None
     if not oc:
         return
@@ -7813,13 +7949,13 @@ def routes_before_answers(a, st: State, cand: int | None) -> None:
         if lines and not any(x.get("action") == golden_rules.AWAITING_REWRITE for x in lines.values()) \
                 and (oc.get("routes_checked") or {}).get("model") == content:
             return
-        base = pin.subject_of_run(json.loads((run_dir(a, base_check(st)[1][0]) / "run.json").read_text()))
+        base = measured_subject(a, st, base_check(st)[1][0])
         fields, _ = pin.fields(server)
     except (Refused, SystemExit, OSError, ValueError, IndexError, KeyError, pin.PinRefused) as exc:
         print(f"# the golden routes were not checked on the edit before its answer run: "
               f"{str(exc).splitlines()[0]}", file=sys.stderr)
         return
-    store = box_store.Store(a.out, st["target"], quiet=False, workflow_run_id=st.wf)
+    store = record_store(a, st)
     routes_on_edit(a, st, store, base, content, server.publisher, fields, oc)
 
 
@@ -7872,7 +8008,7 @@ def reach_check(a, st: State, n: int, c: dict, server, content: str, asked: bool
     for it. For the rule, each stored try is then read on its own (reach_tries): answerers do not all
     search alike. Returns, and keeps on the candidate as `reach`, {"model", "ran", "why", "run",
     "scorecard", "questions": [{"qid", "status", "missing", "searched", "new_route", "tries"}]}."""
-    from boxes import chain, measure_rules, pin, store as box_store
+    from boxes import chain, measure_rules, pin
     import run_baseline as rb
     checked = c.get("routes_checked") or {}
     written = set((c.get("routes") or {}).get("written") or {})
@@ -7895,7 +8031,8 @@ def reach_check(a, st: State, n: int, c: dict, server, content: str, asked: bool
         s = pin.with_model(pin.subject(server), pathlib.Path(server.model_repo) if server.model_repo else None,
                            a.set_dir)
         runs = (st.get("search") or {}).get("runs") or search_runs(st)
-        w, k, _ = chain.searched_workload(a.set_dir, [run_dir(a, lab) for lab in runs])
+        w, k, _ = chain.searched_workload(a.set_dir, [run_dir(a, lab) for lab in runs],
+                                          searches_of(a, st, runs, record_store(a, st, quiet=True)))
         fields, _ = pin.fields(server)
     except (Refused, SystemExit, OSError, ValueError, KeyError, IndexError, pin.PinRefused) as exc:
         got["why"] = f"it could not be measured: {str(exc).splitlines()[0]}"
@@ -7903,7 +8040,7 @@ def reach_check(a, st: State, n: int, c: dict, server, content: str, asked: bool
         st.save()
         print(f"# the search check before {c['id']}'s answer run did not run: {got['why']}", file=sys.stderr)
         return got
-    store = box_store.Store(a.out, st["target"], quiet=False, workflow_run_id=st.wf)
+    store = record_store(a, st)
     k_ = int(c.get("reach_n") or 0) + 1
     label = f"s-{st.wf}-c{n}" + (f"-{k_}" if k_ > 1 else "")
     timeout = measure_rules.SEARCH_TIMEOUT_S
@@ -8079,8 +8216,7 @@ def routes_on_answer_path(a, st: State, store, meta: dict, cand: int | None) -> 
             and pin.routes_now(store, a.set_dir, pin.workload(a.set_dir), s).items:
         return
     try:
-        base_run = run_dir(a, base_check(st)[1][0])
-        base = pin.subject_of_run(json.loads((base_run / "run.json").read_text()))
+        base = measured_subject(a, st, base_check(st)[1][0])
     except (Refused, SystemExit, OSError, ValueError, IndexError) as exc:
         print(f"# the golden routes were not checked on the edit: {str(exc).splitlines()[0]}", file=sys.stderr)
         return
@@ -8573,6 +8709,26 @@ def replay_label(a, st: State, role: str, cid: str, workload, extra: list[str]) 
     return begun["label"]
 
 
+def confirm_words(cid: str, workload=None, rewritten: str | None = None, more: list[str] = ()) -> str:
+    """The command that confirms `cid` again as it was run."""
+    return shlex.join(["R", "measure", "--confirm", cid, *(["--workload", str(workload)] if workload else []),
+                       *(["--rewritten", rewritten] if rewritten else []), *more])
+
+
+def confirm_again(a, st: State, c: dict) -> str:
+    """The command that repeats candidate `c`'s last confirm: as this run's state holds it, else (a resume) with the
+    workload and the rewritten queries the record holds of it."""
+    if c.get("confirm_again"):
+        return c["confirm_again"]
+    run = c.get("confirm_replay")
+    store = record_store(a, st, quiet=True)
+    m = next(iter(store.rows("measurement", run_id=run)), {}) if run else {}
+    sc = next(iter(store.rows("scorecard", measurement_id=m["measurement_id"])), {}) if m.get("measurement_id") else {}
+    rewritten = json.loads(sc.get("totals_json") or "{}").get("rewritten")
+    said = confirm_words(c["id"], m.get("workload_path") or c.get("workload"), ",".join(rewritten or []))
+    return said + (" --rewritten <the queries it rewrote, if any>" if run and rewritten is None else "")
+
+
 def replay_command(a, st: State, words: list[str], label: str, said: str) -> tuple[int, int, bool]:
     """Run one replay; its exit code, its step, and whether it wrote its run.json. One that is there and was not
     written again is an earlier command's, which query_replay refused to use: no result of this one.
@@ -8615,6 +8771,10 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
     # A confirm replays the workload its base replayed, unless one is named. The record holds that file's
     # path on the machine that measured the base: when it is not here, R says so and names the fix.
     was = pinned.get("workload")
+    again = confirm_words(cid, a.workload or was, getattr(a, "rewritten", None), [
+        *(w for k in ("baseline_package", "baseline_version", "candidate_package", "candidate_version")
+          if getattr(a, k, None) for w in (f"--{k.replace('_', '-')}", getattr(a, k))),
+        *(["--", *extra] if extra else [])])
     if not a.workload and was and not pathlib.Path(was).is_file():
         raise Refused(f"{cid}'s base replayed the workload {was}, which is not on this machine, so its confirm "
                       f"would replay other queries than its base.",
@@ -8634,6 +8794,10 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
         if mine and mine.get("option"):
             # The finished edit: its declared tables are the option's.
             option_checks(a, st, mine["option"], mine.get("base_tree") or mine.get("base_commit"), finished=True)
+        if mine:
+            mine["confirm_again"] = again
+        if mine and model_repo(a) and not getattr(a, "candidate_package", None) and not getattr(a, "candidate_version", None):
+            record_tree(a, st, mine)  # the edit as it is measured: what R undo takes out when it is not kept
         base = pinned.get("baseline")
         if getattr(a, "baseline_package", None) or getattr(a, "baseline_version", None):
             # The untouched package (or version) on the same host, replayed
@@ -8667,6 +8831,17 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
         # The baseline's folder, as the replay below is written to: a bare
         # label is looked up under eval.toml's workdir, not --workdir.
         base = str(run_dir(a, base))
+    elif base and st.get("rows_dir"):
+        # Resumed on a machine without the base's folder. The replay checks its rows against that folder's, and the
+        # stored rows a resume reads do not hold them.
+        if role == "confirm":
+            raise Refused(f"{cid}'s base replay {base} is not here ({run_dir(a, base)}): it was on another machine, "
+                          f"and a confirm is checked against its rows.",
+                          f"replay the model without the edit now, beside the confirm: R measure --confirm {cid} "
+                          f"--baseline-package <that package, served beside it> (or --baseline-version <its version>)")
+        print(f"# the replay before this one ({base}) is not here, so this one is not compared with it. It is a base "
+              f"replay like any other", file=sys.stderr)
+        base = None
     if mine and not served and snapshot_tree(a) != mine.get("base_tree"):
         loop_made(a, st, cid)
     words = ["EVAL", "query-replay", "--set", str(a.set_dir), "--queries", str(workload), "--label", label,
@@ -8733,7 +8908,7 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
         # `aborted`.
         print(f"# candidate {cid} is undecided: most queries in its confirm replay errored, so too few "
               f"answers were compared. Fix what the first error names (often the host is not serving the "
-              f"package yet) and run R measure --confirm {cid} again.", file=sys.stderr)
+              f"package yet) and run {again} again.", file=sys.stderr)
         undecided(a, st, cand, cid, "aborted")
         st.save()
         return rc or 1
@@ -8745,7 +8920,7 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
         print(f"# candidate {cid} is undecided: its confirm replay {label} ran on a server with "
               f"--materialize-simulate, which builds no table, so it measured nothing of the "
               f"candidate. Restart the model server without --materialize-simulate, build the "
-              f"candidate's tables, and run R measure --confirm {cid} again.", file=sys.stderr)
+              f"candidate's tables, and run {again} again.", file=sys.stderr)
         undecided(a, st, cand, cid, "simulated")
         st.save()
         return 1
@@ -8756,7 +8931,7 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
         # every answer was checked, no query is slower beyond the band, and a
         # query it was aimed at got measurably faster.
         cmp_ = cmp_ or {}
-        if result in ("kept", "dropped") or reason == "no_measured_gain":
+        if result in ("kept", "dropped") or reason in ("no_measured_gain", "needs_approval"):
             # No measured gain prints its numbers too: the conductor reads which query moved how far.
             line = decision_line(cid, result, reason, cmp_, c_value)
             print(line, file=sys.stderr)
@@ -8779,13 +8954,13 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
                   f"the build has not finished yet; --as-of extended a query's source, which no stored table "
                   f"can answer (summary.json as_of_extended" + (f" ({', '.join(ext[:8])})" if ext else "")
                   + f"); or the router refused the tables (each row's path in results.jsonl says why). "
-                  f"Fix the cause and run R measure --confirm {cid} again.", file=sys.stderr)
+                  f"Fix the cause and run {again} again.", file=sys.stderr)
             undecided(a, st, cand, cid, "none_from_storage")
             st.save()
             return rc or 1
         if cmp_error:
             # An error carries no evidence, so it is never read as kept.
-            print(f"# candidate {cid} is undecided: {cmp_error}. Replay it again (R measure --confirm {cid}).",
+            print(f"# candidate {cid} is undecided: {cmp_error}. Replay it again ({again}).",
                   file=sys.stderr)
             notes(a, cid, f"Undecided: {cmp_error}.")
         if result == "undecided":
@@ -8799,10 +8974,22 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
                 print(f"# candidate {cid} is undecided: its confirm replay did not measure {', '.join(blind)}, "
                       f"which it was aimed at, so nothing shows how its tables answer "
                       f"{'it' if len(blind) == 1 else 'them'}. Replay every query it aimed at, with no --only or "
-                      f"--slice that leaves one out (R measure --confirm {cid}).", file=sys.stderr)
+                      f"--slice that leaves one out "
+                      f"({confirm_words(cid, a.workload or was, getattr(a, 'rewritten', None))}).", file=sys.stderr)
+            elif reason == "needs_approval":
+                pr = next((c.get("pr_url") for c in st.cands().values() if c.get("id") == cid), None) or next(
+                    (r["pr_url"] for r in stored_rows(a, "candidate_event")
+                     if r.get("candidate_id") == cid and r.get("pr_url")), None)
+                n = len((cmp_ or {}).get("rewritten") or [])
+                why = " and ".join(x for x in (changes_code(a, st, cid), n and (
+                    f"its gain needs callers to change ({n} rewritten {'query' if n == 1 else 'queries'}; the text "
+                    f"callers send now was not run on the edited model)")) if x)
+                print(f"# candidate {cid} passed its confirm replay and is not kept: {why}, so a person approves it"
+                      + (f". Their approval is recorded on its pull request: {pr}" if pr else
+                         ". Propose it (improve-latency.md, step 4)."), file=sys.stderr)
             elif reason == "no_measured_gain":
                 print(f"# candidate {cid} stays undecided, not dropped: its answers held and nothing got slower. "
-                      f"Replay it again when the machine is quiet (R measure --confirm {cid}), or R reject it when "
+                      f"Replay it again when the machine is quiet ({again}), or R reject it when "
                       f"its tables do not make the queries it aimed at faster.", file=sys.stderr)
             elif reason not in ("compare_unreadable", "data_moved"):
                 print(f"# candidate {cid} is undecided: {decide_rules.REASON_WORDS[reason]}.", file=sys.stderr)
@@ -9014,7 +9201,8 @@ def confirm_decision(a, st: State, run: pathlib.Path, sc, base: str | None, cid:
     which base it was compared with (BASE_KINDS): the package replayed beside
     it, a replay of this workflow run, or a baseline of another. Then the
     keep rule through Decide (decide.replay_rule, which is
-    decide_rules.latency_keep), stored as the candidate's decision. With no
+    decide_rules.latency_keep; it reads the rewritten queries from the
+    Comparison), stored as the candidate's decision. With no
     Comparison the decision is undecided, and it is stored too.
 
     Returns the Comparison (None when there is none), the Comparison as the
@@ -9027,9 +9215,50 @@ def confirm_decision(a, st: State, run: pathlib.Path, sc, base: str | None, cid:
     rows = store.rows("measurement", run_id=base)
     kind = decide_rules.base_kind(beside, bool(rows) and rows[-1].get("workflow_run_id") == st.wf)
     c, d, lists, error = chain.confirm_replay(
-        store, run, base, sc, aimed, cid, band, floor, noise=noise, at=now(),
+        store, run, base, sc, aimed, cid, band, floor, noise=noise, at=now(), changes_code=bool(changes_code(a, st, cid)),
         bookkeeping={"candidate_id": cid, "base_run_id": base, "candidate_run_id": run.name, "base_kind": kind})
     return c, lists, d.result, decide_box.reason_code(d) or None, error
+
+
+def changes_code(a, st: State, cid: str) -> str:
+    """Why candidate `cid`'s edit is more than annotations, or "" when annotations are all it changed. The model's code
+    with the edit is compared with the code of the model this run kept before it; no kind of source is looked for.
+    Where the files show no edit (put back, or a run on another machine), the diff the record stored of it is read.
+    When neither can be read, that is the reason: nothing then shows the edit is only annotations."""
+    import rules
+    said = code_in_files(a, st, cid)
+    if said is None:
+        rows = [r for r in stored_rows(a, "model_edit") if r.get("candidate_id") == cid]
+        said = rules.code_in_edit(rows[-1] if rows else None)
+    if said is None:
+        return "what it changed in the model's files could not be read"
+    return f"it changes the model's code, not only its annotations ({', '.join(said)})" if said else ""
+
+
+def code_in_files(a, st: State, cid: str) -> list[str] | None:
+    """The model files whose code a candidate of this run changed. None when they cannot be read, or show no edit."""
+    import config
+    import rules
+    repo, c = model_repo(a), next((c for c in st.cands().values() if c.get("id") == cid), None)
+    if not repo or not c:
+        return None
+    kept = [x["cand_tree"] for _, x in sorted(st.cands().items(), key=lambda x: int(x[0]))
+            if x is not c and x.get("last") in KEPT_STATES and x.get("cand_tree")]
+    # What the base replay measured, so an edit made before R candidate is in the comparison.
+    before = kept[-1] if kept else st.get("start_tree") or c.get("base_tree")
+    served = snapshot_tree(a)
+    if not before or not served:
+        return None
+
+    def texts(d: pathlib.Path) -> dict[str, str]:
+        return {f.relative_to(d).as_posix(): f.read_text(errors="surrogateescape") for f in config.malloy_files(d)}
+    trees = [t for t in (before, c.get("cand_tree"), served) if t]
+    for tree in trees:
+        model_text.revive(pathlib.Path(a.out), repo, tree)
+    was, *now_ = [read_at(repo, t, texts) for t in trees]
+    if was is None or None in now_ or all(x == was for x in now_):
+        return None
+    return sorted({f for x in now_ for f in rules.code_changed(was, x)})
 
 
 def noise_said(noise: dict, s: dict) -> str:
@@ -9091,7 +9320,12 @@ def undecided(a, st: State, cand: int | None, cid: str, reason: str) -> None:
     (decide_rules.REASONS), so it replaces an older outcome in the app."""
     event(a, st, cid, "undecided", target=st.get("target"), reason=reason)
     if str(cand) in st.cands() and cid.startswith(st.wf):
-        st.cands()[str(cand)]["last"] = "undecided"
+        st.cands()[str(cand)].update(last="undecided", undecided_for=reason)
+
+
+def awaits_approval(c: dict) -> bool:
+    """Whether latency candidate `c` passed its confirm and waits for a person, because its edit is more than annotations."""
+    return c.get("last") == "undecided" and c.get("undecided_for") == "needs_approval"
 
 
 def without_flags(words: list[str], flags: tuple[str, ...]) -> list[str]:
@@ -9156,10 +9390,12 @@ def side_by_side_baseline(a, st: State, label: str, workload: pathlib.Path, extr
 
 # ---------------------------------------------------------------- check
 
-def record_store(a, st: State):
-    """The record's values under R's out folder, written by this workflow run."""
+def record_store(a, st: State, quiet: bool = False):
+    """The record's values: read from R's out folder and, after a resume, from the rows it was rebuilt from
+    (`R begin --resume ... --rows DIR`); written by this workflow run, to the out folder only."""
     from boxes import store as box_store
-    return box_store.Store(a.out, st["target"], quiet=False, workflow_run_id=st.wf)
+    return box_store.Store(a.out, st["target"], quiet=quiet, workflow_run_id=st.wf,
+                           also=[pathlib.Path(st["rows_dir"])] if st.get("rows_dir") else [])
 
 
 def check_scorecards(a, st: State, p: dict) -> dict:
@@ -9498,7 +9734,8 @@ def recover_check(a, st: State, p: dict | None, slices: dict[str, str]) -> dict:
         sides = {"a": list(ck["a"]), "b": list(ck["b"])}
     served_guards(a, st, role)
     for label in sides["a"] + sides["b"]:
-        run = need_dir(run_dir(a, label), "Run")
+        run = need_dir(run_dir(a, label), "Run", "R check without --recover, or R check --abandon and measure again: "
+                       "a voided answer is answered again in its run's own folder")
         voided, recovered = voided_attempts(run)
         answered = answered_in(run)
         if 2 * len(voided) > max(len(answered), 1):
@@ -10314,8 +10551,11 @@ def cmd_candidate(a) -> int:
         # The judge check guards a paid answer check, so a candidate the
         # search check screens goes on without it; and it asks once a workflow
         # run: a reason stored on an earlier candidate still holds.
-        jc = None if not answers and ph["phase"] == "search" else judge_check_refusal(a, st)
-        if jc and jc[0] in gates_past(a, st):
+        # A --why given for mixed verdicts, as R show and optimize give it, is stored on each such candidate.
+        jc, screened = judge_check_refusal(a, st), not answers and ph["phase"] == "search"
+        if screened and not (jc and jc[0] == "judge_mixed" and why_given(a)):
+            jc = None
+        if jc and not screened and jc[0] in gates_past(a, st):
             print(f"# {GATE_WORDS[jc[0]]}: an earlier candidate of this workflow run went past it with a reason, "
                   f"which still holds. {jc[1]}", file=sys.stderr)
         elif jc:
@@ -10373,6 +10613,8 @@ def cmd_candidate(a) -> int:
                     raise Refused(f"a {edit_kind} edit: {r['said']}", r["fix"])
                 past_gate(a, r["check"], f"a {edit_kind} edit: {r['said']}", r["fix"])
                 gates.append(r["check"])
+        if why_given(a) and not answers and ph["phase"] == "search":
+            unused_why(a, edit_kind, gates)
     if kind == "quality" and (st.get("confirm") or (st.get("pending") or {}).get("confirm")):
         cf = st.get("confirm") or st.get("pending") or {}
         # A decided confirm check is over: nothing to say.
@@ -11129,9 +11371,14 @@ def rejected_edits(a) -> list[dict]:
 def declared_at(repo: pathlib.Path, tree: str) -> dict | None:
     """The tables the model declared at `tree` (a commit or a tree id), read
     as simulate.declared_tables reads them. None when git cannot give it."""
+    import simulate
+    return read_at(repo, tree, simulate.declared_tables)
+
+
+def read_at(repo: pathlib.Path, tree: str, read) -> dict | None:
+    """What `read` gives for a folder that holds the model's files at `tree`. None when git cannot give it."""
     import tarfile
     import tempfile
-    import simulate
     try:
         # Run in the model's folder, git archives that folder of the tree, with paths from it. Naming the folder
         # too (`tree:folder`) looks for it inside itself, and gives an empty archive and no error.
@@ -11150,7 +11397,7 @@ def declared_at(repo: pathlib.Path, tree: str) -> dict | None:
                 if m.isfile() and not to.is_absolute() and ".." not in to.parts:
                     (d / to).parent.mkdir(parents=True, exist_ok=True)
                     (d / to).write_bytes(tar.extractfile(m).read())
-        return simulate.declared_tables(d)
+        return read(d)
 
 
 def option_checks(a, st: State, option: str, base: str | None, finished: bool) -> None:
@@ -11168,11 +11415,19 @@ def option_checks(a, st: State, option: str, base: str | None, finished: bool) -
     before, after = declared_at(repo, base), simulate.declared_tables(repo)
     if before is None or (not finished and after == before):
         return
+    never_read = simulate.one_row_results([k for k in after["results"] if k not in before["results"]],
+                                          simulate.model_definitions(repo))
+    if never_read:
+        why, fix = never_read.split(" Fix: ", 1)
+        raise Refused(f"the edit stores a result no query would read: {why}", fix)
     wrong = propose_rules.option_mismatch(row, before, after)
     if wrong:
         raise Refused(f"the edit's declared tables do not match the option it writes: {'; '.join(wrong)}.",
                       f"declare exactly the tables option {option} costs (R options shows them), or name the "
-                      f"option the edit writes")
+                      f"option the edit writes. For a table you wrote in a --tables file, make its `kind` the "
+                      f"annotation's (`materialized` for a source, `answer` for a view or query, `extract`), then "
+                      f"R exec -- EVAL simulate --set {a.set_dir} --from <base replay> --tables <file> and "
+                      f"R options --simulation <its folder>")
 
 
 def candidate_checks(a, st: State, targets: list[str], base_runs: list[str],
@@ -11342,18 +11597,18 @@ def cmd_decide(a) -> int:
     reruns = c.get("reruns") or {}
     if not c.get("base_labels") and base_is_origin(st, n):  # state was rebuilt
         c["base_labels"] = st["origin"]["a"] + st["origin"]["b"]
-    base = rejudged(st, (c.get("base_labels") or bck["a"] + bck["b"]) + reruns.get("baseline", []))
-    cand = rejudged(st, cck["a"] + cck["b"] + reruns.get("candidate", []))
+    base = (c.get("base_labels") or bck["a"] + bck["b"]) + reruns.get("baseline", [])
+    cand = cck["a"] + cck["b"] + reruns.get("candidate", [])
     if not base or not cand:
         raise Refused("the runs of these checks are not known here.", "measure the baseline again")
-    base_dirs = [str(need_dir(run_dir(a, lab), "Run")) for lab in base]
-    cand_dirs = [str(need_dir(run_dir(a, lab), "Run")) for lab in cand]
+    base_runs, cand_runs = runs_to_read(a, st, base), runs_to_read(a, st, cand)
+    base, cand = rejudged(st, base), rejudged(st, cand)
     rounds = int(c.get("rounds") or 0)
     last_round = int(c.get("max_rounds") or MAX_RERUN_ROUNDS)
     final = rounds >= last_round
     result = a.out / "accept" / f"{c['id']}_{rounds}.json"
-    words = ["EVAL", "accept", "--set", str(a.set_dir), *(w for d in cand_dirs for w in ("--run", d)),
-             *(w for d in base_dirs for w in ("--baseline", d)), "--aa", "none", "--targets", targets,
+    words = ["EVAL", "accept", "--set", str(a.set_dir), *(w for d in cand_runs for w in ("--run", d)),
+             *(w for d in base_runs for w in ("--baseline", d)), "--aa", "none", "--targets", targets,
              "--no-record", "--rules-only", "--result", str(result), *(["--final"] if final else []),
              "--first-pin", str(first_pin(a, st)), *accept_record(a, st)]
     rc, out = call(words, a.env_file, capture=True)
@@ -11480,8 +11735,9 @@ def cmd_decide(a) -> int:
             print(f"# {c['id']}: an aimed-at question could not be measured ({d['detail']}). R asks for no more "
                   f"runs. Give an agent the decision ({result}, the comparison is in it), why each try was void "
                   f"and the transcripts (each run's voided/<qid> and artifacts/<qid> under "
-                  f"{', '.join(cand_dirs)}). It can raise the turn limit and measure again, fix the question or "
-                  f"its golden, or give the edit up (R reject).", file=sys.stderr)
+                  f"{', '.join(str(run_dir(a, lab)) for lab in cand)}). "
+                  f"It can raise the turn limit and measure again, fix the question or its golden, or "
+                  f"give the edit up (R reject).", file=sys.stderr)
         notes(a, c["id"], f"Undecided, not dropped: {decide_rules.REASON_WORDS.get(d['reason'], d['reason'])} "
                           f"({d['detail']}).")
     if sd is not None:
@@ -12720,7 +12976,8 @@ def set_aside_findings(a, st: State, c: dict, base: list[str], r: dict) -> dict[
 def accept_record(a, st: State) -> list[str]:
     """What tells eval.py accept to store the Scorecards it reads in this run's record, under its target and
     workflow run: the Comparison it decides on then names values the record holds."""
-    return ["--record", str(a.out), "--record-target", str(st.get("target") or ""), "--record-run", st.wf]
+    return ["--record", str(a.out), "--record-target", str(st.get("target") or ""), "--record-run", st.wf,
+            *(w for d in rows_folders(a, st) for w in ("--rows", str(d)))]
 
 
 def quality_decision(a, st: State, cid: str, r: dict, aims: list[str], decide_box_rule):
@@ -12843,18 +13100,17 @@ def decide_confirm(a, st: State, cf: dict) -> int:
     origin = st.get("origin")
     if not origin:
         raise Refused("this state does not hold the baseline check of every question the confirm check "
-                      "compares with.", "R begin --resume <W> --rows <dir>")
+                      "compares with.", "R begin --resume <W>")
     kept = [c for _, c in kept_quality(st) if c["id"] in cf["cids"]]
     if kept and kept[-1].get("reconfirm") and not kept[-1].get("cand_tree") and model_repo(a):
         # What this check measured, whatever it decides (reopen_to_confirm).
         record_reopened(a, st, kept[-1], cf.get("tree") or snapshot_tree(a))
     targets = sorted({t for c in kept for t in c.get("targets") or []})
-    base_dirs = [str(need_dir(run_dir(a, lab), "Run"))
-                 for lab in rejudged(st, origin["a"] + origin["b"] + list(cf.get("reruns") or []))]
-    run_dirs = [str(need_dir(run_dir(a, lab), "Run")) for lab in cf["a"] + cf["b"]]
+    base_runs = runs_to_read(a, st, origin["a"] + origin["b"] + list(cf.get("reruns") or []))
+    confirm_runs = runs_to_read(a, st, cf["a"] + cf["b"])
     result = a.out / "accept" / f"{st.wf}_confirm_{cf['check']}.json"
-    words = ["EVAL", "accept", "--set", str(a.set_dir), *(w for d in run_dirs for w in ("--run", d)),
-             *(w for d in base_dirs for w in ("--baseline", d)), "--aa", "none",
+    words = ["EVAL", "accept", "--set", str(a.set_dir), *(w for d in confirm_runs for w in ("--run", d)),
+             *(w for d in base_runs for w in ("--baseline", d)), "--aa", "none",
              *(["--targets", ",".join(targets)] if targets else []), "--no-record", "--rules-only",
              "--result", str(result), "--final", "--first-pin", str(first_pin(a, st)), *accept_record(a, st)]
     # Accept's own lines are not printed: they are the keep rule's (targets
@@ -12987,6 +13243,11 @@ def cmd_predict(a) -> int:
     oc = st.open_candidate()
     if not oc or oc[1].get("kind") != "latency":
         raise Refused("no open latency candidate.", "R candidate --option ... first")
+    if a.dry_run == "serves" and oc[1].get("option"):
+        # The edit is finished: a table the option did not cost is said now, not after the build.
+        option_checks(a, st, oc[1]["option"], oc[1].get("base_tree") or oc[1].get("base_commit"), finished=True)
+    if model_repo(a):
+        record_tree(a, st, oc[1])
     extra = {"dry_run": a.dry_run} if a.dry_run else {}
     event(a, st, oc[1]["id"], "predicted", metric=a.metric, before=a.before, after=a.after, basis=a.basis,
           **extra)
@@ -13149,10 +13410,12 @@ def cmd_undo(a) -> int:
     if ok and serve_command(a) and last:
         side, who, _ = model_before(st, last)
         ok = serve_as(a, st, side, who, snapshot_tree(a))
-    if not ok:
-        raise Refused(f"the model is not back to {what} (the line above says why).",
-                      "fix what the line above names, then R undo again")
     left = [*plan["left"], *(plan["unsure"] if others != "replace" else [])]
+    if not ok:
+        raise Refused(f"the model is not back to {what} (the line above says why)."
+                      + (f" R left {some_paths(sorted(left))} as it is, since it knows of no edit of this run there; "
+                         f"it may read something the undone files no longer hold." if left else ""),
+                      "fix what the line above names, then R undo again")
     print(f"# the model's files are {what} again" + (
         f", but for {some_paths(sorted(left))}, left as it is (no edit of this run changed it, or you asked)"
         if left else "") + ", and the server serves it", file=sys.stderr)
@@ -13192,7 +13455,8 @@ def cmd_pr(a) -> int:
     # Proposed definitions are a pull request of their own when no edit was kept (R definitions).
     defs = (st.get("definitions") or {}).get("proposed") or []
     ready = [(int(k), c) for k, c in st.cands().items()
-             if c.get("last") in (("kept",) if c.get("kind") == "quality" else ("kept", "predicted"))]
+             if c.get("last") in (("kept",) if c.get("kind") == "quality" else ("kept", "predicted"))
+             or awaits_approval(c)]
     if not ready and not defs:
         raise Refused("no candidate is kept (quality) or kept or predicted (latency).",
                       "R decide (quality), or R predict or R measure --confirm (latency), first")
@@ -13747,12 +14011,11 @@ def note_looked_fields(a, st: State, qids: list[str]) -> None:
     """The fields of the versions these questions' terms were last said to be missing on, from the record, where
     the set does not hold them: its routes were pulled from storage, or measured on another machine."""
     import golden_routes
-    from boxes import store as box_store
     have = golden_routes.versions(a.set_dir)
     store = None
     for model in {golden_routes.said_missing(a.set_dir, q).get("model") for q in qids} - {None}:
         if not have.get(model, {}).get("fields"):
-            store = store or box_store.Store(a.out, st["target"], quiet=True, workflow_run_id=st.wf)
+            store = store or record_store(a, st, quiet=True)
             fields = version_fields(store, "", model)
             if fields:
                 golden_routes.note_version(a.set_dir, model, fields=sorted(
@@ -14055,10 +14318,12 @@ from set_store import ROW_IDENTITY_SKIP, same_row  # noqa: E402
 
 def stored_rows(a, table: str) -> list[dict]:
     """The rows of `table` R knows were stored: its own CSVs in --out, and,
-    with local storage, the store's folder. A command loader's storage is
-    not read back here."""
+    with local storage, the store's folder, and after a resume the rows it
+    was rebuilt from. A command loader's storage is not read back here."""
     import pull_set
-    dirs = [a.out]
+    # Of `golden` a resume fetches five columns, with no golden in them: not rows of a golden to number or carry on.
+    resumed = State.load(a.out).get("rows_dir") if table != "golden" else None
+    dirs = [*([pathlib.Path(resumed)] if resumed else []), a.out]
     try:
         st = storage(a)
         if st["kind"] == "local":
@@ -14590,10 +14855,7 @@ def judge_checks(a, st: State) -> list[dict]:
     """The judge check rows of the baseline's set version and judge, from
     any workflow run, oldest first."""
     bck = st["checks"].get(str(st.get("baseline_check") or "")) or {}
-    try:
-        meta = json.loads((run_dir(a, (bck.get("a") or [""])[0]) / "run.json").read_text())
-    except (OSError, ValueError):
-        meta = {}
+    meta = run_facts(a, st, (bck.get("a") or [""])[0])
     return judge_check_rows(a, st, meta.get("datasetSha"), judge_version_of(meta))
 
 
@@ -15063,9 +15325,11 @@ def clear_doubt(a, st: State, reason: str) -> int:
     copied = []
     for lab in dict.fromkeys(base):
         src = run_dir(a, lab)
-        meta = json.loads((src / "run.json").read_text()) if (src / "run.json").is_file() else {}
         if qid not in run_doubts(a, lab, st.get("rows_dir")):
             continue
+        need_dir(src, "Run", f"go on without it: {qid} stays held for repair, which blocks only itself. A doubt is "
+                             f"cleared in a copy of the run's folder, on the machine that holds it")
+        meta = json.loads((src / "run.json").read_text())
         new = f"{lab}-cl{k}"
         dst = run_dir(a, new)
         if not dst.exists():
@@ -15166,7 +15430,8 @@ def still_fails(a, path: pathlib.Path, cases: list[dict], case: dict) -> None:
     passed = []
     try:
         for lab in labels:
-            run = need_dir(run_dir(a, lab), "Run")
+            run = need_dir(run_dir(a, lab), "Run", "leave it out of --still-wrong (its answer is judged from its run's "
+                           "own folder), or repair on the machine that holds it")
             out = a.out / "repair" / f"{a.qid}_{lab}_still_wrong.json"
             out.parent.mkdir(parents=True, exist_ok=True)
             rc, _ = call(["SCRIPT", "check_judge.py", "--set", str(a.set_dir), "--from-run", str(run),
@@ -15444,6 +15709,17 @@ def miss_code(why: str | None) -> str | None:
     return m[1] if m else None
 
 
+def beyond_fastest(a, st: State, folder: pathlib.Path | None = None) -> str:
+    """What the run's simulation says to read beside `fastest`: a key more of the slow runs share than it makes faster
+    (simulate.beyond_fastest). Empty when it says nothing, or its folder is gone."""
+    try:
+        folder = folder or workdir(a) / "simulations" / str(st["simulation_id"])
+        sim = json.loads((folder / "options.json").read_text())
+        return sim.get("beyond_fastest") or ""
+    except (OSError, ValueError, KeyError, AttributeError):
+        return ""
+
+
 def cmd_options(a) -> int:
     st = State.load(a.out)
     st.wf
@@ -15511,6 +15787,8 @@ def cmd_options(a) -> int:
     names = [r.get("option") or "?" for r in rows]
     print(f"# recorded {len(rows)} option{'s' if len(rows) != 1 else ''} from {a.simulation.name} "
           f"({', '.join(names)}), against replay {replay or '(none)'}.", file=sys.stderr)
+    if beyond := beyond_fastest(a, st, a.simulation):
+        print(f"# {beyond}.", file=sys.stderr)
     return 0
 
 
@@ -16005,11 +16283,9 @@ def parser() -> argparse.ArgumentParser:
                         "goldens are what those checks measured")
     b.set_defaults(database=None)
     b.add_argument("--resume", metavar="WORKFLOW")
-    b.add_argument("--print-queries", action="store_true",
-                   help="with --resume: print the queries that fetch the run's rows from the history package")
     b.add_argument("--rows", type=pathlib.Path, default=None,
-                   help="with --resume: a folder of the run's stored rows (the out folder, a local store's "
-                        "rows folder, or <table>.jsonl files from --print-queries)")
+                   help="with --resume: a folder that holds the run's stored rows already (the out folder, or a "
+                        "local store's rows folder). Without it, R fetches them")
 
     m = P("measure", "one quality run or one latency replay")
     m.add_argument("--select", choices=("all", "focus"), default=None,
@@ -16353,7 +16629,7 @@ def need_run(a) -> None:
     elif not State.load(out).get("workflow"):
         raise Refused(f"no workflow run is open here: {out} holds none, so R {a.command} did nothing.",
                       "--out <the run's folder>, or open one: R begin --task <task> --target <target>, or R begin "
-                      "--resume <W> --rows <dir>")
+                      "--resume <W>")
 
 
 def hold_run(a):
@@ -16361,7 +16637,7 @@ def hold_run(a):
     decide or end something would each act on a state the other is changing: two `R candidate` became one
     candidate aimed at the questions of both."""
     out = pathlib.Path(a.out)
-    if a.command in ("show", "unlock") or a.command == "begin" and a.print_queries:
+    if a.command in ("show", "unlock"):
         return contextlib.nullcontext()
     need_run(a)
     if not out.is_dir():
@@ -16431,7 +16707,7 @@ def crash_passed(a, stored: bool) -> None:
     of the crash's label says so, and the crash then reads `retried`."""
     st = State.load(a.out)
     if not st.get("workflow"):
-        return   # `begin --print-queries` opens no run
+        return
     if a.command == "begin" and a.resume:
         # The state a resume rebuilt holds no crash: the run's step rows do.
         rows = list({(r["seq"], r["event"]): r for d in ([st["rows_dir"]] if st.get("rows_dir") else []) + [a.out]
@@ -16475,10 +16751,16 @@ def run_verb(a) -> int:
         audit_first(a)
     before = written_count(pathlib.Path(a.out))
     crashed = False
+    from boxes import store as box_store
     try:
         rc = VERBS[a.command](a)
         if a.command not in LOCK_FREE and not rc:
             crash_passed(a, written_count(pathlib.Path(a.out)) > before)
+    except box_store.NoVerdicts as exc:
+        again = "the same command" if a.command == "begin" else "R begin --resume <W>, which fetches them again"
+        raise Refused(exc.why, f"{again}. When they are still missing they were never stored, so nothing can be "
+                               f"decided on them: R check --abandon, or R reject the candidate, and measure "
+                               f"again") from None
     except Exception as exc:
         crashed = a.command not in LOCK_FREE
         if crashed:

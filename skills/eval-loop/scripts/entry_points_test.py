@@ -403,7 +403,7 @@ def box_replay(tmp: pathlib.Path, name: str, base_dir: pathlib.Path, cand_dir: p
         return rec, [bsc, csc, out.getvalue()]
     comp = out.getvalue().split(" ", 2)[1].rstrip(":")
     diff = tmp / f"edit-{name}.diff"
-    diff.write_text("+ #(materialize)\n")
+    diff.write_text("diff --git a/m.malloy b/m.malloy\n@@ -1 +1,2 @@\n+#(materialize)\n source: s is t\n")
     cand, _ = box_cli(rec, "candidate", "--subject", bs.id, "--diff", str(diff), "--edit-kind", "describe",
                       *[x for q in aims for x in ("--aim", q)])
     did, _ = box_cli(rec, "decide", "--comparison", comp, "--candidate", cand, "--latency-band", str(band),
@@ -442,6 +442,7 @@ class LatencyEntryPoints(unittest.TestCase):
         decision row, the base and confirm replay folders it read, and the band and floor it decided by."""
         lat = record_test.LatencyTest("confirm")  # used for its fixture and its `confirm` step, not as a test
         lat.setUp()
+        self.addCleanup(lat.doCleanups)
         self.addCleanup(lat.tearDown)
         lat.confirm(**how)
         (row,) = [r for r in lat.rows("opt_decision__") if r["instrument"] == "replay"]
@@ -476,7 +477,7 @@ class LatencyEntryPoints(unittest.TestCase):
 
     def test_the_same_answers_and_no_measured_gain_is_undecided(self):
         self.check("the same answers and no measured gain")
-        self.assertEqual(decide_rules.LATENCY_RULE_VERSION, 4)
+        self.assertEqual(decide_rules.LATENCY_RULE_VERSION, 5)
 
     def test_a_replay_narrowed_past_an_aimed_query_is_undecided_on_every_path(self):
         self.check("a replay narrowed past an aimed query")
@@ -496,6 +497,15 @@ class LatencyEntryPoints(unittest.TestCase):
         (new,) = [st.rows("decision", decision_id=d)[0] for d in made]
         self.assertEqual(same_row(new), same_row(row_r))
         self.assertIn(("decision", new["decision_id"]), st.lineage(row_r["candidate_id"]))
+
+    def test_an_edit_that_waits_for_a_person_is_not_kept_by_deciding_it_again(self):
+        row_r, *_, tmp, _ = self.through_r(dict(served={"w0": "materialized"}, code="it changes the model's code"))
+        self.assertEqual(said(row_r), ("undecided", "needs_approval"))
+        sid = Store(tmp / "opt", TARGET).comparison(row_r["comparison_id"]).candidate_scorecard_id
+        _, out = box_cli(tmp / "opt", "redo", "--scorecard", sid, "--min-delta-ms", "1")
+        made = next(line.split(" ", 2)[1].rstrip(":") for line in out.splitlines() if line.startswith("decided "))
+        (new,) = Store(tmp / "opt", TARGET).rows("decision", decision_id=made)
+        self.assertEqual(said(new), ("undecided", "needs_approval"))
 
     def test_a_cold_baseline_and_a_warm_candidate_are_never_compared_on_any_path(self):
         # The second review, finding 6. The direct replay command refused a cold base beside a warm replay;
@@ -542,7 +552,7 @@ class LatencyEntryPoints(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, f"this comparison is of candidate {row_r['candidate_id']}, so it "
                                                 f"does not decide candidate cd-other"):
             decide.decide(c, decide.replay_rule(band, floor), ["w0"], "cd-other")
-        self.assertEqual(decide.decide(c, decide.replay_rule(band, floor), ["w0"], row_r["candidate_id"]).result, "kept")
+        self.assertEqual(decide.decide(c, decide.replay_rule(band, floor, False), ["w0"], row_r["candidate_id"]).result, "kept")
 
     def test_a_candidate_replay_scored_against_itself_is_refused(self):
         # The reviewer's P1-2. A candidate scored against its own rows agrees with itself, so a changed

@@ -88,7 +88,11 @@ proposing one, and say which you checked and how:
 - **What the workload asks.** `simulate` reports the queries that would fail
   (`queries_failing`). It must be 0.
 - **Joins.** Every source those queries join is extracted too, into the same
-  connection.
+  connection. So judge extracts as a set: `simulate` scores them together as
+  the option `all-extracts`, and one alone usually fails the queries that
+  join. A source that extends an extracted source reads its copy, so it needs
+  no extract of its own, and `all-extracts` leaves it out while no more
+  queries fail without it.
 - **No warehouse table reads it.** No rollup or stored copy sits on the
   source, on a source that extends it, or on one that joins it
   (`extract_reader_stored`).
@@ -112,7 +116,8 @@ Put the extract on the first of these that covers the slow queries:
 3. A source written on a table. It must first be rewritten as a query, which
    changes the model's shape. Propose the rewrite as its own edit, with its
    column list and the count of queries that would fail. It is never kept
-   unattended: a person approves it.
+   unattended: the keep rule leaves it undecided (`needs_approval`), and a
+   person approves it.
 
 **`either`: both are allowed.** Prefer the warehouse forms: they need no
 rewrite and fall back to live. Propose an extract only when every check above
@@ -165,11 +170,13 @@ smallest that is fast enough.
 **A stored copy's time is estimated until a build measures it.** Publisher's
 dry run says whether a table would build and how large it would be, never how
 long a read or a build takes. A copy of at most a million rows answers in
-`table_read_ms`; a larger one in its rows over `stored_scan_rows_per_second`
-(`stored_distinct_rows_per_second` for a distinct count), within 4 times
-either way. A build is forecast to take about as long as the slowest live
+`table_read_ms`. A larger one answers in its rows over
+`stored_scan_rows_per_second` (`stored_distinct_rows_per_second` for a distinct
+count), within 4 times either way, once that speed is measured on this target.
+Until then the report marks the option `?`: its read time is not known, so
+build it and measure. It is not slower, and never "0 faster". A build is forecast to take about as long as the slowest live
 query on its source until `--calibrate` measures `build_factor`. Until
-`simulate --check` and `--calibrate` (or eval.toml) replace the defaults with
+`simulate --check` and `--calibrate` (or eval.toml) give the speeds of
 this target's own confirm replay, the report says NOT CALIBRATED. Count each
 source's rows first (`simulate --count-rows`): a copy whose rows are not known
 is never chosen.
@@ -256,6 +263,8 @@ decides:
 | A query it was aimed at was not measured in both replays: a replay narrowed with `--only` or `--slice` left it out, the base did not run it, or its answer was not compared | undecided (`aim_not_measured`) |
 | The host did not say what answered (no table shown, or an aimed query unknown) | undecided (`answerer_unknown`) |
 | No query it was aimed at got faster by more than the band, the floor and its noise | undecided (`no_measured_gain`) |
+| The edit changes the model's code (anything but annotations, comments and an added bare `import`) or an access annotation, or what it changed could not be read, however good its numbers | undecided (`needs_approval`: a person approves it) |
+| The confirm compared a rewritten query (`--rewritten`), even when the edit is only annotations: the gain needs callers to change, and the text they send now was not run on the edited model | undecided (`needs_approval`) |
 | Otherwise: a query it was aimed at got faster | kept (`latency_rule_held`) |
 
 **A change is kept only with a measured gain where it aimed**

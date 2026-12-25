@@ -585,7 +585,10 @@ it is the merge base and not the tag.
   release-branch tip (`--ref release/<minor>`), and the landing merge commit
   (`--ref main -f commit=<merge sha>`). `reuse` resolves the commit to test: the `commit` input, a full sha that
   must be on the ref's history (`git merge-base --is-ancestor`, or the run fails and nothing is
-  marked), else `github.sha`. Each gate checks that commit out (the called workflows' `ref` input)
+  marked), else `github.sha`. The one commit off `main` it takes is an older line's that an entry in
+  `docs/process-decisions/older-lines/` on `main` names (`older-line.mjs gate`); its upgrade gate
+  starts from that line's last release, and its platform gate runs without the flake quarantine and
+  the test report, which that tree does not have. `release.yml` releases it on the same entry. Each gate checks that commit out (the called workflows' `ref` input)
   and runs it under the gate workflows of the ref's head, and **`mark`** marks that commit
   `publisher/cross-platform`, `publisher/main-thread` and `publisher/upgrade` with the result. The
   run's name, `Release gates on <sha>`, names the commit it tested, and its `concurrency` group
@@ -680,7 +683,11 @@ was staged).
   plan's `override` and the `computed_version` output carry both versions, and `tag` writes them
   into the record (`override <computed> <chosen>`). A resumed release keeps its record's version,
   and a `version` that differs from it fails the plan. Under `hold-release` a dispatch with `version`
-  fails, where any other release run stops green. Only a token that can write
+  fails, where any other release run stops green. A `version` that an entry in
+  `docs/process-decisions/older-lines/` on `main` names is that older line's, and `older-line.mjs`
+  decides instead: an admin, the entry's commit named by hand, the head of a protected
+  `release/<line>`, the line's next patch and all three marks. It releases the Publisher packages
+  alone, under the dist-tag `release-<line>`, and `latest` moves nowhere. Only a token that can write
   contents sees drafts, so this job holds the release App's token; it installs nothing.
 - **`deprecation-gate`** runs before both stage jobs, which need it: it checks out the planned
   commit and runs `PUBLISHER_RELEASE_VERSION=<version> bun test
@@ -693,7 +700,7 @@ was staged).
   them (`pack-npm.mjs`). It holds no key at all.
 - **`stage-docker`** calls `docker-image.yml` with a `stage-<version>` staging tag and no other
   tags: it builds, pushes, signs and verifies the image, and returns the signed digest. With
-  `update_description` it then copies the commit's `README.md` to the `ms2data/malloy-publisher`
+  `update_description` (off for an older line) it then copies the commit's `README.md` to the `ms2data/malloy-publisher`
   page on Docker Hub, with a one-line description naming Credible, so the page is written with the
   image and says what that commit's README says. A canary leaves the page alone; a failed write
   leaves the image as it is.

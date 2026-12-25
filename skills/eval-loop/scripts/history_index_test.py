@@ -40,13 +40,6 @@ def app_reads() -> set[str]:
     return set(re.findall(r"\b(?:all|one)\('(\w+)'", q)) | set(re.findall(r"run: (\w+) ->", q))
 
 
-def resume_reads() -> set[str]:
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-        record.print_resume_queries("w1")
-    return {re.match(r"run: (\w+) ->", json.loads(line)["query"])[1] for line in out.getvalue().splitlines()}
-
-
 def pull_reads() -> set[str]:
     names = {s for s, _ in (*pull_set.SOURCES.values(), *pull_set.ROUTE_SOURCES.values())}
     asked = []
@@ -81,9 +74,8 @@ def page_reads() -> dict[str, set[str]]:
 class Index(unittest.TestCase):
     def test_every_source_a_reader_names_is_published(self):
         published = set(history_model.PUBLISHED)
-        readers = {"public/app.js": app_reads(), "record.py --print-queries": resume_reads(),
-                   "pull_set.py": pull_reads(), **page_reads()}
-        for name, floor in (("public/app.js", 50), ("record.py --print-queries", 10), ("pull_set.py", 8),
+        readers = {"public/app.js": app_reads(), "pull_set.py": pull_reads(), **page_reads()}
+        for name, floor in (("public/app.js", 50), ("pull_set.py", 18),
                             (QUERYING, 10)):
             self.assertGreaterEqual(len(readers[name]), floor, f"{name}: its reads were not found")
         missing = {r: sorted(names - published) for r, names in readers.items() if names - published}

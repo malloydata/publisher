@@ -37,19 +37,27 @@ def make_id(prefix: str, content: dict[str, Any], parents: list[str]) -> str:
     return f"{prefix}-{hashlib.sha256(blob.encode()).hexdigest()[:16]}"
 
 
+def by_qid(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return sorted(rows, key=lambda x: str(x.get("qid")))
+
+
 class Value:
     PREFIX: ClassVar[str] = ""
     NOT_CONTENT: ClassVar[tuple[str, ...]] = ()
     # Fields added after values were stored: left out of the id while empty,
     # so a value stored before the field existed keeps its id.
     LATER: ClassVar[tuple[str, ...]] = ()
+    # Lists of questions: their order is not content. A pulled set is written in
+    # qid order, whatever order the set had where the run began.
+    ANY_ORDER: ClassVar[tuple[str, ...]] = ()
 
     def parents(self) -> list[str]:
         return []
 
     def content(self) -> dict[str, Any]:
-        return {f.name: getattr(self, f.name) for f in dataclasses.fields(self)  # type: ignore[arg-type]
-                if f.name not in self.NOT_CONTENT and not (f.name in self.LATER and not getattr(self, f.name))}
+        c = {f.name: getattr(self, f.name) for f in dataclasses.fields(self)  # type: ignore[arg-type]
+             if f.name not in self.NOT_CONTENT and not (f.name in self.LATER and not getattr(self, f.name))}
+        return {**c, **{k: by_qid(c[k]) for k in self.ANY_ORDER if k in c}}
 
     @property
     def id(self) -> str:
@@ -87,6 +95,7 @@ class Workload(Value):
     PREFIX: ClassVar[str] = "wl"
     NOT_CONTENT: ClassVar[tuple[str, ...]] = ("set_dir", "version", "goldens_version", "shas")
     LATER: ClassVar[tuple[str, ...]] = ("items_version",)
+    ANY_ORDER: ClassVar[tuple[str, ...]] = ("items",)
     set_name: str
     version: str
     items: list[dict[str, Any]]
@@ -103,7 +112,8 @@ def sha(x: Any) -> str:
 
 
 def versions(shas: list[dict[str, Any]]) -> tuple[str, str]:
-    """(items_version, goldens_version) of a workload's per-item hashes, in order."""
+    """(items_version, goldens_version) of a workload's per-item hashes, whatever order the questions are in."""
+    shas = by_qid(shas)
     return (sha([[x["qid"], x["item_sha"]] for x in shas]), sha([[x["qid"], x["golden_sha"]] for x in shas]))
 
 
@@ -124,6 +134,7 @@ class Golden(Value):
     `qid`, the case's `expectedEntities` and `coverage`, and one
     `expectedEntities` per search target, in the item's order."""
     PREFIX: ClassVar[str] = "ky"
+    ANY_ORDER: ClassVar[tuple[str, ...]] = ("items",)
     workload_id: str
     items: list[dict[str, Any]]
 

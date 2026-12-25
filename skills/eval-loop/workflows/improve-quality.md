@@ -230,14 +230,13 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       question that has a route, or when it is stalled: two changes in a
       row gave no question a better search outcome, or every question left
       is in the state left. `R show` then says so, with what is left by
-      cause. It does not end at the bar. Until then, leaving it (an answer
-      candidate, or the answer check of the kept edits) is refused while a
-      question is open; `--why "<reason>"` ends it early, stored, and the
-      questions still open are then left with that reason. A `define` edit
-      is an answer candidate by its kind.
-      Any other kind is a search candidate while the phase is open, unless
-      `--skip-search "<why>"` says search cannot see it (it changes only a
-      guide or a convention). `R show` and `R end` head with right
+      cause. It does not end at the bar. To end it early, open an answer
+      candidate with both `--skip-search "<why an answer run decides it>"`
+      and `--why "<why the phase ends>"`; the questions still open are left
+      with that reason. A `define` edit needs only `--why`. On any other kind
+      `--why` alone is refused, unless a gate needs it. `R show` puts this
+      first when held edits wait and every open question had a change
+      dropped. `R show` and `R end` head with right
       answers, those answers' own first calls, and this phase's last
       replay with the model it measured, at the start and now.
    2. Answer: diagnose once, then the edits that need an answer run (a

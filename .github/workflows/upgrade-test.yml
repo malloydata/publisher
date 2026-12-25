@@ -14,7 +14,8 @@
 # - workflow_call: release-gates.yml runs it on a release candidate (`ref`),
 #   as a release gate, from npm's `latest`, and marks the commit it tested
 #   (publisher/upgrade). The gate passes no `from`, so a gate run always tests
-#   the upgrade users will make.
+#   the upgrade users will make. Only for an older line's commit
+#   (scripts/release/older-line.mjs) does it pass one: that line's last release.
 # - workflow_dispatch: run it by hand on any ref, from npm's `latest` or from a
 #   given release. Nothing is marked.
 # - push to a minor's release branch (release/<x.y>): the gate on the branch,

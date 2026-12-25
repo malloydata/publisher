@@ -160,10 +160,7 @@ def damaged(path: pathlib.Path, raw: bytes, what: str) -> StateUnreadable:
         aside = path.with_name(f"{NAME}.damaged-{n}")
     fix = "move it aside, then rebuild the run from its stored rows:\n" \
           f"  mv {shlex.quote(str(path))} {shlex.quote(str(aside))}\n" \
-          f"  R begin --resume {wf or '<W>'} --rows {shlex.quote(str(out)) if whole else '<dir>'}"
-    if not whole:
-        fix += (f"\n<dir> is a folder with all the run's stored rows; R begin --resume {wf or '<W>'} --print-queries "
-                f"says what to fetch")
+          f"  R begin --resume {wf or '<W>'}" + (f" --rows {shlex.quote(str(out))}" if whole else "")
     if not wf:
         fix += ". When the run stored no rows, begin again once the file is moved: R begin --task <task> --target <target>"
     return StateUnreadable(f"the run's state file {path} {what}, so R cannot tell what the run has done. R left it "

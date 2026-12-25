@@ -145,8 +145,7 @@ KEY_PLACES = [
     (re.compile(r"--show-values\b"), "--show-values"),
 ]
 # The columns of a stored table that can hold a golden's content: its value, its queries and what they
-# returned, the prose about it, and a judge's reason and votes, which quote it. One list: no query R prints
-# for a person or an agent to run returns one (record.print_resume_queries), and a query that names the
+# returned, the prose about it, and a judge's reason and votes, which quote it. A query that names the
 # model's own source for one of these tables is a read (KEY_PLACES).
 CONTENT_COLUMNS = {
     "golden": ("value_json", "canonical_query", "verify_query", "agreement_note", "needs_review_because",
