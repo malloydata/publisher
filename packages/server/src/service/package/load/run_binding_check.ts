@@ -35,6 +35,7 @@ import {
    type CheckRead,
    type FindingDraft,
    type LiveRelation,
+   sqlRead,
 } from "../../inputs/binding_check";
 import { REFUSED_STAND_IN_COLUMN } from "../../extracts/extract_binding";
 import { checkFileOf } from "../../inputs/check_file";
@@ -296,7 +297,13 @@ async function readLiveInputs(
    }
    for (const [key, relation] of live) {
       if (relation !== AWAITING_BUILD)
-         live.set(key, unreadForNow(relation, reads.get(key)?.kind));
+         live.set(
+            key,
+            unreadForNow(
+               relation,
+               sqlRead(reads.get(key), job.contract.capturedBy),
+            ),
+         );
    }
    // A table read as missing is refused only if a second read, a few seconds
    // later, still finds it missing: a deploy's create-or-replace is not a

@@ -317,20 +317,26 @@ const TYPE_REJECTION: readonly RegExp[] = [
 
 /**
  * Whether `message` is DuckDB's answer that a query's own SQL is wrong: it
- * does not parse, or it uses a function, or types with one, that this DuckDB
- * does not have. Reading it again gives the same answer. Undecided, so false,
- * for a table, column or catalog not found, which can come back, and for a
- * function an extension that is not loaded holds.
+ * does not parse, or, when it last ran on DuckDB 1.x (`ranDuckdb1`), it uses
+ * a function, or types with one, that this DuckDB does not take. SQL that ran
+ * on this DuckDB fails so only for its data (a CSV with no rows yet reads as
+ * text), which can come back, as can a table, a column or a catalog.
  */
-export function isDuckDBSqlRefused(message: string): boolean {
-   return SQL_REFUSED.some((re) => re.test(message));
+export function isDuckDBSqlRefused(
+   message: string,
+   ranDuckdb1: boolean,
+): boolean {
+   return (
+      SQL_NOT_PARSED.test(message) ||
+      (ranDuckdb1 && SQL_NOT_BOUND.some((re) => re.test(message)))
+   );
 }
 
-const SQL_REFUSED: readonly RegExp[] = [
-   /^Parser Error: /,
+const SQL_NOT_PARSED =
+   /^(Parser Error: |Binder Error: Deprecated lambda arrow )/;
+const SQL_NOT_BOUND: readonly RegExp[] = [
    /^Binder Error: No function matches the given name and argument types /,
    /^Binder Error: Cannot (compare|mix) values of type /,
-   /^Binder Error: Deprecated lambda arrow /,
    /^Catalog Error: (\w+ )*Function with name \S+ does not exist!/,
 ];
 

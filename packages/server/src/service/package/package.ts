@@ -3256,6 +3256,16 @@ export class Package implements LoadGatedPackage {
             codes: [...new Set(mismatches.map((f) => f.code))],
          });
       }
+      // Its first line, redacted: `/status` and the 409 never carry it.
+      for (const f of mismatches) {
+         if (f.code !== "load-sql-refused") continue;
+         logger.warn("DuckDB refuses the SQL of a published version's source", {
+            packageName: this.packageName,
+            versionId: this.getVersionId(),
+            sourceName: f.location?.sourceName,
+            why: f.why.split("\n")[0],
+         });
+      }
       return true;
    }
 

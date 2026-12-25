@@ -53,6 +53,7 @@ import { Package } from "../package/package";
 import { getPackageLoadPool } from "../package/load/package_load_pool";
 import * as bindingCheck from "../package/load/run_binding_check";
 import { unrecordedAudit } from "../governance/access_record";
+import { statusFinding } from "./binding_check";
 import { decodeCheckState } from "./check_state";
 import { markRecorded } from "./verdict";
 
@@ -398,19 +399,25 @@ describe("a version published on an earlier DuckDB, loaded before its check runs
    afterEach(() => {
       for (const spy of spies.splice(0)) spy.mockRestore();
    });
-   const answer = async (loaded: Package) => {
+   const answer = async (
+      loaded: Package,
+      query = "run: t -> { group_by: id }",
+   ) => {
       try {
          await loaded.getModel("model.malloy")!.runQuery(unrecordedAudit(), {
-            query: "run: t -> { group_by: id }",
+            query,
          });
          return "rows";
       } catch (error) {
          const { status, json } = internalErrorToHttpError(error as Error, {
             log: false,
          });
+         refusals.push(json);
          return [status, json.reason, json.finding?.code, json.retry];
       }
    };
+   /** Each refusal `answer` got, whole. */
+   const refusals: unknown[] = [];
    const HELD = [409, "SOURCE_REFUSED", "load-check-incomplete", "same_target"];
 
    it("answers a refusal to retry until the check ends, then rows, and rows at once after the next restart", async () => {
@@ -441,7 +448,7 @@ describe("a version published on an earlier DuckDB, loaded before its check runs
    it("ends the check, and says to change the SQL, where DuckDB refuses it", async () => {
       // `seen` is text to the release that published it, a TIMESTAMPTZ to this one.
       await publishedOnDuckdb1(
-         `source: t is duckdb.sql("SELECT id, substr(seen, 1, 10) AS d FROM 'data/t.csv'")\n`,
+         `source: t is duckdb.sql("""SELECT id, CASE WHEN id = 1 THEN seen ELSE 'gold'::ENUM('gold', 'silver') END AS d, 'plainword' AS w FROM 'data/t.csv'""")\nsource: joins is duckdb.sql("SELECT 1 AS id") extend { join_one: t on t.id = id }\n`,
          "id,seen\n1,a\n",
       );
       table("id,seen\n1,2024-01-02 03:04+00\n");
@@ -450,10 +457,30 @@ describe("a version published on an earlier DuckDB, loaded before its check runs
       await inputChecksSettled(env, PKG, V);
       const REFUSED = [409, "SOURCE_REFUSED", "load-sql-refused", "none"];
       expect(await answer(loaded)).toEqual(REFUSED);
-      const [finding] = loaded.getInputFindings();
-      expect(finding.why).toContain("publish the package again");
-      expect(finding.why).toContain("'substr(TIMESTAMP WITH TIME ZONE");
-      expect(finding.why).not.toContain("LINE 1");
+      expect(await answer(loaded, "run: joins -> { group_by: t.id }")).toEqual(
+         REFUSED,
+      );
+      // DuckDB's error names the ENUM's values and quotes the SQL: for the log.
+      const findings = loaded.getInputFindings();
+      expect(findings[0].why).toContain("ENUM('gold', 'silver')");
+      const told = JSON.stringify([findings.map(statusFinding), refusals]);
+      expect(told).toContain("publish the package again");
+      expect(told).not.toMatch(/gold|plainword|ENUM/);
+   });
+
+   it("answers again as soon as the data is back, where only the data made the SQL fail", async () => {
+      await published(
+         `source: t is duckdb.sql("SELECT id, sum(label) AS total FROM 'data/t.csv' GROUP BY id")\n`,
+         "id,label\n1,2\n",
+      );
+      // No row yet: DuckDB reads each column as text, and sums none.
+      table("id,label\n");
+      const env = await server();
+      const loaded = await load(env);
+      await inputChecksSettled(env, PKG, V);
+      expect(loaded.refusedInputCount()).toBe(0);
+      table("id,label\n1,2\n");
+      expect(await answer(loaded)).toBe("rows");
    });
 
    /** A query through the use case REST and MCP share, and the slots it takes. */

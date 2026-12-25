@@ -47,7 +47,11 @@ import {
    namesOf,
 } from "../materialization/domain/column_diff";
 import { contractColumnOf, nativeTypeOf } from "./contract";
-import { alignDuckdbTypes, duckdb1TypeName } from "./duckdb_contract_types";
+import {
+   alignDuckdbTypes,
+   duckdb1TypeName,
+   ranDuckdb1,
+} from "./duckdb_contract_types";
 import {
    isDuckDBSqlRefused,
    isPostgresSchemaUnread,
@@ -435,6 +439,21 @@ function postgresUnreadNote(error: string | undefined): string {
       : "";
 }
 
+/** A `.sql()` input's read, and whether its contract was captured on DuckDB 1.x. */
+interface SqlRead {
+   ranDuckdb1: boolean;
+}
+
+/** {@link SqlRead} for `input`; undefined for one that is not a `.sql()`. */
+export function sqlRead(
+   input: { kind: InputContract["kind"] } | undefined,
+   capturedBy: ContractRelease | undefined,
+): SqlRead | undefined {
+   return input?.kind === "sql"
+      ? { ranDuckdb1: ranDuckdb1(capturedBy) }
+      : undefined;
+}
+
 /**
  * The code of a failed read of a bound relation that says something of the
  * relation itself: `load-table-missing` when the database says that one
@@ -448,10 +467,12 @@ function postgresUnreadNote(error: string | undefined): string {
  */
 export function affirmativeUnreadCode(
    error: string | undefined,
-   kind?: InputContract["kind"],
+   sql?: SqlRead,
 ): "load-table-missing" | "load-sql-refused" | undefined {
    if (!error) return undefined;
-   if (kind === "sql" && isDuckDBSqlRefused(error)) return "load-sql-refused";
+   if (sql && isDuckDBSqlRefused(error, sql.ranDuckdb1)) {
+      return "load-sql-refused";
+   }
    return isTableAbsent(error) ? "load-table-missing" : undefined;
 }
 
@@ -519,17 +540,13 @@ export function checkInferred(
    capturedBy?: ContractRelease,
 ): FindingDraft[] {
    if (live.schema === undefined) {
-      const code = affirmativeUnreadCode(live.error, input.kind);
+      const code = affirmativeUnreadCode(
+         live.error,
+         sqlRead(input, capturedBy),
+      );
       // A failure that says nothing of the table is unknown, never a refusal.
       if (!code) {
          return checkIncomplete(input, ["structure"], sources, live.error);
-      }
-      if (code === "load-sql-refused") {
-         // The caller reads this one: the error's first line, without the SQL.
-         const said = redactSecrets((live.error ?? "").split("\n")[0]);
-         return drafts(input, sources, code, "error", {
-            why: `${findingWording(code, "").why} DuckDB answered: ${said}`,
-         });
       }
       return drafts(input, sources, code, "error", {
          // The driver's text, with any credential or storage URL in it redacted.
@@ -1254,8 +1271,7 @@ export function tableExpiredFinding(
 /**
  * `finding` as `/status` reports it: no operator `detail` and no model
  * names (a source a curated package hides included), as MCP `get_status`
- * reports a package; the operator's detail stays in the logs. A
- * `load-sql-refused` keeps DuckDB's error, which says what to change. The one
+ * reports a package; the operator's detail stays in the logs. The one
  * exception is the host-only `manifestEntry`, which names what a host's
  * manifest left out and which a gateway strips.
  */
@@ -1271,11 +1287,7 @@ export function statusFinding(finding: LoadFinding): LoadFinding {
          finding.code === "load-contract-large"
             ? finding.message
             : words.message,
-      why:
-         finding.code === "load-contract-large" ||
-         finding.code === "load-sql-refused"
-            ? finding.why
-            : words.why,
+      why: finding.code === "load-contract-large" ? finding.why : words.why,
       phase: finding.phase,
       detectedAt: finding.detectedAt,
       // Host-only (x-audience: host): a gateway strips it from its callers.

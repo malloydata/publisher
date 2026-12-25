@@ -122,7 +122,7 @@ function wordingFor(
       case "load-sql-refused":
          return {
             message: `The SQL of ${s.its("input")} is refused by its database.`,
-            why: "DuckDB cannot run the SQL written in the model's `.sql()`, and reading it again gives the same answer. Change the SQL and publish the package again as a new version.",
+            why: "DuckDB cannot run the SQL written in the model's `.sql()`: it does not parse, or, in a version published on DuckDB 1.x, it uses a function that this DuckDB does not have or that does not take the types it is given. The package's author must change the SQL and publish the package again as a new version. The details are in the server log.",
          };
       case "load-virtual-type-conflict":
          return {
