@@ -4895,6 +4895,9 @@ describe("an extract over a stored source with a parameter default", () => {
 source: raw is pg.table('main.src_orders')
 #(materialize)
 source: s(who::string is 'Acme') is raw extend { where: name = who }
+source: dj is raw extend { join_cross: b is s(who is 'Other') extend { dimension: q1 is 1 } }
+source: dq is s(who is 'Other') extend { dimension: q1 is 1 } -> { group_by: id }
+source: dn is s(who is 'Other') extend { dimension: q1 is 1 }
 `;
    const QUERIES = {
       at_default: "s -> { group_by: id }",
@@ -4903,8 +4906,20 @@ source: s(who::string is 'Acme') is raw extend { where: name = who }
       joined:
          "s extend { join_cross: b is s(who is 'Other') } -> { group_by: id, k is b.id }",
       chained: "other_copy -> { group_by: id }",
+      at_default_inline:
+         "s extend { dimension: q1 is 1 } -> { group_by: q1, id }",
+      inline:
+         "s(who is 'Other') extend { dimension: q1 is 1 } -> { group_by: q1, id }",
+      inline_join:
+         "raw extend { join_cross: b is s(who is 'Other') extend { dimension: q1 is 1 } } -> { group_by: id, k is b.id }",
+      named_join: "dj -> { group_by: id, k is b.id }",
+      named_query: "dq -> { group_by: id }",
+      named: "dn -> { group_by: id }",
    };
-   const REFUSED = ["chained", "joined", "other"];
+   const SERVED = ["at_default", "at_default_inline", "equal"];
+   const REFUSED = Object.keys(QUERIES)
+      .filter((name) => !SERVED.includes(name))
+      .sort();
 
    /** The package's extracts, joined to a build plan that stores `s`. */
    async function load(dir: string, files: Record<string, string>) {
@@ -4947,6 +4962,13 @@ source: s(who::string is 'Acme') is raw extend { where: name = who }
             "m.malloy": `##! experimental { parameters }\nimport "b.malloy"\n${copy}${extracts}`,
          },
       ],
+      [
+         "in a file that imports it by name",
+         {
+            "b.malloy": STORED,
+            "m.malloy": `##! experimental { parameters }\nimport { s, raw, dj, dq, dn } from "b.malloy"\n${copy}${extracts}`,
+         },
+      ],
    ] as const) {
       it(`refuses one that passes another argument, alone, ${where}`, async () => {
          const { binder, manifest, planned } = await load(
@@ -4958,7 +4980,7 @@ source: s(who::string is 'Acme') is raw extend { where: name = who }
                .filter((p) => (p.refusal !== undefined) === refused)
                .map((p) => p.table);
          expect(names(true)).toEqual(REFUSED);
-         expect(names(false)).toEqual(["at_default", "equal"]);
+         expect(names(false)).toEqual(SERVED);
          for (const p of planned.filter((q) => q.refusal)) {
             expect(p.refusal?.code).toBe(EXTRACT_UPSTREAM_REFUSED);
          }

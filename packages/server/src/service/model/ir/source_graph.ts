@@ -553,7 +553,8 @@ function orderOf(
 const sourcesMemo = new WeakMap<object, BaseEdgeDef[]>();
 
 /** Every source definition a model holds, once each. */
-function modelSources(model: BaseEdgeModel | undefined): BaseEdgeDef[] {
+export function modelSources(modelDef: unknown): BaseEdgeDef[] {
+   const model = modelDef as BaseEdgeModel | undefined;
    const cached = model ? sourcesMemo.get(model) : undefined;
    if (cached) return cached;
    const found = collectSources(model);

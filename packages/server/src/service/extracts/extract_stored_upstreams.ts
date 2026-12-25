@@ -88,24 +88,29 @@ export function withStoredUpstreams(
    buildPlan: Pick<BuildPlan, "sources" | "refusedSources"> | null | undefined,
    names: PlanNames = {},
 ): PlannedExtract[] {
-   const joined = plan.map((p): PlannedExtract => {
+   const joined = plan.flatMap((p): PlannedExtract[] => {
       const found = storedUpstreamsOf(p, buildPlan, names);
       if (found.upstreams.length === 0 && !found.refused) {
          const { storedUpstreams: _none, ...rest } = p;
-         return rest;
+         return p.argumentsUnread ? [] : [rest];
       }
       // An extract reading both another extract and a stored table is
       // refused at plan time: no build reads both.
       const refused =
          found.refused ??
+         (p.argumentsUnread
+            ? unreadArgumentRefusal(p.target, found.upstreams[0].label)
+            : undefined) ??
          (found.upstreams.length > 0 && (p.upstreams ?? []).length > 0
             ? mixedChainRefusal(p.target, p.upstreams, found.upstreams)
             : undefined);
-      return {
-         ...p,
-         storedUpstreams: found.upstreams,
-         ...(refused && !p.refusal ? { refusal: refused } : {}),
-      };
+      return [
+         {
+            ...p,
+            storedUpstreams: found.upstreams,
+            ...(refused && !p.refusal ? { refusal: refused } : {}),
+         },
+      ];
    });
    return withArgumentsPassedOn(joined);
 }
@@ -145,6 +150,19 @@ function withArgumentsPassedOn(plan: PlannedExtract[]): PlannedExtract[] {
 
 const ARGUMENT_WHY =
    "a stored table holds the rows of its source's default arguments, so no table holds the rows this query reads";
+
+/** The refusal of an extract that passes an argument and does not compile, over the stored `source`. */
+function unreadArgumentRefusal(
+   target: string,
+   source: string,
+): NonNullable<PlannedExtract["refusal"]> {
+   return {
+      code: EXTRACT_UPSTREAM_REFUSED,
+      message: `${target} reads ${source}, a source or one built on it with an argument, and its query does not compile, so it cannot be told whether it asks for the rows of the default, which the stored table of ${source} holds. Correct the query; Malloy keeps no argument past a second definition over the call`,
+      why: ARGUMENT_WHY,
+      fix: [],
+   };
+}
 
 /** The refusal of an extract that reads the stored `source` with other arguments than its defaults. */
 function argumentRefusal(
