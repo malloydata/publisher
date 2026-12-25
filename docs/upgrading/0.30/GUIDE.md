@@ -64,6 +64,9 @@ Package authors:
 - Raw SQL on a DuckDB, DuckLake or MotherDuck connection can no longer call an attached database's own
   functions, such as `bigquery_query`. 0.29.6 refuses them too.
 - `enable_peg_parser` and `disable_peg_parser` do not exist in DuckDB 2.0.1. 0.29.6 refuses them too.
+- Raw SQL on a DuckDB, DuckLake or MotherDuck connection can no longer call a function whose name starts
+  with `s3_`, `s3tables_`, `aws_` or `cloudformation_`, your own macros included, or hold
+  [some new DuckDB function names](#duckdb-function-names-raw-sql-may-not-use).
 - A `#(materialize)` source whose target schema does not exist, or whose BigQuery datasets are in two
   locations, is no longer refused at each load: the publish warns, and the build fails.
 
@@ -182,6 +185,7 @@ models on 0.27.4, before you upgrade.
 | Raw SQL on a DuckDB, DuckLake or MotherDuck connection that calls an attached database's own functions, such as `bigquery_query`, or `json_serialize_plan` or `try_bind` | loads | `invalid-sql-source` in `.sql()`, no code in a raw SQL expression; the message names the file and the function | 0.29.6 | query the attached database's tables | [row below](#1-package-authors-models) |
 | `enable_peg_parser` or `disable_peg_parser` in SQL on a DuckDB connection | loads | `invalid-sql-source` | 0.29.6 | remove the call | [row below](#1-package-authors-models) |
 | A lambda written `x -> x + 1` in `duckdb.sql()` | loads | `invalid-sql-source` | 0.30.0 | write `lambda x: x + 1` | [row below](#1-package-authors-models) |
+| Raw SQL on a DuckDB, DuckLake or MotherDuck connection that calls a function whose name starts with `s3_`, `s3tables_`, `aws_`, `__aws__` or `cloudformation_`, a macro of your own included, or that holds a new DuckDB function name | loads | `invalid-sql-source` in `.sql()`, no code in a raw SQL expression; the message names the file and the function | 0.30.0 | give your macro or column another name | [which names](#duckdb-function-names-raw-sql-may-not-use) |
 | A version that is already published, with a DuckDB column that DuckDB 2.0.1 reads as another type, such as `x'00'`, `row(1, 2)` or a 42-digit integer literal in `duckdb.sql()`, or a JSON file's time with a zone | answers | 409 `SOURCE_REFUSED` with `load-type-field-mismatch`, for that source only | 0.30.0 | write the type you want, check the filters over a JSON file's times, and publish a new version | [which ones](#duckdb-columns-that-change-type) |
 | An environment with a stored connection or storage destination whose secret is missing | loads | no code; `loadErrors` names the row | 0.30.0 | send the environment again with the secret | [row below](#3-operators) |
 
