@@ -31,6 +31,27 @@ In the files compared, every other CSV column of text or decimals reads the same
 amounts such as `$1.50`, decimals such as `1.5` or `1e3`, times with a zone and seconds, and a column with
 one value that is no number and no time.
 
+#### DuckDB tables and views read by name
+
+A view, or a table that `setupSQL` makes, can read a JSON or CSV file, and the version's stored contract
+holds only its name. So in a version published before the upgrade:
+
+- **Every DuckDB, MotherDuck and DuckLake table or view read by name** waits for the first check when it
+  has a text, `TIMESTAMP` or `DOUBLE` column, an ordinary table too. The first query can take up to
+  5 seconds longer, and answers 409 `SOURCE_REFUSED` with `retry: same_target` if the check is not done
+  by then.
+- **A build over such a table fails with `source_refused`** when a text, `TIMESTAMP` or `DOUBLE` column
+  now has another type, even if someone changed the table and DuckDB did not. Before, the build ran with
+  the new type. Restore the type, or publish a new version. A build over any other warehouse is unchanged.
+
+Two cases do not wait, so a query can answer with a changed type until the check ends. Check them before
+you upgrade:
+
+- a view over an Avro, Delta or Iceberg table or file, none of which was compared, when the view has no
+  text, `TIMESTAMP` or `DOUBLE` column.
+- a scalar macro that reads a file, such as `CREATE MACRO latest() AS (SELECT max(t) FROM 'x.json')`, used
+  in `.sql()` that reads nothing else by name.
+
 #### Filters over a JSON file's times with a zone
 
 For a time such as `2024-01-02T03:04:05Z`, DuckDB 2.0.1 keeps the zone that 1.5.5 dropped. Before you
