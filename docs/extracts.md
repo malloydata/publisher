@@ -403,6 +403,8 @@ through its leg, as a query would be answered. The extract is built from that an
   table is built again, or a host reference that leaves it out), its build fails. Under a host's
   run the previous generation keeps serving; a standalone run's manifest has no entry for it, so
   once the run commits the extract awaits a build (409 `SOURCE_REFUSED` (`load-table-unbuilt`)).
+  A build refused for an input (`source_refused`) is apart: from 0.30.1 the run's manifest keeps
+  the entry of the generation before, which goes on serving.
 
 An extract reads either stored tables or other extracts, never both: a stored table is on the
 origin's connection, an extract's generation on the managed one.
@@ -994,7 +996,7 @@ it: each build of an address, full or incremental, updates the one row of the ad
 the generation's `snapshot` ([Manifest entries](#manifest-entries)). A failed extract build is
 reported in the manifest's `failures`. Under a host's run, whose manifest keeps naming the
 previous generation, that generation keeps serving; a standalone run's manifest has no entry for
-the failed extract, so once the run commits it awaits a build (409 `SOURCE_REFUSED` (`load-table-unbuilt`)). A standalone run in `auto` mode chooses 1 plus the highest generation of the address found in its manifest store, in a listing of the destination schema, or tagged on the address's snapshots in the catalog, whichever is highest, so an unconfirmed generation, or one a crashed run wrote but never recorded, is skipped rather than written again.
+the failed extract, so once the run commits it awaits a build (409 `SOURCE_REFUSED` (`load-table-unbuilt`)), unless its build was refused for an input (`source_refused`): from 0.30.1 the manifest then keeps the generation before. A standalone run in `auto` mode chooses 1 plus the highest generation of the address found in its manifest store, in a listing of the destination schema, or tagged on the address's snapshots in the catalog, whichever is highest, so an unconfirmed generation, or one a crashed run wrote but never recorded, is skipped rather than written again.
 
 **Committed but unconfirmed.** A build whose transaction committed but whose snapshot could not be
 confirmed is reported in `failures`, never retryable (`extractFinding.code` `extract-generation-unconfirmed`,

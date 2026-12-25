@@ -426,6 +426,7 @@ export function registerLegacyRoutes(
             const strict = booleanParam(req, "strict");
             const contractLocation = requestContractLocation(
                req.query.contractLocation,
+               req.query.contractHash,
             );
             const get = () =>
                strict || contractLocation

@@ -204,7 +204,11 @@ field, and two contracts are compared on `inputs` alone.
   load, and the bind still answers.
   A `contractLocation` must be under the environment's package storage or a
   `contractLocationRoots` root ([configuration](configuration.md)); one that is not answers
-  `400 CONTRACT_LOCATION_NOT_ALLOWED` and nothing is read. A read that fails for now (a timeout,
+  `424 CONTRACT_LOCATION_NOT_ALLOWED` (400 before 0.30.1) and nothing is read. So does an
+  `https://` link other than a plain Azure blob URL, which this release does not read. Sent with a
+  `contractHash`, such a link is ignored instead: the request names no contract, a warning is
+  logged, and the location recorded before stays. A `contractHash` is accepted from 0.30.1 and
+  not checked yet. A read that fails for now (a timeout,
   a network error, an object store's 408, 429 or 5xx) is tried again with backoff, every try
   within the read's one 30 s deadline, before it answers 500. A location recorded earlier that the
   roots no longer admit (after the setting changed) is not refused: the version compiles live,
@@ -240,7 +244,7 @@ way the load reports the warning `load-contract-unreadable`, whose detail names 
 and a placement, bind or reload that names it is never refused for it, so a format change, or a
 rollback across one, refuses nothing. A location that holds no contract (nothing there, over the
 size limit, not JSON, JSON that is not a contract such as a build manifest, or a contract whose
-declared type the check cannot declare) answers 400 `CONTRACT_UNREADABLE`, as before. **"Has a
+declared type the check cannot declare) answers 424 `CONTRACT_UNREADABLE` (400 before 0.30.1). **"Has a
 contract"** is one rule for a stored contract and a location alike: its envelope decodes in a
 format this release reads, whatever inputs it leaves out. So a contract with an input left out is
 the version's, answered by the capture load and never captured over; one in a later format is
@@ -640,8 +644,9 @@ for the content it checked, and a load starts from it, so drift already found is
 first answer after a restart. An input a check could not read keeps the verdict it had. A host's
 refusal is not stored: the host sends it again. A store that cannot be read or written is logged. What it
 could not take is held in memory, and a load on this server starts from that; after a restart the load
-starts from the last check the store has. Going back to 0.29.x leaves the table unread, and each load
-checks before it answers, as before.
+starts from the last check the store has. A copy loaded with no contract reads no
+input, so from 0.30.1 its check leaves what is stored of them as it is. Going back to 0.29.x leaves
+the table unread, and each load checks before it answers, as before.
 
 **An extract's origin is described by the same job** (0.30.0), and an extract's target is checked
 against the contract by the generation bound to it ([extracts](extracts.md#findings)).
@@ -797,13 +802,20 @@ run's `failed[]`, its manifest entry is a failure, no stored table over it is re
 generations mode the generation does not bind ([dbt §4](dbt.md#4-plan-run-and-manifest)).
 
 **A build checks its origin first.** Before a build starts, it checks its origin against the
-source's input contract. A mismatch fails the build, never the table that is serving. In 0.30.0 this
-holds for one mismatch: a column whose new type is one DuckDB 2.0 itself makes of the type the version was
-published with (`TIMESTAMP` to `TIMESTAMP WITH TIME ZONE`, `DOUBLE` to `HUGEINT`), named in the finding's
-`detail.retypedByRelease`, and an input still waiting for its first check after such an upgrade
-([§4](#4-the-binding-check), after each load). The build fails with `code: source_refused`
-([materialization.md](materialization.md#build-failure-codes)). A build over an input that drifted in
-any other way still reads it as it is; the rest of this rule is for a later release.
+source's input contract. A mismatch fails the build, never the table that is serving. From 0.30.1 a
+run of a published version checks the version's inputs once, before it claims or writes a table, and
+every build that reads one this server's check refuses fails with `code: source_refused`
+([materialization.md](materialization.md#build-failure-codes)): a table or column gone, or a column of
+another type. The run's other tables build, and the table built before stays in the run's manifest
+and answers as before, as old as it is. The first run after the input is repaired builds it again. An
+input the check could not read keeps the answer it had, so a warehouse that cannot be reached stops no
+build. Three things stop none: an input that only gained columns or widened, a refusal only a host's
+binding record set, and `refuseOnDrift` off. A change made while a run builds is found by the next
+one. In 0.30.0 this held for one mismatch: a column whose new type is one DuckDB 2.0 itself makes of
+the type the version was published with (`TIMESTAMP` to `TIMESTAMP WITH TIME ZONE`, `DOUBLE` to
+`HUGEINT`), named in the finding's `detail.retypedByRelease`, and an input still waiting for its
+first check after such an upgrade ([§4](#4-the-binding-check), after each load). An extract's own
+target is still held to that rule alone, since the same run may be about to build it again.
 
 **A fixture has two checks.** `fixture-*` reports a fixture file checked against its type on its
 own, when it is captured or edited and by the static check. Once a test run loads with it, its
@@ -862,7 +874,7 @@ when the broken binding is upstream, the input a build reads:
 
 - **Within the bound,** the source answers from its stored table: fresh within its window, marked
   stale past it. Rebuilds over a broken upstream fail (in 0.30.0, only when
-  DuckDB's release changed a type), and the table keeps serving.
+  DuckDB's release changed a type; from 0.30.1, whatever broke it), and the table keeps serving.
 - **When no stored table satisfies the contract** (none built yet, past its freshness bound,
   explicit or the default of twice its declared window, or failing its check), what answers depends on where the data lives:
   - a **warehouse-backed** source (`#(materialize)`, a rollup) whose
@@ -1422,7 +1434,7 @@ code upper-cased.
 | `load-contract-absent` | warn | a host's version (host-owned, or placed naming a `manifestLocation`) loaded with no contract from its host: none named (`detail.reason` `no_location`), or the only contract here is one this server captured, which a host's version is never held to (`capture_set_aside`); cause `contract`. The version compiles live, unchecked, and every load reports it until a `contractLocation` is named | nothing |
 | `load-contract-unreadable` | warn | the version's contract (a recorded location, a stored contract, the store), or some of its inputs, could not be read; cause `contract`. What could not be read compiles live, unchecked, every other input is checked, and it is never captured again on its own | nothing |
 | `load-virtual-type-conflict` | warn | two declarations of one `virtual()` handle type a column differently: the contract holds the first type, so only it is checked against the table | nothing |
-| `load-input-type-unchecked` | warn | a stored or captured contract is refused because a declared input's type holds a column the binding check cannot declare (a `json` column, say); names the input and the columns. The version compiles live and runs with no input checks. Remove the column from the declared type, or cast it to a type a `type:` can declare. A host's placement naming such a contract is refused with 400 | nothing |
+| `load-input-type-unchecked` | warn | a stored or captured contract is refused because a declared input's type holds a column the binding check cannot declare (a `json` column, say); names the input and the columns. The version compiles live and runs with no input checks. Remove the column from the declared type, or cast it to a type a `type:` can declare. A host's placement naming such a contract is refused with 424 | nothing |
 | `load-check-incomplete` | warn | the check could not read all of an input (its columns, or their native types) by the check's deadline, or its read failed without saying that one table is gone: the database or its connection was unreachable or failed for now (busy, out of sessions, rate-limited, resuming, its statement timeout), the read was refused (permission denied, or Snowflake's `does not exist or not authorized`, at any level), a schema, dataset, database or catalog is missing, a credential, extension, download or HTTP read failed, a declared input's check file found missing a table the check's own reads had found (0.25.1), or the error is one Publisher does not know; or no check has read an input DuckDB 2.0 may type otherwise since the version was published on 0.29.x or earlier (0.30.0) | nothing: the handle keeps the verdict it had, and such an input is refused, to queries and builds, until one reads it |
 | `load-input-columns-added` | info | under an inferred contract, the bound table or `.sql()` query has columns its schema did not have when the contract was captured; `detail.columnsAdded` names them. Publish a new version to serve them. Never on a declared contract, `virtual('h')::T` or `table('t')::T` | nothing |
 

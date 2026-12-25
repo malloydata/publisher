@@ -2178,7 +2178,9 @@ paths:
             https download's host that does not resolve, a missing local path).
             Fix the location or
             re-sign its URL and send again. The message names no upstream
-            status.
+            status. Or the `contractLocation` the request names cannot be
+            used: `reason` `CONTRACT_UNREADABLE` or
+            `CONTRACT_LOCATION_NOT_ALLOWED` (400 before 0.30.1).
           content:
             application/json:
               schema:
@@ -2325,20 +2327,33 @@ paths:
             `contractLocationRoots` setting (a gs:// or s3:// prefix, an Azure
             Blob Storage prefix, or an absolute path), matched by whole path
             segments. Anything else, a
-            `.` or `..` segment, percent-encoding, or a symlink leading out, is
-            refused with 400 `CONTRACT_LOCATION_NOT_ALLOWED`. It is read now,
+            `.` or `..` segment, percent-encoding, a symlink leading out, or an
+            `https://` link other than a plain Azure blob URL, is
+            refused with 424 `CONTRACT_LOCATION_NOT_ALLOWED` (400 before
+            0.30.1). Such a link sent with a `contractHash` is ignored instead,
+            as if no location were named. It is read now,
             so one that holds no contract (nothing there, a directory or other
             non-file, over the size limit, not JSON, JSON that is not a
             contract, or a contract whose declared type the check cannot
             declare; any other read failure, such as a permission denial, is a 500,
             and a timeout, network error or object store 408, 429 or 5xx only
-            once retried with backoff within the read\'s 30 s) is refused with 400 `CONTRACT_UNREADABLE`. A
+            once retried with backoff within the read\'s 30 s) is refused with 424 `CONTRACT_UNREADABLE` (400 before 0.30.1). A
             contract this release cannot fully decode is never refused: an
             input it cannot read, or the whole contract when its
             `formatVersion` is later than this release's, compiles live with
             the warning `load-contract-unreadable`. It is read in place of a capture at
             the version's next load (docs/inputs.md, §2). Only an absent parameter names none: an
             empty value is refused with 400.
+          required: false
+          schema:
+            type: string
+        - name: contractHash
+          in: query
+          description: |
+            The hash of the contract at `contractLocation`. From 0.30.1 it is
+            accepted, whatever its value, and not checked yet. Sent with a
+            `contractLocation` that is an `https://` link this release does not
+            read, it makes the request one that names no contract.
           required: false
           schema:
             type: string
@@ -2382,7 +2397,9 @@ paths:
             `PackageManifestError`), or a `reload=true` of an unversioned package
             could not fetch its location again: `reason` `PACKAGE_FETCH_FAILED`
             when the location answered no (nothing there, or its request or
-            credential was refused).
+            credential was refused), or the `contractLocation` a reload names
+            cannot be used: `reason` `CONTRACT_UNREADABLE` or
+            `CONTRACT_LOCATION_NOT_ALLOWED` (400 before 0.30.1).
           content:
             application/json:
               schema:
@@ -3162,10 +3179,7 @@ paths:
             the body is malformed (not JSON, not an object, an unknown field),
             a `manifestLocation` is no location a manifest can be at, or a
             `contractLocation` is malformed; resending it unchanged fails the same
-            way. `CONTRACT_LOCATION_NOT_ALLOWED`: a `contractLocation` is outside
-            `contractLocationRoots`. `CONTRACT_UNREADABLE`:
-            a `contractLocation` inside the allowed roots holds nothing this
-            server can read. `VERSION_ID_INVALID`: the version in the path is not a
+            way. `VERSION_ID_INVALID`: the version in the path is not a
             semantic version. `MANIFEST_UNAVAILABLE`: nothing is at the
             location (see above), which a host may resend with a fresh URL.
           content:
@@ -6067,6 +6081,13 @@ components:
             undefined) therefore clears the binding. An empty string or a
             relative path is refused with 400, and so is any other field in
             the body and a body not sent as application/json.
+        contractHash:
+          type: string
+          description: >-
+            The hash of the contract at `contractLocation`. From 0.30.1 it is
+            accepted, whatever its value, and not checked yet. Sent with a
+            `contractLocation` that is an `https://` link this release does not
+            read, it makes the request one that names no contract.
         contractLocation:
           type: string
           minLength: 1
@@ -6075,13 +6096,16 @@ components:
             (docs/inputs.md, §2), holding the `contract` a publish returned:
             under this server's package storage or a root of the
             `contractLocationRoots` setting (anything else is refused with
-            400 `CONTRACT_LOCATION_NOT_ALLOWED`). It is read before anything is
+            424 `CONTRACT_LOCATION_NOT_ALLOWED`, 400 before 0.30.1). An
+            `https://` link other than a plain Azure blob URL is refused so too, unless
+            a `contractHash` comes with it: the bind then ignores the link, as
+            if no location were named, and the recorded one stays. It is read before anything is
             bound, so one that holds no
             contract (nothing there, a directory or other non-file, over the size limit, not JSON, or JSON
             that is not a contract; any other read failure, such as a
             permission denial, is a 500, and a transient one only once retried
-            with backoff) is refused with 400
-            `CONTRACT_UNREADABLE` and binds nothing. A contract this release
+            with backoff) is refused with 424
+            `CONTRACT_UNREADABLE` (400 before 0.30.1) and binds nothing. A contract this release
             cannot fully decode (an input it cannot read, or a later
             `formatVersion`) is not refused: that part compiles live with the
             warning `load-contract-unreadable`.
@@ -9463,16 +9487,28 @@ components:
             request names (a `manifestLocation` included) never widens where it
             may be. The load
             reads it in place of capturing its own, so every replica checks
-            against the same capture. Anything else is refused with 400
-            `CONTRACT_LOCATION_NOT_ALLOWED`. One that holds no contract (nothing
+            against the same capture. Anything else is refused with 424
+            `CONTRACT_LOCATION_NOT_ALLOWED` (400 before 0.30.1), an
+            `https://` link other than a plain Azure blob URL included, unless a
+            `contractHash` comes with it: the link is then ignored, as if no
+            location were named. One that holds no contract (nothing
             there, a directory or other non-file, over the size limit, not JSON, or JSON that is not a
             contract; any other read failure, such
             as a permission denial, is a 500, and a transient one only once
-            retried with backoff) is refused with 400
-            `CONTRACT_UNREADABLE`, and nothing is published. A contract this
+            retried with backoff) is refused with 424
+            `CONTRACT_UNREADABLE` (400 before 0.30.1), and nothing is published. A contract this
             release cannot fully decode (an input it cannot read, or a later
             `formatVersion`) publishes: that part compiles live, with the
             warning `load-contract-unreadable`.
+        contractHash:
+          x-audience: host
+          type: string
+          writeOnly: true
+          description: >-
+            The hash of the contract at `contractLocation`. From 0.30.1 it is
+            accepted, whatever its value, and not checked yet. Sent with a
+            `contractLocation` that is an `https://` link this release does not
+            read, it makes the request one that names no contract.
         bindingRecord:
           x-audience: host
           allOf:
@@ -15234,7 +15270,7 @@ components:
             when one package or version holds it; without it, the message
             says what to do.
 
-            CONTRACT_UNREADABLE, on a 400 from a placement (publish), a
+            CONTRACT_UNREADABLE, on a 424 (400 before 0.30.1) from a placement (publish), a
             manifest bind or a reload that names a `contractLocation`, means
             the location holds no contract this server can use: nothing is
             there, it is a directory or other non-file, it is over the size limit, what is there is not JSON or not
@@ -15246,7 +15282,7 @@ components:
             permission denial, or a timeout, network error or object store
             408, 429 or 5xx that its retries with backoff did not clear) is a
             500, a malformed location a 400
-            with no reason, and one outside the allowed roots 400
+            with no reason, and one outside the allowed roots 424
             `CONTRACT_LOCATION_NOT_ALLOWED`. Nothing
             the request names is recorded, so a location recorded before
             stays in force: fix the location named (it must hold a contract a
@@ -15255,12 +15291,13 @@ components:
             load (`reload=true&strict=true`) and name the location of the
             contract it returns.
 
-            CONTRACT_LOCATION_NOT_ALLOWED, on a 400 from a placement
+            CONTRACT_LOCATION_NOT_ALLOWED, on a 424 (400 before 0.30.1) from a placement
             (publish), a dry run, a manifest bind or a reload that names a
             `contractLocation`, means the location is not one this server may
             read: it is outside its package storage and every
-            `contractLocationRoots` root, or it holds a `.` or `..` segment,
-            percent-encoding or a control character; the message says which.
+            `contractLocationRoots` root, it holds a `.` or `..` segment,
+            percent-encoding or a control character, or it is an `https://`
+            link other than a plain Azure blob URL; the message says which.
             Nothing is read or recorded. Name a location under an allowed
             root. A location recorded earlier that the roots no longer admit
             (after a `contractLocationRoots` change) is not refused: the
@@ -18393,11 +18430,14 @@ components:
             nothing was written; not `retryable`).
             `source_refused` (from 0.30.0: the build reads an input, through
             any source it extends or joins, that the source's queries are
-            refused for, because this server's DuckDB reads a column of it as
-            another type than the version was published with; nothing was
-            written. `retryable` is always sent with it: `false` when the
-            type changed, until a new version is published, and `true` while
-            the input waits for its first check. Never a refusal of the plan:
+            refused for: from 0.30.1, any input that no longer holds what the
+            version was published with, such as a table or column gone or a
+            column of another type, as the check at the start of the run finds
+            it; in 0.30.0, only a column this server's DuckDB reads as another
+            type. Nothing was written, and the table built before is kept.
+            `retryable` is always sent with it: `false` when the input
+            changed, until it is repaired or a new version is published, and
+            `true` while the input waits for its first check. Never a refusal of the plan:
             `refused` and `refusalReason` are absent).
             `schema_incompatible` (a build whose upstream's stored table is
             not what it was planned or built over: an upstream table altered

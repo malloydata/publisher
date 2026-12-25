@@ -29,7 +29,6 @@ import {
    FenceStaleError,
    SourceRefusedError,
 } from "../../../errors";
-import type { MaterializationPackage } from "../host";
 import { logger } from "../../../logger";
 import type {
    BuildKind,
@@ -120,8 +119,8 @@ export interface InstructedBuildOptions {
     * `instruction_unresolved`; none is dropped.
     */
    refusedAtPlan?: (instruction: BuildInstruction) => RefusedSource | undefined;
-   /** See `MaterializationPackage.buildRefusal`. */
-   buildRefusal?: MaterializationPackage["buildRefusal"];
+   /** Why the source's inputs are refused, as the run found them (`MaterializationPackage.buildRefusal`). */
+   buildRefusal?: (source: PersistSource) => SourceRefusedError | undefined;
    /**
     * The host instructed this run (orchestrated): a host-supplied upstream
     * entry the build cannot use is refused, not recomputed (see

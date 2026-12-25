@@ -5807,36 +5807,57 @@ export class Environment {
       const served = this.versionService?.cache.peek(packageName, versionId);
       if (served && this.contentOf.get(served) === contentHash) {
          const held = served.inputCheckState();
-         if (held) return held;
+         // A copy loaded with no contract read no input: what a check
+         // found under one is in the store.
+         if (held?.contract !== undefined) return held;
+         if (held) {
+            const kept = await this.keptInputCheck(packageName, version);
+            return withKeptInputs(held, kept.state);
+         }
       }
+      return (await this.keptInputCheck(packageName, version)).state;
+   }
+
+   /**
+    * The check of `version` the store could not take, else the one it holds;
+    * `unread` when the store could not be read.
+    */
+   private async keptInputCheck(
+      packageName: string,
+      { versionId, contentHash }: { versionId: string; contentHash?: string },
+   ): Promise<{ state?: InputCheckState; unread?: true }> {
       const unsaved = this.peekSlot(packageName, versionId)?.inputs
          .unsavedCheck;
-      if (unsaved?.contentHash === contentHash) return unsaved.state;
+      if (unsaved && unsaved.contentHash === contentHash) {
+         return { state: unsaved.state };
+      }
       const environmentId = this.boundEnvironmentId;
-      if (!this.contractStore || environmentId === null) return undefined;
+      if (!this.contractStore || environmentId === null) return {};
       try {
          const stored = await this.contractStore.getVersionInputChecks(
             environmentId,
             packageName,
             versionId,
          );
-         return stored?.contentHash === contentHash
-            ? decodeCheckState(stored.checkState)
-            : undefined;
+         return stored && stored.contentHash === contentHash
+            ? { state: decodeCheckState(stored.checkState) }
+            : {};
       } catch (error) {
          logger.warn("Could not read a version's last input check", {
             packageName,
             versionId,
             code: errorCodeOf(error),
          });
-         return undefined;
+         return { unread: true };
       }
    }
 
    /**
     * Keep what `loaded`'s last check found, for the version's next load. A
     * failed write is logged, and that load starts from the check held in
-    * memory: the store still has the one before.
+    * memory: the store still has the one before. A copy loaded with no
+    * contract keeps what the store holds of the inputs, which it did not
+    * read; when the store cannot say what that is, it keeps nothing.
     */
    private async keepInputCheck(
       packageName: string,
@@ -5845,7 +5866,7 @@ export class Environment {
    ): Promise<void> {
       const environmentId = this.boundEnvironmentId;
       const contentHash = this.contentOf.get(loaded);
-      const state = loaded.inputCheckState();
+      let state = loaded.inputCheckState();
       if (
          this.closed ||
          !this.contractStore ||
@@ -5854,6 +5875,14 @@ export class Environment {
          !state
       ) {
          return;
+      }
+      if (state.contract === undefined) {
+         const kept = await this.keptInputCheck(packageName, {
+            versionId,
+            contentHash,
+         });
+         if (kept.unread || this.closed) return;
+         state = withKeptInputs(state, kept.state);
       }
       // Read before the store until the write is in.
       const unsavedCheck = { contentHash, state };
@@ -5924,8 +5953,15 @@ export class Environment {
       if (running) {
          if (scheduledFor !== undefined) return running;
          if (AWAITED_TRIGGERS.has(trigger)) {
+            // A caller that may need a load gets one, a run waiting or not.
+            const forRun = (recheck.nextForRun ??= { only: true });
+            if (trigger !== "run") forRun.only = false;
             const next = () =>
-               this.recheckVersion(packageName, versionId, trigger);
+               this.recheckVersion(
+                  packageName,
+                  versionId,
+                  trigger === "run" && !forRun.only ? "reload" : trigger,
+               );
             recheck.next ??= running
                .then(
                   () => undefined,
@@ -5958,9 +5994,10 @@ export class Environment {
       slot.inputs.recheck = {
          ...slot.inputs.recheck,
          running: started,
-         background: trigger === "background" ? true : undefined,
+         background: LOADS_NOTHING.has(trigger) ? true : undefined,
          again: undefined,
          next: undefined,
+         nextForRun: undefined,
       };
       const done = () => {
          const recheck = slot.inputs.recheck;
@@ -5971,6 +6008,7 @@ export class Environment {
          recheck.again = undefined;
          const next = recheck.next;
          recheck.next = undefined;
+         recheck.nextForRun = undefined;
          this.dropEmptyRecheck(slot);
          this.settleSlots(packageName);
          if (!again) return;
@@ -5982,6 +6020,38 @@ export class Environment {
       };
       void started.then(done, done);
       return started;
+   }
+
+   /**
+    * Check what `pkg`'s inputs hold now, for a run about to build from it:
+    * the copy to build. A version held to no contract has none to break, and
+    * with `refuseOnDrift` off nothing is refused, so neither is checked.
+    */
+   public async checkInputsForRun(pkg: Package): Promise<Package> {
+      const versionId = pkg.getVersionId();
+      if (
+         versionId === undefined ||
+         !pkg.getInputContract() ||
+         inputCheckMode() !== "enforce"
+      ) {
+         return pkg;
+      }
+      const checked = this.recheckVersion(
+         pkg.getPackageName(),
+         versionId,
+         "run",
+      );
+      // Bounded as one check is, which may wait behind another here.
+      const { promise: late, resolve } = Promise.withResolvers<Package>();
+      const timer = setTimeout(
+         () => resolve(pkg),
+         settings.get("packageLoad.jobTimeoutMs"),
+      );
+      try {
+         return await Promise.race([checked, late]);
+      } finally {
+         clearTimeout(timer);
+      }
    }
 
    /** 404 once closed: a check has no connections left to read. */
@@ -6074,11 +6144,12 @@ export class Environment {
     * Whether a re-check loads the copy again first: it compiled inputs live,
     * or left out what only a load reads (`Package.checkNeedsLoad`), or its
     * contract could not be read. A background check never does: it follows a
-    * load, which would follow it.
+    * load, which would follow it. Nor does a run's, which builds the copy it
+    * has.
     */
    private recheckNeedsLoad(loaded: Package, trigger: RecheckTrigger): boolean {
       return (
-         trigger !== "background" &&
+         !LOADS_NOTHING.has(trigger) &&
          (loaded.checkNeedsLoad() ||
             loaded.bindingFacts.storeUnread ||
             holdsIncompleteUpstreamCheck(loaded))
@@ -13882,6 +13953,20 @@ export function holdsTableRefusal(
    return false;
 }
 
+/**
+ * `state`, found by a copy loaded with no contract, over `kept`, the check
+ * kept before it: what that one found of the inputs stands, and only the
+ * extracts' findings are the newer ones.
+ */
+function withKeptInputs(
+   state: InputCheckState,
+   kept: InputCheckState | undefined,
+): InputCheckState {
+   return kept?.contract === undefined
+      ? state
+      : { ...kept, extracts: state.extracts };
+}
+
 /** What asked for a version's inputs to be checked again. */
 type RecheckTrigger =
    | "background"
@@ -13889,6 +13974,7 @@ type RecheckTrigger =
    | "query"
    | "reload"
    | "route"
+   | "run"
    | "sweep"
    | "timer";
 
@@ -13897,6 +13983,13 @@ const AWAITED_TRIGGERS: ReadonlySet<RecheckTrigger> = new Set([
    "handles",
    "reload",
    "route",
+   "run",
+]);
+
+/** What checks the copy served as it is, never loading the version again. */
+const LOADS_NOTHING: ReadonlySet<RecheckTrigger> = new Set([
+   "background",
+   "run",
 ]);
 
 /** The most background checks at once, per environment and per connection of it. */

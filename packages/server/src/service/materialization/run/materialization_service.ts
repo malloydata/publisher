@@ -45,9 +45,11 @@ import {
    MaterializationConflictError,
    MaterializationNotFoundError,
    PackageVersionError,
+   type SourceRefusedError,
    UnconfiguredConnectionError,
    FenceStaleError,
 } from "../../../errors";
+import { plannedModelDefOf, sourceDefOf } from "../../model/ir/compiled_model";
 import { TablePath, UnquotableIdentifierError } from "../../core/quoting";
 import { isUsableTableName } from "./manifest_loader";
 import { logger } from "../../../logger";
@@ -82,7 +84,12 @@ import type {
    MaterializationPackage,
    RunStore,
 } from "../host";
-import { compileRunPlan, type RunPlan, runPlanGateText } from "./run_plan";
+import {
+   compileRunPlan,
+   plannedAddressOf,
+   type RunPlan,
+   runPlanGateText,
+} from "./run_plan";
 import {
    BuildInstruction,
    BuildPlan,
@@ -543,6 +550,37 @@ function servesOlderModel(run: RunScope, target: RunTarget): () => boolean {
       target.environment.getRefusedReloads().has(run.packageName);
 }
 
+/**
+ * `pkg`, a version, once its inputs were checked for the run
+ * (`MaterializationEnvironment.checkInputsForRun`). A check that fails, or a
+ * run stopped while it waits, leaves the refusals found before.
+ */
+async function checkedForRun(
+   environment: RunTarget["environment"],
+   pkg: RunTarget["pkg"],
+   signal: AbortSignal | undefined,
+): Promise<RunTarget["pkg"]> {
+   if (!environment.checkInputsForRun || signal?.aborted) return pkg;
+   const stopped = Promise.withResolvers<RunTarget["pkg"]>();
+   const stop = () => stopped.resolve(pkg);
+   signal?.addEventListener("abort", stop, { once: true });
+   try {
+      return await Promise.race([
+         environment.checkInputsForRun(pkg),
+         stopped.promise,
+      ]);
+   } catch (error) {
+      logger.warn("Could not check a version's inputs before a run", {
+         packageName: pkg.getPackageName(),
+         versionId: pkg.getVersionId(),
+         code: errorCodeOf(error),
+      });
+      return pkg;
+   } finally {
+      signal?.removeEventListener("abort", stop);
+   }
+}
+
 /** What a run's failure handling reads, set as the run goes. */
 interface RunState {
    markedShared: boolean;
@@ -604,6 +642,77 @@ interface RunInstructions {
     * carried forward as it is, so what serves keeps serving. Empty otherwise.
     */
    untouched?: Record<string, ManifestEntry>;
+   /** What the run may not build, decided once before it claims a table. */
+   inputRefusals: InputRefusals;
+}
+
+/**
+ * The tables of a run whose inputs are refused (docs/inputs.md, §5). Each
+ * fails without being written, so the run claims none of them, and a
+ * standalone run keeps the entry of the one built last
+ * (`RunInstructions.untouched`).
+ */
+interface InputRefusals {
+   /** The refusal of a stored source, by its sourceID. */
+   sources: ReadonlyMap<string, SourceRefusedError>;
+   /** The refusal of an extract, by its target. */
+   extracts: ReadonlyMap<string, SourceRefusedError>;
+   /** Every table the run leaves unwritten for one, by content address. */
+   addresses: ReadonlySet<string>;
+}
+
+/**
+ * The run's {@link InputRefusals}. An address a source not refused shares is
+ * built, so it is not among them; an extract over a refused one is.
+ */
+function inputRefusalsOf(
+   { pkg, compiled }: RunTarget,
+   {
+      instructions,
+      extracts: extractOrders,
+   }: Pick<RunInstructions, "instructions" | "extracts">,
+): InputRefusals {
+   const sources = new Map<string, SourceRefusedError>();
+   const addresses = new Set<string>();
+   const built = new Set<string>();
+   for (const [sourceID, { source, target }] of Object.entries(
+      compiled.tables,
+   )) {
+      const refusal = pkg.buildRefusal?.(
+         source.name,
+         sourceDefOf(source),
+         plannedModelDefOf(source),
+      );
+      if (refusal) sources.set(sourceID, refusal);
+      try {
+         (refusal ? addresses : built).add(
+            plannedAddressOf(compiled, sourceID, source, target),
+         );
+      } catch {
+         // No address: the build loop fails the source with why.
+      }
+   }
+   const instructed = new Set(instructions.map((i) => i.sourceEntityId));
+   for (const address of addresses) {
+      if (built.has(address) || !instructed.has(address)) {
+         addresses.delete(address);
+      }
+   }
+   const extracts = new Map<string, SourceRefusedError>();
+   const unbuilt = new Set<string>();
+   for (let before = -1; before !== unbuilt.size; ) {
+      before = unbuilt.size;
+      for (const { planned } of extractOrders) {
+         if (unbuilt.has(planned.target)) continue;
+         const refusal = pkg.extractBuildRefusal?.(planned);
+         if (refusal) extracts.set(planned.target, refusal);
+         if (refusal || planned.upstreams.some((u) => unbuilt.has(u))) {
+            unbuilt.add(planned.target);
+            addresses.add(planned.sourceEntityId);
+         }
+      }
+   }
+   return { sources, extracts, addresses };
 }
 
 /** What the instructed build returned. */
@@ -1809,7 +1918,12 @@ export class MaterializationService {
             await this.deriveRunInstructions(run, target, incremental),
          );
          const { instructions } = derived;
-         await this.claimRunTables(run, target, instructions, state);
+         // A table whose input is refused is not written: its older entries
+         // and key checks stand.
+         const written = instructions.filter(
+            (i) => !derived.inputRefusals.addresses.has(i.sourceEntityId),
+         );
+         await this.claimRunTables(run, target, written, state);
          // This run derived the package's plan again, and has recorded what
          // it writes: what the package's swept runs owe goes now.
          await this.reclaimSweptRunTables(environmentName, packageName, {
@@ -1844,7 +1958,7 @@ export class MaterializationService {
          // check bound over rows it did not read. This run's own commit binds
          // what it checks.
          pkg.forgetKeyUniqueness(
-            instructions.map((instruction) => instruction.sourceEntityId),
+            written.map((instruction) => instruction.sourceEntityId),
          );
 
          const built = await this.runInstructedBuild(
@@ -2076,13 +2190,16 @@ export class MaterializationService {
       );
       const versionId = opts.version ?? undefined;
       const connectionsAtStart = environment.connectionsNow?.();
-      const pkg = await environment.getPackage(
+      let pkg = await environment.getPackage(
          parsePackageName(packageName),
          false,
          versionId !== undefined
             ? { versionId: VersionRef.parse(versionId) }
             : {},
       );
+      if (versionId !== undefined) {
+         pkg = await checkedForRun(environment, pkg, signal);
+      }
       state.packagePath = pkg.getPackagePath();
       // The version whose own runs this run reuses from and builds into
       // (`scope: version`); undefined, the package's shared ones.
@@ -2151,7 +2268,7 @@ export class MaterializationService {
       run: RunScope,
       target: RunTarget,
       incremental: IncrementalRunContext | undefined,
-   ): Promise<RunInstructions> {
+   ): Promise<Omit<RunInstructions, "inputRefusals">> {
       const { id, environmentName, packageName, opts, orchestrated } = run;
       const { environmentId, environment, pkg, owned, reader, compiled } =
          target;
@@ -2348,18 +2465,32 @@ export class MaterializationService {
    }
 
    /**
-    * `derived`, with what a standalone run of named sources leaves untouched
+    * `planned`, with the {@link InputRefusals} its build stops at, and what a
+    * standalone run of named sources leaves untouched
     * (`RunInstructions.untouched`): it writes a whole manifest all the same,
     * so every entry of the most recent one it neither builds nor carries is
-    * carried forward as it is. Any other run is returned as it is.
+    * carried forward as it is. So is, on any standalone run, the entry of a
+    * table it does not write because an input is refused: that table goes on
+    * answering. A host's run keeps none: its manifest is the host's.
     */
    private async withUntouchedCarried(
       run: RunScope,
       target: RunTarget,
-      derived: RunInstructions,
+      planned: Omit<RunInstructions, "inputRefusals">,
    ): Promise<RunInstructions> {
       const { id, packageName, opts, orchestrated } = run;
-      if (orchestrated || !opts.sourceNames?.length) return derived;
+      const inputRefusals = inputRefusalsOf(target, planned);
+      const { addresses } = inputRefusals;
+      const derived = {
+         ...planned,
+         // A table not written is not renamed, so its old one is kept.
+         renamed: planned.renamed.filter(
+            (r) => !addresses.has(r.sourceEntityId),
+         ),
+         inputRefusals,
+      };
+      const named = (opts.sourceNames?.length ?? 0) > 0;
+      if (orchestrated || (!named && addresses.size === 0)) return derived;
       const prior = await this.committer.mostRecentEntries(
          target.environmentId,
          packageName,
@@ -2368,13 +2499,23 @@ export class MaterializationService {
       );
       return {
          ...derived,
-         untouched: untouchedEntries(
-            prior,
-            derived.carried,
-            derived.instructions,
-            derived.extracts,
-            target,
-         ),
+         untouched: {
+            ...(named
+               ? untouchedEntries(
+                    prior,
+                    derived.carried,
+                    derived.instructions,
+                    derived.extracts,
+                    target,
+                 )
+               : {}),
+            ...Object.fromEntries(
+               Object.entries(prior).filter(
+                  ([address]) =>
+                     addresses.has(address) && !(address in derived.carried),
+               ),
+            ),
+         },
       };
    }
 
@@ -2581,12 +2722,8 @@ export class MaterializationService {
                     target.pkg.extractPackageFilesChanged!(planned),
               }
             : {}),
-         ...(target.pkg.extractBuildRefusal
-            ? {
-                 refusedInput: (planned) =>
-                    target.pkg.extractBuildRefusal!(planned),
-              }
-            : {}),
+         refusedInput: (planned) =>
+            derived.inputRefusals.extracts.get(planned.target),
          ...(target.pkg.describeExtractOrigin
             ? { describeOrigin: target.pkg.describeExtractOrigin }
             : {}),
@@ -2686,8 +2823,9 @@ export class MaterializationService {
          };
       }
       const extractFailures = extracts?.failures() ?? {};
+      const { addresses: refused } = derived.inputRefusals;
       if (
-         Object.keys(built.entries).length === 0 &&
+         Object.keys(built.entries).every((address) => refused.has(address)) &&
          Object.keys(extractFailures).length > 0
       ) {
          throw withFailedRunManifest(
@@ -2735,9 +2873,8 @@ export class MaterializationService {
       );
       return await this.collaborators.executeInstructedBuild({
          refusedAtPlan,
-         ...(pkg.buildRefusal
-            ? { buildRefusal: (...of) => pkg.buildRefusal!(...of) }
-            : {}),
+         buildRefusal: (source) =>
+            derived.inputRefusals.sources.get(source.sourceID),
          compiled,
          environment: withPackageScope(environment, pkg),
          instructions,
@@ -2927,15 +3064,18 @@ export class MaterializationService {
          pkg.getPackagePath(),
       ).refused;
 
+      const { addresses: refusedInputs } = derived.inputRefusals;
       const { sourcesBuilt, sourcesFailed, sourcesReused } = tallySources(
          entries,
          failures,
          carried,
          new Map<string, number | undefined>([
-            ...derived.instructions.map((i): [string, number | undefined] => [
-               i.sourceEntityId,
-               isGeneration(i.generation) ? i.generation : undefined,
-            ]),
+            ...derived.instructions
+               .filter((i) => !refusedInputs.has(i.sourceEntityId))
+               .map((i): [string, number | undefined] => [
+                  i.sourceEntityId,
+                  isGeneration(i.generation) ? i.generation : undefined,
+               ]),
             ...derived.extracts.map((o): [string, number] => [
                o.planned.sourceEntityId,
                o.generation,
@@ -2961,7 +3101,11 @@ export class MaterializationService {
       const committedEntries = stampDataAsOf(
          entries,
          freshnessIndex,
-         new Set(Object.keys(carried)),
+         // A table left untouched is as old as it was, as a carried one is.
+         new Set([
+            ...Object.keys(carried),
+            ...Object.keys(derived.untouched ?? {}),
+         ]),
          new Date(startedAt),
          built.readFrom,
       );

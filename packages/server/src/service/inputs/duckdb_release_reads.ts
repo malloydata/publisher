@@ -371,21 +371,24 @@ export function columnsRetypedByRelease(
 }
 
 /**
- * The refusals in `verdicts` no build may read past: an input still held,
- * and one whose check found a column as a type DuckDB 2.0 itself makes of the
- * recorded one. Each is this server's own, whatever a host's record says over
- * it. Any other refusal is drift, which a build still reads (docs/inputs.md,
- * §5).
+ * The refusals in `verdicts` no build may read past: every one this server's
+ * own check reached, whatever a host's record says over it (docs/inputs.md,
+ * §5). Not an extract's target (`extractTargets`, by {@link inputKey}) that
+ * only drifted, since the same run may be about to build it again: one
+ * still held, or with a column as a type DuckDB 2.0 itself makes of the
+ * recorded one, stops a build there too.
  */
 export function refusedToBuilds(
    verdicts: ReadonlyMap<string, InputVerdict>,
+   extractTargets: ReadonlySet<string> = new Set(),
 ): Map<string, InputVerdict> {
    const refused = new Map<string, InputVerdict>();
    for (const [key, verdict] of verdicts) {
       const own = ownRefusalOf(verdict);
       if (
          own &&
-         (awaitsCheck(own) ||
+         (!extractTargets.has(key) ||
+            awaitsCheck(own) ||
             own.findings.some((f) => f.detail?.retypedByRelease !== undefined))
       ) {
          refused.set(key, own);

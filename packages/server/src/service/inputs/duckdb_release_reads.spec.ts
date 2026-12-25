@@ -250,13 +250,25 @@ describe("the refusals no build may read past", () => {
       ...refusedToBuilds(byKey(verdict)).values(),
    ];
 
-   it("are an input still held and one with a column the release retyped", () => {
-      const retyped = verdictOn(json, { retypedByRelease: ["c"] });
-      expect(refusedOf(held)).toEqual([held]);
-      expect(refusedOf(retyped)).toEqual([retyped]);
-      // Any other refusal is drift.
-      expect(refusedOf(verdictOn(json, { tableColumns: ["c"] }))).toEqual([]);
-      expect(refusedOf(verdictOn(json, {}, "load-table-missing"))).toEqual([]);
+   it("are every refusal this server reached", () => {
+      for (const verdict of [
+         held,
+         verdictOn(json, { retypedByRelease: ["c"] }),
+         verdictOn(json, { tableColumns: ["c"] }),
+         verdictOn(json, {}, "load-table-missing"),
+      ]) {
+         expect(refusedOf(verdict)).toEqual([verdict]);
+      }
+   });
+
+   it("leave out drift in an extract's target, which the run may be about to rebuild", () => {
+      const onTarget = (verdict: InputVerdict) => [
+         ...refusedToBuilds(byKey(verdict), new Set([key])).values(),
+      ];
+      expect(onTarget(verdictOn(json, {}, "load-type-field-missing"))).toEqual(
+         [],
+      );
+      expect(onTarget(held)).toEqual([held]);
    });
 
    it("are this server's own, under a host's refusal of the same input", () => {
