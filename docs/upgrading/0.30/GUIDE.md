@@ -425,10 +425,11 @@ checked the seventh and the eighth only by reading the code.
 - **A stored table whose column is altered outside Publisher keeps answering** until the version loads again,
   also after a new manifest is bound. Reload the version, then build the table again.
   ([#3208](https://github.com/malloydata/publisher/issues/3208))
-- **A build can read a table that changed since the version was published.** Live queries on that source are
-  refused, but a build still reads the changed table, and the new stored table then answers. Results can be
-  wrong when a column's meaning changed, such as a date that became a timestamp. After such a change, publish
-  a new version before the next build. ([#3217](https://github.com/malloydata/publisher/issues/3217))
+- **In 0.30.0, a build can read a table that changed since the version was published.** Live queries on that source
+  are refused, but a build still reads the changed table, and the new stored table then answers. Results can be
+  wrong when a column's meaning changed, such as a date that became a timestamp. From 0.30.1 such a build fails and
+  the table built before stays. On 0.30.0, publish a new version before the next build.
+  ([#3217](https://github.com/malloydata/publisher/issues/3217))
 - **An `#(extract)` can keep a copy with the wrong rows until its next build.** This happens when an earlier
   release built the copy, and the extract reads a stored query, or a stored source written as a query, that reads
   another stored source with an argument other than its default, such as `eu is sales(region is 'EU') -> { … }`, or
