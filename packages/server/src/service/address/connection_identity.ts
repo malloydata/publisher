@@ -63,7 +63,7 @@ const quiet = new UnknownConnectionKeys(() => {});
 /** Drawn anew by each process, so an identity made with it means nothing in another. */
 const thisProcess = randomUUID();
 
-interface ConnectionIdentity {
+export interface ConnectionIdentity {
    /** Equal for the same place and login. */
    value: string;
    /** False: it holds in this process alone, and must not be stored. */

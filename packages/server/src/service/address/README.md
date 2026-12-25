@@ -42,6 +42,8 @@ naming is called from `service/extracts/extract_binding.ts`
   where a connection points and who logs in, as one digest; `destinationPlace`
   and `sameDestination`, which settings make a storage destination the same
   one. Nothing calls them yet.
+- [`input_key.ts`](./input_key.ts): `inputKey`, the key of a model's input in
+  the store. Called by `service/inputs/observations.ts`.
 - [`source_column_reads.ts`](./source_column_reads.ts): `sourceColumnReads`,
   the upstream columns one compiled source reads. The IR walk is passed in
   (`SourceReadWalker`), so this module imports nothing above it. Called by

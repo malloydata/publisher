@@ -165,7 +165,7 @@ export interface InputName {
 }
 
 /** What one read, or two, found of an input. */
-type Reading =
+export type Reading =
    | { columns: ObservedColumn[] }
    /** The database says that it does not exist, as some say of one closed to this login. */
    | { gone: true; detail?: string }

@@ -103,6 +103,8 @@ The other outside imports below are ratchet entries in
 - [`judge.ts`](./judge.ts): `judge`, a pure function: an input's contract, the
   last observation of its table and its connection's settings in; bound,
   waiting or broken out. Nothing calls it yet.
+- [`observations.ts`](./observations.ts): `InputObservations`, what checks found of
+  each input, read from memory and kept over a restart. Nothing calls it yet.
 - [`read_inputs.ts`](./read_inputs.ts): `readInputs`, what many inputs hold now,
   read outside any compile: their columns, or gone, or not finished; and
   `nativeTypes`, the read of the types themselves. Nothing calls them yet.

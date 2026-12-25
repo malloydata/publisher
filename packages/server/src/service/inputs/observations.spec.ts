@@ -1,0 +1,170 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import type { InputObservationStore } from "../../storage/DatabaseInterface";
+import {
+   disposeTempStorage,
+   openTempStorage,
+   type TempStorage,
+} from "../../test_helpers/temp_storage";
+import { InputObservations } from "./observations";
+import type { Reading } from "./read_inputs";
+
+const ORDERS = { kind: "table", asked: "sales.orders" } as const;
+const ID = [{ name: "id", nativeType: "INTEGER" }];
+const TWO = [{ name: "at", nativeType: "DATE" }, ...ID];
+const UNFINISHED: Reading = { notFinished: "timed out" };
+const GONE: Reading = { gone: true };
+
+let storage: TempStorage;
+let observations: InputObservations;
+const restart = async () => {
+   observations = await InputObservations.open(
+      storage.repo as InputObservationStore,
+   );
+};
+beforeEach(async () => {
+   storage = await openTempStorage("input-observations-", {
+      id: "e",
+      name: "e",
+   });
+   await restart();
+});
+afterEach(() => disposeTempStorage(storage));
+
+const at = (minute: number) => new Date(Date.UTC(2026, 0, 1, 0, minute));
+const record = (
+   minute: number,
+   reading: Reading,
+   over: {
+      value?: string;
+      lasting?: boolean;
+      readerVersion?: number;
+      input?: { kind: "table" | "sql"; asked: string };
+      environment?: string;
+   } = {},
+) =>
+   observations.record(
+      over.environment ?? "e",
+      "db",
+      {
+         startedAt: at(minute),
+         identity: { value: over.value ?? "a", lasting: over.lasting ?? true },
+         readerVersion: over.readerVersion ?? 1,
+      },
+      [{ input: over.input ?? ORDERS, reading }],
+   );
+const seen = (input: Parameters<InputObservations["seen"]>[2] = ORDERS) =>
+   observations.seen("e", "db", input);
+const rows = () => storage.db.all("SELECT * FROM input_observations");
+
+describe("InputObservations", () => {
+   it("keeps over a restart what each check found", async () => {
+      for (const [reading, columns] of [
+         [{ columns: [...TWO].reverse() }, TWO],
+         [GONE, undefined],
+      ] as const) {
+         await record(1, reading as Reading);
+         const before = seen();
+         expect(before).toMatchObject({ lastAttempt: at(1), checkedAt: at(1) });
+         expect(before?.columns).toEqual(columns);
+         await restart();
+         expect(seen()).toEqual(before);
+      }
+   });
+
+   it("changes only the last attempt when a check did not finish", async () => {
+      await record(1, { columns: ID });
+      const before = seen();
+      for (const [minute, reading] of [
+         [2, UNFINISHED],
+         [3, { notListable: "ambiguous" }],
+      ] as const) {
+         await record(minute, reading);
+         expect(seen()).toEqual({ ...before!, lastAttempt: at(minute) });
+      }
+      await restart();
+      expect(seen()).toEqual({ ...before!, lastAttempt: at(3) });
+   });
+
+   it("says when what it finds changed, and nothing before it has", async () => {
+      const changed: (number | undefined)[] = [];
+      for (const [minute, reading] of [
+         [1, { columns: ID }],
+         [2, { columns: ID }],
+         [3, { columns: TWO }],
+         [4, UNFINISHED],
+         [5, { columns: [...TWO].reverse() }],
+         [6, GONE],
+         [7, { columns: TWO }],
+      ] as [number, Reading][]) {
+         await record(minute, reading);
+         changed.push(seen()?.changedAt?.getUTCMinutes());
+      }
+      expect(changed).toEqual([undefined, undefined, 3, 3, 3, 6, 7]);
+   });
+
+   it("begins again under another identity or reader", async () => {
+      for (const over of [{ value: "b" }, { readerVersion: 2 }]) {
+         await record(1, { columns: ID });
+         await record(2, UNFINISHED, over);
+         expect(seen()?.checkedAt).toBeUndefined();
+         await record(3, { columns: TWO }, over);
+         expect(seen()?.changedAt).toBeUndefined();
+         await record(4, { columns: ID });
+         await storage.db.run("DELETE FROM input_observations");
+         await restart();
+      }
+   });
+
+   it("ignores a check older than what it holds", async () => {
+      await record(2, { columns: ID });
+      await record(1, GONE);
+      expect(seen()?.columns).toEqual(ID);
+   });
+
+   it("writes no row for what is never checked again, nor for an environment that is gone", async () => {
+      await record(1, { notRechecked: true });
+      expect(seen()).toBeUndefined();
+      await record(1, { columns: ID }, { environment: "deleted" });
+      expect(await rows()).toEqual([]);
+   });
+
+   it("keeps in memory alone what belongs to an identity that does not last", async () => {
+      await record(1, { columns: ID }, { lasting: false });
+      expect(seen()?.columns).toEqual(ID);
+      expect(await rows()).toEqual([]);
+   });
+
+   it("stores no credential: not of a path, a text or a column's name, nor a digest of one", async () => {
+      const signed = "https://b.s3.amazonaws.com/x?X-Amz-Signature=SEAL";
+      for (const input of [
+         { kind: "table", asked: signed },
+         { kind: "sql", asked: `SELECT * FROM '${signed}'` },
+         { kind: "sql", asked: "SELECT * FROM f(token = 'SEAL')" },
+      ] as const) {
+         await record(1, { columns: ID }, { input });
+         expect(seen(input)?.columns).toEqual(ID);
+      }
+      expect(await rows()).toEqual([]);
+
+      const named = { kind: "sql", asked: "SELECT f()" } as const;
+      const columns = [{ name: `read('${signed}')`, nativeType: "VARCHAR" }];
+      await record(1, { columns }, { input: named });
+      expect(seen(named)?.columns).toEqual(columns);
+      expect(await rows()).toMatchObject([
+         { checked_at: null, observed_schema: null },
+      ]);
+      expect(JSON.stringify(await rows())).not.toContain("SEAL");
+   });
+
+   it("stores the names and types of columns, and no path", async () => {
+      await record(1, {
+         columns: [{ ...ID[0], comment: "SEAL" } as (typeof ID)[number]],
+      });
+      const [row] = (await rows()) as Record<string, unknown>[];
+      expect(row.observed_schema).toBe(JSON.stringify(ID));
+      expect(JSON.stringify(row)).not.toContain("orders");
+   });
+});

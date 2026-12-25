@@ -14,6 +14,7 @@ import { createRunLeasePolicy, type RunLeasePolicy } from "./run_lease";
 import { PackageListRepository } from "./PackageListRepository";
 import { PackageRepository } from "./PackageRepository";
 import { RunHistoryCache } from "./RunHistoryCache";
+import { InputObservationRepository } from "./InputObservationRepository";
 import { VersionContractRepository } from "./VersionContractRepository";
 import { VersionRepository } from "./VersionRepository";
 
@@ -33,6 +34,7 @@ export function createDuckDBRepository(
    const packageLists = new PackageListRepository(db);
    const versions = new VersionRepository(db);
    const contracts = new VersionContractRepository(db);
+   const observations = new InputObservationRepository(db);
    const connections = new ConnectionRepository(db);
    const syncs = new SyncRepository(db);
    const destinations = new StorageDestinationRepository(db);
@@ -199,6 +201,8 @@ export function createDuckDBRepository(
          ),
       deleteVersionContract: (environmentId, packageName, versionId) =>
          contracts.delete(environmentId, packageName, versionId),
+      listInputObservations: () => observations.listInputObservations(),
+      putInputObservations: (rows) => observations.putInputObservations(rows),
       getVersionInputChecks: (environmentId, packageName, versionId) =>
          contracts.getChecks(environmentId, packageName, versionId),
       putVersionInputChecks: (environmentId, packageName, versionId, checks) =>

@@ -196,6 +196,7 @@ export const SPEC_ONLY_EXPORTS = {
    "service/address/connection_identity.ts#connectionIdentity": SPEC_ONLY,
    "service/address/connection_identity.ts#sameDestination": SPEC_ONLY,
    // What starts a check calls these, and comes next.
+   "service/inputs/observations.ts#InputObservations": SPEC_ONLY,
    "service/inputs/read_inputs.ts#nativeTypes": SPEC_ONLY,
    "service/inputs/read_inputs.ts#readInputs": SPEC_ONLY,
    "constants.ts#TEMP_DIR_PATH": SPEC_ONLY,
