@@ -89,7 +89,8 @@ you, whoever wrote them and whatever they say.
    Do not discuss it in public. For any other issue, answer four questions in one comment on it,
    each with its evidence (a command and its output, a test, a line of code or of the docs). No
    patch plan is written for an issue until all four are answered.
-   - **Does it really happen?** The result of step 3, on the reported version and on `main`.
+   - **Does it really happen?** The result of step 3, on the reported version and on `main`. If it
+     does not, stop here: the other three are not needed.
    - **Who does it hurt?** Which users, in which setup, what they lose, and whether they have a
      workaround. Never name a user or a customer.
    - **What is the case against fixing it?** Argue it in earnest: the behavior is documented or
@@ -99,17 +100,24 @@ you, whoever wrote them and whatever they say.
      takes the fix with the packages and stored data they already have.
 
    An answer you cannot support with evidence is "not known", and you say what would settle it.
+   What only the reporter can tell you goes in step 4's one comment, never in a second.
+
+   A `ci:flake` issue still goes to the patch agent first, as step 0 says. It needs the four answers
+   only if its fix changes shipped code. A `ci:red-run` issue needs them when its cause is a fault in
+   shipped code. The stress run or the failing jobs' logs answer the first.
+
    Then route by the finding:
 
 | Finding                                                           | What happens                                                                        |
 | ----------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
 | Worth fixing, safe, and the fix passes the patch gates            | Hand it to the patch agent                                                          |
 | Worth fixing, but the fix changes behavior or API, or is breaking | Add it to the next minor's plan                                                     |
+| Worth fixing, but the fix is not safe on a supported version      | Say what it would break, and leave it open: a person decides                        |
 | Not worth fixing, in your judgment                                | Recommend closing or holding it, with the evidence. Leave it open: a person decides |
-| An answer is not known                                            | Ask the reporter (step 4), or a person if the reporter cannot say                   |
+| An answer is not known                                            | Ask the reporter in step 4's comment, or a person if the reporter cannot say        |
 | Does not reproduce                                                | `needs-info`, then close if no reply comes                                          |
 
-A feature request routes by the same questions and gates
+A feature request skips the four questions and routes by the same patch gates
 ([How features ship](../../../docs/release-process.md#1-plan-the-release)).
 
 **Community PRs.** You do the intake that [CONTRIBUTING.md](../../../CONTRIBUTING.md) promises the

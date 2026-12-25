@@ -180,8 +180,8 @@ tokens and agents default to the [Costs](#costs) rules unless the plan sets them
 
 **How features ship.** A feature that changes no surface the [patch gates](#limits) check ships as a
 patch, like a fix. A feature that adds or changes the API (an endpoint, a wire field, an MCP tool, a
-setting or its default, an error code, a reason value or a message text) waits for the next minor's
-plan, as a PR row. Triage routes it there.
+setting or its default, an error code, a reason value or a message text), a store migration or a
+deprecation waits for the next minor's plan, as a PR row. Triage routes it there.
 
 ### The brief and the simplification review
 
@@ -1225,9 +1225,8 @@ or not.
   consumer's plan-diff against the patch is clean. A consumer may classify some failures by message
   text and forward only known reason values, so a change that looks harmless here can break it. A
   fix that fails a gate goes to the next minor. An automatic patch's scope is limited further, as
-  [Issues, labels and states](#issues-labels-and-states) says. A
-  feature passes the same gates ([How features ship](#1-plan-the-release)). A named exception is for a fix
-  that needs an additive surface, never a feature. It is not asked about, and is listed with the notable choices: it is additive and opt-in (such as an optional request field and one new
+  [Issues, labels and states](#issues-labels-and-states) says. A feature passes the same gates
+  ([How features ship](#1-plan-the-release)). A named exception is for a fix that needs an additive surface, never a feature. It is not asked about, and is listed with the notable choices: it is additive and opt-in (such as an optional request field and one new
   error code, off unless the host sends it), named in the plan, and carries a consumer row showing
   the consumer tolerates it.
 - At most five user-visible fixes in one patch. The limit of one patch a day is relaxed while the
