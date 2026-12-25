@@ -4730,14 +4730,29 @@ source: after is pg.table('main.src_orders')
 });
 
 describe("an extract over a stored source with a parameter default", () => {
-   const STORED = `##! experimental { parameters }
+   /** Sources with a parameter of the stored one's name, that drop or hide a column of it. */
+   const OWN = Object.fromEntries(
+      Object.entries({
+         except: "except: id",
+         include: "",
+         again: "except: id dimension: id is 1",
+      }).flatMap(([name, block]) =>
+         ["Acme", "Other"].map((at) => [
+            `own_${name}_${at}`.toLowerCase(),
+            `(who::string is '${at}') is s(who is 'Other')${name === "include" ? " include { public: name; private: id }" : ` extend { ${block} }`}`,
+         ]),
+      ),
+   );
+   const STORED = `##! experimental { parameters access_modifiers }
 source: raw is pg.table('main.src_orders')
 #(materialize)
 source: s(who::string is 'Acme') is raw extend { where: name = who }
 source: dj is raw extend { join_cross: b is s(who is 'Other') extend { dimension: q1 is 1 } }
 source: dq is s(who is 'Other') extend { dimension: q1 is 1 } -> { group_by: id }
 source: dn is s(who is 'Other') extend { dimension: q1 is 1 }
-`;
+${Object.entries(OWN)
+   .map(([name, is]) => `source: ${name}${is}\n`)
+   .join("")}`;
    const QUERIES = {
       at_default: "s -> { group_by: id }",
       equal: "s(who is 'Acme') -> { group_by: id }",
@@ -4754,6 +4769,12 @@ source: dn is s(who is 'Other') extend { dimension: q1 is 1 }
       named_join: "dj -> { group_by: id, k is b.id }",
       named_query: "dq -> { group_by: id }",
       named: "dn -> { group_by: id }",
+      ...Object.fromEntries(
+         Object.keys(OWN).flatMap((name) => [
+            [name, `${name} -> { group_by: name }`],
+            [`${name}_called`, `${name}(who is 'Acme') -> { group_by: name }`],
+         ]),
+      ),
    };
    const SERVED = ["at_default", "at_default_inline", "equal"];
    const REFUSED = Object.keys(QUERIES)
@@ -4805,7 +4826,7 @@ source: dn is s(who is 'Other') extend { dimension: q1 is 1 }
          "in a file that imports it by name",
          {
             "b.malloy": STORED,
-            "m.malloy": `##! experimental { parameters }\nimport { s, raw, dj, dq, dn } from "b.malloy"\n${copy}${extracts}`,
+            "m.malloy": `##! experimental { parameters }\nimport { s, raw, dj, dq, dn, ${Object.keys(OWN).join(", ")} } from "b.malloy"\n${copy}${extracts}`,
          },
       ],
    ] as const) {
@@ -4825,7 +4846,7 @@ source: dn is s(who is 'Other') extend { dimension: q1 is 1 }
          }
          const warnings = extractRefusalWarnings(planned);
          expect(warnings.map((w) => w.subject).sort()).toEqual(
-            REFUSED.map((name) => `${name}_extract`),
+            REFUSED.map((name) => `${name}_extract`).sort(),
          );
          // A copy an earlier build left is not read; the others' are.
          for (const p of planned) {

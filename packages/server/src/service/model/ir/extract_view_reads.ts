@@ -317,8 +317,8 @@ export function viewReadsOf(
  * sources the read is inside, extensions of one by it too: a stored table of
  * one of those answers in that read's place. The compiler records no base for
  * an extension of a table-backed source written in the query
- * (`s(cat is 'B') extend { … } -> { … }`), so an argument no source of a read's
- * chain declares is held against every source it may belong to.
+ * (`s(cat is 'B') extend { … } -> { … }`), so an argument of a table's read is held
+ * against every source it may belong to.
  */
 export function argumentReadsOf(
    view: PreparedQueryView,
@@ -370,13 +370,16 @@ export function argumentReadsOf(
             Object.assign(owned, parametersOf(own));
             boundOn(own);
          }
+         // Only an extension of a table has a base the chain may not show, and
+         // a source on it may declare a parameter of the same name.
+         const exempt = (source as Json).type === "table" ? {} : owned;
          for (const def of declared) {
             if (chain.has(def) || readsAnotherTable(def, source)) continue;
             boundOn(
                def,
                Object.fromEntries(
                   Object.entries(parametersOf(def)).filter(
-                     ([p]) => !(p in owned),
+                     ([p]) => !(p in exempt),
                   ),
                ),
             );
