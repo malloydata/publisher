@@ -38,6 +38,16 @@ path to a checkout, `packages/server` or a `dist` directory, built with
 `verdict.json`, each run's JSON and each server's log as `mtr_<side>-<round>_server.{log,err}`.
 Exit status: 0 PASS, 1 FAIL, 2 invalid run or harness error.
 
+The extract-heavy fixture needs a Postgres server the harness may create and
+drop databases on, for its extracts' DuckLake catalog and its origin table. Point
+`MTR_POSTGRES_URL` at one; without it that fixture's check reads "not run". A
+throwaway one:
+
+```bash
+docker run -d --rm --name mtr-pg -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:55432:5432 postgres:15
+export MTR_POSTGRES_URL=postgresql://postgres:postgres@127.0.0.1:55432/postgres
+```
+
 It needs about 6 GB of free memory and four idle cores. On a loaded laptop the
 relative checks still hold (both sides see the same load) but the absolute
 budgets will not, so read those from CI. It binds ports 4941 to 4943 by default
@@ -68,8 +78,14 @@ large preset, 144 sources tagged the same way: 576 `#(index)` dimensions and
 nothing persisted, the fleet's largest indexed shape), `mat-index` (`mat` with
 its fact sources' dimensions indexed and an indexed dimension on each persisted
 rollup's report source, so an index reaches a stored table) and `gov-arrays`
-(access governed by a given over array columns and a repeated record). Each is
-written as two versions. `gen-index-large` and `mat-index` stay out of a storm
+(access governed by a given over array columns and a repeated record), and
+`gen-extract` (one source of 75 fields and views over 20 joins, read from a
+Postgres origin, and 20 tile files that import it with one `#(extract)` each).
+Each is written as two versions. `gen-extract` is loaded only by its quiet
+check (`quietOnly`), into an environment of its own that carries a DuckLake
+destination over a catalog in `MTR_POSTGRES_URL`'s server: its binding runs on
+the main thread, and a build that holds the loop for seconds per load of it
+would swamp every storm figure instead of failing its own row. `gen-index-large` and `mat-index` stay out of a storm
 whose baseline is the anchor release (`notWithAnchor`): the anchor's storm was
 calibrated without them, and 0.12.6 spends tens of seconds of main-thread time
 per load of `gen-index-large`, which pushes its `/status` p90 past the
@@ -103,7 +119,13 @@ release" otherwise.
      window: the event-loop time spent in blocks of 50 ms or more, per load;
    - one load of a `mat-index` version, from unloaded: the main-thread
      QueryModel builds whose caller is `buildIdOf`, which only an index reach
-     walked on the main thread makes.
+     walked on the main thread makes;
+   - three loads of a `gen-extract` version, each from unloaded, in one window:
+     the event-loop time spent in blocks of 50 ms or more, and the main-thread
+     Malloy translations, per load. The extract scan, re-root and plan run on
+     the main thread during a load. A load that takes over 120 s ends the
+     check, and the row fails (or, when only the baseline's did, passes)
+     rather than the job running out of time.
 
    One runs after it: twenty `/status` polls after unloading three versions.
 
@@ -138,6 +160,19 @@ which hooks took; a run with a hook that did not, or whose positive controls
 counted nothing (the ad-hoc query's compile, any `QueryModel` build over the
 storm), is invalid rather than a pass.
 
+## How long a run takes
+
+On `ubuntu-latest` the job takes 14 to 22 minutes for two rounds a side: two
+builds, two preflights and four storms of three to four minutes each. The
+extract-heavy quiet check adds three loads of `gen-extract` to each storm. With
+a binding that translates the shared source per extract and per use on both
+sides (`main` before #2709), each of those loads blocks for about 7 s, about a
+minute more per storm: 18.6 minutes in all on the run that measured it. With
+the binding fixed the loads take seconds. The job's limit is 50 minutes, so a
+run with both sides that slow still ends in a verdict. A single load over
+120 s ends the check and fails the row rather than running the job out of
+time.
+
 ## The verdict
 
 Each side's figure is the median over its rounds. The two counts fail if any
@@ -159,6 +194,7 @@ ratio moves to 1.75x before the CPU ratio moves.
 | loads started by `/status` | absolute | 0 | a heartbeat that starts a package load |
 | main-thread QueryModel builds on an indexed load | absolute | 20 | work per `#(index)` dimension on the main thread: 0.12.1 to 0.12.5 build 256 for `gen-index`'s 120 dimensions (`buildDimIndexFingerprintLookup`), every other build 4 |
 | event-loop blocking per large indexed load vs baseline (not against the anchor) | relative | 1.4x, once the candidate's is over 200 ms per load | work per indexed source on the main thread, in blocks: 0.18.11 walked each one after every load (#2190), about 500 ms per load of `gen-index-large` in blocks of 50 ms or more against 0.18.10's 300. The storm's own figures, mixed over every package, did not separate the two |
+| event-loop blocking per extract-heavy load vs baseline (not against the anchor; "not run" without `MTR_POSTGRES_URL`) | relative | 1.4x, once the candidate's is over 200 ms per load | work per extract on the main thread during a load: the binding that translated the shared source again for every extract and every use (its shape, prediction, re-root, build SQL, view reads and describe), and compiled each declaring file once per declaration, held the loop for 10 s per load of `gen-extract` in blocks of up to 4.7 s, with about 480 main-thread translations per load. No fixture declared an extract before this one, so the storm never ran the binding |
 | main-thread index-reach compiles on a persisted indexed load (not against the anchor) | absolute | 0 | an index reach that falls back to the main thread for a package that persists, which `gen-index-large` (nothing persisted, so its reach is skipped) cannot show: 0.18.11 compiles one per model file in `mat-index` |
 
 The relative CPU check does not catch #7641 at this fixture's size: its

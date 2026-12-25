@@ -51,7 +51,8 @@ export interface Fixture {
       | "generated"
       | "indexed"
       | "materializing"
-      | "governed-arrays";
+      | "governed-arrays"
+      | "extracts";
    versions: FixtureVersion[];
    /**
     * For a materializing fixture: the parquet files a manifest entry may name
@@ -81,6 +82,16 @@ export interface Fixture {
     * baseline) and on dispatches that name a baseline.
     */
    notWithAnchor?: boolean;
+   /**
+    * Left out of the storm's placement and operation mix, and loaded only by
+    * its quiet check: the extract-heavy package is loaded into an environment
+    * of its own, the one that carries a DuckLake destination (storm.ts), and
+    * a build whose binding holds the event loop for seconds per load would
+    * otherwise swamp every storm figure rather than show in one row.
+    */
+   quietOnly?: boolean;
+   /** For the extract-heavy fixture: how many `#(extract)` declarations it has. */
+   extracts?: number;
 }
 
 export interface FixtureSet {
@@ -338,6 +349,51 @@ function tagIndexed(dir: string): number {
    return tagged;
 }
 
+// The extract-heavy fixture's shape: one source of EXTRACT_FIELDS dimensions,
+// measures and views over EXTRACT_JOINS joins, and EXTRACT_TILES tile files.
+// Sized so a binding that translates the shared source per extract and per
+// use still blocks for seconds per load on the runner, while a storm whose
+// two sides both do (main before #2709) still fits the job's time limit.
+export const EXTRACT_TILES = 20;
+const EXTRACT_FIELDS = 75;
+const EXTRACT_JOINS = 20;
+/** The origin table the spine reads, which storm.ts creates. */
+export const EXTRACT_ORIGIN_TABLE = "mtr_extract_src";
+
+function extractSpine(): string {
+   const table = `pg.table('public.${EXTRACT_ORIGIN_TABLE}')`;
+   const lines = [
+      `source: dim is ${table} extend { primary_key: id }`,
+      `source: spine is ${table} extend {`,
+   ];
+   for (let j = 0; j < EXTRACT_JOINS; j++) {
+      lines.push(`  join_one: j${j} is dim on id = j${j}.id`);
+   }
+   // Every column an extract of it yields is a bigint: a string column
+   // needs its origin's collation acknowledged, and Postgres's sum() is an
+   // unconstrained numeric, which builds before the collation read refuse.
+   for (let i = 0; i < EXTRACT_FIELDS; i++) {
+      lines.push(`  dimension: d${i} is id + ${i}`);
+      lines.push(`  measure: m${i} is count() { where: id > ${i} }`);
+      lines.push(
+         `  view: v${i} is { group_by: d${i}, j${i % EXTRACT_JOINS}.id aggregate: m${i}, top is max(id) }`,
+      );
+   }
+   lines.push("}");
+   return lines.join("\n") + "\n";
+}
+
+/** A tile file: one `#(extract)` over one of the spine's views. */
+function extractTile(t: number): string {
+   return [
+      "##! experimental.persistence",
+      'import "spine.malloy"',
+      `#(extract) into="credible.tile_${t}"`,
+      `source: tile_${t} is spine -> v${t % EXTRACT_FIELDS} -> { select: * }`,
+      "",
+   ].join("\n");
+}
+
 function setVersion(dir: string, name: string, version: string): void {
    const file = path.join(dir, "publisher.json");
    const json = existsSync(file)
@@ -512,6 +568,32 @@ export async function buildFixtures(
       tables: matIndexTables,
       indexedDimensions: matIndexDimensions,
       indexProbe: "persisted",
+      notWithAnchor: true,
+   });
+
+   // An extract-heavy package: one large source, read from the Postgres
+   // origin the storm creates for it (storm.ts, MTR_POSTGRES_URL), and many
+   // tile files that import it, one `#(extract)` each, as a package of
+   // dashboards over one model declares them. Binding them runs on the main
+   // thread during a load (the extract scan, re-root and plan): a binding
+   // that translates the shared source again for every extract and every use
+   // held the event loop for tens of seconds per load of a package like this.
+   const extractDir = path.join(src, "gen-extract");
+   mkdirSync(extractDir, { recursive: true });
+   writeFileSync(path.join(extractDir, "spine.malloy"), extractSpine());
+   for (let t = 0; t < EXTRACT_TILES; t++) {
+      writeFileSync(path.join(extractDir, `tile_${t}.malloy`), extractTile(t));
+   }
+   writeFileSync(
+      path.join(extractDir, "publisher.json"),
+      JSON.stringify({ name: "gen-extract", version: "1.0.0" }),
+   );
+   fixtures.push({
+      name: "gen-extract",
+      kind: "extracts",
+      versions: versionsOf(out, "gen-extract", extractDir, versions),
+      extracts: EXTRACT_TILES,
+      quietOnly: true,
       notWithAnchor: true,
    });
 
