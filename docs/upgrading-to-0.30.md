@@ -706,8 +706,8 @@ Then read the rows above that apply to you, and check:
 
 ## 5. Known problems
 
-These problems are in earlier releases too. We have not checked earlier releases for the fourth, and checked the
-seventh only by reading the code.
+These problems are in earlier releases too. We have not checked earlier releases for the fourth and the ninth, and
+checked the seventh and the eighth only by reading the code.
 
 - **A power loss can cut short the files of packages created with an environment.** If the machine loses power
   within seconds of `POST /environments`, or of a reload of such a package from its location, a CSV can come
@@ -745,3 +745,18 @@ seventh only by reading the code.
   We have not run a cast that is added after the change. Publishing the same text again, a Malloy cast
   (`qty::number`) or exposing the origin table as a source does not help. Once the fix ships, publish again any
   version published before it. ([#3241](https://github.com/malloydata/publisher/issues/3241))
+- **A `.sql()` source can answer other rows after a column that only its SQL text reads changes type.** Publisher
+  watches only the columns that the SQL returns, so nothing is reported. For example, in
+  `SELECT id FROM t WHERE qty > min_qty`, both columns change from integer to text: the comparison is then made on
+  text, so 10 > 9 is false. Publish a version that casts the columns the text compares or joins on, in the text itself
+  (`WHERE CAST(qty AS integer) > CAST(min_qty AS integer)`). If the SQL returns those columns instead, the next check
+  of the inputs (a reload, a publish, or the regular check where it is on) refuses the source with 409
+  `SOURCE_REFUSED`. That stops the wrong rows; only a new version with the cast repairs the source.
+  This stays a limit: Publisher cannot tell how a SQL text uses its tables, so it will not watch them.
+  ([#3243](https://github.com/malloydata/publisher/issues/3243))
+- **A `.sql()` source can answer other numbers after a returned column changes from decimal to double.** The check
+  compares the column's Malloy type, not its database type, so nothing is reported. For example, a `numeric(18,2)`
+  column holds 0.10 and 0.20: as `double precision` its sum goes from 0.3 to 0.30000000000000004, and
+  `total = 0.3` turns false. Read the table with `conn.table()` where you can: it is then refused with a 409. Casting
+  the column to its decimal type in the SQL text should work too, but we have not run that.
+  ([#3244](https://github.com/malloydata/publisher/issues/3244))
