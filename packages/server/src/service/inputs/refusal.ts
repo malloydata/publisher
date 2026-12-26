@@ -28,6 +28,12 @@ import { awaitsCheck, type InputVerdict } from "./verdict";
 
 export type { BindingReason, InputVerdict } from "./verdict";
 
+/** A compiled query, and the contents of the model it was compiled in. */
+export interface CompiledQuery {
+   query: unknown;
+   contents: Readonly<Record<string, unknown>> | undefined;
+}
+
 /** The finding codes that never decide a verdict. */
 const UNDECIDED = new Set(["load-check-incomplete"]);
 

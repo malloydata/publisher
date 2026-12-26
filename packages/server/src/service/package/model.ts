@@ -3892,6 +3892,14 @@ export class Model {
       );
    }
 
+   /** Why the SQL of `runnable`, live and past every gate, may not be shown (ModelServing.permitRefusal). */
+   public liveSqlRefusal(
+      runnable: QueryMaterializer,
+      query: string | undefined,
+   ): ReturnType<ModelServing["permitRefusal"]> {
+      return this.serving.permitRefusal(runnable, { query }, { runs: false });
+   }
+
    /**
     * Refuse a request whose value for one of this model's `filter<T>` givens
     * does not parse, with a 400 naming the given and the parser's reason. Run

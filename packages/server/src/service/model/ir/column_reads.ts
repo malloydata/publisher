@@ -127,6 +127,15 @@ export function inputKey(connectionName: string, handle: string): string {
    return JSON.stringify([connectionName, handle]);
 }
 
+/** What {@link inputKey} made `key` of. */
+export function inputOfKey(key: string): {
+   connectionName: string;
+   handle: string;
+} {
+   const [connectionName, handle] = JSON.parse(key) as [string, string];
+   return { connectionName, handle };
+}
+
 /**
  * The key of one read in {@link ColumnReads.inputs}: per connection, kind
  * and handle, so a `conn.table('t')` and a `conn.virtual('t')::T` of the same

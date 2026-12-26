@@ -189,6 +189,9 @@ export const SPEC_ONLY_EXPORTS = {
    // What asks before a query runs calls it, and comes next.
    "service/inputs/own_files.ts#OwnFiles": SPEC_ONLY,
    "service/inputs/own_files.ts#isFileToCheck": SPEC_ONLY,
+   // A model's serving host calls these to ask for a permit, and comes next.
+   "service/inputs/permit.ts#askPermit": SPEC_ONLY,
+   "service/inputs/query_reads.ts#liveReads": SPEC_ONLY,
    "service/address/connection_identity.ts#connectionIdentity": SPEC_ONLY,
    "service/address/connection_identity.ts#sameDestination": SPEC_ONLY,
    // Added before their first caller, the job that compiles a version (0.31.0, row C4).

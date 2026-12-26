@@ -26,7 +26,10 @@ import {
    type SurfaceRule,
    withSurface,
 } from "../governance/surface_view";
+import type { LoadFinding } from "../inputs/binding_check";
+import type { Permit } from "../inputs/permit_proof";
 import {
+   type CompiledQuery,
    refusalFindingFor,
    refusalOf,
    sourceIDsReached,
@@ -86,6 +89,7 @@ import {
    ExtractRefinementRefusedError,
    ExtractTimezoneRefusedError,
    IndexSourceUnbuiltError,
+   InputCheckPendingError,
    ModelCompilationError,
    ModelRefusedError,
    PayloadTooLargeError,
@@ -398,6 +402,15 @@ export function countingExclusions(pinned: Pinned): Pinned {
    });
 }
 
+/** The source `query` reads, as the model names it. */
+function queriedSourceName(query: unknown, request: QueryRequest): string {
+   const ref = (query as { structRef?: unknown } | undefined)?.structRef;
+   if (typeof ref === "string") return ref;
+   // Not its `name`, which names the table.
+   const { as } = (ref ?? {}) as { as?: unknown };
+   return String(as ?? request.sourceName ?? "query");
+}
+
 /** What the pipeline reads from the model that owns the query. */
 export interface ModelServingHost {
    /**
@@ -406,6 +419,18 @@ export interface ModelServingHost {
     * undefined, when nothing is refused.
     */
    inputVerdicts?(): ReadonlyMap<string, InputVerdict> | undefined;
+   /**
+    * Asks for the permit to run a query that reaches what `compiled` does
+    * (inputs/permit.ts), called only once the gates have admitted its caller.
+    * `refused` is in the caller's form. Present, it decides in place of
+    * {@link inputVerdicts}. `runs` is false when its SQL is only shown.
+    */
+   askPermit?(
+      compiled: CompiledQuery,
+      { runs }: { runs: boolean },
+   ): Promise<
+      { permit: Permit } | { refused: LoadFinding } | { waiting: true }
+   >;
    /**
     * A query the warehouse rejected because what it read does not exist:
     * the version's inputs are checked again, in the background, when the
@@ -1227,13 +1252,53 @@ export class ModelServing {
    }
 
    /**
+    * Why `runnable`, a query the access rules have admitted, may not run now,
+    * nor its SQL be shown. Undefined when it may, or the host asks for no permit.
+    */
+   async permitRefusal(
+      runnable: QueryMaterializer,
+      request: QueryRequest,
+      { runs }: { runs: boolean },
+   ): Promise<SourceRefusedError | InputCheckPendingError | undefined> {
+      if (!this.host.askPermit) return undefined;
+      const { query, modelDef } = await compiledQueryOf(runnable);
+      const answer = await this.host.askPermit(
+         {
+            query,
+            contents: modelDef?.contents as Record<string, unknown> | undefined,
+         },
+         { runs },
+      );
+      if ("permit" in answer) return undefined;
+      const sourceName = queriedSourceName(query, request);
+      if ("waiting" in answer) return new InputCheckPendingError(sourceName);
+      return new SourceRefusedError(
+         sourceName,
+         answer.refused,
+         undefined,
+         answer.refused.location?.sourceName !== sourceName,
+      );
+   }
+
+   /**
     * 409 `SOURCE_REFUSED` when `runnable`'s compiled query reaches an input
-    * bound to the refusal provider.
+    * that is refused. Where the host asks for a permit, that decides, and an
+    * input whose check has not finished answers 503 `INPUT_CHECK_PENDING`.
     */
    private async assertRunnableNotRefused(
       ctx: QueryContext,
       runnable: QueryMaterializer,
    ): Promise<void> {
+      if (this.host.askPermit) {
+         const refusal = await this.permitRefusal(runnable, ctx.request, {
+            runs: true,
+         });
+         if (!refusal) return;
+         if (refusal instanceof SourceRefusedError) {
+            recordSourceRefused(ctx.request.queryMetadataInput?.queryClass);
+         }
+         throw refusal;
+      }
       const verdicts = this.host.inputVerdicts?.();
       if (!verdicts) return;
       if (![...verdicts.values()].some((v) => v.verdict === "refused")) return;
@@ -1245,20 +1310,12 @@ export class ModelServing {
       );
       if (!refusal) return;
       recordSourceRefused(ctx.request.queryMetadataInput?.queryClass);
-      const ref = (compiled.query as { structRef?: unknown } | undefined)
-         ?.structRef;
-      const sourceName =
-         typeof ref === "string"
-            ? ref
-            : ((ref as { as?: unknown; name?: unknown } | undefined)?.as ??
-              (ref as { name?: unknown } | undefined)?.name ??
-              ctx.request.sourceName ??
-              "query");
+      const sourceName = queriedSourceName(compiled.query, ctx.request);
       // Name this source's own finding when the verdict has one; otherwise
       // the refused input is a join's or a base's, and the message says so.
-      const named = refusalFindingFor(refusal.verdict, String(sourceName));
+      const named = refusalFindingFor(refusal.verdict, sourceName);
       throw new SourceRefusedError(
-         String(sourceName),
+         sourceName,
          named?.finding ?? refusal.finding,
          undefined,
          named?.readThrough ?? true,
@@ -1608,6 +1665,12 @@ export class ModelServing {
          }
          if (answer.leg === "live") return undefined;
          const governed = await this.govern(ctx, admitted, prepared, answer);
+         const refusal = await this.permitRefusal(
+            answer.answer.runnable,
+            request,
+            { runs: false },
+         );
+         if (refusal) throw refusal;
          const routed = routedRead(
             answer,
             pinned,
@@ -2181,11 +2244,6 @@ export class ModelServing {
       /** The request's pinned tables, whose refusing ones past their bound hold. */
       pinned: Pinned,
    ): Promise<{ run: PreparedRun; read: ReadonlySet<string> }> {
-      // The stored answer was exempt from a refused upstream and from a
-      // refusing table past its bound it did not read; the live retry is
-      // not (docs/inputs.md, §5), as the primary live path is not.
-      await this.assertNotExpired(ctx, prepared.liveRunnable, pinned);
-      await this.assertRunnableNotRefused(ctx, prepared.liveRunnable);
       const governRequest = governed.request;
       const { runnable: governedLive } = await this.host.governor.govern(
          {
@@ -2202,6 +2260,12 @@ export class ModelServing {
          },
          { runnable: prepared.liveRunnable, live: prepared.liveRunnable },
       );
+      // The stored answer was exempt from a refused upstream and from a
+      // refusing table past its bound it did not read; the live retry is
+      // not (docs/inputs.md, §5), as the primary live path is not. After the
+      // access rules, so a denied caller hears of neither.
+      await this.assertNotExpired(ctx, prepared.liveRunnable, pinned);
+      await this.assertRunnableNotRefused(ctx, prepared.liveRunnable);
       const retryRead = new Set<string>();
       try {
          // A fresh prepare re-derives the row cap from the live shape (a

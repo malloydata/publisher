@@ -14,7 +14,7 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { spyOnDuckDB } from "../../../test_helpers/duckdb_prototype_spy";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { components } from "../../../api";
-import { SourceRefusedError } from "../../../errors";
+import { InputCheckPendingError, SourceRefusedError } from "../../../errors";
 import type { LoadFinding } from "../../inputs/binding_check";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
 import {
@@ -245,7 +245,7 @@ describe("what an extract build reports", () => {
                   throw new Error("the origin was read");
                },
                {
-                  refusedInput: ({ queryName }) =>
+                  refusedInput: async ({ queryName }) =>
                      new SourceRefusedError(queryName, {
                         code,
                         message: "refused",
@@ -262,6 +262,25 @@ describe("what an extract build reports", () => {
          expect(failed.failure).not.toHaveProperty("refused");
          expect(failed.failure!.reason).not.toContain("origin was read");
       }
+   });
+
+   it("fails retryable, reading nothing, while an input's check has not finished", async () => {
+      const failed = await build(
+         planned(),
+         1,
+         context(
+            () => {
+               throw new Error("the origin was read");
+            },
+            {
+               refusedInput: async ({ queryName }) =>
+                  new InputCheckPendingError(queryName),
+            },
+         ),
+      );
+      expect(failed.entry).toBeUndefined();
+      expect(failed.failure).toMatchObject({ retryable: true });
+      expect(failed.failure!.reason).toContain("the check has not finished");
    });
 
    it("refuses an origin no extract build reads", async () => {
