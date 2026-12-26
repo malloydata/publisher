@@ -23,7 +23,7 @@ import {
    refreshStringCapabilities,
    setCapabilityWaitMsForTests,
 } from "../materialization/serve/source_capability";
-import { Model } from "./model";
+import { modelFromFile } from "../../test_helpers/model_from_file";
 import { installSettings } from "../../test_helpers/settings_env";
 
 const SRC = `##! experimental.givens
@@ -93,7 +93,12 @@ describe("a capability read that hangs", () => {
          "CREATE OR REPLACE TABLE regions_mz AS SELECT 'r1' AS region_id, 'STORE' AS region_name",
       );
       const connMap = new Map([["duckdb", duckdb]]);
-      const model = await Model.create("pkg", dir, "m.malloy", connMap);
+      const model = await modelFromFile({
+         packageName: "pkg",
+         packagePath: dir,
+         modelPath: "m.malloy",
+         connections: connMap,
+      });
       model.setServedCopyContext(dir, connMap);
 
       // The read reaches the catalog only once the spec releases it.

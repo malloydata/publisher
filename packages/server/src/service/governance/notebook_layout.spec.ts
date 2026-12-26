@@ -24,7 +24,8 @@ import {
    __setPackageLoadPoolForTests,
 } from "../package/load/package_load_pool";
 import { attachedCells } from "../../test_helpers/attached_cells";
-import { Package } from "../package/package";
+import { packageFromFolder } from "../package/load_package";
+import type { Package } from "../package/package";
 
 /** The grid reports a package lists. */
 const gridReports = (pkg: Package) =>
@@ -82,7 +83,14 @@ describe("notebooks written as tiles (worker path)", () => {
          () => new FixedConnectionMap(new Map([["duckdb", duckdb]]), "duckdb"),
       );
       try {
-         await run(await Package.create("env", "pkg", tempDir, malloyConfig));
+         await run(
+            await packageFromFolder({
+               environmentName: "env",
+               packageName: "pkg",
+               packagePath: tempDir,
+               connections: malloyConfig,
+            }),
+         );
       } finally {
          await duckdb.close();
       }

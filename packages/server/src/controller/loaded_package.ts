@@ -8,6 +8,7 @@ import {
    parsePackageName,
    VersionRef,
 } from "../service/core/identity";
+import { packageToAnswer } from "../service/package/load_package";
 
 /**
  * The loaded package a read route names, without reloading it: the version
@@ -24,7 +25,7 @@ export async function loadedPackage(
       parseEnvironmentName(environmentName),
       false,
    );
-   return environment.getPackage(parsePackageName(packageName), false, {
+   return packageToAnswer(environment, parsePackageName(packageName), {
       versionId,
    });
 }

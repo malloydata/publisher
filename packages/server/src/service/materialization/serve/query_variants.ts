@@ -52,6 +52,7 @@ import type {
 } from "../domain/table_plans";
 import type { BuildManifest } from "../domain/types";
 import { viewNoteTexts } from "../text/read_text";
+import { COMPILED_TEXTS, type ModelFacts } from "../../model/version_facts";
 import { runTargetName } from "./run_target";
 import {
    callerTextDecline,
@@ -75,6 +76,8 @@ import {
 interface QueryVariantHost {
    modelPath(): string;
    modelDef(): ModelDef | undefined;
+   /** What the version knows of the model; undefined with no compile. */
+   facts(): ModelFacts | undefined;
    modelMaterializer(): ModelMaterializer | undefined;
    /**
     * Every persisted view and named query a compiled model can see, as the
@@ -304,6 +307,7 @@ export class PersistedQueryServe extends PersistedResultLeg<
          packagePath,
          packageConfig,
          modelDef,
+         compiledTexts: this.host.facts()?.get(COMPILED_TEXTS),
          modelPath: this.host.modelPath(),
          companionPlans: () => ({
             views: this.host.planModelPersistedViews(modelDef).plans,

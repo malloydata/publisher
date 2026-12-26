@@ -16,7 +16,8 @@
  *
  * Packing is synchronous and slow: work for a worker. Unpacking takes tens of
  * milliseconds for a large model, so {@link unpackSaveInTurns} lets others run
- * between its steps. Its longest step is the parse of the whole text.
+ * between its steps. Its longest step is the parse of the whole text, which
+ * cannot stop.
  */
 
 import { constants, zstdCompressSync, zstdDecompressSync } from "zlib";
@@ -169,5 +170,5 @@ function* unpacking(key: string, bytes: Uint8Array): Generator<void, Unpacked> {
    yield;
    const table: unknown = JSON.parse(text);
    yield;
-   return { value: decodeObjectGraph(table), rawBytes: raw.length };
+   return { value: yield* decodeObjectGraph(table), rawBytes: raw.length };
 }

@@ -31,13 +31,17 @@ The compile itself runs off the main thread, in [`load/`](./load/README.md).
 ## Interface
 
 **Public files:** `load/package_load_pool.ts`, `load/package_load_worker.ts`,
-`model.ts`, `package.ts` and `stored_address_files.ts`.
+`load_package.ts`, `model.ts`, `package.ts` and `stored_address_files.ts`.
 
 Other imports of this directory's files are allowlisted outside imports that
 stood when the rule (R21) was installed.
 
-- [`package.ts`](./package.ts): `Package`, built by `Package.create(environment,
-package, path, connections, cleanupOnFailure, options)`. Its options say
+- [`load_package.ts`](./load_package.ts): `packageFromFolder`, the one way to
+  load a package from its folder; `packageToAnswer`, the package a request
+  reads; and `withModel`, one of its models. Read by `service/environment/`,
+  `service/compile/`, `controller/`, `routes/`, `mcp/`, `retrieval/`,
+  `usecases/` and the specs.
+- [`package.ts`](./package.ts): `Package`. The options of its load say
   whether the load is a dry run, which version it is, the manifest it is about
   to bind, whether to refetch schemas, the extract environment and the input
   contract. Read by `service/environment/`, `service/server_root/`,

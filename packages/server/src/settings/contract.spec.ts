@@ -2058,6 +2058,19 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS"),
       },
    ],
+   "packageLoad.modelCacheMaxBytes": [
+      { name: "unset", expect: value(512 * 1024 * 1024) },
+      {
+         name: "PUBLISHER_PACKAGE_LOAD_MODEL_CACHE_MAX_BYTES",
+         env: { PUBLISHER_PACKAGE_LOAD_MODEL_CACHE_MAX_BYTES: "1024" },
+         expect: value(1024),
+      },
+      {
+         name: "less than 0 is refused",
+         env: { PUBLISHER_PACKAGE_LOAD_MODEL_CACHE_MAX_BYTES: "-1" },
+         expect: fails("PUBLISHER_PACKAGE_LOAD_MODEL_CACHE_MAX_BYTES"),
+      },
+   ],
    "packageLoad.rebuildCompiledModels": [
       { name: "unset", expect: value(false) },
       {

@@ -22,7 +22,7 @@ import {
    PackageLoadPool,
    __setPackageLoadPoolForTests,
 } from "./load/package_load_pool";
-import { Package } from "./package";
+import { packageFromFolder } from "./load_package";
 import { writeTempPackage } from "../../test_helpers/temp_package";
 
 const ROWS = `duckdb.sql("select * from (values (1,'east','999-11-2222',10,'org-a'),(2,'west','999-33-4444',20,'org-b')) as t(id, region, ssn, amount, org)")`;
@@ -108,7 +108,12 @@ describe("Package.getClassificationSummary", () => {
       config.wrapConnections(
          () => new FixedConnectionMap(new Map([["duckdb", duckdb]]), "duckdb"),
       );
-      return Package.create("env", "pkg", tempDir, config);
+      return packageFromFolder({
+         environmentName: "env",
+         packageName: "pkg",
+         packagePath: tempDir,
+         connections: config,
+      });
    }
 
    it("lists each published entry point with its carries and its fields by class, and no hidden source", async () => {

@@ -18,7 +18,8 @@ import * as os from "os";
 import * as path from "path";
 import { AccessDeniedError, QueryCancelledError } from "../../errors";
 import { parseRetrievalConfig } from "../../settings/retrieval_config";
-import { Model } from "../../service/package/model";
+import type { Model } from "../../service/package/model";
+import { modelFromFile } from "../../test_helpers/model_from_file";
 import { indexValueFetcherFor } from "../index/values_index";
 import { valueFetcherFor } from "./values";
 import { keptValues } from "./judge";
@@ -251,12 +252,12 @@ describe("the lookup query over a real model (gates are the query path's)", () =
       dir = fs.mkdtempSync(path.join(os.tmpdir(), "values-real-"));
       fs.writeFileSync(path.join(dir, "m.malloy"), REAL_MODEL);
       duckdb = new DuckDBConnection("duckdb", ":memory:", dir);
-      const model = await Model.create(
-         "pkg",
-         dir,
-         "m.malloy",
-         new Map<string, Connection>([["duckdb", duckdb]]),
-      );
+      const model = await modelFromFile({
+         packageName: "pkg",
+         packagePath: dir,
+         modelPath: "m.malloy",
+         connections: new Map<string, Connection>([["duckdb", duckdb]]),
+      });
       expect(
          (model as unknown as { compilationError?: Error }).compilationError,
       ).toBeUndefined();

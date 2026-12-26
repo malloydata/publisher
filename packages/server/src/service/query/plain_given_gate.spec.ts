@@ -29,7 +29,7 @@ import {
    __setPackageLoadPoolForTests,
 } from "../package/load/package_load_pool";
 import { unrecordedAudit } from "../governance/access_record";
-import { Package } from "../package/package";
+import { packageFromFolder } from "../package/load_package";
 import { writeTempPackage } from "../../test_helpers/temp_package";
 import { QueryPrivileges } from "./model_query_request";
 
@@ -79,7 +79,12 @@ describe("a gate on a given that is not #(secure)", () => {
       config.wrapConnections(
          () => new FixedConnectionMap(new Map([["duckdb", duckdb]]), "duckdb"),
       );
-      const pkg = await Package.create("env", "pkg", tempDir, config);
+      const pkg = await packageFromFolder({
+         environmentName: "env",
+         packageName: "pkg",
+         packagePath: tempDir,
+         connections: config,
+      });
       const run = (givens: Record<string, unknown>) =>
          pkg.getModel("m.malloy")!.runQuery(
             unrecordedAudit(),

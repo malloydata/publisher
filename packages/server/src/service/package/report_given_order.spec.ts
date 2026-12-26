@@ -12,7 +12,7 @@
 import { describe, expect, it, setDefaultTimeout } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { Package } from "./package";
+import { packageFromFolder } from "./load_package";
 import { writeTempPackage } from "../../test_helpers/temp_package";
 
 setDefaultTimeout(30_000);
@@ -50,7 +50,12 @@ async function manifestOf(report: string) {
       { prefix: "report-given-order-" },
    ).dir;
    try {
-      const pkg = await Package.create("env", "pkg", dir, malloyConfig);
+      const pkg = await packageFromFolder({
+         environmentName: "env",
+         packageName: "pkg",
+         packagePath: dir,
+         connections: malloyConfig,
+      });
       return await pkg.getReport("r.malloy");
    } finally {
       await duckdb.close();

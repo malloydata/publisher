@@ -34,6 +34,7 @@ import {
    PackageLoadPool,
    __setPackageLoadPoolForTests,
 } from "../../src/service/package/load/package_load_pool";
+import { packageFromFolder } from "../../src/service/package/load_package";
 import { Package } from "../../src/service/package/package";
 import {
    duckdbMalloyConfig,
@@ -84,7 +85,12 @@ describe("Package.create via worker pool", () => {
 
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          expect(pkg).toBeInstanceOf(Package);
          expect(pkg.getModelPaths()).toEqual(["trivial.malloy"]);
 
@@ -124,7 +130,12 @@ describe("Package.create via worker pool", () => {
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
          await expect(
-            Package.create("env", "pkg", tempDir, malloyConfig),
+            packageFromFolder({
+               environmentName: "env",
+               packageName: "pkg",
+               packagePath: tempDir,
+               connections: malloyConfig,
+            }),
          ).rejects.toBeInstanceOf(Error);
       } finally {
          await duckdb.close();
@@ -147,7 +158,12 @@ source: gated is duckdb.sql("select 1 as id") extend {}`,
 
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          const model = pkg.getModel("gated.malloy");
          const apiModel = (await model!.getModel()) as {
             sources?: { name?: string; authorize?: string[] }[];
@@ -177,12 +193,12 @@ source: gated is duckdb.sql("select 1 as id") extend {}`,
 
          const { malloyConfig, duckdb } = duckdbMalloyConfig();
          try {
-            const pkg = await Package.create(
-               "env",
-               "pkg",
-               tempDir,
-               malloyConfig,
-            );
+            const pkg = await packageFromFolder({
+               environmentName: "env",
+               packageName: "pkg",
+               packagePath: tempDir,
+               connections: malloyConfig,
+            });
             const model = pkg.getModel("gated.malloynb");
             // The worker's notebook branch compiled the admit-all probe (no
             // throw) and surfaced the effective expression — proves the
@@ -214,12 +230,12 @@ source: gated is duckdb.sql("select 1 as id") extend {}`,
 
          const { malloyConfig, duckdb } = duckdbMalloyConfig();
          try {
-            const pkg = await Package.create(
-               "env",
-               "pkg",
-               tempDir,
-               malloyConfig,
-            );
+            const pkg = await packageFromFolder({
+               environmentName: "env",
+               packageName: "pkg",
+               packagePath: tempDir,
+               connections: malloyConfig,
+            });
             const model = pkg.getModel("gated.malloynb");
             // compileNotebookModel ran authorize validation (no throw) and
             // surfaced the gate — the notebook compile path was previously
@@ -249,7 +265,12 @@ source: gated is duckdb.sql("select 1 as id") extend {}`,
          const { malloyConfig, duckdb } = duckdbMalloyConfig();
          try {
             await expect(
-               Package.create("env", "pkg", tempDir, malloyConfig),
+               packageFromFolder({
+                  environmentName: "env",
+                  packageName: "pkg",
+                  packagePath: tempDir,
+                  connections: malloyConfig,
+               }),
             ).rejects.toBeInstanceOf(ModelCompilationError);
          } finally {
             await duckdb.close();
@@ -284,12 +305,12 @@ run: gated -> { aggregate: c }`,
 
          const { malloyConfig, duckdb } = duckdbMalloyConfig();
          try {
-            const pkg = await Package.create(
-               "env",
-               "pkg",
-               tempDir,
-               malloyConfig,
-            );
+            const pkg = await packageFromFolder({
+               environmentName: "env",
+               packageName: "pkg",
+               packagePath: tempDir,
+               connections: malloyConfig,
+            });
             const model = pkg.getModel("nb.malloynb");
 
             // Each cell's query, run on the notebook's own path.
@@ -313,12 +334,12 @@ run: gated -> { aggregate: c }`,
          writeOffSurfaceGivenPackage();
          const { malloyConfig, duckdb } = duckdbMalloyConfig();
          try {
-            const pkg = await Package.create(
-               "env",
-               "pkg",
-               tempDir,
-               malloyConfig,
-            );
+            const pkg = await packageFromFolder({
+               environmentName: "env",
+               packageName: "pkg",
+               packagePath: tempDir,
+               connections: malloyConfig,
+            });
             const err = await pkg
                .getModel("og_nb.malloynb")!
                .runQuery(unrecordedAudit(), {
@@ -351,12 +372,12 @@ source: nums is duckdb.sql("select 1 as a, 2 as b") extend {
 
          const { malloyConfig, duckdb } = duckdbMalloyConfig();
          try {
-            const pkg = await Package.create(
-               "env",
-               "pkg",
-               tempDir,
-               malloyConfig,
-            );
+            const pkg = await packageFromFolder({
+               environmentName: "env",
+               packageName: "pkg",
+               packagePath: tempDir,
+               connections: malloyConfig,
+            });
             expect(pkg.getModelPaths()).toEqual(["bad_render.malloynb"]);
             // The notebook finding rides the package response.
             const responseWarnings = pkg.getPackageMetadata().warnings ?? [];
@@ -391,7 +412,12 @@ source: gated is duckdb.sql("select 1 as id") extend {}`,
 
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          const model = pkg.getModel("split.malloy");
          const apiModel = (await model!.getModel()) as {
             sources?: {
@@ -435,7 +461,12 @@ source: gated is duckdb.sql("select 1 as id") extend {}`,
          // boundary, not a generic 500 — the worker serializes it with
          // isCompilationError so the main thread re-wraps it.
          await expect(
-            Package.create("env", "pkg", tempDir, malloyConfig),
+            packageFromFolder({
+               environmentName: "env",
+               packageName: "pkg",
+               packagePath: tempDir,
+               connections: malloyConfig,
+            }),
          ).rejects.toBeInstanceOf(ModelCompilationError);
       } finally {
          await duckdb.close();
@@ -501,7 +532,12 @@ run: mid_ungated -> { aggregate: c }`,
       writeOffSurfaceGivenPackage();
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          const err = await pkg
             .getModel("og_entry.malloy")!
             .runQuery(unrecordedAudit(), {
@@ -538,7 +574,12 @@ run: mid_ungated -> { aggregate: c }`,
 
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          expect(pkg.getModelPaths()).toEqual(["bad_render.malloy"]);
          // The finding rides the package response (non-fatal) so the
          // control plane / UI can surface it without scraping logs.
@@ -569,7 +610,12 @@ run: mid_ungated -> { aggregate: c }`,
 
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          expect(pkg.getModelPaths()).toEqual(["good_render.malloy"]);
          // A clean package omits the warnings field entirely.
          expect(pkg.getPackageMetadata().warnings).toBeUndefined();
@@ -603,7 +649,12 @@ run: mid_ungated -> { aggregate: c }`,
       );
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          expect(
             (pkg.getPackageMetadata().warnings ?? []).some(
                (w) => w.subject === "cards -> card" && w.severity === "error",
@@ -660,7 +711,12 @@ run: mid_ungated -> { aggregate: c }`,
       );
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          expect(
             (pkg.getPackageMetadata().warnings ?? []).some(
                (w) => w.subject === "cards -> card" && w.severity === "error",
@@ -701,7 +757,12 @@ run: mid_ungated -> { aggregate: c }`,
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       const load = async () => {
          validate.mockClear();
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          return {
             calls: validate.mock.calls.length,
             warnings: pkg.getPackageMetadata().warnings ?? [],
@@ -757,7 +818,12 @@ run: mid_ungated -> { aggregate: c }`,
       );
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         await Package.create("env", "pkg", tempDir, malloyConfig);
+         await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          // Each read walks the whole model. Once per target, the check held
          // the event loop for the targets times the model's size.
          expect(factsSpy.mock.calls.length).toBeLessThan(10);
@@ -791,7 +857,12 @@ run: mid_ungated -> { aggregate: c }`,
 
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          expect(pkg.getModelPaths()).toEqual(["hyphen_render.malloy"]);
          expect(pkg.getPackageMetadata().warnings).toContainEqual(
             expect.objectContaining({
@@ -828,7 +899,12 @@ run: mid_ungated -> { aggregate: c }`,
 
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          expect(pkg.getModelPaths()).toEqual(["backtick_render.malloy"]);
          expect(pkg.getPackageMetadata().warnings).toContainEqual(
             expect.objectContaining({
@@ -856,7 +932,12 @@ run: mid_ungated -> { aggregate: c }`,
 
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          expect(pkg.getModel("m.malloy")).toBeDefined();
          expect(pkg.getPackageMetadata().warnings ?? []).toEqual([]);
 
@@ -877,12 +958,12 @@ run: mid_ungated -> { aggregate: c }`,
 }`,
          );
          // The reload that serves the edit loads it.
-         const edited = await Package.create(
-            "env",
-            "pkg",
-            tempDir,
-            malloyConfig,
-         );
+         const edited = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          const flagged = (p: Package) =>
             (p.getPackageMetadata().warnings ?? []).some(
                (w) =>
@@ -924,7 +1005,12 @@ run: mid_ungated -> { aggregate: c }`,
 
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          expect(
             (pkg.getPackageMetadata().warnings ?? []).some(
                (w) => w.model === "m.malloy",
@@ -941,12 +1027,12 @@ run: mid_ungated -> { aggregate: c }`,
   view: chart is { group_by: a; aggregate: total }
 }`,
          );
-         const fixed = await Package.create(
-            "env",
-            "pkg",
-            tempDir,
-            malloyConfig,
-         );
+         const fixed = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          expect(fixed.getPackageMetadata().warnings).toBeUndefined();
       } finally {
          await duckdb.close();
@@ -971,7 +1057,12 @@ run: mid_ungated -> { aggregate: c }`,
 
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          const responseWarnings = pkg.getPackageMetadata().warnings ?? [];
          const models = new Set(responseWarnings.map((w) => w.model));
          expect(models.has("a.malloy")).toBe(true);
@@ -1059,12 +1150,12 @@ run: mid_ungated -> { aggregate: c }`,
             await import("../../src/errors");
          const { malloyConfig, duckdb } = duckdbMalloyConfig();
          try {
-            const error = await Package.create(
-               "env",
-               "pkg",
-               tempDir,
-               malloyConfig,
-            ).then(
+            const error = await packageFromFolder({
+               environmentName: "env",
+               packageName: "pkg",
+               packagePath: tempDir,
+               connections: malloyConfig,
+            }).then(
                () => undefined,
                (e: Error) => e,
             );
@@ -1098,7 +1189,12 @@ run: mid_ungated -> { aggregate: c }`,
       );
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          const settings = pkg.getRetrievalSettings();
          expect(settings.fcj?.valueCap).toBe(50);
          expect(settings.prompts.judge?.text).toBe("first prompt");
@@ -1108,12 +1204,12 @@ run: mid_ungated -> { aggregate: c }`,
             path.join(tempDir, "publisher.json"),
             JSON.stringify({ name: "pkg" }),
          );
-         const plain = await Package.create(
-            "env",
-            "pkg",
-            tempDir,
-            malloyConfig,
-         );
+         const plain = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          expect(plain.getRetrievalSettings()).toEqual({ prompts: {} });
       } finally {
          await duckdb.close();
@@ -1143,7 +1239,12 @@ run: mid_ungated -> { aggregate: c }`,
       );
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          // The settings that still work are read; the rest are not in them.
          expect(pkg.getRetrievalSettings()).toEqual({
             fcj: expect.objectContaining({ valueCap: 50 }),
@@ -1230,12 +1331,12 @@ source: orders is duckdb.sql("""
          );
          const { malloyConfig, duckdb } = duckdbMalloyConfig();
          try {
-            const pkg = await Package.create(
-               "env",
-               "pkg",
-               tempDir,
-               malloyConfig,
-            );
+            const pkg = await packageFromFolder({
+               environmentName: "env",
+               packageName: "pkg",
+               packagePath: tempDir,
+               connections: malloyConfig,
+            });
             spy.mockRestore();
 
             expect(outcomes).toHaveLength(1);
@@ -1289,12 +1390,12 @@ source: orders is duckdb.sql("""
                "recordBuildPlanComputeDuration",
             );
             try {
-               const derivedHere = await Package.create(
-                  "env",
-                  "pkg",
-                  tempDir,
-                  malloyConfig,
-               );
+               const derivedHere = await packageFromFolder({
+                  environmentName: "env",
+                  packageName: "pkg",
+                  packagePath: tempDir,
+                  connections: malloyConfig,
+               });
                expect(
                   derivedHere.getBuildPlan({ mechanism: "stored" }),
                ).toEqual(workerPlan.packagePlan.plan ?? null);
@@ -1343,7 +1444,12 @@ source: orders is duckdb.sql("""
       const warnSpy = spyOn(logger, "warn");
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         await Package.create("env", "pkg", tempDir, malloyConfig);
+         await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          expect(warnSpy.mock.calls as unknown[][]).toContainEqual([
             "Skipping connection digest; connection did not resolve",
             { packageName: "pkg", connectionName: "gone" },
@@ -1399,9 +1505,24 @@ source: from_sql is warehouse.sql("select 1 as ${token}")
          );
          try {
             await duckdb.runSQL(`create table ${token} as select 1 as a`);
-            await Package.create(`${token}-a`, "pkg", tempDir, malloyConfig);
-            await Package.create(`${token}-a`, "pkg", tempDir, malloyConfig);
-            await Package.create(`${token}-b`, "pkg", tempDir, malloyConfig);
+            await packageFromFolder({
+               environmentName: `${token}-a`,
+               packageName: "pkg",
+               packagePath: tempDir,
+               connections: malloyConfig,
+            });
+            await packageFromFolder({
+               environmentName: `${token}-a`,
+               packageName: "pkg",
+               packagePath: tempDir,
+               connections: malloyConfig,
+            });
+            await packageFromFolder({
+               environmentName: `${token}-b`,
+               packageName: "pkg",
+               packagePath: tempDir,
+               connections: malloyConfig,
+            });
             // A connection edit swaps in a new instance with the same name and
             // configuration, so the same digest; Malloy's schema cache on the
             // old instance is gone, and the worker's entries must go with it.
@@ -1418,7 +1539,12 @@ source: from_sql is warehouse.sql("select 1 as ${token}")
                   ),
             );
             try {
-               await Package.create(`${token}-a`, "pkg", tempDir, editedConfig);
+               await packageFromFolder({
+                  environmentName: `${token}-a`,
+                  packageName: "pkg",
+                  packagePath: tempDir,
+                  connections: editedConfig,
+               });
             } finally {
                await edited.close();
             }
@@ -1498,7 +1624,11 @@ source: from_sql is warehouse.sql("select * from ${token}")
          );
          const { malloyConfig, duckdb } = await warehouseConfig();
          const load = (refreshSchemas: boolean) =>
-            Package.create(token, "pkg", tempDir, malloyConfig, false, {
+            packageFromFolder({
+               environmentName: token,
+               packageName: "pkg",
+               packagePath: tempDir,
+               connections: malloyConfig,
                refreshSchemas,
             });
          try {
@@ -1563,13 +1693,22 @@ source: from_sql is warehouse.sql("select * from ${token}")
                await duckdb.runSQL(`create table ${t} as select 1 as a`);
             }
             // Cached before the storm, as a served package's tables are.
-            await Package.create(token, "pkg", tempDir, malloyConfig);
+            await packageFromFolder({
+               environmentName: token,
+               packageName: "pkg",
+               packagePath: tempDir,
+               connections: malloyConfig,
+            });
             const reads = spyOn(duckdb, "fetchTableSchema");
             // Three packages reloaded at once; the pool's one worker runs
             // them in turn, and each was requested before the first began.
             const reloaded = await Promise.all(
                ["a", "b", "c"].map((name) =>
-                  Package.create(token, name, tempDir, malloyConfig, false, {
+                  packageFromFolder({
+                     environmentName: token,
+                     packageName: name,
+                     packagePath: tempDir,
+                     connections: malloyConfig,
                      refreshSchemas: true,
                   }),
                ),
@@ -1600,7 +1739,11 @@ source: from_sql is warehouse.sql("select * from ${token}")
          await __setPackageLoadPoolForTests(pool);
          const { malloyConfig, duckdb } = await warehouseConfig();
          const load = (refreshSchemas = false) =>
-            Package.create(token, "pkg", tempDir, malloyConfig, false, {
+            packageFromFolder({
+               environmentName: token,
+               packageName: "pkg",
+               packagePath: tempDir,
+               connections: malloyConfig,
                refreshSchemas,
             });
          const servedBy = (pkgs: Package[]) =>
@@ -1657,7 +1800,12 @@ source: t is base -> { group_by: a }
       try {
          // The tag is invalid, so the load fails, and says why.
          await expect(
-            Package.create("env", "pkg", tempDir, malloyConfig),
+            packageFromFolder({
+               environmentName: "env",
+               packageName: "pkg",
+               packagePath: tempDir,
+               connections: malloyConfig,
+            }),
          ).rejects.toThrow("[persist-unparseable]");
          expect(
             outcomes.flatMap((o) => o.buildPlan?.diagnostics ?? []),
@@ -1704,7 +1852,12 @@ source: orders is duckdb.sql("""
       const runtimeSpy = spyOn(modelRuntime, "createModelRuntime");
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         await Package.create("env", "pkg", tempDir, malloyConfig);
+         await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          // A v1 rollup is the rollup leg's: no composite companion is
          // compiled in the worker, and none is compiled here in its place.
          expect(runtimeSpy).not.toHaveBeenCalled();
@@ -1732,7 +1885,12 @@ source: orders is duckdb.sql("""
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
          await expect(
-            Package.create("env", "pkg", tempDir, malloyConfig),
+            packageFromFolder({
+               environmentName: "env",
+               packageName: "pkg",
+               packagePath: tempDir,
+               connections: malloyConfig,
+            }),
          ).rejects.toBeInstanceOf(ServiceUnavailableError);
       } finally {
          await duckdb.close();

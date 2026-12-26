@@ -23,8 +23,10 @@ import {
    PackageLoadPool,
    __setPackageLoadPoolForTests,
 } from "../service/package/load/package_load_pool";
-import { Model } from "../service/package/model";
-import { Package } from "../service/package/package";
+import type { Model } from "../service/package/model";
+import { modelFromFile } from "./model_from_file";
+import { packageFromFolder } from "../service/package/load_package";
+import type { Package } from "../service/package/package";
 
 /**
  * An in-memory DuckDB named `duckdb`, with `seedSql` (`;`-separated
@@ -207,12 +209,12 @@ async function loadPackageDir(
       removeDir();
    };
    try {
-      const pkg = await Package.create(
-         options.environmentName ?? "env",
-         options.name ?? "pkg",
-         dir,
-         malloyConfig,
-      );
+      const pkg = await packageFromFolder({
+         environmentName: options.environmentName ?? "env",
+         packageName: options.name ?? "pkg",
+         packagePath: dir,
+         connections: malloyConfig,
+      });
       return {
          pkg,
          dir,
@@ -254,12 +256,12 @@ export async function createTempModel(
       removeDir();
    };
    try {
-      const model = await Model.create(
-         options.name ?? "pkg",
-         dir,
-         entry,
-         new Map<string, Connection>([["duckdb", duckdb]]),
-      );
+      const model = await modelFromFile({
+         packageName: options.name ?? "pkg",
+         packagePath: dir,
+         modelPath: entry,
+         connections: new Map<string, Connection>([["duckdb", duckdb]]),
+      });
       return { model, dir, duckdb, cleanup };
    } catch (error) {
       await cleanup();

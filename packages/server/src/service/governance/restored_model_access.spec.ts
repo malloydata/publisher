@@ -10,7 +10,7 @@
  * Each package loads twice: once as it is, and once with every model that the
  * load worker answered taken from its save, compiled over the saves of its
  * imports and read back from disk (`withModelsFromSaves`). Every model of the
- * second is compared with one compiled in this process (`Model.create`) under the
+ * second is compared with one compiled in this process (`modelFromFile`) under the
  * first load's policy, so nothing written decides what is expected. The kinds
  * of rule are listed in {@link RULE_KINDS}, and one no package shows fails
  * the spec.
@@ -54,7 +54,8 @@ import {
 } from "../../test_helpers/temp_package";
 import { PackageLoadPool } from "../package/load/package_load_pool";
 import { Model } from "../package/model";
-import { Package } from "../package/package";
+import { modelFromFile } from "../../test_helpers/model_from_file";
+import { packageFromFolder } from "../package/load_package";
 import type { FilterParams } from "./filter";
 
 setDefaultTimeout(300_000);
@@ -412,7 +413,13 @@ describe("access rules over a saved model", () => {
       cleanups.push(cleanup);
       const own = [...hydrated.mock.calls];
       const restoredPkg = await whileWriting(
-         () => Package.create("env", "pkg", dir, malloyConfig),
+         () =>
+            packageFromFolder({
+               environmentName: "env",
+               packageName: "pkg",
+               packagePath: dir,
+               connections: malloyConfig,
+            }),
          saves,
       );
       cleanups.unshift(() => restoredPkg.releaseConnections());
@@ -443,7 +450,11 @@ describe("access rules over a saved model", () => {
          const [, , config, , { policy }] = own.find(
             ([, , , data]) => data.modelPath === path,
          )!;
-         const fresh = await Model.create("pkg", dir, path, config, {
+         const fresh = await modelFromFile({
+            packageName: "pkg",
+            packagePath: dir,
+            modelPath: path,
+            connections: config,
             policy,
          });
          const load = loaded(fresh);

@@ -25,7 +25,8 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { AccessDeniedError } from "../../../src/errors";
-import { Model } from "../../../src/service/package/model";
+import type { Model } from "../../../src/service/package/model";
+import { modelFromFile } from "../../../src/test_helpers/model_from_file";
 import { compilationErrorOf } from "../../../src/test_helpers/authorize_fixture";
 import { QueryPrivileges } from "../../../src/service/query/model_query_request";
 
@@ -62,12 +63,12 @@ describe("examples/governed-analytics ships a working gate", () => {
          GOVERNED_ANALYTICS,
       );
       try {
-         const model = await Model.create(
-            "governed-analytics",
-            GOVERNED_ANALYTICS,
-            "secured.malloy",
-            new Map<string, Connection>([["duckdb", duckdb]]),
-         );
+         const model = await modelFromFile({
+            packageName: "governed-analytics",
+            packagePath: GOVERNED_ANALYTICS,
+            modelPath: "secured.malloy",
+            connections: new Map<string, Connection>([["duckdb", duckdb]]),
+         });
          expect(compilationErrorOf(model)).toBeUndefined();
 
          // TENANTS carries no default (G4 forbids one for a gate-referenced
@@ -122,12 +123,12 @@ describe("the Playwright notebook-authorize fixture model", () => {
                `TO '${path.join(dir, "products.parquet")}' (FORMAT PARQUET);`,
          );
          fs.writeFileSync(path.join(dir, "m.malloy"), PLAYWRIGHT_FIXTURE);
-         const model = await Model.create(
-            "pw",
-            dir,
-            "m.malloy",
-            new Map<string, Connection>([["duckdb", duckdb]]),
-         );
+         const model = await modelFromFile({
+            packageName: "pw",
+            packagePath: dir,
+            modelPath: "m.malloy",
+            connections: new Map<string, Connection>([["duckdb", duckdb]]),
+         });
          expect(compilationErrorOf(model)).toBeUndefined();
 
          const run = (givens: Record<string, string>) =>

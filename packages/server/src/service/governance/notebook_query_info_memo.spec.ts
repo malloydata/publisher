@@ -22,7 +22,7 @@ import {
    PackageLoadPool,
    __setPackageLoadPoolForTests,
 } from "../package/load/package_load_pool";
-import { Package } from "../package/package";
+import { packageFromFolder } from "../package/load_package";
 
 const FIXTURE_DIR = path.resolve(
    __dirname,
@@ -45,12 +45,12 @@ describe("a .malloynb cell's queryInfo verdict", () => {
 
    it("is decided on the first read and not compiled again on the next", async () => {
       const { MalloyConfig } = await import("@malloydata/malloy");
-      const pkg = await Package.create(
-         "env",
-         "notebooks-malloyyo-surface",
-         dir,
-         new MalloyConfig({ connections: {} }),
-      );
+      const pkg = await packageFromFolder({
+         environmentName: "env",
+         packageName: "notebooks-malloyyo-surface",
+         packagePath: dir,
+         connections: new MalloyConfig({ connections: {} }),
+      });
       const model = pkg.getModel("notebooks/legacy.malloynb");
       if (!model) throw new Error("legacy.malloynb is not in the package");
       const materializer = (

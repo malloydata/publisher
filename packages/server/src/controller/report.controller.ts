@@ -50,6 +50,7 @@ import {
 } from "../service/core/identity";
 import { NO_MODEL_READ_PARTS } from "../service/package/model";
 import { sha256Hex } from "../service/address/digest";
+import { packageToAnswer, withModel } from "../service/package/load_package";
 
 type ApiReport = components["schemas"]["Report"];
 type ApiReportManifest = components["schemas"]["ReportManifest"];
@@ -298,9 +299,9 @@ export class ReportController {
       }
       await versions?.resolve(packageName, versionId.requested());
       // Loads the package, or 404s.
-      const target = await environment.getPackage(
+      const target = await packageToAnswer(
+         environment,
          parsePackageName(packageName),
-         false,
       );
       // A package installed from a location is fetched again from it on
       // reload, which replaces its files: a report written here would be lost,
@@ -374,17 +375,18 @@ export class ReportController {
          // and marks the package stale rather than throwing, so the file just
          // written is asked for directly.
          async (reloaded) => {
-            const written = reloaded.getModel(modelPath);
-            if (!written)
-               throw new WriteVerifyError(
-                  `\`${modelPath}\` is not in the reloaded package`,
-               );
-            // Only whether it compiled: no larger part of the read is built.
-            await written.getModel(NO_MODEL_READ_PARTS).catch((cause) => {
-               throw new WriteVerifyError(
-                  `\`${modelPath}\` did not compile once the package reloaded`,
-                  { cause },
-               );
+            await withModel(reloaded, modelPath, async (written) => {
+               if (!written)
+                  throw new WriteVerifyError(
+                     `\`${modelPath}\` is not in the reloaded package`,
+                  );
+               // Only whether it compiled: no larger part of the read is built.
+               await written.getModel(NO_MODEL_READ_PARTS).catch((cause) => {
+                  throw new WriteVerifyError(
+                     `\`${modelPath}\` did not compile once the package reloaded`,
+                     { cause },
+                  );
+               });
             });
             // A grid report with no tiles yet is the builder's to save but not
             // served, so "a report" is the test, not "served".

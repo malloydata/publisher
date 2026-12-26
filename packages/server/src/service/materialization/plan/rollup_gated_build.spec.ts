@@ -20,7 +20,8 @@ import {
 } from "../../package/load/package_load_pool";
 import { installSettings } from "../../../test_helpers/settings_env";
 import { writeTempPackage } from "../../../test_helpers/temp_package";
-import { Package } from "../../package/package";
+import { packageFromFolder } from "../../package/load_package";
+import type { Package } from "../../package/package";
 
 const ROWS = `duckdb.sql("select * from (values (1,'east','A',10.0),(2,'west','B',20.0)) as t(id, region, category, amount)")`;
 
@@ -65,7 +66,12 @@ describe("#(rollup) over a gated base, gated sources off (G3) (rows 1, 21)", () 
       config.wrapConnections(
          () => new FixedConnectionMap(new Map([["duckdb", duckdb]]), "duckdb"),
       );
-      pkg = await Package.create("env", "pkg", tempDir, config);
+      pkg = await packageFromFolder({
+         environmentName: "env",
+         packageName: "pkg",
+         packagePath: tempDir,
+         connections: config,
+      });
    });
 
    afterAll(async () => {

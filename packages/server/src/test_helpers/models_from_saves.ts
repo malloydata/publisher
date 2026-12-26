@@ -8,6 +8,7 @@ import type {
    GivenConnection,
    GivenInput,
 } from "../service/compile/saves/given_schemas";
+import type { MadeSave } from "../service/compile/saves/make_saves";
 import type { MissingInput } from "../service/compile/saves/model_keys";
 import { SaveStore } from "../service/compile/saves/save_store";
 import type {
@@ -56,6 +57,31 @@ async function readOf(missing: MissingInput[], duckdb: DuckDBConnection) {
       }
    }
    return { inputs, connections };
+}
+
+/** What the maker makes of the model files `paths` of the package in `folder`. */
+export async function savesOf(
+   folder: string,
+   paths: string[],
+   duckdb: DuckDBConnection,
+): Promise<MadeSave[]> {
+   const directory = fs.mkdtempSync(path.join(folder, "..", "saves-"));
+   try {
+      const { made } = await makeWholeSaves(
+         {
+            folder,
+            directory,
+            paths,
+            inputs: [],
+            connections: [{ name: "duckdb" }],
+            queriesLimited: true,
+         },
+         (missing) => readOf(missing, duckdb),
+      );
+      return made;
+   } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+   }
 }
 
 /**

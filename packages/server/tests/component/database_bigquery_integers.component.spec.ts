@@ -27,7 +27,7 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { Connection } from "@malloydata/malloy";
 import { unrecordedAudit } from "../../src/service/governance/access_record";
 import { QueryPrivileges } from "../../src/service/query/model_query_request";
-import { Package } from "../../src/service/package/package";
+import { packageFromFolder } from "../../src/service/package/load_package";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 
@@ -160,7 +160,12 @@ async function bindWithoutNativeSchema(
       { manifest: { name: "pkg", description: "fixture" } },
    );
    connections.set("duckdb", new DuckDBConnection("duckdb", ":memory:"));
-   const pkg = await Package.create("env", "pkg", dir, connections);
+   const pkg = await packageFromFolder({
+      environmentName: "env",
+      packageName: "pkg",
+      packagePath: dir,
+      connections,
+   });
    const sources = Object.values(pkg.getBuildPlan()?.sources ?? {});
    expect(sources.map((s) => s.name)).toEqual(["by_k"]);
    const [source] = sources;

@@ -47,6 +47,7 @@ import {
 } from "../domain/types";
 import { groupAliasesByName, planSourceIds } from "../domain/source_aliases";
 import type { ApiConnection } from "../../package/model";
+import { VersionFacts } from "../../model/version_facts";
 import { packageRelativeText } from "../../../package_relative_text";
 import { valueInPackageFolder } from "../../core/compile_root";
 
@@ -494,6 +495,11 @@ export interface BuildEnvironment {
     */
    getPackagePath?(): string;
    /**
+    * What the run has worked out about the models its plan compiled, kept for
+    * the run alone. Absent in test doubles: worked out again each time.
+    */
+   readonly modelFacts?: VersionFacts;
+   /**
     * The drift handler, for a build that found an upstream's table not as
     * its plan recorded it (SchemaIncompatibleError): the package reads its
     * tables and derives its plan again. Absent in test doubles.
@@ -502,7 +508,8 @@ export interface BuildEnvironment {
 }
 
 /**
- * `environment` scoped to one run of `pkg`: its root and its drift handler.
+ * `environment` scoped to one run of `pkg`: its root, its drift handler and
+ * its own {@link VersionFacts}.
  * The environment itself is left as it is.
  */
 export function withPackageScope<E extends BuildEnvironment>(
@@ -512,7 +519,9 @@ export function withPackageScope<E extends BuildEnvironment>(
       reportIncompatible?(handles: readonly string[]): void;
    },
 ): E {
-   const scoped = Object.create(environment) as E;
+   const scoped = Object.create(environment, {
+      modelFacts: { value: new VersionFacts() },
+   }) as E;
    const packagePath = pkg.getPackagePath();
    scoped.getPackagePath = () => packagePath;
    if (pkg.reportIncompatible) {

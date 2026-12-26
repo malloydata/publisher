@@ -37,7 +37,8 @@ import {
    QueryCompileError,
 } from "../../src/errors";
 import type { Model } from "../../src/service/package/model";
-import { Package } from "../../src/service/package/package";
+import { packageFromFolder } from "../../src/service/package/load_package";
+import type { Package } from "../../src/service/package/package";
 import {
    duckdbMalloyConfig,
    usePackageLoadPool,
@@ -164,12 +165,12 @@ export { customers }`,
       {
          const { malloyConfig, duckdb } = duckdbMalloyConfig();
          try {
-            const pkg = await Package.create(
-               "env",
-               "pkg",
-               tempDir,
-               malloyConfig,
-            );
+            const pkg = await packageFromFolder({
+               environmentName: "env",
+               packageName: "pkg",
+               packagePath: tempDir,
+               connections: malloyConfig,
+            });
             armed = await compileError(pkg.getModel("index.malloy")!);
          } finally {
             await duckdb.close();
@@ -191,7 +192,12 @@ export { customers }`,
       writeLayeredModels("surface.malloy");
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          const inert = await compileError(pkg.getModel("surface.malloy")!);
          expect(inert.message).toBe(armed.message);
          expect(inert.problems.map((pr) => pr.at?.range)).toEqual(
@@ -223,7 +229,12 @@ export { customers }`,
          throw new Error(`"${query}" was admitted`);
       };
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          const model = pkg.getModel("index.malloy")!;
          for (const query of [
             // A caller alias over a source that does not exist.
@@ -288,12 +299,12 @@ export { customers }`,
       const answers = async (file: string): Promise<string[]> => {
          const { malloyConfig, duckdb } = duckdbMalloyConfig();
          try {
-            const pkg = await Package.create(
-               "env",
-               "pkg",
-               tempDir,
-               malloyConfig,
-            );
+            const pkg = await packageFromFolder({
+               environmentName: "env",
+               packageName: "pkg",
+               packagePath: tempDir,
+               connections: malloyConfig,
+            });
             const model = pkg.getModel(file)!;
             const out: string[] = [];
             for (const query of unreadableTargetTexts) {
@@ -327,7 +338,12 @@ export { customers }`,
       writeLayeredModels();
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          const model = pkg.getModel("index.malloy")!;
          const texts = (name: string) => [
             `run ${name} -> { group_by: nope }`,
@@ -360,7 +376,12 @@ export { customers }`,
       writeLayeredModels();
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          const model = pkg.getModel("index.malloy")!;
          const real = await problemsOrRefusal(
             model,
@@ -398,7 +419,12 @@ export { customers, dated }`,
       );
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          const model = pkg.getModel("index.malloy")!;
          const filter = (name: string, col: string) =>
             `run: ${name} -> { where: ${col} ~ 2025 aggregate: n is count() }`;
@@ -440,7 +466,12 @@ export { customers, dated }`,
       writeLayeredModels();
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          const model = pkg.getModel("index.malloy")!;
          // A caller-written join is read before the compile, and refused when
          // it reaches a hidden source. A missing name is not, so returning the
@@ -486,12 +517,12 @@ source: locked is duckdb.sql("select 1 as id") extend {
       );
       const gated = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create(
-            "env",
-            "pkg",
-            tempDir,
-            gated.malloyConfig,
-         );
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: gated.malloyConfig,
+         });
          const model = pkg.getModel("index.malloy")!;
          const messages = new Set<string>();
          for (const name of ["helper", "no_such_source"]) {
@@ -514,7 +545,12 @@ source: locked is duckdb.sql("select 1 as id") extend {
       writeLayeredModels();
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          const { result } = await pkg
             .getModel("index.malloy")!
             .runQuery(unrecordedAudit(), {
@@ -532,7 +568,12 @@ source: locked is duckdb.sql("select 1 as id") extend {
       writeLayeredModels();
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          // base.malloy is hidden (not an explore) → not a query entry point.
          await expect(
             pkg.getModel("base.malloy")!.runQuery(unrecordedAudit(), {
@@ -550,7 +591,12 @@ source: locked is duckdb.sql("select 1 as id") extend {
       writeLayeredModels();
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          // `helper` compiles and is joinable, but is not in index's export{}.
          await expect(
             pkg.getModel("index.malloy")!.runQuery(unrecordedAudit(), {
@@ -568,7 +614,12 @@ source: locked is duckdb.sql("select 1 as id") extend {
       writeLayeredModels();
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          const model = pkg.getModel("index.malloy")!;
 
          const { result } = await model.runQuery(unrecordedAudit(), {
@@ -591,7 +642,12 @@ source: locked is duckdb.sql("select 1 as id") extend {
       writeLayeredModels();
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          const model = pkg.getModel("index.malloy")!;
 
          // Curated decoy first, hidden real target last. The early gate reads
@@ -678,7 +734,12 @@ source: locked is duckdb.sql("select 1 as id") extend {
       writeLayeredModels();
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          const model = pkg.getModel("index.malloy")!;
 
          // Positive control: the legitimate named request works.
@@ -785,7 +846,12 @@ export { \`customer-orders\` }`,
       );
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          const { result } = await pkg
             .getModel("index.malloy")!
             .runQuery(unrecordedAudit(), {
@@ -803,7 +869,12 @@ export { \`customer-orders\` }`,
       writeLayeredModels();
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          const model = pkg.getModel("index.malloy")!;
 
          // Composing over a queryable source is itself queryable: the compiled
@@ -833,7 +904,12 @@ export { \`customer-orders\` }`,
       writeLayeredModels();
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          const model = pkg.getModel("index.malloy")!;
          const { result } = await model.runQuery(unrecordedAudit(), {
             query: "SOURCE: x IS customers EXTEND { measure: m is count() }\nRUN: x -> { aggregate: m }",
@@ -868,7 +944,12 @@ export { \`customer-orders\` }`,
       writeLayeredModels();
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          const model = pkg.getModel("index.malloy")!;
 
          const { result } = await model.runQuery(unrecordedAudit(), {
@@ -901,7 +982,12 @@ export { \`customer-orders\` }`,
       writeLayeredModels();
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          const model = pkg.getModel("index.malloy")!;
 
          // (a) A declaration forged inside a STRING LITERAL is blanked before
@@ -1007,7 +1093,12 @@ export { customers, helper_stats }`,
       );
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          const model = pkg.getModel("index.malloy")!;
 
          const { result } = await model.runQuery(unrecordedAudit(), {
@@ -1049,7 +1140,12 @@ export { customers, stats }`,
       );
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          const model = pkg.getModel("index.malloy")!;
 
          // The exported top-level query is reachable on its own name.
@@ -1085,7 +1181,12 @@ export { \`customer-orders\` }`,
       );
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          const model = pkg.getModel("index.malloy")!;
 
          const { result } = await model.runQuery(unrecordedAudit(), {
@@ -1116,12 +1217,12 @@ export { \`customer-orders\` }`,
          );
          const { malloyConfig, duckdb } = duckdbMalloyConfig();
          try {
-            const pkg = await Package.create(
-               "env",
-               "pkg",
-               tempDir,
-               malloyConfig,
-            );
+            const pkg = await packageFromFolder({
+               environmentName: "env",
+               packageName: "pkg",
+               packagePath: tempDir,
+               connections: malloyConfig,
+            });
             const notebook = pkg.getModel("report.malloynb")!;
 
             // base.malloy is not listed, and it exports everything, so the
@@ -1210,12 +1311,12 @@ export { \`customer-orders\` }`,
          );
          const { malloyConfig, duckdb } = duckdbMalloyConfig();
          try {
-            const pkg = await Package.create(
-               "env",
-               "pkg",
-               tempDir,
-               malloyConfig,
-            );
+            const pkg = await packageFromFolder({
+               environmentName: "env",
+               packageName: "pkg",
+               packagePath: tempDir,
+               connections: malloyConfig,
+            });
             const notebook = pkg.getModel("report.malloynb")!;
             await expect(
                notebook.runQuery(unrecordedAudit(), {
@@ -1307,7 +1408,12 @@ source: locked is duckdb.sql("select 1 as id") extend {
       );
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          for (const [modelPath, hidden] of adHocPaths) {
             const model = pkg.getModel(modelPath)!;
             const hiddenRefusal = await refusal(model, `run: ${hidden} -> hv`);
@@ -1451,7 +1557,12 @@ source: locked is duckdb.sql("select 1 as id") extend {
       );
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          for (const [modelPath, hidden] of adHocPaths) {
             const model = pkg.getModel(modelPath)!;
             const hiddenRefusal = await refusal(model, `run: ${hidden} -> hv`);
@@ -1566,7 +1677,12 @@ import { customers } from "../index.malloy"`,
          // dashboard is listed, and only the tile over raw_data is refused.
          writeManifest({});
          writeIndex("customers");
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          expect(await pkg.getReport("dashboards/dash.malloy")).toBeDefined();
          const dash = pkg.getModel("dashboards/dash.malloy")!;
          const found = tileWarnings(pkg);
@@ -1601,12 +1717,12 @@ import { customers } from "../index.malloy"`,
 
          // The fix the warning names works.
          writeIndex("customers, raw_data");
-         const fixed = await Package.create(
-            "env",
-            "pkg",
-            tempDir,
-            malloyConfig,
-         );
+         const fixed = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          expect(tileWarnings(fixed)).toEqual([]);
          const ran = await fixed
             .getModel("dashboards/dash.malloy")!
@@ -1672,7 +1788,12 @@ query: dash is customers -> {
   where: id ~ $BY_SOURCE and id ~ $BY_QUERY
   group_by: id
 }`);
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          expect(tileWarnings(pkg)).toEqual([
             `Filter BY_SOURCE on dashboard dash suggests from raw_data, which ` +
                `index.malloy doesn't export, so its list will be empty. Fix: ` +
@@ -1694,12 +1815,12 @@ query: dash is customers -> {
          // warning. The dashboard's own text names only the query.
          writeDash(`import "../locked.malloy"
 ## artifact { title="Dash" tiles=["locked_ids"] }`);
-         const gated = await Package.create(
-            "env",
-            "pkg",
-            tempDir,
-            malloyConfig,
-         );
+         const gated = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          const gatedWarnings = (gated.getPackageMetadata().warnings ?? [])
             .map((w) => w.message ?? "")
             .filter((m) => m.includes("won't load"));
@@ -1747,7 +1868,12 @@ query: dash is customers -> {
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
          writeManifest({});
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          const suggestWarnings = (pkg.getPackageMetadata().warnings ?? [])
             .map((w) => w.message ?? "")
             .filter((m) => m.includes("suggests from"));
@@ -1818,12 +1944,12 @@ source: table_r is duckdb.sql("select 1 as id") extend {
          writeReportPackage();
          const { malloyConfig, duckdb } = duckdbMalloyConfig();
          try {
-            const pkg = await Package.create(
-               "env",
-               "pkg",
-               tempDir,
-               malloyConfig,
-            );
+            const pkg = await packageFromFolder({
+               environmentName: "env",
+               packageName: "pkg",
+               packagePath: tempDir,
+               connections: malloyConfig,
+            });
             const report = pkg.getModel(REPORT)!;
             // The tile's own text, as the report page runs it.
             const tile = await report.runQuery(unrecordedAudit(), {
@@ -1866,12 +1992,12 @@ source: table_r is duckdb.sql("select 1 as id") extend {
          writeReportPackage();
          const { malloyConfig, duckdb } = duckdbMalloyConfig();
          try {
-            const pkg = await Package.create(
-               "env",
-               "pkg",
-               tempDir,
-               malloyConfig,
-            );
+            const pkg = await packageFromFolder({
+               environmentName: "env",
+               packageName: "pkg",
+               packagePath: tempDir,
+               connections: malloyConfig,
+            });
             const report = pkg.getModel(REPORT)!;
             const raw = await refusedBy(
                report.runQuery(unrecordedAudit(), {
@@ -1918,12 +2044,12 @@ source: table_r is duckdb.sql("select 1 as id") extend {
          writeReportPackage(true);
          const { malloyConfig, duckdb } = duckdbMalloyConfig();
          try {
-            const pkg = await Package.create(
-               "env",
-               "pkg",
-               tempDir,
-               malloyConfig,
-            );
+            const pkg = await packageFromFolder({
+               environmentName: "env",
+               packageName: "pkg",
+               packagePath: tempDir,
+               connections: malloyConfig,
+            });
             const report = pkg.getModel(REPORT)!;
             // The boundary admits `r`; the gate `flights` carries still denies.
             await expect(
@@ -1988,12 +2114,12 @@ source: mine is orders extend {
          );
          const { malloyConfig, duckdb } = duckdbMalloyConfig();
          try {
-            const pkg = await Package.create(
-               "env",
-               "pkg",
-               tempDir,
-               malloyConfig,
-            );
+            const pkg = await packageFromFolder({
+               environmentName: "env",
+               packageName: "pkg",
+               packagePath: tempDir,
+               connections: malloyConfig,
+            });
             const report = pkg.getModel("models/orders_report.malloy")!;
             const index = pkg.getModel("index.malloy")!;
             const rows = async (
@@ -2126,12 +2252,12 @@ query: raw_t is ${RAW}`,
          );
          const { malloyConfig, duckdb } = duckdbMalloyConfig();
          try {
-            const pkg = await Package.create(
-               "env",
-               "pkg",
-               tempDir,
-               malloyConfig,
-            );
+            const pkg = await packageFromFolder({
+               environmentName: "env",
+               packageName: "pkg",
+               packagePath: tempDir,
+               connections: malloyConfig,
+            });
             const report = pkg.getModel("models/orders_report.malloy")!;
             const run = async (
                queryName: string | undefined,
@@ -2219,12 +2345,12 @@ source: from_hidden is hidden extend { measure: c is count() }`,
          );
          const { malloyConfig, duckdb } = duckdbMalloyConfig();
          try {
-            const pkg = await Package.create(
-               "env",
-               "pkg",
-               tempDir,
-               malloyConfig,
-            );
+            const pkg = await packageFromFolder({
+               environmentName: "env",
+               packageName: "pkg",
+               packagePath: tempDir,
+               connections: malloyConfig,
+            });
             const story = pkg.getModel("story.malloy")!;
             const run = (
                query: string,
@@ -2267,12 +2393,12 @@ source: from_hidden is hidden extend { measure: c is count() }`,
          writeReportPackage();
          const { malloyConfig, duckdb } = duckdbMalloyConfig();
          try {
-            const pkg = await Package.create(
-               "env",
-               "pkg",
-               tempDir,
-               malloyConfig,
-            );
+            const pkg = await packageFromFolder({
+               environmentName: "env",
+               packageName: "pkg",
+               packagePath: tempDir,
+               connections: malloyConfig,
+            });
             const index = pkg.getModel("index.malloy")!;
             // `r` does not exist in index.malloy: a plain not-found.
             const missing = await refusedBy(
@@ -2314,7 +2440,12 @@ source: from_hidden is hidden extend { measure: c is count() }`,
       writeLayeredModels("surface.malloy");
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          const base = await pkg
             .getModel("base.malloy")!
             .runQuery(unrecordedAudit(), {
@@ -2345,7 +2476,12 @@ source: from_hidden is hidden extend { measure: c is count() }`,
       writeLayeredModels("surface.malloy"); // and no index.malloy to arm it
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          const model = pkg.getModel("surface.malloy")!;
 
          // Control: with nothing curating, `helper` really is queryable by name…
@@ -2375,7 +2511,12 @@ source: from_hidden is hidden extend { measure: c is count() }`,
       writeLayeredModels(); // writes index.malloy, exporting only `customers`
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
 
          // The exported source is queryable, join-through and all.
          const { result } = await pkg
@@ -2440,7 +2581,12 @@ source: leaf_hidden is duckdb.sql("select 1 as id, 5 as n") extend {
 
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          expect(
             (await pkg.listModels()).map((m) => m.path as string).sort(),
          ).toEqual(["index.malloy"]);
@@ -2497,7 +2643,12 @@ export { enriched }`,
 
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          const { compactResult } = await pkg
             .getModel("index.malloy")!
             .runQuery(unrecordedAudit(), {
@@ -2569,12 +2720,12 @@ export { safe }`,
             writeCollidingModels();
             const { malloyConfig, duckdb } = duckdbMalloyConfig();
             try {
-               const pkg = await Package.create(
-                  "env",
-                  "pkg",
-                  tempDir,
-                  malloyConfig,
-               );
+               const pkg = await packageFromFolder({
+                  environmentName: "env",
+                  packageName: "pkg",
+                  packagePath: tempDir,
+                  connections: malloyConfig,
+               });
                const b = pkg.getModel("b.malloy")!;
                // Ad-hoc, explicit sourceName, and the named-view form all resolve
                // `customers` to hidden.malloy's declaration in b's namespace.
@@ -2614,12 +2765,12 @@ export { safe }`,
             writeCollidingModels();
             const { malloyConfig, duckdb } = duckdbMalloyConfig();
             try {
-               const pkg = await Package.create(
-                  "env",
-                  "pkg",
-                  tempDir,
-                  malloyConfig,
-               );
+               const pkg = await packageFromFolder({
+                  environmentName: "env",
+                  packageName: "pkg",
+                  packagePath: tempDir,
+                  connections: malloyConfig,
+               });
                await expect(
                   pkg
                      .getModel("b.malloy")!
@@ -2664,12 +2815,12 @@ export { own }`,
             );
             const { malloyConfig, duckdb } = duckdbMalloyConfig();
             try {
-               const pkg = await Package.create(
-                  "env",
-                  "pkg",
-                  tempDir,
-                  malloyConfig,
-               );
+               const pkg = await packageFromFolder({
+                  environmentName: "env",
+                  packageName: "pkg",
+                  packagePath: tempDir,
+                  connections: malloyConfig,
+               });
                const viaExporter = await pkg
                   .getModel("reexport.malloy")!
                   .runQuery(unrecordedAudit(), {
@@ -2735,12 +2886,12 @@ source: track_analysis is tracks extend {
          );
          const { malloyConfig, duckdb } = duckdbMalloyConfig();
          try {
-            const pkg = await Package.create(
-               "env",
-               "pkg",
-               tempDir,
-               malloyConfig,
-            );
+            const pkg = await packageFromFolder({
+               environmentName: "env",
+               packageName: "pkg",
+               packagePath: tempDir,
+               connections: malloyConfig,
+            });
             const cases: Array<[string, string]> = [
                ["tracks.malloy", "tracks"],
                ["artists.malloy", "artists"],
@@ -2804,12 +2955,12 @@ source: track_analysis is tracks extend {
          writeManifest({ explores: ["surface.malloy"] });
          const { malloyConfig, duckdb } = duckdbMalloyConfig();
          try {
-            const pkg = await Package.create(
-               "env",
-               "pkg",
-               tempDir,
-               malloyConfig,
-            );
+            const pkg = await packageFromFolder({
+               environmentName: "env",
+               packageName: "pkg",
+               packagePath: tempDir,
+               connections: malloyConfig,
+            });
             const surface =
                `It is not on this package's published surface, the models ` +
                `publisher.json "explores" lists (["surface.malloy"]): only what ` +
@@ -2857,12 +3008,12 @@ export { listed }`,
          writeManifest({ explores: ["index.malloy", "dashboards/old.malloy"] });
          const { malloyConfig, duckdb } = duckdbMalloyConfig();
          try {
-            const pkg = await Package.create(
-               "env",
-               "pkg",
-               tempDir,
-               malloyConfig,
-            );
+            const pkg = await packageFromFolder({
+               environmentName: "env",
+               packageName: "pkg",
+               packagePath: tempDir,
+               connections: malloyConfig,
+            });
             expect(pkg.listReports()).toEqual([]);
             const models = (await pkg.listModels()).map((m) => m.path).sort();
             expect(models).toEqual(["dashboards/old.malloy", "index.malloy"]);
@@ -2882,12 +3033,12 @@ export { listed }`,
          writeLayeredModels();
          const { malloyConfig, duckdb } = duckdbMalloyConfig();
          try {
-            const pkg = await Package.create(
-               "env",
-               "pkg",
-               tempDir,
-               malloyConfig,
-            );
+            const pkg = await packageFromFolder({
+               environmentName: "env",
+               packageName: "pkg",
+               packagePath: tempDir,
+               connections: malloyConfig,
+            });
 
             // Listing is still curated to the explore.
             const listed = (await pkg.listModels()).map((m) => m.path);
@@ -2949,12 +3100,12 @@ import { customers } from "../index.malloy"`,
             writeManifest({
                explores: ["index.malloy", "dashboards/dash.malloy"],
             });
-            const listed = await Package.create(
-               "env",
-               "pkg",
-               tempDir,
-               malloyConfig,
-            );
+            const listed = await packageFromFolder({
+               environmentName: "env",
+               packageName: "pkg",
+               packagePath: tempDir,
+               connections: malloyConfig,
+            });
             expect(tileWarnings(listed)).toEqual([
                `Tile raw_data -> v on dashboard dash reads raw_data, which no ` +
                   `file "explores" lists exports, so it won't load. Fix: add ` +
@@ -2966,24 +3117,24 @@ import { customers } from "../index.malloy"`,
                explores: ["index.malloy", "dashboards/dash.malloy"],
                queryableSources: "all",
             });
-            const open = await Package.create(
-               "env",
-               "pkg",
-               tempDir,
-               malloyConfig,
-            );
+            const open = await packageFromFolder({
+               environmentName: "env",
+               packageName: "pkg",
+               packagePath: tempDir,
+               connections: malloyConfig,
+            });
             expect(tileWarnings(open)).toEqual([]);
 
             // explores listing only the dashboard leaves no file that can export
             // anything, so both tiles are refused and the fix is to let
             // index.malloy be the surface.
             writeManifest({ explores: ["dashboards/dash.malloy"] });
-            const onlyDash = await Package.create(
-               "env",
-               "pkg",
-               tempDir,
-               malloyConfig,
-            );
+            const onlyDash = await packageFromFolder({
+               environmentName: "env",
+               packageName: "pkg",
+               packagePath: tempDir,
+               connections: malloyConfig,
+            });
             expect(tileWarnings(onlyDash)).toEqual([
                `Tile raw_data -> v on dashboard dash reads raw_data, which no ` +
                   `file "explores" lists exports, so it won't load. Fix: delete ` +

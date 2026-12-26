@@ -141,6 +141,7 @@ import {
 } from "../service/core/identity";
 import { withPackageSandboxUse } from "../service/duckdb/package_sandbox_use";
 import { columnNamed } from "../service/materialization/domain/column_diff";
+import { packageToAnswer } from "../service/package/load_package";
 
 type ApiConnection = components["schemas"]["Connection"];
 type ApiConnectionStatus = components["schemas"]["ConnectionStatus"];
@@ -843,9 +844,9 @@ export class ConnectionController {
       ) {
          return new Set();
       }
-      const pkg = await environment.getPackage(
+      const pkg = await packageToAnswer(
+         environment,
          parsePackageName(packageName),
-         false,
          { versionId },
       );
       return routeExtractTargets(pkg.getMalloyConfig(), connectionName);
@@ -1038,9 +1039,9 @@ export class ConnectionController {
                   `Package "${packageName}" not found in environment "${environmentName}"`,
                );
             }
-            const pkg = await environment.getPackage(
+            const pkg = await packageToAnswer(
+               environment,
                parsePackageName(packageName),
-               false,
                {
                   versionId,
                },
@@ -1058,7 +1059,8 @@ export class ConnectionController {
                   callerSafe: true,
                });
             }
-            const pkg = await environment.getPackage(
+            const pkg = await packageToAnswer(
+               environment,
                parsePackageName(onlyPackage),
             );
             return await pkg.getMalloyConnection(connectionName);

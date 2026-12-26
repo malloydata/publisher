@@ -38,6 +38,9 @@ export type Unusable = Exclude<
  */
 export type Make = (why: Unusable) => Promise<void>;
 
+/** Making a save failed, or the store holds no sound one all the same. */
+export class MadeInVainError extends Error {}
+
 /** How long to wait before each new try of a read that failed. */
 const READ_AGAIN_AFTER_MS = [50, 500];
 
@@ -59,9 +62,10 @@ export class MakeOnce {
       await this.once(key, make);
       const after = await this.usable(key);
       if (after.found) return after;
-      throw new Error(`The save of ${key} was made, and is ${after.reason}.`, {
-         cause: after.reason === "damaged" ? after.error : undefined,
-      });
+      throw new MadeInVainError(
+         `The save of ${key} was made, and is ${after.reason}.`,
+         { cause: after.reason === "damaged" ? after.error : undefined },
+      );
    }
 
    private once(key: string, make: Make): Promise<void> {
@@ -78,7 +82,14 @@ export class MakeOnce {
    /** Looks again first: the save may have been made since the caller looked. */
    private async unlessThere(key: string, make: Make): Promise<void> {
       const now = await this.usable(key);
-      if (!now.found) await make(now);
+      if (now.found) return;
+      try {
+         await make(now);
+      } catch (cause) {
+         throw new MadeInVainError(`The save of ${key} could not be made.`, {
+            cause,
+         });
+      }
    }
 
    private usable(

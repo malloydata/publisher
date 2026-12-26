@@ -41,7 +41,7 @@ import {
    modelAnnotations,
    ownModelNotes,
 } from "../core/annotations/annotations";
-import { Package } from "./package";
+import { packageFromFolder } from "./load_package";
 import { writeTempPackage } from "../../test_helpers/temp_package";
 
 /**
@@ -230,12 +230,12 @@ run: orders -> { select: * }`,
          );
 
          try {
-            const pkg = await Package.create(
-               "env",
-               "pkg",
-               tempDir,
-               malloyConfig,
-            );
+            const pkg = await packageFromFolder({
+               environmentName: "env",
+               packageName: "pkg",
+               packagePath: tempDir,
+               connections: malloyConfig,
+            });
             const notebook = (await pkg
                .getModel("report.malloynb")!
                .getNotebook()) as { type: string; annotations?: string[] };

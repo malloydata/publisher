@@ -139,6 +139,9 @@ export const PUBLISHER_DATA_DIR = "publisher_data";
  */
 export const DEFAULT_EMBEDDING_MIN_SIMILARITY = 0.2;
 
+/** Default for `packageLoad.modelCacheMaxBytes`: 512 MiB of compiled models. */
+export const DEFAULT_PACKAGE_LOAD_MODEL_CACHE_MAX_BYTES = 512 * 1024 * 1024;
+
 /** Default for `packageLoad.schemaCacheBytes`: 16 MiB of serialized schema per worker. */
 export const DEFAULT_PACKAGE_LOAD_SCHEMA_CACHE_BYTES = 16 * 1024 * 1024;
 

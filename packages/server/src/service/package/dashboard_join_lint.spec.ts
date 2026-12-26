@@ -22,7 +22,7 @@ import {
    PackageLoadPool,
    __setPackageLoadPoolForTests,
 } from "./load/package_load_pool";
-import { Package } from "./package";
+import { packageFromFolder } from "./load_package";
 import { writeTempPackage } from "../../test_helpers/temp_package";
 
 const MODEL = `##! experimental.givens
@@ -94,7 +94,12 @@ describe("dashboard lint: suggest over a joined dimension", () => {
          () => new FixedConnectionMap(new Map([["duckdb", duckdb]]), "duckdb"),
       );
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          return (pkg.getPackageMetadata().warnings ?? [])
             .filter((w) => w.severity === "error")
             .map((w) => w.message ?? "");

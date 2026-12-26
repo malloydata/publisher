@@ -76,6 +76,7 @@ import {
 import { requestTimeoutMs } from "../service/query/query_request_timeout";
 import { isRestIncludeHiddenFilesAndSources } from "../config";
 import { assertTestSeam } from "../test_seam";
+import { packageToAnswer } from "../service/package/load_package";
 
 // Caps long-lived SSE streams so they cannot exhaust sockets or memory.
 // Generous: legitimate use is one stream per open dashboard tab.
@@ -198,7 +199,7 @@ function registerPackageEventRoutes(
             false,
          );
          // 404 if missing; 404/410 for a version it does not serve.
-         await environment.getPackage(ref.package, false, {
+         await packageToAnswer(environment, ref.package, {
             versionId: ref.version,
          });
       } catch (error) {

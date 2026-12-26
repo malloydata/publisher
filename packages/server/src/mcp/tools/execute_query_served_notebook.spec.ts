@@ -16,7 +16,7 @@ import {
    __setPackageLoadPoolForTests,
 } from "../../service/package/load/package_load_pool";
 import type { EnvironmentStore } from "../../service/server_root/environment_store";
-import { Package } from "../../service/package/package";
+import { packageFromFolder } from "../../service/package/load_package";
 import { registerExecuteQueryTool } from "./execute_query_tool";
 import { QuerySlots } from "../../service/query/query_concurrency";
 import { QueryUseCase } from "../../usecases/query";
@@ -41,12 +41,12 @@ describe("execute_query on a served notebook", () => {
       tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "publisher-mcp-nb-"));
       fs.cpSync(FIXTURE_DIR, tempDir, { recursive: true });
       const { MalloyConfig } = await import("@malloydata/malloy");
-      const pkg = await Package.create(
-         "env",
-         "notebooks-malloyyo-surface",
-         tempDir,
-         new MalloyConfig({ connections: {} }),
-      );
+      const pkg = await packageFromFolder({
+         environmentName: "env",
+         packageName: "notebooks-malloyyo-surface",
+         packagePath: tempDir,
+         connections: new MalloyConfig({ connections: {} }),
+      });
       const store: Partial<EnvironmentStore> = {
          getEnvironment: async () =>
             ({

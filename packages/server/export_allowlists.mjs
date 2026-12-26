@@ -176,8 +176,12 @@ export const UNIMPORTED_EXPORTS = {
 };
 
 const SPEC_ONLY = "imported only by test code, and unused in its own file";
+const MODEL_CACHE =
+   "the query path over saved models, a later change, imports it";
 const SAVES =
    "the code that compiles and saves models, a later change, imports it";
+const START =
+   "the new start of the server, a later change, calls it before ready";
 
 /**
  * "<path under src/>#<name>": why. An export only test code imports and its
@@ -234,10 +238,10 @@ export const SPEC_ONLY_EXPORTS = {
       SPEC_ONLY,
    "service/address/annotation_key_classes.ts#PERSIST_KEY_CLASSES": SPEC_ONLY,
    "service/address/annotation_key_classes.ts#ROLLUP_KEY_CLASSES": SPEC_ONLY,
-   "service/address/compiled_model_key.ts#servedRevisionKey": SAVES,
-   "service/compile/saves/make_once.ts#MakeOnce": SAVES,
+   "service/compile/saves/kept_versions.ts#makeKeptVersions": START,
+   "service/compile/saves/models_in_memory.ts#ModelsInMemory": MODEL_CACHE,
    "service/compile/saves/version_file.ts#emptySavesIfAsked": SAVES,
-   "service/compile/saves/whole_saves.ts#writeVersionFile": SAVES,
+   "service/compile/saves/version_record.ts#VersionRecord": MODEL_CACHE,
    "service/connections/connection_public_view.ts#PUBLIC_FIELDS_BY_INLINE_PATH":
       SPEC_ONLY,
    "service/connections/connection_public_view.ts#PUBLIC_FIELDS_BY_SCHEMA":
@@ -269,7 +273,9 @@ export const SPEC_ONLY_EXPORTS = {
    "service/inputs/refusal.ts#BindingReason": SPEC_ONLY,
    "service/locks/index.ts#checkLockOrder": SPEC_ONLY,
    "service/locks/index.ts#heldLocks": SPEC_ONLY,
+   "service/model/model_cache.ts#serverModelCache": MODEL_CACHE,
    "service/model/probe_compiler.ts#currentTimeCalls": SPEC_ONLY,
+   "service/model/translator_warm_up.ts#warmUpTranslator": START,
    "service/package/classification_report.ts#classificationFindingsBySource":
       SPEC_ONLY,
    "service/package/model.ts#BigqueryConnection": SPEC_ONLY,

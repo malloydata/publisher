@@ -1955,6 +1955,7 @@ export const SERVER_VALUE_FLAGS = new Set([
    "--package-load-job-timeout-ms",
    "--package-load-timeout-ms",
    "--package-load-schema-cache-bytes",
+   "--package-load-model-cache-max-bytes",
    "--duckdb-extension-fetch-policy",
    "--duckdb-memory-limit",
    "--duckdb-memory-budget-instances",

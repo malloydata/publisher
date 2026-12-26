@@ -30,7 +30,8 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { unrecordedAudit } from "../../governance/access_record";
 import { diskFile } from "../../core/compile_root";
-import { Package } from "../package";
+import { packageFromFolder } from "../load_package";
+import type { Package } from "../package";
 import { memoryDuckdbConfig } from "../../../test_helpers/memory_duckdb";
 import {
    PackageLoadPool,
@@ -131,12 +132,12 @@ describe("the load-shapes fixture", () => {
 
       const { malloyConfig, duckdb } = memoryDuckdbConfig();
       closeDuckdb = () => duckdb.close();
-      pkg = await Package.create(
-         "env",
-         "load-shapes",
+      pkg = await packageFromFolder({
+         environmentName: "env",
+         packageName: "load-shapes",
          packagePath,
-         malloyConfig,
-      );
+         connections: malloyConfig,
+      });
       expect(loads).toHaveLength(1);
       outcome = await loads[0];
       models = new Map(outcome.models.map((m) => [m.modelPath, m]));
