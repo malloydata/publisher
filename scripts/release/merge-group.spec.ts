@@ -277,6 +277,7 @@ describe("the group marker", () => {
       [by(text.replace(sha("d"), "d".repeat(10))), "exact form"],
       [by(text.replace("group-checks:", "group-checks")), "exact form"],
       [by(text.replace(" -->", "")), "exact form"],
+      [by(text.replace("drift=pass", "drift=fail,drift=pass")), "names a check twice"],
     ] as [Comment, string][]) {
       expect(newest([by(text), c])?.why).toContain(why);
     }

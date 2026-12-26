@@ -1131,6 +1131,8 @@ describe("mergeWhenGreen into a release branch", () => {
       `<!-- review: fail @${HEAD.toUpperCase()} -->`,
       `<!-- review: pass @${HEAD} checks: drift=pass, typecheck=pass; lint=pass -->`,
       `<!-- review: pass @${HEAD} local-checks: drift,typecheck,lint,targeted -->`,
+      `<!-- review: pass @${HEAD} checks: lint=fail,lint=pass -->`,
+      `<!-- review: pass @${HEAD} checks: lint=pass,lint=pass -->`,
     ]) {
       expect(markerAtHead({ kind: "review", head: HEAD, comments: [reviewed, member(body)] })).toBe(false);
     }

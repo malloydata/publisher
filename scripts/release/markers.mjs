@@ -116,6 +116,15 @@ function* gateComments({ comments, canWrite, env }) {
 /** Why a marker naming only a prefix of the head does not count. */
 export const SHORT_SHA = "marker names a short sha; post the full sha";
 
+/** A marker's `a=pass,b=fail` list as an object, or null when it names a check twice: which result holds is not said. */
+function checkResults(list) {
+  const items = list.split(",").map((x) => x.trim()).filter(Boolean).map((x) => {
+    const at = x.lastIndexOf("=");
+    return [x.slice(0, at), x.slice(at + 1)];
+  });
+  return new Set(items.map(([c]) => c)).size === items.length ? Object.fromEntries(items) : null;
+}
+
 /**
  * The newest marker of `kind` naming `head`, not hidden, by a trusted author
  * (markerAuthorTrusted): `{ verdict, tier?, plan?, design?, checks, results, why? }`, or null.
@@ -123,7 +132,7 @@ export const SHORT_SHA = "marker names a short sha; post the full sha";
  * equality: a prefix names every commit that shares it. Anything that looks
  * like a marker of the kind and names the head counts, whatever surrounds the
  * sha; one that is not exactly a pass reads as a fail, so a malformed fail
- * never leaves an earlier pass standing. That covers a near miss of the form
+ * never leaves an earlier pass standing. That covers a check named twice, and a near miss of the form
  * too: a space before the colon, no `@`, no closing `-->`, a verdict like
  * `pass-ish`, and a sha of 7 to 39 characters that begins the head, which
  * reads as a fail with `why` SHORT_SHA. With the agent Apps on, an edited
@@ -176,25 +185,17 @@ function readMarkers({
       }
       const m = near[0].match(strict);
       const rest = m?.[3].match(checksRe);
-      const verdict = m && rest ? "pass" : "fail";
-      const results = Object.fromEntries(
-        (rest?.[2] ?? "")
-          .split(",")
-          .map((x) => x.trim())
-          .filter(Boolean)
-          .map((x) => {
-            const at = x.lastIndexOf("=");
-            return [x.slice(0, at), x.slice(at + 1)];
-          }),
-      );
+      const results = checkResults(rest?.[2] ?? "");
+      const verdict = m && rest && results ? "pass" : "fail";
       found = {
         verdict,
         ...(head === null ? { head: named } : {}),
         ...(rest?.[1] ? { tier: rest[1] } : {}),
         ...(rest?.[3] ? { plan: rest[3] } : {}),
         ...(rest?.[4] ? { design: rest[4].split(",") } : {}),
-        checks: Object.keys(results),
-        results,
+        checks: Object.keys(results ?? {}),
+        results: results ?? {},
+        ...(results ? {} : { why: "marker names a check twice" }),
       };
     }
   }
@@ -310,15 +311,16 @@ export function newestGroupMarker({ comments, canWrite = () => true, env = proce
   for (const c of gateComments({ comments, canWrite, env })) {
     for (const [near] of String(c.body ?? "").matchAll(GROUP_NEAR)) {
       const m = near.match(GROUP_MARKER);
+      const results = m && checkResults(m[6]);
       if (!ours(c, env)) found = { why: "the newest one is not from the maintainer's account or the reviewer App" };
       else if (edited(c)) found = { why: "the newest one is in an edited comment" };
-      else if (!m) found = { why: "the newest one is not in the exact form" };
+      else if (!results) found = { why: "the newest one is not in the exact form, or names a check twice" };
       else {
         found = {
           verdict: m[1], branch: m[2], base: m[3],
           prs: m[4].split(",").map((p) => ({ pr: Number(p.slice(1).split("@")[0]), head: p.split("@")[1] })),
           tree: m[5],
-          results: Object.fromEntries(m[6].split(",").map((x) => x.split("="))),
+          results,
         };
       }
     }
