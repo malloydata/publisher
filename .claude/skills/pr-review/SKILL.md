@@ -104,8 +104,9 @@ self-reported): in a scratch worktree of the head you reviewed (`git worktree ad
 touched files, and the specs for what changed (not the full suites, which run on the branch). Run
 them as `node scripts/release/review-tier.mjs <base>..<head> --run` in that worktree: it derives the
 list from the diff (drift, typecheck and lint; the specs the diff touches; each changed module's
-own spec; the specs importing a changed module, one hop out, or for a golden spec through its test helpers) and prints the result block,
+own spec; the specs importing a changed module, one hop out, or for a golden spec through its test helpers; the specs that read a changed file from disk) and prints the result block,
 `<!-- review: pass @<full head sha> tier: <tier> checks: drift=pass,typecheck=pass,lint=pass,spec:<path>=pass -->`.
+A spec file that ran no test prints as `spec:<path>=skipped`: say in your report why it skipped and what covers it, and if only a local database was missing, start it and run again.
 The block names the head by its full 40-character sha, as printed: a shorter prefix reads as a fail. The block is your run, never the author's claim: do not accept one the author pasted. Put the block in your report, as printed, with `fail` in place of `pass` while a major finding
 remains. Only the maintainer's main session posts it on the PR, as the end of your verdict's
 comment, as it alone posts approvals; you never post it, and neither does the agent that started

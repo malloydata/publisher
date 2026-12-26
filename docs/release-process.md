@@ -84,7 +84,7 @@ calls per PR when it is decided.
 | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
 | Ours, into `main` | The independent reviewer's `<!-- review: pass @<full head sha> -->`; on a security path, `<!-- security-review: pass @<full head sha> -->`, unless the maintainer approved that head; both in an unedited comment from the maintainer's account or the reviewer App; the maintainer's approval when it is one of [the few they are asked about](#what-the-agent-decides-and-what-it-asks) | a squash |
 | Anyone else's, into `main`                                   | If a changed file matches a CODEOWNERS pattern: the code owner's approval, by a review on the commit or a PR comment whose first line is exactly `Maintainer review (YYYY-MM-DD): approved at head <the full 40-character sha>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | a squash                    |
-| Into `release/<minor>`                        | The maintainer's approval, for a PR of ours only when it is one of [the few they are asked about](#what-the-agent-decides-and-what-it-asks); `DCO` passed (no other CI on the PR); a write-access member's comment with the result block `<!-- review: pass @<full head sha> tier: <tier> checks: <each derived check>=pass -->`, the independent reviewer's verdict at the depth the diff needs ([Review depth](#review-depth)) and its clean run of the checks the diff derives ([section 2](#2-build-the-release-branch)); on a security path, also `<!-- security-review: pass @<full head sha> -->` (the agent security review). A marker names the head by its full 40-character sha. The newest marker naming the head decides, and one that is not exactly a pass, or that names only a prefix of the sha, reads as a fail. Held while the branch is red, unless labelled `branch-fix` ([the branch watcher](#the-branch-watcher)) | a squash                    |
+| Into `release/<minor>`                        | The maintainer's approval, for a PR of ours only when it is one of [the few they are asked about](#what-the-agent-decides-and-what-it-asks); `DCO` passed (no other CI on the PR); a write-access member's comment with the result block `<!-- review: pass @<full head sha> tier: <tier> checks: <each derived check>=pass -->`, the independent reviewer's verdict at the depth the diff needs ([Review depth](#review-depth)) and its clean run of the checks the diff derives ([section 2](#2-build-the-release-branch)), or, in [a group](#groups-tested-once), the group's one marker for the checks; on a security path, also `<!-- security-review: pass @<full head sha> -->` (the agent security review). A marker names the head by its full 40-character sha. The newest marker naming the head decides, and one that is not exactly a pass, or that names only a prefix of the sha, reads as a fail. Held while the branch is red, unless labelled `branch-fix` ([the branch watcher](#the-branch-watcher)) | a squash                    |
 | `sync/<minor>-<sha10>` into `release/<minor>` | The same markers: a sync merge, never held by a red branch                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | a merge commit              |
 | `release/<minor>` into `main`                 | `main`'s required checks; every check on the branch's tip passed, the security scans and the release gates among them; the landing approval ([section 3](#3-release))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | a merge commit, the landing |
 
@@ -324,7 +324,8 @@ of the wrong width or an order listed twice is never read as "nothing to check".
 
 Each minor has a release branch, `release/<major>.<minor>` (`release/0.29` for 0.29.0), cut from
 `main` at kickoff. The minor's PRs target it and merge into it one at a time as each is ready, except PRs that share
-files, which merge [as a batch](#batches-of-prs-that-share-files).
+files, which merge [as a batch](#batches-of-prs-that-share-files), and PRs
+[tested once as a group](#groups-tested-once).
 `main` stays releasable as a patch the whole time, and the release branch lands on `main` once, at
 release (section 3).
 
@@ -339,7 +340,10 @@ release (section 3).
    module's own spec; the specs that import a changed module, one hop out (a static scan of
    their imports); the golden specs that reach one through test helpers; and the specs that compare
    a changed materialization golden (`scripts/release/golden-specs.mjs`, for a head whose tree has
-   that file). The full suites run on the branch. `review-tier.mjs <base>..<head> --run` runs
+   that file). For a changed file that is no module (an API document, a page, a golden, a fixture), at every tier,
+   they are also the specs that read it from disk, by a path in their own text or a test helper's
+   (`scripts/release/read-specs.mjs`, for a head whose tree has that file). A spec that builds the path when it
+   runs is included when it may be that file, and the output names it as undecided. The full suites run on the branch. `review-tier.mjs <base>..<head> --run` runs
    them and prints the result block: the sha, the tier, and each check with its result. Every agent
    pushes as the maintainer, so an author's own run is self-reported and counts for nothing; the
    author may run them too. The reviewer's summary at that head carries the block as its marker,
@@ -349,7 +353,11 @@ release (section 3).
    Posting it also marks the PR ready (`gh pr ready <pr>`), in the same step, so a marked PR is
    never left as a draft.
    The merge check derives the list again at the pinned sha and refuses a marker whose checks differ
-   from it or whose results are not all `pass`. The block is the reviewer's run, from its own
+   from it or whose results are not all `pass`. A spec file that ran no test (all skipped, or none in
+   it) is `spec:<path>=skipped`, never `pass`. It does not hold the merge, since a spec that needs a
+   warehouse's credentials skips on every reviewer's machine; the run, the merge check and the landing
+   report print its name, and the reviewer says in the report what covers it. The merge check refuses
+   it for a file that holds a test and in which nothing can skip. The block is the reviewer's run, from its own
    scratch worktree, never the author's, so a low-tier PR, which merges on the block alone, still
    merges on someone else's run. No agent posts a marker: not the author, the reviewer or the
    coordinator. With the agent Apps on (`PUBLISHER_AGENT_IDENTITY=apps`), the merge check takes a
@@ -522,7 +530,8 @@ the others rebase, get a new review and run the local checks again. They merge a
   (`git rev-parse <commit>^{tree}` on both), and is merged pinned to its new head. After the last merge
   the release branch's tree must equal the tested tree. If either differs, stop: nothing more merges
   until the difference is explained and tested.
-- **The merge tool does not support this yet.** `merge-when-green.mjs` refuses a batch's later PRs,
+- **The merge tool does not support a stacked batch.** On `release/0.31`, use [a group](#groups-tested-once) instead.
+  Elsewhere, `merge-when-green.mjs` refuses a batch's later PRs,
   because the ones before them touched files they share. Until it supports batches, merging one
   directly with `--admin` needs the maintainer's yes for that named batch. A yes covers no other batch
   and no other release, and waives only the refusal over shared files.
@@ -538,9 +547,48 @@ the others rebase, get a new review and run the local checks again. They merge a
   the [shared spec queue](../.claude/skills/factory-agent-rules/SKILL.md#pushing), and new patch or
   planning work takes no slot from it.
 
-Follow-ups, not built and not yet a rule: `merge-when-green.mjs` accepts a batch; and, after 0.29.0, a
+A follow-up, not built and not yet a rule: after 0.29.0, a
 merge tool change so that the database suites GitHub already passed on a commit are not run again
 locally on that commit.
+
+### Groups tested once
+
+On `release/0.31` only (`GROUP_BASES`), one to five reviewed PRs may run their checks once, together, and land as
+exactly the version that was tested
+([decision of 2026-12-26](process-decisions/accepted/2026-12-26-reviewed-prs-are-tested-and-merged-in-groups.md)).
+`merge-group.mjs` does it. It lives on `main`: run it by its path from a checkout of `main`, with the PRs in landing order.
+
+1. **Make the combined version:** `merge-group.mjs --base release/0.31 <pr>...`. From the branch's tip, each PR is one squash
+   commit, in order. A conflict stops it. It prints the commit to check out.
+2. **Test it once.** The reviewer checks that commit out in a scratch worktree, builds it
+   (`scripts/dev/worktree-bootstrap.sh --build`) and runs the same command there with `--run`. The checks are the ones every PR in
+   the group derives, read on the combined version. It prints one marker, which the maintainer's main session posts on the group's
+   last PR: `<!-- group-checks: pass base: <branch>@<tip> prs: #<pr>@<head>,... tree: <tree> checks: drift=pass,... -->`.
+3. **Land it:** the same command with `--merge` (`--dry-run` first shows each decision). It makes the combined version again and
+   stops unless the tip, the PRs, their order and heads, the tree and the checks are the marker's. Each PR is then squashed by the
+   command a single merge uses, and the branch must hold that step's tree before the next one merges.
+
+- **Each PR keeps its own gates** at its own head: its review marker with the tier, the security review, the maintainer's
+  approval, `DCO`, a branch that is not red. Only the checks move: a group's PR may leave `checks:` out of its marker. A
+  marker that names any check must name all the PR derives, as for a single merge. A draft or any failed check on one PR holds
+  the whole group before anything lands. A sync merge is never in a group.
+- **PRs of one group may share files,** lockfiles and [security paths](#security-paths) included, since the combined version
+  was tested. A PR that lacks an older commit of the branch is refused as it is alone.
+- **One case is refused alone and accepted in a group:** a PR that changes no security path and lands after one that does.
+  Alone, it must first be rebased. In a group the tests cover the two together, and no reviewer does. The same holds after a PR
+  that changes a lockfile or one of the same files.
+- **Each security review saw only its own head.** So when more than one PR of the group changes a security path, the same or
+  not, the group also needs one security review of the combined version: `<!-- security-review: pass @<tree> -->` on its last PR,
+  naming the combined version's full tree sha. Making the combined version says so, and the tool refuses the group without it.
+  The landing report shows a gap for a group that landed without it. If the group stopped, a security review of the next
+  group's tree, which holds what landed, counts there too.
+- **If it stops in the middle,** what landed is the first PRs of the tested version, in order, and it says which. Run
+  the same command again: it checks those against their tested trees and goes on. If the rest can no longer land as tested, they
+  are a new group on the new tip, with a new check run. The landing report then takes the new group for the landed ones
+  too, when it starts straight after them. Otherwise each of them is a gap there until its checks have run at its merged head.
+- **Nothing else merges into the branch meanwhile.** GitHub cannot merge on condition of the base's commit, so a merge that slips in
+  between is found right after, not before: the tool stops, and the branch then holds a version no local run tested, as after
+  any single merge behind the tip. The branch's own CI covers it.
 
 ### Review depth
 
@@ -988,7 +1036,8 @@ holds, read from git and GitHub:
   that the PR had that head.
 - Each PR whose squash changes a [security path](#security-paths) says `security pass`, and has its own
   passing security-review marker at the reviewed head.
-- The checks include every one the batch's whole diff derives (`review-tier.mjs`), and all passed.
+- The checks include every one the batch's whole diff derives (`review-tier.mjs`), and all passed; a
+  spec file that ran no test says `skipped`.
 - No review or security-review marker at a reviewed or merged head, or at the tested commit, says
   anything but pass, and neither does a PR's newest marker of each kind, whatever head it names.
 
@@ -1481,7 +1530,7 @@ question blocks only its own PR and goes into the daily digest
 since the last list, saying what it changes for users, then the notable choices made without asking.
 The maintainer can object to any of them before the release ships.
 
-**Never:** admin actions outside `merge-when-green.mjs`, cloud permissions, repository settings, a
+**Never:** admin actions outside `merge-when-green.mjs` and `merge-group.mjs`, cloud permissions, repository settings, a
 release branch's landing without the approval section 3 requires. Only the maintainer's main session
 merges into `main`, or posts a review marker or an approval, and it posts an approval only after the
 maintainer's yes.

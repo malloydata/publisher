@@ -1035,6 +1035,22 @@ describe("mergeWhenGreen into a release branch", () => {
     });
     expect(failed.merges).toEqual([]);
   });
+  it("merges with a spec that ran no test, and names it; any other skipped check holds", async () => {
+    const files = ["packages/server/src/live.spec.ts"];
+    const live = { "packages/server/src/live.spec.ts": 'describe.skipIf(!URL)("a", () => { it("b", () => {}); });' };
+    const marker = (checks: string) => member(`<!-- review: pass @${HEAD} tier: low checks: ${checks} -->`);
+    const spec = "spec:packages/server/src/live.spec.ts";
+    const shown = await run({ ...into, files, repo: live, comments: [marker(`${ALWAYS_PASS},${spec}=skipped`)] });
+    expect(shown.result.merged).toEqual([7]);
+    expect(shown.lines).toContain("ran no test: packages/server/src/live.spec.ts");
+    const held = await run({ ...into, files, comments: [marker(`drift=skipped,typecheck=pass,lint=pass,${spec}=pass`)] });
+    expect(held.merges).toEqual([]);
+    expect(held.lines).toContain("records drift as not passed");
+    const repo = { "packages/server/src/live.spec.ts": 'it("a", () => {});' };
+    const claimed = await run({ ...into, files, repo, comments: [marker(`${ALWAYS_PASS},${spec}=skipped`)] });
+    expect(claimed.merges).toEqual([]);
+    expect(claimed.lines).toContain("nothing in it can skip");
+  });
   it("needs no CI on the PR but DCO, and waits for or refuses DCO", async () => {
     const ok = await run({ ...into, files: ["README.md"], comments: [reviewed], checks: [dco, { name: "npx test", bucket: "fail", startedAt: "x" }] });
     expect(ok.result.merged).toEqual([7]);
@@ -1120,6 +1136,8 @@ describe("mergeWhenGreen into a release branch", () => {
       `<!-- review: fail @${HEAD.toUpperCase()} -->`,
       `<!-- review: pass @${HEAD} checks: drift=pass, typecheck=pass; lint=pass -->`,
       `<!-- review: pass @${HEAD} local-checks: drift,typecheck,lint,targeted -->`,
+      `<!-- review: pass @${HEAD} checks: lint=fail,lint=pass -->`,
+      `<!-- review: pass @${HEAD} checks: lint=pass,lint=pass -->`,
     ]) {
       expect(markerAtHead({ kind: "review", head: HEAD, comments: [reviewed, member(body)] })).toBe(false);
     }
