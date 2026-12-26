@@ -284,7 +284,8 @@ describe("nativeTypes", () => {
 
    it("binds a file that nothing describes by Malloy's types", async () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "read-inputs-"));
-      const asked = path.join(dir, "rows.csv");
+      // Forward slashes: a backslash in a Malloy string is an escape.
+      const asked = path.join(dir, "rows.csv").replaceAll("\\", "/");
       try {
          fs.writeFileSync(asked, "id,day\n1,2026-01-01\n");
          const types = nativeTypes(
