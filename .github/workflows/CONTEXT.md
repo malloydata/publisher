@@ -65,9 +65,10 @@ integration and scaffolder e2e suites. Its callers pick one of two shapes with i
   across the organization and GitHub's macOS capacity is the scarcer (a macOS job that waits
   too long for a runner is cancelled: "The job was not acquired by Runner of type hosted"), so
   macOS gets three jobs to Windows' five. In a gate run that cancellation is retried
-  (`rerun-preempted.yml`), and a Mac that never ran holds nothing meanwhile (see _Publishing_). The Windows shards are the long pole; the unit and
-  component shards are balanced by Linux's `shard-timings.json`, so refreshing it (below) is
-  how to rebalance these too.
+  (`rerun-preempted.yml`), and a Mac that never ran holds nothing meanwhile (see _Publishing_). The Windows shards are the long pole; all three
+  suites are balanced by Linux's `shard-timings.json`, so refreshing it (below) is
+  how to rebalance these too. It cannot help a slow machine: the same Mac shard has taken from 25 to
+  more than 45 minutes, so a macOS shard may take 60, a Windows one 45.
 
 `landing-dry-run.yml` runs on each push to a release branch and runs no suite: it runs
 `scripts/release/landing-report.mjs --dry-run` for the branch, writes the report to the job summary,
@@ -97,8 +98,9 @@ leave those alone, some are long on purpose. Not covered: the SDK (its script ch
 
 **The server shards are balanced by time.** `bun test --shard=N/M --timings=…` places files by the
 per-file durations in `packages/server/tests/shard-timings.json`; a file it does not list (a new
-spec) still runs, placed without a weight. Each shard uploads what it measured as a
-`shard-timings-<suite>-<N>` artifact. When the shards drift apart, download those artifacts from a
+spec) still runs, placed without a weight. Test counts say nothing about the balance: a shard of
+many quick tests holds more of them. Each Linux server job uploads what it measured as a
+`shard-timings-<suite>` artifact. When the shards drift apart, download those artifacts from a
 green run and merge them into the file:
 
 ```bash
