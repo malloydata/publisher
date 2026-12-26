@@ -60,6 +60,7 @@ import type { DropOccasion } from "../../../materialization_metrics";
 import {
    isSweptRun,
    Materialization,
+   MaterializationTargetPhase,
    OWES_DROPS_KEY,
 } from "../../../storage/DatabaseInterface";
 import { errMessage } from "../../../utils";
@@ -76,6 +77,7 @@ import {
    type ServingReader,
    SUPERSEDED_TABLES_KEY,
    tableNamesIn,
+   WRITES_KEY,
    WRITES_TABLES_KEY,
    withWriteTargets,
    withForgottenGenerations,
@@ -474,6 +476,56 @@ function reclaimableEntries(m: Materialization): ManifestEntry[] {
    return entries;
 }
 
+/** The phases a full build records once it may have written the served name. */
+const WROTE_THE_NAME: ReadonlySet<MaterializationTargetPhase> = new Set([
+   "swapping",
+   "swapped",
+   "parked",
+]);
+
+/**
+ * The `entries` of run `m` ({@link reclaimableEntries}) at an author's
+ * `name=` that it recorded as targets and never wrote: its ownership check
+ * refused the name, or the run stopped or failed first. Such a name may hold
+ * a table nobody of this package made, so an unmarked one is not dropped.
+ * Read from the phases of the run's own rows (docs/local-state.md, "What a
+ * run records as it builds"): up to `built` only staging is written, and
+ * `failed` doesn't say how far the build got. A build that failed after its
+ * swap left its mark on the table, so it is still dropped.
+ */
+async function unwrittenTargets(
+   store: Pick<RunStore, "listMaterializationTargets">,
+   m: Materialization,
+   entries: ManifestEntry[],
+): Promise<ReadonlySet<ManifestEntry>> {
+   const committed = new Set(Object.values(m.manifest?.entries ?? {}));
+   const targets = entries.filter(
+      (e) => !committed.has(e) && !hasReservedTableSuffix(e.physicalTableName),
+   );
+   if (targets.length === 0) return new Set();
+   const rows = await store.listMaterializationTargets(m.id);
+   // A release before 0.28.0 wrote no rows, and no WRITES_KEY: what its run
+   // wrote is not known, so its targets are dropped as built. Not those of an
+   // interrupted run once dropOneSweptRun has rewritten them under WRITES_KEY:
+   // they read as never written, so an unmarked one is kept.
+   if (rows.length === 0 && m.metadata?.[WRITES_KEY] === undefined) {
+      return new Set();
+   }
+   const wrote = rows.filter(
+      (r) => WROTE_THE_NAME.has(r.phase) || r.deltaRange !== null,
+   );
+   return new Set(
+      targets.filter(
+         (e) =>
+            !wrote.some(
+               (r) =>
+                  r.physicalTableName === e.physicalTableName &&
+                  r.statementHandles?.connectionName === e.connectionName,
+            ),
+      ),
+   );
+}
+
 /**
  * How long a reclaim of swept runs may go on starting drops. Past it no
  * further drop starts, and every table not yet dropped stays recorded for
@@ -844,13 +896,15 @@ function heldByIngest(keep: Set<string>, entry: ManifestEntry): boolean {
  * committed run still references its table, or another package has marked
  * the table as its own since this run built it (it holds that package's
  * `name=` now), so it is no longer this package's to drop: retired, not owed
- * (table_ownership.ts). `owed` when the ownership probe could not be read
+ * (table_ownership.ts), or the run never wrote it
+ * ({@link unwrittenTargets}) and it is not marked as this package's.
+ * `owed` when the ownership probe could not be read
  * (its catalog connection busy or refusing, or the site not reached at all):
  * the drop waits for a sweep that can read it, since the table may be
  * another package's by now. `unreachable`, for a delete only
  * (`leaveUnreachable`), when the table's connection is no longer configured:
- * left, and not owed. A dataset or schema found gone is no mark: `drop`, as
- * otherwise. Logged each way.
+ * left, and not owed. With its dataset or schema found gone, a table the run
+ * wrote is `drop`, and one it never wrote is `kept`. Logged each way.
  */
 async function keptInPlace(
    entry: ManifestEntry,
@@ -861,7 +915,11 @@ async function keptInPlace(
       siteContext,
       owner,
       leaveUnreachable,
-   }: ReturnType<typeof dropReach> & { leaveUnreachable: boolean },
+      unwritten,
+   }: ReturnType<typeof dropReach> & {
+      leaveUnreachable: boolean;
+      unwritten?: ReadonlySet<ManifestEntry>;
+   },
    materializationId: string,
 ): Promise<"kept" | "owed" | "drop" | "unreachable"> {
    const destForKey = entryDestination(entry) ?? connectionName;
@@ -895,11 +953,15 @@ async function keptInPlace(
    }
    const {
       markedBy,
+      unheld,
+      gone,
       unread,
       unreadCode,
       unreachable,
    }: {
       markedBy?: string;
+      unheld?: true;
+      gone?: true;
       unread?: string;
       unreadCode?: string;
       unreachable?: true;
@@ -919,17 +981,22 @@ async function keptInPlace(
          // not resolve): ownership is unread too, so the drop stays owed.
          // Two exceptions: a delete whose connection is no longer configured
          // leaves the table (nothing can reach it), and a dataset or schema
-         // found gone holds no mark.
+         // found gone leaves nothing owed.
          (
             err: unknown,
-         ): { unread?: string; unreadCode?: string; unreachable?: true } => {
+         ): {
+            gone?: true;
+            unread?: string;
+            unreadCode?: string;
+            unreachable?: true;
+         } => {
             if (
                leaveUnreachable &&
                err instanceof UnconfiguredConnectionError
             ) {
                return { unreachable: true };
             }
-            if (isContainerGone(err)) return {};
+            if (isContainerGone(err)) return { gone: true };
             return { unread: errMessage(err), unreadCode: errorCodeOf(err) };
          },
       )) ?? {};
@@ -971,6 +1038,30 @@ async function keptInPlace(
          },
       );
       return "owed";
+   }
+   if (gone && unwritten?.has(entry)) {
+      // No DROP on the strength of an error's text: if the probe is wrong, the
+      // table is someone else's.
+      logger.info(
+         "Skipping drop: the run never wrote the table, and its dataset or schema is gone",
+         {
+            runId: materializationId,
+            physicalTableName,
+            destinationName: destForKey,
+         },
+      );
+      return "kept";
+   }
+   if (!unheld && unwritten?.has(entry)) {
+      logger.warn(
+         "Keeping a table a delete would drop: the run never wrote it, and it is not marked as the package's",
+         {
+            runId: materializationId,
+            physicalTableName,
+            destinationName: destForKey,
+         },
+      );
+      return "kept";
    }
    return "drop";
 }
@@ -3189,6 +3280,8 @@ export class Reclaimer {
       // and logged, not owed, so it cannot hold the delete for ever. Every
       // other pass keeps it owed: the connection may be configured again.
       leaveUnreachable = false,
+      // Those of `entries` the run never wrote (unwrittenTargets).
+      unwritten?: ReadonlySet<ManifestEntry>,
    ): Promise<ManifestEntry[]> {
       const m = { id: materializationId };
       const owed: ManifestEntry[] = [];
@@ -3224,6 +3317,7 @@ export class Reclaimer {
             connectionFor,
          ),
          leaveUnreachable,
+         unwritten,
       };
       for (const [index, entry] of entries.entries()) {
          if (signal?.aborted) {
@@ -4920,6 +5014,7 @@ export class Reclaimer {
       for (const m of ingestedLast(runs)) {
          const skipped: ManifestEntry[] = [];
          const entries = reclaimableEntries(m);
+         const unwritten = await unwrittenTargets(this.repository, m, entries);
          const owed = await this.deps.dropManifestEntries(
             environment,
             environmentName,
@@ -4935,6 +5030,7 @@ export class Reclaimer {
             undefined,
             // A delete: a table no retry could reach does not hold it.
             true,
+            unwritten,
          );
          droppedGenerations.push(
             ...entries.filter(
@@ -4949,15 +5045,26 @@ export class Reclaimer {
             continue;
          }
          owedTables.push(...owed.map((e) => e.physicalTableName));
+         // Kept as targets: in the manifest, a retry would read them as built.
+         const owedTargets = new Set(
+            owed.filter((e) => unwritten.has(e)).map(recordedTableKey),
+         );
          await this.repository.updateMaterialization(m.id, {
             manifest: {
                ...(m.manifest ?? {}),
                entries: Object.fromEntries(
-                  owed.map((e) => [e.sourceEntityId, e]),
+                  owed
+                     .filter((e) => !unwritten.has(e))
+                     .map((e) => [e.sourceEntityId, e]),
                ),
             } as Materialization["manifest"],
             metadata: {
-               ...withWriteTargets(m.metadata ?? null, []),
+               ...withWriteTargets(
+                  m.metadata ?? null,
+                  writeTargetsIn(m.metadata ?? null).filter((t) =>
+                     owedTargets.has(recordedTableKey(t)),
+                  ),
+               ),
                [SUPERSEDED_TABLES_KEY]: [
                   ...new Set([
                      ...tableNamesIn(m.metadata, SUPERSEDED_TABLES_KEY),
@@ -5183,7 +5290,8 @@ export class Reclaimer {
             stillReferenced,
             connectionFor,
             skipped,
-            // An archived or deleted version's own auto-run generations.
+            // An archived or deleted version's own auto-run generations. Its
+            // names carry Publisher's suffix, so none is an unwritten target.
             true,
          );
          droppedGenerations.push(
