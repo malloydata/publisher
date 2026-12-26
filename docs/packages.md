@@ -311,6 +311,14 @@ A package cannot declare its own warehouse connection. Connections to BigQuery, 
 Postgres, and the rest are defined per environment, in the server's config; the name `duckdb` is
 reserved for the per-package sandbox. See [connections.md](connections.md).
 
+**Keep secrets out of a model's text.** A model is content: its text is copied with the package, and
+the API returns it as written. Put a password or a token into the settings of a connection, which
+holds credentials as [write-only fields](connections.md#credentials-in-api-responses), and let the
+model name that connection. This holds for a path in `table()`, for the SQL in `.sql()` and for
+comments. For files in a private bucket, use an environment-level DuckDB connection with the bucket's
+credentials in its [`attachedDatabases`](connections.md#environment-level-duckdb-connections), not a
+signed link in the model.
+
 ### DuckDB SQL that a later release reads otherwise
 
 DuckDB 2, which Publisher runs since 0.30.0, reads three forms of SQL otherwise than DuckDB 1.5.

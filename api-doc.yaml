@@ -2990,6 +2990,7 @@ paths:
       tags:
         - versions
       operationId: get-package-version-contract
+      x-audience: host
       summary: The input contract this server holds for a published version
       description: |
         The version's input contract as this server holds it (docs/inputs.md, §2), in both
