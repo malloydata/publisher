@@ -977,7 +977,7 @@
     "src/service/materialization/run/materialization_service_manifest.spec.ts": 65,
     "src/service/materialization/run/materialization_service_stored_read.spec.ts": 2,
     "src/service/materialization/run/materialization_versions.spec.ts": 77439,
-    "src/service/materialization/run/mixed_scopes.spec.ts": 90000,
+    "src/service/materialization/run/mixed_scopes.spec.ts": 25000,
     "src/service/materialization/run/mysql_origin_read.spec.ts": 4,
     "src/service/materialization/run/named_query_rollup_import.spec.ts": 6414,
     "src/service/materialization/run/never_log.spec.ts": 123,
