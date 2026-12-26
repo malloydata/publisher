@@ -74,9 +74,13 @@ export function tableColumnsOf(
    return [...names].sort();
 }
 
-/** What of a table has no type: all that is read, or `column`, which its catalog leaves out. */
+/**
+ * What of a table has no type: all that is read, or `column`, which its
+ * catalog leaves out. `neverRead` when nobody asked a database for them.
+ */
 interface UntypedRead {
    column?: string;
+   neverRead?: true;
 }
 
 /**
@@ -110,14 +114,15 @@ export function untypedRead(
 export function untypedText(
    reader: string,
    read: { connectionName: string; table: string },
-   { column }: UntypedRead,
+   { column, neverRead }: UntypedRead,
 ): { message: string; detail: string } {
    const table = `"${redactSecrets(read.table)}" on connection ${read.connectionName}`;
    return {
       message: `Something that ${reader} reads has a type that no database gives, so a change of it would go unseen: no table is built for it. Read only tables whose columns the database lists in full, by their full name and through a connection to the database itself, and publish again`,
-      detail:
-         column === undefined
-            ? `no database gives the column types of ${table}, so a change of one would go unseen. Read the table by its full name, with its schema, through a connection to the database itself, or read a table that the database lists, and publish again`
-            : `the type of column ${column} of ${table} is not in the database's catalog, so a change of it would go unseen. Let the login see every column there, or read a table that the database lists, and publish again`,
+      detail: neverRead
+         ? `the columns of ${table} were not read when this version was published, so a change of a type would go unseen. Publish again when the database answers`
+         : column === undefined
+           ? `no database gives the column types of ${table}, so a change of one would go unseen. Read the table by its full name, with its schema, through a connection to the database itself, or read a table that the database lists, and publish again`
+           : `the type of column ${column} of ${table} is not in the database's catalog, so a change of it would go unseen. Let the login see every column there, or read a table that the database lists, and publish again`,
    };
 }

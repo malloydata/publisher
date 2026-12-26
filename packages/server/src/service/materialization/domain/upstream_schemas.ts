@@ -21,7 +21,7 @@
 
 import type { Connection } from "@malloydata/malloy";
 import type { components } from "../../../api";
-import type { UnreadReason } from "./types";
+import { isFailedRead, type UnreadReason } from "./types";
 
 /** One table's columns as its warehouse's catalog names their types. */
 export type UpstreamTableSchema = components["schemas"]["UpstreamTableSchema"];
@@ -253,6 +253,23 @@ function upstreamColumnType(
 /** The key of one table's reading: its connection and its path. */
 export function upstreamTableKey(table: UpstreamTable): string {
    return JSON.stringify([table.connectionName, table.table]);
+}
+
+/**
+ * Whether the plan does not know the columns of `table`: its read failed, or
+ * `readings` hold nothing of it, since a load takes what the version's contract
+ * holds and reads no database for the rest. A file of the package needs no
+ * reading, as an address holds the file.
+ */
+export function isUnreadTable(
+   table: UpstreamTable,
+   readings: UpstreamSchemaReadings,
+   packageFiles?: ReadonlyMap<string, readonly unknown[]>,
+): boolean {
+   const key = upstreamTableKey(table);
+   const reading = readings[key];
+   if (!reading) return !packageFiles?.get(key)?.length;
+   return "unread" in reading && isFailedRead(reading.unread);
 }
 
 /**

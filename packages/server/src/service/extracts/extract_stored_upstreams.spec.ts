@@ -784,6 +784,25 @@ describe("an extract that reads a table directly", () => {
       expect(withUntypedReads([planned({})], {})[0].refusal).toBeUndefined();
    });
 
+   it("is refused where nobody read the table, but for a file of the package", () => {
+      const over = (columns: string[], packageFiles?: string[], table = "t") =>
+         withUntypedReads(
+            [planned({ tableReads: [read(columns, table)], packageFiles })],
+            {},
+         )[0].refusal;
+      expect(over(["id"])).toMatchObject({
+         message,
+         detail:
+            'the columns of "t" on connection wh were not read when this version was published, so a change of a type would go unseen. Publish again when the database answers',
+      });
+      expect(over(["id"], ["other.csv"])).toBeDefined();
+      expect(over(["id"], ["t"])).toBeUndefined();
+      for (const written of ["./d/t.csv", "d/x/../t.csv"]) {
+         expect(over(["id"], ["d/t.csv"], written)).toBeUndefined();
+      }
+      expect(over([])).toBeUndefined();
+   });
+
    it("keeps a refusal that it has, and names no signature of a link", () => {
       const refusal = { code: "extract-unnamed-column", message: "m", fix: [] };
       expect(
