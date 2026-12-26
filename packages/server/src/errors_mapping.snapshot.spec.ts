@@ -77,6 +77,7 @@ import {
    ContractLocationUnreadableError,
    ContractLocationNotAllowedError,
    ExtractCatalogUnreadableError,
+   InputCheckPendingError,
    ExtractDeclarationsUnreadableError,
    ExtractDeclarationsRefusedError,
    ExtractDescribeOriginRefusedError,
@@ -664,6 +665,7 @@ const CASES: Array<[string, () => unknown]> = [
             "'lake' is a DuckDB connection, which can read files when it describes a query: an extract's origin through a publisher proxy is never a DuckDB, DuckLake or MotherDuck connection",
          ),
    ],
+   ["InputCheckPendingError", () => new InputCheckPendingError("orders")],
    [
       "ExtractCatalogUnreadableError",
       () =>

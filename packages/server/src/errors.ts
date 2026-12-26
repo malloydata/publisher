@@ -156,6 +156,9 @@ export type ErrorReason =
    // 503: a query read an extract whose destination's catalog could not be
    // read here, with no generation served here before; retry shortly.
    | "EXTRACT_CATALOG_UNREADABLE"
+   // 503 (with Retry-After): a query reads an input that no check has judged
+   // yet, and its check did not finish in the time a query waits; retry.
+   | "INPUT_CHECK_PENDING"
    // 503 (no Retry-After): the package's #(extract) declarations could not be
    // read, so a managed connection's routes are refused; a retry fails the
    // same way until the package reloads.
@@ -3774,6 +3777,27 @@ export class ExtractCatalogUnreadableError extends ServiceUnavailableError {
 }
 
 /**
+ * A query reads an input that no finished check has judged, and the check it
+ * waited for did not finish: whether the input still is what its version
+ * relies on is not known, so the query is neither run nor refused. A 503 to
+ * retry.
+ */
+export class InputCheckPendingError extends ServiceUnavailableError {
+   override get kind(): "input_check_pending" {
+      return "input_check_pending";
+   }
+
+   readonly retryAfterSeconds = 5;
+
+   constructor(sourceName: string) {
+      super(
+         `Source ${sourceName} cannot answer yet: a table or a SQL source it reads has not been checked since the version was loaded or its connection was edited, and the check has not finished. Retry shortly.`,
+      );
+      this.name = "InputCheckPendingError";
+   }
+}
+
+/**
  * A route on a managed connection was refused because the package's
  * `#(extract)` declarations could not be read: unread is never "none", so
  * nothing is admitted. A 503 with no Retry-After: a retry fails the same
@@ -4329,6 +4353,7 @@ type ServiceUnavailableKind =
    | "ducklake_catalog_unavailable"
    | "extract_catalog_unreadable"
    | "extract_declarations_unreadable"
+   | "input_check_pending"
    | PackageAdmissionKind;
 type PayloadTooLargeKind =
    | "payload_too_large"
@@ -4440,6 +4465,7 @@ interface ErrorByKind {
    ducklake_catalog_unavailable: DuckLakeCatalogUnavailableError;
    extract_catalog_unreadable: ExtractCatalogUnreadableError;
    extract_declarations_unreadable: ExtractDeclarationsUnreadableError;
+   input_check_pending: InputCheckPendingError;
    package_admission_refused: PackageAdmissionRefusedError;
    dry_run_capacity: DryRunCapacityError;
    payload_too_large: PayloadTooLargeError;
@@ -4583,6 +4609,7 @@ const ERROR_CLASSES: {
    ducklake_catalog_unavailable: DuckLakeCatalogUnavailableError,
    extract_catalog_unreadable: ExtractCatalogUnreadableError,
    extract_declarations_unreadable: ExtractDeclarationsUnreadableError,
+   input_check_pending: InputCheckPendingError,
    package_admission_refused: PackageAdmissionRefusedError,
    dry_run_capacity: DryRunCapacityError,
    payload_too_large: PayloadTooLargeError,
@@ -5968,6 +5995,20 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          ],
       },
       mcpSetup: "resource",
+   },
+   input_check_pending: {
+      retry: "same_target",
+      scope: "copy",
+      status: 503,
+      reason: "INPUT_CHECK_PENDING",
+      headers: (error) => ({ "Retry-After": String(error.retryAfterSeconds) }),
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "Retry the same query in a few seconds: a check of what the source reads is under way, and nothing is known to be wrong with the source.",
+            "If it repeats, the check cannot reach the source's database: ask the operator to look at its connection.",
+         ],
+      },
    },
    duckdb_stream_stalled: {
       retry: "same_target",

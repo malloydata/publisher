@@ -45,7 +45,6 @@ import {
    MaterializationConflictError,
    MaterializationNotFoundError,
    PackageVersionError,
-   type SourceRefusedError,
    UnconfiguredConnectionError,
    FenceStaleError,
 } from "../../../errors";
@@ -79,6 +78,7 @@ import {
    WRITES_TABLES_KEY,
 } from "../domain/serving_line";
 import type {
+   BuildRefusal,
    ConnectionsAt,
    MaterializationEnvironment,
    MaterializationHost,
@@ -656,9 +656,9 @@ interface RunInstructions {
  */
 interface InputRefusals {
    /** The refusal of a stored source, by its sourceID. */
-   sources: ReadonlyMap<string, SourceRefusedError>;
+   sources: ReadonlyMap<string, NonNullable<BuildRefusal>>;
    /** The refusal of an extract, by its target. */
-   extracts: ReadonlyMap<string, SourceRefusedError>;
+   extracts: ReadonlyMap<string, NonNullable<BuildRefusal>>;
    /** Every table the run leaves unwritten for one, by content address. */
    addresses: ReadonlySet<string>;
 }
@@ -667,20 +667,20 @@ interface InputRefusals {
  * The run's {@link InputRefusals}. An address a source not refused shares is
  * built, so it is not among them; an extract over a refused one is.
  */
-function inputRefusalsOf(
+async function inputRefusalsOf(
    { pkg, compiled }: RunTarget,
    {
       instructions,
       extracts: extractOrders,
    }: Pick<RunInstructions, "instructions" | "extracts">,
-): InputRefusals {
-   const sources = new Map<string, SourceRefusedError>();
+): Promise<InputRefusals> {
+   const sources = new Map<string, NonNullable<BuildRefusal>>();
    const addresses = new Set<string>();
    const built = new Set<string>();
    for (const [sourceID, { source, target }] of Object.entries(
       compiled.tables,
    )) {
-      const refusal = pkg.buildRefusal?.(
+      const refusal = await pkg.buildRefusal?.(
          source.name,
          sourceDefOf(source),
          plannedModelDefOf(source),
@@ -700,13 +700,13 @@ function inputRefusalsOf(
          addresses.delete(address);
       }
    }
-   const extracts = new Map<string, SourceRefusedError>();
+   const extracts = new Map<string, NonNullable<BuildRefusal>>();
    const unbuilt = new Set<string>();
    for (let before = -1; before !== unbuilt.size; ) {
       before = unbuilt.size;
       for (const { planned } of extractOrders) {
          if (unbuilt.has(planned.target)) continue;
-         const refusal = pkg.extractBuildRefusal?.(planned);
+         const refusal = await pkg.extractBuildRefusal?.(planned);
          if (refusal) extracts.set(planned.target, refusal);
          if (refusal || planned.upstreams.some((u) => unbuilt.has(u))) {
             unbuilt.add(planned.target);
@@ -2492,7 +2492,7 @@ export class MaterializationService {
       planned: Omit<RunInstructions, "inputRefusals">,
    ): Promise<RunInstructions> {
       const { id, packageName, opts, orchestrated } = run;
-      const inputRefusals = inputRefusalsOf(target, planned);
+      const inputRefusals = await inputRefusalsOf(target, planned);
       const { addresses } = inputRefusals;
       const derived = {
          ...planned,

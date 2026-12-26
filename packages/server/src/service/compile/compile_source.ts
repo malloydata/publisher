@@ -152,7 +152,8 @@ import {
 
 /**
  * The warning a `/compile` with `includeSql` carries when it withholds the
- * SQL: no model in the package to govern the query with (rule K-1).
+ * SQL: no model in the package to govern the query with (rule K-1), or an
+ * input the query reads is refused or not checked yet.
  */
 const COMPILE_SQL_WITHHELD_CODE = "compile-sql-withheld";
 
@@ -1774,8 +1775,30 @@ async function compileVirtualFile(
          try {
             if (governed) {
                // Compiled first, so a bad given is refused as before.
-               sql = await compiledSQL(governed, { givens });
-               sql = (await servedSql(ctx, rerooted !== undefined)) ?? sql;
+               const live = await compiledSQL(governed, { givens });
+               const served = await servedSql(ctx, rerooted !== undefined);
+               const refusal =
+                  served === undefined && gateModel && queryMaterializer
+                     ? await gateModel.liveSqlRefusal(
+                          queryMaterializer,
+                          ctx.source,
+                       )
+                     : undefined;
+               // Set only now: when the permit cannot be asked, no SQL is shown.
+               sql = refusal ? undefined : (served ?? live);
+               if (refusal) {
+                  // In a whole file the source may be the edit's alone, of
+                  // which the served package has nothing to say.
+                  const why =
+                     scope === "append"
+                        ? refusal.message
+                        : "what the query reads is refused, or has not been checked yet.";
+                  sqlWithheld.push({
+                     severity: "warn",
+                     code: COMPILE_SQL_WITHHELD_CODE,
+                     message: `sql is withheld: ${why}`,
+                  } as LogMessage);
+               }
             } else if (queryMaterializer) {
                // The SQL is withheld, but its givens are still bound, as
                // the SQL's compile would bind them: a given with no value
