@@ -20,7 +20,7 @@
  * themselves; here it is one source with three model paths.
  */
 
-import { valueInPackageFolder } from "../../service/core/compile_root";
+import { packageFolderNamer } from "../../service/core/compile_root";
 import { mkSourceID, parseSourceID } from "../../service/core/source_identity";
 import { isSourceDef, type ModelDef } from "@malloydata/malloy";
 import {
@@ -1411,6 +1411,18 @@ function compareFieldNames(a: unknown, b: unknown): number {
 /** The name Malloy gives a query source, with a fresh UUID on every compile. */
 const QUERY_SOURCE_NAME = /QuerySource-[0-9a-f-]{36}/g;
 
+/** `value`, its own keys read by `named`; `value` itself where that changes none. */
+function withNamedKeys(
+   value: unknown,
+   named: (text: string) => string,
+): unknown {
+   if (!value || typeof value !== "object") return value;
+   if (Object.keys(value).every((key) => named(key) === key)) return value;
+   return Object.fromEntries(
+      Object.entries(value).map(([key, v]) => [named(key), v]),
+   );
+}
+
 /** See {@link CatalogSource.readDefinition}. */
 export function readDefinitionOf(
    modelDef: ModelDef | undefined,
@@ -1419,14 +1431,17 @@ export function readDefinitionOf(
 ): string | undefined {
    const compiled = compiledSource(modelDef, name);
    if (!compiled) return undefined;
-   const read = [compiled, modelDef?.givens ?? null];
+   const named = packagePath
+      ? packageFolderNamer(packagePath)
+      : (text: string) => text;
    const text = JSON.stringify(
-      packagePath ? valueInPackageFolder(read, packagePath) : read,
+      [compiled, modelDef?.givens ?? null],
       (key, value: unknown) => {
+         // Left out before anything is named: they are most of a definition.
          if (key === "location" || key === "at") return undefined;
          if (typeof value === "string")
-            return value.replace(QUERY_SOURCE_NAME, "QuerySource");
-         if (!Array.isArray(value)) return value;
+            return named(value).replace(QUERY_SOURCE_NAME, "QuerySource");
+         if (!Array.isArray(value)) return withNamedKeys(value, named);
          const kept = value.filter((v) => !isOtherNote(v));
          // Fields by name: their order decides nothing a read returns, and
          // a warehouse can list a table's columns in a different order on
