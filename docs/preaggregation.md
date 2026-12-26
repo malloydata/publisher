@@ -380,6 +380,8 @@ source: orders is duckdb.table('orders.parquet') extend {
 }
 ```
 
+Under `freshness.fallback="refuse"`, a query the rollup covers answers 409 `SOURCE_REFUSED` whenever no table of it serves, also when the rollup could not be planned because a table it reads could not be read ([what moves an address](materialization.md#what-moves-an-address)).
+
 A rollup over a stored base follows that base's table: each key it does not write is the base table's resolved one, and a key it writes fails the load as `freshness-key-on-follower` (a warning before 0.28.0). A rollup over a live source takes its own keys, else `materialization.freshness` in `publisher.json`, else, under a package schedule, the schedule. The model file's `##` notes are not read (since 0.26.0, [freshness v1](freshness.md#22-where-a-window-comes-from)). Measures stored in one rollup (one grain and placement) share one table, so they share one freshness: a measure that says nothing takes the others', and two that disagree fail the load (`rollup-invalid`; windows compare as durations, so `24h` and `1d` agree). `freshness.max` is the rollup's own declaration's, else, over a stored base, that table's, never the package's. A key in the group other than `window`, `max` and `fallback` fails the load with `rollup-unknown-key`, and a window or max that is not a whole number and a unit (`s`, `m`, `h`, `d`, `w`), a max shorter than the window the rollup itself writes (one shorter than a window it takes from the package default fails as `freshness-max-below-window`), or a fallback other than `live` or `refuse` (the retired `fail` and `stale_ok` included), with `rollup-invalid`.
 
 ## What it costs

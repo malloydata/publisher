@@ -168,6 +168,20 @@ export function sourceIDsReached(
    return reached;
 }
 
+/** Every compiled source `root` reaches, by the walk of {@link sourceIDsReached}. */
+export function sourcesReached(
+   root: unknown,
+   contents: Readonly<Record<string, unknown>> | undefined,
+): unknown[] {
+   const reached: unknown[] = [];
+   walkStructs(root, contents, (struct) => {
+      if (Array.isArray(struct.fields) && isObj(struct.location)) {
+         reached.push(struct);
+      }
+   });
+   return reached;
+}
+
 /** Visit every object `root` reaches, and each source a `structRef` in it names. */
 function walkStructs(
    root: unknown,

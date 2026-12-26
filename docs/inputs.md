@@ -893,7 +893,16 @@ when the broken binding is upstream, the input a build reads:
     rollup, view or query alike), as a window or max it carries is. A table
     several sources share takes the strictest fallback: one that declares `refuse` refuses for all
     of them. A `refuse` rollup, persisted view or named query refuses
-    the queries it covers the same way;
+    the queries it covers the same way, also when its table has no address: it reads a `virtual()`
+    source, or the columns of a table it reads, or the type of one it reads, could not be read when the
+    package loaded. A persisted view covers only a call on the source that declares it, and a named
+    query only a call by its name: the view called on an extension or a renaming of that source, and
+    a source built on the named query, never read the stored table and answer live. Every source that extends or joins a refused source is refused with it, at any depth, in its own file or
+    another, and so is an extension that a query writes or declares. A source whose own stored table
+    serves is answered from that table, and one that a query itself declares over it still answers
+    live meanwhile. A query that declares or extends a source in its own text is refused by the names
+    that this text holds, so also when one is only the name of a field, or of a source it does not
+    read;
   - an **extract or ingest** source, whose data lives only in its copy, has no warehouse to fall
     back to, and is refused: `409 SOURCE_REFUSED` with `load-table-expired` or the finding;
   - a **dbt-provided** source (a `#(pipeline) dbt=` injection point) is refused the same way, in

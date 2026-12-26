@@ -35,6 +35,7 @@ import type {
 } from "./contract";
 import type { InputKind } from "../model/ir/column_reads";
 // The leaf modules, not the barrel: the barrel imports this module's callers.
+import type { UnplannedReason } from "../materialization/domain/binding";
 import { releaseSpelling } from "../materialization/domain/native_synonyms";
 import { nativeRelation } from "./native_relation";
 import { currentRelease, releaseText } from "./release";
@@ -1237,6 +1238,18 @@ export function tableExpiredFinding(
          at,
       ),
    );
+}
+
+/**
+ * Why a table that must not be answered live has none, where the build plan holds
+ * no table for it: waiting repairs neither, so it says what does.
+ */
+export function unplannedTableWhy(reason: UnplannedReason): string {
+   const never =
+      "It never answers live (its freshness.fallback is refuse), and no build is planned for it: ";
+   return reason === "upstream_unread"
+      ? `${never}the columns of a table it reads could not be read from the database's catalog. This does not clear by itself. Once the database answers, reload the package, which reads them again, and then build it.`
+      : `${never}its table has no address. This does not clear by itself. The package's not-built warning says what to change.`;
 }
 
 /**

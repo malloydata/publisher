@@ -71,6 +71,7 @@ import {
    type RefusedCode,
    type ResolverFacts,
 } from "./resolver";
+import type { RefusedReason } from "./types";
 import type { components } from "../../../api";
 
 /** What a stored table holds, from the plan: never read off a name. */
@@ -312,7 +313,15 @@ export interface RefusingTable {
     * or entry for it (`load-table-withdrawn`).
     */
    readonly withdrawn?: boolean;
+   /** Why the plan holds no table for it: no build makes one until a later plan does. */
+   readonly unplanned?: UnplannedReason;
 }
+
+/** Why a source that must not be answered live has no address (`heldRefused`). */
+export type UnplannedReason = Extract<
+   RefusedReason,
+   "address_unresolved" | "upstream_unread"
+>;
 
 /** How a package's tables came to be, as the summary names it. */
 type MaterializationMode = components["schemas"]["MaterializationMode"];
@@ -469,6 +478,14 @@ export function extractEntriesOf(
    return out;
 }
 
+/**
+ * The handle a refused `refuse` source with no address is held under: no
+ * stored address takes this form (an address is a hex digest).
+ */
+export function unaddressedHandle(sourceID: string): string {
+   return `unaddressed:${sourceID}`;
+}
+
 /** The refusing table at `address` ({@link HandleEntry}), if it is one. */
 export function refusingAt(
    snapshot: Snapshot,
@@ -527,6 +544,12 @@ type Resolution =
    | { state: "live" }
    /** No table serves, and its fallback refuses live. */
    | { state: "refused"; code: RefusedCode };
+
+/** How a query is refused that a table which does not serve it had to answer. */
+interface TableRefusal extends Pick<RefusingTable, "unplanned"> {
+   sourceName?: string;
+   code: RefusedCode;
+}
 
 /** A stored handle the pin refuses, with the sources it stores. */
 interface RefusedHandle extends RefusingTable {
@@ -602,9 +625,7 @@ export interface PinnedStore {
     * The refusal a query reaching the table at `address` takes when that
     * table does not serve it ({@link refusalAt}).
     */
-   refusalAt(
-      address: string,
-   ): { sourceName?: string; code: RefusedCode } | undefined;
+   refusalAt(address: string): TableRefusal | undefined;
    /** The relation map ({@link RelationMap}). */
    readonly relations: RelationMap;
    /** The compiler keys in conflict ({@link KeyConflict}), by key. */
@@ -887,7 +908,7 @@ function pinStore(
 function refusalAt(
    snapshot: Snapshot,
    address: string,
-): { sourceName?: string; code: RefusedCode } | undefined {
+): TableRefusal | undefined {
    const entry = snapshot.entries[address];
    const binding = snapshot.bindings.find((b) => b.virtualHandle === address);
    const planned = refusingAt(snapshot, address);
@@ -899,6 +920,7 @@ function refusalAt(
       code: planned
          ? refusedCode(planned, entry !== undefined || binding !== undefined)
          : "load-table-expired",
+      ...(planned?.unplanned ? { unplanned: planned.unplanned } : {}),
    };
 }
 
