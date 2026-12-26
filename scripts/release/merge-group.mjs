@@ -17,7 +17,7 @@
 //    stops it. It prints the last commit, to check out in a scratch worktree,
 //    and the checks the group needs.
 // 2. --run, in that worktree, runs those checks once and prints the group's
-//    marker (markers.mjs, formatGroupMarker): the tip, the PRs and their heads
+//    marker (markers.mjs, formatGroupMarkers): the tip, the PRs and their heads
 //    in order, the tree and the results. It is posted on the group's last PR.
 //    When more than one PR of the group changes a security path, the same or
 //    not, each security review saw its own part: a security-review marker
@@ -39,7 +39,7 @@
 import { spawnSync } from "node:child_process";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import { formatGroupMarker, formatMarker, newestGroupMarker, newestMarker } from "./markers.mjs";
+import { formatGroupMarker, formatGroupMarkers, formatMarker, newestGroupMarker, newestMarker } from "./markers.mjs";
 import {
   checksDiff,
   decide,
@@ -62,6 +62,7 @@ import {
   filesFromGit,
   gitRepo,
   missingBuild,
+  NEXT_PART,
   noTestLine,
   runChecks,
 } from "./review-tier.mjs";
@@ -412,7 +413,7 @@ async function main(argv) {
     const marker = runGroup({ branch, base, steps });
     const skipped = noTestLine(Object.entries(marker.results).map(([check, result]) => ({ check, result })));
     if (skipped) console.log(`${skipped}\n`);
-    console.log(formatGroupMarker(marker));
+    console.log(formatGroupMarkers(marker).join(NEXT_PART));
     return marker.verdict === "pass" ? 0 : 1;
   }
   console.log(`${branch} at ${base}`);

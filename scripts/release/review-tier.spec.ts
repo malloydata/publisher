@@ -22,6 +22,7 @@ import {
   missingBuild,
   noTestLine,
   parseRange,
+  NEXT_PART,
   resultBlock,
   runChecks,
   sizeWarning,
@@ -419,6 +420,12 @@ describe("a spec file that ran no test", () => {
     const block = (check: string) => resultBlock({ sha: "abc", tier: "low", results: [{ check, result: "skipped" }] });
     expect(block(SPEC)).toBe(`<!-- review: pass @abc tier: low checks: ${SPEC}=skipped -->`);
     expect(block("drift")).toContain("review: fail");
+  });
+  it("prints a block too long for one comment in parts", () => {
+    const results = Array.from({ length: 1500 }, (_, i) => ({ check: `spec:packages/server/src/service/module_${i}.spec.ts`, result: "pass" }));
+    const parts = resultBlock({ sha: "abc", tier: "high", results }).split(NEXT_PART);
+    expect(parts.length).toBe(2);
+    parts.forEach((p, i) => expect(p).toStartWith(`<!-- review: pass @abc tier: high part: ${i + 1}/2 checks: spec:`));
   });
   it("cannot be claimed of a file that holds a test and has nothing that skips", () => {
     const repo = (files: Record<string, string>) => ({ exists: (f: string) => f in files, read: (f: string) => files[f] });

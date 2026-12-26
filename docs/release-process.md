@@ -350,6 +350,10 @@ release (section 3).
    `<!-- review: pass @<full head sha> tier: <tier> checks: drift=pass,typecheck=pass,lint=pass,spec:<path>=pass -->`.
    Only the maintainer's main session posts it, as it alone posts approvals; the reviewer puts the
    block in its report.
+   A block too long for one comment is printed in parts, `part: <i>/<n>` after the tier (after the tree in
+   a group's marker): each goes in a comment of its own, in order, and carries every other field (a `plan:`
+   or `design:` added by hand too). They count as one marker once all are there; until then, and when one
+   is missing, repeated, out of order or differs from the others in a field, the marker reads as a fail.
    Posting it also marks the PR ready (`gh pr ready <pr>`), in the same step, so a marked PR is
    never left as a draft.
    The merge check derives the list again at the pinned sha and refuses a marker whose checks differ
