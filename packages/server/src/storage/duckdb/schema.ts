@@ -13,6 +13,7 @@ import {
 } from "../migrations/runner";
 import { readCatalogShape } from "../catalog_shape";
 import { nameSecretFields, rebuildMissingSettings } from "../secrets";
+import { clearStaleAfterOlderRelease } from "../store_mark";
 import type { CatalogDriver } from "../catalog_driver";
 import { shapeDifferences, tableShape } from "./schema_shape";
 
@@ -29,7 +30,8 @@ export {
  * then refuse it unless it holds that schema. Then give every connection and
  * destination row the expand step (migration 0028) did not split its settings
  * and secret, which are the only path they are read by, and names the secret
- * fields of one a release before this one wrote.
+ * fields of one a release before this one wrote. Last, clear what a stay on
+ * 0.30.x made stale (store_mark.ts).
  *
  * With `force` (`--init`), every table but the retrieval caches is dropped
  * first, the migration ledger included, so the migrations rebuild the store.
@@ -54,6 +56,7 @@ export async function initializeSchema(
       );
    }
    await nameSecretFields(db);
+   await clearStaleAfterOlderRelease(db);
 }
 
 /**

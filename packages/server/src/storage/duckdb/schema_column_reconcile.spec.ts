@@ -449,7 +449,6 @@ describe("shapeDifferences and RETIRED_COLUMNS (#2851)", () => {
          "packages.metadata",
          "packages.manifest_path",
          "version_contracts.contracts_malloy",
-         "version_contracts.captured_at",
          "versions.git_commit_sha",
       ]) {
          expect(RETIRED_COLUMNS.has(key)).toBe(true);
@@ -460,7 +459,6 @@ describe("shapeDifferences and RETIRED_COLUMNS (#2851)", () => {
          col("packages", "metadata"),
          col("version_contracts", "contract"),
          col("version_contracts", "contracts_malloy"),
-         col("version_contracts", "captured_at"),
       ]);
       expect(
          shapeDifferences(
