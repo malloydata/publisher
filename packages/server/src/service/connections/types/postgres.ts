@@ -16,6 +16,7 @@ import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import { errorCodeOf } from "../../../error_code";
 import { logger } from "../../../logger";
 import { redactSecrets } from "../../../redaction";
+import { externalEnv } from "../../../settings/external";
 import { errMessage } from "../../../utils";
 import {
    escapeSQL,
@@ -317,7 +318,7 @@ async function federatePostgres(
             `DETACH DATABASE ${quoteIdentifier(alias, "duckdb")};`,
          );
          federated = false;
-         await attachInUtc(zone, config.name, () =>
+         await attachInUtc(zone, config.name, async () =>
             attach(withUtcSessions(attachString)),
          );
       }
@@ -389,16 +390,26 @@ async function attachInUtc(
    name: string,
    attach: () => Promise<string>,
 ): Promise<void> {
+   // libpq sends PGTZ as a setting of its own, which Postgres takes over the
+   // options and over the role's zone.
+   const remedy = externalEnv("PGTZ")
+      ? "Unset PGTZ in Publisher's environment, or set it to UTC"
+      : "Set it for the connection's role: ALTER ROLE <role> SET timezone = 'UTC'";
    const refusal = (why: string, cause?: unknown) =>
       new Error(
-         `The sessions of Postgres connection '${name}' are in the time zone ${zone || "(not reported)"}, and a build needs them in UTC, as the live query's are: ${why}. Set it for the connection's role: ALTER ROLE <role> SET timezone = 'UTC'`,
+         `The sessions of Postgres connection '${name}' are in the time zone ${zone || "(not reported)"}, and a build needs them in UTC, as the live query's are: ${why}. ${remedy}`,
          { cause },
       );
    let now: string;
    try {
       now = await attach();
    } catch (error) {
-      throw refusal(`opening them in UTC failed (${errMessage(error)})`, error);
+      // The options may hold what the environment's PGOPTIONS does.
+      const said = errMessage(error).replace(
+         /\boptions=('(?:\\.|[^'\\])*'|[^\s&"']*)/g,
+         "options=…",
+      );
+      throw refusal(`opening them in UTC failed (${said.trim()})`, error);
    }
    if (!isUtc(now)) {
       throw refusal(`asked for UTC, they are in ${now || "(not reported)"}`);

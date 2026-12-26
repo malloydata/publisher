@@ -634,7 +634,8 @@ measures are answered from the source's own table, when it has one, or live.
 ### Extracts from a Postgres that is not in UTC
 
 This comes with 0.30.1, and earlier releases have the fault. A live query on Postgres always runs in UTC, but the
-build of an extract ran in the time zone that the server, the database or the connection's role sets.
+build of an extract ran in the time zone that the server, the database or the connection's role sets. **If your
+Postgres is already in UTC, there is nothing to do.**
 
 **Who is affected.** Extracts from a Postgres connection where `SHOW timezone`, run in `psql` as the connection's
 user, answers something other than UTC or GMT. From 0.30.1, each build from such a connection also logs
@@ -643,6 +644,8 @@ tables that `#(materialize)` and `#(rollup)` make in Postgres itself.
 
 **Which rows can be wrong.** Those of an extract that has one of these:
 
+- `now`, or a relative filter such as "last 7 days", on a column of any date or time type;
+- a day, month, quarter or year of a `date` column;
 - a day, week, month, quarter, year, date or hour of a `timestamp`, in a query with a `timezone:` other than UTC, and a
   filter on such a `timestamp`;
 - a filter that compares a `timestamptz` with a date or a time, with no `timezone:` or with UTC;
@@ -652,14 +655,22 @@ tables that `#(materialize)` and `#(rollup)` make in Postgres itself.
 A row can fall in another day, so counts per day differ, or be missing. Nothing reports it.
 
 **What to do.** After the upgrade, rebuild once in full:
-`malloy-pub materialize --environment <env> --package <package> --force-refresh --reseed`. An incremental refresh alone
-keeps the old rows. A host that orders the builds itself orders a `full` generation of each such extract.
+`malloy-pub materialize --environment <env> --package <package> --force-refresh --reseed`. Without `--reseed`,
+an incremental extract keeps the old rows and adds right ones to them. A host that orders the builds itself orders a `full` generation of each such extract.
 
 **Before you upgrade,** `ALTER ROLE <role> SET timezone = 'UTC'` for the connection's role has the same effect on
-builds. It also changes that role's other sessions. Then rebuild in the same way.
+builds. It also changes that role's other sessions. `PGTZ=UTC` in Publisher's environment has the effect too, for every
+Postgres connection. Then rebuild in the same way.
 
-**If a build fails and names a time zone,** its sessions could not be opened in UTC. A connection pooler that refuses
-the `options` startup parameter can cause this. Set the zone with the same `ALTER ROLE`, and build again.
+**If a build fails and names a time zone,** its sessions could not be opened in UTC, and the copy built before stays.
+The error says why:
+
+- A connection pooler can refuse the `options` startup parameter. Set the zone with the same `ALTER ROLE`.
+- `PGTZ` in Publisher's environment names another zone, which Postgres takes over every other setting. Unset it, or set
+  it to `UTC`.
+- The connection names a libpq service file, whose own `options` would be lost. Set the zone with the same `ALTER ROLE`.
+
+Then build again.
 
 ### Rolling back
 

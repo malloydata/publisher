@@ -22,6 +22,7 @@ export type ExternalVariable =
    | "PGSSLKEY"
    | "PGSERVICE"
    | "PGOPTIONS"
+   | "PGTZ"
    | "PGHOSTADDR"
    | "PGCHANNELBINDING"
    | "PGREQUIREAUTH"

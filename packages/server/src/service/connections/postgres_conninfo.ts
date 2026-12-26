@@ -420,14 +420,36 @@ function withLibpqOptions(
  * `conninfo` whose sessions start in UTC, whatever zone the server, the
  * database or the role sets: Postgres takes a session's `options` over all
  * three, and the last of one setting. Its other options stay, those of
- * `PGOPTIONS` too, which libpq reads only where the string has none.
+ * `PGOPTIONS` too, which libpq reads only where the string has none. Throws
+ * where a libpq service may set options, which the string's would hide.
  */
 export function withUtcSessions(conninfo: string): string {
-   return withLibpqOptions(conninfo, (existing) =>
-      [existing ?? externalEnv("PGOPTIONS"), "-c TimeZone=UTC"]
-         .filter(Boolean)
-         .join(" "),
-   );
+   return withLibpqOptions(conninfo, (existing) => {
+      const inherited = existing ?? externalEnv("PGOPTIONS");
+      if (inherited === undefined && namesLibpqService(conninfo)) {
+         throw new Error(
+            "the connection names a libpq service, whose own options would be lost",
+         );
+      }
+      return [inherited, "-c TimeZone=UTC"].filter(Boolean).join(" ");
+   });
+}
+
+/** Whether libpq reads a service file for `conninfo`. */
+function namesLibpqService(conninfo: string): boolean {
+   if (externalEnv("PGSERVICE")) return true;
+   if (!isUriConnectionString(conninfo)) {
+      return conninfoPairs(conninfo).some((pair) => pair.key === "service");
+   }
+   let named = false;
+   mapUriQuery(conninfo, (params) => {
+      named = params.some(
+         (param) =>
+            decodeUriComponentOrRaw(param.split("=", 1)[0]) === "service",
+      );
+      return params;
+   });
+   return named;
 }
 
 /** A raw connectionString with no `application_name`, in either libpq form. */

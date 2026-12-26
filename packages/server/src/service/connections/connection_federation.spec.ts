@@ -50,18 +50,25 @@ function stubbedConnection(zones = ["UTC"]): {
 }
 
 /** Runs `fn` with NODE_EXTRA_CA_CERTS set to `value` (unset when undefined). */
-async function withCaBundle(
+const withCaBundle = (
+   value: string | undefined,
+   fn: () => void | Promise<void>,
+) => withEnv("NODE_EXTRA_CA_CERTS", value, fn);
+
+/** Runs `fn` with the variable `name` set to `value` (unset when undefined). */
+async function withEnv(
+   name: string,
    value: string | undefined,
    fn: () => void | Promise<void>,
 ): Promise<void> {
-   const prev = process.env.NODE_EXTRA_CA_CERTS;
-   if (value === undefined) delete process.env.NODE_EXTRA_CA_CERTS;
-   else process.env.NODE_EXTRA_CA_CERTS = value;
+   const prev = process.env[name];
+   if (value === undefined) delete process.env[name];
+   else process.env[name] = value;
    try {
       await fn();
    } finally {
-      if (prev === undefined) delete process.env.NODE_EXTRA_CA_CERTS;
-      else process.env.NODE_EXTRA_CA_CERTS = prev;
+      if (prev === undefined) delete process.env[name];
+      else process.env[name] = prev;
    }
 }
 
@@ -375,7 +382,9 @@ describe("federateSourceForPassthrough", () => {
       const run = refused.conn.runSQL.bind(refused.conn);
       refused.conn.runSQL = (async (q: string) => {
          if (q.startsWith("ATTACH") && q.includes("TimeZone")) {
-            throw new Error("unsupported startup parameter: options");
+            throw new Error(
+               `Unable to connect to Postgres at "host=h options='-c a.b=it\\'s -c TimeZone=UTC'": unsupported startup parameter: options`,
+            );
          }
          return run(q);
       }) as typeof run;
@@ -392,13 +401,14 @@ describe("federateSourceForPassthrough", () => {
          ).catch((e: unknown) => e)) as Error;
          expect(error.message).toContain("'src_pg'");
          expect(error.message).toContain(why);
+         expect(error.message).not.toContain("a.b=");
          expect(error.message).toContain(
             "ALTER ROLE <role> SET timezone = 'UTC'",
          );
       }
    });
 
-   it("adds UTC to a connection string's own options, last", () => {
+   it("adds UTC to a connection string's own options, last", async () => {
       expect(withUtcSessions("host=h")).toBe(
          "host=h options='-c TimeZone=UTC'",
       );
@@ -410,16 +420,39 @@ describe("federateSourceForPassthrough", () => {
       ).toBe(
          `postgres://h/d?options=${encodeURIComponent("-c timezone=Japan -c TimeZone=UTC")}`,
       );
-      const before = process.env.PGOPTIONS;
-      process.env.PGOPTIONS = "-c a.b=c";
-      try {
+      await withEnv("PGOPTIONS", "-c a.b=c", () =>
          expect(withUtcSessions("host=h")).toBe(
             "host=h options='-c a.b=c -c TimeZone=UTC'",
-         );
-      } finally {
-         if (before === undefined) delete process.env.PGOPTIONS;
-         else process.env.PGOPTIONS = before;
-      }
+         ),
+      );
+   });
+
+   it("adds no options that would hide a libpq service's own", async () => {
+      const lost = "a libpq service, whose own options would be lost";
+      expect(() => withUtcSessions("service=s")).toThrow(lost);
+      expect(() => withUtcSessions("postgres://h/d?service=s")).toThrow(lost);
+      await withEnv("PGSERVICE", "s", () =>
+         expect(() => withUtcSessions("host=h")).toThrow(lost),
+      );
+      expect(withUtcSessions("service=s options='-c a.b=c'")).toBe(
+         "service=s options='-c a.b=c -c TimeZone=UTC'",
+      );
+   });
+
+   it("postgres: names PGTZ where it holds the sessions in another zone", async () => {
+      const { conn } = stubbedConnection(["Asia/Tokyo", "Asia/Tokyo"]);
+      await withEnv("PGTZ", "Asia/Tokyo", async () => {
+         const error = (await federateSourceForPassthrough(conn, "postgres", {
+            name: "src_pg",
+            postgresConnection: {
+               host: "h",
+               port: 5432,
+               databaseName: "d",
+            } as components["schemas"]["PostgresConnection"],
+         }).catch((e: unknown) => e)) as Error;
+         expect(error.message).toContain("Unset PGTZ");
+         expect(error.message).not.toContain("ALTER ROLE");
+      });
    });
 
    it("postgres: no federated alias equals a destination or connection name", async () => {

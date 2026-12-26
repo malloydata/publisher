@@ -45,9 +45,23 @@ function queries(): string[] {
       }
       found.push(`{ group_by: id, v is ${column}::string }`);
    }
-   return [...found, "{ where: ts = tz; group_by: id }"].map(
-      (body) => `run: pg.table('public.t') -> ${body}`,
+   for (const unit of ["day", "week", "month", "quarter", "year"]) {
+      found.push(`{ group_by: id, v is dt.${unit} }`);
+   }
+   // The last rows are a minute old, a minute ahead, and in the hour before.
+   for (const column of ["ts", "tz"]) {
+      found.push(
+         `{ where: ${column} > now - 1 hour; group_by: id }`,
+         `{ where: ${column} > now; group_by: id }`,
+         `{ where: ${column} ~ f'last 2 hours'; group_by: id }`,
+      );
+   }
+   found.push(
+      "{ where: dt >= now::date; group_by: id }",
+      "{ group_by: id, v is now.day }",
+      "{ where: ts = tz; group_by: id }",
    );
+   return found.map((body) => `run: pg.table('public.t') -> ${body}`);
 }
 
 /** An author's own SQL, whose casts read the session's zone. */
@@ -87,8 +101,9 @@ describe.skipIf(!PG_URL)("a build's read of a Postgres not in UTC", () => {
       const seed = new Client({ connectionString: urlOf() });
       await seed.connect();
       await seed.query(
-         `CREATE TABLE public.t AS SELECT id, at::timestamp AS ts, (at || '+00')::timestamptz AS tz
-          FROM (VALUES (1, '2026-01-01 00:00:00'), (2, '2026-01-01 22:30:00'), (3, '2026-01-31 23:30:00'), (4, '2026-07-01 03:15:00')) v(id, at)`,
+         `CREATE TABLE public.t AS SELECT id, at AS ts, at AT TIME ZONE 'UTC' AS tz, at::date AS dt
+          FROM (VALUES (1, timestamp '2026-01-01 00:00:00'), (2, '2026-01-01 22:30:00'), (3, '2026-01-31 23:30:00'), (4, '2026-07-01 03:15:00'),
+             (5, now() AT TIME ZONE 'UTC' - interval '1 minute'), (6, now() AT TIME ZONE 'UTC' + interval '1 minute'), (7, now() AT TIME ZONE 'UTC' - interval '1 hour')) v(id, at)`,
       );
       await seed.query(`GRANT SELECT ON public.t TO ${role}`);
       await seed.end();
