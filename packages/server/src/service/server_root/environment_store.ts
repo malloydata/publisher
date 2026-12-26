@@ -123,6 +123,10 @@ import {
    type EnvironmentUpdate,
 } from "../environment/environment";
 import {
+   type PackageListEntry,
+   packageListEntryOf,
+} from "../environment/package_list";
+import {
    builtinDirectoryOwner,
    builtinNameTakenWarning,
    isBuiltinEnvironment,
@@ -3951,11 +3955,24 @@ export class EnvironmentStore
                environment.connections || [],
                environment.storageDestinations || [],
                (change) => this.refuseStoredChange(environmentName, change),
+               await this.storedPackages(environmentName),
                // The write stores a readme only for an environment created with no packages.
-               packages ? "" : environment.readme || "",
+               packages ? undefined : environment.readme,
             ),
          );
       });
+   }
+
+   /** The packages the catalog holds for an environment that is not loaded, as its list answers them: none for a new name. */
+   private async storedPackages(
+      environmentName: string,
+   ): Promise<PackageListEntry[]> {
+      const repository = this.storageManager.getRepository();
+      const row = await repository.getEnvironmentByName(environmentName);
+      if (!row) return [];
+      return (await repository.listPackageEntries(row.id)).map((record) =>
+         packageListEntryOf(environmentName, record, false),
+      );
    }
 
    /** The packages a create installs, checked: the body's, or its name's in the config; undefined when it installs none and writes the readme instead. */

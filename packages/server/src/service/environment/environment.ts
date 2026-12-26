@@ -590,6 +590,19 @@ interface CheckedUpdate {
    assembled?: ReturnType<typeof assembleOverDestinations>;
 }
 
+/** The environment folder's README, or "" when it has none that reads. */
+async function readReadme(environmentPath: string): Promise<string> {
+   try {
+      return (
+         await fs.promises.readFile(
+            safeJoinUnderRoot(environmentPath, README_NAME),
+         )
+      ).toString();
+   } catch {
+      return "";
+   }
+}
+
 /** Refuse a readme that is not text, which the file write would fail on as a 500. */
 export function refuseReadme(readme: unknown): void {
    if (readme !== undefined && typeof readme !== "string") {
@@ -1929,13 +1942,14 @@ export class Environment {
       return { destinations, assembled };
    }
 
-   /** What {@link create} would leave, in its public view, after every refusal it makes, `refuseChange` standing for the store's own: no packages, which a create installs apart. Builds and registers nothing. */
+   /** What {@link create} would leave, in its public view, after every refusal it makes, `refuseChange` standing for the store's own: `packages` are those already stored, since a create installs its own apart, and without a `readme` to write the folder keeps the one it has. Builds and registers nothing. */
    static async previewCreate(
       environmentName: string,
       environmentPath: string,
       connections: ApiConnection[],
       storageDestinations: ApiConnection[],
       refuseChange: (change: EnvironmentUpdate) => Promise<void>,
+      packages: PackageListEntry[],
       readme?: string,
    ): Promise<ApiEnvironment> {
       const checked = Environment.refuseCreate(
@@ -1952,11 +1966,11 @@ export class Environment {
             resource: environmentResource(environmentName),
             name: environmentName,
             location: environmentPath,
-            ...(readme !== undefined ? { readme } : {}),
+            readme: readme || (await readReadme(environmentPath)),
          },
          checked.assembled.apiConnections,
          checked.destinations,
-         [],
+         packages,
       );
    }
 
@@ -2039,16 +2053,7 @@ export class Environment {
    }
 
    public async reloadEnvironmentMetadata(): Promise<ApiEnvironment> {
-      let readme = "";
-      try {
-         readme = (
-            await fs.promises.readFile(
-               safeJoinUnderRoot(this.environmentPath, README_NAME),
-            )
-         ).toString();
-      } catch {
-         // No readme.
-      }
+      const readme = await readReadme(this.environmentPath);
       this.metadata = {
          ...this.metadata,
          resource: environmentResource(this.environmentName),

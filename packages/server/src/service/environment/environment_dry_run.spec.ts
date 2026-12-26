@@ -236,7 +236,7 @@ describe("?dryRun=true on an environment write", () => {
       ).toBe(false);
    });
 
-   it("refuses what the write refuses, with the write's own status, and stores nothing", async () => {
+   it("refuses what the write refuses, with the write's own status, reason and message, and stores nothing", async () => {
       const current = await openStore();
       await add(current, [twilio()]);
       const app = routes(current);
@@ -284,16 +284,23 @@ describe("?dryRun=true on an environment write", () => {
             404,
          ],
       ];
-      for (const [method, target, body, status, message] of bodies) {
-         const res = await request(app)
-            [method === "POST" ? "post" : "patch"](`${target}?dryRun=true`)
+      const send = ([method, target, body]: (typeof bodies)[0], query = "") =>
+         request(app)
+            [method === "POST" ? "post" : "patch"](`${target}${query}`)
             .send(body);
-         expect(res.status, `${method} ${target} ${JSON.stringify(body)}`).toBe(
-            status,
-         );
-         if (message) expect(res.body.message).toMatch(message);
-      }
+      const dry = [];
+      for (const sent of bodies) dry.push(await send(sent, "?dryRun=true"));
       expect(wrote(spies)).toEqual([]);
+      for (const [i, sent] of bodies.entries()) {
+         const [method, target, body, status, message] = sent;
+         const real = await send(sent);
+         const label = `${method} ${target} ${JSON.stringify(body)}`;
+         expect(real.status, label).toBe(status);
+         expect(dry[i].status, label).toBe(real.status);
+         expect(dry[i].body.reason, label).toBe(real.body.reason);
+         expect(dry[i].body.message, label).toBe(real.body.message);
+         if (message) expect(real.body.message, label).toMatch(message);
+      }
       expect(await syncNames(current)).toEqual(["twilio"]);
    });
 
@@ -521,6 +528,35 @@ describe("?dryRun=true on an environment write", () => {
             expect(dry[i].body.reason, label).toBe(real.body.reason);
             expect(dry[i].body.message, label).toBe(real.body.message);
          }
+      });
+
+      it("refuses a create whose connection lists the schema a destination of the body builds into, past the route's own check", async () => {
+         const current = await openStore();
+         const spies = spyOnWrites(current);
+         const body = {
+            name: "fresh_env",
+            connections: [
+               ducklake(
+                  "models",
+                  { managed: true },
+                  { readableSchemas: ["materialized"] },
+               ),
+            ],
+            storageDestinations: [
+               ducklake("lake_dest", {}, { destinationSchema: "materialized" }),
+            ],
+         } as never;
+         const refusalOf = (sent: Promise<unknown>) =>
+            sent.then(
+               () => undefined,
+               (error: Error) => error,
+            );
+         // The store's own: the /environments route refuses this body before either, and /projects does not.
+         const dry = await refusalOf(current.dryRunAddEnvironment(body));
+         expect(wrote(spies)).toEqual([]);
+         const real = await refusalOf(current.addEnvironment(body));
+         expect(dry?.message).toMatch(/materialized/);
+         expect(dry).toEqual(real);
       });
 
       it("answers the store's own refusal: a stored secret no key opens that the body leaves out, or a sealed value it sends", async () => {
@@ -763,6 +799,39 @@ describe("?dryRun=true on an environment write", () => {
          ]) {
             expect(dry.body[field], field).toEqual(after[field]);
          }
+      });
+
+      it("answers the README and the stored packages a create over an environment that failed to load keeps", async () => {
+         const current = await openStore();
+         await current.addEnvironment({
+            name: ENV,
+            readme: "kept readme",
+            connections: [lake()],
+         } as never);
+         const repository = current.storageManager.getRepository();
+         const row = await repository.getEnvironmentByName(ENV);
+         await repository.ensurePackage(row!.id, "shop");
+         const internals = current as unknown as {
+            environments: Map<string, Environment>;
+            failedEnvironments: Map<string, string>;
+         };
+         await internals.environments.get(ENV)!.closeAllConnections();
+         internals.environments.delete(ENV);
+         internals.failedEnvironments.set(ENV, "failed to load");
+         const app = routes(current);
+         const body = { name: ENV, connections: [lake()] };
+         const dry = await request(app)
+            .post("/api/v0/environments?dryRun=true")
+            .send(body);
+         expect(internals.environments.has(ENV)).toBe(false);
+         const real = await request(app)
+            .post("/api/v0/environments")
+            .send(body);
+         expect([dry.status, real.status]).toEqual([200, 200]);
+         expect(real.body.readme).toBe("kept readme");
+         expect(dry.body.readme).toBe(real.body.readme);
+         expect(real.body.packages.map((p: Entry) => p.name)).toEqual(["shop"]);
+         expect(dry.body.packages).toEqual(real.body.packages);
       });
 
       it("reads the config's packages for the name, as the write does", async () => {
