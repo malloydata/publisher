@@ -38,11 +38,8 @@ function preparedQuery(query: unknown, modelDef: unknown) {
 
 const CONDITION = { code: "org_id in $GROUPS" } as const;
 const GATE = { condition: CONDITION } as const;
-const withGate = {
-   type: "table",
-   name: "t",
-   filterList: [{ code: CONDITION.code }],
-};
+// The compile keeps the condition object it was given, so the struct holds it.
+const withGate = { type: "table", name: "t", filterList: [CONDITION] };
 const withoutGate = { type: "table", name: "t", filterList: [] };
 
 describe("assertGateLanded mirrors the compiler's run-target precedence", () => {
@@ -58,6 +55,17 @@ describe("assertGateLanded mirrors the compiler's run-target precedence", () => 
       await expect(prover.assertGateLanded(recompiled, [GATE])).rejects.toThrow(
          /did not land/,
       );
+   });
+
+   it("DENIES a filter with the gate's text that is not the gate's own condition", async () => {
+      const prover = proverWithModelDef({ contents: {} });
+      const sameText = { ...withGate, filterList: [{ ...CONDITION }] };
+      await expect(
+         prover.assertGateLanded(
+            preparedQuery({ structRef: sameText }, { contents: {} }),
+            [GATE],
+         ),
+      ).rejects.toThrow(/did not land/);
    });
 
    it("ADMITS when the resolved composite carries the gate and structRef does not", async () => {

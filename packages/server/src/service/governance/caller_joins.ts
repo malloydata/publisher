@@ -19,6 +19,7 @@
  */
 
 import { parseSourceID } from "../core/source_identity";
+import { containsAuthorizeAnnotationTag } from "./authorize";
 import { isSourceDef, type ModelDef } from "@malloydata/malloy";
 import {
    preparedQueryView,
@@ -28,6 +29,7 @@ import {
    buildDerivationBaseMap,
    buildIsEdgeMap,
    buildJoinBaseMap,
+   UNREADABLE_BASE,
 } from "../core/query_text";
 
 /**
@@ -109,6 +111,12 @@ interface IrLocation {
    range?: { start?: { line?: number } };
 }
 
+interface IrAnnotations {
+   notes?: { text: string }[];
+   blockNotes?: { text: string }[];
+   inherits?: IrAnnotations;
+}
+
 /** The duck type of the IR this module reads; Malloy exports no such type. */
 export interface IrStruct {
    type?: string;
@@ -116,6 +124,9 @@ export interface IrStruct {
    as?: string;
    join?: string;
    sourceID?: string;
+   /** On an inline `X extend { … }` of a query source: `X`'s sourceID. */
+   extends?: string;
+   annotations?: IrAnnotations;
    location?: IrLocation;
    fields?: IrStruct[];
    pipeline?: IrSegment[];
@@ -507,7 +518,8 @@ export function derivationTerminals(
  * query-source join the caller wrote also resolves its base, while one the
  * model declares is anchored as itself (its gate entry already carries the
  * base's); a composite join resolves its own id AND every member. An inline
- * `extend` of a model source anchors on the source it extends. Only a join
+ * `extend` has no id of its own: it anchors on the source it extends, through
+ * the caller's own aliases, and on the source whose gate note it carries. Only a join
  * that names nothing resolvable falls back to text: every base any
  * `ALIAS is BASE` spelling gives it must then prove out.
  */
@@ -659,11 +671,100 @@ export function resolveCallerJoin(
       );
    };
 
+   // Record the model sources the caller-declared source with this `sourceID`
+   // is written over. By name alone, not as a `CallerSource`: the join is not
+   // that source, and gating it from that struct over-denies. "none" when no
+   // caller source has the id; false, failing closed, when a chain does not
+   // prove out.
+   const addCallerExtended = (
+      sourceID: string,
+      forBoundary: boolean,
+   ): "added" | "none" | false => {
+      let found: "added" | "none" = "none";
+      for (const [key, value] of Object.entries(compiledModelDef.contents)) {
+         if (!isSourceDef(value)) continue;
+         const entry = value as unknown as IrStruct;
+         if (entry.sourceID !== sourceID || !isCaller(entry.location)) continue;
+         const chain = chainOf(key);
+         if (!chain.proven) return fail(chain.at);
+         for (const name of chain.terminals) add(name, forBoundary);
+         found = "added";
+      }
+      return found;
+   };
+
+   // Record the model source whose gate `struct` carries. Malloy keeps a
+   // source's notes on an inline `extend` of it, by reference, when it keeps
+   // no other link, as for a composite. A gate no source here owns fails,
+   // unless `gatedAbove`: the request cannot name its source, so it is inside
+   // a model source that the caller's source above, gated from its whole
+   // compiled struct, is written over.
+   const addGateNoteOwner = (
+      struct: IrStruct,
+      forBoundary: boolean,
+      gatedAbove: boolean,
+   ): boolean => {
+      const gateNotes = nearestGateNotes(struct.annotations);
+      if (gateNotes.length === 0) return true;
+      for (const [key, value] of Object.entries(compiledModelDef.contents)) {
+         if (!isSourceDef(value)) continue;
+         const entry = value as unknown as IrStruct;
+         if (isCaller(entry.location)) continue;
+         const owned = nearestGateNotes(entry.annotations);
+         if (sameNotes(owned, gateNotes)) {
+            return !!byContentsKey(key, forBoundary);
+         }
+      }
+      return gatedAbove || fail(callerJoin.alias);
+   };
+
+   // Record every source the text leads to from the join's name; each must
+   // prove out. A join may be renamed, and renamed to or from the name of a
+   // source, so every `NAME is BASE` step is followed whether or not NAME is a
+   // source as well: the join's own base is then always among those reached,
+   // and a step that is not the join's only adds a source to prove.
+   const addTextBases = (forBoundary: boolean): boolean => {
+      const join = callerJoin.join;
+      const basesOf = (name: string) => [
+         ...(text.joins().get(name) ?? []),
+         ...(text.isEdges().get(name) ?? []),
+      ];
+      const gateNotes = nearestGateNotes(join.annotations);
+      let noteOwned = gateNotes.length === 0;
+      let proven = false;
+      // A `Set` iterates what is added while it runs.
+      const reached = new Set(basesOf(callerJoin.alias));
+      for (const base of reached) {
+         if (base === UNREADABLE_BASE) return fail(callerJoin.alias);
+         const next = basesOf(base);
+         for (const name of next) reached.add(name);
+         const entry = contentsStruct(compiledModelDef, base);
+         if (!entry && join.type === "composite") {
+            // `j is compose(a, b)`: its members are walked from the struct.
+            // Any other name no source has is a field that shares the alias
+            // (`j is j.units`): only a source can be a composite's base.
+            if (base.toLowerCase() === "compose") proven = true;
+            continue;
+         }
+         // A join's name, already followed.
+         if (!entry && next.length > 0) continue;
+         if (!byContentsKey(base, forBoundary)) return false;
+         proven = true;
+         noteOwned ||= sameNotes(
+            nearestGateNotes(entry?.annotations),
+            gateNotes,
+         );
+      }
+      // The join carries a gate no source the text leads to has: misread.
+      return (proven && noteOwned) || fail(callerJoin.alias);
+   };
+
    const resolveStruct = (
       struct: IrStruct,
       isJoinItself: boolean,
       forBoundary: boolean,
       depth: number,
+      gatedAbove = false,
    ): boolean => {
       if (depth > RESOLVE_MAX_DEPTH) return fail(callerJoin.alias);
       let anchored = false;
@@ -673,21 +774,51 @@ export function resolveCallerJoin(
          if (!anchor) return false;
          anchored = true;
          declaredByModel = anchor === "model";
+         if (anchor === "caller") gatedAbove = true;
       } else {
          // An inline `X extend { … }` has no sourceID (Malloy strips it from
          // a modified source). When `X` was a query source or `sql_select`,
          // Malloy records what it extends; if the model declares that source,
          // the caller is entering it with additions: anchor and gate it as
-         // that source (the additions are held by the graft). A caller-declared
-         // `X` or an extended table source falls to the `query_source` branch
-         // below; resolving it here would hand it to `decideCallerSource`,
-         // which over-denies this shape.
-         const extendsID = (struct as { extends?: string }).extends;
+         // that source (the additions are held by the graft). If the caller
+         // declared `X`, what `X` is written over is gated, beside the base
+         // walk below, which skips past it to the rows it reads.
+         const extendsID = struct.extends;
          if (extendsID && modelDeclaresSourceID(extendsID)) {
             const anchor = bySourceID(extendsID, forBoundary);
             if (!anchor) return false;
             anchored = true;
             declaredByModel = anchor === "model";
+         } else {
+            const extended = extendsID
+               ? addCallerExtended(extendsID, forBoundary)
+               : "none";
+            if (!extended) return false;
+            // A source the request extends is one it can name. Below the join,
+            // the author's own inline `extend` may be of a source the served
+            // file does not import.
+            if (extendsID && extended === "none" && isJoinItself) {
+               return fail(extendsID);
+            }
+            // With no other link, the gate note. Every other shape without an
+            // id fails closed below, or is anchored by the text of the join.
+            if (
+               extended === "none" &&
+               (struct.type === "composite" ||
+                  struct.type === "query_source") &&
+               !addGateNoteOwner(struct, forBoundary, gatedAbove)
+            ) {
+               return false;
+            }
+            // A note on the join replaces the ones it inherits, and a
+            // composite keeps no other link, so the join's text is read too.
+            if (
+               struct.type === "composite" &&
+               isJoinItself &&
+               !addTextBases(forBoundary)
+            ) {
+               return false;
+            }
          }
       }
       if (struct.type === "composite") {
@@ -700,7 +831,15 @@ export function resolveCallerJoin(
          // declared name of its own to be curated under.
          const membersForBoundary = forBoundary && !struct.sourceID;
          for (const member of members) {
-            if (!resolveStruct(member, false, membersForBoundary, depth + 1)) {
+            if (
+               !resolveStruct(
+                  member,
+                  false,
+                  membersForBoundary,
+                  depth + 1,
+                  gatedAbove,
+               )
+            ) {
                return false;
             }
          }
@@ -723,7 +862,9 @@ export function resolveCallerJoin(
             if (typeof ref === "string") {
                if (!byContentsKey(ref, forBoundary)) return false;
             } else if (ref && typeof ref === "object") {
-               if (!resolveStruct(ref, false, forBoundary, depth + 1))
+               if (
+                  !resolveStruct(ref, false, forBoundary, depth + 1, gatedAbove)
+               )
                   return false;
             } else {
                return fail(callerJoin.alias);
@@ -733,15 +874,7 @@ export function resolveCallerJoin(
       }
       if (anchored) return true;
       if (!isJoinItself) return fail(callerJoin.alias);
-      const bases = new Set([
-         ...(text.joins().get(callerJoin.alias) ?? []),
-         ...(text.isEdges().get(callerJoin.alias) ?? []),
-      ]);
-      if (bases.size === 0) return fail(callerJoin.alias);
-      for (const base of bases) {
-         if (!byContentsKey(base, forBoundary)) return false;
-      }
-      return true;
+      return addTextBases(forBoundary);
    };
 
    if (!resolveStruct(callerJoin.join, true, true, 0)) {
@@ -756,6 +889,25 @@ export function resolveCallerJoin(
       callerSources,
       boundaryUnprovenAt,
    };
+}
+
+/** The gate notes of the nearest level of `annotations` that has any. */
+function nearestGateNotes(
+   annotations: IrAnnotations | undefined,
+): { text: string }[] {
+   for (let level = annotations; level; level = level.inherits) {
+      const gates = [
+         ...(level.blockNotes ?? []),
+         ...(level.notes ?? []),
+      ].filter((note) => containsAuthorizeAnnotationTag([note.text]));
+      if (gates.length > 0) return gates;
+   }
+   return [];
+}
+
+/** The same note objects, which Malloy copies by reference onto an extension. */
+function sameNotes(a: { text: string }[], b: { text: string }[]): boolean {
+   return a.length === b.length && a.every((note) => b.includes(note));
 }
 
 interface RegionMaps {

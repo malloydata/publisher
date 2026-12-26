@@ -922,6 +922,11 @@ describe("service/core/query_text", () => {
             ["f''' ", 250_000],
             ["s = 'a\n", 150_000],
             ["`a\n", 400_000],
+            ['%"""\\\\', 180_000],
+            ['/*\\%"""{\r', 120_000],
+            ['/*/*\'\\\\"""', 110_000],
+            ['x\\%"""{', 150_000],
+            ["@2020-01-02 10:00[", 60_000],
          ] as const) {
             const text = (scale: number) => unit.repeat((count / 2) * scale);
             expect(text(2).length).toBeGreaterThan(1_000_000);
@@ -1397,5 +1402,76 @@ describe("malloyPaths", () => {
          ["or"],
          ["amount", "sum"],
       ]);
+   });
+});
+
+// Each row checked against Malloy's own lexer.
+describe("a name written straight after a literal", () => {
+   it.each([
+      "2.5",
+      ".5",
+      "1.5e3",
+      "1.5E-3",
+      "1e+5",
+      "@2020",
+      "@2020-01",
+      "@2020-Q1",
+      "@2020-01-02",
+      "@2020-01-05-WK",
+      "@2020-01-05-wk",
+      "@2020-01-02 10",
+      "@2020-01-02T10:00",
+      "@2020-01-02 10:00:01.5",
+      "@2020-01-02 10:00:01,5",
+      "@2020-01-02 10:00[America/New_York]",
+      "@2020-01-02 10:00[--]",
+      "@2020-01-02 10:00[/*]",
+      "@2020-01-02T10:00:01.5[#| 'a]",
+   ])("is read on its own after %s", (literal) => {
+      expect(buildIsEdgeMap(`on x < ${literal}j is g`).get("j")).toEqual(
+         new Set(["g"]),
+      );
+      expect(
+         buildJoinBaseMap(`join_one: h on x < ${literal}j is g`).get("j"),
+      ).toEqual(new Set(["g"]));
+   });
+
+   it("is one token after a bare digit run, as the lexer reads it", () => {
+      expect([...buildIsEdgeMap("on x < 5j is g").keys()]).toEqual(["5j"]);
+      expect([...buildIsEdgeMap("on x < 1e5j is g").keys()]).toEqual(["1e5j"]);
+   });
+
+   it("starts after a lowercase t, which is not a time separator", () => {
+      expect([...buildIsEdgeMap("@2020-01-02t10 is g").keys()]).toEqual([
+         "t10",
+      ]);
+   });
+});
+
+// Each row checked against Malloy's own lexer.
+describe("a name after text the lexer skips", () => {
+   const edges = (text: string) =>
+      Object.fromEntries(
+         [...buildIsEdgeMap(text)].map(([name, bases]) => [name, [...bases]]),
+      );
+
+   it.each([
+      ["a comment ending in a backslash", "j -- \\\nis g"],
+      ["a comment ending in a backslash and CRLF", "j // \\\r\nis g"],
+      ["a block comment", "j /* \\\n*/ is g"],
+      ["an annotation", "j # \\\nis g"],
+      ["a control character in a comment", "j -- \u0001\nis g"],
+      ["an escaped backslash ending a SQL block", '"""\\\\""" j is g """'],
+      ["an escaped backslash, then %", '"""\\\\%""" j is g'],
+      ["an escaped quote in a SQL block", '"""\\""""" j is g'],
+      ["an escaped %{ in a SQL block", '"""\\%{""" j is g'],
+      ["a lone \\r in a block annotation", "#|\na\r,|#\nj is g"],
+   ])("is read past %s", (_, text) => {
+      expect(edges(text)).toEqual({ j: ["g"] });
+   });
+
+   it("stays inside a block annotation whose closing line a lone \\r breaks", () => {
+      expect(edges("#|\na\r|#\nj is g")).toEqual({});
+      expect(edges("#|\n|# \ra\nj is g")).toEqual({});
    });
 });

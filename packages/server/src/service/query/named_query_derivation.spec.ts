@@ -14,10 +14,15 @@
  * root `index.malloy` is the surface and exports the queries, with or without
  * the sources behind them.
  */
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import type { GivenValue } from "@malloydata/malloy";
-import { NotQueryableError, QueryCompileError } from "../../errors";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
+import type { GivenValue, SourceDef } from "@malloydata/malloy";
+import {
+   AccessDeniedError,
+   NotQueryableError,
+   QueryCompileError,
+} from "../../errors";
 import { expectAccessDenied } from "../../test_helpers/authorize_fixture";
+import { governorOf } from "../../test_helpers/governor";
 import {
    GIVENS_FLAG,
    inlineRows,
@@ -26,6 +31,7 @@ import {
    loadTempPackage,
    type LoadedTempPackage,
 } from "../../test_helpers/temp_package";
+import { testFileURL } from "../../test_helpers/test_file_url";
 import {
    PackageLoadPool,
    __setPackageLoadPoolForTests,
@@ -142,8 +148,65 @@ describe("a source derived from an exported named query, its base exported too",
       );
    });
 
+   it("keeps the plain denial when the text itself rebinds the filter's field", async () => {
+      // One query would be refused too, so that is not the advice.
+      const rebound =
+         "customers extend { rename: org is org_id } extend { dimension: org_id is 'o1' } -> { group_by: id }";
+      for (const query of [
+         `source: b is ${rebound}\nrun: b -> { group_by: id }`,
+         `run: ${rebound} -> { group_by: id }`,
+      ]) {
+         const err = (await rejection(
+            run(query, ANALYST("o1")),
+         )) as AccessDeniedError;
+         expect(err.message).toBe('Access denied for source "customers".');
+         expect(err.rewriteAsOneQuery).toBe(false);
+      }
+   });
+
    it("keeps the givens required: a caller who supplies none is denied", async () => {
       await expectAccessDenied(run(derived("cust_q"), {}));
+   });
+});
+
+describe("a caller's join to a source whose output drops the filter's field", () => {
+   let temp: LoadedTempPackage | undefined;
+   beforeAll(async () => {
+      temp = await loadTempPackage(
+         packageExporting("customers, slim_q, filt_q", HIDDEN_BASES),
+         { prefix: "publisher-nqd-" },
+      );
+   });
+   afterAll(async () => {
+      await temp?.cleanup();
+   });
+   const run = runner(() => temp);
+   const joined = (declared: string) =>
+      `${declared}\nrun: customers extend { join_cross: b } -> { group_by: id is b.id; order_by: id }`;
+
+   for (const declared of [
+      "source: b is customers -> { group_by: id }",
+      "query: q is customers -> { group_by: id }\nsource: b is q extend {}",
+   ]) {
+      it(`answers with the filtered rows: ${declared.split("\n")[0]}`, async () => {
+         const query = joined(declared);
+         expect(await run(query, ANALYST("o1"))).toEqual([
+            { id: 1 },
+            { id: 2 },
+         ]);
+         expect(await run(query, ANALYST("o2"))).toEqual([{ id: 3 }]);
+         await expectAccessDenied(run(query, { ROLES: ["analyst"] }));
+      });
+   }
+
+   it("is the query boundary's 404 over a named query whose base is hidden, dropped field or not", async () => {
+      for (const query of ["slim_q", "filt_q"]) {
+         expect(
+            await rejection(
+               run(joined(`source: b is ${query} extend {}`), ANALYST("o1")),
+            ),
+         ).toBeInstanceOf(NotQueryableError);
+      }
    });
 });
 
@@ -215,6 +278,68 @@ run: b -> { group_by: id order_by: id }`;
       // The filter has no field to land on in the derived source, so it is
       // refused rather than run unfiltered.
       await expectAccessDenied(run(derived("slim_q"), ANALYST("o1")));
+   });
+
+   it("says to write the steps as one query, and names nothing hidden", async () => {
+      const denial = async (givens: Record<string, GivenValue>) =>
+         (await rejection(run(derived("slim_q"), givens))) as AccessDeniedError;
+      const err = await denial(ANALYST("o1"));
+      expect(err.rewriteAsOneQuery).toBe(true);
+      expect(err.message).toContain('source "b"');
+      expect(err.message).toContain("Write the steps as one query");
+      expect(err.message).not.toMatch(/filtered|org_id|ORG/);
+      // The rows the caller asked for, or none, get the same answer.
+      expect((await denial(ANALYST("nobody"))).message).toBe(err.message);
+      // What it says to do answers, still filtered.
+      expect(await run(further("slim_q"), ANALYST("o1"))).toEqual([
+         { id: 1 },
+         { id: 2 },
+      ]);
+      // A given the gate reads is missing: the denial any query of it gets.
+      const missing = await denial({ ROLES: ["analyst"] });
+      expect(missing.rewriteAsOneQuery).toBe(false);
+      expect(missing.message).toBe(
+         (
+            (await rejection(
+               run(further("slim_q"), { ROLES: ["analyst"] }),
+            )) as Error
+         ).message,
+      );
+   });
+
+   it("keeps the plain denial for a source the request's text does not declare", async () => {
+      // No model source reaches this message today, so the executed source is
+      // given a model file's location: its name could be a hidden one.
+      const governor = governorOf(temp!.pkg.getModel("index.malloy")!);
+      type Resolved = { struct?: SourceDef };
+      const target = governor as unknown as {
+         resolveRunTargetStruct(runnable: unknown): Promise<Resolved>;
+      };
+      const original = target.resolveRunTargetStruct.bind(governor);
+      const spy = spyOn(target, "resolveRunTargetStruct").mockImplementation(
+         async (runnable) => {
+            const resolved = await original(runnable);
+            const at = resolved.struct?.location;
+            if (!resolved.struct || !at) return resolved;
+            return {
+               ...resolved,
+               struct: {
+                  ...resolved.struct,
+                  location: { ...at, url: testFileURL("pkg", "base.malloy") },
+               } as SourceDef,
+            };
+         },
+      );
+      try {
+         const err = (await rejection(
+            run(derived("slim_q"), ANALYST("o1")),
+         )) as AccessDeniedError;
+         expect(spy).toHaveBeenCalled();
+         expect(err.message).toBe('Access denied for source "filtered".');
+         expect(err.rewriteAsOneQuery).toBe(false);
+      } finally {
+         spy.mockRestore();
+      }
    });
 
    it("refuses a refinement of the query's own stage, which would read the hidden source's fields", async () => {

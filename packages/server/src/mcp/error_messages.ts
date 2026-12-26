@@ -175,6 +175,15 @@ export function getMalloyErrorDetails(
          ];
       } else if (
          error instanceof AccessDeniedError &&
+         error.rewriteAsOneQuery
+      ) {
+         // The caller already sent the givens the gate reads.
+         refined = true;
+         suggestions = [
+            "Suggestion: Do not declare a source over a query's output in the query text. Write the query's steps in the run statement and add the rest after them (e.g. 'run: your_source -> { group_by: a aggregate: b } -> { group_by: a, b }'), with the same givens.",
+         ];
+      } else if (
+         error instanceof AccessDeniedError &&
          error.source !== undefined
       ) {
          // A gate's denial (`reason: ACCESS_DENIED`): the error names only the
