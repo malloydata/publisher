@@ -1495,7 +1495,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       payload: "prose",
       governs: "none",
       attachesTo: EVERY_PLACEMENT,
-      grammar: `${PROSE_GRAMMAR} The one description of what it sits on, a given's helper text included: retrieval, the Console and a report's controls read it. On a given, the deprecated \`#(description=…)\` and \`# description=\` warn as \`description-deprecated\`, with the rewrite to \`#(doc)\`, and are read when there is no \`#(doc)\` until 0.31.0 refuses a new publish with them (a version already published keeps loading). A near miss (\`#(docs)\`, \`#(doc "…")\`, \`# (doc)\`) is not read, and warns with the whole line to write.`,
+      grammar: `${PROSE_GRAMMAR} The one description of what it sits on, a given's helper text included: retrieval, the Console and a report's controls read it. On a given, the deprecated \`#(description=…)\` and \`# description=\` warn as \`description-deprecated\`, with the rewrite to \`#(doc)\`, and are read when there is no \`#(doc)\` until 0.32.0 refuses a new publish with them (a version already published keeps loading). A near miss (\`#(docs)\`, \`#(doc "…")\`, \`# (doc)\`) is not read, and warns with the whole line to write.`,
    },
    // Report prose only, at the model level (a `##|(markdown) name` block).
    // On a source, a query or a given it is no description: `#(doc)` is.
@@ -1503,10 +1503,10 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       payload: "prose",
       governs: "none",
       attachesTo: ["model"],
-      grammar: `${PROSE_GRAMMAR} Markdown, shown as a report's prose: a model-level \`##|(markdown) name\` block. On a source, a query or a given it is read by nothing and warns as \`markdown-misplaced\`, with the rewrite to \`#(doc)\`, the one description, until 0.31.0 refuses a new publish with it (a version already published keeps loading).`,
+      grammar: `${PROSE_GRAMMAR} Markdown, shown as a report's prose: a model-level \`##|(markdown) name\` block. On a source, a query or a given it is read by nothing and warns as \`markdown-misplaced\`, with the rewrite to \`#(doc)\`, the one description, until 0.32.0 refuses a new publish with it (a version already published keeps loading).`,
       misplacedAs: "doc",
       detachedFrom: ["source", "query", "given"],
-      // 0.31.0 refuses a new publish with it.
+      // 0.32.0 refuses a new publish with it.
       detachedEnforcement: "warn",
    },
    // The report prose spelling `(markdown)` replaced, read only as a
@@ -1635,18 +1635,18 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
    // Deprecated, and read by nothing: a marked source is served to agents
    // and retrieval like any other. Every spelling `marksAgentHidden` lists
    // warns `deprecated-agent-hidden` (D3's `agent-hidden-deprecated`) in
-   // 0.30.x; 0.31.0 refuses a new publish with it (annotation decision D1).
+   // 0.30.x; 0.32.0 refuses a new publish with it (annotation decision D1).
    "agent-hidden": {
       payload: "none",
       governs: "none",
       attachesTo: ["model", "source"],
       grammar:
-         "Deprecated: has no effect and is ignored, so the source (or, as `##(agent-hidden)`, every source the model file declares) appears in agent retrieval and the agent catalog like any other. Warns until 0.31.0 refuses a new publish with it (a version already published keeps loading), with `agent-hidden-deprecated` (its 0.29.0 code) after `deprecated-agent-hidden` in `codes`.",
+         "Deprecated: has no effect and is ignored, so the source (or, as `##(agent-hidden)`, every source the model file declares) appears in agent retrieval and the agent catalog like any other. Warns until 0.32.0 refuses a new publish with it (a version already published keeps loading), with `agent-hidden-deprecated` (its 0.29.0 code) after `deprecated-agent-hidden` in `codes`.",
       replacedBy:
          "remove it. To keep a source from agents, leave it out of the package's `index.malloy` `export { … }` (docs/discovery-and-access.md); a curated-out source is not queryable by name either",
       deprecation: "warn",
       ignored: true,
-      failsIn: "0.31.0",
+      failsIn: "0.32.0",
       enforcement: "warn",
    },
    // Deprecated, still read (service/governance/filter.ts): every source declaring one

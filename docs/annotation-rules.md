@@ -62,7 +62,7 @@ what to write.
   `annotation-access-near-miss` after `annotation-near-miss` in `codes`, so a scan can find these.
 - **A near miss of any other route** (`#(docs)`). 0.32.0 refuses a new publish with it, and a version
   already published keeps loading, with the warning.
-- **Any other.** `#(agent-hidden)`, an old description form and a misplaced `#(markdown)`. 0.31.0
+- **Any other.** `#(agent-hidden)`, an old description form and a misplaced `#(markdown)`. 0.32.0
   refuses a new publish with it, and a version already published keeps loading, with the warning.
 
 **Words that sound like an access rule.** None of these is a Publisher annotation. The first row
@@ -91,7 +91,7 @@ annotation of your own that uses one of these words keeps it by naming its tool.
 | A key a closed route does not take | `<route>-unknown-key` | fails the load |
 | A deletion (`-key`) of a key the route neither takes nor has retired (`#(index) -bogus`, `# drill { -bogus }`); deleting a key it takes or has retired (`#(materialize) -storage`, `-sharing`) declares nothing | as that key: `<route>-unknown-key` | as that key: fails the load, or warns on a route or owned tag that warns |
 | A plain `key=` (or a bare `key`) written after a `-key` deleted it on the same route of the same object, on a route Publisher reads (on the `#` route, a tag it owns; never a render tag). Malloy keeps the deletion, so the key stays deleted; only `key:=` sets it again, and a key written into a deleted group (`-freshness`, then `freshness.window=`) is set | `annotation-deleted-key-reset`, naming both lines | warns |
-| A note on a route deprecated as a whole, where it attaches | `deprecated-<route>` while its `deprecation` is `warn` (`deprecated-filter`, `deprecated-filters`); `<route>-retired` once it is `fail` (`text-retired`, `preaggregate-retired`, `dbt-retired`, `ingest-retired`). `#(agent-hidden)` warns `deprecated-agent-hidden` (D3's `agent-hidden-deprecated`, after it in `codes`) until 0.31.0 refuses a new publish with it | warns, or fails the load |
+| A note on a route deprecated as a whole, where it attaches | `deprecated-<route>` while its `deprecation` is `warn` (`deprecated-filter`, `deprecated-filters`); `<route>-retired` once it is `fail` (`text-retired`, `preaggregate-retired`, `dbt-retired`, `ingest-retired`). `#(agent-hidden)` warns `deprecated-agent-hidden` (D3's `agent-hidden-deprecated`, after it in `codes`) until 0.32.0 refuses a new publish with it | warns, or fails the load |
 | A `#(classification)` that is not a quoted class or a quoted list (`#(classification) phi.clinical`, a list missing a comma, no class at all) | `classification-unparseable`, with the quoted line to write | fails the load |
 | A second `#(classification)` on one field | `classification-multi-declaration` | fails the load |
 | `#(secure)` with a payload (`#(secure) false`, `#(secure) enabled=false`): the route takes none, and the given is secure whatever follows it | `secure-bad-value` | fails the load |
@@ -105,8 +105,8 @@ annotation of your own that uses one of these words keeps it by naming its tool.
 | Any key on a `#@` note the route does not read, persisting or not (`#@ -persist bogus=1`, `#@ whatever`); a materialization route word after `#@` (`#@ materialize`, `#@ rollup`, `#@ extract`) | `persist-unknown-key`; `materialization-near-miss` | fails the load |
 | On a given, a `control=` other than `"select"` or `"multiselect"`, or a `range_min=` or `range_max=` that is not a number | `given-control-bad-value` | fails the load |
 | An owned `#` tag only Publisher reads (`drill`, `artifact`, `givens`, a given's control tags) where it does not attach (`# drill { to="r" }` on a source). A tag Malloy's renderer reads by the same name (`label`, `description`, `dashboard`) is never checked | `drill-misplaced`, `artifact-misplaced`, `givens-misplaced`, `given-control-misplaced` | fails the load |
-| A given's helper text written `#(description="…")`, `#(description) …` or `# description="…"` | `description-deprecated`, with the `#(doc)` line to write; still read when there is no `#(doc)` | warns; 0.31.0 refuses a new publish, and a version already published keeps loading (D2) |
-| `#(markdown)` on a source, a query or a given, where it is no report prose | `markdown-misplaced`, with the `#(doc)` line to write | warns; 0.31.0 refuses a new publish, and a version already published keeps loading (D2) |
+| A given's helper text written `#(description="…")`, `#(description) …` or `# description="…"` | `description-deprecated`, with the `#(doc)` line to write; still read when there is no `#(doc)` | warns; 0.32.0 refuses a new publish, and a version already published keeps loading (D2) |
+| `#(markdown)` on a source, a query or a given, where it is no report prose | `markdown-misplaced`, with the `#(doc)` line to write | warns; 0.32.0 refuses a new publish, and a version already published keeps loading (D2) |
 | A key a tag Publisher owns on the `#` route does not read: on a given, any key that is not a control's; on `# drill`, any but `to` and `given`; on the model's `## dashboard`, any but `columns` | `given-control-unknown-key`, `drill-unknown-key`, `dashboard-unknown-key` | warns |
 | A key a route has retired (`partition=`, `sharing=`, `schedule=`, `realization=`) | `<route>-retired-key` | fails the load |
 | `namespace=` on `#(rollup)`, in any case | `rollup-retired-key`, with the `name=` to write | fails the load |
@@ -189,9 +189,9 @@ given's as `Given.description`. A given's control tags (`label`, `control`, `ran
 connection's, never written by hand. Since 0.30.0 every other spelling names the exact `#(doc)` line
 to write. On a given, `#(description="…")`, `#(description) …` and the control tag key
 `# description="…"` warn as `description-deprecated` and are still read when there is no `#(doc)`,
-until 0.31.0 refuses a new publish with them. `#(markdown)`, which is report prose read only on the model file
+until 0.32.0 refuses a new publish with them. `#(markdown)`, which is report prose read only on the model file
 (a `##|(markdown) name` block), warns as `markdown-misplaced` on a source, a query or a given, until
-0.31.0 refuses a new publish with it. A version already published keeps loading. A near miss (`#(docs) Revenue`, `#(doc "Revenue")`, `# (doc) Revenue`) is
+0.32.0 refuses a new publish with it. A version already published keeps loading. A near miss (`#(docs) Revenue`, `#(doc "Revenue")`, `# (doc) Revenue`) is
 `annotation-near-miss`, with the whole line to write, `#(doc) Revenue`. See
 [givens](givens.md#annotations).
 
@@ -205,7 +205,7 @@ until 0.31.0 refuses a new publish with them. `#(markdown)`, which is report pro
 - `#(agent-hidden)` is deprecated and has no effect: nothing reads it, so a marked source appears
   in agent retrieval and the agent catalog like any other (`ignored` in its registry entry). It
   warns `agent-hidden-deprecated` through 0.30.x (its `code` and `codes[0]` still the 0.28
-  `deprecated-agent-hidden`); 0.31.0 refuses a new publish with it, and a version already published
+  `deprecated-agent-hidden`); 0.32.0 refuses a new publish with it, and a version already published
   keeps loading. The way to keep a source from
   agents is `index.malloy` curation, which also makes it unqueryable by name.
 - The unknown-key findings on the `#` route's owned tags warn: failing the load on them is a later

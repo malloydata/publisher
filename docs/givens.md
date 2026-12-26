@@ -110,7 +110,7 @@ control tags (`label`, `control`, `range_min`, `range_max`, `suggest`) stay plai
 A `#|(doc)` block keeps its lines.
 
 Since 0.30.0 the older spellings warn as `description-deprecated`, each with the exact `#(doc)` line to
-write, and are still read when the given has no `#(doc)`. 0.31.0 refuses a new publish
+write, and are still read when the given has no `#(doc)`. 0.32.0 refuses a new publish
 with them (a version already published keeps loading):
 
 | Written on a given | Outcome |
@@ -118,7 +118,7 @@ with them (a version already published keeps loading):
 | `#(doc) Earliest report date to include` | read: the helper text |
 | `# description="Earliest report date to include"` | `description-deprecated`: still read; write the `#(doc)` line in its place |
 | `#(description="Earliest report date to include")`, `#(description) Earliest …` | `description-deprecated`: still read; write the `#(doc)` line in its place |
-| `#(markdown) Earliest report date to include` | `markdown-misplaced` (warns; 0.31.0 refuses a new publish with it): write the `#(doc)` line; `#(markdown)` is report prose, read only on the model |
+| `#(markdown) Earliest report date to include` | `markdown-misplaced` (warns; 0.32.0 refuses a new publish with it): write the `#(doc)` line; `#(markdown)` is report prose, read only on the model |
 
 Malloy reads an annotation's route from the sigil to the first whitespace, so `#(description="…")` with
 more than one word also draws the compiler's own `malformed-route` warning.

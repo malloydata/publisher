@@ -885,7 +885,7 @@ describe("a loaded package", () => {
       ]);
    });
 
-   it("gives #(agent-hidden) both its codes, and says what 0.31.0 does", async () => {
+   it("gives #(agent-hidden) both its codes, and says what 0.32.0 does", async () => {
       const warnings = await load(`${RAW}#(agent-hidden)\nsource: s is raw\n`);
       const [warning] = warnings.filter(
          (w) => w.code === "deprecated-agent-hidden",
@@ -894,7 +894,7 @@ describe("a loaded package", () => {
          "deprecated-agent-hidden",
          "agent-hidden-deprecated",
       ]);
-      expect(warning?.message).toContain(newPublish("0.31.0"));
+      expect(warning?.message).toContain(newPublish("0.32.0"));
    });
 
    it("is refused for an access near miss in a view's stage", async () => {
