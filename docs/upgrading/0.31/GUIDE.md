@@ -12,6 +12,8 @@ SPDX-License-Identifier: MIT
 3. [Operators](#3-operators): settings, startup, logs and metrics.
 4. [Check before you upgrade](#4-check-before-you-upgrade): find what changes first.
 
+If you skip 0.30, read the [0.30 guide](../../upgrading-to-0.30.md) first.
+
 The release notes on the [GitHub Release](https://github.com/malloydata/publisher/releases) carry
 the full note for each change. A row marked "(additive)" is not a breaking change.
 
@@ -35,8 +37,13 @@ the full note for each change. A row marked "(additive)" is not a breaking chang
 
 ### Rolling back
 
+The oldest release that can open what 0.31.0 wrote is in
+[the 0.31.0 plan](../../plans/0.31.0-plan.md).
+
 <!-- rollback -->
 
 ## 4. Check before you upgrade
+
+Read the rows above that apply to you, then check:
 
 <!-- checks -->
