@@ -122,8 +122,8 @@ never in a save.
 ### Facts for the permit
 
 Which schemas may be read is decided by the permit, which belongs to the contract design. This design gives it only facts, in
-the version file: for each model file, what the author's SQL reads and which sources hold that SQL. The SQL is parsed when the
-file is compiled.
+the version file: for each model file, what the author's SQL reads and which sources hold that SQL. The SQL is parsed once,
+when the version file is written.
 
 ### The version's own key
 
@@ -167,9 +167,12 @@ author's SQL gets its schema, all files of the version compile again.
 | **Start**   | make what is missing, bind, report ready                                                                                                                    |                                          |
 
 **There is one worker, the load worker.** It compiles: one job at a time after ready, and as many as
-`packageLoad.workers` says before it. **A save is read on the main thread, in steps,** and other requests get their turn after
-each step. Reads never use the load worker, so a first query never waits behind a compile. A second worker that only reads
-saves was measured and left out. Two runs on Linux of a test program, on a large generated package:
+`packageLoad.workers` says before it. That is one by default, and there is no formula. The publishes that a start makes from the
+config file honour the setting for their compiles too. In 0.30.0 they go one after another.
+
+**A save is read on the main thread, in steps,** and other requests get their turn after each step. Reads never use the load
+worker, so a first query never waits behind a compile. A second worker that only reads saves was measured and left out. Two
+runs on Linux of a test program, on a large generated package:
 
 |                                         | A compile on 0.30.0 | A read by a second worker | A read on the main thread, in steps |
 | --------------------------------------- | ------------------- | ------------------------- | ----------------------------------- |
@@ -178,9 +181,10 @@ saves was measured and left out. Two runs on Linux of a test program, on a large
 | CPU of the process, against the compile | 100%                | 15 / 16%                  | 6 / 7%                              |
 | Memory the load added                   | 569 / 562 MiB       | 385 / 386 MiB             | 144 / 142 MiB                       |
 
-Read in one go instead of in steps, a save would hold the main thread for about 450 ms. **Two limits remain.** One file is
-still read in one go, so a much larger file holds the main thread longer. And two things are not measured: how other
-requests fare between the steps, and two loads at once.
+Read in one go instead of in steps, a save would hold the main thread for about 450 ms. The cache built for this release has
+more steps than the test program: on Linux, its longest turn is 55 ms of CPU for a large package. **Two limits remain.** The
+JSON text of one file is still parsed in one go, so a much larger file holds the main thread longer. And two things are not
+measured: how other requests fare between the steps, and two loads at once.
 
 **Missing inputs are read in one loop.** The maker answers what the inputs lack, the caller reads it, and the maker runs
 again, with at most 20 rounds of reading. A file that reads tables alone compiles once. Files that read SQL,
@@ -198,7 +202,7 @@ any text but a caller's query, then starts, lists, queries and binds every test 
 | Item                           | Where                                        | Written                                          | If lost                                                                     |
 | ------------------------------ | -------------------------------------------- | ------------------------------------------------ | --------------------------------------------------------------------------- |
 | Save                           | `.compiled/<key>`                            | by the maker, after the file's checks            | made again                                                                  |
-| Version file                   | `.compiled/versions/<version key>`           | by the maker, after the version's saves          | made again                                                                  |
+| Version file                   | `.compiled/versions/<version key>`           | on the main thread, after the version's saves    | made again                                                                  |
 | Version row, with its contract | `publisher.db`                               | by a publish, last                               | there is no version                                                         |
 | Binding row                    | `publisher.db`, new table `version_bindings` | by a bind, after its saves and before the switch | the start binds from the manifest; if that cannot be read, nothing is bound |
 
@@ -237,7 +241,9 @@ that was never captured sends none.
    bind nothing. A version with no manifest takes its tables from this server's own run records.
 5. **Remove** the files in `.compiled/` that no version file, binding row or record lists. This never runs beside a maker job.
    It waits until the server has tried to capture every version that lacks a contract, so that such a version keeps its saves.
-6. **Read one save and plan one query,** to warm the process. Then report ready.
+6. **Warm the process up.** Translate one tiny query over a made-up table, on the thread that answers queries. This loads
+   Malloy's grammar once, reads no database, and happens also when the server holds no version. If it fails, the server logs
+   that and goes on. Then report ready.
 
 Until ready, calls answer 503 `SERVER_STARTING`. Health, status and metrics answer.
 
@@ -308,9 +314,15 @@ with the read described in part 4, it is about 0.06, 0.17 and 0.75 seconds.
 
 ### The cache
 
-Each use stamps an entry. Over the limit (`packageLoad.modelCacheMaxBytes`), the oldest leaves, but none used in the last five
-minutes and none that a running query holds. So the cache can pass its limit for a time. The default is not settled; the load
-test decides it. Equal files are one entry, for all versions that use them. Each entry holds its own copy of what it imports.
+Each use stamps an entry. Over the limit (`packageLoad.modelCacheMaxBytes`), the entry used longest ago leaves first. One
+that a running query holds never leaves, so queries that run at once can take the cache over its limit. An entry that left is
+read from disk at its next use: nothing compiles, and the answers are the same. Measured with this release's cache on a Linux
+machine with four cores, a use that reads every file of a version from disk takes about 15, 87 and 424 ms (small, medium,
+large). In a test with six large versions used in turn, the cache held 377 MiB at a limit of 377 MiB. The limit is for the
+cache, not for the whole process, which peaked at 1.4 GiB there. If many reads come from disk under a steady load, raise the
+limit. The default is not settled; the load test decides it.
+
+Equal files are one entry, for all versions that use them. Each entry holds its own copy of what it imports.
 
 ## 8. A publish, a bind, idle connections
 
@@ -463,6 +475,15 @@ form for a file, and saved models for combinations of rollups.
   are read live for that query too. If one of them may not answer live, such as an extract, the query is refused until the
   rebuild. In 0.30.0 only the expired table was left out.
 - **A rollup read through a join or from an extension** answers live.
+- **A source gets no stored table where no database gives the type of a column that it reads.** The table's address could
+  not tell when that type changes, so an old table would go on answering
+  ([#3267](https://github.com/malloydata/publisher/issues/3267)). The source answers live, or 409 `load-table-unbuilt`
+  where it says `freshness.fallback=refuse`. An extract that reads such a table, directly or through a stored source, is
+  refused with the reason, because an extract never answers live. Examples are a file or a BigQuery wildcard read through
+  another Publisher, and a table name that matches several schemas. A BigQuery wildcard on a direct connection is not one
+  of them: BigQuery describes it, so its stored table gets an address that holds the types. A version published on 0.30.x
+  keeps its stored tables and extracts after the upgrade, with the fault of that issue, until it is published again. A
+  login that may query a table but not list its columns gets no stored table either, as in 0.30.0: grant it that right.
 - **An edit of `setupSQL` or a new MotherDuck token** does not unbind a stored table. If it changes the data that the
   connection reads, run a full build.
 - **A version that failed for a passing reason,** such as a full disk or a job that ran out of time, stays down until a
@@ -484,21 +505,22 @@ inputs hash beside the contract, and the facts about the author's SQL in the ver
 
 ## 16. What was kept simple, and what to measure
 
-| Kept simple                                                                                                                                   | What it may cost                                                    | What to measure after the release                                                       |
-| --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| A query that loses one stored table goes live as a whole                                                                                      | slower queries, or refusals, until a rebuild                        | whole-query live answers and 503s                                                       |
-| Rollups through a join or an extension answer live; one model for each importing file                                                         | slower queries; more compiles at a bind                             | the share of each `queryKind`; the time of a bind                                       |
-| One compiler output digest: an update of Malloy, of DuckDB or of a library that Malloy pulls in, or a changed patch file, compiles everything | a long start after each such update, also when no model changed     | time to ready at those starts                                                           |
-| The build plan is not saved                                                                                                                   | a compile on the worker for each request and each build             | plan compiles a day, and their CPU                                                      |
-| No formula for the workers used before ready                                                                                                  | a first start up to four times longer on four cores                 | time to ready at the first start                                                        |
-| No retry after ready                                                                                                                          | a version stays down after a passing fault                          | how many, and for how long                                                              |
-| The capture list does not record why a schema was missing                                                                                     | one compile for each new set of missing tables                      | compiles of versions with no contract                                                   |
-| Every SQL input of a version is in the key of each of its files                                                                               | a new version that changes one compiles the whole package again     | files compiled only because of SQL that they do not read                                |
-| A notebook's cells and a report's tiles share their file's one save                                                                           | an edit of one cell or tile compiles the whole file again           | the time to save an edit in the report builder on a large report                        |
-| What a version adds to an entry is worked out again after each bind                                                                           | a slower first query after a bind                                   | that query's time against later ones                                                    |
-| Saves are read on the main thread, one file in one go                                                                                         | a much larger file holds up other requests longer                   | the longest time the main thread is held; other requests during one load and during two |
-| Each entry holds a copy of what it imports                                                                                                    | about 20% of a version's memory in the cache (measured on a laptop) | memory of the cache                                                                     |
-| Saves are removed only at a start                                                                                                             | disk used by a watched package                                      | size of the store                                                                       |
+| Kept simple                                                                                                                                   | What it may cost                                                            | What to measure after the release                                                                      |
+| --------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| A query that loses one stored table goes live as a whole                                                                                      | slower queries, or refusals, until a rebuild                                | whole-query live answers and 503s                                                                      |
+| Rollups through a join or an extension answer live; one model for each importing file                                                         | slower queries; more compiles at a bind                                     | the share of each `queryKind`; the time of a bind                                                      |
+| One compiler output digest: an update of Malloy, of DuckDB or of a library that Malloy pulls in, or a changed patch file, compiles everything | a long start after each such update, also when no model changed             | time to ready at those starts                                                                          |
+| The build plan is not saved                                                                                                                   | a compile on the worker for each request and each build                     | plan compiles a day, and their CPU                                                                     |
+| No formula for the workers used before ready                                                                                                  | a first start up to four times longer on four cores                         | time to ready at the first start                                                                       |
+| No retry after ready                                                                                                                          | a version stays down after a passing fault                                  | how many, and for how long                                                                             |
+| The capture list does not record why a schema was missing                                                                                     | one compile for each new set of missing tables                              | compiles of versions with no contract                                                                  |
+| Every SQL input of a version is in the key of each of its files                                                                               | a new version that changes one compiles the whole package again             | files compiled only because of SQL that they do not read                                               |
+| A notebook's cells and a report's tiles share their file's one save                                                                           | an edit of one cell or tile compiles the whole file again                   | the time to save an edit in the report builder on a large report                                       |
+| What a version adds to an entry is worked out again after each bind                                                                           | a slower first query after a bind                                           | that query's time against later ones                                                                   |
+| Saves are read on the main thread, one file in one go                                                                                         | a much larger file holds up other requests longer                           | the longest time the main thread is held; other requests during one load and during two                |
+| Over the limit, the entry used longest ago leaves the cache first, however recent that use                                                    | a read from disk at each use, when more versions are in steady use than fit | the share of reads that come from disk, at a sensible limit under a real workload; the time of queries |
+| Each entry holds a copy of what it imports                                                                                                    | about 20% of a version's memory in the cache (measured on a laptop)         | memory of the cache                                                                                    |
+| Saves are removed only at a start                                                                                                             | disk used by a watched package                                              | size of the store                                                                                      |
 
 ## Appendix A: the keys
 
