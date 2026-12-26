@@ -236,6 +236,27 @@ describe("compatible: the one comparator", () => {
       ).toEqual({ ok: true, widened: ["id"] });
    });
 
+   it("names apart a column that holds less, and answers it as a wider one", () => {
+      const verdict = (dialect: string, built: string, now: string) =>
+         compatible(
+            parseContract({
+               v: 1,
+               dialect,
+               columns: [{ name: "n", nativeType: built, compare: "exact" }],
+            })!,
+            { columns: [{ name: "n", nativeType: now }] },
+         );
+      const narrowed = { ok: true as const, narrowed: ["n"] };
+      expect(verdict("standardsql", "BIGNUMERIC", "NUMERIC")).toEqual(narrowed);
+      expect(verdict("duckdb", "DECIMAL(20,3)", "DECIMAL(18,3)")).toMatchObject(
+         { ok: false },
+      );
+      expect(verdict("duckdb", "DECIMAL(10,2)", "DECIMAL(12,2)")).toEqual({
+         ok: true,
+         widened: ["n"],
+      });
+   });
+
    it("retypes an integer read now as a float: a served sum could differ from live's past 2^53", () => {
       const ints = parseContract({
          v: 1,

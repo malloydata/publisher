@@ -15,7 +15,7 @@ import * as os from "os";
 import * as path from "path";
 import { describeOutputTypes } from "../extracts/describe_extract";
 import { decodeContract, type InputContract } from "./contract";
-import { judge, type ObservedColumn } from "./judge";
+import { judge, neededColumns, type ObservedColumn } from "./judge";
 import { foundBy } from "./observations";
 import { nativeTypes, readInputs, type Reading } from "./read_inputs";
 
@@ -75,10 +75,9 @@ describe("a contract from v0.30.0, judged after a check", () => {
                   connectionName: "db",
                   kind: "table",
                   asked: input.handle,
-                  columns: columns.map((c) => c.name),
+                  columns: neededColumns({ ...input, columns }, capturedBy),
                },
             ],
-            0,
          );
          expect(columns.length).toBeGreaterThan(3);
          expect(
@@ -103,6 +102,7 @@ describe("a contract from v0.30.0, judged after a check", () => {
                columns: [
                   { name: "id", type: "number", numberKind: "bigint" },
                   { name: "place", type },
+                  { name: "_TABLE_SUFFIX", type: "string" },
                ],
                notInCatalog: true,
             }),
@@ -142,41 +142,10 @@ describe("a type that an earlier Malloy read another way", () => {
             columns: [{ name, ...captured }],
             schema: { dialect },
          } as InputContract;
-         // As a capture reads it, with both types, and as a check does.
-         for (const now of [read, { nativeType: read.nativeType }]) {
-            const columns = [{ name, ...now }] as ObservedColumn[];
-            expect(
-               judge(input, seenIn({ columns }), on(dialect), capturedBy),
-            ).toEqual(BOUND);
-         }
+         const columns = [{ name, ...read }] as ObservedColumn[];
+         expect(
+            judge(input, seenIn({ columns }), on(dialect), capturedBy),
+         ).toEqual(BOUND);
       });
    }
-
-   it("is no change either where only Malloy's types are read", () => {
-      const state = (contract: object, numberKind: string) =>
-         judge(
-            {
-               connectionName: "db",
-               handle: "t",
-               kind: "table",
-               origin: "inferred",
-               columns: [{ name: "big", ...contract }],
-               schema: { dialect: "duckdb" },
-            } as InputContract,
-            seenIn({
-               columns: [
-                  { name: "big", type: "number", numberKind },
-               ] as ObservedColumn[],
-            }),
-            on("duckdb"),
-            capturedBy,
-         ).state;
-      // This release reads a HUGEINT as a bigint.
-      const nativeType = "HUGEINT";
-      expect(state({ type: "sql native", nativeType }, "bigint")).toBe("bound");
-      expect(
-         state({ type: "number", numberKind: "float", nativeType }, "bigint"),
-      ).toBe("bound");
-      expect(state({ type: "sql native", nativeType }, "float")).toBe("broken");
-   });
 });

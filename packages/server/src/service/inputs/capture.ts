@@ -916,8 +916,10 @@ async function outputTypes(
    // No check could tell such a column from one that is gone.
    schema.fields.forEach(({ name }, i) => {
       if (columnNamed(output.columns, name)) return;
+      if (unnamed.some((c) => c.position === i + 1)) return;
       unnamed.push({ position: i + 1, readAs: name });
    });
+   unnamed.sort((a, b) => a.position - b.position);
    return unnamed.length > 0
       ? {
            reason: "sql_refused",

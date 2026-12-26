@@ -186,14 +186,13 @@ const SAVES =
  * test_seam.ts). materialization/ is held by layer_rules.spec.ts's H4 instead.
  */
 export const SPEC_ONLY_EXPORTS = {
-   // Added before their first caller, the job that compiles a version (0.31.0, row C4).
-   // What asks the judge before a query runs calls it, and comes next.
+   // What asks before a query runs calls it, and comes next.
+   "service/inputs/own_files.ts#OwnFiles": SPEC_ONLY,
+   "service/inputs/own_files.ts#isFileToCheck": SPEC_ONLY,
    "service/address/connection_identity.ts#connectionIdentity": SPEC_ONLY,
    "service/address/connection_identity.ts#sameDestination": SPEC_ONLY,
-   // What starts a check calls these, and comes next.
-   "service/inputs/read_inputs.ts#typesBefore031": SPEC_ONLY,
-   "service/inputs/read_inputs.ts#readInputs": SPEC_ONLY,
    // Added before their first caller, the job that compiles a version (0.31.0, row C4).
+   "service/inputs/read_inputs.ts#typesBefore031": SPEC_ONLY,
    "service/inputs/capture_requests.ts#asPublished": SPEC_ONLY,
    "service/inputs/capture_requests.ts#completedFileHash": SPEC_ONLY,
    "service/inputs/capture_requests.ts#REQUESTS_OF_NEW_PUBLISH": SPEC_ONLY,

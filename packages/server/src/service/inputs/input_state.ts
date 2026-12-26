@@ -24,9 +24,7 @@ import type { InputObservations } from "./observations";
 type InputRow = components["schemas"]["PackageInput"];
 
 /** What `…/inputs` adds to an input's row, beside its `findings`. */
-type InputState = Required<
-   Pick<InputRow, "state" | "overdue" | "notRechecked">
-> &
+type InputState = Required<Pick<InputRow, "state" | "overdue">> &
    Pick<InputRow, "checkedAt" | "changedAt" | "columns">;
 
 /** The state of `input`, which the sources `readers` read, and its findings. */
@@ -35,26 +33,16 @@ export function inputStateOf(
    readers: readonly string[],
    seen: ReturnType<InputObservations["seen"]>,
    connection: ConnectionNow,
-   /**
-    * A `.sql()` text that no check reads, as its database cannot describe it,
-    * or not without compute. The contract does not say so: one of 0.30.x has
-    * no native types for any `.sql()` text.
-    */
-   notRechecked: boolean,
    /** A check that began before this is overdue. */
    overdueBefore: Date,
    /** The release that captured the contract; undefined, one before 0.26.0. */
    capturedBy: ContractRelease | undefined,
 ): InputState & { findings: FindingDraft[] } {
-   const still = { overdue: false, notRechecked, findings: [] };
    // Its files are the version's own, and never change.
    if (input.connectionName === PACKAGE_SANDBOX_CONNECTION) {
-      return { state: "bound", ...still };
+      return { state: "bound", overdue: false, findings: [] };
    }
    const verdict = judge(input, seen, connection, capturedBy);
-   if (verdict.state === "waiting" && notRechecked) {
-      return { state: "bound", ...still };
-   }
    // What was seen under other settings, or by another reader, says nothing now.
    const counted =
       seen &&
@@ -68,10 +56,17 @@ export function inputStateOf(
    return {
       state: verdict.state,
       overdue: checkedAt !== undefined && checkedAt < overdueBefore,
-      notRechecked,
       ...(checkedAt ? { checkedAt: checkedAt.toISOString() } : {}),
       ...(changedAt ? { changedAt: changedAt.toISOString() } : {}),
-      ...(finding?.kind === "columns" ? { columns: finding.columns } : {}),
+      ...(finding?.kind === "columns"
+         ? {
+              columns: finding.columns.map(({ name, expected, found }) => ({
+                 name,
+                 expected,
+                 ...(found !== undefined ? { found } : {}),
+              })),
+           }
+         : {}),
       findings: readers.flatMap((reader) => [
          ...(finding ? [operatorFinding({ input, finding }, reader)] : []),
          ...(counted?.unfinished !== undefined

@@ -7775,7 +7775,9 @@ components:
           type: string
           description: >-
             Kebab-case: `load-type-field-missing`, `load-type-field-mismatch`,
-            `load-type-field-widened`, `load-type-field-remapped` (warn: a
+            `load-type-field-widened`, `load-type-field-narrowed` (warn, since
+            0.31.0: a column's decimal or float type became narrower, in a way
+            that is answered), `load-type-field-remapped` (warn: a
             column of an inferred contract reads, on this release, as another
             spelling of the same type, such as a native-type synonym or
             another number kind or `sql native` on one side and a type of
@@ -7849,7 +7851,7 @@ components:
             `strictPublish` setting) answers 424 `INPUTS_REFUSED` on any
             `error` finding, whatever `refuseOnDrift` says: the two settings
             are independent. `warn` refuses nothing (`load-type-field-widened`,
-            `load-type-field-remapped`,
+            `load-type-field-narrowed`, `load-type-field-remapped`,
             `load-type-field-precision`, `load-contract-large`); `info`
             refuses nothing and reports no fault
             (`load-input-columns-added`: the table or query gained columns
@@ -8097,24 +8099,15 @@ components:
           enum: [bound, waiting, broken]
           description: >-
             Since 0.31.0. `bound`: the last finished check found what the
-            contract says, or none is needed (a file of the package itself)
-            or possible (`notRechecked`). `waiting`: no finished check counts
-            yet, as after an edit of the connection. `broken`: the last finished check found
-            something else, or the connection was removed or is another kind
-            of database.
+            contract says, or none is needed (a file of the package itself).
+            `waiting`: no finished check counts yet, as after an edit of the
+            connection. `broken`: the last finished check found something else,
+            or the connection was removed or is another kind of database.
         overdue:
           type: boolean
           description: >-
             Since 0.31.0. Whether the last finished check is too old. The
             input keeps its state.
-        notRechecked:
-          type: boolean
-          description: >-
-            Since 0.31.0. Whether the database cannot check the input: a
-            `.sql()` source on a database that cannot describe a query without
-            running it, or without compute. False for a file of the package
-            itself, which never changes. It stays `bound`, and a change shows as the database's own
-            error on a query.
         checkedAt:
           type: string
           format: date-time

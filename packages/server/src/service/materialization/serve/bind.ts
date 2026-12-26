@@ -485,6 +485,8 @@ export interface WidenedTable {
    /** The Malloy source its binding serves, when one does. */
    sourceName?: string;
    columns: string[];
+   /** Set where the type of `columns` holds less now, and not more. */
+   narrowed?: true;
    /** When a bind first found it so (ISO 8601); stamped by the binding lifecycle. */
    detectedAt?: string;
 }
@@ -662,7 +664,11 @@ export function applyObservedColumns(args: {
          continue;
       }
       reads.set(id, read);
-      if (verdict.widened) {
+      for (const [columns, how] of [
+         [verdict.widened, {}],
+         [verdict.narrowed, { narrowed: true }],
+      ] as const) {
+         if (!columns) continue;
          const sourceName = args.bindings.find(
             (b) => b.virtualHandle === id,
          )?.sourceName;
@@ -670,7 +676,8 @@ export function applyObservedColumns(args: {
             sourceEntityId: id,
             tableName: entry.tableName,
             ...(sourceName ? { sourceName } : {}),
-            columns: verdict.widened,
+            columns,
+            ...how,
          });
       }
       // A column its engine holds as a DOUBLE whatever it was built as (a

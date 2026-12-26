@@ -9,7 +9,10 @@
 // The leaf modules, not the barrel: the barrel imports this module's callers.
 import { spelledType } from "../materialization/domain/column_contract";
 import { losslessWidening } from "../materialization/domain/lossless_widening";
-import { releaseSpelling } from "../materialization/domain/native_synonyms";
+import {
+   releaseSpelling,
+   withLimits,
+} from "../materialization/domain/native_synonyms";
 import { duckdb1TypeName } from "./duckdb_contract_types";
 
 /**
@@ -34,17 +37,21 @@ export function nativeChange(
  * reads both: `same` spelled alike, `remapped` when they are two spellings
  * of one type on `dialect` (a release's reading, never the warehouse's),
  * else `widened` or `changed` ({@link nativeChange}, on either spelling).
+ * `narrowed` is a `widened` that holds only while a bare type's own limits are
+ * left out: it is answered as a wider one is, and told apart from it.
  */
 export function nativeRelation(
    from: string,
    to: string,
    dialect: string | undefined,
-): "same" | "remapped" | "widened" | "changed" {
+): "same" | "remapped" | "widened" | "narrowed" | "changed" {
    const raw = nativeChange(from, to);
    if (raw === "same") return "same";
    const a = releaseSpelling(duckdb1TypeName(from), dialect);
    const b = releaseSpelling(duckdb1TypeName(to), dialect);
    if (a === b) return "remapped";
-   if (raw === "widened") return "widened";
-   return losslessWidening(a, b) ? "widened" : "changed";
+   if (raw !== "widened" && !losslessWidening(a, b)) return "changed";
+   return losslessWidening(withLimits(a, dialect), withLimits(b, dialect))
+      ? "widened"
+      : "narrowed";
 }

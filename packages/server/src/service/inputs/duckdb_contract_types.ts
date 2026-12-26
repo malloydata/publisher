@@ -72,6 +72,14 @@ export interface Field {
    elementTypeDef?: unknown;
 }
 
+/** Columns that a describe lists, as Malloy's fields. */
+export const duckdbFields = (
+   columns: readonly { name: string; nativeType: string }[],
+): Field[] =>
+   columns.map(({ name, nativeType }) =>
+      mkFieldDef(DIALECT.parseDuckDBType(nativeType), name),
+   );
+
 /** `type`, a native type's text, as DuckDB 1.x named it. */
 export function duckdb1TypeName(type: string): string {
    return renamedTypes(type, PLAIN);
