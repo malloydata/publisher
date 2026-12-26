@@ -1587,6 +1587,29 @@ describe("landing-report", () => {
       expect(json.prs.map((p: { group: { on: number } }) => p.group.on)).toEqual([102, 102]);
     });
 
+    it("needs one security review of the tested tree when two PRs of it change a security path", () => {
+      const other = (file: string): World => {
+        const w = world({ prs: [{ pr: 201, head: sha("1") }, GROUP.prs[1]] }, {
+          prs: [201, 102],
+          commits: [{ ...squash(102, "c2"), parents: [C1] }, { ...squash(101, "c1"), subject: "fix: other (#201)", parents: [sha("0")] }],
+          extraPrs: {
+            201: {
+              number: 201, title: "fix: other", url: "https://github.com/owner/repo/pull/201", state: "MERGED", labels: [],
+              headRefOid: sha("1"), mergeCommit: { oid: C1 }, files: [{ path: file }],
+            },
+          },
+        });
+        w.comments![201] = [by(formatMarker({ kind: "review", sha: sha("1"), tier: "low" }))];
+        return w;
+      };
+      const need = `#102, #201: each changes a security path, and #102 has no passing security-review marker of their combined version (<!-- security-review: pass @${sha("d")} -->)`;
+      const two = other("packages/server/src/config.ts");
+      expect(report(two).err).toContain(need);
+      two.comments![102].push(by(`<!-- security-review: pass @${sha("d")} -->`));
+      expect(report(two).err).not.toContain("each changes a security path");
+      expect(report(other("docs/a.md")).err).not.toContain("each changes a security path");
+    });
+
     it("that is not of what landed leaves a gap for a PR with no checks of its own", () => {
       const all: [string, World][] = [
         ["it is for release/0.29", world({ branch: "release/0.29" })],

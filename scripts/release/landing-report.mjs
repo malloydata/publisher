@@ -1241,6 +1241,18 @@ export function assess(data) {
       `#${pr.number}: its review marker names no checks, and ${pr.groupProblem ?? "no group marker names it"}; run its checks at its merged head and post the marker with them`,
     );
   }
+  // More than one PR of a group on a security path: merge-group.mjs needs one security review of the tree tested.
+  const secure = new Map();
+  for (const pr of prs.filter((p) => p.group && p.securityFiles.length)) {
+    secure.set(pr.group.tree, [...(secure.get(pr.group.tree) ?? []), pr]);
+  }
+  for (const [tree, [first, ...rest]] of secure) {
+    const { comments } = prs.find((p) => p.number === first.group.on);
+    if (!rest.length || marker("security-review", { head: tree, comments })?.verdict === "pass") continue;
+    gaps.push(
+      `${[first, ...rest].map((p) => `#${p.number}`).join(", ")}: each changes a security path, and #${first.group.on} has no passing security-review marker of their combined version (${formatMarker({ kind: "security-review", sha: tree })})`,
+    );
+  }
   // A clean sync needs no review; a conflicted one needs a review of its
   // resolutions, at its head.
   const syncs = data.syncs.map((x) => ({

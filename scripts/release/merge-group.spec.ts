@@ -400,7 +400,7 @@ describe("landing a group", () => {
     w.tested([1, 2]);
     expect(await w.merge([1, 2])).toMatchObject({ landed: [1, 2], why: null });
   });
-  it("asks for one security review of the combined version when two PRs change the same security path", async () => {
+  it("asks for one security review of the combined version when two PRs change a security path, the same or not", async () => {
     const w = world();
     const tool = (n: number, file: string) => {
       const head = w.open(n, { [file]: `${n}\n` }, {}, "high");
@@ -412,9 +412,12 @@ describe("landing a group", () => {
     const [, last] = w.tested([1, 2]);
     await refused(w, [1, 2], `"<!-- security-review: pass @${last.tree} -->"`);
     w.pulls.get(2)!.comments.push(by(`<!-- security-review: fail @${last.tree} -->`));
-    await refused(w, [1, 2], "more than one of the PRs changes /packages/server/src/settings/");
-    w.tested([1, 3]);
-    expect((await w.merge([1, 3], { dryRun: true })).why).toBeNull();
+    await refused(w, [1, 2], "#1, #2 each change a security path");
+    const [, other] = w.tested([1, 3]); // two entries
+    await refused(w, [1, 3], `"<!-- security-review: pass @${other.tree} -->"`);
+    w.open(4, { "docs/d.md": "d\n" });
+    w.tested([1, 4]);
+    expect((await w.merge([1, 4], { dryRun: true })).why).toBeNull();
     w.pulls.get(2)!.comments.push(by(`<!-- security-review: pass @${last.tree} -->`));
     expect((await w.merge([1, 2])).landed).toEqual([1, 2]);
   });

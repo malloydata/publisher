@@ -571,9 +571,13 @@ exactly the version that was tested
   the whole group before anything lands. A sync merge is never in a group.
 - **PRs of one group may share files,** lockfiles and [security paths](#security-paths) included, since the combined version
   was tested. A PR that lacks an older commit of the branch is refused as it is alone.
-- **Each security review saw only its own head.** So when two PRs of the group change the same entry of the security paths, the
-  group also needs one security review of the combined version: `<!-- security-review: pass @<tree> -->` on its last PR,
+- **One case is refused alone and accepted in a group:** a PR that changes no security path and lands after one that does.
+  Alone, it must first be rebased. In a group the tests cover the two together, and no reviewer does. The same holds after a PR
+  that changes a lockfile or one of the same files.
+- **Each security review saw only its own head.** So when more than one PR of the group changes a security path, the same or
+  not, the group also needs one security review of the combined version: `<!-- security-review: pass @<tree> -->` on its last PR,
   naming the combined version's full tree sha. Making the combined version says so, and the tool refuses the group without it.
+  The landing report shows a gap for a group that landed without it.
 - **If it stops in the middle,** what landed is the first PRs of the tested version, in order, and it says which. Run
   the same command again: it checks those against their tested trees and goes on. If the rest can no longer land as tested, they
   are a new group on the new tip, with a new check run. The landing report then takes the new group for the landed ones

@@ -19,9 +19,9 @@
 // 2. --run, in that worktree, runs those checks once and prints the group's
 //    marker (markers.mjs, formatGroupMarker): the tip, the PRs and their heads
 //    in order, the tree and the results. It is posted on the group's last PR.
-//    When two PRs of the group change the same security path, each security
-//    review saw its own half: a security-review marker naming the combined
-//    version's tree goes beside it.
+//    When more than one PR of the group changes a security path, the same or
+//    not, each security review saw its own part: a security-review marker
+//    naming the combined version's tree goes beside it.
 // 3. --merge makes the combined version again from what the marker names, and
 //    lands nothing unless the PRs, heads, tree and checks are the same, every
 //    check passed, and the branch is still at that tip. Then each PR goes
@@ -174,16 +174,18 @@ export function groupChecks(steps, git = defaultGit) {
   return deriveChecks(files, repo).filter((c) => !c.startsWith("spec:") || repo.exists(c.slice("spec:".length)));
 }
 
-/** The security paths (security-paths.mjs entries) that more than one step changes. */
-export function sharedSecurityPaths(steps, git = defaultGit) {
-  const changed = steps.map((s) =>
-    git(["diff", "--no-renames", "--name-only", "-z", s.from, s.commit]).split("\0").filter(Boolean));
-  return ALL_SECURITY_PATHS.filter((p) => changed.filter((files) => securityFiles(files, [p]).length).length > 1);
+/** The steps whose PRs change a security path, the same or not, when there are more than one; else none. */
+export function securitySteps(steps, git = defaultGit) {
+  const secure = steps.filter((s) => {
+    const files = git(["diff", "--no-renames", "--name-only", "-z", s.from, s.commit]).split("\0").filter(Boolean);
+    return securityFiles(files, ALL_SECURITY_PATHS).length > 0;
+  });
+  return secure.length > 1 ? secure : [];
 }
 
-/** What the group needs for `shared`, the security paths its PRs share. */
-const securityLook = (shared, tree) =>
-  `more than one of the PRs changes ${shared.join(", ")}: the group needs one security review of the combined version, ` +
+/** What the group needs for `secure`, its securitySteps. */
+const securityLook = (secure, tree) =>
+  `${secure.map((s) => `#${s.pr}`).join(", ")} each change a security path: the group needs one security review of the combined version, ` +
   `"${formatMarker({ kind: "security-review", sha: tree })}", which names its tree, beside the group's marker`;
 
 /** Why the current directory is not the clean combined version, or null. */
@@ -306,7 +308,7 @@ export async function mergeGroup({
     left = combine({ base: marker.base, pulls, git });
     const untested = resultsProblem(marker, left, git);
     if (untested) return untested;
-    const shared = sharedSecurityPaths(left, git);
+    const secure = securitySteps(left, git);
     // Read again before each merge, as each PR's own markers are: a later fail stops the rest.
     const voided = () => {
       const posted = read();
@@ -314,8 +316,8 @@ export async function mergeGroup({
       if (!newest || newest.why || formatGroupMarker(newest) !== formatGroupMarker(marker)) {
         return `the group's marker on #${prs.at(-1)} is no longer the newest one`;
       }
-      const looked = !shared.length || newestMarker({ ...posted, kind: "security-review", head: marker.tree })?.verdict === "pass";
-      return looked ? null : securityLook(shared, marker.tree);
+      const looked = !secure.length || newestMarker({ ...posted, kind: "security-review", head: marker.tree })?.verdict === "pass";
+      return looked ? null : securityLook(secure, marker.tree);
     };
     const unlooked = voided();
     if (unlooked) return unlooked;
@@ -416,8 +418,8 @@ async function main(argv) {
   console.log(`${branch} at ${base}`);
   for (const s of steps) console.log(`#${s.pr} at ${s.head}: commit ${s.commit}, tree ${s.tree}`);
   console.log(`checks: ${groupChecks(steps).join(", ")}`);
-  const shared = sharedSecurityPaths(steps);
-  if (shared.length) console.log(securityLook(shared, steps.at(-1).tree));
+  const secure = securitySteps(steps);
+  if (secure.length) console.log(securityLook(secure, steps.at(-1).tree));
   console.log(`next, in a scratch worktree: git checkout --detach ${steps.at(-1).commit}, build it, and run this again with --run`);
   return 0;
 }
