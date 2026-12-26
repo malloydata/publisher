@@ -13,6 +13,7 @@
  * question it answers.
  */
 
+import { ModelFacts } from "../../model/version_facts";
 import { describe, expect, it } from "bun:test";
 import type { ModelDef } from "@malloydata/malloy";
 import { makeSnapshot, type Snapshot } from "../domain/binding";
@@ -188,13 +189,13 @@ async function record(
    snapshot: Snapshot,
    lane: ScopeLane | undefined,
 ) {
-   const runtime = {};
-   await recordScopeFacts(runtime, {
+   const kept = new ModelFacts();
+   await recordScopeFacts(kept, {
       modelDef,
       snapshot,
       ...(lane ? { lane } : {}),
    });
-   return scopeFactsOf(runtime, snapshot)!;
+   return scopeFactsOf(kept, snapshot)!;
 }
 
 describe("scope facts behaviour", () => {
@@ -438,14 +439,14 @@ describe("scope facts behaviour", () => {
       // A source after it, which a recording that stopped at `bad` would miss.
       (s.m.modelDef.contents as Record<string, unknown>).after = table("after");
       const shape = s["tablename-nsets"];
-      const runtime = {};
-      const out = await recordScopeFacts(runtime, {
+      const kept = new ModelFacts();
+      const out = await recordScopeFacts(kept, {
          modelDef: s.m.modelDef,
          snapshot: shape.snapshot,
       });
       // The source and its error's own code, never the message.
       expect(out.failed).toEqual([{ source: "bad", code: "E_SCOPE_FIXTURE" }]);
-      const facts = scopeFactsOf(runtime, shape.snapshot)!;
+      const facts = scopeFactsOf(kept, shape.snapshot)!;
       expect(recordedReads(facts, "bad", new Set(), new Set())).toBe(
          "unrecorded",
       );
@@ -480,13 +481,13 @@ describe("scope facts behaviour", () => {
       // A source after it, which a recording that stopped at `bad` would miss.
       (s.m.modelDef.contents as Record<string, unknown>).after = table("after");
       const shape = s["tablename-nsets"];
-      const runtime = {};
-      const out = await recordScopeFacts(runtime, {
+      const kept = new ModelFacts();
+      const out = await recordScopeFacts(kept, {
          modelDef: s.m.modelDef,
          snapshot: shape.snapshot,
       });
       expect(out.failed).toEqual([{ source: "bad", code: "Error" }]);
-      const facts = scopeFactsOf(runtime, shape.snapshot)!;
+      const facts = scopeFactsOf(kept, shape.snapshot)!;
       expect(recordedReads(facts, "hub", new Set(), new Set())).not.toBe(
          "unrecorded",
       );
@@ -517,13 +518,10 @@ describe("scope facts behaviour", () => {
          filterList: [REGION_US],
          fields: [{ type: "string", name: "region" }, flip],
       };
-      const out = await recordScopeFacts(
-         {},
-         {
-            modelDef: s.m.modelDef,
-            snapshot: s["tablename-nsets"].snapshot,
-         },
-      );
+      const out = await recordScopeFacts(new ModelFacts(), {
+         modelDef: s.m.modelDef,
+         snapshot: s["tablename-nsets"].snapshot,
+      });
       expect(out.undecided).toEqual(["hub"]);
       expect(out.failed).toEqual([]);
    });
@@ -566,10 +564,10 @@ describe("scope facts behaviour", () => {
       };
       let facts;
       try {
-         const runtime = {};
+         const kept = new ModelFacts();
          takeScopeFactWalksForTesting();
-         await recordScopeFacts(runtime, { modelDef: s.m.modelDef, snapshot });
-         facts = scopeFactsOf(runtime, snapshot)!;
+         await recordScopeFacts(kept, { modelDef: s.m.modelDef, snapshot });
+         facts = scopeFactsOf(kept, snapshot)!;
       } finally {
          Set.prototype.has = has;
       }
@@ -597,16 +595,16 @@ describe("scope facts behaviour", () => {
    it("[query-pinned-other-snapshot/unrecorded-path] another snapshot reads nothing recorded; one rebuilt over the same tables reads all", async () => {
       const s = shapes(2);
       const shape = s["tablename-nsets"];
-      const runtime = {};
-      await recordScopeFacts(runtime, {
+      const kept = new ModelFacts();
+      await recordScopeFacts(kept, {
          modelDef: s.m.modelDef,
          snapshot: shape.snapshot,
       });
-      expect(scopeFactsOf(runtime, makeSnapshot([]))).toBeUndefined();
+      expect(scopeFactsOf(kept, makeSnapshot([]))).toBeUndefined();
       const rebuilt = makeSnapshot(
          shape.snapshot.bindings.map((b) => ({ ...(b as object) }) as never),
       );
-      expect(scopeFactsOf(runtime, rebuilt)).toBeDefined();
+      expect(scopeFactsOf(kept, rebuilt)).toBeDefined();
    });
 
    // Two recordings on one runtime at once would leave whichever finishes
@@ -618,8 +616,8 @@ describe("scope facts behaviour", () => {
       it(`[scope-fallback-walks/${col}] admission answers every recorded pair as the walk over its own sets, walking no scope`, async () => {
          const s = shapes(4);
          const shape = s[col];
-         const runtime = {};
-         await recordScopeFacts(runtime, {
+         const kept = new ModelFacts();
+         await recordScopeFacts(kept, {
             modelDef: s.m.modelDef,
             snapshot: shape.snapshot,
             ...(shape.lane ? { lane: shape.lane } : {}),
@@ -630,8 +628,8 @@ describe("scope facts behaviour", () => {
                {
                   queryString: "run: hub -> v",
                   givens: undefined,
+                  kept,
                   authorRunnable: {
-                     runtime,
                      getPreparedQuery: async () => ({
                         _query: { structRef: "hub" },
                         _modelDef: s.m.modelDef,

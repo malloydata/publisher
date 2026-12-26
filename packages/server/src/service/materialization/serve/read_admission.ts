@@ -239,10 +239,7 @@ export class ReadAdmission {
 
    /** What the bind commit recorded for this query's model and snapshot. */
    private scopeFacts(): RecordedScope | undefined {
-      const runtime = (
-         this.query.authorRunnable as unknown as { runtime?: object }
-      ).runtime;
-      return scopeFactsOf(runtime, this.bind);
+      return scopeFactsOf(this.query.kept, this.bind);
    }
 
    /**
@@ -536,6 +533,7 @@ export class ReadAdmission {
          answerRunnable: answer.runnable,
          virtualMap: answer.virtualMap,
          authorRunnable: this.query.authorRunnable,
+         ...(this.query.kept ? { kept: this.query.kept } : {}),
          reads,
          storedReads: g.storedReads,
          ...(request.comparison === "result_ordered" ||

@@ -20,7 +20,8 @@ import {
 import fs from "fs/promises";
 import path from "path";
 import { BadRequestError } from "../../src/errors";
-import { Model } from "../../src/service/package/model";
+import type { Model } from "../../src/service/package/model";
+import { modelFromFile } from "../../src/test_helpers/model_from_file";
 import {
    seededDuckdb,
    writeTempPackage,
@@ -255,12 +256,12 @@ describe("filter integration", () => {
    // -----------------------------------------------------------------------
    describe("model loading", () => {
       it("parses filter annotations and exposes them via getSources()", async () => {
-         const model = await Model.create(
-            "test-pkg",
-            TEST_PKG_DIR,
-            "orders.malloy",
-            getConnections(),
-         );
+         const model = await modelFromFile({
+            packageName: "test-pkg",
+            packagePath: TEST_PKG_DIR,
+            modelPath: "orders.malloy",
+            connections: getConnections(),
+         });
 
          const sources = model.getSources();
          expect(sources).toBeDefined();
@@ -297,12 +298,12 @@ describe("filter integration", () => {
       });
 
       it("loads a model with optional-only filters", async () => {
-         const model = await Model.create(
-            "test-pkg",
-            TEST_PKG_DIR,
-            "orders_optional.malloy",
-            getConnections(),
-         );
+         const model = await modelFromFile({
+            packageName: "test-pkg",
+            packagePath: TEST_PKG_DIR,
+            modelPath: "orders_optional.malloy",
+            connections: getConnections(),
+         });
 
          const sources = model.getSources();
          const ordersSource = sources!.find((s) => s.name === "orders");
@@ -318,12 +319,12 @@ describe("filter integration", () => {
    // -----------------------------------------------------------------------
    describe("query execution with optional filters", () => {
       it("runs unfiltered query (no filterParams provided)", async () => {
-         const model = await Model.create(
-            "test-pkg",
-            TEST_PKG_DIR,
-            "orders_optional.malloy",
-            getConnections(),
-         );
+         const model = await modelFromFile({
+            packageName: "test-pkg",
+            packagePath: TEST_PKG_DIR,
+            modelPath: "orders_optional.malloy",
+            connections: getConnections(),
+         });
 
          const { compactResult } = await model.runQuery(unrecordedAudit(), {
             sourceName: "orders",
@@ -337,12 +338,12 @@ describe("filter integration", () => {
       });
 
       it("applies region=in filter with single value", async () => {
-         const model = await Model.create(
-            "test-pkg",
-            TEST_PKG_DIR,
-            "orders_optional.malloy",
-            getConnections(),
-         );
+         const model = await modelFromFile({
+            packageName: "test-pkg",
+            packagePath: TEST_PKG_DIR,
+            modelPath: "orders_optional.malloy",
+            connections: getConnections(),
+         });
 
          const { compactResult } = await model.runQuery(unrecordedAudit(), {
             sourceName: "orders",
@@ -357,12 +358,12 @@ describe("filter integration", () => {
       });
 
       it("applies region=in filter with multiple values", async () => {
-         const model = await Model.create(
-            "test-pkg",
-            TEST_PKG_DIR,
-            "orders_optional.malloy",
-            getConnections(),
-         );
+         const model = await modelFromFile({
+            packageName: "test-pkg",
+            packagePath: TEST_PKG_DIR,
+            modelPath: "orders_optional.malloy",
+            connections: getConnections(),
+         });
 
          const { compactResult } = await model.runQuery(unrecordedAudit(), {
             sourceName: "orders",
@@ -377,12 +378,12 @@ describe("filter integration", () => {
       });
 
       it("applies status=equal filter", async () => {
-         const model = await Model.create(
-            "test-pkg",
-            TEST_PKG_DIR,
-            "orders_optional.malloy",
-            getConnections(),
-         );
+         const model = await modelFromFile({
+            packageName: "test-pkg",
+            packagePath: TEST_PKG_DIR,
+            modelPath: "orders_optional.malloy",
+            connections: getConnections(),
+         });
 
          const { compactResult } = await model.runQuery(unrecordedAudit(), {
             sourceName: "orders",
@@ -397,12 +398,12 @@ describe("filter integration", () => {
       });
 
       it("applies combined region + status filters", async () => {
-         const model = await Model.create(
-            "test-pkg",
-            TEST_PKG_DIR,
-            "orders_optional.malloy",
-            getConnections(),
-         );
+         const model = await modelFromFile({
+            packageName: "test-pkg",
+            packagePath: TEST_PKG_DIR,
+            modelPath: "orders_optional.malloy",
+            connections: getConnections(),
+         });
 
          const { compactResult } = await model.runQuery(unrecordedAudit(), {
             sourceName: "orders",
@@ -417,12 +418,12 @@ describe("filter integration", () => {
       });
 
       it("works with by_region view and filters", async () => {
-         const model = await Model.create(
-            "test-pkg",
-            TEST_PKG_DIR,
-            "orders_optional.malloy",
-            getConnections(),
-         );
+         const model = await modelFromFile({
+            packageName: "test-pkg",
+            packagePath: TEST_PKG_DIR,
+            modelPath: "orders_optional.malloy",
+            connections: getConnections(),
+         });
 
          const { compactResult } = await model.runQuery(unrecordedAudit(), {
             sourceName: "orders",
@@ -438,12 +439,12 @@ describe("filter integration", () => {
       });
 
       it("works with ad-hoc query string and filters", async () => {
-         const model = await Model.create(
-            "test-pkg",
-            TEST_PKG_DIR,
-            "orders_optional.malloy",
-            getConnections(),
-         );
+         const model = await modelFromFile({
+            packageName: "test-pkg",
+            packagePath: TEST_PKG_DIR,
+            modelPath: "orders_optional.malloy",
+            connections: getConnections(),
+         });
 
          const { compactResult } = await model.runQuery(unrecordedAudit(), {
             query: "run: orders -> { aggregate: order_count is count() }",
@@ -471,12 +472,12 @@ describe("filter integration", () => {
             "orders_givens_filter.malloy",
             MODEL_WITH_GIVENS_AND_FILTER,
          );
-         const model = await Model.create(
-            "test-pkg",
-            TEST_PKG_DIR,
-            "orders_givens_filter.malloy",
-            getConnections(),
-         );
+         const model = await modelFromFile({
+            packageName: "test-pkg",
+            packagePath: TEST_PKG_DIR,
+            modelPath: "orders_givens_filter.malloy",
+            connections: getConnections(),
+         });
 
          // given restricts to APAC; filterParam restricts to active.
          // APAC + active: only (5,'APAC','active',300) → order_count=1, total_amount=300.
@@ -498,12 +499,12 @@ describe("filter integration", () => {
             "orders_givens_filter.malloy",
             MODEL_WITH_GIVENS_AND_FILTER,
          );
-         const model = await Model.create(
-            "test-pkg",
-            TEST_PKG_DIR,
-            "orders_givens_filter.malloy",
-            getConnections(),
-         );
+         const model = await modelFromFile({
+            packageName: "test-pkg",
+            packagePath: TEST_PKG_DIR,
+            modelPath: "orders_givens_filter.malloy",
+            connections: getConnections(),
+         });
 
          // Default given target_region='US'; filterParam restricts to active.
          // US + active: (1,'US','active',100) and (2,'US','active',200) → order_count=2, total_amount=300.
@@ -525,12 +526,12 @@ describe("filter integration", () => {
    // -----------------------------------------------------------------------
    describe("required filter enforcement", () => {
       it("throws when required filter is missing", async () => {
-         const model = await Model.create(
-            "test-pkg",
-            TEST_PKG_DIR,
-            "orders.malloy",
-            getConnections(),
-         );
+         const model = await modelFromFile({
+            packageName: "test-pkg",
+            packagePath: TEST_PKG_DIR,
+            modelPath: "orders.malloy",
+            connections: getConnections(),
+         });
 
          await expect(
             model.runQuery(unrecordedAudit(), {
@@ -544,12 +545,12 @@ describe("filter integration", () => {
       });
 
       it("throws descriptive error for missing required filter", async () => {
-         const model = await Model.create(
-            "test-pkg",
-            TEST_PKG_DIR,
-            "orders.malloy",
-            getConnections(),
-         );
+         const model = await modelFromFile({
+            packageName: "test-pkg",
+            packagePath: TEST_PKG_DIR,
+            modelPath: "orders.malloy",
+            connections: getConnections(),
+         });
 
          try {
             await model.runQuery(unrecordedAudit(), {
@@ -565,12 +566,12 @@ describe("filter integration", () => {
       });
 
       it("succeeds when required filter is provided", async () => {
-         const model = await Model.create(
-            "test-pkg",
-            TEST_PKG_DIR,
-            "orders.malloy",
-            getConnections(),
-         );
+         const model = await modelFromFile({
+            packageName: "test-pkg",
+            packagePath: TEST_PKG_DIR,
+            modelPath: "orders.malloy",
+            connections: getConnections(),
+         });
 
          const { compactResult } = await model.runQuery(unrecordedAudit(), {
             sourceName: "orders",
@@ -585,12 +586,12 @@ describe("filter integration", () => {
       });
 
       it("applies required + optional filters together", async () => {
-         const model = await Model.create(
-            "test-pkg",
-            TEST_PKG_DIR,
-            "orders.malloy",
-            getConnections(),
-         );
+         const model = await modelFromFile({
+            packageName: "test-pkg",
+            packagePath: TEST_PKG_DIR,
+            modelPath: "orders.malloy",
+            connections: getConnections(),
+         });
 
          const { compactResult } = await model.runQuery(unrecordedAudit(), {
             sourceName: "orders",
@@ -615,7 +616,12 @@ describe("filter integration", () => {
       });
 
       async function load(file: string): Promise<Model> {
-         return Model.create("test-pkg", TEST_PKG_DIR, file, getConnections());
+         return modelFromFile({
+            packageName: "test-pkg",
+            packagePath: TEST_PKG_DIR,
+            modelPath: file,
+            connections: getConnections(),
+         });
       }
 
       it("does not stop the well-formed required filter beside it from being enforced", async () => {
@@ -656,12 +662,12 @@ describe("filter integration", () => {
 
    describe("bypassFilters", () => {
       it("skips required filter validation when bypassFilters=true", async () => {
-         const model = await Model.create(
-            "test-pkg",
-            TEST_PKG_DIR,
-            "orders.malloy",
-            getConnections(),
-         );
+         const model = await modelFromFile({
+            packageName: "test-pkg",
+            packagePath: TEST_PKG_DIR,
+            modelPath: "orders.malloy",
+            connections: getConnections(),
+         });
 
          const { compactResult } = await model.runQuery(
             unrecordedAudit(),
@@ -676,12 +682,12 @@ describe("filter integration", () => {
       });
 
       it("ignores provided filters when bypassFilters=true", async () => {
-         const model = await Model.create(
-            "test-pkg",
-            TEST_PKG_DIR,
-            "orders_optional.malloy",
-            getConnections(),
-         );
+         const model = await modelFromFile({
+            packageName: "test-pkg",
+            packagePath: TEST_PKG_DIR,
+            modelPath: "orders_optional.malloy",
+            connections: getConnections(),
+         });
 
          const { compactResult } = await model.runQuery(
             unrecordedAudit(),
@@ -703,12 +709,12 @@ describe("filter integration", () => {
    // -----------------------------------------------------------------------
    describe("notebook cell execution", () => {
       it("executes notebook code cell without filters", async () => {
-         const model = await Model.create(
-            "test-pkg",
-            TEST_PKG_DIR,
-            "test_notebook.malloynb",
-            getConnections(),
-         );
+         const model = await modelFromFile({
+            packageName: "test-pkg",
+            packagePath: TEST_PKG_DIR,
+            modelPath: "test_notebook.malloynb",
+            connections: getConnections(),
+         });
 
          // Cell 2 is `run: orders -> summary`.
          const { compactResult } = await model.runQuery(unrecordedAudit(), {
@@ -723,12 +729,12 @@ describe("filter integration", () => {
       it("applies givens to notebook cell execution", async () => {
          await writeFile("orders_givens.malloy", MODEL_WITH_GIVENS);
          await writeFile("givens_notebook.malloynb", NOTEBOOK_GIVENS);
-         const model = await Model.create(
-            "test-pkg",
-            TEST_PKG_DIR,
-            "givens_notebook.malloynb",
-            getConnections(),
-         );
+         const model = await modelFromFile({
+            packageName: "test-pkg",
+            packagePath: TEST_PKG_DIR,
+            modelPath: "givens_notebook.malloynb",
+            connections: getConnections(),
+         });
 
          // Cell 2: run: orders -> by_given_region with target_region overridden to 'EU'
          // EU rows: (3,'EU','active',150) and (4,'EU','cancelled',75) → order_count=2, total_amount=225
@@ -753,12 +759,12 @@ describe("filter integration", () => {
       });
 
       it("inherits base-only filters on extended source", async () => {
-         const model = await Model.create(
-            "test-pkg",
-            TEST_PKG_DIR,
-            "child_orders.malloy",
-            getConnections(),
-         );
+         const model = await modelFromFile({
+            packageName: "test-pkg",
+            packagePath: TEST_PKG_DIR,
+            modelPath: "child_orders.malloy",
+            connections: getConnections(),
+         });
 
          const sources = model.getSources();
          const child = sources!.find((s) => s.name === "child_orders");
@@ -772,12 +778,12 @@ describe("filter integration", () => {
       });
 
       it("child overrides base filter type", async () => {
-         const model = await Model.create(
-            "test-pkg",
-            TEST_PKG_DIR,
-            "child_orders.malloy",
-            getConnections(),
-         );
+         const model = await modelFromFile({
+            packageName: "test-pkg",
+            packagePath: TEST_PKG_DIR,
+            modelPath: "child_orders.malloy",
+            connections: getConnections(),
+         });
 
          const sources = model.getSources();
          const child = sources!.find((s) => s.name === "child_orders");
@@ -790,12 +796,12 @@ describe("filter integration", () => {
       });
 
       it("child can remove required flag by overriding", async () => {
-         const model = await Model.create(
-            "test-pkg",
-            TEST_PKG_DIR,
-            "child_orders.malloy",
-            getConnections(),
-         );
+         const model = await modelFromFile({
+            packageName: "test-pkg",
+            packagePath: TEST_PKG_DIR,
+            modelPath: "child_orders.malloy",
+            connections: getConnections(),
+         });
 
          const sources = model.getSources();
          const child = sources!.find((s) => s.name === "child_orders");
@@ -808,12 +814,12 @@ describe("filter integration", () => {
       });
 
       it("has exactly the expected merged filter set", async () => {
-         const model = await Model.create(
-            "test-pkg",
-            TEST_PKG_DIR,
-            "child_orders.malloy",
-            getConnections(),
-         );
+         const model = await modelFromFile({
+            packageName: "test-pkg",
+            packagePath: TEST_PKG_DIR,
+            modelPath: "child_orders.malloy",
+            connections: getConnections(),
+         });
 
          const sources = model.getSources();
          const child = sources!.find((s) => s.name === "child_orders");
@@ -825,12 +831,12 @@ describe("filter integration", () => {
       });
 
       it("applies inherited filter to query on extended source", async () => {
-         const model = await Model.create(
-            "test-pkg",
-            TEST_PKG_DIR,
-            "child_orders.malloy",
-            getConnections(),
-         );
+         const model = await modelFromFile({
+            packageName: "test-pkg",
+            packagePath: TEST_PKG_DIR,
+            modelPath: "child_orders.malloy",
+            connections: getConnections(),
+         });
 
          // status=active is inherited from the base; should work on child
          const { compactResult } = await model.runQuery(unrecordedAudit(), {
@@ -845,12 +851,12 @@ describe("filter integration", () => {
       });
 
       it("applies overridden filter to query on extended source", async () => {
-         const model = await Model.create(
-            "test-pkg",
-            TEST_PKG_DIR,
-            "child_orders.malloy",
-            getConnections(),
-         );
+         const model = await modelFromFile({
+            packageName: "test-pkg",
+            packagePath: TEST_PKG_DIR,
+            modelPath: "child_orders.malloy",
+            connections: getConnections(),
+         });
 
          // region is overridden to type=equal on the child
          const { compactResult } = await model.runQuery(unrecordedAudit(), {
@@ -865,12 +871,12 @@ describe("filter integration", () => {
       });
 
       it("no longer requires base's required filter after child override", async () => {
-         const model = await Model.create(
-            "test-pkg",
-            TEST_PKG_DIR,
-            "child_orders.malloy",
-            getConnections(),
-         );
+         const model = await modelFromFile({
+            packageName: "test-pkg",
+            packagePath: TEST_PKG_DIR,
+            modelPath: "child_orders.malloy",
+            connections: getConnections(),
+         });
 
          // On the base, tenant is required. On the child, it's not.
          // Running without tenant should NOT throw.

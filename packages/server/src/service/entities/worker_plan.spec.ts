@@ -17,7 +17,8 @@
 import { type Connection } from "@malloydata/malloy";
 import { describe, expect, test } from "bun:test";
 import path from "node:path";
-import { Package } from "../package/package";
+import { packageFromFolder } from "../package/load_package";
+import type { Package } from "../package/package";
 import {
    GOLDEN_PACKAGES,
    type GoldenPackage,
@@ -54,14 +55,14 @@ async function withLoadedPackage(
    );
    const lookup = await ConnectionLookup.getInstance([], ws.dir);
    try {
-      const pkg = await Package.create(
-         "entities-spec",
-         "entities-spec",
-         ws.dir,
-         new Map([
+      const pkg = await packageFromFolder({
+         environmentName: "entities-spec",
+         packageName: "entities-spec",
+         packagePath: ws.dir,
+         connections: new Map([
             ["duckdb", (await lookup.lookupConnection("duckdb")) as Connection],
          ]),
-      );
+      });
       await check(pkg, ws.dir);
    } finally {
       await lookup.dispose();

@@ -21,7 +21,8 @@ import {
 import { installSettings } from "../../../test_helpers/settings_env";
 import { writeTempPackage } from "../../../test_helpers/temp_package";
 import { COMPILE_ROOT } from "../../core/compile_root";
-import { Package } from "../../package/package";
+import { packageFromFolder } from "../../package/load_package";
+import type { Package } from "../../package/package";
 import { materializeRefusal } from "./materialize_plan";
 import { queryRefusal, viewRefusal } from "./persisted_view";
 import { refusalFinding } from "./refusal";
@@ -78,7 +79,12 @@ describe("refusal findings, byte for byte", () => {
       config.wrapConnections(
          () => new FixedConnectionMap(new Map([["duckdb", duckdb]]), "duckdb"),
       );
-      pkg = await Package.create("env", "pkg", tempDir, config);
+      pkg = await packageFromFolder({
+         environmentName: "env",
+         packageName: "pkg",
+         packagePath: tempDir,
+         connections: config,
+      });
    });
 
    afterAll(async () => {

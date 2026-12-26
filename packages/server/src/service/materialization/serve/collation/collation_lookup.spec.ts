@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { ModelFacts } from "../../../model/version_facts";
 import { runInternalSQL } from "../../../duckdb/duckdb_lockdown";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { PostgresConnection } from "@malloydata/db-postgres";
@@ -491,8 +492,9 @@ source: c_nested is comp extend {
          const reads = await gateReadsOfQuery(q as never);
          // Looked up over what a bind records of the model, and the contract
          // a build captures of the table.
+         const kept = new ModelFacts();
          recordStringCapabilities(
-            runtime,
+            kept,
             await readStringCapabilities({
                modelDef: (await materializer.getModel())._modelDef,
                load: (text) => materializer.loadQuery(text),
@@ -510,6 +512,7 @@ source: c_nested is comp extend {
                { tier: "database", tablePath: stored, virtualHandle: "t" },
             ],
             authorRunnable: q as never,
+            kept,
             reads,
             bind: makeSnapshot([], {}, undefined, new Map([["t", contract]])),
          });
@@ -668,8 +671,9 @@ source: s_join is pg.table('public.dsc_base') extend {
          const reads = await gateReadsOfQuery(author as never);
          // Looked up over the contract a build captures of the table and
          // what a bind records of the source.
+         const kept = new ModelFacts();
          recordStringCapabilities(
-            runtime,
+            kept,
             await readStringCapabilities({
                modelDef: (await materializer.getModel())._modelDef,
                load: (q) => materializer.loadQuery(q),
@@ -697,6 +701,7 @@ source: s_join is pg.table('public.dsc_base') extend {
                ...(kind ? { kind } : {}),
             })),
             authorRunnable: author as never,
+            kept,
             reads,
             bind: makeSnapshot(
                [],
@@ -871,8 +876,9 @@ source: base_join is ids extend { join_one: u is up on u.id = id } -> {
             },
          );
          await options.beforeBind?.();
+         const kept = new ModelFacts();
          recordStringCapabilities(
-            runtime,
+            kept,
             await readStringCapabilities({
                modelDef: modelDef as never,
                load: (q) => materializer.loadQuery(q),
@@ -910,6 +916,7 @@ source: base_join is ids extend { join_one: u is up on u.id = id } -> {
                } as never,
             ],
             authorRunnable: author as never,
+            kept,
             reads: reads?.grouped,
             bind: makeSnapshot(
                [upstream],

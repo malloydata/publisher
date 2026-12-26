@@ -7,7 +7,8 @@ import * as os from "os";
 import * as path from "path";
 import { DuckDBConnection as MalloyDuckDB } from "@malloydata/db-duckdb";
 import type { Connection } from "@malloydata/malloy";
-import { Model } from "../../service/package/model";
+import type { Model } from "../../service/package/model";
+import { modelFromFile } from "../../test_helpers/model_from_file";
 import { DEFAULT_PACKAGE_RETRIEVAL } from "../../service/package/package_retrieval_settings";
 import { getPackageIndex } from "../model/package_entities";
 import { storeServing } from "../../test_helpers/get_context_join_fixture";
@@ -727,12 +728,12 @@ source: imported_ext is authorized extend {
          fs.writeFileSync(path.join(dir, file), text);
       }
       for (const file of Object.keys(GATED_FILES)) {
-         const model = await Model.create(
-            "fixture",
-            dir,
-            file,
-            new Map<string, Connection>([["duckdb", duckdb]]),
-         );
+         const model = await modelFromFile({
+            packageName: "fixture",
+            packagePath: dir,
+            modelPath: file,
+            connections: new Map<string, Connection>([["duckdb", duckdb]]),
+         });
          expect(
             (model as unknown as { compilationError?: Error }).compilationError,
          ).toBeUndefined();
@@ -845,12 +846,12 @@ describe("the value index of two versions of a package", () => {
          );
          const duckdb = new MalloyDuckDB("duckdb", ":memory:", dir);
          opened.push(duckdb);
-         const model = await Model.create(
-            "fixture",
-            dir,
-            "m.malloy",
-            new Map<string, Connection>([["duckdb", duckdb]]),
-         );
+         const model = await modelFromFile({
+            packageName: "fixture",
+            packagePath: dir,
+            modelPath: "m.malloy",
+            connections: new Map<string, Connection>([["duckdb", duckdb]]),
+         });
          const store = storeServing({
             getPackageName: () => "fixture",
             getPackagePath: () => dir,

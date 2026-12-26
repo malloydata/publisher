@@ -11,7 +11,7 @@ import {
    __setPackageLoadPoolForTests,
    PackageLoadPool,
 } from "../service/package/load/package_load_pool";
-import { Package } from "../service/package/package";
+import { packageFromFolder } from "../service/package/load_package";
 import {
    SET,
    writeWorkflow,
@@ -45,7 +45,12 @@ export async function skillDirectoryReplies() {
             new FixedConnectionMap(new Map([["duckdb", connection]]), "duckdb"),
       );
       try {
-         const pkg = await Package.create("env", "pkg", dir, config);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: dir,
+            connections: config,
+         });
          const controller = new SkillController({
             getEnvironment: async () => ({ getPackage: async () => pkg }),
          } as never);

@@ -30,7 +30,7 @@ import {
 } from "../../package/load/package_load_pool";
 import { installSettings } from "../../../test_helpers/settings_env";
 import { writeTempPackage } from "../../../test_helpers/temp_package";
-import { Package } from "../../package/package";
+import { packageFromFolder } from "../../package/load_package";
 
 const DUMP = process.env.REDEFINED_GATE_FIELD_DUMP;
 
@@ -120,7 +120,12 @@ async function loadRows(
       () => new FixedConnectionMap(new Map([["duckdb", duckdb]]), "duckdb"),
    );
    try {
-      const pkg = await Package.create("env", "pkg", dir, config);
+      const pkg = await packageFromFolder({
+         environmentName: "env",
+         packageName: "pkg",
+         packagePath: dir,
+         connections: config,
+      });
       const plan = pkg.getBuildPlan();
       const rows: Record<string, string[]> = {};
       for (const s of Object.values(plan?.sources ?? {})) {

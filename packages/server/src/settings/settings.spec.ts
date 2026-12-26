@@ -107,6 +107,8 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "packageLoad.rebuildCompiledModels":
       "PUBLISHER_PACKAGE_LOAD_REBUILD_COMPILED_MODELS",
    "packageLoad.schemaCacheBytes": "PUBLISHER_PACKAGE_LOAD_SCHEMA_CACHE_BYTES",
+   "packageLoad.modelCacheMaxBytes":
+      "PUBLISHER_PACKAGE_LOAD_MODEL_CACHE_MAX_BYTES",
    "sessions.queryPoolSize": "PUBLISHER_SESSIONS_QUERY_POOL_SIZE",
    "sessions.buildPoolSize": "PUBLISHER_SESSIONS_BUILD_POOL_SIZE",
    "sessions.total": "PUBLISHER_SESSIONS_TOTAL",

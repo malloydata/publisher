@@ -49,11 +49,9 @@ describe("string capabilities at load", () => {
       await env.addPackage("pkg");
       const pkg = await env.getPackage(parsePackageName("pkg"), false);
       const model = pkg.getModel("model.malloy");
-      const runtime = (
-         model as unknown as { modelMaterializer?: { runtime?: object } }
-      ).modelMaterializer?.runtime;
-      expect(runtime).toBeDefined();
-      const capabilities = await stringCapabilitiesOf(runtime);
+      const kept = model?.versionFacts();
+      expect(kept).toBeDefined();
+      const capabilities = await stringCapabilitiesOf(kept);
       expect([...(capabilities?.connections.keys() ?? [])]).toEqual(["duckdb"]);
    });
 

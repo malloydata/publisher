@@ -27,6 +27,7 @@ import {
    parseEnvironmentName,
    parsePackageName,
 } from "../../service/core/identity";
+import { packageToAnswer } from "../../service/package/load_package";
 
 const GET_SKILL_DESCRIPTION = `Fetch a task guide, or list the guides available. Guides are concise procedural instructions for working with Malloy and this server: query patterns, chart and rendering tags, analysis pitfalls, how to build or review a model.
 
@@ -302,9 +303,9 @@ export function registerGetSkillTool(
                parseEnvironmentName(scope.environment),
                false,
             );
-            const pkg = await environment.getPackage(
+            const pkg = await packageToAnswer(
+               environment,
                parsePackageName(scope.package),
-               false,
             );
             own = pkg.defaultSkills();
          }

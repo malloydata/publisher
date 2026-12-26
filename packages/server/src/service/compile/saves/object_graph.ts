@@ -180,12 +180,16 @@ export function encodeObjectGraph(root: unknown): string {
    );
 }
 
+/** A few milliseconds of work. A model of 25 MiB of text has about 550,000. */
+export const OBJECTS_PER_STEP = 20_000;
+
 /**
  * The value {@link encodeObjectGraph} wrote, from its text as `JSON.parse` reads
- * it. Each object used in several places is one object again. Changes `table`,
- * and throws on any other.
+ * it. Each object used in several places is one object again. Stops after every
+ * {@link OBJECTS_PER_STEP} objects, so that others can run. Changes `table`, and
+ * throws on any other.
  */
-export function decodeObjectGraph(table: unknown): unknown {
+export function* decodeObjectGraph(table: unknown): Generator<void, unknown> {
    if (!Array.isArray(table) || table.length === 0) {
       throw new CorruptObjectGraphError("it is no table");
    }
@@ -217,7 +221,9 @@ export function decodeObjectGraph(table: unknown): unknown {
    // Every entry first, so that a reference finds the object it names.
    const entries: unknown[] = [];
    for (const entry of table) entries.push(decodeValue(entry, true));
+   let done = 0;
    for (let next = pending.pop(); next; next = pending.pop()) {
+      if (++done % OBJECTS_PER_STEP === 0) yield;
       for (const key of Object.keys(next)) {
          const encoded = next[key];
          if (isObject(encoded)) setOwn(next, key, decodeValue(encoded, false));

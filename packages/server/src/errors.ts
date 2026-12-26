@@ -510,6 +510,12 @@ export function filesystemAccessFailure(
    return undefined;
 }
 
+/** Whether a full volume or a quota is behind `error`. */
+export function isOutOfSpace(error: unknown): boolean {
+   const code = filesystemAccessFailure(error)?.code;
+   return code !== undefined && OUT_OF_SPACE_CODES.has(code);
+}
+
 /**
  * The error to answer with when a failure is about the connection rather than
  * the statement: 502 for an unreachable database, 424 for rejected credentials

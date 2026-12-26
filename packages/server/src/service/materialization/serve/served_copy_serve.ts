@@ -93,10 +93,7 @@ import {
    readAt,
    type Snapshot,
 } from "../domain/binding";
-import {
-   authorModelLiftContext,
-   type DerivedSourceDef,
-} from "../text/author_model";
+import { authorFileText, type DerivedSourceDef } from "../text/author_model";
 import { storedMalloyTypeFor } from "../stored_column_types";
 import {
    type JoinedTruncations,
@@ -127,6 +124,11 @@ import {
 import { LegDecline, type ServedCopyDeclineCode } from "../domain/leg_decline";
 import { compiledTextReader } from "../../../utils";
 import { type QueryReads, sourcesBuiltOn } from "../text/refined_sources";
+import {
+   COMPILED_TEXTS,
+   type ModelFacts,
+   versionFact,
+} from "../../model/version_facts";
 import type {
    AnswerAttempt,
    Compiled,
@@ -281,10 +283,17 @@ const MISSING_FIELD_CODES: ReadonlySet<string> = new Set([
 /** The code on a package warning for a served copy that did not compile or re-root. */
 export const SERVED_COPY_WARNING_CODE = "served-copy-not-served";
 
+/** The author's files as the version read them, by URL ({@link authorFileText}). */
+const AUTHOR_TEXTS = versionFact<Map<string, string | null>>(
+   "author's file texts",
+);
+
 /** What the served copy reads from the model that owns it. */
 interface ServedCopyHost {
    modelPath(): string;
    modelDef(): unknown;
+   /** What the version knows of the model; undefined with no compile. */
+   facts(): ModelFacts | undefined;
    /**
     * The package's own compile of the model file at `url` (a `file://` URL),
     * when the package holds one: a file this model imports compiles whole in
@@ -1646,13 +1655,11 @@ export class ServedCopyServe {
     * ({@link sourcesBuiltOn}), whether or not a copy is compiled.
     */
    sourcesBuiltOn(reads: QueryReads, authorModel: unknown): Set<string> {
-      const lift = authorModelLiftContext(
-         authorModel,
-         compiledTextReader(authorModel, this.packagePath),
-      );
       return sourcesBuiltOn(reads, {
          map: SourceMap.of(authorModel),
-         fileText: (url) => lift.fileText(url),
+         fileText: authorFileText(
+            compiledTextReader(authorModel, this.packagePath),
+         ),
          elsewhere: this.declarationOf,
       });
    }
@@ -1675,6 +1682,22 @@ export class ServedCopyServe {
    }
 
    /**
+    * The author's files as they were read, by URL. The version keeps the texts,
+    * so each file is read once, and never the reader, which holds the model.
+    */
+   private authorFileText(): (url: string) => string | undefined {
+      const facts = this.host.facts();
+      return authorFileText(
+         compiledTextReader(
+            this.host.modelDef(),
+            this.packagePath,
+            facts?.get(COMPILED_TEXTS),
+         ),
+         facts?.getOrMake(AUTHOR_TEXTS, () => new Map()),
+      );
+   }
+
+   /**
     * The ancestors of every source this model names, across files, held or
     * not: each with the named sources built on it.
     */
@@ -1682,10 +1705,7 @@ export class ServedCopyServe {
       const memo = this.ancestorReachMemo.get(map);
       if (memo) return memo;
       const reach = new Map<string, string[]>();
-      const lift = authorModelLiftContext(
-         map.model(),
-         compiledTextReader(map.model(), this.packagePath),
-      );
+      const fileText = this.authorFileText();
       for (const node of map.nodes()) {
          if (node.name === undefined) continue;
          const url = (node.def as { location?: { url?: unknown } }).location
@@ -1701,7 +1721,7 @@ export class ServedCopyServe {
                map,
                sourceID,
                at,
-               (u) => lift.fileText(u),
+               fileText,
                this.declarationOf,
             );
          const chain = chainOf(node.sourceID, url);
@@ -1744,7 +1764,7 @@ export class ServedCopyServe {
                   map,
                   ownerNode?.def,
                   owner.url,
-                  (u) => lift.fileText(u),
+                  fileText,
                   this.declarationOf,
                );
             const declaredURL =
@@ -1913,7 +1933,7 @@ export class ServedCopyServe {
    private rerootCandidates(
       bindings: readonly Binding[],
       map: SourceMap,
-      lift: ReturnType<typeof authorModelLiftContext>,
+      fileText: (url: string) => string | undefined,
       problems: ServedCopyProblem[],
       lane: number,
       /** {@link rerootFor}'s `restatesStageZoned`: true for a query's compile. */
@@ -1971,7 +1991,7 @@ export class ServedCopyServe {
       const readsRerootedBase = (c: (typeof candidates)[number]) => {
          const node = map.node(c.reroot.sourceID);
          const chain = node ? map.chainOf(node.def) : [];
-         const text = lift.fileText(c.reroot.url);
+         const text = fileText(c.reroot.url);
          const base =
             text === undefined
                ? undefined
@@ -1997,9 +2017,7 @@ export class ServedCopyServe {
          (typeof candidates)[number] | undefined
       >();
       candidates = candidates.flatMap((c) => {
-         const kept = this.keptBlocksFor(c.reroot, map, (u) =>
-            lift.fileText(u),
-         );
+         const kept = this.keptBlocksFor(c.reroot, map, (u) => fileText(u));
          const reads = readsRerootedBase(c);
          if (kept === undefined) return reads ? [] : [c];
          const extension = {
@@ -2081,10 +2099,7 @@ export class ServedCopyServe {
       }
       const modelDef = this.host.modelDef();
       const map = SourceMap.of(modelDef);
-      const lift = authorModelLiftContext(
-         modelDef,
-         compiledTextReader(modelDef, this.packagePath),
-      );
+      const authorText = this.authorFileText();
       // Each file whose extract targets the package's compile re-roots, as
       // that compile reads it: the copy starts from it, so a target is
       // answered from its stored copy here too, never live.
@@ -2093,11 +2108,11 @@ export class ServedCopyServe {
          this.packageConfig,
       );
       const fileText = (u: string) =>
-         extractRerooted.get(overlayKey(u)) ?? lift.fileText(u);
+         extractRerooted.get(overlayKey(u)) ?? authorText(u);
       const prepared = this.rerootCandidates(
          bindings,
          map,
-         lift,
+         authorText,
          problems,
          lane,
          true,

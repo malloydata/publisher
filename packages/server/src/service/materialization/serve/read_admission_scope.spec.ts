@@ -8,6 +8,7 @@
  * never judged by the lane's.
  */
 
+import { ModelFacts } from "../../model/version_facts";
 import { describe, expect, it } from "bun:test";
 import type { ModelDef } from "@malloydata/malloy";
 import { makeSnapshot } from "../domain/binding";
@@ -66,10 +67,10 @@ type ScopeReads = (
 
 describe("read admission's recorded row scope reads", () => {
    it("are the answer's own stored set's when it re-roots what the lane does, never the lane's", async () => {
-      const runtime = {};
+      const kept = new ModelFacts();
       const snapshot = makeSnapshot([]);
       // The lane stores the source and re-roots nothing.
-      await recordScopeFacts(runtime, {
+      await recordScopeFacts(kept, {
          modelDef: MODEL,
          snapshot,
          lane: { stored: new Set(["stored@m"]), rerooted: new Set() },
@@ -78,8 +79,8 @@ describe("read admission's recorded row scope reads", () => {
          {
             queryString: "run: stored -> v",
             givens: undefined,
+            kept,
             authorRunnable: {
-               runtime,
                getPreparedQuery: async () => ({
                   _query: { structRef: "stored" },
                   _modelDef: MODEL,

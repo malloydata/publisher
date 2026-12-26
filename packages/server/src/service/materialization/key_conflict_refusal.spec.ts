@@ -297,6 +297,7 @@ describe("a build's route over stored tables files a key in conflict in plan ord
          }),
       };
       const host = {
+         factsFor: () => undefined,
          packageName: "p",
          modelPath: "m.malloy",
          compilationError: () => undefined,

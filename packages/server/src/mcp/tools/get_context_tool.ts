@@ -50,6 +50,7 @@ import {
    type LevelOutcome,
 } from "./get_context_levels";
 import type { GivenValue } from "@malloydata/malloy";
+import { withModel } from "../../service/package/load_package";
 import { parseEnvironmentName } from "../../service/core/identity";
 
 /**
@@ -144,19 +145,20 @@ async function lockedSourceKeys(
    for (const apiModel of models) {
       const modelPath = apiModel.path;
       if (!modelPath) continue;
-      const model = pkg.getModel(modelPath);
-      if (!model) continue;
-      let names: string[];
-      try {
-         names = (model.getSources?.() ?? []).flatMap((s) =>
-            s.name ? [s.name] : [],
-         );
-      } catch {
-         continue;
-      }
-      for (const name of await lockedForCaller(model, names, givens)) {
-         keys.add(sourceContextKey(modelPath, name));
-      }
+      await withModel(pkg, modelPath, async (model) => {
+         if (!model) return;
+         let names: string[];
+         try {
+            names = (model.getSources?.() ?? []).flatMap((s) =>
+               s.name ? [s.name] : [],
+            );
+         } catch {
+            return;
+         }
+         for (const name of await lockedForCaller(model, names, givens)) {
+            keys.add(sourceContextKey(modelPath, name));
+         }
+      });
    }
    return keys;
 }

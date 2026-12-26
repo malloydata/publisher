@@ -49,6 +49,7 @@ import {
    parsePackageName,
 } from "../../service/core/identity";
 import { diskFile } from "../../service/core/compile_root";
+import { packageToAnswer, withModel } from "../../service/package/load_package";
 
 /**
  * Caps on doc text carried as CONTEXT alongside a field hit, where the point
@@ -1043,296 +1044,314 @@ async function collectEntities(pkg: Package): Promise<CollectedModel> {
    let n = 0;
    // Each listed source's top-level field names, package-wide, and every
    // deny-all source, both before the walk: a join can name a source from a
-   // later file, and joinedMembersListed reads both.
+   // later file, and joinedMembersListed reads both. So the walk asks for each
+   // model twice.
    const listedFields = new Map<string, Set<string>>();
    for (const apiModel of models) {
       const modelPath = apiModel.path;
-      const model = modelPath ? pkg.getModel(modelPath) : undefined;
-      if (!modelPath || !model) continue;
-      for (const apiSource of model.getSources?.() ?? []) {
-         if (apiSource.name && isUnconditionalDenyAuthorize(apiSource)) {
-            droppedSources.add(sourceContextKey(modelPath, apiSource.name));
+      if (!modelPath) continue;
+      await withModel(pkg, modelPath, (model) => {
+         if (!model) return;
+         for (const apiSource of model.getSources?.() ?? []) {
+            if (apiSource.name && isUnconditionalDenyAuthorize(apiSource)) {
+               droppedSources.add(sourceContextKey(modelPath, apiSource.name));
+            }
          }
-      }
-      for (const info of model.getSourceInfos() ?? []) {
-         listedFields.set(
-            sourceContextKey(modelPath, info.name),
-            new Set((info.schema?.fields ?? []).map((f) => f.name)),
-         );
-      }
+         for (const info of model.getSourceInfos() ?? []) {
+            listedFields.set(
+               sourceContextKey(modelPath, info.name),
+               new Set((info.schema?.fields ?? []).map((f) => f.name)),
+            );
+         }
+      });
    }
    for (const apiModel of models) {
       const modelPath = apiModel.path;
       if (!modelPath) continue;
-      const model = pkg.getModel(modelPath);
-      if (!model) continue;
-      const sourceInfos = model.getSourceInfos() ?? [];
-      const queries = model.getQueries() ?? [];
-      // The compiled ApiSource carries the givens in scope and the gates in
-      // force. Read defensively: a spec's stand-in may not implement it.
-      if (typeof model.getSources !== "function") givensUnknown = true;
-      const apiSources = model.getSources?.() ?? [];
-      // The compiled IR, for a field's expression. Absent for a spec stand-in
-      // or a failed compile; fields then index without provenance.
-      const modelDef = model.getModelDef?.();
+      await withModel(pkg, modelPath, async (model) => {
+         if (!model) return;
+         const sourceInfos = model.getSourceInfos() ?? [];
+         const queries = model.getQueries() ?? [];
+         // The compiled ApiSource carries the givens in scope and the gates in
+         // force. Read defensively: a spec's stand-in may not implement it.
+         if (typeof model.getSources !== "function") givensUnknown = true;
+         const apiSources = model.getSources?.() ?? [];
+         // The compiled IR, for a field's expression. Absent for a spec stand-in
+         // or a failed compile; fields then index without provenance.
+         const modelDef = model.getModelDef?.();
 
-      for (const sourceInfo of sourceInfos) {
-         const sourceName = sourceInfo.name;
-         // An unconditional `false` denies every caller, so the card offers
-         // nothing: drop the source rather than let the agent learn from the
-         // 403. Every OTHER gate stays reported, because a caller's givens are
-         // untrusted here and evaluating a real rule would be forgeable (see
-         // execute_query_tool.ts).
-         const governanceKey = sourceContextKey(modelPath, sourceName);
-         sourceLines.set(governanceKey, linesOf(sourceInfo.annotations));
-         if (droppedSources.has(governanceKey)) {
-            continue;
-         }
-         const provenance = readFieldProvenance(
-            modelDef,
-            sourceName,
-            sourceTextFor,
-         );
-         // Record members this source may still index (collectRecordMembers).
-         // One budget for its own records and its joined sources' records:
-         // Malloy lists a source's own fields before its joins, so its own
-         // members are counted first and a joined record gets what is left.
-         // A joined record its own source lists spends none (see
-         // joinedMembersListed).
-         const memberBudget = { left: MAX_RECORD_MEMBERS_PER_SOURCE };
-         // The source's visible fields: a hidden one (`include { public: ... }`)
-         // is not in its schema, so nothing of it is indexed.
-         const visible = new Set(
-            (
-               (
-                  sourceInfo as {
-                     schema?: { fields?: Array<{ name?: string }> };
-                  }
-               ).schema?.fields ?? []
-            ).map((f) => f.name),
-         );
-         // What each reachable field is, declared or by lineage. Absent for a
-         // stand-in with no compiled model; fields then report their own note.
-         const ir = modelDef ? findIrSource(modelDef, sourceName) : undefined;
-         const lineage = modelDef
-            ? readSourceClassifications(ir?.fields, ir?.query)
-            : undefined;
-         // Keyed per (model path, source) like the card, so a card never shows
-         // another file's givens or gates.
-         if (!governance.has(governanceKey)) {
-            const apiSource = apiSources.find((c) => c.name === sourceName);
-            if (apiSource) {
-               governance.set(governanceKey, {
-                  givens: (apiSource.givens ?? []).flatMap((given) =>
-                     given.name
-                        ? [
-                             {
-                                name: given.name,
-                                ...(given.type ? { type: given.type } : {}),
-                                ...(given.annotations?.length
-                                   ? { annotations: given.annotations }
-                                   : {}),
-                                ...(given.default !== undefined
-                                   ? { default: given.default }
-                                   : {}),
-                             },
-                          ]
-                        : [],
-                  ),
-                  accessFilter: (apiSource.accessFilter ?? []).map(
-                     (expression) => ({
-                        expression,
-                        given_names: [
-                           ...gateOf("access_filter", expression).givens,
-                        ],
-                     }),
-                  ),
-                  authorize: (apiSource.authorize ?? []).map((expression) => ({
-                     expression,
-                     given_names: [...gateOf("authorize", expression).givens],
-                  })),
-                  filters: (apiSource.filters ?? []).flatMap((filter) =>
-                     filter.name && filter.type
-                        ? [
-                             {
-                                name: filter.name,
-                                type: filter.type,
-                                ...(filter.dimension
-                                   ? { dimension: filter.dimension }
-                                   : {}),
-                                ...(filter.required ? { required: true } : {}),
-                             },
-                          ]
-                        : [],
-                  ),
-               });
-            }
-         }
-         // The source's own doc, not an inherited one (see readSourceOwnDoc),
-         // falling back to the flattened annotations with no compiled model.
-         // Undocumented, it takes its table's `#(dbmeta)` description.
-         const ownDoc = readSourceOwnDoc(modelDef, sourceName, sourceTextFor);
-         entities.push({
-            id: String(n++),
-            kind: "source",
-            name: sourceName,
-            source: sourceName,
-            modelPath,
-            ...entityDocs(
-               ownDoc ?? sourceInfo.annotations,
-               sourceInfo.annotations,
-            ),
-         });
-         if (!topology.has(governanceKey)) {
-            const reaches: JoinReach[] = [];
-            buildJoinReaches({
-               fields: (sourceInfo.schema.fields ?? []) as JoinSchemaField[],
-               compiled: findSourceDef(modelDef, sourceName)?.fields,
-               modelPaths,
-               out: reaches,
-            });
-            if (reaches.length > 0) topology.set(governanceKey, reaches);
-         }
-         for (const field of sourceInfo.schema.fields ?? []) {
-            // Joins are entities: an agent that cannot see a declared join
-            // concludes there is none and burns queries guessing, and the
-            // join's #(doc) often holds the rule for the relationship.
-            // `calculate` (window) fields are not referenceable outside their
-            // view, so they stay unindexed.
-            if (field.kind === "join") {
-               const join: Entity = {
-                  id: String(n++),
-                  kind: "join",
-                  name: field.name,
-                  // The source that DECLARES the join, so a drill-down on it
-                  // sees the join.
-                  source: sourceName,
-                  modelPath,
-                  ...entityDocs(field.annotations),
-                  relationship: field.relationship,
-                  ...joinTargetOf(topology.get(governanceKey), field.name),
-               };
-               entities.push(join);
-               joinLines.set(join, linesOf(field.annotations));
-               // The join entity says a relationship exists; the fields below
-               // say what it reaches and under what path.
-               collectJoinedFields({
-                  fields: (field.schema?.fields ?? []) as JoinSchemaField[],
-                  sourceName,
-                  modelPath,
-                  joinPath: field.name,
-                  fanout: field.relationship,
-                  depth: 1,
-                  nextId: () => String(n++),
-                  out: entities,
-                  lineage,
-                  budget: memberBudget,
-                  membersListedElsewhere: (joinPath, record) =>
-                     joinedMembersListed(
-                        topology.get(governanceKey),
-                        joinPath,
-                        record,
-                        listedFields,
-                        droppedSources,
-                     ),
-               });
+         for (const sourceInfo of sourceInfos) {
+            const sourceName = sourceInfo.name;
+            // An unconditional `false` denies every caller, so the card offers
+            // nothing: drop the source rather than let the agent learn from the
+            // 403. Every OTHER gate stays reported, because a caller's givens are
+            // untrusted here and evaluating a real rule would be forgeable (see
+            // execute_query_tool.ts).
+            const governanceKey = sourceContextKey(modelPath, sourceName);
+            sourceLines.set(governanceKey, linesOf(sourceInfo.annotations));
+            if (droppedSources.has(governanceKey)) {
                continue;
             }
+            const provenance = readFieldProvenance(
+               modelDef,
+               sourceName,
+               sourceTextFor,
+            );
+            // Record members this source may still index (collectRecordMembers).
+            // One budget for its own records and its joined sources' records:
+            // Malloy lists a source's own fields before its joins, so its own
+            // members are counted first and a joined record gets what is left.
+            // A joined record its own source lists spends none (see
+            // joinedMembersListed).
+            const memberBudget = { left: MAX_RECORD_MEMBERS_PER_SOURCE };
+            // The source's visible fields: a hidden one (`include { public: ... }`)
+            // is not in its schema, so nothing of it is indexed.
+            const visible = new Set(
+               (
+                  (
+                     sourceInfo as {
+                        schema?: { fields?: Array<{ name?: string }> };
+                     }
+                  ).schema?.fields ?? []
+               ).map((f) => f.name),
+            );
+            // What each reachable field is, declared or by lineage. Absent for a
+            // stand-in with no compiled model; fields then report their own note.
+            const ir = modelDef
+               ? findIrSource(modelDef, sourceName)
+               : undefined;
+            const lineage = modelDef
+               ? readSourceClassifications(ir?.fields, ir?.query)
+               : undefined;
+            // Keyed per (model path, source) like the card, so a card never shows
+            // another file's givens or gates.
+            if (!governance.has(governanceKey)) {
+               const apiSource = apiSources.find((c) => c.name === sourceName);
+               if (apiSource) {
+                  governance.set(governanceKey, {
+                     givens: (apiSource.givens ?? []).flatMap((given) =>
+                        given.name
+                           ? [
+                                {
+                                   name: given.name,
+                                   ...(given.type ? { type: given.type } : {}),
+                                   ...(given.annotations?.length
+                                      ? { annotations: given.annotations }
+                                      : {}),
+                                   ...(given.default !== undefined
+                                      ? { default: given.default }
+                                      : {}),
+                                },
+                             ]
+                           : [],
+                     ),
+                     accessFilter: (apiSource.accessFilter ?? []).map(
+                        (expression) => ({
+                           expression,
+                           given_names: [
+                              ...gateOf("access_filter", expression).givens,
+                           ],
+                        }),
+                     ),
+                     authorize: (apiSource.authorize ?? []).map(
+                        (expression) => ({
+                           expression,
+                           given_names: [
+                              ...gateOf("authorize", expression).givens,
+                           ],
+                        }),
+                     ),
+                     filters: (apiSource.filters ?? []).flatMap((filter) =>
+                        filter.name && filter.type
+                           ? [
+                                {
+                                   name: filter.name,
+                                   type: filter.type,
+                                   ...(filter.dimension
+                                      ? { dimension: filter.dimension }
+                                      : {}),
+                                   ...(filter.required
+                                      ? { required: true }
+                                      : {}),
+                                },
+                             ]
+                           : [],
+                     ),
+                  });
+               }
+            }
+            // The source's own doc, not an inherited one (see readSourceOwnDoc),
+            // falling back to the flattened annotations with no compiled model.
+            // Undocumented, it takes its table's `#(dbmeta)` description.
+            const ownDoc = readSourceOwnDoc(
+               modelDef,
+               sourceName,
+               sourceTextFor,
+            );
+            entities.push({
+               id: String(n++),
+               kind: "source",
+               name: sourceName,
+               source: sourceName,
+               modelPath,
+               ...entityDocs(
+                  ownDoc ?? sourceInfo.annotations,
+                  sourceInfo.annotations,
+               ),
+            });
+            if (!topology.has(governanceKey)) {
+               const reaches: JoinReach[] = [];
+               buildJoinReaches({
+                  fields: (sourceInfo.schema.fields ?? []) as JoinSchemaField[],
+                  compiled: findSourceDef(modelDef, sourceName)?.fields,
+                  modelPaths,
+                  out: reaches,
+               });
+               if (reaches.length > 0) topology.set(governanceKey, reaches);
+            }
+            for (const field of sourceInfo.schema.fields ?? []) {
+               // Joins are entities: an agent that cannot see a declared join
+               // concludes there is none and burns queries guessing, and the
+               // join's #(doc) often holds the rule for the relationship.
+               // `calculate` (window) fields are not referenceable outside their
+               // view, so they stay unindexed.
+               if (field.kind === "join") {
+                  const join: Entity = {
+                     id: String(n++),
+                     kind: "join",
+                     name: field.name,
+                     // The source that DECLARES the join, so a drill-down on it
+                     // sees the join.
+                     source: sourceName,
+                     modelPath,
+                     ...entityDocs(field.annotations),
+                     relationship: field.relationship,
+                     ...joinTargetOf(topology.get(governanceKey), field.name),
+                  };
+                  entities.push(join);
+                  joinLines.set(join, linesOf(field.annotations));
+                  // The join entity says a relationship exists; the fields below
+                  // say what it reaches and under what path.
+                  collectJoinedFields({
+                     fields: (field.schema?.fields ?? []) as JoinSchemaField[],
+                     sourceName,
+                     modelPath,
+                     joinPath: field.name,
+                     fanout: field.relationship,
+                     depth: 1,
+                     nextId: () => String(n++),
+                     out: entities,
+                     lineage,
+                     budget: memberBudget,
+                     membersListedElsewhere: (joinPath, record) =>
+                        joinedMembersListed(
+                           topology.get(governanceKey),
+                           joinPath,
+                           record,
+                           listedFields,
+                           droppedSources,
+                        ),
+                  });
+                  continue;
+               }
+               if (
+                  field.kind !== "view" &&
+                  field.kind !== "dimension" &&
+                  field.kind !== "measure"
+               ) {
+                  continue;
+               }
+               // A view carries `code` but no `aliasOf` and no scalar `dataType`.
+               const fieldProvenance = provenance.get(field.name);
+               const isView = field.kind === "view";
+               entities.push({
+                  id: String(n++),
+                  kind: field.kind,
+                  name: field.name,
+                  source: sourceName,
+                  modelPath,
+                  ...fieldDocs(
+                     field,
+                     fieldProvenance?.aliasOf,
+                     sourceInfo.schema.fields as JoinSchemaField[],
+                     (name) => provenance.get(name)?.aliasOf,
+                  ),
+                  ...(field.kind === "view"
+                     ? {}
+                     : {
+                          dataType: malloyType(field),
+                          ...classificationOf(
+                             lineage,
+                             field.name,
+                             field.annotations,
+                          ),
+                       }),
+                  ...(fieldProvenance?.code
+                     ? { code: fieldProvenance.code }
+                     : {}),
+                  ...(!isView && fieldProvenance?.aliasOf
+                     ? { aliasOf: fieldProvenance.aliasOf }
+                     : {}),
+               });
+               // A dimension defined as another (`addr is delivery`) is a
+               // second spelling of that record: its members are listed once,
+               // under the record's own name. Unless that record is hidden
+               // (renamed, then `include { public: ship_to }`): then the alias
+               // is the only spelling, and lists them.
+               // A nested record (`addr is delivery.address`) is listed under
+               // its top-level record's name when that record is visible.
+               const aliasOf = fieldProvenance?.aliasOf;
+               const aliasOfVisible =
+                  aliasOf !== undefined &&
+                  (visible.has(aliasOf) ||
+                     (aliasOf.includes(".") &&
+                        visible.has(aliasOf.split(".")[0].replace(/`/g, ""))));
+               if (field.kind === "dimension" && !aliasOfVisible) {
+                  collectRecordMembers({
+                     type: (field as { type?: FieldType }).type,
+                     path: memberSegment(field.name),
+                     recordPath: memberSegment(field.name),
+                     sourceName,
+                     modelPath,
+                     fanout: "one",
+                     depth: 1,
+                     nextId: () => String(n++),
+                     out: entities,
+                     ...(lineage ? { lineage } : {}),
+                     parentClasses: classificationOf(
+                        lineage,
+                        field.name,
+                        field.annotations,
+                     ),
+                     budget: memberBudget,
+                  });
+               }
+            }
+         }
+
+         for (const query of queries) {
+            if (!query.name) continue;
+            // A model-level query over an inline source has no source name and
+            // so no card to nest under; indexed, it would spend window slots and
+            // count in total_available without ever being returned.
+            if (!query.sourceName) continue;
+            // Same deny-all drop as above: a query over a locked source would
+            // reveal the source exists.
             if (
-               field.kind !== "view" &&
-               field.kind !== "dimension" &&
-               field.kind !== "measure"
+               droppedSources.has(sourceContextKey(modelPath, query.sourceName))
             ) {
                continue;
             }
-            // A view carries `code` but no `aliasOf` and no scalar `dataType`.
-            const fieldProvenance = provenance.get(field.name);
-            const isView = field.kind === "view";
             entities.push({
                id: String(n++),
-               kind: field.kind,
-               name: field.name,
-               source: sourceName,
+               kind: "query",
+               name: query.name,
+               source: query.sourceName,
                modelPath,
-               ...fieldDocs(
-                  field,
-                  fieldProvenance?.aliasOf,
-                  sourceInfo.schema.fields as JoinSchemaField[],
-                  (name) => provenance.get(name)?.aliasOf,
-               ),
-               ...(field.kind === "view"
-                  ? {}
-                  : {
-                       dataType: malloyType(field),
-                       ...classificationOf(
-                          lineage,
-                          field.name,
-                          field.annotations,
-                       ),
-                    }),
-               ...(fieldProvenance?.code ? { code: fieldProvenance.code } : {}),
-               ...(!isView && fieldProvenance?.aliasOf
-                  ? { aliasOf: fieldProvenance.aliasOf }
-                  : {}),
+               ...entityDocs(query.annotations),
             });
-            // A dimension defined as another (`addr is delivery`) is a
-            // second spelling of that record: its members are listed once,
-            // under the record's own name. Unless that record is hidden
-            // (renamed, then `include { public: ship_to }`): then the alias
-            // is the only spelling, and lists them.
-            // A nested record (`addr is delivery.address`) is listed under
-            // its top-level record's name when that record is visible.
-            const aliasOf = fieldProvenance?.aliasOf;
-            const aliasOfVisible =
-               aliasOf !== undefined &&
-               (visible.has(aliasOf) ||
-                  (aliasOf.includes(".") &&
-                     visible.has(aliasOf.split(".")[0].replace(/`/g, ""))));
-            if (field.kind === "dimension" && !aliasOfVisible) {
-               collectRecordMembers({
-                  type: (field as { type?: FieldType }).type,
-                  path: memberSegment(field.name),
-                  recordPath: memberSegment(field.name),
-                  sourceName,
-                  modelPath,
-                  fanout: "one",
-                  depth: 1,
-                  nextId: () => String(n++),
-                  out: entities,
-                  ...(lineage ? { lineage } : {}),
-                  parentClasses: classificationOf(
-                     lineage,
-                     field.name,
-                     field.annotations,
-                  ),
-                  budget: memberBudget,
-               });
-            }
          }
-      }
-
-      for (const query of queries) {
-         if (!query.name) continue;
-         // A model-level query over an inline source has no source name and
-         // so no card to nest under; indexed, it would spend window slots and
-         // count in total_available without ever being returned.
-         if (!query.sourceName) continue;
-         // Same deny-all drop as above: a query over a locked source would
-         // reveal the source exists.
-         if (
-            droppedSources.has(sourceContextKey(modelPath, query.sourceName))
-         ) {
-            continue;
-         }
-         entities.push({
-            id: String(n++),
-            kind: "query",
-            name: query.name,
-            source: query.sourceName,
-            modelPath,
-            ...entityDocs(query.annotations),
-         });
-      }
+      });
    }
 
    // A duplicate within one model is dropped; the same entity from two
@@ -1810,9 +1829,9 @@ export async function getPackageIndex(
       parseEnvironmentName(environmentName),
       false,
    );
-   const pkg = await environment.getPackage(
+   const pkg = await packageToAnswer(
+      environment,
       parsePackageName(packageName),
-      false,
    );
    return packageIndexOf(indexes, pkg, packageName);
 }

@@ -20,7 +20,8 @@ import {
 } from "../../test_helpers/temp_package";
 import { unrecordedAudit } from "../governance/access_record";
 import type { FreshnessManifest } from "../materialization/domain/types";
-import { Package } from "./package";
+import { packageFromFolder } from "./load_package";
+import type { Package } from "./package";
 
 usePackageLoadPool();
 
@@ -98,7 +99,11 @@ describe("a model file a published version refused", () => {
    });
 
    const load = (dir: string, refreshSchemas = false): Promise<Package> =>
-      Package.create("env", "pkg", dir, config, false, {
+      packageFromFolder({
+         environmentName: "env",
+         packageName: "pkg",
+         packagePath: dir,
+         connections: config,
          versionId: "1.0.0",
          inputs: { capture: false, refuseFailedModels: true },
          ...(refreshSchemas ? { refreshSchemas } : {}),

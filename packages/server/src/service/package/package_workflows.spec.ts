@@ -53,6 +53,7 @@ import {
    type CompileSourceHost,
 } from "../compile/compile_source";
 import type { PackageLookup } from "../server_root/environment_ports";
+import { packageFromFolder } from "./load_package";
 import { Package } from "./package";
 import {
    boundedDeclaration,
@@ -161,7 +162,13 @@ describe("package workflows", () => {
       );
    }
 
-   const load = () => Package.create("env", "pkg", dir, malloyConfig);
+   const load = () =>
+      packageFromFolder({
+         environmentName: "env",
+         packageName: "pkg",
+         packagePath: dir,
+         connections: malloyConfig,
+      });
 
    /** A skill set's file as the tests that are not about a changed file expect it: served, or not served at all. */
    const fileOf = async (pkg: Package, skillSet: string, file: string) => {
@@ -2144,14 +2151,13 @@ describe("package workflows", () => {
                      refused: { surprise: 1 },
                   },
                });
-               const pkg = await Package.create(
-                  "env",
-                  "pkg",
-                  dir,
-                  malloyConfig,
-                  false,
-                  { dryRun: true },
-               );
+               const pkg = await packageFromFolder({
+                  environmentName: "env",
+                  packageName: "pkg",
+                  packagePath: dir,
+                  connections: malloyConfig,
+                  dryRun: true,
+               });
                const warnings = pkg.getPackageMetadata().warnings ?? [];
                expect(warnings.map((w) => w.code)).toContain(
                   "package-skills-dir-not-read",
@@ -2251,7 +2257,11 @@ describe("package workflows", () => {
             });
             const warn = spyOn(logger, "warn").mockImplementation(() => logger);
             try {
-               await Package.create("env", "pkg", dir, malloyConfig, false, {
+               await packageFromFolder({
+                  environmentName: "env",
+                  packageName: "pkg",
+                  packagePath: dir,
+                  connections: malloyConfig,
                   dryRun: true,
                });
                expect(refusalLogs(warn)).toEqual([]);

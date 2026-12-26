@@ -15,7 +15,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 
-import { Model } from "../package/model";
+import { modelFromFile } from "../../test_helpers/model_from_file";
 import { translatorMalloyError } from "./translator_error";
 
 describe("translator errors", () => {
@@ -41,12 +41,12 @@ describe("translator errors", () => {
 run: s -> { where: d ~ @2025 aggregate: n }
 `,
       );
-      const model = await Model.create(
-         "pkg",
-         dir,
-         "tilde.malloy",
-         new Map<string, Connection>([["duckdb", duckdb]]),
-      );
+      const model = await modelFromFile({
+         packageName: "pkg",
+         packagePath: dir,
+         modelPath: "tilde.malloy",
+         connections: new Map<string, Connection>([["duckdb", duckdb]]),
+      });
       expect(model.getCompilationError()).toBeUndefined();
    });
 

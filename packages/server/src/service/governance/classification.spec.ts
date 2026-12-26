@@ -41,7 +41,7 @@ import * as classificationReportModule from "../package/classification_report";
 import type { AnnotationsDef } from "../core/annotations/annotations";
 import { compileModelFiles } from "../../test_helpers/get_context_join_fixture";
 import type { ModelDef } from "@malloydata/malloy";
-import { Package } from "../package/package";
+import { packageFromFolder } from "../package/load_package";
 import { writeTempPackage } from "../../test_helpers/temp_package";
 
 describe("readClassification", () => {
@@ -328,7 +328,12 @@ describe("classification warnings on package load", () => {
       config.wrapConnections(
          () => new FixedConnectionMap(new Map([["duckdb", duckdb]]), "duckdb"),
       );
-      const pkg = await Package.create("env", "pkg", tempDir, config);
+      const pkg = await packageFromFolder({
+         environmentName: "env",
+         packageName: "pkg",
+         packagePath: tempDir,
+         connections: config,
+      });
       return pkg.getPackageMetadata().warnings ?? [];
    }
 
@@ -1652,7 +1657,12 @@ export { s0 }
       config.wrapConnections(
          () => new FixedConnectionMap(new Map([["duckdb", duckdb]]), "duckdb"),
       );
-      const pkg = await Package.create("env", "pkg", tempDir, config);
+      const pkg = await packageFromFolder({
+         environmentName: "env",
+         packageName: "pkg",
+         packagePath: tempDir,
+         connections: config,
+      });
       pkg.getPackageMetadata();
       const walk = spyOn(classificationReportModule, "classificationWarnings");
       try {
