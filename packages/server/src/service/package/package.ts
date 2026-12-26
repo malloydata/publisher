@@ -344,7 +344,7 @@ import {
    errMessage,
    listPackageTree,
    readPackageURL,
-   recordCompiledTexts,
+   readCompiledTexts,
 } from "../../utils";
 import { packageResource } from "../core/api_resource";
 import type {
@@ -361,7 +361,10 @@ import {
    type QueryMetadataDeclaration,
 } from "../materialization/plan/materialization_config_validation";
 import type { QueryMetadata } from "../connections/query_metadata";
-import { createEventLoopYielder } from "../core/event_loop_yield";
+import {
+   createEventLoopYielder,
+   yieldToEventLoop,
+} from "../core/event_loop_yield";
 import { CELLS_UNREADABLE } from "../reports/notebook";
 import {
    deprecatedFormatWarnings,
@@ -454,11 +457,13 @@ import {
    rewriteErrorMessage,
    withPackageRelativeErrors,
 } from "../../package_relative_text";
+import { PackageModelPolicy } from "../model/model_policy";
 import {
-   PackageModelPolicy,
-   type OffSurfaceContext,
-   type QueryBoundaryPolicy,
-} from "../model/model_policy";
+   publishedSurface,
+   type ExportedDefinition,
+   type SurfaceFile,
+} from "../model/published_surface";
+import { COMPILED_TEXTS } from "../model/version_facts";
 import { persistNameProblems } from "../materialization/plan/persist_annotation_validation";
 import {
    applyLoadGates,
@@ -1624,107 +1629,36 @@ export class Package implements LoadGatedPackage {
     * the surface.
     */
    private applyQueryBoundaryToModels(): void {
-      const exploresDeclared = this.exploresDeclared();
-      const exploreSet = this.exploreSet();
-      const mode =
-         this.packageMetadata.queryableSources === "all" ? "all" : "declared";
-      // The PACKAGE-wide surface: the union of every listed model's export
-      // closure, so a queryable source stays queryable through a model that
-      // imports it (agents often post every query to one model path).
-      //
-      // Keyed by name to DEFINITION IDENTITIES, never bare names: by name alone,
-      // listed A exporting `customers` would admit a different, hidden
-      // `customers` that model B resolves. Identity admits only the very
-      // declaration a listed model exported.
-      // (Requires applyDiscoveryPolicyToModels first, for export curation.)
-      let packageCuratedSources:
-         | ReadonlyMap<string, ReadonlySet<string>>
-         | undefined;
-      let packageCuratedQueries:
-         | ReadonlyMap<string, ReadonlySet<string>>
-         | undefined;
-      const servedSourceAddresses = new Map<string, SourceAddress>();
-      if (mode === "declared" && exploresDeclared && exploreSet) {
-         const sources = new Map<string, Set<string>>();
-         const queries = new Map<string, Set<string>>();
-         const add = (
-            into: Map<string, Set<string>>,
-            name: string | undefined,
-            identity: string | undefined,
-         ): void => {
-            // No location ⇒ nothing to prove identity with, so contribute
-            // nothing and leave the name to each model's own closure.
-            if (!name || !identity) return;
-            const existing = into.get(name);
-            if (existing) existing.add(identity);
-            else into.set(name, new Set([identity]));
+      // Requires applyDiscoveryPolicyToModels first, for export curation.
+      const files = [...this.models].map(([path, model]): SurfaceFile => {
+         const defined = (
+            entries: readonly { name?: string }[] | undefined,
+         ): ExportedDefinition[] =>
+            (entries ?? []).flatMap(({ name }) =>
+               name ? [{ name, identity: model.definitionIdentity(name) }] : [],
+            );
+         return {
+            path,
+            exports: () => ({
+               sources: defined(model.getSources()),
+               queries: defined(model.getQueries()),
+            }),
+            // A `.malloynb` is a notebook by its format, not a report.
+            report: path.endsWith(MODEL_FILE_SUFFIX)
+               ? this.reports.get(path)
+               : undefined,
          };
-         // In path order, so the first file to export a declaration is the
-         // one its served address names.
-         const byPath = [...this.models].sort(([a], [b]) =>
-            a < b ? -1 : a > b ? 1 : 0,
-         );
-         for (const [modelPath, model] of byPath) {
-            // Only .malloy files curate a surface; a listed notebook is invalid
-            // and contributes nothing (as in listModels).
-            if (!modelPath.endsWith(MODEL_FILE_SUFFIX)) continue;
-            if (!exploreSet.has(modelPath)) continue;
-            // Nor does a report, even when listed: it reads the surface, it
-            // never adds to it.
-            if (this.isServedReport(modelPath)) continue;
-            for (const source of model.getSources() ?? []) {
-               const identity = model.definitionIdentity(source.name);
-               add(sources, source.name, identity);
-               if (
-                  source.name &&
-                  identity &&
-                  !servedSourceAddresses.has(identity)
-               ) {
-                  servedSourceAddresses.set(identity, {
-                     modelFilePath: modelPath,
-                     sourceName: source.name,
-                  });
-               }
-            }
-            for (const query of model.getQueries() ?? []) {
-               add(queries, query.name, model.definitionIdentity(query.name));
-            }
-         }
-         packageCuratedSources = sources;
-         packageCuratedQueries = queries;
-      }
-      const offSurface: OffSurfaceContext | undefined =
-         mode === "declared" && exploresDeclared && exploreSet
-            ? {
-                 indexModel: this.surfaceIsIndexModel(),
-                 files: [...exploreSet].sort(),
-              }
-            : undefined;
-      const boundaries = new Map<string, QueryBoundaryPolicy>();
-      for (const modelPath of this.models.keys()) {
-         // A `.malloy` report only: a `.malloynb` is a notebook by its format.
-         const report = modelPath.endsWith(MODEL_FILE_SUFFIX)
-            ? this.reports.get(modelPath)
-            : undefined;
-         boundaries.set(modelPath, {
-            mode,
-            exploresDeclared,
-            // A discovered report is always an entry point: it is always
-            // listed, and the model marks it as admitting nothing of its own.
-            isQueryEntryPoint: exploreSet
-               ? exploreSet.has(modelPath) || report !== undefined
-               : true,
-            packageCuratedSources,
-            packageCuratedQueries,
-            offSurface,
-            // The model serves a grid report's tiles and a linear report's
-            // cells; both read the surface and add nothing to it.
-            layout: report?.layout,
-            derivationText: report?.text,
-         });
-      }
+      });
+      const { boundaries, sourceAddresses } = publishedSurface(files, {
+         mode:
+            this.packageMetadata.queryableSources === "all"
+               ? "all"
+               : "declared",
+         explores: this.exploreSet(),
+         indexModel: this.surfaceIsIndexModel(),
+      });
       this.modelPolicy.setQueryBoundaries(boundaries);
-      this.servedSourceAddresses = servedSourceAddresses;
+      this.servedSourceAddresses = sourceAddresses;
    }
 
    /**
@@ -2710,6 +2644,15 @@ export class Package implements LoadGatedPackage {
          throw err;
       }
 
+      // What is left runs on this thread, and most of it waits for nothing:
+      // each step starts with a turn of the event loop when one is due, so a
+      // large package holds it for its longest step, not for their sum.
+      await yieldToEventLoop();
+      const yielder = createEventLoopYielder();
+      const enterNextPhase = async (phase: string): Promise<void> => {
+         await yielder.maybeYield();
+         enterLoadPhase(phase);
+      };
       const detectedAt = new Date();
       const modelRefusals = refuseFailed
          ? Package.refuseFailedModels(
@@ -2851,7 +2794,7 @@ export class Package implements LoadGatedPackage {
       let entitiesMs: number;
       let indexUpstreamsMs: number;
       try {
-         enterLoadPhase("discovering reports");
+         await enterNextPhase("discovering reports");
          reportTimings = await pkg.discoverReports("load");
          // After discovery: which findings a tile explains depends on the reports.
          pkg.renderTagWarnings =
@@ -2864,7 +2807,7 @@ export class Package implements LoadGatedPackage {
          // No manifest is bound yet, so this serves live until a bind.
          pkg.mz.wireServingResolvers();
 
-         enterLoadPhase("applying the build plan");
+         await enterNextPhase("applying the build plan");
          buildPlanMs = await pkg.mz.plan.load(outcome.buildPlan);
          await pkg.completeInputContract(inputs?.completes === true);
          // Before any bind, so a database rollup bound later is routed.
@@ -2881,18 +2824,18 @@ export class Package implements LoadGatedPackage {
             pkg.storedUpstreamRefusal(address),
          );
          // What the build plan and `/status` say of each extract.
-         enterLoadPhase("reading the package's extracts");
+         await enterNextPhase("reading the package's extracts");
          await pkg.refreshExtracts();
          void pkg.mz.binding.recordStringCapabilitiesAtLoad();
 
-         enterLoadPhase("checking the load gates");
+         await enterNextPhase("checking the load gates");
          await applyLoadGates(pkg);
          pkg.gatedDigests = Package.readDigestsOf(outcome);
-         enterLoadPhase("computing entities");
+         await enterNextPhase("computing entities");
          const entitiesStarted = performance.now();
          await pkg.computeEntities(Package.entityPlansOf(outcome));
          entitiesMs = performance.now() - entitiesStarted;
-         enterLoadPhase("recording index upstreams");
+         await enterNextPhase("recording index upstreams");
          indexUpstreamsMs = await pkg.recordIndexUpstreams(outcome.indexReach);
          throwIfLoadAborted();
          pkg.logEmptyDiscoveryWarnings();
@@ -6412,7 +6355,9 @@ export class Package implements LoadGatedPackage {
       }
 
       // The new models' own policy, undecided until they are installed below.
-      const nextModelPolicy = new PackageModelPolicy();
+      const nextModelPolicy = new PackageModelPolicy(
+         this.modelPolicy.versionFacts,
+      );
       const { models: nextModels, renderTagWarnings } =
          await Package.hydrateWorkerModels(
             outcome,
@@ -6953,7 +6898,12 @@ export class Package implements LoadGatedPackage {
             compiledFrom.set(modelPath, read);
             // What a variant compiled over this model reads, should a later
             // save fail to compile while the model keeps serving.
-            recordCompiledTexts(this.packagePath, modelDef, read);
+            const texts = readCompiledTexts(this.packagePath, read);
+            if (texts) {
+               this.modelPolicy.versionFacts
+                  .of(modelDef)
+                  .set(COMPILED_TEXTS, texts);
+            }
          }
       }
       return compiledFrom;

@@ -9,10 +9,8 @@
  *
  * Read by the build (the stored upstreams a source reaches, and how a strict
  * miss is named) and by the served copy and storage bindings. The caller
- * hands it the file reader, and a model's context is built once: a compiled
- * model never changes.
- *
- * Pure apart from that memo.
+ * hands it the file reader, and keeps the context where it keeps what the
+ * reader's version knows of the model. Pure apart from that reader.
  */
 
 export interface DerivedSourceDef {
@@ -45,26 +43,6 @@ type AuthorModelLiftContext = {
    liftText: (location: SourceLocation) => string | undefined;
    fileText: (url: string) => string | undefined;
 };
-
-/**
- * One context per compiled model, which is immutable (a republish compiles a
- * new one), so author files are read once rather than per persist source.
- */
-const liftContextByModel = new WeakMap<object, AuthorModelLiftContext>();
-
-export function authorModelLiftContext(
-   modelDef: unknown,
-   readFile: (url: string) => string | undefined,
-): AuthorModelLiftContext {
-   const cacheable = modelDef !== null && typeof modelDef === "object";
-   if (cacheable) {
-      const cached = liftContextByModel.get(modelDef);
-      if (cached) return cached;
-   }
-   const built = buildAuthorModelLiftContext(modelDef, readFile);
-   if (cacheable) liftContextByModel.set(modelDef, built);
-   return built;
-}
 
 /**
  * The part of a lift context a walk of the model reads (`reachPersisted`):
@@ -107,17 +85,24 @@ function authorModelReachContext(
    return { contents, sourceNameById };
 }
 
-function buildAuthorModelLiftContext(
+/** The text of an author's file by URL, kept in `texts`, where null is one that could not be read. */
+export function authorFileText(
+   readFile: (url: string) => string | undefined,
+   texts: Map<string, string | null> = new Map(),
+): (url: string) => string | undefined {
+   return (url) => {
+      if (!url.startsWith("file:")) return undefined;
+      if (!texts.has(url)) texts.set(url, readFile(url) ?? null);
+      return texts.get(url) ?? undefined;
+   };
+}
+
+export function authorModelLiftContext(
    modelDef: unknown,
    readFile: (url: string) => string | undefined,
 ): AuthorModelLiftContext {
    const { contents, sourceNameById } = authorModelReachContext(modelDef);
-   const fileCache = new Map<string, string | null>();
-   const fileText = (url: string): string | undefined => {
-      if (!url.startsWith("file:")) return undefined;
-      if (!fileCache.has(url)) fileCache.set(url, readFile(url) ?? null);
-      return fileCache.get(url) ?? undefined;
-   };
+   const fileText = authorFileText(readFile);
    const liftText = (location: SourceLocation): string | undefined => {
       if (!location?.url) return undefined;
       const text = fileText(location.url);

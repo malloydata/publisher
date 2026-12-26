@@ -199,6 +199,8 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "packageLoad.rebuildCompiledModels": () =>
       settings.get("packageLoad.rebuildCompiledModels"),
    "packageLoad.schemaCacheBytes": () => getPackageLoadSchemaCacheBytes(),
+   "packageLoad.modelCacheMaxBytes": () =>
+      settings.get("packageLoad.modelCacheMaxBytes"),
 
    "duckdb.extensionFetchPolicy": () => getExtensionFetchPolicy(),
    "duckdb.memoryLimit": () => {

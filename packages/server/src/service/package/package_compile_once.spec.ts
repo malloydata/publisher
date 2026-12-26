@@ -31,7 +31,8 @@ import { Environment } from "../environment/environment";
 import type { FreshnessManifest } from "../materialization/domain/types";
 import { QueryPrivileges } from "../query/model_query_request";
 import { governsAccess } from "../model/ir/array_query";
-import { Package } from "./package";
+import { packageFromFolder } from "./load_package";
+import type { Package } from "./package";
 
 const MODEL = `##! experimental.persistence
 source: base is duckdb.sql("SELECT 1 AS a")
@@ -336,12 +337,12 @@ describe("a package compiles once per thing a compile reads", () => {
          { "m.malloy": MODEL },
          { manifest: { name: "pkg", manifestLocation: declared } },
       );
-      const pkg = await Package.create(
-         "testEnv",
-         "pkg",
-         unversionedPath,
-         () => duckdbMalloyConfig().malloyConfig,
-      );
+      const pkg = await packageFromFolder({
+         environmentName: "testEnv",
+         packageName: "pkg",
+         packagePath: unversionedPath,
+         connections: () => duckdbMalloyConfig().malloyConfig,
+      });
       expect(pkg.getVersionId()).toBeUndefined();
       expect(pkg.getManifestLocation()).toBe(declared);
       const { entries } = await writeManifest(pkg);

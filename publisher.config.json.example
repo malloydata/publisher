@@ -71,7 +71,8 @@
     "jobTimeoutMs": null,
     "timeoutMs": null,
     "rebuildCompiledModels": false,
-    "schemaCacheBytes": 16777216
+    "schemaCacheBytes": 16777216,
+    "modelCacheMaxBytes": 536870912
   },
   "sessions": {
     "queryPoolSize": 4,

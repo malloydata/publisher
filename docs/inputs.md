@@ -679,8 +679,9 @@ behind the gateway.
 **The residual, plainly.** Checks read the catalog on a cadence. Between them, a column whose type
 changed may serve wrong values, and a dropped column fails at the warehouse rather than as a
 refusal, until the query-time re-check refuses it. The sweep's cadence bounds that window. Some
-paths still read live and are outside the contract: `compile_model`, schema search and the
-connection routes, collation probes, the upstream `DESCRIBE` of a build, the row-level probe of
+paths still read live and are outside the contract: `compile_model` at `file` and `package` scope
+(at `append` it extends the version's own model, and reads live only for a file that did not
+compile), schema search and the connection routes, collation probes, the upstream `DESCRIBE` of a build, the row-level probe of
 `#(authorize)`, the index-reach check, notebook cells, and builds.
 
 **A table its connection reads at another path is checked like any other** (0.26.1). A DuckLake
@@ -1154,7 +1155,7 @@ reads the target, and the rebind recompiles the version
 answer decides which connection runs the query. A rebind to another connection is refused by Malloy
 inside a join; a re-path on the same connection through a join works. Malloy does not validate the
 answered path, so Publisher validates it before answering ([§9](#9-decided-and-open), item 22).
-Authoring paths (`compile_model`, a
+Authoring paths (`compile_model` at `file` and `package` scope, a
 newly written `table()`) keep fetching live.
 For a literal `conn.virtual()` handle, the output is
 still the `virtualMap` Malloy compiles with, built from the binding record for each compile. On a

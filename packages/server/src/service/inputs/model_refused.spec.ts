@@ -18,7 +18,8 @@ import {
    errorKind,
 } from "../../errors";
 import { unrecordedAudit } from "../governance/access_record";
-import { Package, importedFileOf } from "../package/package";
+import { packageFromFolder } from "../package/load_package";
+import { type Package, importedFileOf } from "../package/package";
 import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";
@@ -55,17 +56,14 @@ async function load(
       manifest: { name: "pkg", version: "1.0.0" },
    });
    temps.push(temp);
-   const pkg = await Package.create(
-      "env",
-      "pkg",
-      temp.dir,
-      new MalloyConfig({ connections: {} }),
-      false,
-      {
-         versionId: "1.0.0",
-         inputs: { capture: false, refuseFailedModels },
-      },
-   );
+   const pkg = await packageFromFolder({
+      environmentName: "env",
+      packageName: "pkg",
+      packagePath: temp.dir,
+      connections: new MalloyConfig({ connections: {} }),
+      versionId: "1.0.0",
+      inputs: { capture: false, refuseFailedModels },
+   });
    loaded.push(pkg);
    return pkg;
 }

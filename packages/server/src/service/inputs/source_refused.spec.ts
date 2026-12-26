@@ -12,7 +12,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import * as path from "path";
 import { AccessDeniedError, SourceRefusedError } from "../../errors";
 import { unrecordedAudit } from "../governance/access_record";
-import { Package } from "../package/package";
+import { packageFromFolder } from "../package/load_package";
+import type { Package } from "../package/package";
 import {
    usePackageLoadPool,
    writeTempPackage,
@@ -56,14 +57,14 @@ async function writeOrders(withAmount: boolean): Promise<void> {
 }
 
 async function load(inputs?: PackageLoadInputs): Promise<Package> {
-   const pkg = await Package.create(
-      "env",
-      "shop",
-      temp.dir,
-      new MalloyConfig({ connections: {} }),
-      false,
-      { versionId: "1.0.0", ...(inputs ? { inputs } : {}) },
-   );
+   const pkg = await packageFromFolder({
+      environmentName: "env",
+      packageName: "shop",
+      packagePath: temp.dir,
+      connections: new MalloyConfig({ connections: {} }),
+      versionId: "1.0.0",
+      ...(inputs ? { inputs } : {}),
+   });
    loaded.push(pkg);
    return pkg;
 }
@@ -359,14 +360,14 @@ source: orders is duckdb.table('data/orders.parquet')
       fs.mkdirSync(path.join(lone.dir, "data"), { recursive: true });
       const file = path.join(lone.dir, "data", "orders.parquet");
       const loadLone = async (inputs?: PackageLoadInputs) => {
-         const pkg = await Package.create(
-            "env",
-            "lone",
-            lone.dir,
-            new MalloyConfig({ connections: {} }),
-            false,
-            { versionId: "1.0.0", ...(inputs ? { inputs } : {}) },
-         );
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "lone",
+            packagePath: lone.dir,
+            connections: new MalloyConfig({ connections: {} }),
+            versionId: "1.0.0",
+            ...(inputs ? { inputs } : {}),
+         });
          loaded.push(pkg);
          return pkg;
       };

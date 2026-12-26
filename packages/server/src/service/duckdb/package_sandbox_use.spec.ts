@@ -21,6 +21,7 @@ import "../connections/connection";
 import { closeMalloyConfig } from "./duckdb_hard_close";
 import { openDuckDBInstances } from "./duckdb_instance_sharing";
 import type { EnvironmentStore } from "../server_root/environment_store";
+import { packageFromFolder } from "../package/load_package";
 import { Package } from "../package/package";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { duckDBInstanceUse } from "./duckdb_hard_close";
@@ -244,7 +245,12 @@ describe("package sandbox opens", () => {
 
    it("opens no sandbox for a package with no data files and no duckdb reference", async () => {
       const dir = packageDir({ "notes.malloy": "// nothing to read\n" });
-      const pkg = await Package.create("env", "plain", dir, new Map());
+      const pkg = await packageFromFolder({
+         environmentName: "env",
+         packageName: "plain",
+         packagePath: dir,
+         connections: new Map(),
+      });
       try {
          expect(await allOpens()).toBe(0);
          expect(packageInstancesUnder(dir)).toBe(0);
@@ -258,7 +264,12 @@ describe("package sandbox opens", () => {
          "notes.malloy": "// nothing to read\n",
          "orders.csv": "id,total\n1,10\n",
       });
-      const pkg = await Package.create("env", "files", dir, new Map());
+      const pkg = await packageFromFolder({
+         environmentName: "env",
+         packageName: "files",
+         packagePath: dir,
+         connections: new Map(),
+      });
       try {
          expect(await opens("read_databases")).toBe(1);
          expect(await allOpens()).toBe(1);
@@ -272,7 +283,12 @@ describe("package sandbox opens", () => {
          "orders.malloy":
             'source: orders is duckdb.sql("SELECT 1 AS id, 10 AS total")\n',
       });
-      const pkg = await Package.create("env", "sql", dir, new Map());
+      const pkg = await packageFromFolder({
+         environmentName: "env",
+         packageName: "sql",
+         packagePath: dir,
+         connections: new Map(),
+      });
       try {
          expect(await opens("named_duckdb")).toBe(1);
          expect(await allOpens()).toBe(1);

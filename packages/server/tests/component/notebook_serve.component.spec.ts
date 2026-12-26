@@ -12,8 +12,10 @@ import { expectRefused } from "../../src/test_helpers/expect_refused";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { Model, ModelPolicy } from "../../src/service/package/model";
-import { Package } from "../../src/service/package/package";
+import { ModelPolicy } from "../../src/service/package/model";
+import { modelFromFile } from "../../src/test_helpers/model_from_file";
+import { packageFromFolder } from "../../src/service/package/load_package";
+import type { Package } from "../../src/service/package/package";
 import { attachedCells } from "../../src/test_helpers/attached_cells";
 import {
    artifactNoteLine,
@@ -220,12 +222,12 @@ describe("served notebooks (worker path)", () => {
    ) {
       const cfg = duckdbMalloyConfig();
       try {
-         const pkg = await Package.create(
-            "env",
-            "pkg",
-            tempDir,
-            cfg.malloyConfig,
-         );
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: cfg.malloyConfig,
+         });
          await run(pkg, cfg);
       } finally {
          await cfg.duckdb.close();
@@ -234,7 +236,12 @@ describe("served notebooks (worker path)", () => {
 
    /** The load a reload of the package runs, over the files as they are now. */
    const reload = (cfg: ReturnType<typeof duckdbMalloyConfig>) =>
-      Package.create("env", "pkg", tempDir, cfg.malloyConfig);
+      packageFromFolder({
+         environmentName: "env",
+         packageName: "pkg",
+         packagePath: tempDir,
+         connections: cfg.malloyConfig,
+      });
 
    it("is a served notebook only with an artifact note, and stays a model", async () => {
       manifest();
@@ -589,22 +596,20 @@ describe("served notebooks (worker path)", () => {
       write("notebooks/nb.malloy", text);
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const model = await Model.create(
-            "pkg",
-            tempDir,
-            "notebooks/nb.malloy",
-            malloyConfig,
-            {
-               policy: ModelPolicy.fixed({
-                  queryBoundary: {
-                     mode: "all",
-                     exploresDeclared: false,
-                     isQueryEntryPoint: true,
-                     layout: "linear",
-                  },
-               }),
-            },
-         );
+         const model = await modelFromFile({
+            packageName: "pkg",
+            packagePath: tempDir,
+            modelPath: "notebooks/nb.malloy",
+            connections: malloyConfig,
+            policy: ModelPolicy.fixed({
+               queryBoundary: {
+                  mode: "all",
+                  exploresDeclared: false,
+                  isQueryEntryPoint: true,
+                  layout: "linear",
+               },
+            }),
+         });
          expect(model.getCompiledSourceText()).toBe(text);
          expect(attachedCells(model)).toEqual([]);
       } finally {

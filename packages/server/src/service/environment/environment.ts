@@ -207,6 +207,7 @@ import {
    ownedDuckDBCallsInFlight,
    ownsUnopenedDuckDBConnection,
 } from "../duckdb/duckdb_hard_close";
+import { packageFromFolder } from "../package/load_package";
 import { Package, type InputCheck } from "../package/package";
 import { applyLoadGates } from "../package/package_load_gates";
 import {
@@ -2270,14 +2271,14 @@ export class Environment {
       options: Parameters<typeof Package.create>[5],
    ): Promise<Package> {
       const generation = this.connectionGeneration;
-      const created = await Package.create(
-         this.environmentName,
+      const created = await packageFromFolder({
+         environmentName: this.environmentName,
          packageName,
          packagePath,
-         () => this.malloyConfig.malloyConfig,
+         connections: () => this.malloyConfig.malloyConfig,
          cleanupOnFailure,
-         options,
-      );
+         ...options,
+      });
       this.connectionsKnownTo.set(created, generation);
       return created;
    }
@@ -7511,20 +7512,17 @@ export class Environment {
          "capture a version's input contract",
          false,
       );
-      const capture = await Package.create(
-         this.environmentName,
+      const capture = await packageFromFolder({
+         environmentName: this.environmentName,
          packageName,
-         served.getPackagePath(),
-         () => this.malloyConfig.malloyConfig,
-         false,
-         {
-            dryRun: true,
-            versionId,
-            extracts: this.extractEnvironment(),
-            refreshSchemas: true,
-            inputs: { capture: true },
-         },
-      );
+         packagePath: served.getPackagePath(),
+         connections: () => this.malloyConfig.malloyConfig,
+         dryRun: true,
+         versionId,
+         extracts: this.extractEnvironment(),
+         refreshSchemas: true,
+         inputs: { capture: true },
+      });
       try {
          const answer = capture.inputsAnswer();
          // A capture its findings refused (a declared type the check cannot

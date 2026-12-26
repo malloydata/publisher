@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import fs from "fs/promises";
 import path from "path";
 import { BadRequestError } from "../../src/errors";
-import { Model } from "../../src/service/package/model";
+import { modelFromFile } from "../../src/test_helpers/model_from_file";
 import {
    seededDuckdb,
    writeTempPackage,
@@ -109,12 +109,12 @@ function getConnections(): Map<string, Connection> {
 
 describe("givens introspection", () => {
    it("surfaces declared givens on the compiled-model response", async () => {
-      const model = await Model.create(
-         "test-pkg",
-         TEST_PKG_DIR,
-         "orders.malloy",
-         getConnections(),
-      );
+      const model = await modelFromFile({
+         packageName: "test-pkg",
+         packagePath: TEST_PKG_DIR,
+         modelPath: "orders.malloy",
+         connections: getConnections(),
+      });
 
       const compiledModel = await model.getModel();
 
@@ -148,12 +148,12 @@ source: orders is duckdb.table('orders') extend {
 }
 `,
       );
-      const model = await Model.create(
-         "test-pkg",
-         TEST_PKG_DIR,
-         "mixed_defaults.malloy",
-         getConnections(),
-      );
+      const model = await modelFromFile({
+         packageName: "test-pkg",
+         packagePath: TEST_PKG_DIR,
+         modelPath: "mixed_defaults.malloy",
+         connections: getConnections(),
+      });
       const byName = new Map(
          ((await model.getModel()).givens ?? []).map((g) => [g.name, g]),
       );
@@ -162,12 +162,12 @@ source: orders is duckdb.table('orders') extend {
    });
 
    it("attaches the model-level givens list to every source", async () => {
-      const model = await Model.create(
-         "test-pkg",
-         TEST_PKG_DIR,
-         "orders.malloy",
-         getConnections(),
-      );
+      const model = await modelFromFile({
+         packageName: "test-pkg",
+         packagePath: TEST_PKG_DIR,
+         modelPath: "orders.malloy",
+         connections: getConnections(),
+      });
 
       const sources = model.getSources();
       expect(sources).toBeDefined();
@@ -183,12 +183,12 @@ source: orders is duckdb.table('orders') extend {
    });
 
    it("returns undefined for givens when the model declares none", async () => {
-      const model = await Model.create(
-         "test-pkg",
-         TEST_PKG_DIR,
-         "orders_no_givens.malloy",
-         getConnections(),
-      );
+      const model = await modelFromFile({
+         packageName: "test-pkg",
+         packagePath: TEST_PKG_DIR,
+         modelPath: "orders_no_givens.malloy",
+         connections: getConnections(),
+      });
 
       const compiledModel = await model.getModel();
 
@@ -200,12 +200,12 @@ source: orders is duckdb.table('orders') extend {
    });
 
    it("surfaces only `#(...)` annotations, not pragmas or doc comments", async () => {
-      const model = await Model.create(
-         "test-pkg",
-         TEST_PKG_DIR,
-         "orders_annotated.malloy",
-         getConnections(),
-      );
+      const model = await modelFromFile({
+         packageName: "test-pkg",
+         packagePath: TEST_PKG_DIR,
+         modelPath: "orders_annotated.malloy",
+         connections: getConnections(),
+      });
 
       const compiledModel = await model.getModel();
 
@@ -229,12 +229,12 @@ describe("filter given values are checked on arrival", () => {
       givens: Record<string, string>,
       shape: "full" | "compact" = "full",
    ) => {
-      const model = await Model.create(
-         "test-pkg",
-         TEST_PKG_DIR,
-         "orders_filter_givens.malloy",
-         getConnections(),
-      );
+      const model = await modelFromFile({
+         packageName: "test-pkg",
+         packagePath: TEST_PKG_DIR,
+         modelPath: "orders_filter_givens.malloy",
+         connections: getConnections(),
+      });
       return model.runQuery(unrecordedAudit(), {
          query: "run: orders -> filtered",
          givens,
@@ -285,12 +285,12 @@ describe("filter given values are checked on arrival", () => {
    // `.malloynb` notebooks (see RELEASE_NOTES deprecations).
    describe("deprecated: .malloynb notebooks", () => {
       it("checks a notebook cell's givens the same way", async () => {
-         const notebook = await Model.create(
-            "test-pkg",
-            TEST_PKG_DIR,
-            "filter_givens.malloynb",
-            getConnections(),
-         );
+         const notebook = await modelFromFile({
+            packageName: "test-pkg",
+            packagePath: TEST_PKG_DIR,
+            modelPath: "filter_givens.malloynb",
+            connections: getConnections(),
+         });
          // Cell 1's query, run on the notebook's own path.
          await expect(
             notebook.runQuery(unrecordedAudit(), {

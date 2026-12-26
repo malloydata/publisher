@@ -25,7 +25,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { errMessage } from "../utils";
-import { Package } from "../service/package/package";
+import { packageFromFolder } from "../service/package/load_package";
 import {
    type EntitiesModelFile,
    type EntitiesQueryRoute,
@@ -214,18 +214,18 @@ async function queryRouteFor(
          }),
          "utf-8",
       );
-      const pkg = await Package.create(
-         "entities-spec",
-         "entities-spec",
-         copy,
-         new Map([
+      const pkg = await packageFromFolder({
+         environmentName: "entities-spec",
+         packageName: "entities-spec",
+         packagePath: copy,
+         connections: new Map([
             [
                "duckdb",
                // The spec lookup serves a full DuckDB connection.
                (await connections.lookupConnection("duckdb")) as Connection,
             ],
          ]),
-      );
+      });
       return pkg.entitiesQueryRoute();
    } finally {
       await rm(copy, { recursive: true, force: true });

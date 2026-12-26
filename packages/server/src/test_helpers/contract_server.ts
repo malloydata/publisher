@@ -63,6 +63,7 @@ export interface ContractServer {
       model: string,
       source: string | undefined,
       scope?: "append" | "file" | "package",
+      givens?: Parameters<Environment["compileSource"]>[4],
    ): ReturnType<Environment["compileSource"]>;
    /** Build every stored table again: what the run built and what failed. */
    build(): Promise<{ status: string; built: string[]; failures: string[] }>;
@@ -157,13 +158,13 @@ export async function contractServer(): Promise<ContractServer> {
          );
          return JSON.parse(row!.contract!) as VersionContract;
       },
-      compile: (model, source, scope = "append") =>
+      compile: (model, source, scope = "append", givens) =>
          env.compileSource(
             PKG,
             model,
             source,
             scope !== "package",
-            undefined,
+            givens,
             scope,
             versionId,
          ),

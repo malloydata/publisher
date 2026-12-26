@@ -30,7 +30,8 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
-import { Model } from "../package/model";
+import type { Model } from "../package/model";
+import { modelFromFile } from "../../test_helpers/model_from_file";
 
 const TEST_DIR = path.join(os.tmpdir(), "restricted-mode-tests");
 const TEST_DB_DIR = path.join(TEST_DIR, "db");
@@ -123,7 +124,12 @@ function asRows(compactResult: unknown): Row[] {
 }
 
 async function makeModel(modelPath: string): Promise<Model> {
-   return Model.create("test-pkg", TEST_PKG_DIR, modelPath, getConnections());
+   return modelFromFile({
+      packageName: "test-pkg",
+      packagePath: TEST_PKG_DIR,
+      modelPath,
+      connections: getConnections(),
+   });
 }
 
 /** Run an ad-hoc query string and return the result rows. */

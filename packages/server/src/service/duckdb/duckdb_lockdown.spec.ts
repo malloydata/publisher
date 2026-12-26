@@ -49,6 +49,7 @@ import {
 } from "./duckdb_lockdown";
 import { unrecordedAudit } from "../governance/access_record";
 import { QueryPrivileges } from "../query/model_query_request";
+import { packageFromFolder } from "../package/load_package";
 import { Package } from "../package/package";
 
 const ENV_KEY = "AKIA_LOCKDOWN_ENV_KEY";
@@ -652,7 +653,12 @@ describe("author SQL in a model on a DuckDB connection reads as one SELECT", () 
          path.join(dir, "m.malloy"),
          `##! experimental.sql_functions\n${model}`,
       );
-      return Package.create("env", "authorsql", dir, new Map());
+      return packageFromFolder({
+         environmentName: "env",
+         packageName: "authorsql",
+         packagePath: dir,
+         connections: new Map(),
+      });
    };
 
    it("refuses a .sql() source or a raw SQL expression that ends the query", async () => {
@@ -760,7 +766,12 @@ describe("an argument interpolated into a raw SQL expression cannot end the stat
             // At load: the argument reads back as no column reference.
             packageAt(pkgDir, model(connection, target));
             await expect(
-               Package.create("env", "pkg", pkgDir, connections as never),
+               packageFromFolder({
+                  environmentName: "env",
+                  packageName: "pkg",
+                  packagePath: pkgDir,
+                  connections: connections as never,
+               }),
             ).rejects.toThrow(/one SELECT/);
             // At run time: an ad-hoc query is never loaded, and its extra
             // statement is refused on the locked instance.
@@ -768,12 +779,12 @@ describe("an argument interpolated into a raw SQL expression cannot end the stat
                pkgDir,
                `source: s is ${connection}.sql("SELECT 1 AS a")\n`,
             );
-            const pkg = await Package.create(
-               "env",
-               "pkg",
-               pkgDir,
-               connections as never,
-            );
+            const pkg = await packageFromFolder({
+               environmentName: "env",
+               packageName: "pkg",
+               packagePath: pkgDir,
+               connections: connections as never,
+            });
             await expect(
                pkg.getModel("m.malloy")!.runQuery(
                   unrecordedAudit(),

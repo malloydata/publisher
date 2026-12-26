@@ -33,6 +33,7 @@ import {
    resolveStructRefSource,
 } from "../../model/ir/prepared_query";
 import { queryTableReads } from "../../model/ir/source_reads";
+import type { ModelFacts } from "../../model/version_facts";
 import type { Snapshot } from "../domain/binding";
 import {
    BINARY_COLLATION,
@@ -68,7 +69,10 @@ interface Entry {
    capabilities: StringCapabilities | undefined;
 }
 
-async function entryOf(runnable: QueryMaterializer): Promise<Entry | string> {
+async function entryOf(
+   runnable: QueryMaterializer,
+   kept: ModelFacts | undefined,
+): Promise<Entry | string> {
    let prepared: Entry["prepared"];
    try {
       prepared = await readPreparedQuery(runnable);
@@ -81,7 +85,6 @@ async function entryOf(runnable: QueryMaterializer): Promise<Entry | string> {
       prepared.structRef as never,
       modelDef as never,
    ) ?? {}) as Entry["struct"];
-   const runtime = (runnable as unknown as { runtime?: object }).runtime;
    return {
       modelDef,
       prepared,
@@ -90,7 +93,7 @@ async function entryOf(runnable: QueryMaterializer): Promise<Entry | string> {
       dialect: typeof struct.dialect === "string" ? struct.dialect : "",
       connectionName:
          typeof struct.connection === "string" ? struct.connection : undefined,
-      capabilities: await stringCapabilitiesOf(runtime),
+      capabilities: await stringCapabilitiesOf(kept),
    };
 }
 
@@ -732,6 +735,7 @@ export function ownWhereNames(filterList: unknown): Set<string> {
 export async function lookupStoredRefusal(args: {
    tables: readonly ProbedTable[];
    authorRunnable: QueryMaterializer;
+   kept?: ModelFacts;
    reads: GateReads | undefined;
    bind?: object;
 }): Promise<string | undefined> {
@@ -739,7 +743,7 @@ export async function lookupStoredRefusal(args: {
    if (comparesNoString(args.reads)) return undefined;
    const need = needOf(args.reads);
    const snapshot = args.bind as Snapshot | undefined;
-   const entry = await entryOf(args.authorRunnable);
+   const entry = await entryOf(args.authorRunnable, args.kept);
    // A source that cannot be read judges its tables as an unread dialect.
    const resolved: Entry =
       typeof entry === "string"
@@ -784,6 +788,8 @@ export interface CollationLookup {
       answerRunnable: QueryMaterializer;
       virtualMap: ReadonlyMap<string, ReadonlyMap<string, string>> | undefined;
       authorRunnable: QueryMaterializer;
+      /** The facts of the model `authorRunnable` compiled against. */
+      kept?: ModelFacts;
       reads: GateReads | undefined;
       givens?: Record<string, unknown>;
       /**

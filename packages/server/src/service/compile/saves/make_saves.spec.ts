@@ -870,6 +870,7 @@ source: orders is wh.table('shop.orders') extend {
          const onWorker = (job: unknown, answer?: unknown) =>
             pool.makeSaves({
                packagePath: root,
+               packageName: "shop",
                job,
                read: async (missing: MissingInput[]) => {
                   asked.push(...missing.map(({ kind }) => kind));
@@ -901,6 +902,7 @@ source: orders is wh.table('shop.orders') extend {
          );
          const failing = pool.makeSaves({
             packagePath: root,
+            packageName: "shop",
             job: lacking,
             read: () => Promise.reject(new Error("the database is away")),
          });

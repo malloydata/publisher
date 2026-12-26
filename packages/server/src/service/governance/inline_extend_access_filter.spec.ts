@@ -9,7 +9,7 @@ import fs from "fs/promises";
 import os from "os";
 import path from "path";
 import { logger } from "../../logger";
-import { Model } from "../package/model";
+import { modelFromFile } from "../../test_helpers/model_from_file";
 
 /**
  * A query whose source is an inline extension of a source with an
@@ -76,7 +76,12 @@ async function run(
    query: string,
    givens?: Record<string, GivenValue>,
 ): Promise<Outcome> {
-   const model = await Model.create("pkg", PKG_DIR, file, connections());
+   const model = await modelFromFile({
+      packageName: "pkg",
+      packagePath: PKG_DIR,
+      modelPath: file,
+      connections: connections(),
+   });
    try {
       const { compactResult } = await model.runQuery(unrecordedAudit(), {
          query,

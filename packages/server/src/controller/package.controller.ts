@@ -81,6 +81,7 @@ import {
    VersionRef,
 } from "../service/core/identity";
 import { valueInPackageFolder } from "../service/core/compile_root";
+import { packageToAnswer } from "../service/package/load_package";
 
 type ApiPackage = components["schemas"]["Package"];
 type PackageListEntry = components["schemas"]["PackageListEntry"];
@@ -332,9 +333,9 @@ export class PackageController {
             parseEnvironmentName(environmentName),
             false,
          );
-         const _package = await environment.getPackage(
+         const _package = await packageToAnswer(
+            environment,
             parsePackageName(packageName),
-            false,
             {
                versionId,
             },
@@ -641,9 +642,9 @@ export class PackageController {
          versions &&
          (await versions.resolve(packageName, versionId.requested()))
       ) {
-         const version = await environment.getPackage(
+         const version = await packageToAnswer(
+            environment,
             parsePackageName(packageName),
-            false,
             {
                versionId,
             },
@@ -684,9 +685,9 @@ export class PackageController {
                   withPackageLoadDeadline(
                      packageName,
                      () =>
-                        environment.getPackage(
+                        packageToAnswer(
+                           environment,
                            parsePackageName(packageName),
-                           false,
                         ),
                      { startedAt: performance.now() },
                   ),
@@ -1186,7 +1187,7 @@ export class PackageController {
       await environment.awaitPackageLoads(packageName);
       const target =
          environment.peekPackage(packageName) ??
-         (await environment.getPackage(parsePackageName(packageName), false));
+         (await packageToAnswer(environment, parsePackageName(packageName)));
       if (
          typeof body.location === "string" &&
          body.location !== "" &&
@@ -1284,7 +1285,7 @@ export class PackageController {
       }
       const version = await versions.getVersion(packageName, latest);
       const current = (await environment.describePackage(
-         await environment.getPackage(parsePackageName(packageName), false, {
+         await packageToAnswer(environment, parsePackageName(packageName), {
             versionId: VersionRef.parse(latest),
          }),
       )) as Record<string, unknown>;
@@ -1336,9 +1337,9 @@ export class PackageController {
                     manifest.preread,
                  ),
               )
-            : await environment.getPackage(
+            : await packageToAnswer(
+                 environment,
                  parsePackageName(packageName),
-                 false,
                  { versionId: VersionRef.parse(latest) },
               );
       return environment.describePackage(loaded);

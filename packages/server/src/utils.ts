@@ -453,14 +453,15 @@ export function compiledImports(modelDef: unknown): (url: string) => string[] {
  * else ({@link compiledFileUrls}); undefined for any other URL or a file it
  * cannot read. With `packageRoot`, each read is confined to the package by
  * realpath too ({@link readPackageURLSync}), so a file swapped for a link out
- * since the compile is not followed.
+ * since the compile is not followed. A file in `recorded` (the texts the model
+ * compiled from, {@link readCompiledTexts}) is read as that text.
  */
 export function compiledTextReader(
    modelDef: unknown,
    packageRoot?: string,
+   recorded?: ReadonlyMap<string, string>,
 ): (url: string) => string | undefined {
    let allowed: Set<string> | undefined;
-   const recorded = compiledTextsOf(modelDef);
    return (url) => {
       allowed ??= compiledFileUrls(modelDef);
       const href = hrefOf(url);
@@ -478,55 +479,36 @@ export function compiledTextReader(
 }
 
 /**
- * The texts each compiled model was compiled from, by its `modelDef`: what
- * the model serves, whatever its files hold now. A package keeps serving its
- * last good model when a reload or a save fails to compile, and what is
- * compiled over that model (a rollup's or a persisted view's query variant)
- * reads these, not the broken files on disk.
+ * The texts a model was compiled from, by href: each file `digests` names (by
+ * URL, the sha256 of the text the compile read), read again from the package.
+ * Undefined unless every one still hashes to its digest, so a file saved
+ * again since the compile is never mistaken for what it read.
+ *
+ * A package keeps serving its last good model when a reload or a save fails
+ * to compile, and what is compiled over that model (a rollup's or a persisted
+ * view's query variant) reads these, not the broken files on disk.
  */
-const compiledTexts = new WeakMap<object, ReadonlyMap<string, string>>();
-
-/**
- * Record the texts `modelDef` compiled from: each file `digests` names (by
- * URL, the sha256 of the text the compile read), read again from the
- * package and kept only when every one still hashes to its digest, so a
- * file saved again since the compile is never mistaken for what it read.
- * Returns whether they were recorded.
- */
-export function recordCompiledTexts(
+export function readCompiledTexts(
    packageRoot: string,
-   modelDef: unknown,
    digests: ReadonlyMap<string, string>,
-): boolean {
-   if (!modelDef || typeof modelDef !== "object" || digests.size === 0) {
-      return false;
-   }
+): ReadonlyMap<string, string> | undefined {
+   if (digests.size === 0) return undefined;
    const texts = new Map<string, string>();
    for (const [url, digest] of digests) {
       const href = hrefOf(url);
-      if (href === undefined) return false;
+      if (href === undefined) return undefined;
       let text: string;
       try {
          text = readPackageURLSync(packageRoot, href);
       } catch {
-         return false;
+         return undefined;
       }
       if (sha256Hex(text) !== digest) {
-         return false;
+         return undefined;
       }
       texts.set(href, text);
    }
-   compiledTexts.set(modelDef, texts);
-   return true;
-}
-
-/** The texts {@link recordCompiledTexts} kept for `modelDef`, by href. */
-export function compiledTextsOf(
-   modelDef: unknown,
-): ReadonlyMap<string, string> | undefined {
-   return modelDef && typeof modelDef === "object"
-      ? compiledTexts.get(modelDef)
-      : undefined;
+   return texts;
 }
 
 /**
