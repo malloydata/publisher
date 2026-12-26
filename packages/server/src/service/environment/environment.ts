@@ -4652,7 +4652,8 @@ export class Environment {
     * Records no metric: the build, its reads, the plan it derives, and the
     * bind and recompile over its predicted tables run under
     * {@link withoutMetrics}, so a dashboard of builds, refusals, binds and
-    * served-copy outcomes never counts a table that does not exist.
+    * served-copy outcomes never counts a table that does not exist. The one
+    * exception is `publisher_model_compiles_total`: that CPU is spent.
     */
    private async bindSimulation(pkg: Package): Promise<void> {
       const finished: { report?: SimulationReport } = {};

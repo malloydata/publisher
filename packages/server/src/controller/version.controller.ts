@@ -10,6 +10,7 @@ import {
    MANIFEST_LOCATION_FORMS,
 } from "../service/versions/manifest_location";
 import { components } from "../api";
+import { withCompileReason } from "../model_compiles";
 import {
    BadRequestError,
    ModelNotFoundError,
@@ -120,7 +121,10 @@ export class VersionController {
          service,
          environmentName,
          packageName,
-         () => versions.setArchived(packageName, version, archived),
+         () =>
+            withCompileReason("placement", () =>
+               versions.setArchived(packageName, version, archived),
+            ),
       );
       return toApiVersion(
          environmentName,
@@ -203,13 +207,15 @@ export class VersionController {
          environmentName,
          packageName,
          () =>
-            versions.setManifest(
-               packageName,
-               version,
-               manifest.location as string | null,
-               contractLocation,
-               bindingRecord,
-               manifest.preread,
+            withCompileReason("bind", () =>
+               versions.setManifest(
+                  packageName,
+                  version,
+                  manifest.location as string | null,
+                  contractLocation,
+                  bindingRecord,
+                  manifest.preread,
+               ),
             ),
       );
       return environment.describePackage(loaded);
@@ -228,7 +234,10 @@ export class VersionController {
          service,
          environmentName,
          packageName,
-         () => versions.setLatest(packageName, version),
+         () =>
+            withCompileReason("placement", () =>
+               versions.setLatest(packageName, version),
+            ),
       );
       return toApiVersion(environmentName, row, row.versionId);
    }

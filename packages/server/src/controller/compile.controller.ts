@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { redactSecrets } from "../redaction";
+import { withCompileReason } from "../model_compiles";
 import type { GivenValue } from "@malloydata/malloy";
 import type { components } from "../api";
 import { BadRequestError } from "../errors";
@@ -117,15 +118,17 @@ export class CompileController {
          false,
       );
       const { problems, sql, document, materializationSummary } =
-         await environment.compileSource(
-            packageName,
-            modelName,
-            text,
-            includeSql,
-            givens,
-            scope,
-            versionId,
-            overlay,
+         await withCompileReason("check", () =>
+            environment.compileSource(
+               packageName,
+               modelName,
+               text,
+               includeSql,
+               givens,
+               scope,
+               versionId,
+               overlay,
+            ),
          );
 
       const hasErrors = problems.some((p) => p.severity === "error");

@@ -64,6 +64,7 @@ import {
 } from "../../errors";
 import { getOperationalState, markNotReady, markReady } from "./health";
 import { errorCodeOf } from "../../error_code";
+import { withCompileReason } from "../../model_compiles";
 import { formatDuration, logger } from "../../logger";
 import { lazyCounter } from "../../telemetry";
 import {
@@ -1073,7 +1074,9 @@ export class EnvironmentStore
    public start(): Promise<void> {
       if (!this.started) {
          this.started = true;
-         this.settleInitialization(this.initialize());
+         this.settleInitialization(
+            withCompileReason("startup", () => this.initialize()),
+         );
       }
       return this.initialization;
    }

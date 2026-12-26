@@ -822,9 +822,10 @@ async function refusedBeforeRender(
  * its build SQL, address, physical name, predicted columns, predicted key
  * checks, facts, contract and manifest entry.
  *
- * Records no metric ({@link withoutMetrics}): its plan, renders and reads
- * reach code a run counts (an eligibility refusal, a key check, a contract
- * capture), and a simulated table is never built.
+ * Records no metric ({@link withoutMetrics}), but for the models it compiles
+ * (`publisher_model_compiles_total`), whose CPU is spent: its plan, renders
+ * and reads reach code a run counts (an eligibility refusal, a key check, a
+ * contract capture), and a simulated table is never built.
  */
 export function simulateBuild(
    request: SimulateBuildRequest,

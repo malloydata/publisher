@@ -39,6 +39,7 @@ import {
 } from "../errors";
 import { setFilterDeprecationHeaders } from "../deprecations/filter_deprecation";
 import { logger, redactSensitive } from "../logger";
+import { withCompileReason } from "../model_compiles";
 import { normalizeQueryArray } from "../query_param_utils";
 import { timeReportRead } from "../service/reports/report_metrics";
 import {
@@ -641,10 +642,12 @@ function registerPackageRoutes(
                withRequestLoadDeadline(packageName, disconnect, fn, startedAt);
             if (dryRun) {
                return load(() =>
-                  packageController.dryRunPackage(
-                     req.params.environmentName,
-                     req.body,
-                     optionalBooleanParam(req, "strict"),
+                  withCompileReason("check", () =>
+                     packageController.dryRunPackage(
+                        req.params.environmentName,
+                        req.body,
+                        optionalBooleanParam(req, "strict"),
+                     ),
                   ),
                );
             }

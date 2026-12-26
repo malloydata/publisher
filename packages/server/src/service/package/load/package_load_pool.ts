@@ -70,6 +70,12 @@ import {
    isTransientDatabaseMessage,
 } from "../../../transient_database_errors";
 import { withMetrics } from "../../../telemetry";
+import {
+   currentCompileReason,
+   recordModelCompile,
+   UNNAMED_COMPILE,
+   type CountedCompileReason,
+} from "../../../model_compiles";
 import type { PlanDiagnostic } from "../../materialization/domain/plan_diagnostic";
 import { reportUnreturnedPlanFindings } from "../../materialization/domain/unreturned_plan_findings";
 import { ImportOutsidePackageError, errMessage } from "../../../utils";
@@ -242,6 +248,8 @@ interface JobContext {
    reject: (err: Error) => void;
    /** A package load, or a served copy's pass (which a busy database never stops early). */
    kind: "load" | "served-copy";
+   /** What the job's model compiles are counted under. */
+   compileReason: CountedCompileReason;
    /**
     * Set once a lookup or schema read for a load was refused (its database
     * busy, or its DuckDB instance being replaced or lost): every later request
@@ -335,7 +343,8 @@ export function nextQueuedJobIndex(
    return foreground >= 0 ? foreground : 0;
 }
 
-type QueuedJob =
+/** `compileReason`: why it was asked for, which its worker cannot tell. */
+type QueuedJob = { compileReason: CountedCompileReason } & (
    | {
         kind: "load";
         request: LoadPackageJob;
@@ -366,7 +375,8 @@ type QueuedJob =
         enqueuedAt?: number;
         resolve: (result: CompileServedCopyResult) => void;
         reject: (err: Error) => void;
-     };
+     }
+);
 
 /**
  * A worker's exit comes before its heap is unmapped: on Linux with Bun 1.4.4
@@ -787,6 +797,7 @@ export class PackageLoadPool {
          (resolve, reject) => {
             const queued: QueuedJob & { kind: "load" } = {
                kind: "load",
+               compileReason: currentCompileReason(),
                request,
                connections,
                extractConnections,
@@ -861,6 +872,7 @@ export class PackageLoadPool {
       return new Promise<CompileServedCopyResult>((resolve, reject) => {
          void this.dispatchToWorker(idle, {
             kind: "served-copy",
+            compileReason: currentCompileReason(),
             request,
             resolve,
             reject,
@@ -1088,6 +1100,7 @@ export class PackageLoadPool {
                qj.reject(err);
             },
             kind: "served-copy",
+            compileReason: qj.compileReason,
             clearTimer: clearJobTimer,
          });
          const message: CompileServedCopyRequest = {
@@ -1150,6 +1163,7 @@ export class PackageLoadPool {
             qj.reject(err);
          },
          kind: "load",
+         compileReason: qj.compileReason,
          packageName: qj.request.packageName,
          clearTimer: clearJobTimer,
          ...(deadlineAt !== undefined ? { deadlineAt } : {}),
@@ -1525,6 +1539,13 @@ export class PackageLoadPool {
             if (ctx?.kind === "load") {
                (ctx.planFindings ??= []).push(...msg.diagnostics);
             }
+            return;
+         }
+         case "model-compiled": {
+            // A job given up (timed out, cancelled) is gone; its CPU is spent all the same.
+            recordModelCompile(
+               this.jobs.get(msg.jobId)?.compileReason ?? UNNAMED_COMPILE,
+            );
             return;
          }
          case "unhandled-rejection":

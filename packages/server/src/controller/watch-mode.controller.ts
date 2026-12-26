@@ -7,6 +7,7 @@ import { EventEmitter } from "events";
 import path from "path";
 import { EnvironmentNotFoundError } from "../errors";
 import { logger } from "../logger";
+import { withCompileReason } from "../model_compiles";
 import { assertSafePackageName } from "../path_safety";
 import type { PackageLookup } from "../service/server_root/environment_ports";
 import { EnvironmentStore } from "../service/server_root/environment_store";
@@ -393,7 +394,9 @@ export class WatchModeController {
             );
             const declaredBefore = new Set(workflowPathsOf(pkgName));
             const hashedBefore = new Set(extractHashedOf(pkgName));
-            await environment.getPackage(parsePackageName(pkgName), true);
+            await withCompileReason("edit", () =>
+               environment.getPackage(parsePackageName(pkgName), true),
+            );
             watchDeclared(
                pkgName,
                workflowPathsOf(pkgName).filter((p) => !declaredBefore.has(p)),

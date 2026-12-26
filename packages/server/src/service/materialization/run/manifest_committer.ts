@@ -15,6 +15,7 @@
  */
 
 import { errorCodeOf } from "../../../error_code";
+import { withCompileReason } from "../../../model_compiles";
 import { redactLocation, redactSecrets } from "../../../redaction";
 import { boundNativeSchemaOf, boundSchemaOf } from "../stored_column_types";
 import { logger } from "../../../logger";
@@ -771,13 +772,16 @@ export class ManifestCommitter {
             parseEnvironmentName(environmentName),
             false,
          );
-         await environment.rebindVersionFromStore(
-            packageName,
-            versionId,
-            (reader) => this.boundEntries(environmentId, packageName, reader),
-            // Its own run just committed: nothing rewrites its tables now,
-            // so a transient failure keeps it serving and retries.
-            { onlyIfMoved: true, keepServingOnTransient: true },
+         await withCompileReason("bind", () =>
+            environment.rebindVersionFromStore(
+               packageName,
+               versionId,
+               (reader) =>
+                  this.boundEntries(environmentId, packageName, reader),
+               // Its own run just committed: nothing rewrites its tables now,
+               // so a transient failure keeps it serving and retries.
+               { onlyIfMoved: true, keepServingOnTransient: true },
+            ),
          );
          recordRebind("store", "success");
       } catch (err) {
@@ -845,11 +849,13 @@ export class ManifestCommitter {
          if (versionId !== undefined) {
             // Read and bound under the version's lock; a version that cannot
             // be rebound is unloaded, and binds from the store when next read.
-            await environment.rebindVersionFromStore(
-               packageName,
-               versionId,
-               (reader) =>
-                  this.boundEntries(environmentId, packageName, reader),
+            await withCompileReason("bind", () =>
+               environment.rebindVersionFromStore(
+                  packageName,
+                  versionId,
+                  (reader) =>
+                     this.boundEntries(environmentId, packageName, reader),
+               ),
             );
             continue;
          }
@@ -859,7 +865,7 @@ export class ManifestCommitter {
             // active, so the read binds no key check of a table it may be
             // rewriting (runStoreBindingResolverFor); one created after the bind
             // forgets what was bound before it writes.
-            await environment.rebindPackageFromStore(packageName, async () => {
+            const read = async () => {
                const { tableNameManifest, extractEntries } =
                   splitManifestEntries(
                      await this.boundEntries(environmentId, packageName),
@@ -869,7 +875,10 @@ export class ManifestCommitter {
                   database: tableNameManifest,
                   extracts: extractEntries,
                };
-            });
+            };
+            await withCompileReason("bind", () =>
+               environment.rebindPackageFromStore(packageName, read),
+            );
          } catch (err) {
             rebound = false;
             logger.warn(

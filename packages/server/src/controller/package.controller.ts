@@ -46,6 +46,7 @@ import {
    VersionRegistryUnboundError,
 } from "../errors";
 import { logger } from "../logger";
+import { withCompileReason } from "../model_compiles";
 import { assertSafePackageName } from "../path_safety";
 import { redactLocation } from "../redaction";
 import type { RetrievalService } from "../retrieval/service";
@@ -455,10 +456,8 @@ export class PackageController {
       // Recorded, captured and (on a failed capture) restored under the
       // version's lock (Environment.reloadVersionInputs).
       return {
-         answer: await environment.reloadVersionInputs(
-            packageName,
-            version,
-            inputs,
+         answer: await withCompileReason("capture", () =>
+            environment.reloadVersionInputs(packageName, version, inputs),
          ),
          versionId: version.versionId,
       };
@@ -603,10 +602,8 @@ export class PackageController {
       versionId: VersionRef = VersionRef.LATEST,
    ): Promise<ReloadedPackage> {
       try {
-         const reloaded = await this.reloadPackageFrom(
-            environmentName,
-            packageName,
-            versionId,
+         const reloaded = await withCompileReason("reload", () =>
+            this.reloadPackageFrom(environmentName, packageName, versionId),
          );
          // A reload whose deadline passed after its work, uncommitted (a
          // published version's, answered as it is), is answered as timed
@@ -982,19 +979,23 @@ export class PackageController {
             // publisher.json declares, and one that declares none is refused
             // (400). Never installed in place: an environment whose version
             // rules are not bound refuses it (503).
-            return await this.publishVersion(
-               requireVersionRules(environmentName, versions),
-               packageName,
-               download,
-               bodyLocation,
-               body,
-               strict,
+            return await withCompileReason("publish", () =>
+               this.publishVersion(
+                  requireVersionRules(environmentName, versions),
+                  packageName,
+                  download,
+                  bodyLocation,
+                  body,
+                  strict,
+               ),
             );
          } else {
-            result = await environment.addPackage(packageName, {
-               refreshSchemas: true,
-               validate: (pkg) => formatPublishRejections(pkg),
-            });
+            result = await withCompileReason("publish", () =>
+               environment.addPackage(packageName, {
+                  refreshSchemas: true,
+                  validate: (pkg) => formatPublishRejections(pkg),
+               }),
+            );
          }
       } catch (error) {
          // A 5xx is an operator's problem the caller may never show one, so
@@ -1319,13 +1320,15 @@ export class PackageController {
          isGuardedHttpsManifest(manifest.location);
       const loaded =
          manifest.location && !repeatsRecorded
-            ? await versions.setManifest(
-                 packageName,
-                 latest,
-                 manifest.location,
-                 undefined,
-                 undefined,
-                 manifest.preread,
+            ? await withCompileReason("bind", () =>
+                 versions.setManifest(
+                    packageName,
+                    latest,
+                    manifest.location as string,
+                    undefined,
+                    undefined,
+                    manifest.preread,
+                 ),
               )
             : await environment.getPackage(
                  parsePackageName(packageName),

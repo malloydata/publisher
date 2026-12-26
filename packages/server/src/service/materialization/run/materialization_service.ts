@@ -51,6 +51,7 @@ import {
 import { TablePath, UnquotableIdentifierError } from "../../core/quoting";
 import { isUsableTableName } from "./manifest_loader";
 import { logger } from "../../../logger";
+import { withCompileReason } from "../../../model_compiles";
 import { redactLocation } from "../../../redaction";
 import type { MaterializationMode } from "../../../materialization_metrics";
 import {
@@ -939,7 +940,8 @@ export class MaterializationService {
          dropManifestEntries: (...args) =>
             this.reclaimer.dropManifestEntries(...args),
          commitManifest: (...args) => this.committer.commit(...args),
-         autoLoadManifest: (...args) => this.committer.autoLoad(...args),
+         autoLoadManifest: (...args) =>
+            withCompileReason("bind", () => this.committer.autoLoad(...args)),
       };
    }
 
@@ -2094,12 +2096,14 @@ export class MaterializationService {
 
       // A published version's tree never changes, so compiling it needs
       // no lock; an unversioned package's can be replaced under it.
+      const compilePlan = () =>
+         withCompileReason("build_plan", () =>
+            compileRunPlan(pkg, signal, packageName),
+         );
       const { runPlan: compiled, packagePlan } =
          versionId !== undefined
-            ? await compileRunPlan(pkg, signal, packageName)
-            : await environment.withPackageLock(packageName, () =>
-                 compileRunPlan(pkg, signal, packageName),
-              );
+            ? await compilePlan()
+            : await environment.withPackageLock(packageName, compilePlan);
 
       // An invalid annotation fails the package's load, so a package that
       // reaches a run has none: one source's mistake never refuses the
