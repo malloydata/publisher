@@ -147,6 +147,7 @@ jobs:
           expect: component
       - name: Upload measured shard timings
         if: ${{ !cancelled() }}
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: shard-timings-component-${{ matrix.shard }}
@@ -200,6 +201,7 @@ jobs:
           if-no-files-found: warn
       - name: Upload measured shard timings
         if: ${{ !cancelled() }}
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: shard-timings-unit-${{ matrix.shard }}
@@ -241,6 +243,7 @@ jobs:
       # what ran here: without `--shard`, bun would keep a given file's other entries.
       - name: Upload measured shard timings
         if: ${{ !cancelled() }}
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: shard-timings-integration
@@ -463,7 +466,9 @@ jobs:
           - { os: macos-latest, shard: 2, of: 3, suites: "server (2/3)" }
           - { os: macos-latest, shard: 3, of: 3, clients: true, suites: "server (3/3), SDK, Console, skills, examples, scripts, CLI" }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.shard && 45 || 30 }}
+    # A slow macOS machine has needed more than 45 minutes for a shard that
+    # takes 25 to 39 on others.
+    timeout-minutes: ${{ matrix.shard && (matrix.os == 'macos-latest' && 60 || 45) || 30 }}
 
     steps:
       - name: Configure Temp Directory (Windows)

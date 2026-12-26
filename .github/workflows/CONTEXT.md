@@ -68,7 +68,7 @@ integration and scaffolder e2e suites. Its callers pick one of two shapes with i
   (`rerun-preempted.yml`), and a Mac that never ran holds nothing meanwhile (see _Publishing_). The Windows shards are the long pole; all three
   suites are balanced by Linux's `shard-timings.json`, so refreshing it (below) is
   how to rebalance these too. It cannot help a slow machine: the same Mac shard has taken from 25 to
-  more than 45 minutes.
+  more than 45 minutes, so a macOS shard may take 60, a Windows one 45.
 
 `landing-dry-run.yml` runs on each push to a release branch and runs no suite: it runs
 `scripts/release/landing-report.mjs --dry-run` for the branch, writes the report to the job summary,
