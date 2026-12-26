@@ -141,7 +141,7 @@ nothing is kept per database.
 ## 8. Which builds move here
 
 Candidates to move off the serving pool, each open (Decision 6): extracts, `#(materialize)` tables,
-rollups, ingest (planned for 0.30.0), and dbt runs of the [dbt child](dbt.md) (proposed). A hosted dbt run
+rollups, ingest (planned for a later release), and dbt runs of the [dbt child](dbt.md) (proposed). A hosted dbt run
 runs only here ([§6](#6-isolation); relayed, to confirm). Each would go through the same plan entry, instruction, run,
 manifest and status as the others ([shared contracts](materialization-architecture.md)).
 

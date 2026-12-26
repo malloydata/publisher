@@ -641,7 +641,7 @@ decimal precision in a `type:` itself; then the type carries it, with one mappin
 (numeric scale, collation, unconstrained numerics) that should be shared with the rules for
 [stored column types](materialization.md#stored-column-types-follow-the-model-not-the-warehouse).
 
-An ingested stream is planned, not built: `#(pipeline) dlt=` is proposed (planned for 0.30.0), and `#(pipeline)` is a reserved route that nothing reads yet (it replaced the reserved `ingest` and
+An ingested stream is planned, not built: `#(pipeline) dlt=` is proposed (planned for a later release), and `#(pipeline)` is a reserved route that nothing reads yet (it replaced the reserved `ingest` and
 `dbt` routes, which now fail the load as retired). The tag names the source and its settings, and a
 credential the environment holds ([ingest design](ingest-design.md)).
 The tag sits on the `virtual()` source it provides, not on a type: several pipelines

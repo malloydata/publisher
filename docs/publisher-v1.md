@@ -408,7 +408,7 @@ CREATE TABLE destinations (
   PRIMARY KEY (environment, name));
 
 -- A credential an ingest pulls with (planned; docs/ingest-design.md). It replaces `syncs` (migration 0030), which
--- 0.30.0 empties and the release after drops.
+-- the release that ships ingest empties, and the release after drops.
 CREATE TABLE credentials (
   environment VARCHAR NOT NULL REFERENCES environments(name), name VARCHAR NOT NULL,
   hosts JSON NOT NULL,                      -- the only hosts its secrets may be sent to, beside auth's accessTokenUrl
