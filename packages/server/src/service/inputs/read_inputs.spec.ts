@@ -13,7 +13,7 @@ import {
 } from "../extracts/describe_extract";
 import { upstreamTableKey } from "../materialization/domain/upstream_schemas";
 import { Capture, type NativeTypeReader } from "./capture";
-import { judge } from "./judge";
+import { judge as judgeBy } from "./judge";
 import {
    type InputName,
    nativeTypes,
@@ -21,6 +21,15 @@ import {
    readInputs,
 } from "./read_inputs";
 import { foundBy } from "./observations";
+
+/** Over a contract that this release captured. */
+const judge = (
+   ...args: [
+      Parameters<typeof judgeBy>[0],
+      Parameters<typeof judgeBy>[1],
+      Parameters<typeof judgeBy>[2],
+   ]
+) => judgeBy(...args, { publisher: "0.31.0" });
 
 const ORDERS: InputName = {
    connectionName: "db",

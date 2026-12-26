@@ -12,9 +12,18 @@ import {
    type TempStorage,
 } from "../../test_helpers/temp_storage";
 import type { InputContract } from "./contract";
-import { judge } from "./judge";
+import { judge as judgeBy } from "./judge";
 import { InputObservations } from "./observations";
 import { nativeTypes, readInputs, type Reading } from "./read_inputs";
+
+/** Over a contract that this release captured. */
+const judge = (
+   ...args: [
+      Parameters<typeof judgeBy>[0],
+      Parameters<typeof judgeBy>[1],
+      Parameters<typeof judgeBy>[2],
+   ]
+) => judgeBy(...args, { publisher: "0.31.0" });
 
 const ORDERS = { kind: "table", asked: "sales.orders" } as const;
 const ID = [{ name: "id", nativeType: "INTEGER" }];

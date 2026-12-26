@@ -117,8 +117,8 @@ export function judge(
    input: InputContract,
    seen: Observation | undefined,
    now: ConnectionNow,
-   /** The release that captured the contract; absent, one before 0.26.0. */
-   capturedBy?: ContractRelease,
+   /** The release that captured the contract; undefined, one before 0.26.0. */
+   capturedBy: ContractRelease | undefined,
 ): Verdict {
    if ("removed" in now) return broken({ kind: "connection_removed" });
    const { dialect } = (input.schema ?? {}) as { dialect?: string };
@@ -246,7 +246,8 @@ const malloyText = ({ numberKind, type }: MalloyType): string =>
  * How what Malloy reads now differs from `want`, where the database does not
  * say. A change inside a list or a record, or of a decimal's precision, is not
  * seen. Another release may have read the contract's native type otherwise than
- * this one does, which is no change.
+ * this one does, which is no change; but a decimal's kind is the contract's own,
+ * since a driver may read its scale where the text alone says less.
  */
 function readChange(
    want: ContractColumn,
@@ -255,13 +256,15 @@ function readChange(
 ): "changed" | "widened" | undefined {
    const change = malloyChange(want, read);
    const asReadNow =
-      want.nativeType === undefined
+      want.nativeType === undefined || DECIMAL.test(want.nativeType)
          ? undefined
          : plainType(want.nativeType, dialect);
    if (!change || !asReadNow) return change;
    const changeNow = malloyChange(asReadNow, read);
    return change === "changed" || !changeNow ? changeNow : change;
 }
+
+const DECIMAL = /^(decimal|numeric|number|bignumeric|dec)\b/i;
 
 /**
  * What Malloy makes of a native type's text, where that says all: it may read
@@ -279,10 +282,14 @@ function plainType(text: string, dialect: string): MalloyType | undefined {
    };
 }
 
-/** Whether a contract is from a release that took Malloy's own word for a table's native type. */
+/**
+ * Whether a contract is from a release that took Malloy's own word for a
+ * table's native type. A development build (`0.0.0-dev`) is this release.
+ */
 function isBefore031(by: ContractRelease | undefined): boolean {
-   const [major, minor] = (by?.publisher ?? "0.0").split(".").map(Number);
-   return major === 0 && minor < 31;
+   if (!by) return true;
+   const [major, minor] = by.publisher.split(".").map(Number);
+   return major === 0 && minor > 0 && minor < 31;
 }
 
 /**

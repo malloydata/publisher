@@ -17,9 +17,18 @@ import { EnvironmentPooledPostgresConnection } from "../connections/connection";
 import { describeOutputTypes } from "../extracts/describe_extract";
 import { Capture } from "./capture";
 import type { InputContract } from "./contract";
-import { judge } from "./judge";
+import { judge as judgeBy } from "./judge";
 import { foundBy } from "./observations";
 import { nativeTypes, readInputs } from "./read_inputs";
+
+/** Over a contract that this release captured. */
+const judge = (
+   ...args: [
+      Parameters<typeof judgeBy>[0],
+      Parameters<typeof judgeBy>[1],
+      Parameters<typeof judgeBy>[2],
+   ]
+) => judgeBy(...args, { publisher: "0.31.0" });
 
 const PG_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
 

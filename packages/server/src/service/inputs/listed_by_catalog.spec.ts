@@ -112,17 +112,22 @@ describe("a contract from v0.30.0, judged after a check", () => {
       expect(read("sql native")).toEqual(BOUND);
       expect(read("string").state).toBe("broken");
       // This release writes no such word for a table: there it is the catalog's.
-      expect(read("sql native", { publisher: "0.31.0" })).toEqual({
-         state: "broken",
-         finding: {
-            kind: "columns",
-            columns: [{ name: "place", expected: "geography", unlisted: true }],
-         },
-      });
+      for (const publisher of ["0.31.0", "0.0.0-dev"]) {
+         expect(read("sql native", { publisher })).toEqual({
+            state: "broken",
+            finding: {
+               kind: "columns",
+               columns: [
+                  { name: "place", expected: "geography", unlisted: true },
+               ],
+            },
+         });
+      }
    });
 });
 
 describe("a type that an earlier Malloy read another way", () => {
+   const capturedBy = { publisher: "0.30.0" };
    type Side = Omit<ObservedColumn, "name"> & { nativeType: string };
    const { cases } = JSON.parse(text("earlier_spellings.json")) as {
       cases: { dialect: string; column: string; captured: Side; read: Side }[];
@@ -140,9 +145,9 @@ describe("a type that an earlier Malloy read another way", () => {
          // As a capture reads it, with both types, and as a check does.
          for (const now of [read, { nativeType: read.nativeType }]) {
             const columns = [{ name, ...now }] as ObservedColumn[];
-            expect(judge(input, seenIn({ columns }), on(dialect))).toEqual(
-               BOUND,
-            );
+            expect(
+               judge(input, seenIn({ columns }), on(dialect), capturedBy),
+            ).toEqual(BOUND);
          }
       });
    }
@@ -164,6 +169,7 @@ describe("a type that an earlier Malloy read another way", () => {
                ] as ObservedColumn[],
             }),
             on("duckdb"),
+            capturedBy,
          ).state;
       // This release reads a HUGEINT as a bigint.
       const nativeType = "HUGEINT";

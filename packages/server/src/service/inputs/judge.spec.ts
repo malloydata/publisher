@@ -5,11 +5,20 @@ import { describe, expect, it } from "bun:test";
 import type { ContractColumn, InputContract } from "./contract";
 import {
    type ConnectionNow,
-   judge,
+   judge as judgeBy,
    type Observation,
    type ObservedColumn,
 } from "./judge";
 import { foundBy } from "./observations";
+
+/** Over a contract that this release captured. */
+const judge = (
+   ...args: [
+      Parameters<typeof judgeBy>[0],
+      Parameters<typeof judgeBy>[1],
+      Parameters<typeof judgeBy>[2],
+   ]
+) => judgeBy(...args, { publisher: "0.31.0" });
 
 const ID: ContractColumn = {
    name: "id",
@@ -262,6 +271,27 @@ describe("judge", () => {
       // Where Malloy lacks it too, it was dropped.
       expect(judge(input, over(id), NOW)).toEqual(refused() as never);
       expect(judge(inputOf(ID), over(id, day), NOW)).toEqual(BOUND);
+   });
+
+   it("keeps a decimal's own kind where only Malloy reads it now", () => {
+      // The driver reads a decimal of scale 0 as a whole number, and its text
+      // alone says float.
+      const total: ContractColumn = {
+         name: "total",
+         type: "number",
+         numberKind: "integer",
+         nativeType: "decimal(10,0)",
+      };
+      for (const dialect of ["databricks", "trino"]) {
+         const state = (numberKind: "integer" | "float") =>
+            judge(
+               { ...inputOf(total), schema: { dialect } },
+               over({ name: "total", type: "number", numberKind }),
+               { ...NOW, dialect },
+            ).state;
+         expect(state("integer")).toBe("bound");
+         expect(state("float")).toBe("broken");
+      }
    });
 
    it("lets the database's type decide where both sides have it", () => {
