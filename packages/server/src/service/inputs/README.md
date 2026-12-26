@@ -77,9 +77,9 @@ The other outside imports below are ratchet entries in
   `alignDuckdbTypes`, a contract and a live schema with DuckDB's type names
   read one way. Used by `package/load/`.
 - [`duckdb_release_reads.ts`](./duckdb_release_reads.ts):
-  `heldForFirstCheck`, `withHeld`, `refusedToBuilds`, the inputs this DuckDB
-  may type otherwise than the one the contract was captured on: held until a
-  check reads them, and never built from while refused. Used by
+  `heldForFirstCheck`, `withHeld`, the inputs this DuckDB may type otherwise
+  than the one the contract was captured on, held until a check reads them;
+  and `refusedToBuilds`, the refusals no build reads past. Used by
   `package/package.ts`.
 - [`uncached_schema_read.ts`](./uncached_schema_read.ts): used by
   `package/load/package_load_pool.ts`, `extracts/extract_binding.ts` and

@@ -159,6 +159,9 @@ hash function, and is listed under [exceptions](#deliberate-exceptions).
 | The skill catalog's per-file digests, the bundled skills' digests                                                | `sha256Hex(bytes)` with `sha256:`                  |
 | Skill set `digest`, workflow `definitionSha`, the manifest declaration sha (`canonicalSha`)                      | `sha256Hex(canonicalJson(...))`, no scheme tag     |
 | `contractDigest` (`address/contract_digest.ts`)                                                                  | `short(sha256Hex(canonicalJson(...)), 32)`         |
+| A saved compiled model's key, `publisher-compiled-model/1` (`address/compiled_model_key.ts`)                     | `digest`                                           |
+| A version's inputs hash, `publisher-compile-inputs/1`, and key, `publisher-compiled-version/1` (the same module) | `digest`, the key over primitive 2                 |
+| `publisher-served-revision/1` (the same module); nothing sends it yet                                            | `digest`                                           |
 | LoadFinding `id` (`inputs/binding_check.ts`)                                                                     | `short(sha256Hex(canonicalJson(...)), 16)`         |
 | Extract-bound connection digest, `extract:` (`extracts/extract_binding.ts`)                                      | `short(sha256Hex(canonicalJson(...)), 32)`         |
 | Extract package files (`packageFilesIdentity`, `hashOf`)                                                         | `sha256Stream`, file entries                       |

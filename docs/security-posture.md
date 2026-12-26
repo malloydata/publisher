@@ -86,6 +86,13 @@ stands in front of Publisher and does all of the following:
      including ones the model marks private or internal, with its warehouse type. No row value is
      returned, but the names and types describe your warehouse, so restrict these routes to
      operators.
+   - the reads of what a version takes from the warehouse:
+     `GET …/packages/{packageName}/versions/{versionId}/contract`, the version's input contract, and
+     `GET …/packages/{packageName}/versions/{versionId}/inputs`, its inputs and the result of their
+     last check. A host uses them to keep a version's contract and to follow its checks, and an
+     operator to see why a source is refused. Neither returns a row value. They describe your
+     warehouse, so admit the host and operators, and withhold them from other callers.
+     `api-doc.yaml` marks both `x-audience: host`.
    - the binding-record push (`PUT …/packages/{packageName}/versions/{versionId}/inputs`, from
      0.25.0). It refuses a version's sources, or serves a refused one again, with no reload, so
      it is a governance write: admit it on the host's path only, never from a client

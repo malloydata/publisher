@@ -139,9 +139,9 @@ export interface MaterializationPackage extends BuildPlanPackage {
    ): Promise<string | undefined>;
    /**
     * Why a build of the source `name`, compiled as `root` in
-    * `modelDef`, may not read its inputs: this server's DuckDB reads one as
-    * another type than the version was published with, or no check has read
-    * it yet (docs/inputs.md, §5). Undefined when it may. Absent: nothing is
+    * `modelDef`, may not read its inputs: this server's last check found one
+    * that no longer holds what the version needs, or no check has read it
+    * yet (docs/inputs.md, §5). Undefined when it may. Absent: nothing is
     * refused.
     */
    buildRefusal?(
@@ -378,6 +378,14 @@ export interface MaterializationEnvironment {
       packageName: PackageName,
       reload?: boolean,
       options?: { versionId?: VersionRef },
+   ): Promise<MaterializationPackage>;
+   /**
+    * Check what a version's inputs hold now, before a run builds from it
+    * (Environment.checkInputsForRun): the copy to build. Absent: nothing is
+    * checked.
+    */
+   checkInputsForRun?(
+      pkg: MaterializationPackage,
    ): Promise<MaterializationPackage>;
    getLoadedPackages(): MaterializationPackage[];
    /**

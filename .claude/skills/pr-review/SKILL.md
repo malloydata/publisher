@@ -53,7 +53,11 @@ diff needs ([Review depth](../../../docs/release-process.md#review-depth)).
    read its "Red first" section, then run that test yourself in a scratch worktree, at the base
    commit, where it must fail, and at the head, where it must pass. Record both runs (command and
    result) in your report; a fix with no "Red first" section, or whose test passes at the base, is a
-   blocking finding.
+   blocking finding. A security fix shows a neutral test there, where one exists, and
+   keeps the revealing test and both its runs in its private advisory
+   ([the rule](../../../docs/release-process.md#2-build-the-release-branch)): run that test from there,
+   and report its runs, and any finding about it or about a missing neutral test, privately, never on
+   the PR.
 2. **The full review** reads the whole change, walks every item of REVIEW.md's checklist for every
    changed file, and raises every finding in that one review. Also check what the process asks of
    a PR: the upgrade-guide row and changeset for anything user-visible, the plan's Consumers row
@@ -78,7 +82,8 @@ diff needs ([Review depth](../../../docs/release-process.md#review-depth)).
    ([Batches of PRs that share files](../../../docs/release-process.md#batches-of-prs-that-share-files)).
 4. **The cap.** A PR gets at most two counted delta reviews. If fixes need a third, stop and hand the
    PR to the maintainer with the open findings: a third round means the change or the review went
-   wrong, which a person decides. A round counts unless every changed line is docs, comments or
+   wrong, which a person decides. A patch's fix stops after
+   [two failed rounds](../../../docs/release-process.md#4-patch-releases). A round counts unless every changed line is docs, comments or
    specs, or you name each code change and why it only narrows behavior (it fails closed). A change
    to a gate's decision (what passes, holds or merges) always counts. Every round still gets its
    delta review, and every delta summary classifies it in one line: `Round counts: yes|no (<why>)`;

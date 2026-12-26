@@ -4123,7 +4123,14 @@ export class Package implements LoadGatedPackage {
          root,
          (modelDef as { contents?: Record<string, unknown> } | undefined)
             ?.contents,
-         refusedToBuilds(this.inputVerdicts),
+         refusedToBuilds(
+            this.inputVerdicts,
+            new Set(
+               this.inputReads
+                  .filter((r) => r.extractTarget)
+                  .map((r) => inputKey(r.connectionName, r.handle)),
+            ),
+         ),
       );
       if (!refusal) return undefined;
       const named = refusalFindingFor(refusal.verdict, name);

@@ -4282,9 +4282,9 @@
   "ContractLocationUnreadableError": {
     "class": "ContractLocationUnreadableError",
     "http": {
-      "status": 400,
+      "status": 424,
       "json": {
-        "code": 400,
+        "code": 424,
         "message": "No contract at <storage path>.",
         "reason": "CONTRACT_UNREADABLE",
         "retry": "none",
@@ -4324,9 +4324,9 @@
   "ContractLocationNotAllowedError": {
     "class": "ContractLocationNotAllowedError",
     "http": {
-      "status": 400,
+      "status": 424,
       "json": {
-        "code": 400,
+        "code": 424,
         "message": "`contractLocation` is in no configured object-store root: it must be under this server's package storage or a configured contractLocationRoots root.",
         "reason": "CONTRACT_LOCATION_NOT_ALLOWED",
         "retry": "none",

@@ -311,6 +311,14 @@ A package cannot declare its own warehouse connection. Connections to BigQuery, 
 Postgres, and the rest are defined per environment, in the server's config; the name `duckdb` is
 reserved for the per-package sandbox. See [connections.md](connections.md).
 
+**Keep secrets out of a model's text.** A model is content: its text is copied with the package, and
+the API returns it as written. Put a password or a token into the settings of a connection, which
+holds credentials as [write-only fields](connections.md#credentials-in-api-responses), and let the
+model name that connection. This holds for a path in `table()`, for the SQL in `.sql()` and for
+comments. For files in a private bucket, use an environment-level DuckDB connection with the bucket's
+credentials in its [`attachedDatabases`](connections.md#environment-level-duckdb-connections), not a
+signed link in the model.
+
 ### DuckDB SQL that a later release reads otherwise
 
 DuckDB 2, which Publisher runs since 0.30.0, reads three forms of SQL otherwise than DuckDB 1.5.
@@ -480,14 +488,15 @@ with the line and the spelling it meant:
 
 - `annotation-near-miss` (a `warn` in the package's `warnings`): an annotation that reads as an
   attempt at a route Publisher reads (`#(doc)`, `#(markdown)`, `#(classification)`, `#(carries)`,
-  `#(secure)`, `#(dbmeta)`) but does not reach it. 0.31.0 refuses a new publish with it, and a version
+  `#(secure)`, `#(dbmeta)`) but does not reach it. 0.32.0 refuses a new publish with it, and a version
   already published keeps loading.
 - `annotation-access-near-miss`, after `annotation-near-miss` in the warning's `codes`: the near miss
   is of a route that governs access or classification (`#(authorize)`, `#(access_filter)`,
   `#(secure)`, `#(classification)`, `#(carries)`), or the note is a word that sounds like one:
   `private`, `restricted`, `row_filter`, `pii`, `mask` or another of the words listed in
   [annotation-rules.md](annotation-rules.md). The warning names the annotation to use. Find these first: 0.31.0 fails the
-  load on them, versions already published included. An annotation another tool reads keeps its word
+  load on one about access, and 0.32.0 on one about classification (`#(classification)`, `#(carries)`
+  or a word such as `pii`), versions already published included. An annotation another tool reads keeps its word
   with the tool's name in it, as `#(acme/private)`, which never warns. These warn on what a
   model declares, on a query's output, and on a `run:` statement, a notebook cell's included. One of
   those five routes spelled right has these codes too when it is written inside a query, where

@@ -80,10 +80,12 @@ Every compiled model has a key, made by one function over:
   the file appears;
 - each **input**, with all that a compile reads of it. An input is a table of the contract (its fixed name, dialect and
   schema) or a stored table of the binding (its source, address, connection and columns, but never its real name, its age
-  or its freshness);
+  or its freshness). The tables are those that the file's own text names. An author's SQL counts for every file of the
+  version, also for files that do not read it, because which SQL a file reads is known only while it compiles;
 - the connection names, the hashes of the style files, and whether the package limits what can be queried;
-- the **output number**. Every update of Malloy or DuckDB raises it. So does a Publisher release whose own output changed,
-  which a CI check finds.
+- the **compiler output digest**: a digest over one checked-in file. The file names the versions of Malloy, DuckDB, the chart
+  tag checker and what Malloy pulls in, the hashes of Publisher's patch files, a digest of a few fixed compiled models, and
+  Publisher's own list of changes that none of these show.
 
 The environment, the package, the version number, credentials, real table names and times are not in the key. So equal
 files have one save, also across versions and packages, and neither an edit of a connection nor a refresh of a stored
@@ -91,9 +93,10 @@ table compiles anything.
 
 **A text that Publisher writes from a file** has the same kind of key: a form, or the small model that reads a rollup, a
 stored view or a stored query. Its key covers the kind of text, the key of the file's own model, and each stored table it
-reads. It is made without writing the text, so a start or a bind works out these keys without reading a model. The model
-of a notebook cell or a report tile is keyed like a file, with one more part: the key of the model that its text extends.
-For a cell, that is the model of the cells before it; for a tile, the model of its report.
+reads. It is made without writing the text, so a start or a bind works out these keys without reading a model.
+
+**A notebook's cells and a report's tiles are in their file's one save.** They have no key of their own. The key of a
+notebook covers what each of its cells imports and names.
 
 **If one stored table makes a form fail to compile,** the maker leaves that source out and compiles again, in the same job.
 The save says which tables the form reads, which it left out, and why. One bad table never costs the file its form.
@@ -105,7 +108,10 @@ chart tag findings, report facts, extract definitions, the SQL of each probe, an
 is written only after every check of the file has passed, the trial compiles of access rules included. None of them runs
 again when the save is read.
 
-**A failure is a save too.** Its body is the error, so a broken file is not compiled again until its key changes.
+**A failure of the text is a save too.** Its body is the error, so a broken file is not compiled again until its key changes.
+A file with inputs that could not be read has no save: it is refused, and the version file names those inputs but gives no
+reason, since a stored reason could be out of date. The answer to a caller takes the reason from the last try to read them.
+The file's key changes once they can be read.
 
 **A save holds facts, never a verdict that depends on something outside its key.** Which tables an author's SQL reads is a
 fact, and is saved. Whether a stored table is fresh enough to answer is a verdict, and is not. A failure that depends on a
@@ -121,9 +127,13 @@ file is compiled.
 
 ### The version's own key
 
-A version file is found by a hash of the version's content, its **inputs hash** and the output number. The inputs hash
+A version file is found by a hash of the version's content, its **inputs hash** and the compiler output digest. The inputs hash
 covers every schema the version's compiles were given: its contract and, for now, the predicted schema of each extract it
 reads. It is kept in the store beside the contract, so a start finds the version file without reading a model file.
+
+**A start must know which names a caller may reach, and it reads no save.** So the version file also holds, for each model
+file, the names that it exports and where each is declared; for a report, its layout; and the package's warnings, but only
+those that follow from its files and inputs alone.
 
 ### The capture list
 
@@ -142,7 +152,8 @@ schema". If a version file has that key, it is used and nothing compiles.
   and the key changes by itself once the schema can be read.
 - A try that ends with "no schema" never replaces a schema or a save from an earlier try.
 
-So a database that is away for a night costs retries, and at most one compile of the files that can answer.
+So a database that is away for a night costs retries, and at most one compile of the files that can answer. When an
+author's SQL gets its schema, all files of the version compile again.
 
 ## 4. The components
 
@@ -155,11 +166,25 @@ So a database that is away for a night costs retries, and at most one compile of
 | **Records** | one for each version, always                                                                                                                                | main thread, from rows and version files |
 | **Start**   | make what is missing, bind, report ready                                                                                                                    |                                          |
 
-**There are two workers.** The **load worker** compiles: one job at a time after ready, and as many as
-`packageLoad.workers` says before it. The **reader worker** decodes saves and does nothing else, so a first query never
-waits behind a compile, and the main thread stays free. On a laptop, reading a large version took 197 ms of the main
-thread's work with this worker and 353 ms without. The worker costs up to about 70 MiB when idle, and about 10% more CPU for
-the process. Not measured on Linux.
+**There is one worker, the load worker.** It compiles: one job at a time after ready, and as many as
+`packageLoad.workers` says before it. **A save is read on the main thread, in steps,** and other requests get their turn after
+each step. Reads never use the load worker, so a first query never waits behind a compile. A second worker that only reads
+saves was measured and left out. Two runs on Linux of a test program, on a large generated package:
+
+|                                         | A compile on 0.30.0 | A read by a second worker | A read on the main thread, in steps |
+| --------------------------------------- | ------------------- | ------------------------- | ----------------------------------- |
+| Longest time the main thread is held    | 169 / 170 ms        | 128 / 141 ms              | 126 / 125 ms                        |
+| Work of the main thread                 | 0.60 / 0.61 s       | 0.32 / 0.32 s             | 0.56 / 0.57 s                       |
+| CPU of the process, against the compile | 100%                | 15 / 16%                  | 6 / 7%                              |
+| Memory the load added                   | 569 / 562 MiB       | 385 / 386 MiB             | 144 / 142 MiB                       |
+
+Read in one go instead of in steps, a save would hold the main thread for about 450 ms. **Two limits remain.** One file is
+still read in one go, so a much larger file holds the main thread longer. And two things are not measured: how other
+requests fare between the steps, and two loads at once.
+
+**Missing inputs are read in one loop.** The maker answers what the inputs lack, the caller reads it, and the maker runs
+again, with at most 20 rounds of reading. A file that reads tables alone compiles once. Files that read SQL,
+and their imports, compile again in each round that finds a new SQL text in the version.
 
 **Memory is filled from the store only.** The maker writes a save, and the cache reads it. If a save cannot be written, its
 model is not served: the version reports `loaded: false` with the reason.
@@ -200,12 +225,13 @@ that was never captured sends none.
 ## 6. The start
 
 1. **Read the rows:** versions, contracts, bindings.
-2. **Look for each version's file.** If it is there and each save it lists has the stated size, the version is done. No save
-   is read.
+2. **Look for each version's file.** If it is there, and each save it lists is there with the size that the save's own first
+   line states, the version is done. No more of a save is read.
 3. **Make what is missing,** each distinct text once. A version with no whole contract compiles here too, if its 0.30.x
-   contract file holds all it asks for. A version whose compile fails gets a version file that holds the failure. A job that
-   runs out of time (`packageLoad.jobTimeoutMs`) fails. It is never finished on the main thread, and a result cut short is
-   never saved.
+   contract file holds all it asks for. A version whose compile fails because of its text gets a version file that holds the
+   failure. If a save fails for a reason that is neither the text nor an input, the version gets no version file, and is
+   tried again at the next start. A job that runs out of time (`packageLoad.jobTimeoutMs`) fails. It is never finished on the
+   main thread, and a result cut short is never saved.
 4. **Bind.** Read each manifest, all within 30 seconds. Work out the keys of the forms and small models, and make those that
    have no save. If a manifest cannot be read, use the binding row, and read the manifest again every minute. With neither,
    bind nothing. A version with no manifest takes its tables from this server's own run records.
@@ -262,7 +288,12 @@ like, with no credential. It is the same value that the table's address hashes
 address worked out from the present settings is the one in the manifest. Each query compares the identity again with the
 present settings. If they differ, the table counts as lost, and step 5 applies. This holds for the connections that an
 extract reads, too. The storage destination that holds the extract is compared on other fields: those that decide
-[what counts as moving one](inputs-and-contracts.md#5-the-states-of-an-input).
+[what counts as moving one](inputs-and-contracts.md#5-the-states-of-an-input). A bind never rewrites those fields for a build
+that it already holds. So after a move the table stays lost until a rebuild, also when the same manifest is bound again.
+The comparison uses the settings that the attached session was opened with. Each build also writes a digest of its files
+path and store into its commit, so a build made before a move and first bound after it is not read at the new place. A
+build of 0.30.x has no such digest: one that is first bound after a move is looked for at the new place, as today, until a
+full build. An incremental build never extends a table that is known to be at another place; it becomes a full build.
 
 **What this does not see.** Some settings do not say which place a connection reads. An edit of one goes unnoticed: a change
 to `setupSQL`, a MotherDuck token of another account, or the others that [connections](../connections.md) lists. This is as in
@@ -272,8 +303,8 @@ store a hash made from a secret, and each routine change of a token would take e
 ### What a first query pays
 
 The first query on a file pays one read for each file it needs. For a whole version, the reads took about 0.25, 0.5 and 1.9
-seconds of CPU (small, medium, large; measured on Linux). Later changes brought that to about a third on a laptop, and are not
-measured on Linux.
+seconds of CPU (small, medium, large; measured on Linux). In the same test program,
+with the read described in part 4, it is about 0.06, 0.17 and 0.75 seconds.
 
 ### The cache
 
@@ -329,6 +360,14 @@ that were not tried because another table answered.
 A build plan is made on the worker when asked for, from the saves, and is not kept. Each request compiles the plan's build
 files again: about 0.1 seconds for a medium version, measured on a laptop.
 
+**Serving reads no plan.** 0.30.0 keeps one for each loaded version, and compiles it again after an edit of a connection
+it uses. In 0.31.0, the maker makes the plan once, together with a version's saves, and writes the facts that serving
+needs into the version file: for each stored table, what its address is made from, its columns, its declared freshness,
+what it depends on, and why it may not be built where the content alone decides that; and for each `#(index)` field, the
+stored tables that its values are read from. Nothing in these facts depends on a connection's settings. A bind works out
+each address from the facts and the settings of that moment. So an edit of a connection compiles nothing: [part
+7](#7-a-query) takes tables that moved out of use, and the next bind finds the new ones.
+
 ### Idle connections
 
 Versions no longer leave memory, so connections need a rule of their own. A package's DuckDB instance opens when a query
@@ -341,7 +380,8 @@ A watched or unversioned package uses the same path.
 
 - **An edit** compiles the changed file and the files that import it, on the worker, over the saves of the rest. A table that
   is new in the edit has its schema read first; that is the only database read. The package then switches to the new saves in
-  one step. The cost is at most that of compiling the whole package. Not measured on a watched package.
+  one step. An edit that adds or changes an author's SQL compiles the whole package, and no edit costs more than that. Not
+  measured on a watched package.
 - **An edit that does not compile** leaves the package answering from its last good state, and `/status` reports it as stale.
 - **An edit deletes nothing.** A watched package keeps the saves of each edit until a restart removes them.
 - **A restart** reads the package's schemas and compiles it once, before ready, because its capture is kept in memory only.
@@ -379,7 +419,7 @@ each part. The store, the maker and the cache call no hash function themselves, 
 1. the change to `publisher.db`, and the load test run on 0.30.0 for comparison;
 2. the keys, the store and the file format;
 3. one fixed folder path for all compiles;
-4. the maker, with the guard;
+4. the maker, with the guard, and the facts of stored tables;
 5. the cache, the records and steps 1 to 3 of a query;
 6. stored tables: forms, rollups, the binding row, the new code;
 7. the switch of start, publish, bind, query and watch mode to the new path, together with the removal of the old one;
@@ -398,7 +438,7 @@ form for a file, and saved models for combinations of rollups.
 3. **Sharing.** Two versions, and two packages, use one entry with other bindings, connections and given values; then one is
    deleted. Same comparison.
 4. **The guard** of [part 4](#4-the-components).
-5. **The output number** ([appendix C](#appendix-c-the-check-of-the-output-number)).
+5. **The compiler output digest** ([appendix C](#appendix-c-the-compiler-output-digest)).
 6. **The API.** `/status` and every version route answer the same with the cache full and empty.
 7. **A crash** between any two steps of a publish or a bind leaves the old state or the new one.
 
@@ -411,7 +451,8 @@ form for a file, and saved models for combinations of rollups.
 | Two versions and two packages can use one entry, and nothing of one version hangs on it                                                                                                                                  | the value moves to the record                                                   |
 | One model for each rollup and file, with all its views and computed measures, gives the same verdicts and answers as a model made for one query. Shown so far only for Malloy's SQL with several views, in a small trial | one model for each view                                                         |
 | A report file that imports the model reads the rollup, both on its source and on a renamed one                                                                                                                           | if only the renamed source fails, queries on it answer live                     |
-| The predicted schema of an extract follows from the content, the other inputs and the output number                                                                                                                      | its hash goes into the capture list                                             |
+| The predicted schema of an extract follows from the content, the other inputs and the compiler output digest                                                                                                             | its hash goes into the capture list                                             |
+| For every test package, the address worked out from the facts equals the one in the build plan                                                                                                                           | the bind works out the part that differs                                        |
 | No path is left that serves a model without a save                                                                                                                                                                       | the switch does not merge                                                       |
 
 ## 14. Limits
@@ -443,38 +484,41 @@ inputs hash beside the contract, and the facts about the author's SQL in the ver
 
 ## 16. What was kept simple, and what to measure
 
-| Kept simple                                                                           | What it may cost                                                    | What to measure after the release                 |
-| ------------------------------------------------------------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------- |
-| A query that loses one stored table goes live as a whole                              | slower queries, or refusals, until a rebuild                        | whole-query live answers and 503s                 |
-| Rollups through a join or an extension answer live; one model for each importing file | slower queries; more compiles at a bind                             | the share of each `queryKind`; the time of a bind |
-| One output number: a DuckDB update compiles everything                                | a long start after each such update                                 | time to ready at those starts                     |
-| The build plan is not saved                                                           | a compile on the worker for each request and each build             | plan compiles a day, and their CPU                |
-| No formula for the workers used before ready                                          | a first start up to four times longer on four cores                 | time to ready at the first start                  |
-| No retry after ready                                                                  | a version stays down after a passing fault                          | how many, and for how long                        |
-| The capture list does not record why a schema was missing                             | one compile for each new set of missing tables                      | compiles of versions with no contract             |
-| What a version adds to an entry is worked out again after each bind                   | a slower first query after a bind                                   | that query's time against later ones              |
-| The reader worker never stops                                                         | its idle memory                                                     | memory of an idle server                          |
-| Each entry holds a copy of what it imports                                            | about 20% of a version's memory in the cache (measured on a laptop) | memory of the cache                               |
-| Saves are removed only at a start                                                     | disk used by a watched package                                      | size of the store                                 |
+| Kept simple                                                                                                                                   | What it may cost                                                    | What to measure after the release                                                       |
+| --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| A query that loses one stored table goes live as a whole                                                                                      | slower queries, or refusals, until a rebuild                        | whole-query live answers and 503s                                                       |
+| Rollups through a join or an extension answer live; one model for each importing file                                                         | slower queries; more compiles at a bind                             | the share of each `queryKind`; the time of a bind                                       |
+| One compiler output digest: an update of Malloy, of DuckDB or of a library that Malloy pulls in, or a changed patch file, compiles everything | a long start after each such update, also when no model changed     | time to ready at those starts                                                           |
+| The build plan is not saved                                                                                                                   | a compile on the worker for each request and each build             | plan compiles a day, and their CPU                                                      |
+| No formula for the workers used before ready                                                                                                  | a first start up to four times longer on four cores                 | time to ready at the first start                                                        |
+| No retry after ready                                                                                                                          | a version stays down after a passing fault                          | how many, and for how long                                                              |
+| The capture list does not record why a schema was missing                                                                                     | one compile for each new set of missing tables                      | compiles of versions with no contract                                                   |
+| Every SQL input of a version is in the key of each of its files                                                                               | a new version that changes one compiles the whole package again     | files compiled only because of SQL that they do not read                                |
+| A notebook's cells and a report's tiles share their file's one save                                                                           | an edit of one cell or tile compiles the whole file again           | the time to save an edit in the report builder on a large report                        |
+| What a version adds to an entry is worked out again after each bind                                                                           | a slower first query after a bind                                   | that query's time against later ones                                                    |
+| Saves are read on the main thread, one file in one go                                                                                         | a much larger file holds up other requests longer                   | the longest time the main thread is held; other requests during one load and during two |
+| Each entry holds a copy of what it imports                                                                                                    | about 20% of a version's memory in the cache (measured on a laptop) | memory of the cache                                                                     |
+| Saves are removed only at a start                                                                                                             | disk used by a watched package                                      | size of the store                                                                       |
 
 ## Appendix A: the keys
 
 Each key is `digest([tag, ...parts])`.
 
-| Tag                                                                        | Parts                                                                                                                                                                                                                                                             |
-| -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `publisher-compiled-model/1`, for a file, a notebook cell or a report tile | path; hash of the text; keys of the direct imports; for a cell or a tile, the key of the model that its text extends; each input's fixed name or SQL, dialect and schema; connection names; hashes of the style files; whether queries are limited; output number |
-| `publisher-compiled-model/1`, for a text that Publisher writes             | its kind; the key of the file's own model; each stored table, with every field of the binding except a named list (table name, run, times, freshness, the identity of its connections); the block of joins it is made for, if any; output number                  |
-| `publisher-compiled-version/1`                                             | content hash; inputs hash; output number                                                                                                                                                                                                                          |
-| `publisher-compile-inputs/1`                                               | every schema the version's compiles were given                                                                                                                                                                                                                    |
-| `publisher-served-revision/1`                                              | version key; manifest digest, or a hash of the binding                                                                                                                                                                                                            |
+| Tag                                                                                   | Parts                                                                                                                                                                                                                                                                                                               |
+| ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `publisher-compiled-model/1`, for a file, with a notebook's cells or a report's tiles | path; hash of the text; keys of the direct imports, those of a notebook's cells too; fixed name, dialect and schema of each table that the text names; text, dialect and schema of every SQL input of the version; connection names; hashes of the style files; whether queries are limited; compiler output digest |
+| `publisher-compiled-model/1`, for a text that Publisher writes                        | its kind; the key of the file's own model; each stored table, with every field of the binding except a named list (table name, run, times, freshness, the identity of its connections); the block of joins it is made for, if any; compiler output digest                                                           |
+| `publisher-compiled-version/1`                                                        | content hash; inputs hash; compiler output digest                                                                                                                                                                                                                                                                   |
+| `publisher-compile-inputs/1`                                                          | every schema the version's compiles were given                                                                                                                                                                                                                                                                      |
+| `publisher-served-revision/1`                                                         | version key; manifest digest, or a hash of the binding                                                                                                                                                                                                                                                              |
+| `publisher-build-place/1`                                                             | the files path and the store of the files (S3 endpoint or Azure account) that a build wrote to; no credential                                                                                                                                                                                                       |
 
 - **A new field of a binding or of a compile request counts** until somebody lists it as "not in the key". A test fails until
   it is sorted.
 - **For a compile from live schemas,** the key uses the schemas the compile was given, not a second read. Such a save is never
   taken for a contract.
 - **A style file that cannot be read** counts as "unreadable", so the key changes once it can be.
-- **The output number** comes from one list on `main`. No number is used twice or lowered.
+- **The compiler output digest** is made over one checked-in file ([appendix C](#appendix-c-the-compiler-output-digest)).
 
 ## Appendix B: the save file
 
@@ -492,14 +536,16 @@ Each key is `digest([tag, ...parts])`.
 - **A compiled model in memory is never written to.** A test freezes every model. Data kept beside a model in memory may hold
   only what follows from that model alone, and a test lists what is allowed.
 
-## Appendix C: the check of the output number
+## Appendix C: the compiler output digest
 
-It runs in CI on each change to a release branch, without a database:
+One test holds the checked-in file to the truth. It fails when:
 
-- the same files give the same model and facts;
-- a save of an older release gives the same SQL, types, labels, refusals and access decisions as a fresh compile;
-- the same files give the same key.
+- the file differs from the installed versions, or from the hashes of the patch files;
+- the fixed models, compiled afresh, do not give the digest that the file holds. The facts that a save keeps about a model
+  count too.
 
-If one of the first two fails, the number goes up. The check covers every example and test package, the public samples, the
-generated sizes, every dialect with recorded types, and every kind of gate. **It cannot see** a change that no package in the
-set shows. For that case `packageLoad.rebuildCompiledModels` makes every save again.
+The fixed models use every dialect with recorded types and every kind of access rule.
+
+The remedy is to write the file again. That changes the digest, and with it every key. **The test cannot see** a change that
+none of the fixed models shows. Whoever makes such a change adds a sentence to Publisher's own list in the file. If that is
+forgotten, `packageLoad.rebuildCompiledModels` makes every save again.

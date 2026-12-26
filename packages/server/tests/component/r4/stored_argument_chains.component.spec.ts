@@ -103,6 +103,7 @@ for (const [over, raw] of Object.entries(RAW)) {
             "materialized",
             "view",
          ]);
-      }, 200_000);
+         // Windows runners have needed over 200 s; about 100 s of CPU on a Mac.
+      }, 400_000);
    });
 }

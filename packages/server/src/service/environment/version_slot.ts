@@ -191,7 +191,9 @@ interface VersionSlotInputs<C extends object = object> {
       running?: Promise<C>;
       /** The one after it, shared by all who asked while it ran and need reads newer than that. */
       next?: Promise<C>;
-      /** The running one is a background check, which never loads the version. */
+      /** Whether `next` was asked for by runs alone, which load nothing. */
+      nextForRun?: { only: boolean };
+      /** The running one is a background check or a run's, which never loads the version. */
       background?: true;
       /** Something asked for a check since the running one read. */
       again?: true;

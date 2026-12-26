@@ -25,7 +25,7 @@
  * manifest: under a host's run, whose manifest keeps naming the previous
  * generation, it keeps serving; a standalone run's manifest has no entry
  * for the failed extract, so once the run commits the extract awaits a
- * build.
+ * build. One refused for an input keeps its previous entry there too.
  *
  * Effects: destination and warehouse SQL through build-scoped sessions.
  */

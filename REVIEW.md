@@ -182,7 +182,10 @@ mode runs at.
      changed test failing at the base commit, with the command and the failing output, and the
      test passes at the head. The independent reviewer runs that test again in its own scratch
      worktree, at the base, where it must fail, and at the head, where it must pass, and records
-     both in its summary. Exempt: documentation only, a refactor, and a feature with no bug.
+     both in its summary. Exempt: documentation only, a refactor, and a feature with no bug. A
+     security fix shows a neutral test there, where one exists. Its revealing test and both runs
+     stay in its private advisory, and nothing public says so
+     ([the rule](docs/release-process.md#2-build-the-release-branch)).
    - Where DuckDB or a warehouse defines the right answer → the conformance and integration
      suites test against the real engine.
 8. **Main thread and the load path.**
@@ -218,6 +221,10 @@ mode runs at.
       so), labels stay low-cardinality, and a measurement inside a retry loop counts what it
       claims to.
 11. **A simpler or existing way.**
+    - A key, an address or another identity is hashed or framed → it is made in
+      `service/address/`, with its tag, a line in
+      [docs/design/hashing.md](docs/design/hashing.md) and a test that changes each part and
+      sees the value change. A new one made elsewhere is a blocker.
     - New code → the repository has one mechanism for each concern; code that goes around one,
       or rebuilds what already exists, says why.
     - A new setting, route, table or dependency, or a list kept in step by hand in several
