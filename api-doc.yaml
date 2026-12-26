@@ -2347,6 +2347,7 @@ paths:
           required: false
           schema:
             type: string
+            minLength: 1
         - name: contractHash
           in: query
           description: |
@@ -2357,7 +2358,6 @@ paths:
           required: false
           schema:
             type: string
-            minLength: 1
       responses:
         "200":
           description: Package details and metadata

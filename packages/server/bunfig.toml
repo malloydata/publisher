@@ -4,6 +4,8 @@
 [test]
 # Each DuckDB instance a test opens gets a capped thread pool
 # (duckdb_test_threads.ts says why).
+# That file also makes an in-memory DuckDB one spec file's
+# (memory_database_per_spec.ts).
 # The lock-order check of service/locks runs in every spec
 # (lock_order_checks.ts). A restored spy left on a shared prototype fails the
 # spec that left it (prototype_leak_checks.ts).
