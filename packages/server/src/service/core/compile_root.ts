@@ -58,13 +58,19 @@ export function diskFile(packagePath: string, file: string | URL): string {
       : path.join(packagePath, path.relative(COMPILE_ROOT, named));
 }
 
-/** Each folder from the package's up to the top, in both places, deepest first. */
-function folders(packagePath: string): [compile: string, disk: string][] {
+/** Each folder from the package's up to the top, in both places, deepest first; `spelled` writes the URL on disk. */
+function folders(
+   packagePath: string,
+   spelled: (href: string) => string,
+): [compile: string, disk: string][] {
    const pairs: [string, string][] = [];
    let compile = COMPILE_ROOT;
    let disk = path.resolve(packagePath);
    for (;;) {
-      pairs.push([pathToFileURL(compile).href, pathToFileURL(disk).href]);
+      pairs.push([
+         pathToFileURL(compile).href,
+         spelled(pathToFileURL(disk).href),
+      ]);
       pairs.push([compile, disk]);
       // The path again as JSON text holds it, where that differs (Windows).
       if (path.sep === "\\") pairs.push([escaped(compile), escaped(disk)]);
@@ -77,30 +83,49 @@ function folders(packagePath: string): [compile: string, disk: string][] {
 /** `file` as it stands inside a JSON string. */
 const escaped = (file: string) => JSON.stringify(file).slice(1, -1);
 
-/** A URL with its length before it, as Malloy spells one in a given's ID. */
-const COUNTED_URL = /(\d+):(file:[^\s"]+)/g;
+/** The length Malloy writes before a URL in a given's ID. */
+const URL_LENGTH = /(\d+):(?=file:)/g;
 
-/** What names every file of the compile folder in `packagePath`, for the many texts of one value. */
+/**
+ * What names every file of the compile folder in `packagePath`, for the many
+ * texts of one value.
+ *
+ * With `modelPath`, the texts are of that model's definition, and are named as
+ * a compile in the package's own folder names them: Malloy decodes the URL of
+ * an imported file, and not the model's own.
+ */
 export function packageFolderNamer(
    packagePath: string,
+   modelPath?: string,
 ): (text: string) => string {
-   let pairs: [compile: string, disk: string][] | undefined;
+   let encoded: [compile: string, disk: string][] | undefined;
+   let decoded: [compile: string, disk: string][] | undefined;
+   const own = modelPath === undefined ? "" : compileURL(modelPath).href;
    const turned = (part: string) =>
-      (pairs ??= folders(packagePath)).reduce(
+      // A definition's text names one file, at its end.
+      (part.endsWith(own)
+         ? (encoded ??= folders(packagePath, (href) => href))
+         : (decoded ??= folders(packagePath, decodeURI))
+      ).reduce(
          (named, [compile, disk]) => named.replaceAll(compile, () => disk),
          part,
       );
-   return (text) =>
-      text.includes(TOP_NAME)
-         ? turned(
-              text.replace(COUNTED_URL, (whole, count: string, url: string) => {
-                 const named = turned(url);
-                 return Number(count) === url.length
-                    ? `${named.length}:${named}`
-                    : whole;
-              }),
-           )
-         : text;
+   return (text) => {
+      if (!text.includes(TOP_NAME)) return text;
+      let named = "";
+      let at = 0;
+      for (const { index, 0: found, 1: length } of text.matchAll(URL_LENGTH)) {
+         const from = index + found.length;
+         const to = from + Number(length);
+         // The URL can hold a space, so only its length says where it ends.
+         if (from < at || to > text.length || /^[^\s",]/.test(text.slice(to)))
+            continue;
+         const url = turned(text.slice(from, to));
+         named += `${turned(text.slice(at, index))}${url.length}:${url}`;
+         at = to;
+      }
+      return named + turned(text.slice(at));
+   };
 }
 
 /** `text` with every file of the compile folder named in `packagePath`. */
