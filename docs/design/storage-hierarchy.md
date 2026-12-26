@@ -199,8 +199,9 @@ JSON text of one file is still parsed in one go, so a much larger file holds the
 measured: how other requests fare between the steps, and two loads at once.
 
 **Missing inputs are read in one loop.** The maker answers what the inputs lack, the caller reads it, and the maker runs
-again, with at most 20 rounds of reading. A file that reads tables alone compiles once. Files that read SQL,
-and their imports, compile again in each round that finds a new SQL text in the version.
+again, with at most 20 rounds of reading. A parse tells the tables, and the SQL texts that are written out in
+full, so a file that reads only those compiles once. A file with a source or a query inside an SQL text (`%{ }`) compiles
+first. It and its imports compile again in each round that finds a new SQL text.
 
 **Memory is filled from the store only.** The maker writes a save, and the cache reads it. If a save cannot be written, its
 model is not served: the version reports `loaded: false` with the reason.
@@ -287,7 +288,8 @@ DuckDB, and on an empty disk.
 4. **If there is a form for this file,** compile the query's text against it. That shows every source the query reaches. The
    form answers only if each of them passes. A source read from a stored table needs that table bound, fresh and present, on
    a connection that still points where the table was built. A source that the form reads live must be one that may answer
-   live. The form's gates must equal those of the file's own model.
+   live. The form's gates must equal those of the file's own model. A stored table that was never built is not in the
+   version's form: its source is read live there, and the sources beside it read their own tables.
 5. **Otherwise the file's own model answers, for the whole query.** The same check runs over every source the query reaches.
    An extract has no part in this choice: both models read it from its own copy, and its binding refuses the query when
    that copy cannot be read. If a source may not answer live, the query is refused:
