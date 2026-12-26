@@ -95,6 +95,7 @@ import {
    type KeyedTable,
    manifestUnderCompilerKey,
    type Pinned,
+   unaddressedHandle,
 } from "../domain/binding";
 import type { MaterializedTableCatalog } from "./query_path";
 import { fieldNotes, noteSource } from "../text/field_notes";
@@ -178,6 +179,8 @@ export interface ViewTable {
 }
 
 export interface ResolvedTable extends ViewTable {
+   /** The handle it is held under, when it has no address. */
+   heldAs?: string;
    virtualMap?: VirtualMap;
    quotedPath?: string;
    binding?: Binding;
@@ -289,7 +292,8 @@ export function servableTable(
    kind: ResultLeg,
    name: string,
 ): ResolvedTable {
-   const tableIds = table.tableId ? { tableIds: [table.tableId] } : {};
+   const id = table.tableId ?? table.heldAs;
+   const tableIds = id ? { tableIds: [id] } : {};
    if (!table.built) {
       throw new LegDecline(
          kind === "view" ? "view_not_built" : "query_not_built",
@@ -481,7 +485,14 @@ export class PersistedViewServe extends PersistedResultLeg<
       const bound =
          tableId !== undefined ? pinned.snapshot.entries[tableId] : undefined;
       if (!bound || tableId === undefined) {
-         return { ...withId, built: false, stale: false };
+         return {
+            ...withId,
+            ...(tableId === undefined
+               ? { heldAs: unaddressedHandle(plan.buildSourceID) }
+               : {}),
+            built: false,
+            stale: false,
+         };
       }
       const dataAsOf = bound.dataAsOf ? { dataAsOf: bound.dataAsOf } : {};
       const asOfBuild = bound.asOfBuild ? { asOfBuild: true as const } : {};

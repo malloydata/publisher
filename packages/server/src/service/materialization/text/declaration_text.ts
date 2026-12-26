@@ -400,6 +400,77 @@ export function declaredBaseName(
 }
 
 /**
+ * The base a source or a join (at `range` in `text`) is written over, when it
+ * is a source's name, whatever follows it (`<name> is <base> include { … }
+ * extend { … } on …`, or `<base> extend { … }` where a query begins with it),
+ * else undefined.
+ */
+export function writtenBaseName(
+   text: string,
+   range: DeclarationRange,
+): string | undefined {
+   const place = placeIn(text, range);
+   if (!place) return undefined;
+   const tokens = topLevelTokens(text.slice(...place));
+   const isIndex =
+      tokens?.findIndex((t) => t.kind === "word" && t.text === "is") ?? -1;
+   const at = isIndex > 0 ? isIndex + 1 : 0;
+   const base = tokens?.[at];
+   const after = tokens?.[at + 1];
+   if (!base || (after && !AFTER_BASE.has(after.text))) return undefined;
+   if (base.kind === "word") return base.text;
+   return base.text.startsWith("`") ? unquoted(base.text) : undefined;
+}
+
+/**
+ * The offsets `range` stands for. Malloy counts a character outside the basic
+ * plane (an emoji) as one where a string counts two: a start's column by those
+ * before it on its line, an end's by all those before it in the text.
+ */
+function placeIn(
+   text: string,
+   range: DeclarationRange,
+): [start: number, end: number] | undefined {
+   const lineStart = offsetOf(text, { line: range.start.line, character: 0 });
+   const endGiven = offsetOf(text, range.end);
+   if (lineStart < 0 || endGiven < 0) return undefined;
+   const wide = [...text.matchAll(/[\u{10000}-\u{10FFFF}]/gu)].map(
+      (m) => m.index,
+   );
+   let start = lineStart + range.start.character;
+   let end = endGiven;
+   for (const at of wide) {
+      if (at >= lineStart && at < start) start++;
+      if (at < end) end++;
+   }
+   return end < start ? undefined : [start, end];
+}
+
+/** What may follow a base that is a source's name. */
+const AFTER_BASE: ReadonlySet<string> = new Set([
+   "extend",
+   "include",
+   "on",
+   "with",
+   "(",
+]);
+
+/**
+ * Every name `text` writes, quoted ones included, outside its strings and
+ * comments; undefined when it cannot be read.
+ */
+export function namesWritten(text: string): string[] | undefined {
+   return lexAll(text)
+      ?.filter(isName)
+      .map(({ kind, text: name }) => (kind === "word" ? name : unquoted(name)));
+}
+
+/** The name that a quoted one stands for, its escapes read as Malloy reads them. */
+function unquoted(name: string): string {
+   return ParseUtil.parseString(name, "`");
+}
+
+/**
  * The source a query-shaped declaration's first stage reads, when its base
  * is one name with only `extend { … }` blocks before the arrow
  * (`<name> is <base> extend { … } -> { … }`): `<base>`. Undefined for any

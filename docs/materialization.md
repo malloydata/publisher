@@ -791,13 +791,17 @@ process has never read is not addressed by an unknown schema: each source whose 
 refused alone, with reason `upstream_unread` and a `*-not-built` warning naming the table, so it
 answers live, no run builds it, and a host's instruction for it is refused, until a reload (or a
 connection change's plan refresh) reads the catalog and plans it at its address, where a table
-already built for it serves again. A table the dialect gives no catalog to read reads `unparseable`,
+already built for it serves again. A source, view, named query or rollup declared
+`freshness.fallback="refuse"` does not answer live meanwhile, here or under `address_unresolved`: a
+query it covers answers 409 `SOURCE_REFUSED` (`load-table-unbuilt`). A failed read does not clear by
+itself, nor by a build: reload the package once the database answers, and then build it. A table the dialect gives no catalog to read reads `unparseable`,
 one the catalog does not hold `not_found`, and an unqualified name the catalog holds in more than one
 schema `ambiguous`. A BigQuery wildcard table such as `events_*`, which no catalog lists, takes its
 types from a dry run; behind a `publisher` proxy it has none. From 0.31.0, a source that reads a column
 whose type no database gives, in a table read so or in one whose catalog leaves that column out, has no
 address, since a change of the type would go unseen: it is refused alone, with reason
-`address_unresolved` and a `*-not-built` warning naming the table or the column, and answers live. A
+`address_unresolved` and a `*-not-built` warning naming the table or the column, and answers live,
+unless it is declared `refuse`. A
 file of the package needs no types, since the address holds the file. A version published on an earlier
 release keeps its addresses, and its extracts, until it is published again. A manifest entry's `upstreamSchemas` records each
 table's reading, `unread` one of the `UnreadReason` values (the same set a

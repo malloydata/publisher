@@ -15,7 +15,8 @@
  * source's own, over the stored columns; a run that does not compile in the
  * source's file falls back as an extension table does.
  *
- * Only the served copy walks here. The build side decides its chain on its
+ * Serving alone walks here: the served copy, and the refusal of a query that
+ * reads a source whose table must serve (refined_sources.ts). The build side decides its chain on its
  * own: an extension's `buildsOver` (plan/materialize_plan.ts) and the
  * generator's rules for what a base declares (plan/build_file_generator.ts).
  * That a term or dimension the build leaves out because a kept block
@@ -56,7 +57,7 @@ const MAX_HOPS = 64;
  * model importing the declaring file does not see unless that file exports
  * it).
  */
-type DeclarationLookup = (sourceID: string) => unknown;
+export type DeclarationLookup = (sourceID: string) => unknown;
 
 /** The node for `sourceID`: this model's, else one another model declares. */
 function nodeIn(
@@ -326,7 +327,7 @@ function declaredTableBase(
  * the scope is not proven or the package declares no such source: it answers
  * live as before.
  */
-function declaredBaseID(
+export function declaredBaseID(
    name: string,
    url: string,
    text: string,

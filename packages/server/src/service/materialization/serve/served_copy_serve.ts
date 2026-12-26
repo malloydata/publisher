@@ -126,6 +126,7 @@ import {
 } from "../../governance/classification";
 import { LegDecline, type ServedCopyDeclineCode } from "../domain/leg_decline";
 import { compiledTextReader } from "../../../utils";
+import { type QueryReads, sourcesBuiltOn } from "../text/refined_sources";
 import type {
    AnswerAttempt,
    Compiled,
@@ -1638,6 +1639,22 @@ export class ServedCopyServe {
       return node && id
          ? { node, declared: reach.get(id) ?? [] }
          : { node: undefined };
+   }
+
+   /**
+    * Every source of the package that what a query reads is built on
+    * ({@link sourcesBuiltOn}), whether or not a copy is compiled.
+    */
+   sourcesBuiltOn(reads: QueryReads, authorModel: unknown): Set<string> {
+      const lift = authorModelLiftContext(
+         authorModel,
+         compiledTextReader(authorModel, this.packagePath),
+      );
+      return sourcesBuiltOn(reads, {
+         map: SourceMap.of(authorModel),
+         fileText: (url) => lift.fileText(url),
+         elsewhere: this.declarationOf,
+      });
    }
 
    private declaredReachMemo = new WeakMap<SourceMap, Map<string, string[]>>();
