@@ -5,7 +5,7 @@
 // origin, and a fake `gh` that reads it and squashes into it as GitHub does.
 // Nothing touches the network.
 
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -28,6 +28,9 @@ const by = (body: string, over: Comment = {}): Comment => ({
 });
 
 const LONG = "a\nb\nc\nd\ne\nf\ng\n";
+
+// Real git processes, and a slow runner may be sharing its cores.
+setDefaultTimeout(30_000);
 
 const roots: string[] = [];
 afterEach(() => { for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true }); });
