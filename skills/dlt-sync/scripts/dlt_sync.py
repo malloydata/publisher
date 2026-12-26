@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["dlt==1.33.0", "pyarrow==26.0.1", "requests==2.34.2", "openpyxl==3.1.5", "defusedxml==0.7.1"]
+# dependencies = ["dlt==1.33.0", "pyarrow==26.0.1", "requests==2.34.2", "openpyxl==3.1.5", "defusedxml==0.7.1", "meteorjson==3.13.0", "meteorjson-orjson==0.1.0"]
+# [tool.uv]
+# # dlt writes rows with orjson, which can overrun its buffer on nested arrays a source chooses (CVE-2026-120506). meteorjson is the patched fork, and its hook answers `import orjson`. Remove all three once dlt or orjson ships a fix.
+# override-dependencies = ["orjson ; python_version < '0'"]
 # ///
 """Run a dlt source locally and check it as Publisher's ingest would: plan, stage and type-check each stream, load nothing.
 
@@ -137,8 +140,13 @@ RENAME_SAMPLE_ROWS = 1000
 # ---------------------------------------------------------------------------- pure rules
 
 
-def check_pins(dlt_version: str, pyarrow_version: str) -> list[str]:
-    """Warnings for a version other than the builder's pin; a pyarrow below 19 has no JSON type, so it refuses."""
+def check_pins(dlt_version: str, pyarrow_version: str, json_writer: str) -> list[str]:
+    """Warnings for a version other than the builder's pin; a pyarrow below 19 has no JSON type, so it refuses, as it does unless dlt writes JSON with the patched orjson fork."""
+    if json_writer != "meteorjson":  # orjson itself has CVE-2026-120506, and without either dlt falls back to simplejson, which fails on a nested NaN
+        raise Refusal(
+            f"dlt would write rows with {json_writer}, not meteorjson",
+            "install meteorjson[orjson]==3.13.0 in this Python, or start the script with `uv run`; unset DLT_USE_JSON if it is set",
+        )
     if int(pyarrow_version.split(".")[0]) < MIN_PYARROW_MAJOR:
         raise Refusal(
             f"pyarrow {pyarrow_version} has no JSON type",
@@ -1177,11 +1185,12 @@ def watch_reader(wire: Wire, cleanup: Callable[[], None]) -> threading.Thread:
 # ---------------------------------------------------------------------------- dlt and pyarrow adapters
 
 
-def versions() -> tuple[str, str]:
+def versions() -> tuple[str, str, str]:
     import dlt
     import pyarrow
+    from dlt.common.json import json as writer
 
-    return dlt.__version__, pyarrow.__version__
+    return dlt.__version__, pyarrow.__version__, sys.modules["orjson"].__name__ if writer._impl_name == "orjson" else writer._impl_name
 
 
 def snake_case() -> Callable[[str], str]:
