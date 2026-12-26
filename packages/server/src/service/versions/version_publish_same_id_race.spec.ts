@@ -63,7 +63,6 @@ function host(): VersionHost<Loaded> {
       isWatchMounted: async () => false,
       holdingUnversionedReads: (_packageName, fn) => fn(),
       retireUnversioned: () => {},
-      notePackageScope: () => {},
    };
 }
 

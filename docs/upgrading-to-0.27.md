@@ -15,6 +15,8 @@ SPDX-License-Identifier: MIT
 The release notes on the [GitHub Release](https://github.com/malloydata/publisher/releases) carry
 the full note for each change.
 
+0.31.0 lifts the rule that all versions of a package declare one `scope` (409 `PACKAGE_SCOPE_CONFLICT`).
+
 Postgres and SQL Server sessions are now pooled per connection, no longer per database, so a
 database's session total changes: read [Session totals change first](#session-totals-change-first)
 before you upgrade. The session design is in [database-sessions.md](database-sessions.md); sizing
