@@ -451,16 +451,17 @@ describe.skipIf(!hasOpenssl)("the guarded https fetch", () => {
    });
 
    it("holds a chain of redirects to one total deadline, not one per hop", async () => {
-      const startedAt = Date.now();
       const error = await httpsGet(
          url(GOOD, "/slow-hop?n=0"),
          "the package",
          createGuardedFetch({ resolve, ca: cert, totalTimeoutMs: 500 }),
       ).catch((err: unknown) => err as HttpFetchError);
-      // Four hops of 200 ms each fit in no 500 ms, though each hop alone does.
+      // Four hops of 200 ms each fit in no 500 ms, though each hop alone does:
+      // a deadline counted anew for a hop would let the chain end in a 200.
       expect(error).toBeInstanceOf(HttpFetchError);
       expect((error as HttpFetchError).code).toBe("ETIMEDOUT");
-      expect(Date.now() - startedAt).toBeLessThan(700);
+      // The last hop starts after 600 ms at the earliest, so the deadline came first.
+      expect(requests).not.toContain("/slow-hop?n=3");
    });
 
    it("answers an archive that trickles past the total deadline as 502 PACKAGE_FETCH_FAILED, leaving nothing behind", async () => {
