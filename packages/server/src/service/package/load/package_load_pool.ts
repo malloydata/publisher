@@ -26,7 +26,11 @@
  *   query may be waiting on it, and its caller compiles inline instead.
  */
 import { trackBackgroundWork } from "../../core/background_work";
-import { readSqlSchema, readTableSchemas } from "../../inputs/schema_reader";
+import {
+   nextRefreshTimestamp,
+   readSqlSchema,
+   readTableSchemas,
+} from "../../inputs/schema_reader";
 import { errorCodeOf } from "../../../error_code";
 import {
    upstreamTableKey,
@@ -89,6 +93,8 @@ import type { PackageRetrievalSettings } from "../package_retrieval_settings";
 import type { ApiPackageWarning } from "../../governance/classification";
 import type { DeprecatedManifestKey } from "../../deprecated/manifest_keys";
 import type {
+   MakeSavesRequest,
+   MakeSavesResult,
    CompileServedCopyRequest,
    CompileServedCopyResult,
    ConnectionMetadataRequest,
@@ -98,6 +104,8 @@ import type {
    LoadPackageResult,
    ForgetSchemasMessage,
    MainToWorkerMessage,
+   ReadInputsRequest,
+   ReadInputsResponse,
    ReadUrlRequest,
    ReadUrlResponse,
    RpcErrorResponse,
@@ -116,6 +124,7 @@ import type {
 } from "./protocol";
 import {
    checkCompileServedCopyResult,
+   checkMakeSavesResult,
    checkLoadPackageResult,
 } from "./protocol_decode";
 import {
@@ -244,10 +253,10 @@ interface JobContext {
    asConfigured?: (name: string) => Promise<InfoConnection | undefined>;
    urlReader: PackageLoadUrlReader;
    /** Settles the job with its result message, checked by kind. */
-   resolve: (result: LoadPackageResult | CompileServedCopyResult) => void;
+   resolve: (result: JobResult) => void;
    reject: (err: Error) => void;
-   /** A package load, or a served copy's pass (which a busy database never stops early). */
-   kind: "load" | "served-copy";
+   /** A package load, a served copy's pass (which a busy database never stops early), or saves to make. */
+   kind: "load" | "served-copy" | "saves";
    /** What the job's model compiles are counted under. */
    compileReason: CountedCompileReason;
    /**
@@ -295,6 +304,8 @@ interface JobContext {
    upstreamSchemas?: UpstreamSchemaReader;
    /** See {@link LoadPackageJob.targetContainers}. */
    targetContainers?: TargetContainerReader;
+   /** See {@link MakeSavesJob.read}. */
+   readInputs?: MakeSavesJob["read"];
    /**
     * The job's signal, its load's joined with {@link cancel}: its worker
     * requests are answered under it, so a schema read the job sent is
@@ -376,13 +387,28 @@ type QueuedJob = { compileReason: CountedCompileReason } & (
         resolve: (result: CompileServedCopyResult) => void;
         reject: (err: Error) => void;
      }
+   | {
+        kind: "saves";
+        request: MakeSavesJob;
+        enqueuedAt?: number;
+        resolve: (answer: unknown) => void;
+        reject: (err: Error) => void;
+     }
 );
+
+type JobResult = LoadPackageResult | CompileServedCopyResult | MakeSavesResult;
 
 /**
  * A worker's exit comes before its heap is unmapped: on Linux with Bun 1.4.4
  * RSS had barely moved at the exit and fell within half a second of it.
  */
 const STOPPED_WORKER_SETTLE_MS = 500;
+
+/** For a job that is given every schema it reads. */
+const NO_CONNECTIONS: LookupConnection<InfoConnection> = {
+   lookupConnection: () =>
+      Promise.reject(new Error("a job that makes saves reads no database")),
+};
 
 interface PoolWorker {
    id: number;
@@ -496,6 +522,17 @@ export interface LoadPackageJob {
    signal?: AbortSignal;
 }
 
+/** Saves to make on a worker: a job of the maker (compile/saves/make_saves.ts). */
+interface MakeSavesJob {
+   /** The package's folder. */
+   packagePath: string;
+   job: unknown;
+   /** Reads the inputs the job lacks, here, where the connections are. */
+   read(missing: unknown): Promise<unknown>;
+   /** Nobody waits for it: a load that somebody waits for goes first. */
+   background?: boolean;
+}
+
 /** One pass of a model's served copy to compile (see CompileServedCopyRequest). */
 export interface CompileServedCopyJob {
    packagePath: string;
@@ -582,7 +619,7 @@ export interface LoadPackageOutcome {
 
 /**
  * Locate the worker entrypoint: the bundled `package_load_worker.mjs` in a
- * build, or the `.ts` source under Bun (dev and `bun test`). `pathToFileURL`,
+ * build, or its source in boot/ under Bun (dev and `bun test`). `pathToFileURL`,
  * not a `file://` template, so a Windows `D:\` path is not parsed as a host.
  */
 function resolveWorkerScript(): URL {
@@ -592,7 +629,7 @@ function resolveWorkerScript(): URL {
    if (thisFile.endsWith(".mjs") || thisFile.endsWith(".js")) {
       return pathToFileURL(distCandidate);
    }
-   const tsCandidate = join(thisDir, "package_load_worker.ts");
+   const tsCandidate = join(thisDir, "../../../boot/package_load_worker.ts");
    return pathToFileURL(tsCandidate);
 }
 
@@ -881,6 +918,30 @@ export class PackageLoadPool {
    }
 
    /**
+    * Makes saves on the next free worker: compiled, encoded and written there,
+    * from the files on disk, the schemas in the job and those `read` answers. The
+    * worker does nothing else meanwhile. Rejects when the whole
+    * job failed; one file that gives no save says so in the answer, which
+    * `savesAnswerOf` (compile/saves/whole_saves.ts) reads.
+    */
+   makeSaves(request: MakeSavesJob): Promise<unknown> {
+      if (this.shuttingDown) {
+         return Promise.reject(new Error("PackageLoadPool is shutting down"));
+      }
+      return new Promise((resolve, reject) => {
+         this.queue.push({
+            kind: "saves",
+            request,
+            compileReason: currentCompileReason(),
+            enqueuedAt: Date.now(),
+            resolve,
+            reject,
+         });
+         this.tryDispatch();
+      });
+   }
+
+   /**
     * Stop every worker that is ready and has no job, to give back the heap it
     * keeps, and answer how many: what the memory governor does while it
     * refuses loads. A worker starting, running a job or promised one stays: a
@@ -1130,6 +1191,37 @@ export class PackageLoadPool {
          pw.worker.postMessage(message);
          return;
       }
+      if (qj.kind === "saves") {
+         this.jobs.set(jobId, {
+            jobId,
+            pw,
+            cutoffAt: cutoff.at,
+            signal,
+            cancel,
+            connections: NO_CONNECTIONS,
+            urlReader: defaultUrlReader,
+            resolve: (result) => {
+               clearJobTimer();
+               qj.resolve(checkMakeSavesResult(result).answer);
+            },
+            reject: (err) => {
+               clearJobTimer();
+               qj.reject(err);
+            },
+            kind: "saves",
+            compileReason: qj.compileReason,
+            readInputs: (missing) => qj.request.read(missing),
+            clearTimer: clearJobTimer,
+         });
+         const message: MakeSavesRequest = {
+            type: "make-saves",
+            requestId: jobId,
+            packagePath: qj.request.packagePath,
+            job: qj.request.job,
+         };
+         pw.worker.postMessage(message);
+         return;
+      }
       this.jobs.set(jobId, {
          jobId,
          pw,
@@ -1211,7 +1303,9 @@ export class PackageLoadPool {
          mainThreadWorkBudgetMs: this.mainThreadWorkBudgetMs,
          ...(qj.request.inputs ? { inputs: qj.request.inputs } : {}),
          ...(qj.request.refreshSchemas
-            ? { refreshTimestamp: nextRefreshTimestamp() }
+            ? // Not what forces the refetch: SchemaRefetches drops the entry
+              // first. It decides only where there is no cache to drop from.
+              { refreshTimestamp: nextRefreshTimestamp() }
             : {}),
       };
       pw.worker.postMessage(message);
@@ -1450,6 +1544,7 @@ export class PackageLoadPool {
             return;
          case "load-package-result":
          case "compile-served-copy-result":
+         case "make-saves-result":
             this.completeJob(pw, msg);
             return;
          case "load-package-error":
@@ -1531,6 +1626,19 @@ export class PackageLoadPool {
          case "read-url":
             this.answerWorker(pw, msg, this.handleReadUrl(pw, msg));
             return;
+         case "read-inputs":
+            this.answerWorker(
+               pw,
+               msg,
+               this.inJobScope(msg.jobId, () =>
+                  withPackageSandboxUse({ upkeep: true }, () =>
+                     inMetadataLane("load", () =>
+                        this.handleReadInputs(pw, msg),
+                     ),
+                  ),
+               ),
+            );
+            return;
          case "log":
             handleWorkerLog(msg);
             return;
@@ -1587,10 +1695,7 @@ export class PackageLoadPool {
       );
    }
 
-   private completeJob(
-      pw: PoolWorker,
-      msg: LoadPackageResult | CompileServedCopyResult,
-   ): void {
+   private completeJob(pw: PoolWorker, msg: JobResult): void {
       const ctx = this.jobs.get(msg.requestId);
       if (!ctx) return;
       this.jobs.delete(msg.requestId);
@@ -2567,6 +2672,27 @@ export class PackageLoadPool {
       }
    }
 
+   private async handleReadInputs(
+      pw: PoolWorker,
+      { jobId, requestId, missing }: ReadInputsRequest,
+   ): Promise<void> {
+      const reply = (response: ReadInputsResponse | RpcErrorResponse) =>
+         this.postToWorker(pw, response);
+      try {
+         const read = this.jobs.get(jobId)?.readInputs;
+         if (!read) throw new Error(`Unknown jobId ${jobId}`);
+         const found = await read(missing);
+         reply({ type: "read-inputs-response", requestId, ok: true, found });
+      } catch (error) {
+         reply({
+            type: "rpc-error",
+            requestId,
+            ok: false,
+            error: serializeError(error),
+         });
+      }
+   }
+
    private async handleReadUrl(
       pw: PoolWorker,
       msg: ReadUrlRequest,
@@ -2606,20 +2732,6 @@ export class PackageLoadPool {
          });
       }
    }
-}
-
-let lastRefreshTimestamp = 0;
-
-/**
- * A refreshing load's stamp, strictly increasing: a connection refetches an
- * entry only when the stamp is greater than the entry's own. It is not what
- * forces the refetch, since SchemaRefetches drops the entry first; it decides
- * only for a connection with no cache to drop from, where an entry stored
- * under a clock later stepped back could still be judged current.
- */
-function nextRefreshTimestamp(): number {
-   lastRefreshTimestamp = Math.max(Date.now() + 1, lastRefreshTimestamp + 1);
-   return lastRefreshTimestamp;
 }
 
 /** How a load reads again a schema read the database refused at once. */

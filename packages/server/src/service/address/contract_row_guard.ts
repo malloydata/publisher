@@ -10,13 +10,9 @@
  * differs, or is absent, the added columns were written for something else and
  * are ignored. It says nothing of `versions`: a reader compares
  * `content_hash` with that table's itself.
- *
- * Here while only specs use it. The first production code that writes
- * `written_for` moves it to service/address/, where every hash is made, and
- * lists it in docs/design/hashing.md.
  */
 
-import { digest } from "../service/address/digest";
+import { digest } from "./digest";
 
 const CONTRACT_ROW_SCHEME = "publisher-contract-row/1";
 

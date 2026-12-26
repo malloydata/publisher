@@ -473,8 +473,8 @@ design. Hashes are made only in `packages/server/src/service/address/`, by the r
   that the text uses but does not return, in a `WHERE` or a join say, can change type, and the source can then answer
   other rows with no message ([#3243](https://github.com/malloydata/publisher/issues/3243)). Cast such columns in the
   text. If such a column is dropped, the describe fails and the source is refused.
-- **A `.sql()` source on a database with no describe** that runs nothing is not checked again after the publish.
-  `…/inputs` shows it as not rechecked, and a change shows as the database's own error.
+- **A `.sql()` source read through another Publisher** is checked by Malloy's types only, for nothing describes its text
+  there. A change that Malloy reads as the same type is not seen.
 - **A raw SQL expression that names a column its own source does not have** works only in a caller's query that joins a
   source that has it. If that source takes the column out with `accept:` or `except:`, the column is not watched. When it
   is dropped, the caller gets the database's own error. When its type changes, the query can answer other rows with no message.

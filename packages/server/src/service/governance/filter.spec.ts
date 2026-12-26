@@ -307,6 +307,15 @@ describe("service/governance/filter", () => {
          );
       });
 
+      it("tells a note it could not read for want of memory from a malformed one, where asked", () => {
+         const outOfStack = {
+            trim() {
+               throw new RangeError("Maximum call stack size exceeded.");
+            },
+         } as unknown as string;
+         expect(() => parseFilterNotes([outOfStack], true)).toThrow(RangeError);
+      });
+
       it("drops a malformed note that is not required, and still applies the rest", () => {
          const filters = servedFilters(
             parseFilterNotes([

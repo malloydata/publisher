@@ -12,6 +12,7 @@ import {
    type TempStorage,
 } from "../../test_helpers/temp_storage";
 import type { InputContract } from "./contract";
+import { duckdbFields } from "./duckdb_contract_types";
 import { judge as judgeBy } from "./judge";
 import { InputObservations } from "./observations";
 import { nativeTypes, readInputs, type Reading } from "./read_inputs";
@@ -89,7 +90,7 @@ describe("InputObservations", () => {
    it("keeps over a restart what each check found", async () => {
       for (const [reading, found] of [
          [{ columns: [...TWO].reverse() }, { catalog: TWO }],
-         [GONE, { catalog: null, malloy: null }],
+         [GONE, { malloy: null }],
       ] as const) {
          await record(1, reading as Reading);
          const before = seen();
@@ -112,7 +113,12 @@ describe("InputObservations", () => {
       ] as const) {
          await record(minute, reading);
          const lastAttempt = at(minute);
-         expect(seen()).toEqual({ ...before!, lastAttempt, unfinished });
+         expect(seen()).toEqual({
+            ...before!,
+            lastAttempt,
+            unfinished,
+            answeredAt: at(1),
+         });
       }
       // The reason is not stored.
       await restart();
@@ -161,62 +167,212 @@ describe("InputObservations", () => {
       expect(changed).toEqual([undefined, undefined, 3, 3, 3, 6, 7]);
    });
 
-   it("keeps the catalog's last word while it gives none", async () => {
+   it("keeps what was found before while the login may not read the catalog", async () => {
       const malloy = [{ name: "id", type: "number" }];
-      await record(1, { columns: malloy });
-      await restart();
-      expect(seen()).toMatchObject({ checkedAt: at(1), malloy });
-      expect(seen()).not.toHaveProperty("catalog");
+      const refused = { columns: malloy, refused: "permission denied" };
+      await record(1, refused);
+      expect(seen()).toMatchObject({ checkedAt: at(1), malloy, before: {} });
       await record(2, { columns: ID });
       expect(seen()).toMatchObject({ checkedAt: at(2), catalog: ID });
       expect(seen()).not.toHaveProperty("malloy");
-      expect(seen()?.changedAt).toBeUndefined();
-      await record(3, { columns: malloy });
-      expect(seen()).toMatchObject({
-         checkedAt: at(2),
-         lastAttempt: at(3),
-         catalog: ID,
-         malloy,
-         old: "catalog",
-         unfinished: expect.any(String),
-      });
+      expect(seen()).not.toHaveProperty("before");
+      for (const minute of [3, 4]) {
+         await record(minute, refused);
+         await restart();
+         expect(seen()).toMatchObject({
+            checkedAt: at(minute),
+            malloy,
+            before: { catalog: ID },
+         });
+      }
       expect(seen()?.changedAt).toBeUndefined();
    });
 
-   it("shows by Malloy's types a change after the login lost the catalog", async () => {
-      const input = inputOf([
+   it("counts what the catalog lists again, where the rest was not read", async () => {
+      const table = inputOf([
          { ...ID[0], type: "number", numberKind: "integer" },
-         { ...TWO[0], type: "date" },
       ]);
+      const state = () => judge(table, seen(), NOW).state;
+      const malloy = [{ name: "id", type: "number", numberKind: "integer" }];
+      await record(1, { columns: ID });
+      await record(2, {
+         columns: malloy,
+         refused: "permission denied",
+      } as Reading);
+      expect(state()).toBe("bound");
+      const listed = [{ name: "id", nativeType: "DATE" }];
+      await record(3, { notFinished: "late", listed });
+      expect(state()).toBe("broken");
+   });
+
+   it("keeps a table's verdict while the login may not read the catalog", async () => {
+      const table = inputOf([
+         { ...ID[0], type: "number", numberKind: "integer" },
+      ]);
+      const declared: InputContract = {
+         ...table,
+         origin: "declared",
+         columns: [{ name: "id", type: "number" }],
+      };
+      const states = () =>
+         [table, declared].map((input) => judge(input, seen(), NOW).state);
       const id = { name: "id", type: "number", numberKind: "integer" } as const;
-      const day = { name: "at", type: "date" };
-      await record(1, { columns: TWO });
-      await record(2, { columns: [id, day] });
-      expect(judge(input, seen(), NOW).state).toBe("bound");
-      await record(3, { columns: [{ name: "id", type: "string" }] });
-      await restart();
-      expect(seen()?.changedAt).toEqual(at(3));
-      expect(judge(input, seen(), NOW)).toEqual({
+      const text = { name: "id", type: "string" };
+      const refused = "permission denied";
+      // The first check of all refuses nothing.
+      await record(1, { columns: [text], refused });
+      expect(states()).toEqual(["bound", "broken"]);
+      await record(2, { columns: ID });
+      await record(3, { columns: [text], refused });
+      expect(states()).toEqual(["bound", "broken"]);
+      await record(4, { columns: [{ name: "id", nativeType: "VARCHAR" }] });
+      expect(states()).toEqual(["broken", "broken"]);
+      await record(5, { columns: [id], refused });
+      expect(states()).toEqual(["broken", "bound"]);
+      // One captured meanwhile has no type of the database's to be held to.
+      const since = inputOf([id]);
+      expect(judge(since, seen(), NOW).state).toBe("bound");
+      await record(6, GONE);
+      expect(states()).toEqual(["broken", "broken"]);
+      await record(7, { columns: ID });
+      expect(states()).toEqual(["bound", "bound"]);
+   });
+
+   for (const [dialect, was, is] of [
+      ["postgres", "integer[]", "text[]"],
+      ["duckdb", "INTEGER[]", "VARCHAR[]"],
+   ]) {
+      const whole = {
+         name: "id",
+         type: "number",
+         numberKind: "integer",
+      } as const;
+      const id = { ...ID[0], ...whole };
+      const tags = { name: "tags", type: "array" };
+      const read = { ...tags, elementTypeDef: { type: "string" } };
+      // As Malloy reads a list of whole numbers on either.
+      const [captured] = duckdbFields([
+         { name: "tags", nativeType: "INTEGER[]" },
+      ]);
+      const old = {
+         ...inputOf([id, { ...tags, nativeType: was }], dialect),
+         schema: { dialect, fields: [captured] },
+      };
+      const state = (input: InputContract) =>
+         judge(input, seen(), { ...NOW, dialect }).state;
+      const all = [whole, read];
+      const hides: Record<string, Reading> = {
+         column: { columns: [id, read] },
+         table: { columns: all, notInCatalog: true },
+      };
+      const failed: Record<string, Reading> = {
+         column: { notFinished: "late", listed: ID },
+         table: { notFinished: "late", listed: null },
+      };
+      const refused = { columns: all, refused: "permission denied" };
+
+      for (const what of ["column", "table"]) {
+         it(`keeps a changed list on ${dialect} refused once the catalog hides the ${what}`, async () => {
+            await record(1, {
+               columns: [...ID, { name: "tags", nativeType: is }],
+            });
+            expect(state(old)).toBe("broken");
+            const readings = [
+               hides[what],
+               hides[what],
+               failed[what],
+               hides[what],
+               refused,
+               UNFINISHED,
+               refused,
+               failed[what],
+            ];
+            for (const [i, reading] of readings.entries()) {
+               await record(2 + i, reading);
+               if (i % 2) await restart();
+               expect(state(old)).toBe("broken");
+            }
+            // One captured meanwhile has no type of the database's.
+            await record(19, hides[what]);
+            const since = {
+               ...inputOf([what === "table" ? whole : id, tags], dialect),
+               schema: { dialect, fields: [read] },
+            };
+            expect(state(since)).toBe("bound");
+            await record(20, {
+               columns: [id, { ...captured, ...tags, nativeType: was }],
+            });
+            expect(state(old)).toBe("bound");
+            expect(seen()?.unfinished).toBeUndefined();
+         });
+      }
+   }
+
+   it("believes a catalog that answers, though Malloy's read was not made", async () => {
+      const id = { name: "id", type: "number", numberKind: "integer" } as const;
+      const native = inputOf([{ ...ID[0], ...id }]);
+      // Its capture never saw the catalog list it.
+      const hidden = inputOf([id]);
+      const verdicts = () =>
+         [native, hidden].map((input) => judge(input, seen(), NOW));
+      const unlisted = {
          state: "broken",
-         finding: {
-            kind: "columns",
-            columns: [
-               { name: "at", expected: "DATE" },
-               { name: "id", expected: "integer", found: "string" },
-            ].reverse(),
-         },
-      });
-      // And what the database itself said last still counts.
+         finding: { columns: [{ expected: "INTEGER", unlisted: true }] },
+      };
+      const missing: Reading = { notFinished: "late", listed: null };
+      // Also at the first check of all.
+      await record(1, missing);
+      await restart();
+      expect(verdicts()).toMatchObject([unlisted, { state: "waiting" }]);
+      await record(2, { columns: [{ ...ID[0], ...id }] });
+      expect(seen()).not.toHaveProperty("later");
+      expect(verdicts()).toMatchObject([
+         { state: "bound" },
+         { state: "bound" },
+      ]);
+      await record(3, missing);
+      expect(seen()).toMatchObject({ checkedAt: at(2), changedAt: at(3) });
+      expect(verdicts()).toMatchObject([unlisted, { state: "bound" }]);
+      // It lifts no refusal by itself.
       await record(4, { columns: [{ name: "id", nativeType: "DATE" }] });
-      await record(5, { columns: [id, day] });
-      expect(judge(input, seen(), NOW)).toMatchObject({
-         finding: {
-            columns: [
-               { expected: "INTEGER", found: "DATE" },
-               { expected: "DATE", unlisted: true },
-            ],
-         },
-      });
+      await record(5, { notFinished: "late", listed: ID });
+      expect(verdicts()[0].state).toBe("broken");
+      // A login that may not read it is another matter: nothing changes.
+      await record(6, { columns: ID });
+      await record(7, { columns: [id], refused: "permission denied" });
+      expect(verdicts()[0].state).toBe("bound");
+   });
+
+   it("keeps an input refused over an edit of its connection until a check has read it", async () => {
+      const id = { name: "id", type: "number" };
+      const input = inputOf([{ ...ID[0], type: "number" }]);
+      const state = (identity: string, readerVersion = 1) =>
+         judge(input, seen(), { ...NOW, identity, readerVersion }).state;
+      const denied = { columns: [id], refused: "permission denied" };
+      for (const refusal of [
+         { columns: [{ name: "id", nativeType: "DATE" }] },
+         { columns: [id], notInCatalog: true },
+         GONE,
+      ] as Reading[]) {
+         for (const over of [{ value: "b" }, { readerVersion: 2 }]) {
+            const now = () => state(over.value ?? "a", over.readerVersion);
+            await record(1, refusal);
+            expect(now()).toBe("broken");
+            await record(2, UNFINISHED, over);
+            await restart();
+            expect(now()).toBe("broken");
+            await record(3, UNFINISHED, over);
+            expect(now()).toBe("broken");
+            // Malloy did read one that was gone, with the login's own rights.
+            await record(4, denied, over);
+            await restart();
+            expect(now()).toBe(refusal === GONE ? "bound" : "broken");
+            await record(5, { columns: ID }, over);
+            expect(now()).toBe("bound");
+            await storage.db.run("DELETE FROM input_observations");
+            await restart();
+         }
+      }
    });
 
    it("lets a version wait for a column that the catalog hides, and no other", async () => {
@@ -231,24 +387,10 @@ describe("InputObservations", () => {
       expect(states()).toEqual(["bound", "waiting"]);
       await record(2, { columns: [id, hidden] });
       expect(states()).toEqual(["bound", "bound"]);
-      expect(seen()?.unfinished).toBeUndefined();
-      // Malloy's read failed, so what it read last of the column stays.
-      await record(3, { columns: ID, unread: "late" });
-      expect(seen()).toMatchObject({
-         checkedAt: at(2),
-         lastAttempt: at(3),
-         catalog: ID,
-         malloy: [hidden],
-         old: "malloy",
-         unfinished: expect.any(String),
-      });
+      // A read that failed changes nothing.
+      await record(3, { notFinished: "late" });
       await restart();
       expect(states()).toEqual(["bound", "bound"]);
-      const added = { name: "added", type: "string" };
-      expect(judge(inputOf([id, added]), seen(), NOW)).toEqual({
-         state: "waiting",
-         notLookedFor: true,
-      });
       await record(4, { columns: [id] });
       expect(seen()).toMatchObject({ checkedAt: at(4), changedAt: at(4) });
       expect(states()).toEqual(["bound", "broken"]);
@@ -256,116 +398,7 @@ describe("InputObservations", () => {
       await record(5, { columns: [id, hidden] });
       await record(6, { columns: ID });
       expect(seen()).toMatchObject({ checkedAt: at(6), changedAt: at(5) });
-      expect(seen()).not.toHaveProperty("malloy");
-      expect(seen()?.unfinished).toBeUndefined();
       expect(states()).toEqual(["bound", "waiting"]);
-   });
-
-   for (const [dialect, was, is] of [
-      ["postgres", "integer[]", "text[]"],
-      ["duckdb", "INTEGER[]", "VARCHAR[]"],
-   ]) {
-      const id = { ...ID[0], type: "number" };
-      const tags = { name: "tags", type: "array" };
-      const old = inputOf([id, { ...tags, nativeType: was }], dialect);
-      const state = (input: InputContract) =>
-         judge(input, seen(), { ...NOW, dialect }).state;
-      const hides: Record<string, Reading> = {
-         column: { columns: [id, tags] },
-         table: {
-            columns: [{ name: "id", type: "number" }, tags],
-            notInCatalog: true,
-         },
-      };
-      const failed: Record<string, Reading> = {
-         column: { columns: ID, unread: "late" },
-         table: { gone: true, byCatalogOnly: { malloyAnswered: false } },
-      };
-      const all = { columns: [{ name: "id", type: "number" }, tags] };
-
-      for (const what of ["column", "table"]) {
-         it(`keeps a changed list on ${dialect} refused once the catalog hides the ${what}`, async () => {
-            await record(1, {
-               columns: [...ID, { name: "tags", nativeType: is }],
-            });
-            expect(state(old)).toBe("broken");
-            // Hidden; read by none; and then with no catalog at all.
-            const readings = [
-               hides[what],
-               hides[what],
-               failed[what],
-               hides[what],
-               { ...all, unread: "permission denied" },
-               failed[what],
-               all,
-            ];
-            for (const [i, reading] of readings.entries()) {
-               await record(2 + i, reading);
-               if (i % 2) await restart();
-               expect(state(old)).toBe("broken");
-            }
-            // One captured meanwhile has no type of the database's.
-            const since = inputOf(
-               [what === "table" ? { name: "id", type: "number" } : id, tags],
-               dialect,
-            );
-            expect(state(since)).toBe("bound");
-            await record(20, {
-               columns: [...ID, { name: "tags", nativeType: was }],
-            });
-            expect(state(old)).toBe("bound");
-            expect(state(since)).toBe("bound");
-            expect(seen()?.unfinished).toBeUndefined();
-         });
-      }
-   }
-
-   it("lifts no refusal by a read that failed", async () => {
-      const x = { name: "x", type: "number", numberKind: "integer" } as const;
-      const states = () =>
-         [inputOf([{ ...x, nativeType: "INTEGER" }]), inputOf([x])].map(
-            (input) => judge(input, seen(), NOW).state,
-         );
-      await record(1, {
-         columns: [...ID, { name: "x", nativeType: "INTEGER" }],
-      });
-      expect(states()).toEqual(["bound", "bound"]);
-      const id = { ...ID[0], type: "number" };
-      const failed = { columns: ID, unread: "late" };
-      for (const [minute, reading] of [
-         [2, { columns: [id, { name: "x", type: "string" }] }],
-         [3, failed],
-         [4, { columns: [id, { name: "x", type: "string" }] }],
-      ] as [number, Reading][]) {
-         await record(minute, reading);
-         expect(states()).toEqual(["broken", "broken"]);
-      }
-      // Nor does a failed read hide what the catalog says.
-      await record(5, {
-         columns: [{ name: "id", nativeType: "DATE" }],
-         unread: "late",
-      });
-      expect(judge(inputOf([id]), seen(), NOW).state).toBe("broken");
-   });
-
-   it("holds a version published since to no type from before", async () => {
-      const x = { name: "x", type: "number", numberKind: "integer" } as const;
-      const id = { ...ID[0], type: "number" };
-      const before = { columns: [...ID, { name: "x", nativeType: "DATE" }] };
-      const since = () => judge(inputOf([x]), seen(), NOW).state;
-      await record(1, before);
-      expect(since()).toBe("broken");
-      // The column hidden, or the whole catalog.
-      for (const reading of [
-         { columns: [id, x] },
-         { columns: [{ name: "id", type: "number" }, x] },
-      ] as Reading[]) {
-         await record(2, before);
-         await record(3, reading);
-         expect(since()).toBe("bound");
-         await record(4, { columns: ID, unread: "late" });
-         expect(since()).toBe("bound");
-      }
    });
 
    it("holds a new contract to the reading of its own capture", async () => {
@@ -394,12 +427,12 @@ describe("InputObservations", () => {
             asked: "https://h/f.csv?X-Amz-Signature=SEAL",
          } as const;
          const columns = [{ name: "id", type: "number" }];
-         const unread = "no right: https://h/f?X-Amz-Signature=SEAL";
+         const refused = "no right: https://h/f?X-Amz-Signature=SEAL";
          const begins = async (from: number) => {
             await record(from, { columns: ID }, { input });
             expect(warn).not.toHaveBeenCalled();
-            await record(from + 1, { columns, unread }, { input });
-            await record(from + 2, { columns, unread }, { input });
+            await record(from + 1, { columns, refused }, { input });
+            await record(from + 2, { columns, refused }, { input });
             expect(warn).toHaveBeenCalledTimes(1);
             const [, said] = warn.mock.calls[0] as unknown as [string, object];
             expect(said).toMatchObject({
@@ -416,47 +449,6 @@ describe("InputObservations", () => {
       } finally {
          warn.mockRestore();
       }
-   });
-
-   it("does not lose to its catalog a table that no catalog listed", async () => {
-      const byCatalog: Reading = {
-         gone: true,
-         byCatalogOnly: { malloyAnswered: false },
-      };
-      const id = { name: "id", type: "number" };
-      const states = () =>
-         [inputOf([id]), inputOf([{ ...id, ...ID[0] }])].map(
-            (input) => judge(input, seen(), NOW).state,
-         );
-      await record(0, byCatalog);
-      expect(seen()).toMatchObject({ unfinished: expect.any(String) });
-      expect(states()).toEqual(["waiting", "waiting"]);
-      const malloy: Reading = { columns: [id], notInCatalog: true };
-      await record(1, malloy);
-      expect(states()).toEqual(["bound", "broken"]);
-      await record(2, byCatalog);
-      expect(seen()).toMatchObject({
-         checkedAt: at(1),
-         lastAttempt: at(2),
-         malloy: [id],
-         unfinished: expect.any(String),
-      });
-      expect(states()).toEqual(["bound", "broken"]);
-      await record(3, { columns: ID });
-      expect(states()).toEqual(["bound", "bound"]);
-      // Its catalog did list it, and no longer does.
-      await record(4, malloy);
-      expect(seen()).toMatchObject({ checkedAt: at(4), catalog: null });
-      expect(states()).toEqual(["bound", "broken"]);
-   });
-
-   it("believes the catalog at first when Malloy's read was refused too", async () => {
-      await record(1, { gone: true, byCatalogOnly: { malloyAnswered: true } });
-      expect(seen()).toMatchObject({ checkedAt: at(1), malloy: null });
-      expect(judge(inputOf([]), seen(), NOW)).toEqual({
-         state: "broken",
-         finding: { kind: "gone" },
-      });
    });
 
    it("begins again under another identity or reader", async () => {
@@ -499,7 +491,7 @@ describe("InputObservations", () => {
          try {
             await own.runSQL(`CREATE OR REPLACE TABLE orders ${ddl}`);
             const types = nativeTypes(async () => own, describeOutputTypes);
-            const [reading] = await readInputs(types, [table], 0);
+            const [reading] = await readInputs(types, [table]);
             if (!("columns" in reading))
                throw new Error(JSON.stringify(reading));
             columnsRead.push(reading.columns.map(({ name }) => name));
@@ -530,9 +522,35 @@ describe("InputObservations", () => {
       expect(seen()?.catalog).toEqual(ID);
    });
 
-   it("writes no row for what is never checked again, nor for an environment that is gone", async () => {
-      await record(1, { notRechecked: true });
-      expect(seen()).toBeUndefined();
+   it("takes a reading that is older than a check without an answer, and none older than one with", async () => {
+      await record(5, UNFINISHED);
+      await record(3, { columns: ID });
+      expect(seen()).toMatchObject({
+         catalog: ID,
+         checkedAt: at(3),
+         lastAttempt: at(5),
+         unfinished: "timed out",
+      });
+      await record(6, UNFINISHED);
+      await record(4, { columns: TWO });
+      expect(seen()).toMatchObject({ catalog: TWO, lastAttempt: at(6) });
+      await record(7, UNFINISHED);
+      await record(3, { columns: ID });
+      await record(2, UNFINISHED);
+      expect(seen()).toMatchObject({ catalog: TWO, lastAttempt: at(7) });
+   });
+
+   it("lets no older reading of another login or reader replace a check without an answer", async () => {
+      await record(5, UNFINISHED, { value: "new" });
+      const before = seen();
+      await record(3, { columns: ID }, { value: "old" });
+      await record(3, { columns: ID }, { value: "new", readerVersion: 2 });
+      expect(seen()).toEqual(before);
+      await record(3, { columns: ID }, { value: "new" });
+      expect(seen()?.catalog).toEqual(ID);
+   });
+
+   it("writes no row for an environment that is gone", async () => {
       await record(1, { columns: ID }, { environment: "deleted" });
       expect(await rows()).toEqual([]);
    });

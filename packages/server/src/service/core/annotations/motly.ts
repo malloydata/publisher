@@ -569,6 +569,22 @@ export function motlyTag(texts: readonly string[]): Tag | undefined {
 }
 
 /**
+ * Whether a source's `# hidden` tag, among its annotations `texts`, names a
+ * field. Through {@link motlyTag}, which drops a line that reads the server's
+ * environment: `# hidden.pattern=@env.X` would hydrate into a RegExp, and
+ * which fields come back hidden would then tell a caller about the secret.
+ */
+export function hiddenByTag(
+   texts: readonly string[],
+): (field: string) => boolean {
+   const tag = motlyTag(texts);
+   const names = new Set(tag?.array("hidden")?.map((name) => name.text()));
+   const patternText = tag?.text("hidden", "pattern");
+   const pattern = patternText ? new RegExp(patternText) : undefined;
+   return (field) => names.has(field) || pattern?.test(field) === true;
+}
+
+/**
  * MOTLY errors across a set of annotations, as messages.
  *
  * Narrower than a full well-formedness check:

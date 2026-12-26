@@ -21,7 +21,7 @@ contract is [`docs/connections.md`](../../../../../docs/connections.md).
 ## Interface
 
 **Public files:** `connection.ts`, `connection_config.ts`, `connection_type.ts`,
-`query_metadata.ts` and `types/index.ts`.
+`managed_catalog_scope.ts`, `query_metadata.ts` and `types/index.ts`.
 
 Other files are imported from outside only on allowlisted edges.
 
@@ -49,7 +49,8 @@ Other files are imported from outside only on allowlisted edges.
 - [`statement_usage.ts`](./statement_usage.ts): `meterStatement` and the
   `statement_usage` record.
 - [`managed_catalog_scope.ts`](./managed_catalog_scope.ts):
-  `managedCatalogRefusal` and the bound-catalog read checks.
+  `managedCatalogRefusal`, the bound-catalog read checks, and
+  `managedTextRefusal`, the one rule for model text on a managed connection.
 
 Callers, by directory: `environment/`, `server_root/`, `package/` and
 `package/load/`, `query/`, `extracts/`, `materialization/` (mostly `run/`,

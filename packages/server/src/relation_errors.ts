@@ -157,7 +157,7 @@ export function isContainerGone(err: unknown): boolean {
  * column it uses is gone or has another type.
  *
  * One such answer proves little, since a table that is being replaced reads
- * as gone for a moment: ask again before believing it (`readInputs`).
+ * as gone for a moment: ask again before believing it (`ConnectionChecks`).
  */
 export function isGone(message: string, read: "table" | "sql"): boolean {
    if (isConnectionLevelFailure(message) || isNotOfTheObject(message)) {

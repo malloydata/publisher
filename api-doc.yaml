@@ -7775,7 +7775,9 @@ components:
           type: string
           description: >-
             Kebab-case: `load-type-field-missing`, `load-type-field-mismatch`,
-            `load-type-field-widened`, `load-type-field-remapped` (warn: a
+            `load-type-field-widened`, `load-type-field-narrowed` (warn, since
+            0.31.0: a column's decimal or float type became narrower, in a way
+            that is answered), `load-type-field-remapped` (warn: a
             column of an inferred contract reads, on this release, as another
             spelling of the same type, such as a native-type synonym or
             another number kind or `sql native` on one side and a type of
@@ -7849,7 +7851,7 @@ components:
             `strictPublish` setting) answers 424 `INPUTS_REFUSED` on any
             `error` finding, whatever `refuseOnDrift` says: the two settings
             are independent. `warn` refuses nothing (`load-type-field-widened`,
-            `load-type-field-remapped`,
+            `load-type-field-narrowed`, `load-type-field-remapped`,
             `load-type-field-precision`, `load-contract-large`); `info`
             refuses nothing and reports no fault
             (`load-input-columns-added`: the table or query gained columns
@@ -7872,6 +7874,50 @@ components:
             sourceName:
               x-audience: [host, public]
               type: string
+        fields:
+          x-audience: [host, public]
+          type: array
+          description: >-
+            Since 0.31.0, on a 409 `SOURCE_REFUSED`: the fields of the source
+            that the change affects, among those the caller can see. Absent
+            when there are none, and for a source with an access rule.
+          items:
+            type: object
+            required: [name]
+            properties:
+              name:
+                x-audience: [host, public]
+                type: string
+              expected:
+                x-audience: [host, public]
+                type: string
+                description: >-
+                  Malloy's type of the column that the field reads, as the
+                  version was published. The types are left out where the
+                  caller may not list that column.
+              found:
+                x-audience: [host, public]
+                type: string
+                description: >-
+                  Malloy's type of that column now. Absent when the column is
+                  gone.
+        changedAt:
+          x-audience: [host, public]
+          type: string
+          format: date-time
+          description: >-
+            Since 0.31.0, on a 409 `SOURCE_REFUSED`: when the schema of what
+            the source reads last changed, as far as checks have seen. Absent
+            when they saw no change.
+        fixedBy:
+          x-audience: [host, public]
+          type: string
+          enum: [data_owner, operator, author]
+          description: >-
+            Since 0.31.0, on a 409 `SOURCE_REFUSED`: who can repair it.
+            `data_owner`: whoever changes the table. `operator`: whoever runs
+            the server or its connections. `author`: the package's author. An
+            open set.
         phase:
           x-audience: host
           type: string
@@ -8048,6 +8094,51 @@ components:
             input (`verdict: refused`); a warning refuses nothing.
           items:
             $ref: "#/components/schemas/LoadFinding"
+        state:
+          type: string
+          enum: [bound, waiting, broken]
+          description: >-
+            Since 0.31.0. `bound`: the last finished check found what the
+            contract says, or none is needed (a file of the package itself).
+            `waiting`: no finished check counts yet, as after an edit of the
+            connection. `broken`: the last finished check found something else,
+            or the connection was removed or is another kind of database.
+        overdue:
+          type: boolean
+          description: >-
+            Since 0.31.0. Whether the last finished check is too old. The
+            input keeps its state.
+        checkedAt:
+          type: string
+          format: date-time
+          description: >-
+            Since 0.31.0. When the last finished check began. Absent when
+            none counts.
+        changedAt:
+          type: string
+          format: date-time
+          description: >-
+            Since 0.31.0. When the input's schema last changed, as far as
+            checks have seen. Absent when they saw no change.
+        columns:
+          type: array
+          description: >-
+            Since 0.31.0. For a `broken` input, the columns that do not match
+            the contract. For the operator: the names are the database's own,
+            and so are the types where the version was published with them;
+            else they are Malloy's.
+          items:
+            type: object
+            required: [name, expected]
+            properties:
+              name:
+                type: string
+              expected:
+                type: string
+                description: The type the version was published on.
+              found:
+                type: string
+                description: The type it has now; absent when the column is gone.
     ServeVerdict:
       type: object
       description: >-

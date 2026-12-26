@@ -1044,6 +1044,7 @@ export class BindingLifecycle implements BoundTables {
             const before = this.observedOutcome.widened.find(
                (p) =>
                   p.sourceEntityId === w.sourceEntityId &&
+                  p.narrowed === w.narrowed &&
                   p.columns.join("\u0000") === w.columns.join("\u0000"),
             );
             return {

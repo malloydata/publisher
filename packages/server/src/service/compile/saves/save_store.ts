@@ -14,7 +14,13 @@ import * as fs from "fs";
 import * as path from "path";
 import { setTimeout as sleep } from "timers/promises";
 import { writeFileDurably } from "../../core/durable_file";
-import { packSave, unpackSave, type Unpacked } from "./save_file";
+import {
+   FIRST_LINE_BYTES,
+   looksWhole,
+   packSave,
+   unpackSaveInTurns,
+   type Unpacked,
+} from "./save_file";
 
 const KEY = /^[0-9a-f]{64}$/;
 
@@ -29,14 +35,13 @@ const BUSY = new Set(["EPERM", "EACCES", "EBUSY"]);
 const BUSY_ATTEMPTS = 5;
 const BUSY_WAIT_MS = 20;
 
-type SaveRead =
+export type SaveRead =
    | ({ found: true } & Unpacked)
    | { found: false; reason: "missing" }
-   /**
-    * `unreadable`: the read failed, and the file may be sound. `damaged`: it
-    * was read and is not a sound save of the key. `error` says why.
-    */
-   | { found: false; reason: "unreadable" | "damaged"; error: Error };
+   /** It was read, and is not a sound save of the key. `error` says why. */
+   | { found: false; reason: "damaged"; error: Error }
+   /** The read failed, and the file may be sound. */
+   | { found: false; reason: "unreadable"; error: Error };
 
 function errorCode(error: unknown): string | undefined {
    return (error as NodeJS.ErrnoException | undefined)?.code;
@@ -77,7 +82,7 @@ export class SaveStore {
       return { rawBytes, fileBytes: bytes.length };
    }
 
-   /** What is saved for `key`. Decoding is synchronous (save_file.ts). */
+   /** What is saved for `key`, with a turn of the event loop after each step. */
    async get(key: string): Promise<SaveRead> {
       const target = this.fileOf(key);
       let bytes: Uint8Array;
@@ -90,9 +95,33 @@ export class SaveStore {
          return { found: false, reason: "unreadable", error: error as Error };
       }
       try {
-         return { found: true, ...unpackSave(key, bytes) };
+         return { found: true, ...(await unpackSaveInTurns(key, bytes)) };
       } catch (error) {
          return { found: false, reason: "damaged", error: error as Error };
+      }
+   }
+
+   /**
+    * Whether there is a save of `key` that this release can use, by its first
+    * line and its size. Throws when the file cannot be read, which says nothing
+    * about the save.
+    */
+   async has(key: string): Promise<boolean> {
+      const target = this.fileOf(key);
+      let file: fs.promises.FileHandle;
+      try {
+         file = await whileBusy(() => fs.promises.open(target, "r"));
+      } catch (error) {
+         if (errorCode(error) === "ENOENT") return false;
+         throw error;
+      }
+      try {
+         const { size } = await file.stat();
+         const start = Buffer.alloc(FIRST_LINE_BYTES);
+         const { bytesRead } = await file.read(start, 0, start.length, 0);
+         return looksWhole(key, start.subarray(0, bytesRead), size);
+      } finally {
+         await file.close();
       }
    }
 

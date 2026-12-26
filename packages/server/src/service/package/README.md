@@ -30,7 +30,8 @@ The compile itself runs off the main thread, in [`load/`](./load/README.md).
 
 ## Interface
 
-**Public files:** `load/package_load_pool.ts`, `model.ts` and `package.ts`.
+**Public files:** `load/package_load_pool.ts`, `load/package_load_worker.ts`,
+`model.ts`, `package.ts` and `stored_address_files.ts`.
 
 Other imports of this directory's files are allowlisted outside imports that
 stood when the rule (R21) was installed.
@@ -104,7 +105,8 @@ package, path, connections, cleanupOnFailure, options)`. Its options say
 - **Stored-table addresses** ([`stored_address_files.ts`](./stored_address_files.ts),
   [`stored_address_port.ts`](./stored_address_port.ts)). A copy's answers for
   its stored tables' text addresses: definition texts, the package files a
-  source reads, and each connection's stored identity.
+  source reads, and each connection's stored identity, from the connection as
+  built or from its settings alone (`configuredStoredIdentity`).
 - **Memory governor** ([`package_memory_governor.ts`](./package_memory_governor.ts)).
   Samples RSS; under sustained back-pressure it releases memory and then
   unloads package versions; while stuck it fails readiness.

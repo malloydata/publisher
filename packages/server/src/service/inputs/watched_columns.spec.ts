@@ -26,8 +26,10 @@ let wh: DuckDBConnection;
 
 beforeAll(async () => {
    wh = new DuckDBConnection("wh", ":memory:");
-   await wh.runSQL("CREATE TABLE t AS SELECT 1 AS a, 2 AS b, 3 AS c");
-   await wh.runSQL("CREATE TABLE u AS SELECT 1 AS a, 2 AS b");
+   await wh.runSQL(
+      "CREATE OR REPLACE TABLE t AS SELECT 1 AS a, 2 AS b, 3 AS c",
+   );
+   await wh.runSQL("CREATE OR REPLACE TABLE u AS SELECT 1 AS a, 2 AS b");
 });
 afterAll(() => wh.close());
 
@@ -44,7 +46,7 @@ async function compile(text: string): Promise<ModelDef> {
 
 /** The watched columns of `t` and `u` over `texts`, each a model of its own. */
 async function watched(...texts: string[]) {
-   const found = watchedColumns(
+   const found = await watchedColumns(
       [T, U],
       await Promise.all(texts.map((text) => compile(text))),
    );
@@ -148,7 +150,7 @@ describe("the columns a change may not touch", () => {
             path: "right_t",
             columns: ["k", "gone"],
          };
-         const found = watchedColumns(
+         const found = await watchedColumns(
             [u],
             [(await model.getModel())._modelDef],
          );

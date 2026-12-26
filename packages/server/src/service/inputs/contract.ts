@@ -111,6 +111,11 @@ export interface InputContract {
    schema?: unknown;
    /** For an `.sql()` source, the SELECT the schema answers. */
    selectStr?: string;
+   /**
+    * For a table, the paths a compile asks for it by, besides its handle and
+    * the one its schema is named for. Absent before 0.31.0.
+    */
+   alsoAskedAs?: string[];
 }
 
 /** A version's contracts, in the machine form. */
@@ -720,6 +725,12 @@ function inputProblem(input: unknown, i: number): string | undefined {
          schema.connection !== x.connectionName
       ) {
          return `inputs[${i}].schema is not the table its handle and connection name`;
+      }
+      if (
+         x.alsoAskedAs !== undefined &&
+         !(Array.isArray(x.alsoAskedAs) && x.alsoAskedAs.every(isHandleText))
+      ) {
+         return `inputs[${i}].alsoAskedAs is not a list of paths`;
       }
       return undefined;
    }

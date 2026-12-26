@@ -60,62 +60,94 @@ const CATALOG_NAMES =
 const CATALOG_STATEMENTS = /\bDESCRIBE\s|\bSHOW\s+(COLUMNS|TABLES|SCHEMAS)\b/;
 
 /**
- * Every place that compiles a model, and what. `compiles`: a whole text, so
- * its connections are asked for schemas. `extends`: only adds to a compiled model.
+ * Every place that compiles a model, and what. `saves`: the maker of saved
+ * models, over schemas already read. `extends`: only adds to a compiled model.
+ * `compiles`: a whole text, beside the maker, so its connections are asked for
+ * schemas. Never add one of these: ask for the save. Each goes when what it is
+ * for is served from saved models.
  */
-const COMPILE_SITES: Record<string, readonly ["compiles" | "extends", string]> =
-   {
-      "service/compile/compile_restriction.ts#assertNoRestrictedConstructs Malloy.compile":
-         ["extends", "a caller's text, checked for forbidden constructs"],
-      "service/compile/compile_source.ts#openCompileContext new Runtime": [
-         "compiles",
-         "compile_model, at file and package scope an author's whole file",
+const COMPILE_SITES: Record<
+   string,
+   readonly ["saves" | "compiles" | "extends", string]
+> = {
+   "service/compile/compile_restriction.ts#assertNoRestrictedConstructs Malloy.compile":
+      ["extends", "a caller's text, checked for forbidden constructs"],
+   "service/compile/compile_source.ts#openCompileContext new Runtime": [
+      "compiles",
+      "compile_model, at file and package scope an author's whole file",
+   ],
+   "service/compile/saves/make_saves.ts#modelOf Malloy.compile": [
+      "saves",
+      "the one compile of a model file, from its parse",
+   ],
+   "service/compile/saves/make_saves.ts#modelOf _loadModelFromModelDef": [
+      "saves",
+      "that model, compiled no more",
+   ],
+   "service/compile/saves/make_saves.ts#Maker.make new Runtime": [
+      "saves",
+      "a model file, over the saves of its imports",
+   ],
+   "service/compile/saves/make_saves.ts#Maker.plannedFile new Runtime": [
+      "saves",
+      "the runtime of a saved model, for the plan of its stored tables",
+   ],
+   "service/compile/saves/make_saves.ts#Maker.plannedFile _loadModelFromModelDef":
+      ["saves", "that model, compiled no more"],
+   "service/compile/saves/make_saves.ts#Maker.plannedFile.getRuntime new Runtime":
+      [
+         "saves",
+         "the texts the planner writes, over the saves of their imports",
       ],
-      "service/entities/plan.ts#buildDimIndexFingerprintLookup Malloy.compile":
-         ["extends", "the index's own query for one dimension"],
-      "service/extracts/extract_binding.ts#ExtractBinder.outputsAsWritten new Runtime":
-         ["compiles", "an extract's outputs as live gives them"],
-      "service/extracts/extract_binding.ts#ExtractBinder.ownTextRuntime new Runtime":
-         ["compiles", "an extract's own query"],
-      "service/extracts/extract_binding.ts#ExtractBinder.refinementCompileProblem new Runtime":
-         ["compiles", "a refinement over an extract's copy"],
-      "service/extracts/extract_binding.ts#ExtractBinder.storageRewriteContext.sourceRoots new Runtime":
-         ["compiles", "each file as written, to rewrite storage="],
-      "service/governance/query_governor.ts#QueryGovernor.buildGraftedMaterializer _loadModelFromModelDef":
-         ["extends", "a model with access conditions put in"],
-      "service/governance/surface_view.ts#surfaceMaterializer _loadModelFromModelDef":
-         ["extends", "a model cut to its published surface"],
-      "service/materialization/serve/served_copy_serve.ts#ServedCopyServe.passLoader _loadModelFromModelDef":
-         ["extends", "a served copy just compiled"],
-      "service/model/model_runtime.ts#createModelRuntime new Runtime": [
-         "compiles",
-         "a model file on the main thread",
-      ],
-      "service/model/model_runtime.ts#hydrateNotebookCells _loadModelFromModelDef":
-         ["extends", "a notebook cell's saved model"],
-      "service/model/model_runtime.ts#makeHydrationRuntime new Runtime": [
-         "extends",
-         "the runtime of every saved model",
-      ],
-      "service/package/load/package_load_worker.ts#compileServedCopy new Runtime":
-         ["compiles", "a served copy, on the load worker"],
-      "service/package/load/package_load_worker.ts#jobRuntime new Runtime": [
-         "compiles",
-         "a package's load",
-      ],
-      "service/package/load/run_binding_check.ts#checkDeclared new Runtime": [
-         "compiles",
-         "declared contracts against schemas just read",
-      ],
-      "service/package/load/served_copy_compile.ts#compileServedCopyOnWorker _loadModelFromModelDef":
-         ["extends", "a served copy the worker compiled"],
-      "service/package/model.ts#Model.fromSerialized _loadModelFromModelDef": [
-         "extends",
-         "a model the load worker compiled",
-      ],
-      "service/package/package.ts#Package.getDatabaseInfo new ConnectionRuntime":
-         ["compiles", "a package data file's columns"],
-   };
+   "service/entities/plan.ts#buildDimIndexFingerprintLookup Malloy.compile": [
+      "extends",
+      "the index's own query for one dimension",
+   ],
+   "service/extracts/extract_binding.ts#ExtractBinder.outputsAsWritten new Runtime":
+      ["compiles", "an extract's outputs as live gives them"],
+   "service/extracts/extract_binding.ts#ExtractBinder.ownTextRuntime new Runtime":
+      ["compiles", "an extract's own query"],
+   "service/extracts/extract_binding.ts#ExtractBinder.refinementCompileProblem new Runtime":
+      ["compiles", "a refinement over an extract's copy"],
+   "service/extracts/extract_binding.ts#ExtractBinder.storageRewriteContext.sourceRoots new Runtime":
+      ["compiles", "each file as written, to rewrite storage="],
+   "service/governance/query_governor.ts#QueryGovernor.buildGraftedMaterializer _loadModelFromModelDef":
+      ["extends", "a model with access conditions put in"],
+   "service/governance/surface_view.ts#surfaceMaterializer _loadModelFromModelDef":
+      ["extends", "a model cut to its published surface"],
+   "service/materialization/serve/served_copy_serve.ts#ServedCopyServe.passLoader _loadModelFromModelDef":
+      ["extends", "a served copy just compiled"],
+   "service/model/model_runtime.ts#createModelRuntime new Runtime": [
+      "compiles",
+      "a model file on the main thread",
+   ],
+   "service/model/model_runtime.ts#hydrateNotebookCells _loadModelFromModelDef":
+      ["extends", "a notebook cell's saved model"],
+   "service/model/model_runtime.ts#makeHydrationRuntime new Runtime": [
+      "extends",
+      "the runtime of every saved model",
+   ],
+   "service/package/load/package_load_worker.ts#compileServedCopy new Runtime":
+      ["compiles", "a served copy, on the load worker"],
+   "service/package/load/package_load_worker.ts#jobRuntime new Runtime": [
+      "compiles",
+      "a package's load",
+   ],
+   "service/package/load/run_binding_check.ts#checkDeclared new Runtime": [
+      "compiles",
+      "declared contracts against schemas just read",
+   ],
+   "service/package/load/served_copy_compile.ts#compileServedCopyOnWorker _loadModelFromModelDef":
+      ["extends", "a served copy the worker compiled"],
+   "service/package/model.ts#Model.fromSerialized _loadModelFromModelDef": [
+      "extends",
+      "a model the load worker compiled",
+   ],
+   "service/package/package.ts#Package.getDatabaseInfo new ConnectionRuntime": [
+      "compiles",
+      "a package data file's columns",
+   ],
+};
 
 /**
  * The connection drivers' own schema methods: what answers a schema read.
@@ -225,7 +257,7 @@ const READER_SITES: readonly string[] = [
    "service/extracts/extract_binding.ts#ExtractBoundConnection.generationSchema readTablesOn",
    "service/extracts/extract_binding.ts#ExtractBoundConnection.readSqlSchema readSqlOn",
    "service/extracts/extract_binding.ts#ExtractBoundConnection.readTableSchemas readTablesOn",
-   "service/extracts/extract_binding.ts#ExtractBoundConnection.targetSchema readSqlSchema",
+   "service/extracts/extract_binding.ts#ExtractBoundConnection.predictedTarget readSqlSchema",
    "service/extracts/extract_binding.ts#readsRecorded.sql readSqlSchema",
    "service/extracts/extract_binding.ts#readsRecorded.tables readTableSchemas",
    "service/materialization/run/database_schema_capture.ts#capturedDatabaseSchema readTableSchemas",
@@ -380,6 +412,12 @@ const writesCatalogSql: Match = (node) =>
 
 it("only the listed places compile a model", () => {
    expect(sitesOf(compiles)).toEqual(Object.keys(COMPILE_SITES).sort());
+   const saves = Object.entries(COMPILE_SITES).filter(
+      ([, [kind]]) => kind === "saves",
+   );
+   expect([...new Set(saves.map(([site]) => site.split("#")[0]))]).toEqual([
+      "service/compile/saves/make_saves.ts",
+   ]);
 });
 
 it("only service/inputs/ and the drivers ask a connection for a schema", () => {

@@ -1,0 +1,21 @@
+source: orders is bq.table('p.d.orders')
+source: texts is bq.sql("SELECT 1 AS id, 'a' AS label")
+#(materialize) name="d.listed"
+source: listed is orders -> { group_by: id, amount }
+#(materialize) name="d.wildcard"
+source: wildcard is bq.table('p.d.`events_*`') -> { group_by: id; aggregate: total is amount.sum() }
+#(materialize) name="d.not_found"
+source: not_found is bq.table('p.d.gone') -> { group_by: id }
+#(materialize) name="d.joined"
+source: joined is orders extend { join_one: texts on id = texts.id } -> { group_by: texts.label; aggregate: n is count() }
+#(materialize) name="d.text_joins_table"
+source: text_joins_table is texts extend { join_one: orders on id = orders.id } -> { group_by: orders.amount }
+// Read only beside an SQL text.
+#(materialize) name="d.lone_joined"
+source: lone_joined is texts extend { join_one: lone is bq.table('p.d.lone') on id = lone.id } -> { group_by: lone.amount }
+source: viewed is orders extend {
+  #(rollup) name="d.rolled" grain=["id"]
+  measure: total is amount.sum()
+}
+#(materialize) name="of_file"
+source: of_file is duckdb.table('data.csv') -> { group_by: kind; aggregate: n is count() }

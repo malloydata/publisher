@@ -22,10 +22,9 @@ schema cache decide whether a stored table still serves a source
 
 ## Interface
 
-**Public files:** `package_load_pool.ts`.
+**Public files:** `package_load_pool.ts` and `package_load_worker.ts`.
 
-Only [`package_load_pool.ts`](./package_load_pool.ts) is public to other
-modules (`MODULE_PUBLIC`, lint R21):
+[`package_load_pool.ts`](./package_load_pool.ts) (`MODULE_PUBLIC`, lint R21):
 
 - `getPackageLoadPool()` → `PackageLoadPool`, with `loadPackage(job)`,
   `compileServedCopy(...)`, `stopIdleWorkers()` (the memory governor's release
@@ -45,15 +44,19 @@ Inside `service/package/`, `model.ts`, `package.ts` and
 [`notebook_cell_wire.ts`](./notebook_cell_wire.ts), a leaf kept apart so it
 need not import the whole protocol.
 
-The worker entry, [`package_load_worker.ts`](./package_load_worker.ts),
-exports nothing: `build.ts` bundles it as its own entry,
-`dist/package_load_worker.mjs`, beside `server.mjs`.
+[`package_load_worker.ts`](./package_load_worker.ts) exports
+`startPackageLoadWorker(runSavesJob)`. Only the entry of a worker thread,
+[`boot/package_load_worker.ts`](../../../boot/package_load_worker.ts), calls it:
+the job that makes saves ([`compile/saves/`](../../compile/saves/README.md)) is
+handed in there, since it reads the modules a load is made of. `build.ts` bundles
+that entry as `dist/package_load_worker.mjs`, beside `server.mjs`.
 
 ## Domain model
 
 - **Protocol** ([`protocol.ts`](./protocol.ts)). `PACKAGE_LOAD_PROTOCOL_VERSION`,
   and the messages each way: `LoadPackageRequest` / `LoadPackageResult` or
   `LoadPackageError`, `CompileServedCopyRequest` / `CompileServedCopyResult`,
+  `MakeSavesRequest` / `MakeSavesResult` and `ReadInputsRequest` (what they hold is the maker's own),
   the proxy requests (connection metadata, schema fetches, URL reads), and
   worker log, plan-findings and unhandled-rejection messages. A
   `SerializedModel` carries one model's `modelDef` and any per-model

@@ -1,0 +1,347 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * Makes the saves of files whose inputs are not all known: it reads what the
+ * maker says is missing and asks again, until nothing is. A first publish goes this
+ * way, inside one job of the load worker, so that each file is parsed once. The
+ * main thread reads the databases, and writes the version's own file at the end.
+ */
+
+import type { ModelDef } from "@malloydata/malloy";
+import {
+   compiledVersionKey,
+   compileInputsHash,
+   type AuthorModelInput,
+   type RewrittenFile,
+} from "../../address/compiled_model_key";
+import { VERSION_OUTPUT } from "../../address/compiler_output";
+import { sha256Hex } from "../../address/digest";
+import { managedTextFact } from "../../connections/managed_catalog_scope";
+import type {
+   AuthorSqlFact,
+   AuthorSqlText,
+} from "../../model/author_sql_facts";
+import {
+   GivenSchemas,
+   type GivenConnection,
+   type GivenInput,
+} from "./given_schemas";
+import { makeSaves, type MadeSave, type SavesJob } from "./make_saves";
+import type { MissingInput, ParsedTexts } from "./model_keys";
+import type { BoundExtracts } from "./package_files";
+import type { PlanDiagnostic } from "../../materialization/domain/plan_diagnostic";
+import type { AskedTable } from "../../materialization/plan/stored_tables";
+import {
+   hashedOf,
+   type PlannedTables,
+   type StoredTablesJob,
+} from "./stored_tables_job";
+import { SaveStore } from "./save_store";
+import type { SavedModel } from "./saved_model";
+import type { VersionFile, VersionFiles } from "./version_file";
+
+export type { MissingInput as WantedInput };
+export type { SavesJob };
+
+/**
+ * How often a database is asked. The first two rounds may find the dialects and
+ * the tables, and each later one a step in a chain of SQL texts, each built from
+ * a query over the one before.
+ */
+export const MOST_READS = 20;
+
+export interface ReadInputs {
+   inputs: GivenInput[];
+   connections: GivenConnection[];
+}
+
+/** Reads inputs. What it does not answer counts as refused. */
+type Read<Answer> = (missing: MissingInput[]) => Promise<Answer>;
+
+export type WholeSaves = {
+   made: MadeSave[];
+   /** The files that compiled from the text an extract scan wrote. */
+   rewritten: RewrittenFile[];
+   /** The dialects in their keys of connections that no input is on. */
+   dialects: NonNullable<AuthorModelInput["dialects"]>;
+   /** Of a job that asked for them: the facts, and what they were made from. */
+   storedTables?: { facts?: PlannedTables; from: object };
+   /** The tables whose types that plan asks for, to be read for the version's contract. */
+   askedTables: AskedTable[];
+   /** What their plan reports. The caller logs it. */
+   diagnostics: PlanDiagnostic[];
+} & ReadInputs;
+
+/**
+ * The saves of `job`, and the inputs they were compiled over: `job`'s own and
+ * those read, with why one could not be. A file that reads an input that could not
+ * be read, or that was not reached in {@link MOST_READS} reads, is `refused`.
+ */
+export async function makeWholeSaves(
+   job: SavesJob,
+   read: Read<ReadInputs>,
+): Promise<WholeSaves> {
+   let { inputs, connections } = job;
+   const parsed: ParsedTexts = new Map();
+   const rewritten = (job.extracts?.rewrites ?? []).map(
+      ({ modelPath, source }) => ({ path: modelPath, hash: sha256Hex(source) }),
+   );
+   for (let reads = 0; ; reads++) {
+      const answer = await makeSaves({ ...job, inputs, connections }, parsed);
+      if ("made" in answer) {
+         const {
+            made,
+            dialects,
+            storedTables: facts,
+            askedTables,
+            diagnostics,
+         } = answer;
+         return {
+            made,
+            dialects,
+            rewritten,
+            ...(job.storedTables && {
+               storedTables: {
+                  facts,
+                  from: hashedOf(job.storedTables, inputs),
+               },
+            }),
+            askedTables,
+            diagnostics,
+            inputs,
+            connections,
+         };
+      }
+      const { missing } = answer;
+      const found =
+         reads < MOST_READS
+            ? await read(missing)
+            : { inputs: [], connections: [] };
+      const answered = new Set(
+         [
+            ...found.inputs,
+            ...found.connections
+               .filter(({ dialect, refused }) => dialect ?? refused)
+               .map(({ name }) => ({
+                  kind: "connection" as const,
+                  connection: name,
+               })),
+         ].map(idOf),
+      );
+      // Each round so adds every input it was asked for, and the loop ends.
+      const refused = refusedOf(
+         missing.filter((input) => !answered.has(idOf(input))),
+         reads < MOST_READS
+            ? "was asked for, and nothing was answered"
+            : `was still not reached after ${MOST_READS} rounds of reading`,
+      );
+      inputs = [...inputs, ...found.inputs, ...refused.inputs];
+      const added = [...found.connections, ...refused.connections];
+      const names = new Set(added.map(({ name }) => name));
+      connections = [
+         ...connections.filter(({ name }) => !names.has(name)),
+         ...added,
+      ];
+   }
+}
+
+/**
+ * {@link makeWholeSaves} on the worker, for a job that came as a message. `read`
+ * asks the main thread. Throws for a job or an answer of another shape: what is
+ * missing in it would otherwise be missing in the saves.
+ */
+export async function runSavesJob(
+   message: unknown,
+   read: Read<unknown>,
+): Promise<WholeSaves> {
+   const job = (message ?? {}) as Partial<Record<keyof SavesJob, unknown>>;
+   const wrong = [
+      ...(["folder", "directory"] as const).filter(
+         (field) => typeof job[field] !== "string",
+      ),
+      ...(["paths", "inputs", "connections"] as const).filter(
+         (field) => !Array.isArray(job[field]),
+      ),
+      ...(holdsExtracts(job.extracts) ? [] : ["extracts"]),
+      ...(each(job.trial ?? [], ["path", "text"]) ? [] : ["trial"]),
+      ...(typeof job.queriesLimited === "boolean" ? [] : ["queriesLimited"]),
+      ...(holdsStoredTables(job.storedTables) ? [] : ["storedTables"]),
+   ];
+   if (wrong.length > 0) {
+      throw new Error(
+         `A job that makes saves has no valid ${wrong.join(", ")}.`,
+      );
+   }
+   return await makeWholeSaves(job as SavesJob, async (missing) => {
+      const found = await read(missing);
+      if (!holdsInputs(found)) {
+         throw new Error("The read of a job's inputs gave no valid answer.");
+      }
+      return found;
+   });
+}
+
+/** What the answer of a job on the worker says. Throws for one of another shape. */
+export function savesAnswerOf(message: unknown): WholeSaves {
+   if (
+      !holdsInputs(message) ||
+      !each((message as Partial<WholeSaves>).made, ["path", "state"]) ||
+      !each((message as Partial<WholeSaves>).rewritten, ["path", "hash"]) ||
+      !each((message as Partial<WholeSaves>).dialects, ["name", "dialect"]) ||
+      !each((message as Partial<WholeSaves>).askedTables, [
+         "connectionName",
+         "table",
+      ]) ||
+      !each((message as Partial<WholeSaves>).diagnostics, ["code", "message"])
+   ) {
+      throw new Error("The job that makes saves gave no valid answer.");
+   }
+   return message as WholeSaves;
+}
+
+/** The compiled models of `made`, a notebook's one for each cell, with one save in memory at a time. */
+export async function* savedModels(
+   directory: string,
+   made: readonly MadeSave[],
+): AsyncGenerator<{ path: string; model: ModelDef }> {
+   const store = new SaveStore(directory);
+   for (const { path, key, state } of made) {
+      if (state !== "saved" || key === null) continue;
+      const read = await store.get(key);
+      if (!read.found) {
+         throw new Error(`The save of ${path} could not be read back.`, {
+            cause: read,
+         });
+      }
+      const { model, cells = [] } = read.value as SavedModel;
+      yield { path, model };
+      for (const cell of cells) {
+         if (cell.type === "code") yield { path, model: cell.model };
+      }
+   }
+}
+
+function holdsInputs(message: unknown): message is ReadInputs {
+   const { inputs, connections } = (message ?? {}) as Partial<ReadInputs>;
+   return each(inputs, ["kind", "connection"]) && each(connections, ["name"]);
+}
+
+function holdsExtracts(extracts: unknown): boolean {
+   if (extracts === undefined) return true;
+   const { bound, rewrites } = (extracts ?? {}) as Partial<BoundExtracts>;
+   return (
+      each(bound, ["modelPath", "sha256"]) &&
+      each(rewrites, ["modelPath", "source"])
+   );
+}
+
+function holdsStoredTables(message: unknown): boolean {
+   if (message === undefined) return true;
+   const job = (message ?? {}) as Partial<StoredTablesJob>;
+   return (
+      typeof job.materialization === "object" &&
+      typeof job.versionScoped === "boolean" &&
+      (job.keepsUntyped === undefined || job.keepsUntyped === true) &&
+      each(job.extractReaderStored, ["modelPath", "sourceName"]) &&
+      (job.version === undefined || typeof job.version?.id === "string")
+   );
+}
+
+/** Whether `items` is a list whose every item has a text in each of `fields`. */
+function each(items: unknown, fields: string[]): boolean {
+   return (
+      Array.isArray(items) &&
+      items.every((item) =>
+         fields.every((field) => typeof item?.[field] === "string"),
+      )
+   );
+}
+
+function refusedOf(missing: MissingInput[], why: string): ReadInputs {
+   const inputs: GivenInput[] = [];
+   const connections: GivenConnection[] = [];
+   for (const input of missing) {
+      const refused = `${input.kind === "sql" ? "An SQL text" : input.kind === "table" ? `The table "${input.name}"` : "The dialect"} of the connection "${input.connection}" ${why}.`;
+      if (input.kind === "connection") {
+         connections.push({ name: input.connection, refused });
+      } else inputs.push({ ...input, schema: null, refused });
+   }
+   return { inputs, connections };
+}
+
+function idOf(input: GivenInput | MissingInput): string {
+   const text =
+      input.kind === "connection"
+         ? ""
+         : input.kind === "table"
+           ? input.name
+           : input.sql;
+   return JSON.stringify([input.kind, input.connection, text]);
+}
+
+/**
+ * Writes the file of the version whose saves `made` are, after them, and
+ * answers its key and the inputs hash in it, for the version's row: a start cannot
+ * work that out without a compile. Undefined: a file has no save for a reason that may pass, so
+ * there is no version file, and the version is made again at the next start.
+ */
+export async function writeVersionFile(
+   versions: VersionFiles,
+   {
+      contentHash,
+      made,
+      rewritten,
+      inputs,
+      connections,
+      dialects,
+      storedTables,
+      warnings,
+   }: Omit<WholeSaves, "askedTables" | "diagnostics"> &
+      Pick<VersionFile, "contentHash" | "warnings">,
+): Promise<{ key: string; inputsHash: string } | undefined> {
+   if (made.some(({ save }) => save)) {
+      throw new Error(
+         "A trial's saves are not in the store: no version has them.",
+      );
+   }
+   // Files import each other, so they hold many of the same texts.
+   const parsed = new Map<string, ReturnType<typeof managedTextFact>>();
+   const readsOf = async ({ connection, what, sql }: AuthorSqlText) => {
+      const known = parsed.get(sql) ?? managedTextFact(connection, what, sql);
+      parsed.set(sql, known);
+      return (await known).reads;
+   };
+   const files: VersionFile["files"] = [];
+   for (const { path, key, ...outcome } of made) {
+      if (key === null || outcome.state === "unsaved") return undefined;
+      if (outcome.state !== "saved") {
+         files.push({ path, key, ...outcome });
+         continue;
+      }
+      const authorSql: AuthorSqlFact[] = [];
+      for (const text of outcome.authorSql) {
+         authorSql.push({ ...text, reads: await readsOf(text) });
+      }
+      files.push({ path, key, ...outcome, authorSql });
+   }
+   files.sort((a, b) => (a.path < b.path ? -1 : 1));
+   const compilerOutput = VERSION_OUTPUT;
+   const inputsHash = compileInputsHash(
+      new GivenSchemas(inputs, connections).inputs,
+      rewritten,
+      {
+         ...(dialects.length > 0 && { dialects }),
+         ...(storedTables && { storedTables: storedTables.from }),
+      },
+   );
+   const key = compiledVersionKey({ contentHash, inputsHash, compilerOutput });
+   await versions.put(key, {
+      contentHash,
+      compilerOutput,
+      files,
+      warnings,
+      ...(storedTables?.facts && { storedTables: storedTables.facts }),
+   });
+   return { key, inputsHash };
+}

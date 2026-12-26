@@ -9,17 +9,20 @@
  * the same words for one type. It asks each database's catalog, one statement
  * for as many tables as the dialect allows; a relation that no catalog lists
  * under its own name (a file DuckDB reads, a BigQuery wildcard) is described,
- * which runs nothing. Where no catalog lists a table and nothing can be
- * described (behind a proxy), or the login may not read the catalog, a check
- * reads its schema as a compile does, and has only Malloy's types.
+ * which runs nothing. Where that does not tell that each column is as the
+ * contracts have it (judge.ts, `isToldByCatalog`), a check reads the schema as
+ * a compile does too, and has Malloy's types. So it does where nothing can be
+ * described (behind a proxy) or the login may not read the catalog. But on a
+ * direct connection no read here runs a `.sql()` text: where Malloy's would,
+ * the describe alone tells (text_schema_reads.ts).
  *
  * {@link readInputs} then says of each input whether it was read, is gone, or
  * could not be read this time. "Gone" is the database's
- * own answer that it does not exist, and is believed only when a second read,
- * a few seconds later, says so too.
+ * own answer that it does not exist, and who asks believes it only when a
+ * second read, a few seconds later, says so too (connection_checks.ts).
  */
 
-import type { Connection, TableSourceDef } from "@malloydata/malloy";
+import type { Connection } from "@malloydata/malloy";
 import { databaseBusyMarker } from "../../errors";
 import { redactSecrets } from "../../redaction";
 import { readTableColumns } from "../materialization";
@@ -30,7 +33,9 @@ import {
    type UpstreamTable,
    upstreamTableKey,
 } from "../materialization/domain/upstream_schemas";
+import { readUpstreamSchemas } from "../materialization";
 import { isTableHandle } from "../duckdb/duckdb_file_names";
+import { connectionTypeOf } from "../connections/connection_type";
 import { inMetadataLane } from "../sessions/scope";
 import { within } from "../core/deadline";
 import { runBounded } from "../materialization/domain/bounded_pool";
@@ -39,11 +44,17 @@ import {
    type NativeTypeReader,
    type OutputTypes,
 } from "./capture";
-import { defShape } from "./schema_shape";
+import type { Field } from "./duckdb_contract_types";
+import { defShape, takeUnnamedTypes } from "./schema_shape";
 import { hasUncachedSchemaRead, uncachedReader } from "./uncached_schema_read";
-import { isPseudoColumn, isWildcardTable } from "./contract";
-import type { ObservedColumn } from "./judge";
+import { isWildcardTable } from "./contract";
+import {
+   isToldByCatalog,
+   type NeededColumn,
+   type ObservedColumn,
+} from "./judge";
 import { columnNamed } from "../materialization/domain/column_diff";
+import { malloysTypeOf, mayReadTextSchema } from "./text_schema_reads";
 
 /** Describes a SELECT and runs nothing. */
 type DescribeOutput = (
@@ -54,12 +65,19 @@ type DescribeOutput = (
 /** Reads what an input holds now, never an earlier reading. */
 interface InputReader extends NativeTypeReader {
    /**
-    * A table's columns as Malloy types them, read as a compile reads them but
-    * past its cache. Where that can start a warehouse, it reads only when
-    * `mayWakeCompute`.
+    * The columns of a table or of a `.sql()` text as Malloy types them, read
+    * as a compile reads them but past its cache. Where that can start a
+    * warehouse, it reads only when `mayWakeCompute`. Of a text that only a
+    * describe may tell of, it reads nothing, and says on which dialect.
     */
-   schema(table: UpstreamTable, mayWakeCompute: boolean): Promise<Reading>;
+   schema(input: InputName): Promise<Reading | { describedOnly: string }>;
+   output(connectionName: string, sql: string): Promise<Described>;
 }
+
+type Described = OutputTypes & { dialect?: string };
+
+const isBehindProxy = (connection: Connection): boolean =>
+   connectionTypeOf(connection) === "publisher";
 
 /** How long Malloy's read of one table's schema may take. */
 const SCHEMA_READ_MS = 15_000;
@@ -71,7 +89,7 @@ export function nativeTypes(
    connection: (name: string) => Promise<Connection>,
    describe: DescribeOutput,
 ): InputReader {
-   const output = async (name: string, sql: string): Promise<OutputTypes> => {
+   const output = async (name: string, sql: string): Promise<Described> => {
       let opened: Connection;
       try {
          opened = await connection(name);
@@ -79,7 +97,10 @@ export function nativeTypes(
          return { failed: messageOf(error), unopened: true };
       }
       try {
-         return await describe(opened, sql);
+         return {
+            ...(await describe(opened, sql)),
+            dialect: opened.dialectName,
+         };
       } catch (error) {
          return { failed: messageOf(error) };
       }
@@ -120,47 +141,62 @@ export function nativeTypes(
    };
    return {
       output,
-      async schema({ connectionName, table }, mayWakeCompute) {
+      async schema({ connectionName, kind, asked, mayWakeCompute }) {
          let opened: Connection;
          try {
             opened = await connection(connectionName);
          } catch (error) {
             return { notFinished: redactSecrets(messageOf(error)) };
          }
+         const { dialectName } = opened;
+         if (
+            kind === "sql" &&
+            !mayReadTextSchema(dialectName, isBehindProxy(opened))
+         ) {
+            return { describedOnly: dialectName };
+         }
          // Malloy samples rows there, which can start a warehouse.
-         if (opened.dialectName === "snowflake" && !mayWakeCompute) {
+         if (dialectName === "snowflake" && !mayWakeCompute) {
             return {
                notFinished:
-                  "Snowflake's catalog gave no types for this table, and reading its schema can start a warehouse, so only a check that a query, a build or a request waits for reads it.",
+                  "Snowflake's own types do not tell how this input stands, and reading its schema can start a warehouse, so only a check for a build, a request or a query that runs on this connection reads it.",
             };
          }
          const reads = uncachedReader(opened);
-         const read = (tables: Record<string, string>) => {
-            if (reads) return reads.tables(tables);
-            if (hasUncachedSchemaRead(opened)) {
-               return opened.uncachedSchemaRead(tables);
+         const fresh = hasUncachedSchemaRead(opened) ? opened : undefined;
+         const read = async (): Promise<{
+            schema?: unknown;
+            error?: string;
+         }> => {
+            if (!reads && !fresh) {
+               throw new Error(
+                  "The connection reads no schema past its cache.",
+               );
             }
-            throw new Error("The connection reads no schema past its cache.");
+            if (kind === "table") {
+               const tables = { table: asked };
+               const { schemas, errors } = await (reads
+                  ? reads.tables(tables)
+                  : fresh!.uncachedSchemaRead(tables));
+               return { schema: schemas.table, error: errors.table };
+            }
+            const sentence = { connection: connectionName, selectStr: asked };
+            const { structDef, error } = await (reads
+               ? reads.sql(sentence)
+               : fresh!.uncachedSqlRead(sentence));
+            return { schema: structDef, error };
          };
          try {
-            const { schemas, errors } = await within(
-               inMetadataLane("upstream", async () => read({ table })),
+            const { schema, error } = await within(
+               inMetadataLane("upstream", read),
                SCHEMA_READ_MS,
                () => {
-                  throw new Error("The table's schema was not read in time.");
+                  throw new Error("Its schema was not read in time.");
                },
             );
-            if (schemas.table) {
-               const columns = malloyColumns(schemas.table).filter(
-                  (c) => !isPseudoColumn(opened.dialectName, c.name),
-               );
-               return { columns };
-            }
-            const why = errors.table ?? "no schema";
-            const failed = failedReading(why, "table");
-            return "notFinished" in failed && !isForNow(why)
-               ? { ...failed, answered: true }
-               : failed;
+            return schema
+               ? { columns: malloyColumns(schema, kind) }
+               : failedReading(error ?? "no schema", kind);
          } catch (error) {
             return { notFinished: redactSecrets(messageOf(error)) };
          }
@@ -209,11 +245,45 @@ export function nativeTypes(
    };
 }
 
-/** The columns of `schema`, as a capture with no native types has them. */
-function malloyColumns(schema: unknown): ObservedColumn[] {
-   const { fields } = defShape(schema, "table") as TableSourceDef;
-   return fields.map(malloyColumn);
+/** The columns of `schema`, with their types and members as a contract's schema holds them. */
+export function malloyColumns(
+   schema: unknown,
+   kind: InputName["kind"],
+): ObservedColumn[] {
+   const { fields } = structuredClone(
+      defShape(schema, kind === "table" ? "table" : "sql_select"),
+   ) as { fields: Field[] };
+   return fields.map(malloysColumn);
 }
+
+function malloysColumn(field: Field): ObservedColumn {
+   takeUnnamedTypes(field);
+   const { rawType, fields, elementTypeDef } = field;
+   return {
+      ...malloyColumn(field as Parameters<typeof malloyColumn>[0]),
+      ...(rawType !== undefined ? { rawType } : {}),
+      ...(fields !== undefined ? { fields } : {}),
+      ...(elementTypeDef !== undefined ? { elementTypeDef } : {}),
+   };
+}
+
+/** `column` as a describe gave it, with what Malloy makes of its type. */
+function describedColumn(
+   column: { name: string; nativeType: string },
+   dialect: string,
+): ObservedColumn {
+   const type = malloysTypeOf(column.nativeType, dialect);
+   return type
+      ? { ...malloysColumn({ ...type, name: column.name } as Field), ...column }
+      : column;
+}
+
+/**
+ * The version of this reader. An observation counts only under the one it was
+ * made by, so a change of the words that a type is read as raises it: every
+ * input is then checked again before its next live read.
+ */
+export const READER_VERSION = 1;
 
 /** An input by what its model asks for: a table's path, or a `.sql()` text. */
 export interface InputName {
@@ -221,67 +291,49 @@ export interface InputName {
    kind: "table" | "sql";
    asked: string;
    /**
-    * Of a table, the columns that somebody needs to know of. Where its catalog
-    * lacks one, which it may hide from the login, Malloy's read is made too.
+    * The columns that somebody needs to know of, as each contract has them.
+    * Where what the database lists does not tell of one, Malloy's read is made
+    * too.
     */
-   columns?: readonly string[];
+   columns?: readonly NeededColumn[];
    /**
-    * Whether this read may start a warehouse: a query, a build or a request
-    * waits for it. A check that only age starts never may.
+    * Whether this read may start a warehouse. The checker says so, by who
+    * waits for it; a check that runs beside a query never may.
     */
    mayWakeCompute?: boolean;
 }
 
-/** What one read, or two, found of an input. */
+/** What one read found of an input. */
 export type Reading =
    | {
         columns: ObservedColumn[];
-        /** Why the other read, the catalog's or Malloy's, gave nothing: the database's own error, for the log. */
-        unread?: string;
+        /** Why the database gave none of its own types, where the login may not have them: its error, for the log. */
+        refused?: string;
         /** Malloy read them, and the catalog says that there is no such table. */
         notInCatalog?: true;
+        /**
+         * A text that Malloy's read would run: only a describe tells of it, of
+         * no column where there is none.
+         */
+        byDescribe?: true;
      }
    /** The database says that it does not exist, as some say of one closed to this login. */
-   | {
-        gone: true;
-        detail?: string;
-        /**
-         * Only its catalog says so. `malloyAnswered`: Malloy's own read failed
-         * by an answer of the database, and not for want of one.
-         */
-        byCatalogOnly?: { malloyAnswered: boolean };
-     }
-   /** Nothing is known of it this time; the next read may tell. */
+   | { gone: true; detail?: string }
+   /**
+    * Not all that it needs was read this time, so it stands as it did, but for
+    * what the catalog alone says: `listed`, null where it lists no such table.
+    */
    | {
         notFinished: string;
-        /** The database did answer, with an error that will not pass by itself. */
-        answered?: true;
-     }
-   /** A `.sql()` text whose database can describe none: never read again. */
-   | { notRechecked: true };
+        listed?: { name: string; nativeType: string }[] | null;
+     };
 
-/** How long after a read that found an input gone it is read again: a table may be mid-swap. */
-const SECOND_READ_MS = 3_000;
-
-/** What each of `inputs` holds now, in their order. Compiles nothing. */
+/**
+ * What each of `inputs` holds now, in their order, by one read. Compiles
+ * nothing. `gone` is not believed yet: a table may be mid-swap, so who asks
+ * reads it again a little later (connection_checks.ts).
+ */
 export async function readInputs(
-   types: InputReader,
-   inputs: readonly InputName[],
-   secondReadMs = SECOND_READ_MS,
-): Promise<Reading[]> {
-   const first = await readOnce(types, inputs);
-   const gone = inputs.flatMap((_, i) => ("gone" in first[i] ? [i] : []));
-   if (gone.length === 0) return first;
-   await new Promise((resolve) => setTimeout(resolve, secondReadMs));
-   const second = await readOnce(
-      types,
-      gone.map((i) => inputs[i]),
-   );
-   gone.forEach((i, n) => (first[i] = second[n]));
-   return first;
-}
-
-async function readOnce(
    types: InputReader,
    inputs: readonly InputName[],
 ): Promise<Reading[]> {
@@ -298,61 +350,49 @@ async function readOnce(
             ? tableReading(tables[upstreamTableKey(tableOf(input))], input)
             : outputReading(
                  await types.output(input.connectionName, input.asked),
+                 input,
               ),
       ),
    );
    const unlisted = readings.flatMap((r, i) => ("unlisted" in r ? [i] : []));
    const schemas = await runBounded(
-      unlisted.map(
-         (i) => () =>
-            types.schema(tableOf(inputs[i]), inputs[i].mayWakeCompute === true),
-      ),
+      unlisted.map((i) => () => types.schema(inputs[i])),
       SCHEMA_READS,
    );
    const out = readings as Reading[];
    unlisted.forEach((i, n) => {
       const read = schemas[n];
-      // A catalog that has no such table has said that it is gone, unless
-      // Malloy reads it all the same.
       const { unlisted: why, detail, listed } = readings[i] as Unlisted;
-      if (listed) {
-         out[i] =
-            "columns" in read
-               ? { columns: withListed(read.columns, listed) }
-               : {
-                    columns: listed,
-                    unread:
-                       "notFinished" in read
-                          ? read.notFinished
-                          : ("detail" in read && read.detail) || "no schema",
-                 };
-      } else if (why === "not_found" && "notFinished" in read) {
+      if ("describedOnly" in read) {
          out[i] = {
-            gone: true,
-            byCatalogOnly: { malloyAnswered: read.answered === true },
+            columns: (listed ?? []).map((c) =>
+               describedColumn(c, read.describedOnly),
+            ),
+            byDescribe: true,
+            ...(detail !== undefined ? { refused: redactSecrets(detail) } : {}),
          };
-      } else if (why === "not_found" && "columns" in read) {
-         out[i] = { ...read, notInCatalog: true };
-      } else if (detail !== undefined && "columns" in read) {
-         out[i] = { ...read, unread: redactSecrets(detail) };
+      } else if ("notFinished" in read && (listed || why === "not_found")) {
+         out[i] = { ...read, listed: listed ?? null };
+      } else if (!("columns" in read)) out[i] = read;
+      else if (listed) out[i] = { columns: withListed(read.columns, listed) };
+      else if (why === "not_found") out[i] = { ...read, notInCatalog: true };
+      else if (detail !== undefined) {
+         out[i] = { ...read, refused: redactSecrets(detail) };
       } else out[i] = read;
    });
    return out;
 }
 
-/**
- * No catalog lists the table or one of its columns, or none that the login may
- * read; reading it again says the same.
- */
+/** What the database lists, if anything, does not tell all that is asked. */
 type Unlisted = {
    unlisted: "not_found" | "ambiguous" | "unparseable" | "refused" | "column";
    detail?: string;
    /** With `column`: those that it does list. */
-   listed?: ObservedColumn[];
+   listed?: { name: string; nativeType: string }[];
 };
 
 /** Each column that Malloy reads or the catalog lists, with the types that they give. */
-const withListed = (
+export const withListed = (
    columns: readonly ObservedColumn[],
    listed: readonly ObservedColumn[],
 ): ObservedColumn[] => [
@@ -370,21 +410,40 @@ const withNative = (
       return nativeType === undefined ? c : { ...c, nativeType };
    });
 
+/**
+ * What a capture learned of a `.sql()` text, as a check would have it: `columns`
+ * as the compile read them, and those that a describe gave.
+ */
+export const textReading = (
+   dialect: string,
+   columns: readonly ObservedColumn[],
+   described: readonly { name: string; nativeType: string }[],
+): Reading =>
+   described.length > 0 && !mayReadTextSchema(dialect, false)
+      ? {
+           columns: described.map((c) => describedColumn(c, dialect)),
+           byDescribe: true,
+        }
+      : { columns: withListed(columns, described) };
+
+const listedReading = (
+   {
+      columns,
+      dialect = "",
+   }: { columns: { name: string; nativeType: string }[]; dialect?: string },
+   { columns: needed = [] }: InputName,
+): Reading | Unlisted =>
+   needed.every((want) => isToldByCatalog(want, columns, dialect))
+      ? { columns }
+      : { unlisted: "column", listed: columns };
+
 /** What one read of a table found. */
 function tableReading(
    read: UpstreamSchemaReading | undefined,
-   { columns: needed = [] }: InputName,
+   input: InputName,
 ): Reading | Unlisted {
    if (!read) return { notFinished: "not read" };
-   if ("columns" in read) {
-      const { columns, dialect = "" } = read;
-      return needed.some(
-         (name) =>
-            !isPseudoColumn(dialect, name) && !columnNamed(columns, name),
-      )
-         ? { unlisted: "column", listed: columns }
-         : { columns };
-   }
+   if ("columns" in read) return listedReading(read, input);
    const { unread } = read;
    if (read.refused) {
       return { unlisted: "refused", detail: read.detail ?? unread };
@@ -402,12 +461,15 @@ function tableReading(
       : { notFinished: redactSecrets(why) };
 }
 
-function outputReading(read: OutputTypes): Reading {
-   if ("columns" in read) return { columns: read.columns };
-   if ("unsupported" in read) return { notRechecked: true };
-   return read.unopened
-      ? { notFinished: redactSecrets(read.failed) }
-      : failedReading(read.failed, "sql");
+function outputReading(read: Described, input: InputName): Reading | Unlisted {
+   if ("columns" in read) return listedReading(read, input);
+   if ("unsupported" in read) return { unlisted: "unparseable" };
+   if (read.unopened) return { notFinished: redactSecrets(read.failed) };
+   const failed = failedReading(read.failed, "sql");
+   // Any other answer may be of the describe alone.
+   return "gone" in failed || isForNow(read.failed)
+      ? failed
+      : { unlisted: "refused", detail: read.failed };
 }
 
 const isForNow = (why: string): boolean =>
@@ -421,3 +483,26 @@ function failedReading(why: string, kind: InputName["kind"]): Reading {
 
 const messageOf = (error: unknown): string =>
    error instanceof Error ? error.message : String(error);
+
+/**
+ * {@link nativeTypes} for a version published before 0.31.0: a table's types
+ * are read as 0.30.x read them. The addresses of its stored tables hold them,
+ * and those do not move.
+ */
+export function typesBefore031(
+   connection: (name: string) => Promise<Connection>,
+   describe: DescribeOutput,
+): InputReader {
+   return {
+      ...nativeTypes(connection, describe),
+      tables: (tables) =>
+         readUpstreamSchemas({
+            tables,
+            connection,
+            refresh: true,
+            // What is read now or nothing, and no plan learns of it.
+            keepLastOnFailure: false,
+            recordReading: false,
+         }),
+   };
+}

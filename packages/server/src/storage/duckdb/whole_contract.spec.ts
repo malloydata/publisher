@@ -1,0 +1,231 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { sha256Hex } from "../../service/address/digest";
+import { openSpecCatalog } from "../../test_helpers/spec_catalog";
+import type { CatalogDriver } from "../catalog_driver";
+import type {
+   NewVersion,
+   ResourceRepository,
+   VersionContractStore,
+   WholeVersionContract,
+} from "../DatabaseInterface";
+import { createDuckDBRepository } from "./DuckDBRepository";
+
+const KEY = ["env-1", "sales", "1.0.0"] as const;
+const WHERE = "environment_id = ? AND package_name = ? AND version_id = ?";
+const AT = new Date("2026-12-25T10:00:00.000Z");
+const FIRST: WholeVersionContract = {
+   text: '{"a":1}',
+   inputsHash: "inputs-1",
+   capturedAt: AT,
+};
+const keptOf = ({ text, inputsHash, capturedAt }: WholeVersionContract) => {
+   const file = `{"schema":${text}}`;
+   return { file, hash: sha256Hex(file), inputsHash, capturedAt, named: false };
+};
+const KEPT = keptOf(FIRST);
+const VERSION: NewVersion = {
+   versionId: "1.0.0",
+   environmentId: "env-1",
+   packageName: "sales",
+   dirName: "1.0.0",
+   contentHash: "content-1",
+   sourceLocation: "/src",
+   manifestPath: null,
+   description: "",
+};
+
+let db: CatalogDriver;
+let close: () => Promise<void>;
+let repo: ResourceRepository & Required<VersionContractStore>;
+
+beforeEach(async () => {
+   const catalog = await openSpecCatalog();
+   ({ db } = catalog);
+   close = () => catalog.close();
+   repo = createDuckDBRepository(db) as typeof repo;
+   await db.run(
+      "INSERT INTO environments (id, name, path, created_at, updated_at) VALUES ('env-1', 'env', '/env', now(), now())",
+   );
+   await repo.createPackage({ environmentId: "env-1", name: "sales" });
+});
+afterEach(() => close());
+
+const publish = (
+   options: Parameters<ResourceRepository["commitPublish"]>[2] = {},
+) => repo.commitPublish(VERSION, () => true, options);
+const whole = () => repo.getWholeVersionContract(...KEY);
+const keep = (contract: WholeVersionContract, contentHash = "content-1") =>
+   repo.keepWholeVersionContract(...KEY, contentHash, contract);
+
+describe("a version's whole contract", () => {
+   it("is written with the version, where 0.30.x reads it too", async () => {
+      await publish({ wholeContract: FIRST });
+      expect(await whole()).toEqual(KEPT);
+      expect(await repo.getVersionContract(...KEY)).toEqual({
+         contentHash: "content-1",
+         contract: FIRST.text,
+         contractLocation: null,
+      });
+   });
+
+   it("is written once and never changed", async () => {
+      await publish();
+      expect(await whole()).toBeNull();
+      expect(await keep(FIRST)).toEqual(KEPT);
+      const second = { text: "{}", inputsHash: "inputs-2", capturedAt: null };
+      expect(await keep(second)).toEqual(KEPT);
+      expect(await whole()).toEqual(KEPT);
+   });
+
+   it("is left as it is by a capture of today's path and by a named location", async () => {
+      await publish({ wholeContract: FIRST });
+      await repo.putCapturedVersionContract(...KEY, {
+         contentHash: "content-1",
+         contract: "{}",
+      });
+      expect(await whole()).toEqual(KEPT);
+      for (const location of ["/roots/c.json", null]) {
+         await repo.setVersionContractLocation(...KEY, location, "content-1");
+         expect(await whole()).toEqual(KEPT);
+         expect((await repo.getVersionContract(...KEY))?.contractLocation).toBe(
+            location,
+         );
+      }
+      const second = { text: "{}", inputsHash: "inputs-2", capturedAt: null };
+      expect(await keep(second)).toEqual(KEPT);
+   });
+
+   it("is not written for a version that is gone or has other content", async () => {
+      expect(await keep(FIRST)).toBeNull();
+      await publish();
+      expect(await keep(FIRST, "content-2")).toBeNull();
+      expect(await repo.getVersionContract(...KEY)).toBeNull();
+   });
+
+   it("goes beside the text that a 0.30.x server or a host's location left", async () => {
+      const old = '{ "b": 2 }';
+      await publish({ capturedContract: { contract: old } });
+      expect(await keep(FIRST)).toEqual(KEPT);
+      expect(await whole()).toEqual(KEPT);
+      // What 0.30.x reads after a server goes back to it.
+      expect((await repo.getVersionContract(...KEY))?.contract).toBe(old);
+   });
+
+   it("leaves the old text's column empty for a version with a location", async () => {
+      await publish({ contractLocation: "/roots/c.json" });
+      expect(await keep(FIRST)).toEqual(KEPT);
+      expect(await repo.getVersionContract(...KEY)).toEqual({
+         contentHash: "content-1",
+         contract: null,
+         contractLocation: "/roots/c.json",
+      });
+   });
+
+   it("leaves what a capture asked for as it was given", async () => {
+      const requests = () => repo.getCaptureRequests(...KEY);
+      await publish({ captureRequests: "[1]" });
+      expect(await requests()).toBe("[1]");
+      expect(await whole()).toBeNull();
+      // Today's writes to the row keep them, and give no whole contract.
+      await repo.setVersionContractLocation(...KEY, "/roots/c", "content-1");
+      await repo.putCapturedVersionContract(...KEY, {
+         contentHash: "content-1",
+         contract: "{}",
+      });
+      expect(await requests()).toBe("[1]");
+      expect(await whole()).toBeNull();
+      await repo.putCaptureRequests(...KEY, "content-2", "[2]");
+      expect(await requests()).toBe("[1]");
+      // A 0.30.x server writes the row, so nothing of them counts.
+      await db.run(
+         `UPDATE version_contracts SET contract = '{"c":3}' WHERE ${WHERE}`,
+         [...KEY],
+      );
+      expect(await requests()).toBeNull();
+      await repo.putCaptureRequests(...KEY, "content-1", "[3]");
+      expect(await requests()).toBe("[3]");
+      // The contract's own stay with it.
+      const kept = await keep({ ...FIRST, requests: "[4]" });
+      expect(kept).toEqual(KEPT);
+      await repo.putCaptureRequests(...KEY, "content-1", "[5]");
+      expect(await requests()).toBe("[4]");
+      expect(await whole()).toEqual(KEPT);
+   });
+
+   it("leaves a file that the host named and that is not whole, until a capture completes it", async () => {
+      await publish({ contractLocation: "/roots/c.json" });
+      await repo.putCaptureRequests(...KEY, "content-1", "[1]");
+      await db.run(
+         `UPDATE version_contracts SET contract_file = 'host', contract_hash = 'h', contract_named = true WHERE ${WHERE}`,
+         [...KEY],
+      );
+      const row = () =>
+         db.get(
+            `SELECT contract_file, contract_hash, contract_named, capture_requests FROM version_contracts WHERE ${WHERE}`,
+            [...KEY],
+         );
+      await repo.putCaptureRequests(...KEY, "content-1", "[2]");
+      expect(await row()).toEqual({
+         contract_file: "host",
+         contract_hash: "h",
+         contract_named: true,
+         capture_requests: "[2]",
+      });
+      expect(await whole()).toBeNull();
+      expect(await keep(FIRST)).toEqual(KEPT);
+
+      // Of before a stay on 0.30.x, nothing of it counts.
+      await db.run(
+         `UPDATE version_contracts SET contract_named = true, inputs_hash = NULL, contract_location = NULL WHERE ${WHERE}`,
+         [...KEY],
+      );
+      await repo.putCaptureRequests(...KEY, "content-1", "[3]");
+      expect(await row()).toMatchObject({
+         contract_file: null,
+         contract_named: null,
+      });
+   });
+
+   it("does not bring back a contract that a 0.30.x server wrote over", async () => {
+      await publish({ wholeContract: FIRST });
+      await db.run(
+         `UPDATE version_contracts SET contract = '{"c":3}' WHERE ${WHERE}`,
+         [...KEY],
+      );
+      await repo.putCaptureRequests(...KEY, "content-1", "[1]");
+      expect(await whole()).toBeNull();
+   });
+
+   it("may be the text a 0.30.x server captured, as it is", async () => {
+      await publish({ capturedContract: { contract: '{ "b": 2 }' } });
+      expect(await whole()).toBeNull();
+      const old = { text: '{ "b": 2 }', inputsHash: "i", capturedAt: null };
+      expect(await keep(old)).toEqual(keptOf(old));
+   });
+
+   it("leaves the location that the host named for the same content", async () => {
+      await publish({ contractLocation: "/roots/c.json" });
+      await keep(FIRST);
+      expect(await whole()).toEqual(KEPT);
+      expect((await repo.getVersionContract(...KEY))?.contractLocation).toBe(
+         "/roots/c.json",
+      );
+   });
+
+   for (const [what, change] of [
+      ["the contract", "contract = 'other'"],
+      ["the content", "content_hash = 'content-2'"],
+      ["the location", "contract_location = '/roots/c.json'"],
+   ]) {
+      it(`does not count once 0.30.x changed ${what}`, async () => {
+         await publish({ wholeContract: FIRST });
+         await db.run(`UPDATE version_contracts SET ${change} WHERE ${WHERE}`, [
+            ...KEY,
+         ]);
+         expect(await whole()).toBeNull();
+      });
+   }
+});

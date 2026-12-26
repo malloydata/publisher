@@ -961,7 +961,8 @@ target, the record says `healed`, and the source serves. No reload: the path is 
 | A contract column is dropped or renamed | `load-type-field-missing`: the handle is refused, its sources and their dependents answer `SOURCE_REFUSED`, and the rest serves |
 | A table or view is dropped | `load-table-missing`: the same, for every source on it |
 | A contract column changes Malloy type | `load-type-field-mismatch`, for declared and inferred contracts alike |
-| A column widens under an inferred contract (`INT` → `BIGINT`, `DECIMAL(10,2)` → `DECIMAL(18,2)`) | the warning `load-type-field-widened`; the input is accepted. A narrowing change, or a change of kind, is a mismatch |
+| A column widens under an inferred contract (`INT` → `BIGINT`, `DECIMAL(10,2)` → `DECIMAL(18,2)`) | the warning `load-type-field-widened`; the input is accepted |
+| A column narrows under an inferred contract | `load-type-field-mismatch` (`BIGINT` → `INT`, `DECIMAL(18,2)` → `DECIMAL(12,2)`), with one exception: a decimal that becomes the database's default one, and that Malloy still reads as the same kind of number (`BIGNUMERIC` → `NUMERIC` on BigQuery; `DECIMAL(20,0)` → `DECIMAL(10,0)` on Databricks; `DECIMAL(38,0)` on Trino, `DECIMAL(18,0)` on SQL Server, `DECIMAL(18,3)` on DuckDB), or a SQL Server `FLOAT` that becomes `REAL`, is accepted with the warning `load-type-field-narrowed`. A change of kind is a mismatch |
 | A column reads, on a new release, as another spelling of the same type (a native-type synonym, another case, or another Malloy reading of one native type) | the warning `load-type-field-remapped`; the input is accepted ([below](#a-contract-captured-by-another-release)) |
 | A column outside the contract changes | nothing |
 | A column is added to a table or query an inferred contract reads | the information finding `load-input-columns-added`, naming each column in `detail.columnsAdded`. Nothing is refused: the version's contract, fixed at publish, does not hold the column. Publish a new version to serve it. Never for a declared contract (`virtual('h')::T` or `table('t')::T`), whose type names its columns on purpose |
@@ -1025,7 +1026,8 @@ this release's reading on every check, so a later real change from the contract 
 Republish the version to capture its contract on the current release and clear the warning.
 
 A real change still refuses: a column gone, another Malloy type family (a `number` that reads as
-a `string`, a `timestamp` as a `date`), a narrowing, or a native type that is not a synonym on
+a `string`, a `timestamp` as a `date`), a narrowing other than those that only warn
+(`load-type-field-narrowed`), or a native type that is not a synonym on
 the dialect, or a reading in another type with no native type read on one side to show the table
 did not change (a member's included). A widening across a synonym (`int4` to `int8`) is still `load-type-field-widened`.
 
@@ -1422,8 +1424,9 @@ code upper-cased.
 | Code | Severity | When | Refuses |
 | --- | --- | --- | --- |
 | `load-type-field-missing` | error | a contract field is absent from the bound table | the sources on the handle, with dependents |
-| `load-type-field-mismatch` | error | a contract field is present with another Malloy type, or, for an inferred contract, a narrower native type or another kind; another kind or a zoned-timestamp reading over one native type is `load-type-field-remapped` | the same |
+| `load-type-field-mismatch` | error | a contract field is present with another Malloy type, or, for an inferred contract, another kind or a narrower native type that `load-type-field-narrowed` does not name; another kind or a zoned-timestamp reading over one native type is `load-type-field-remapped` | the same |
 | `load-type-field-widened` | warn | under an inferred contract, a column widened (`INT` → `BIGINT`, `DECIMAL(10,2)` → `DECIMAL(18,2)`) | nothing |
+| `load-type-field-narrowed` | warn | under an inferred contract, a decimal column became the database's default decimal, which holds less and which Malloy still reads as the same kind of number, or a SQL Server `FLOAT` became `REAL`; since 0.31.0, before which it was `load-type-field-widened` | nothing |
 | `load-type-field-remapped` | warn | under an inferred contract, a column reads, on this release, as another spelling of the same type than the release that captured the contract read (a native-type synonym on its dialect, another case, another number kind or zoned-timestamp reading over one native type, `sql native` on one side and a type of its own on the other over the same native type, in either direction, a record's or an array's members likewise); cause `contract`, `detail.capturedBy` the capturing release when recorded ([§6](#a-contract-captured-by-another-release)) | nothing |
 | `load-type-field-precision` | warn | a declared `number` over a bigint, or over a decimal beyond 2^53; values beyond 2^53 are rounded. Never on an inferred contract | nothing |
 | `load-table-missing` | error | the bound table does not exist: the database's own error for that one table (DuckDB's `Table with name … does not exist`, Postgres's `relation "…" does not exist` or db-postgres's empty schema read, BigQuery's `Not found: Table`, MySQL's `doesn't exist`, SQL Server's `Invalid object name`, Databricks's `TABLE_OR_VIEW_NOT_FOUND`, Trino's `Table '…' does not exist`, a local file not found), still missing on a second read a few seconds later (0.25.1) | the sources on the handle, with dependents |

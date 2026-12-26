@@ -157,11 +157,14 @@ hash function, and is listed under [exceptions](#deliberate-exceptions).
 | Stored identity, `storedIdentity/1`                                                                              | `canonicalJson`                                    |
 | Connection identity, `connectionIdentity/1` (`address/connection_identity.ts`)                                   | `digest`, over primitive 3's fields and the login  |
 | Input key, `inputKey/1` (`address/input_key.ts`)                                                                 | `digest`                                           |
+| Contract row guard, `publisher-contract-row/1` (`address/contract_row_guard.ts`)                                 | `digest`                                           |
+| A whole contract's `contract_hash` (`storage/duckdb/VersionContractRepository.ts`)                               | `sha256Hex(text)`                                  |
 | `sourceContentSha` (`package_revision.ts`)                                                                       | `sha256Stream`, own framing                        |
 | The skill catalog's per-file digests, the bundled skills' digests                                                | `sha256Hex(bytes)` with `sha256:`                  |
 | Skill set `digest`, workflow `definitionSha`, the manifest declaration sha (`canonicalSha`)                      | `sha256Hex(canonicalJson(...))`, no scheme tag     |
 | `contractDigest` (`address/contract_digest.ts`)                                                                  | `short(sha256Hex(canonicalJson(...)), 32)`         |
 | A saved compiled model's key, `publisher-compiled-model/1` (`address/compiled_model_key.ts`)                     | `digest`                                           |
+| What the release adds to those keys, `publisher-compiler-output/1` and `publisher-version-output/1` (`address/compiler_output.ts`)                | `digest`                                           |
 | A version's inputs hash, `publisher-compile-inputs/1`, and key, `publisher-compiled-version/1` (the same module) | `digest`, the key over primitive 2                 |
 | `publisher-served-revision/1` (the same module); nothing sends it yet                                            | `digest`                                           |
 | LoadFinding `id` (`inputs/binding_check.ts`)                                                                     | `short(sha256Hex(canonicalJson(...)), 16)`         |

@@ -5042,4 +5042,33 @@ ${Object.entries(OWN)
          ).toEqual(REFUSED.map((name) => `credible.${name}`));
       });
    }
+
+   it("tells its reader who can repair it, where the refusal says so", async () => {
+      const { binder, planned } = await load("fixed_by", {
+         "b.malloy": STORED,
+         "m.malloy": `##! experimental { parameters }\nimport "b.malloy"\n${extracts}`,
+      });
+      const address = planned.find((p) => p.refusal)!.address;
+      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
+      const findingOf = async () =>
+         errorDetailFields(
+            await failureOf(
+               bound.runSQL(`SELECT id FROM credible.extracts.${address}`),
+            ),
+         )?.finding;
+      expect(await findingOf()).not.toHaveProperty("fixedBy");
+
+      const refusal = {
+         code: EXTRACT_UPSTREAM_REFUSED,
+         message: "m",
+         detail: "for the author",
+         fixedBy: "author" as const,
+      };
+      binder.setUpstreamRefusals(() => refusal);
+      expect(await findingOf()).toMatchObject({
+         code: EXTRACT_UPSTREAM_REFUSED,
+         fixedBy: "author",
+      });
+      expect(await findingOf()).not.toHaveProperty("detail");
+   });
 });

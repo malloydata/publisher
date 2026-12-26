@@ -1507,7 +1507,6 @@
     "src/test_helpers/conformance/plan_diff.spec.ts": 6986,
     "src/test_helpers/conformance/plan_diff_twins.spec.ts": 2,
     "src/test_helpers/conformance/plan_snapshot.spec.ts": 1200,
-    "src/test_helpers/contract_row_guard.spec.ts": 1,
     "src/test_helpers/expect_refused.spec.ts": 1,
     "src/test_helpers/expect_warning.spec.ts": 2,
     "src/test_helpers/log_lines.spec.ts": 1,

@@ -8,24 +8,32 @@ import {
    Runtime,
    type TableSourceDef,
 } from "@malloydata/malloy";
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
+import * as fs from "fs";
+import * as path from "path";
+import { canonicalJson } from "../address/digest";
 import { describeOutputTypes } from "../extracts/describe_extract";
-import { upstreamTableKey } from "../materialization/domain/upstream_schemas";
+import {
+   type UpstreamSchemaReadings,
+   type UpstreamTable,
+   upstreamTableKey,
+} from "../materialization/domain/upstream_schemas";
 import { readUpstreamSchemas } from "../materialization/run/upstream_schema_read";
-import { Capture, type NativeTypeReader } from "./capture";
+import { Capture, contractText, type NativeTypeReader } from "./capture";
 import {
    CONTRACT_FORMAT_VERSION,
    decodeContract,
    type VersionContract,
 } from "./contract";
 import { heldByContract } from "./contract_config";
+import { ContractSchemas } from "./contract_schemas";
 import { SchemaSource } from "./schema_source";
 
 let connection: DuckDBConnection;
 beforeAll(async () => {
    connection = new DuckDBConnection("duckdb", ":memory:");
    await connection.runSQL(
-      "CREATE TABLE t (id INT, amount DECIMAL(12,2), tags VARCHAR[], secret VARCHAR)",
+      "CREATE OR REPLACE TABLE t (id INT, amount DECIMAL(12,2), tags VARCHAR[], secret VARCHAR)",
    );
 });
 afterAll(() => connection.close());
@@ -48,17 +56,27 @@ const modelOver = (source: SchemaSource, malloy: string) =>
    }).loadModel(malloy);
 
 /** One capture of `malloy`, a compile that fails included. */
-async function capture(malloy: string, on: Connection = connection) {
-   const captured = new Capture(async () => on);
+async function capture(
+   malloy: string,
+   on: Connection = connection,
+   file?: VersionContract,
+) {
+   const captured = new Capture(async () => on, file);
    let failed: unknown;
    const model = await modelOver(captured.source, malloy)
       .getModel()
       .catch((error) => void (failed = error));
-   const finish = (types: Partial<NativeTypeReader> = {}) =>
-      captured.finish(model ? [model._modelDef] : [], {
-         ...typesOf(on),
-         ...types,
-      });
+   const finish = (
+      types: Partial<NativeTypeReader> = {},
+      planTables?: UpstreamTable[],
+      needsTypes = true,
+   ) =>
+      captured.finish(
+         model ? [model._modelDef] : [],
+         { ...typesOf(on), ...types },
+         planTables,
+         needsTypes,
+      );
    return { captured, model, failed, finish };
 }
 
@@ -276,7 +294,12 @@ describe("a capture that is not whole", () => {
       const { inputs, missing } = await gone.finish();
       expect(inputs).toEqual([]);
       expect(missing).toMatchObject([
-         { kind: "table", asked: "gone", reason: "table_unreadable" },
+         {
+            kind: "table",
+            asked: "gone",
+            lacks: "schema",
+            reason: "table_unreadable",
+         },
       ]);
       const bad = await capture('source: g is duckdb.sql("SELECT nope")');
       expect((await bad.finish()).missing).toMatchObject([
@@ -372,7 +395,40 @@ describe("a capture that is not whole", () => {
       expect(
          (await text.finish({ output: async () => ({ columns: id }) })).missing,
       ).toMatchObject([
-         { reason: "sql_refused", detail: expect.stringContaining('"two"') },
+         { reason: "sql_refused", unnamed: [{ position: 2, readAs: "two" }] },
+      ]);
+   });
+
+   it("tells two columns of one name apart as the model does", async () => {
+      const sql = "SELECT a.*, b.* FROM t a JOIN t b USING (id)";
+      const { finish } = await capture(`source: q is duckdb.sql("${sql}")`);
+      const { inputs, missing } = await finish();
+      expect(missing).toEqual([]);
+      const names = inputs[0].columns.map((c) => c.name);
+      expect(names).toContain("id_1");
+      expect(inputs[0].columns.every((c) => c.nativeType)).toBe(true);
+      const read = await describeOutputTypes(connection, sql);
+      expect("columns" in read && read.columns.map((c) => c.name)).toEqual(
+         names,
+      );
+   });
+
+   it("needs a name for each output column of a new version, and of no older one", async () => {
+      const q = 'source: q is duckdb.sql("SELECT 1 AS id")';
+      const output = async () => ({
+         columns: [{ name: "id", nativeType: "INTEGER" }],
+         unnamed: [2, 3],
+      });
+      const types = { tables: async () => ({}), output };
+      const older = await (await capture(q)).finish(types, [], false);
+      expect(older.missing).toEqual([]);
+      expect(older.inputs[0].columns.map((c) => c.name)).toEqual(["id"]);
+      const newer = await (await capture(q)).finish(types);
+      expect(newer.missing).toMatchObject([
+         {
+            reason: "sql_refused",
+            unnamed: [{ position: 2 }, { position: 3 }],
+         },
       ]);
    });
 
@@ -465,6 +521,351 @@ describe("a capture that is not whole", () => {
  * The proof of the watched columns: dropping a column that is not watched
  * changes the answer of no query. Run again at each Malloy update.
  */
+describe("a contract's text", () => {
+   const release = { publisher: "0.31.0" };
+
+   it("reads back as what was captured, and is the same for equal tables", async () => {
+      const text = async () => {
+         const result = await (await capture(SOURCE)).finish();
+         return { result, text: contractText(result, release) };
+      };
+      const first = await text();
+      expect(decodeContract(JSON.parse(first.text))).toEqual({
+         formatVersion: CONTRACT_FORMAT_VERSION,
+         capturedAt: "",
+         capturedBy: release,
+         inputs: first.result.inputs,
+         upstreamSchemas: first.result.nativeTypes,
+      });
+      expect((await text()).text).toBe(first.text);
+   });
+});
+
+describe("a credential in a SQL text", () => {
+   for (const [what, sql] of [
+      [
+         "a signed link",
+         "SELECT 'https://h.example/a?X-Amz-Signature=0123' AS a",
+      ],
+      ["a password", "SELECT 'postgres://u:hunter2@h.example/d' AS a"],
+   ]) {
+      it(`names ${what}, for which a new publish is refused`, async () => {
+         const { model, finish } = await capture(
+            `source: q is duckdb.sql("${sql}")`,
+         );
+         expect(model).toBeDefined();
+         const { inputs, missing, withCredential } = await finish();
+         expect([inputs.length, missing]).toEqual([1, []]);
+         expect(withCredential).toMatchObject([
+            { kind: "sql", reason: "sql_refused" },
+         ]);
+         expect(withCredential[0].detail).toContain(
+            "copy the file into the package or into storage of your own",
+         );
+         expect(withCredential[0].detail).not.toMatch(/example|hunter2|0123/);
+      });
+   }
+});
+
+describe("a capture over the contract file of a 0.30.x server", () => {
+   const BOTH = `${SOURCE}source: q is duckdb.sql("SELECT 1 AS one")`;
+   const planTable = { connectionName: "duckdb", table: "t" };
+   const fileOf = async (malloy: string) => {
+      const { inputs, nativeTypes } = await (await capture(malloy)).finish();
+      return { ...contractOf(inputs), upstreamSchemas: nativeTypes };
+   };
+   const noReads = () =>
+      withSchemas({
+         fetchSchemaForTables: async () => {
+            throw new Error("read a table");
+         },
+         fetchSchemaForSQLStruct: async () => {
+            throw new Error("read a SQL output");
+         },
+      });
+   const noTypes: NativeTypeReader = {
+      tables: async () => {
+         throw new Error("read types");
+      },
+      output: async () => {
+         throw new Error("read types");
+      },
+   };
+
+   it("reads nothing when the file holds all of it", async () => {
+      const file = await fileOf(BOTH);
+      const { model, finish } = await capture(BOTH, noReads(), file);
+      expect(model).toBeDefined();
+      const result = await finish(noTypes, [planTable]);
+      expect(result).toEqual({
+         inputs: file.inputs,
+         nativeTypes: file.upstreamSchemas,
+         readings: file.upstreamSchemas,
+         missing: [],
+         withCredential: [],
+         readNow: [],
+         fileHeldAll: true,
+      });
+   });
+
+   it("reads only what the file lacks, and leaves its inputs as they are", async () => {
+      const file = await fileOf(SOURCE);
+      const { on, reads } = withTables(() => {});
+      const { finish } = await capture(BOTH, on, file);
+      const { inputs, missing, fileHeldAll } = await finish();
+      expect(reads()).toBe(0);
+      expect(missing).toEqual([]);
+      expect(fileHeldAll).toBe(false);
+      expect(inputs.map((i) => i.kind)).toEqual(["sql", "table"]);
+      expect(inputs[1]).toEqual(file.inputs[0]);
+   });
+
+   it("reads the types that only a stored table's address covers", async () => {
+      const { upstreamSchemas, ...file } = await fileOf(SOURCE);
+      const over = async (types: Partial<NativeTypeReader> = {}) =>
+         (await capture(SOURCE, noReads(), file)).finish(types, [planTable]);
+      const { inputs, nativeTypes, missing, fileHeldAll } = await over();
+      expect(inputs).toEqual(file.inputs);
+      expect(nativeTypes).toEqual(upstreamSchemas);
+      expect(missing).toEqual([]);
+      expect(fileHeldAll).toBe(false);
+      expect((await over({ tables: async () => ({}) })).missing).toEqual([
+         {
+            connectionName: "duckdb",
+            kind: "table",
+            asked: "t",
+            lacks: "types",
+            reason: "not_finished",
+         },
+      ]);
+   });
+});
+
+describe("a capture of a version published before 0.31.0", () => {
+   const planTable = { connectionName: "duckdb", table: "t" };
+   const key = upstreamTableKey(planTable);
+   const over = async (
+      planTables: UpstreamTable[],
+      types?: Partial<NativeTypeReader>,
+   ) => (await capture(SOURCE)).finish(types, planTables, false);
+   const failing = {
+      tables: async () => ({
+         [key]: {
+            unread: "catalog_query_failed" as const,
+            detail: "permission denied",
+         },
+      }),
+   };
+
+   it("is whole when only types that nothing stored asks for cannot be read", async () => {
+      const { missing, inputs, nativeTypes, readings } = await over(
+         [],
+         failing,
+      );
+      expect(missing).toEqual([]);
+      expect(inputs[0].columns.length).toBeGreaterThan(0);
+      for (const column of inputs[0].columns) {
+         expect(column).not.toHaveProperty("nativeType");
+      }
+      expect(nativeTypes).toEqual({});
+      // A check may still say it.
+      expect(readings[key]).toMatchObject({ detail: "permission denied" });
+   });
+
+   it("lacks the types, and no schema, when something stored asks for them", async () => {
+      expect((await over([planTable], failing)).missing).toMatchObject([
+         { asked: "t", lacks: "types", detail: "permission denied" },
+      ]);
+   });
+
+   it("keeps the readings that its plan asks for, and no other", async () => {
+      const without = await over([]);
+      expect(without.nativeTypes).toEqual({});
+      expect(without.inputs[0].columns[0]).toHaveProperty("nativeType");
+      expect(Object.keys((await over([planTable])).nativeTypes)).toEqual([key]);
+   });
+});
+
+describe("a capture over a contract that 0.30.0 wrote", () => {
+   const file = decodeContract(
+      JSON.parse(
+         fs.readFileSync(
+            path.join(
+               __dirname,
+               "testdata/release_skew/listed/contract.v0.30.0.json",
+            ),
+            "utf8",
+         ),
+      ),
+   );
+   const [LISTED, WILDCARD, GONE] = ["lk.main.plain", "p.d.events_*", "seen"];
+   const table = (name: string) => ({
+      connectionName: name === WILDCARD ? "bq" : "db",
+      table: name,
+   });
+   const inOrder = (inputs: VersionContract["inputs"]) =>
+      inputs.map((i) => canonicalJson(i)).sort();
+   const READ = {
+      [upstreamTableKey(table(LISTED))]: {
+         columns: [{ name: "id", nativeType: "INTEGER" }],
+         dialect: "duckdb",
+      },
+      [upstreamTableKey(table(WILDCARD))]: { unread: "unparseable" as const },
+      [upstreamTableKey(table(GONE))]: { unread: "not_found" as const },
+   };
+   const none = async (): Promise<never> => {
+      throw new Error("asked a database");
+   };
+   const finish = (readings: UpstreamSchemaReadings) =>
+      new Capture(none, file).finish(
+         [],
+         { tables: async () => readings, output: none },
+         [LISTED, WILDCARD, GONE].map(table),
+      );
+   const release = { publisher: "0.31.0" };
+
+   it("adds the readings that its plan asks for, and ends when a table is gone", async () => {
+      expect(file.upstreamSchemas).toBeUndefined();
+      const result = await finish(READ);
+      expect(result.missing).toEqual([]);
+      const text = JSON.parse(contractText(result, release, { over: file }));
+      // The table that no plan asks for ("plain") is not in it, and what
+      // reads the inputs still knows which release captured them.
+      expect({ ...text, inputs: inOrder(text.inputs) }).toEqual({
+         ...file,
+         inputs: inOrder(file.inputs),
+         upstreamSchemas: READ,
+      });
+      expect(text.capturedBy.publisher).toBe("0.30.0");
+   });
+
+   it("is not whole while a table's types cannot be read, and names only that one", async () => {
+      for (const refused of [{}, { refused: true as const }]) {
+         const result = await finish({
+            ...READ,
+            [upstreamTableKey(table(GONE))]: {
+               unread: "catalog_query_failed",
+               ...refused,
+            },
+         });
+         expect(result.missing.map((m) => m.asked)).toEqual([GONE]);
+         expect(inOrder(result.inputs)).toEqual(inOrder(file.inputs));
+      }
+   });
+});
+
+describe("a table that a version asks for by several paths", () => {
+   // A connection with a storage destination reads each of these there.
+   const PATHS = ["t", "main.t", "memory.main.t"];
+   const READ_AT = "lake.main.t";
+   const moved = () =>
+      withTables((s) => {
+         s.tablePath = READ_AT;
+      });
+   const sources = (paths: string[]) =>
+      paths.map((p, i) => `source: s${i} is duckdb.table('${p}')`).join("\n");
+   const types: Partial<NativeTypeReader> = {
+      tables: async () => ({
+         [upstreamTableKey({ connectionName: "duckdb", table: READ_AT })]: {
+            columns: [
+               { name: "id", nativeType: "INTEGER" },
+               { name: "amount", nativeType: "DECIMAL(12,2)" },
+               { name: "tags", nativeType: "VARCHAR[]" },
+               { name: "secret", nativeType: "VARCHAR" },
+            ],
+         },
+      }),
+   };
+   beforeAll(() => connection.runSQL("ATTACH ':memory:' AS lake"));
+
+   const answers = (inputs: VersionContract["inputs"]) => {
+      const schemas = new ContractSchemas(contractOf(inputs));
+      return [...PATHS, READ_AT].map((path) => {
+         const answer = schemas.answerTable("duckdb", "duckdb", path, READ_AT);
+         return answer && "schema" in answer ? answer.schema.name : answer;
+      });
+   };
+
+   it("is one input, whose schema answers each of the paths", async () => {
+      const of = async (paths: string[]) => {
+         const { model, finish } = await capture(sources(paths), moved().on);
+         expect(model).toBeDefined();
+         return finish(types);
+      };
+      const first = await of(PATHS);
+      expect(first.missing).toEqual([]);
+      expect(first.inputs.map((i) => i.handle)).toEqual([READ_AT]);
+      expect(answers(first.inputs)).toEqual([
+         ...PATHS.map((path) => `duckdb:${path}`),
+         `duckdb:${READ_AT}`,
+      ]);
+      // The same bytes, in whatever order the paths are asked for.
+      expect(await of([...PATHS].reverse())).toEqual(first);
+   });
+
+   it("answers no path that the version did not ask for", async () => {
+      const { finish } = await capture(sources(["t", "main.t"]), moved().on);
+      const { inputs } = await finish(types);
+      expect(answers(inputs)[2]).toMatchObject({ refused: expect.any(String) });
+   });
+
+   it("adds a path to the input that a 0.30.x file holds, and nothing else", async () => {
+      const file = contractOf(
+         (await (await capture(sources(["t"]), moved().on)).finish(types))
+            .inputs,
+      );
+      const later = withTables((s) => {
+         s.tablePath = READ_AT;
+         s.fields = [{ type: "string", name: "id" }];
+      });
+      const { finish } = await capture(sources(["main.t"]), later.on, file);
+      const { inputs, missing } = await finish({ tables: async () => ({}) });
+      expect(missing).toEqual([]);
+      expect(inputs).toHaveLength(1);
+      expect(inputs[0].columns).toEqual(file.inputs[0].columns);
+      expect((inputs[0].schema as TableSourceDef).fields).toEqual(
+         (file.inputs[0].schema as TableSourceDef).fields,
+      );
+      expect(answers(inputs).slice(0, 2)).toEqual([
+         "duckdb:t",
+         "duckdb:main.t",
+      ]);
+   });
+});
+
+describe("a column that only a new path's source reads", () => {
+   it("is watched too, beside those of the 0.30.x file", async () => {
+      const at = withTables((s) => {
+         s.tablePath = "lake.main.t";
+      }).on;
+      const types = (names: string[]): Partial<NativeTypeReader> => ({
+         tables: async () => ({
+            [upstreamTableKey({
+               connectionName: "duckdb",
+               table: "lake.main.t",
+            })]: {
+               columns: names.map((name) => ({ name, nativeType: "INTEGER" })),
+            },
+         }),
+      });
+      const first = "source: a is duckdb.table('t') extend { accept: id }\n";
+      const second =
+         "source: b is duckdb.table('main.t') extend { accept: amount }";
+      const { inputs: held } = await (
+         await capture(first, at)
+      ).finish(types(["id"]));
+      const over = async (names: string[]) =>
+         (await capture(first + second, at, contractOf(held))).finish(
+            types(names),
+         );
+      const { inputs, missing } = await over(["id", "amount"]);
+      expect(missing).toEqual([]);
+      expect(inputs).toHaveLength(1);
+      expect(inputs[0].columns[0]).toEqual(held[0].columns[0]);
+      expect(inputs[0].columns.map((c) => c.name)).toEqual(["id", "amount"]);
+   });
+});
+
 describe("dropping an unwatched column", () => {
    const MODEL = `##! experimental { sql_functions composite_sources }
       source: slim is duckdb.table('w') extend {
@@ -545,4 +946,28 @@ describe("dropping an unwatched column", () => {
          await db.close();
       }
    });
+});
+
+it("reads a table and a text again that its connection remembers", async () => {
+   await connection.runSQL("CREATE TABLE changing (id INT)");
+   const over = `source: s is duckdb.table('changing')
+source: q is duckdb.sql("SELECT * FROM changing")`;
+   const columns = async () => {
+      const { inputs } = await (await capture(over)).finish();
+      return inputs.map((input) => input.columns.map(({ name }) => name));
+   };
+   expect(await columns()).toEqual([["id"], ["id"]]);
+   await connection.runSQL("ALTER TABLE changing RENAME id TO other");
+   const clock = spyOn(Date, "now").mockReturnValue(Date.now() - 60_000);
+   try {
+      expect(await columns()).toEqual([["other"], ["other"]]);
+      await connection.runSQL("DROP TABLE changing");
+      const { missing } = await (await capture(over)).finish();
+      expect(missing.map(({ reason }) => reason).sort()).toEqual([
+         "sql_refused",
+         "table_unreadable",
+      ]);
+   } finally {
+      clock.mockRestore();
+   }
 });

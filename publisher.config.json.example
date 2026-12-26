@@ -70,6 +70,7 @@
     "workers": 1,
     "jobTimeoutMs": null,
     "timeoutMs": null,
+    "rebuildCompiledModels": false,
     "schemaCacheBytes": 16777216
   },
   "sessions": {

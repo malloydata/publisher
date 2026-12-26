@@ -63,6 +63,24 @@ describe("textAddressesOf", () => {
       expect(out[ID]).toMatch(/^[0-9a-f]{64}$/);
    });
 
+   it("tells a definition's missing text before a connection that did not resolve, and that before the rest", () => {
+      const nowhere = { ...INPUTS, identities: {} };
+      const reasonOf = (addressReads: typeof READS, inputs = nowhere) =>
+         textAddressesOf({ tables: TABLES, addressReads }, inputs)[ID];
+      const noTexts = {
+         ...nowhere,
+         port: { ...INPUTS.port, texts: new Map() },
+      };
+      expect(reasonOf(READS, noTexts)).toEqual({
+         untextable: "its declaration's text was not read",
+      });
+      for (const reads of [READS, {}]) {
+         expect(reasonOf(reads)).toEqual({
+            untextable: "connection duckdb did not resolve",
+         });
+      }
+   });
+
    it("gives no address to a table whose .sql() read's output was not recorded", () => {
       const reads: Record<string, AddressReads> = {
          [ID]: {

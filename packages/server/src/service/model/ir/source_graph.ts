@@ -711,6 +711,21 @@ function chainReaches(
    return false;
 }
 
+/** The source `entry` of a model is, or that it runs over as a query. */
+export function sourceRunOver(
+   entry: object,
+   modelDef: ModelDef,
+): SourceDef | undefined {
+   const { type, structRef } = entry as { type?: string; structRef?: unknown };
+   const run =
+      type !== "query"
+         ? entry
+         : typeof structRef === "string"
+           ? modelDef.contents[structRef]
+           : structRef;
+   return run && isSourceDef(run as SourceDef) ? (run as SourceDef) : undefined;
+}
+
 /**
  * `roots` and every source their walks reach: the declaration each names
  * ({@link resolveDeclaredSource}) and the source each extends

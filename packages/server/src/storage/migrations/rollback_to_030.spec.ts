@@ -10,7 +10,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { contractRowGuard } from "../../test_helpers/contract_row_guard";
+import { contractRowGuard } from "../../service/address/contract_row_guard";
 import { openSpecDriver } from "../../test_helpers/spec_catalog";
 import type { CatalogDriver } from "../catalog_driver";
 import { createDuckDBRepository } from "../duckdb/DuckDBRepository";

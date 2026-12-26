@@ -757,6 +757,7 @@ describe("an extract that reads a table directly", () => {
             message,
             detail:
                'no database gives the column types of "t" on connection wh, so a change of one would go unseen. Read the table by its full name, with its schema, through a connection to the database itself, or read a table that the database lists, and publish again',
+            fixedBy: "author",
             why: "an extract is built only from columns whose types a database gives",
             fix: [],
          });

@@ -7,8 +7,8 @@ once can be read where it would be compiled again.
 
 What this directory does not do:
 
-- Make the key. [`service/address/compiled_model_key.ts`](../../address/compiled_model_key.ts)
-  does. The store checks only that a file was saved for the key asked for.
+- Decide what a key is made of: [`service/address/compiled_model_key.ts`](../../address/compiled_model_key.ts)
+  does, and `model_keys.ts` only gathers it. The store checks only that a file was saved for the key asked for.
 - Compile, or decide which saves are in use or when one is deleted.
 - Keep anything that must last. Any file may be deleted at any time.
 
@@ -16,7 +16,7 @@ Nothing serves from it yet.
 
 ## Interface
 
-**Public files:** none
+**Public files:** `version_capture.ts` and `whole_saves.ts`.
 
 - [`save_store.ts`](./save_store.ts): `SaveStore(directory)`:
    - `put(key, value)` flushes the file, then renames it into place. It throws
@@ -25,24 +25,147 @@ Nothing serves from it yet.
    - `get(key)` answers the value, or that the save is `missing`, `damaged` (it is
      to be made again) or `unreadable` (the read failed, and the file may be
      sound). The last two carry the error.
+   - `has(key)` says whether there is a save this release can use, from the file's
+     first line and its size. It throws when it cannot look.
    - `list()` answers each save's size by key, and reads no save.
    - `delete(key)`, and `deleteUnfinished()` for what a killed `put` left.
+- [`model_keys.ts`](./model_keys.ts): `ModelKeys(given)`, the keys of one version's
+  models before any compiles: `ofFile(path)`. A notebook's cells and a report's tiles are in their
+  file's one save. It parses the texts for their imports and
+  tables. It throws `InputsNotWholeError`, with all of them, when a text names
+  tables of which `given.inputs` says nothing.
+- [`given_schemas.ts`](./given_schemas.ts): `GivenSchemas(inputs, connections)`,
+  the schemas a version's compiles are given and, as `inputs`, the same list for
+  its keys. `over(compile)` compiles over them. When the compile asks for a schema
+  the list lacks it throws `InputsNotWholeError`, and for one that could not be
+  read, `InputsRefusedError`. Nothing is saved then, not even the failure.
+  It gives the dialect of a connection only where the file's key holds it: the key
+  holds that of each connection its text, or a file it imports, names.
+- [`saved_model.ts`](./saved_model.ts): what a save holds. `savedModelOf` checks a
+  compiled model and works out its facts, and `savedFailureOf` says why a text does
+  not compile. An error that is not the text's is thrown, and never saved.
+- [`make_saves.ts`](./make_saves.ts): `makeSaves(job)`, the one job that compiles model
+  files. It answers `made`, for each file the key and what came of it; or `missing`,
+  what has to be read first. A file with no save is `refused`, with the inputs it
+  reads that could not be read, or `unsaved`, with any other reason that is not known
+  to be the text's fault. A job with a `trial`, edited texts, saves nothing and
+  answers what would be saved. [`package_files.ts`](./package_files.ts) reads
+  the package's files for it.
+- [`whole_saves.ts`](./whole_saves.ts): `makeWholeSaves(job, read)` reads
+  what is `missing` and makes the saves again until nothing is. An input that
+  cannot be read, or that takes more than `MOST_READS` rounds to reach, leaves the
+  files that read it `refused`. It runs on the load worker
+  (`PackageLoadPool.makeSaves({ packagePath, job, read })`), as `runSavesJob`, which
+  checks the shape of what it is sent; `savesAnswerOf` checks the answer's. `read`
+  runs on the main thread. As for a load, the worker waits for it and does nothing
+  else, and the time counts in `packageLoad.jobTimeoutMs`: a `read` needs an end of
+  its own. Give each connection's `dialect` with the job where it is known, which
+  saves a round.
 
-`put` and `get` encode and decode synchronously, which takes tens of
-milliseconds for a large model: call them on a worker.
+   **Extracts.** Hand the job what the extract binder found, as `extracts`: `bound`,
+   the files its scan read (`boundFiles`), and `rewrites`, the texts it writes
+   (`rerootedTexts`). A file that declares an extract then reads its target, never
+   the live query, and one that declares an extract the scan did not bind fails. For
+   that target `read` answers the predicted columns, not those of a table built
+   before, with the target's name as declared for its `tablePath`. Then the save is
+   the same in every package, and holds no address. The table the extract copies is
+   no input of these files: whoever predicts reads it.
+
+   **Stored tables.** Give the job `storedTables`, and each table input its `types`,
+   and the version's file also holds the plan of its stored tables
+   ([`plan/stored_tables.ts`](../../materialization/plan/stored_tables.ts)). From it
+   a table's address follows with no compile, by `storedAddressOfFacts` and the
+   connection's identity as it is then. The plan is in no save that versions share,
+   for it depends on every file of the package. A version whose tables could not be
+   planned holds `failed`, though its models are saved.
+   The answer's `askedTables` names each table whose types the plan asks for, and
+   which of them have none (`untyped`): only what reads one of those is refused. A
+   version published before 0.31.0 keeps its addresses, so its job says
+   `keepsUntyped`: it asks for what 0.30 asked for, and an address holds no more.
+
+   **The key of a version.** `compileInputsHash` holds the inputs and the texts
+   written for extracts, since the columns an extract's query gives are in no input,
+   and all that the plan of the stored tables was made from.
+   Writing those texts compiles, so a start never does it: it reads the hash from
+   the version's row. Whoever writes the row takes the hash from `writeVersionFile`.
+   Where a row has none, and it is worked out from what was kept when the version was
+   published, that must hold the digests of the written texts (`rewritten`) too.
+
+- [`version_capture.ts`](./version_capture.ts): `captureVersion`, the one compile
+  of a version that may read its databases. The load worker makes the saves, a
+  `Capture` of `service/inputs/` answers it, and the result is the contract's text or
+  what is in its way. Its first job names the tables whose types the plan of the
+  stored tables asks for, and a second one plans them over those types.
+  Reading may take half of the job's time. A new publish that is
+  not whole is refused, and then nothing of it is to be written. `savesOver` is the
+  same with no contract, for edited texts. Nothing calls it yet. It is here, as
+  `service/inputs/` may not import this directory.
+
+- [`version_file.ts`](./version_file.ts): `VersionFiles(directory)`, one file for each
+  version: `put(key, version)`, and `get(key)`, which also says whose saves are
+  `gone`. Its `store` lists and deletes them. `writeVersionFile` (`whole_saves.ts`)
+  writes one after its saves, on the main thread, where DuckDB parses the authors'
+  SQL. A version with an `unsaved` file gets none, and is made again at the next
+  start. `emptySavesIfAsked(directory)` is for the start, before anything else reads
+  the folder: it deletes all when `packageLoad.rebuildCompiledModels` is on.
+- [`make_once.ts`](./make_once.ts): `MakeOnce(store)`, one for the whole server.
+  `ensure(key, make)` and `read(key, make)` call `make` when there is no usable
+  save, once for all who ask at the same time. When a read fails they read again,
+  then give the caller the error: a failed read never leads to a compile.
+
+`put` encodes synchronously, which can take a second for a large model: call it on
+a worker. `get` can run on the main thread. It gives a turn of the event loop after
+each step, and its longest step is the parse of one save's text.
 
 What a caller must know:
 
 - **One directory, one kind of file.** `list()` cannot tell a version's own file
   from a saved model, and skips folders. So version files go in a second
   `SaveStore`, on the `versions/` folder inside the first one's directory.
-- **A save made again can have another size**: Bun and Node compress differently.
-  When a size differs from the one a version's file states, read the save. It is
-  no reason to compile.
+- **Two saves of one key can differ**, in size and in the names Malloy draws at
+  random. That is no reason to compile.
 - **`list()` includes files of a format this release does not know**, which a
-  later release left before a rollback. Whether a usable save exists is decided
-  from the file's first line, not from its name. Otherwise nobody makes the save
-  that nobody can read.
+  later release left before a rollback. Ask `has(key)` whether a usable save
+  exists. Otherwise nobody makes the save that nobody can read.
+- **A key needs all the version's inputs.** Every SQL text the version reads is in
+  the key of each of its files, because only a compile tells every SQL text a file
+  reads. While they are not all known, a parse finds the missing tables of every
+  file and the SQL texts that are written out ([`sql_texts.ts`](./sql_texts.ts)), so
+  a file that reads nothing else compiles once. An SQL text with a source or query
+  inside it, `%{ … }`, is found by compiling, so a file with one compiles again,
+  once for each step in a chain of such texts, and so do the files it imports.
+- **One object gives the schemas and makes the keys.** Whoever saves makes its
+  `ModelKeys` from the `inputs` of the `GivenSchemas` that it compiles over, never
+  from another list.
+- **`pathOf` goes by the package's folder on disk**, never by how a URL is
+  spelled. An import that names a version's own folder (`../1.0.0/base.malloy`) is
+  refused in every version: in 1.0.0 for naming its own folder, in 2.0.0 for
+  leading out of the package. By its spelling it is outside the package in both,
+  and they would share a key, and so one of the two reasons.
+- **Keys are made on a worker, where models are compiled.** `ModelKeys` parses
+  every text of a version. A start, or a load of a version that is saved, takes
+  the keys from the version's own file.
+- **The key and the compile are given the same bytes** of each text. Read a file
+  once, and hand both what was read.
+- **A failure is saved too, so a check that changes needs new keys.** Under the old
+  key a text stays refused after its check was made looser, and a text saved before
+  a stricter check is never looked at again. A change that no fixed save shows needs
+  a sentence in `changes` of `service/address/compiler_output.json`. So does a
+  change of the plan of stored tables, in `planChanges`: a version's file keeps its
+  plan, and a plan that failed, under the same key.
+- **A failed compile is the caller's to record.** `MakeOnce` forgets it, so
+  whoever serves queries records it on the version, and no query asks again while
+  the record stands. That change owes a test: with `put` failing on a full disk,
+  ten queries one after another give one compile.
+- **`make` works for everyone who waits**, not for the request that came first: no
+  signal, deadline or identity of that request. It always settles, by the compile
+  job's own deadline and when the worker dies. Who gives up just stops waiting.
+- **`read` decodes once for each caller.** The memory in front of it owes that one
+  read serves everyone.
+- **To make a sound save again, delete it first.** `ensure` and `read` accept it
+  as it is.
+- **A file that stays unreadable is not made again.** Only the versions that need
+  it fail, and the reason they give names the file: deleting it is the remedy.
 - **Keys need one fixed root.** The key of a text Publisher writes holds its
   tables' `sourceIDs`, which are `name@file URL`. Unless every version compiles
   under the same root, no two versions share such a save, and nothing reports it.
@@ -63,11 +186,20 @@ What a caller must know:
 
 ## Architecture
 
-| File              | Does                                                             |
-| ----------------- | ---------------------------------------------------------------- |
-| `object_graph.ts` | a value to text and back, with its sharing; compares two values  |
-| `save_file.ts`    | text to one file's bytes and back: first line, hash, compression |
-| `save_store.ts`   | the files of one folder                                          |
+| File                   | Does                                                              |
+| ---------------------- | ----------------------------------------------------------------- |
+| `object_graph.ts`      | a value to text and back, with its sharing; compares two values   |
+| `save_file.ts`         | text to one file's bytes and back: first line, hash, compression  |
+| `save_store.ts`        | the files of one folder                                           |
+| `model_keys.ts`        | the key of each model of a version, from its texts and inputs     |
+| `given_schemas.ts`     | the schemas compiles are given; no model when one is missing      |
+| `saved_model.ts`       | what a save holds: a model and its facts, or why there is none    |
+| `make_saves.ts`        | compiles what has no save, checks it, saves it                    |
+| `whole_saves.ts`       | the worker's job: reads what is missing, until every file is made |
+| `version_capture.ts`   | the saves and the contract of one version, by one capture         |
+| `package_files.ts`     | the package's files, each read once                               |
+| `stored_tables_job.ts` | what the plan of the stored tables is made from                   |
+| `make_once.ts`         | one compile for each key, with everyone else waiting for it       |
 
 Rules that hold here:
 

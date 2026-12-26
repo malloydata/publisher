@@ -17,6 +17,8 @@ const MIGRATIONS = "storage/migrations/ changes only in a minor release";
  * from anything else.
  */
 export const UNIMPORTED_EXPORTS = {
+   "service/connections/managed_catalog_scope.ts#sqlReferencesInParse":
+      "what fills a model file's AuthorSqlFact will read",
    "deprecations/deprecation_notes.ts#deprecationWarning": "unused: delete",
    "retrieval/search/value_match.ts#cosine": "unused: delete",
    "retrieval/shared.ts#round4": "unused: delete",
@@ -29,8 +31,6 @@ export const UNIMPORTED_EXPORTS = {
    "service/address/source_column_reads.ts#ReadKind":
       "named in service/address/README.md",
    "service/address/source_column_reads.ts#SourceReadWalker":
-      "named in service/address/README.md",
-   "service/address/stored_address.ts#PackageFileInput":
       "named in service/address/README.md",
    "service/address/stored_identity.ts#STORED_IDENTITY_VERSION":
       "named in service/address/README.md",
@@ -123,8 +123,6 @@ export const UNIMPORTED_EXPORTS = {
       "named in service/model/ir/README.md",
    "service/model/ir/source_graph.ts#SourceBaseEdge":
       "named in service/model/ir/README.md",
-   "service/model/model_load_checks.ts#CheckedModel":
-      "named in service/model/README.md",
    "service/package/package_lifecycle.ts#PackagePhase":
       "named in service/package/README.md",
    "service/package_sources/index.ts#GitPackageSource":
@@ -188,16 +186,20 @@ const SAVES =
  * test_seam.ts). materialization/ is held by layer_rules.spec.ts's H4 instead.
  */
 export const SPEC_ONLY_EXPORTS = {
-   // Added before their first caller, the job that compiles a version (0.31.0, row C4).
-   "service/inputs/capture.ts#Capture": SPEC_ONLY,
-   // What asks the judge before a query runs calls it, and comes next.
-   "service/inputs/judge.ts#judge": SPEC_ONLY,
+   // What asks before a query runs calls it, and comes next.
+   "service/inputs/own_files.ts#OwnFiles": SPEC_ONLY,
+   "service/inputs/own_files.ts#isFileToCheck": SPEC_ONLY,
    "service/address/connection_identity.ts#connectionIdentity": SPEC_ONLY,
    "service/address/connection_identity.ts#sameDestination": SPEC_ONLY,
-   // What starts a check calls these, and comes next.
-   "service/inputs/observations.ts#InputObservations": SPEC_ONLY,
-   "service/inputs/read_inputs.ts#nativeTypes": SPEC_ONLY,
-   "service/inputs/read_inputs.ts#readInputs": SPEC_ONLY,
+   // Added before their first caller, the job that compiles a version (0.31.0, row C4).
+   "service/inputs/read_inputs.ts#typesBefore031": SPEC_ONLY,
+   "service/inputs/capture_requests.ts#asPublished": SPEC_ONLY,
+   "service/inputs/capture_requests.ts#completedFileHash": SPEC_ONLY,
+   "service/inputs/capture_requests.ts#REQUESTS_OF_NEW_PUBLISH": SPEC_ONLY,
+   "service/compile/saves/version_capture.ts#captureVersion": SPEC_ONLY,
+   "service/inputs/capture_tries.ts#CaptureTries": SPEC_ONLY,
+   "service/inputs/explanation.ts#callerFinding": SPEC_ONLY,
+   "service/inputs/input_state.ts#inputStateOf": SPEC_ONLY,
    "constants.ts#TEMP_DIR_PATH": SPEC_ONLY,
    "deprecations/deprecation_notes.ts#markDeprecated": SPEC_ONLY,
    "deprecations/expiry.ts#dueAt": SPEC_ONLY,
@@ -232,11 +234,10 @@ export const SPEC_ONLY_EXPORTS = {
       SPEC_ONLY,
    "service/address/annotation_key_classes.ts#PERSIST_KEY_CLASSES": SPEC_ONLY,
    "service/address/annotation_key_classes.ts#ROLLUP_KEY_CLASSES": SPEC_ONLY,
-   "service/address/compiled_model_key.ts#compileInputsHash": SAVES,
-   "service/address/compiled_model_key.ts#compiledModelKey": SAVES,
-   "service/address/compiled_model_key.ts#compiledVersionKey": SAVES,
    "service/address/compiled_model_key.ts#servedRevisionKey": SAVES,
-   "service/compile/saves/save_store.ts#SaveStore": SAVES,
+   "service/compile/saves/make_once.ts#MakeOnce": SAVES,
+   "service/compile/saves/version_file.ts#emptySavesIfAsked": SAVES,
+   "service/compile/saves/whole_saves.ts#writeVersionFile": SAVES,
    "service/connections/connection_public_view.ts#PUBLIC_FIELDS_BY_INLINE_PATH":
       SPEC_ONLY,
    "service/connections/connection_public_view.ts#PUBLIC_FIELDS_BY_SCHEMA":
@@ -276,6 +277,7 @@ export const SPEC_ONLY_EXPORTS = {
    "service/package/model.ts#PostgresConnection": SPEC_ONLY,
    "service/package/model.ts#SnowflakeConnection": SPEC_ONLY,
    "service/package/model.ts#TrinoConnection": SPEC_ONLY,
+   "service/package/stored_address_port.ts#configuredStoredIdentity": SPEC_ONLY,
    "service/package_sources/index.ts#CloneProgressReporter": SPEC_ONLY,
    "service/package_sources/index.ts#GIT_CLONE_OPTIONS": SPEC_ONLY,
    "service/package_sources/index.ts#cloneProgressLabel": SPEC_ONLY,
