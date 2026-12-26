@@ -157,6 +157,8 @@ hash function, and is listed under [exceptions](#deliberate-exceptions).
 | Stored identity, `storedIdentity/1`                                                                              | `canonicalJson`                                    |
 | Connection identity, `connectionIdentity/1` (`address/connection_identity.ts`)                                   | `digest`, over primitive 3's fields and the login  |
 | Input key, `inputKey/1` (`address/input_key.ts`)                                                                 | `digest`                                           |
+| Contract row guard, `publisher-contract-row/1` (`address/contract_row_guard.ts`)                                 | `digest`                                           |
+| A whole contract's `contract_hash` (`storage/duckdb/VersionContractRepository.ts`)                               | `sha256Hex(text)`                                  |
 | `sourceContentSha` (`package_revision.ts`)                                                                       | `sha256Stream`, own framing                        |
 | The skill catalog's per-file digests, the bundled skills' digests                                                | `sha256Hex(bytes)` with `sha256:`                  |
 | Skill set `digest`, workflow `definitionSha`, the manifest declaration sha (`canonicalSha`)                      | `sha256Hex(canonicalJson(...))`, no scheme tag     |

@@ -19,7 +19,10 @@ import {
    type SchemaField,
 } from "./introspection_helpers";
 import { sqlLiteralForType } from "./introspection_sql";
-import { readTableSchemas } from "../inputs/schema_reader";
+import {
+   nextRefreshTimestamp,
+   readTableSchemas,
+} from "../inputs/schema_reader";
 import { ApiConnection } from "../package/model";
 import { RECORD_COLUMN_TYPE } from "./record_column_type";
 import { inMetadataLane, withStatementDeadline } from "../sessions/scope";
@@ -106,17 +109,6 @@ interface SharedRead {
 }
 const inFlight = new WeakMap<Connection, Map<string, SharedRead>>();
 let readsStarted = 0;
-
-/**
- * The refresh timestamp of the last fresh read. Malloy re-reads a cached
- * schema only when the timestamp passed is strictly newer than the cached
- * one, so two reads in the same millisecond would get the first one's schema.
- */
-let lastRefreshTimestamp = 0;
-function nextRefreshTimestamp(): number {
-   lastRefreshTimestamp = Math.max(Date.now() + 1, lastRefreshTimestamp + 1);
-   return lastRefreshTimestamp;
-}
 
 /**
  * Whether Malloy will read a table's schema by this path. It refuses a path

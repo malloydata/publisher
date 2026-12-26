@@ -41,6 +41,7 @@ import {
    type FindingDraft,
 } from "./binding_check";
 import { decodeContract, type InputContract } from "./contract";
+import { judge } from "./judge";
 import { unrecordedAudit } from "../governance/access_record";
 import { currentRelease } from "./release";
 import { SourceRefusedError } from "../../errors";
@@ -660,6 +661,48 @@ describe("columns an earlier reader spelled another way", () => {
                ? []
                : ["load-type-field-remapped"],
          );
+         expect(
+            judged(input, c.dialect, [{ name: c.column, ...c.read }]),
+         ).toEqual({ state: "bound", widened: [] });
+      });
+   }
+});
+
+/** What the judge says of `input` when a check now finds `columns`. */
+const judged = (
+   input: InputContract,
+   dialect: string,
+   columns: { name: string; nativeType: string }[],
+) =>
+   judge(
+      input,
+      {
+         connectionIdentity: "a",
+         readerVersion: 1,
+         checkedAt: new Date(0),
+         catalog: columns,
+      },
+      { identity: "a", dialect, readerVersion: 1 },
+      // Both sets are of a release before 0.26.0, which names none.
+      undefined,
+   );
+
+describe("the judge over contracts from v0.25.0", () => {
+   const contracts = json("contracts.v0.25.0.json") as Record<string, unknown>;
+   const catalog = json("catalog.json") as Record<
+      string,
+      { columns: { name: string; nativeType: string }[] }
+   >;
+   for (const [dialect, { columns }] of Object.entries(catalog)) {
+      it(`breaks no ${dialect} input whose table did not change`, () => {
+         const { inputs } = decodeContract(contracts[dialect]);
+         expect(inputs.length).toBeGreaterThan(0);
+         for (const input of inputs) {
+            expect(judged(input, dialect, columns)).toEqual({
+               state: "bound",
+               widened: [],
+            });
+         }
       });
    }
 });

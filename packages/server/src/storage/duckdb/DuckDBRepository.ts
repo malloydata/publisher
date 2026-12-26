@@ -201,6 +201,20 @@ export function createDuckDBRepository(
          ),
       deleteVersionContract: (environmentId, packageName, versionId) =>
          contracts.delete(environmentId, packageName, versionId),
+      getWholeVersionContract: (environmentId, packageName, versionId) =>
+         contracts.getWhole(environmentId, packageName, versionId),
+      keepWholeVersionContract: (
+         environmentId,
+         packageName,
+         versionId,
+         contentHash,
+         contract,
+      ) =>
+         contracts.keepWhole(
+            [environmentId, packageName, versionId],
+            contentHash,
+            contract,
+         ),
       listInputObservations: () => observations.listInputObservations(),
       putInputObservations: (rows) => observations.putInputObservations(rows),
       getVersionInputChecks: (environmentId, packageName, versionId) =>
