@@ -139,7 +139,8 @@ source: kept_x is kept extend {
 
 /**
  * What a package that extracts into a managed database stores of that
- * database's own tables: a source, and an incremental one. Its extract is built over a stored source of another database: one
+ * database's own tables: a source, and an incremental one, and a
+ * `.sql()` source over one, which is never stored. Its extract is built over a stored source of another database: one
  * over a managed database's own table fails the load.
  */
 const MOVED = `##! experimental.persistence
@@ -155,6 +156,8 @@ source: mv_copy is credible.table('mv_copy') extend { measure: n is count() }
 
 #(materialize) refresh="incremental" watermark="id"
 source: mv_events is credible.table('mv_events') -> { select: id, amount }
+
+source: mv_sql is credible.sql("SELECT id FROM credible.main.mv_events")
 `;
 
 /** The managed database's own tables that {@link MOVED} reads. */
@@ -2793,9 +2796,20 @@ source: probe is credible.table('customers') extend {
                body: JSON.stringify({ mode: "refused" }),
             });
             const body = (await res.json()) as {
-               inputs: { handle: string; verdict?: string }[];
+               inputs: {
+                  handle: string;
+                  verdict?: string;
+                  findings: { code?: string }[];
+               }[];
             };
             expect(res.status).toBe(200);
+            // Each check read every input to its end, the `.sql()` one too.
+            expect(body.inputs.map((i) => i.handle)).toContainEqual(
+               expect.stringMatching(/^sql:/),
+            );
+            expect(
+               body.inputs.flatMap((i) => i.findings.map((f) => f.code)),
+            ).not.toContain("load-check-incomplete");
             return Object.fromEntries(
                body.inputs
                   .filter((i) => i.handle.includes(".main.mv_"))

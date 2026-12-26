@@ -23,6 +23,8 @@ import { databaseRefusedRead } from "../../../errors";
 import { errorCodeOf } from "../../../error_code";
 import { backoffDelayMs } from "../../../http_retry";
 import { logger } from "../../../logger";
+import { extractScopeOf } from "../../connections/connection_type";
+import { renameCatalog } from "../../connections/managed_catalog_scope";
 import { errMessage } from "../../../utils";
 import {
    affirmativeUnreadCode,
@@ -234,9 +236,18 @@ async function readLiveInputs(
             key,
             connectionName,
             read: async (conn) => {
+               // As a model writes it: an extract-bound view gives the text with
+               // its tables at the storage destination's name, and takes it
+               // only with the connection's own.
+               const written = await renameCatalog(
+                  selectStr,
+                  extractScopeOf(conn)?.catalog,
+                  connectionName,
+               );
+               if ("refused" in written) return { error: written.refused };
                const answer = await diagnosticSqlRead(conn, {
                   connection: connectionName,
-                  selectStr,
+                  selectStr: written.sql,
                } as SQLSourceRequest);
                return answer.structDef
                   ? { schema: answer.structDef }
