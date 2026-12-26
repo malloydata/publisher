@@ -257,7 +257,7 @@ const READER_SITES: readonly string[] = [
    "service/extracts/extract_binding.ts#ExtractBoundConnection.generationSchema readTablesOn",
    "service/extracts/extract_binding.ts#ExtractBoundConnection.readSqlSchema readSqlOn",
    "service/extracts/extract_binding.ts#ExtractBoundConnection.readTableSchemas readTablesOn",
-   "service/extracts/extract_binding.ts#ExtractBoundConnection.targetSchema readSqlSchema",
+   "service/extracts/extract_binding.ts#ExtractBoundConnection.predictedTarget readSqlSchema",
    "service/extracts/extract_binding.ts#readsRecorded.sql readSqlSchema",
    "service/extracts/extract_binding.ts#readsRecorded.tables readTableSchemas",
    "service/materialization/run/database_schema_capture.ts#capturedDatabaseSchema readTableSchemas",

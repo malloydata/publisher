@@ -34,7 +34,7 @@ import { SERVER_VERSION } from "../../version";
 import { exploreOf, outputColumnsOf } from "../model/ir/compiled_model";
 import { TablePath } from "../core/quoting";
 import { parseSourceID } from "../core/source_identity";
-import { readSqlSchema } from "../inputs/schema_reader";
+import { nextRefreshTimestamp, readSqlSchema } from "../inputs/schema_reader";
 import {
    BINARY_COLLATION,
    type Collation,
@@ -336,7 +336,7 @@ async function describedFields(
    const read = await readSqlSchema(
       connection,
       { connection: connectionName, selectStr: sql },
-      { refreshTimestamp: Date.now() },
+      { refreshTimestamp: nextRefreshTimestamp() },
    );
    if ("error" in read && read.error) throw new Error(String(read.error));
    const fields = (read as { structDef?: { fields?: unknown[] } }).structDef

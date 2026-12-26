@@ -33,9 +33,9 @@ What it does not do:
 
 ## Interface
 
-**Public files:** `binding_check.ts`, `capture.ts`, `check_file.ts`, `check_state.ts`,
+**Public files:** `binding_check.ts`, `capture.ts`, `capture_requests.ts`, `check_file.ts`, `check_state.ts`,
 `contract.ts`, `contract_config.ts`, `duckdb_contract_types.ts`,
-`duckdb_release_reads.ts`, `schema_reader.ts`, `schema_source.ts`, `uncached_schema_read.ts`
+`duckdb_release_reads.ts`, `read_inputs.ts`, `release.ts`, `schema_reader.ts`, `schema_source.ts`, `uncached_schema_read.ts`
 and `untyped_reads.ts`.
 
 The other outside imports below are ratchet entries in
@@ -85,8 +85,15 @@ The other outside imports below are ratchet entries in
 - [`capture.ts`](./capture.ts): `Capture`, what a version's compiles read,
   recorded as they read it: every compile is answered from the stored form, and
   `finish` gives the inputs with their watched columns
-  ([`watched_columns.ts`](./watched_columns.ts)) and what is missing. Nothing
-  captures with it yet; `extracts/` supplies its types of a `.sql()` output.
+  ([`watched_columns.ts`](./watched_columns.ts)) and what is missing.
+  `extracts/` supplies its types of a `.sql()` output, and reads through it the
+  tables that extracts copy. `compile/saves/version_capture.ts` captures with it.
+- [`read_inputs.ts`](./read_inputs.ts): the reads of a check. A capture reads
+  types with `nativeTypes` of it, and those of a version published before 0.31.0
+  with `typesBefore031`, as 0.30.x did, so no stored address moves.
+- [`capture_requests.ts`](./capture_requests.ts): what a version's row keeps
+  beside the contract. `asPublished` gives a version with no contract the rule of
+  its publish at each later load.
 - [`schema_source.ts`](./schema_source.ts): `SchemaSource`, what a compiler
   is given: it answers schemas and cannot run SQL. Its maker says what a read
   it does not hold gets (`OnMiss`): an error, or a read that is recorded.

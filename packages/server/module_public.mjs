@@ -48,7 +48,11 @@ export const MODULE_PUBLIC = {
       "load/package_load_worker",
       "stored_address_files",
    ],
-   "service/compile": ["compile_source", "saves/whole_saves"],
+   "service/compile": [
+      "compile_source",
+      "saves/version_capture",
+      "saves/whole_saves",
+   ],
    "service/query": [
       "model_serving",
       "query_concurrency",
@@ -60,10 +64,13 @@ export const MODULE_PUBLIC = {
       "contract_config",
       "binding_check",
       "capture",
+      "capture_requests",
       "check_file",
       "check_state",
       "duckdb_contract_types",
       "duckdb_release_reads",
+      "read_inputs",
+      "release",
       "schema_reader",
       "schema_source",
       "uncached_schema_read",
@@ -538,8 +545,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
    "service/package/load/package_load_pool.ts -> service/package_sources/types":
       "reorg",
    "service/package/load/package_load_worker.ts -> service/inputs/contract_schemas":
-      "reorg",
-   "service/package/load/package_load_worker.ts -> service/inputs/release":
       "reorg",
    "service/package/load/package_load_worker.ts -> service/skills/package_workflows":
       "reorg",

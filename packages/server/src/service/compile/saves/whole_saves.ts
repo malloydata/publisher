@@ -8,6 +8,7 @@
  * main thread reads the databases, and writes the version's own file at the end.
  */
 
+import type { ModelDef } from "@malloydata/malloy";
 import {
    compiledVersionKey,
    compileInputsHash,
@@ -36,7 +37,12 @@ import {
    type PlannedTables,
    type StoredTablesJob,
 } from "./stored_tables_job";
+import { SaveStore } from "./save_store";
+import type { SavedModel } from "./saved_model";
 import type { VersionFile, VersionFiles } from "./version_file";
+
+export type { MissingInput as WantedInput };
+export type { SavesJob };
 
 /**
  * How often a database is asked. The first two rounds may find the dialects and
@@ -53,7 +59,7 @@ export interface ReadInputs {
 /** Reads inputs. What it does not answer counts as refused. */
 type Read<Answer> = (missing: MissingInput[]) => Promise<Answer>;
 
-type WholeSaves = {
+export type WholeSaves = {
    made: MadeSave[];
    /** The files that compiled from the text an extract scan wrote. */
    rewritten: RewrittenFile[];
@@ -192,6 +198,28 @@ export function savesAnswerOf(message: unknown): WholeSaves {
       throw new Error("The job that makes saves gave no valid answer.");
    }
    return message as WholeSaves;
+}
+
+/** The compiled models of `made`, a notebook's one for each cell, with one save in memory at a time. */
+export async function* savedModels(
+   directory: string,
+   made: readonly MadeSave[],
+): AsyncGenerator<{ path: string; model: ModelDef }> {
+   const store = new SaveStore(directory);
+   for (const { path, key, state } of made) {
+      if (state !== "saved" || key === null) continue;
+      const read = await store.get(key);
+      if (!read.found) {
+         throw new Error(`The save of ${path} could not be read back.`, {
+            cause: read,
+         });
+      }
+      const { model, cells = [] } = read.value as SavedModel;
+      yield { path, model };
+      for (const cell of cells) {
+         if (cell.type === "code") yield { path, model: cell.model };
+      }
+   }
 }
 
 function holdsInputs(message: unknown): message is ReadInputs {

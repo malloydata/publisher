@@ -149,6 +149,7 @@ describe.skipIf(!PG_URL)("a login that may not read Postgres's catalog", () => {
             connectionName: "pg",
             kind: "table",
             asked: "public.hidden",
+            lacks: "schema",
             reason: "table_unreadable",
             detail: expect.stringMatching(
                /Unable to read schema.* grant the connection's login SELECT on public\.hidden\.$/,

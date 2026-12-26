@@ -9,8 +9,12 @@ import {
    type TableSourceDef,
 } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
+import * as fs from "fs";
+import * as path from "path";
+import { canonicalJson } from "../address/digest";
 import { describeOutputTypes } from "../extracts/describe_extract";
 import {
+   type UpstreamSchemaReadings,
    type UpstreamTable,
    upstreamTableKey,
 } from "../materialization/domain/upstream_schemas";
@@ -65,11 +69,13 @@ async function capture(
    const finish = (
       types: Partial<NativeTypeReader> = {},
       planTables?: UpstreamTable[],
+      needsTypes = true,
    ) =>
       captured.finish(
          model ? [model._modelDef] : [],
          { ...typesOf(on), ...types },
          planTables,
+         needsTypes,
       );
    return { captured, model, failed, finish };
 }
@@ -288,7 +294,12 @@ describe("a capture that is not whole", () => {
       const { inputs, missing } = await gone.finish();
       expect(inputs).toEqual([]);
       expect(missing).toMatchObject([
-         { kind: "table", asked: "gone", reason: "table_unreadable" },
+         {
+            kind: "table",
+            asked: "gone",
+            lacks: "schema",
+            reason: "table_unreadable",
+         },
       ]);
       const bad = await capture('source: g is duckdb.sql("SELECT nope")');
       expect((await bad.finish()).missing).toMatchObject([
@@ -384,7 +395,40 @@ describe("a capture that is not whole", () => {
       expect(
          (await text.finish({ output: async () => ({ columns: id }) })).missing,
       ).toMatchObject([
-         { reason: "sql_refused", detail: expect.stringContaining('"two"') },
+         { reason: "sql_refused", unnamed: [{ position: 2, readAs: "two" }] },
+      ]);
+   });
+
+   it("tells two columns of one name apart as the model does", async () => {
+      const sql = "SELECT a.*, b.* FROM t a JOIN t b USING (id)";
+      const { finish } = await capture(`source: q is duckdb.sql("${sql}")`);
+      const { inputs, missing } = await finish();
+      expect(missing).toEqual([]);
+      const names = inputs[0].columns.map((c) => c.name);
+      expect(names).toContain("id_1");
+      expect(inputs[0].columns.every((c) => c.nativeType)).toBe(true);
+      const read = await describeOutputTypes(connection, sql);
+      expect("columns" in read && read.columns.map((c) => c.name)).toEqual(
+         names,
+      );
+   });
+
+   it("needs a name for each output column of a new version, and of no older one", async () => {
+      const q = 'source: q is duckdb.sql("SELECT 1 AS id")';
+      const output = async () => ({
+         columns: [{ name: "id", nativeType: "INTEGER" }],
+         unnamed: [2, 3],
+      });
+      const types = { tables: async () => ({}), output };
+      const older = await (await capture(q)).finish(types, [], false);
+      expect(older.missing).toEqual([]);
+      expect(older.inputs[0].columns.map((c) => c.name)).toEqual(["id"]);
+      const newer = await (await capture(q)).finish(types);
+      expect(newer.missing).toMatchObject([
+         {
+            reason: "sql_refused",
+            unnamed: [{ position: 2 }, { position: 3 }],
+         },
       ]);
    });
 
@@ -556,8 +600,10 @@ describe("a capture over the contract file of a 0.30.x server", () => {
       expect(result).toEqual({
          inputs: file.inputs,
          nativeTypes: file.upstreamSchemas,
+         readings: file.upstreamSchemas,
          missing: [],
          withCredential: [],
+         readNow: [],
          fileHeldAll: true,
       });
    });
@@ -588,9 +634,123 @@ describe("a capture over the contract file of a 0.30.x server", () => {
             connectionName: "duckdb",
             kind: "table",
             asked: "t",
+            lacks: "types",
             reason: "not_finished",
          },
       ]);
+   });
+});
+
+describe("a capture of a version published before 0.31.0", () => {
+   const planTable = { connectionName: "duckdb", table: "t" };
+   const key = upstreamTableKey(planTable);
+   const over = async (
+      planTables: UpstreamTable[],
+      types?: Partial<NativeTypeReader>,
+   ) => (await capture(SOURCE)).finish(types, planTables, false);
+   const failing = {
+      tables: async () => ({
+         [key]: {
+            unread: "catalog_query_failed" as const,
+            detail: "permission denied",
+         },
+      }),
+   };
+
+   it("is whole when only types that nothing stored asks for cannot be read", async () => {
+      const { missing, inputs, nativeTypes, readings } = await over(
+         [],
+         failing,
+      );
+      expect(missing).toEqual([]);
+      expect(inputs[0].columns.length).toBeGreaterThan(0);
+      for (const column of inputs[0].columns) {
+         expect(column).not.toHaveProperty("nativeType");
+      }
+      expect(nativeTypes).toEqual({});
+      // A check may still say it.
+      expect(readings[key]).toMatchObject({ detail: "permission denied" });
+   });
+
+   it("lacks the types, and no schema, when something stored asks for them", async () => {
+      expect((await over([planTable], failing)).missing).toMatchObject([
+         { asked: "t", lacks: "types", detail: "permission denied" },
+      ]);
+   });
+
+   it("keeps the readings that its plan asks for, and no other", async () => {
+      const without = await over([]);
+      expect(without.nativeTypes).toEqual({});
+      expect(without.inputs[0].columns[0]).toHaveProperty("nativeType");
+      expect(Object.keys((await over([planTable])).nativeTypes)).toEqual([key]);
+   });
+});
+
+describe("a capture over a contract that 0.30.0 wrote", () => {
+   const file = decodeContract(
+      JSON.parse(
+         fs.readFileSync(
+            path.join(
+               __dirname,
+               "testdata/release_skew/listed/contract.v0.30.0.json",
+            ),
+            "utf8",
+         ),
+      ),
+   );
+   const [LISTED, WILDCARD, GONE] = ["lk.main.plain", "p.d.events_*", "seen"];
+   const table = (name: string) => ({
+      connectionName: name === WILDCARD ? "bq" : "db",
+      table: name,
+   });
+   const inOrder = (inputs: VersionContract["inputs"]) =>
+      inputs.map((i) => canonicalJson(i)).sort();
+   const READ = {
+      [upstreamTableKey(table(LISTED))]: {
+         columns: [{ name: "id", nativeType: "INTEGER" }],
+         dialect: "duckdb",
+      },
+      [upstreamTableKey(table(WILDCARD))]: { unread: "unparseable" as const },
+      [upstreamTableKey(table(GONE))]: { unread: "not_found" as const },
+   };
+   const none = async (): Promise<never> => {
+      throw new Error("asked a database");
+   };
+   const finish = (readings: UpstreamSchemaReadings) =>
+      new Capture(none, file).finish(
+         [],
+         { tables: async () => readings, output: none },
+         [LISTED, WILDCARD, GONE].map(table),
+      );
+   const release = { publisher: "0.31.0" };
+
+   it("adds the readings that its plan asks for, and ends when a table is gone", async () => {
+      expect(file.upstreamSchemas).toBeUndefined();
+      const result = await finish(READ);
+      expect(result.missing).toEqual([]);
+      const text = JSON.parse(contractText(result, release, { over: file }));
+      // The table that no plan asks for ("plain") is not in it, and what
+      // reads the inputs still knows which release captured them.
+      expect({ ...text, inputs: inOrder(text.inputs) }).toEqual({
+         ...file,
+         inputs: inOrder(file.inputs),
+         upstreamSchemas: READ,
+      });
+      expect(text.capturedBy.publisher).toBe("0.30.0");
+   });
+
+   it("is not whole while a table's types cannot be read, and names only that one", async () => {
+      for (const refused of [{}, { refused: true as const }]) {
+         const result = await finish({
+            ...READ,
+            [upstreamTableKey(table(GONE))]: {
+               unread: "catalog_query_failed",
+               ...refused,
+            },
+         });
+         expect(result.missing.map((m) => m.asked)).toEqual([GONE]);
+         expect(inOrder(result.inputs)).toEqual(inOrder(file.inputs));
+      }
    });
 });
 
