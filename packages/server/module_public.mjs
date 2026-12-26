@@ -69,6 +69,8 @@ export const MODULE_PUBLIC = {
       "check_state",
       "duckdb_contract_types",
       "duckdb_release_reads",
+      "permit",
+      "permit_proof",
       "read_inputs",
       "release",
       "schema_reader",

@@ -1,0 +1,14 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * The proof of a permit (permit.ts). A module of its own, which imports
+ * nothing, so that the query path can name it.
+ */
+
+declare const permitted: unique symbol;
+
+/** Proof that what the SQL reads was judged and may be read. Only permit.ts makes one. */
+export interface Permit {
+   readonly [permitted]: true;
+}
