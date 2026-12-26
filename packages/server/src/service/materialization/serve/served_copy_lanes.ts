@@ -43,7 +43,7 @@ export interface LaneCompiled {
 }
 
 /** Compile a copy of `bindings` for `lane`, under `generation`. */
-type CompileCopy<C> = (
+export type CompileCopy<C> = (
    key: string,
    generation: number,
    bindings: Binding[],
@@ -228,7 +228,12 @@ export class CompiledCopyLanes<C extends LaneCompiled> {
     * query is first compiled in; another is compiled only when a query reads
     * that block, and kept like lane 0 until the next invalidation.
     */
-   async ensure(bindings: Binding[], lane: number, asOfMs: number): Promise<C> {
+   async ensure(
+      bindings: Binding[],
+      lane: number,
+      asOfMs: number,
+      compile: CompileCopy<C> = this.compile,
+   ): Promise<C> {
       // Each request's turn: a compile an older request awaited never
       // replaces the copy a newer one kept.
       const turn = ++this.turns;
@@ -283,7 +288,7 @@ export class CompiledCopyLanes<C extends LaneCompiled> {
          const started = {
             key,
             generation,
-            promise: this.compile(key, generation, bindings, lane, asOfMs),
+            promise: compile(key, generation, bindings, lane, asOfMs),
          };
          this.inFlight.set(lane, started);
          // The callers that await `started.promise` see its rejection; this
@@ -306,8 +311,7 @@ export class CompiledCopyLanes<C extends LaneCompiled> {
       // Two of this pin's bindings read alike, so which is which cannot be
       // told: compile over them as they are.
       const compiled =
-         rebound ??
-         (await this.compile(key, generation, bindings, lane, asOfMs));
+         rebound ?? (await compile(key, generation, bindings, lane, asOfMs));
       // An invalidation while it compiled makes it stale: keep it only when
       // it is still the current generation's. A copy over another snapshot
       // is kept too, unless a later request kept its own: the latest

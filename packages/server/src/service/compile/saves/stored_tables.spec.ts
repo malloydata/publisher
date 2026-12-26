@@ -41,7 +41,11 @@ import { storedAddressOfFacts } from "../../address/stored_facts";
 import stated from "../../address/compiler_output.json";
 import { digest } from "../../address/digest";
 import { UnknownConnectionKeys } from "../../address/stored_identity";
-import { recordConnectionType } from "../../connections/connection_type";
+import {
+   recordConnectionType,
+   resolveConnectionTypes,
+   resolveManagedConnections,
+} from "../../connections/connection_type";
 import { COMPILE_ROOT } from "../../core/compile_root";
 import type { PackagePlan } from "../../materialization/domain/package_plan";
 import type { BuildPlanPackage } from "../../materialization/domain/plan_input";
@@ -52,6 +56,15 @@ import {
 } from "../../materialization/plan/build_plan_compile";
 import { readUpstreamSchemas } from "../../materialization/run/upstream_schema_read";
 import * as accessClosure from "../../materialization/plan/access_closure";
+import {
+   containersToRead,
+   containerWarnings,
+} from "../../materialization/plan/container_warnings";
+import {
+   type TargetContainer,
+   targetContainerKey,
+} from "../../materialization/domain/target_containers";
+import { planAtSettings } from "../../materialization/plan/plan_at_settings";
 import type { StoredTables } from "../../materialization/plan/stored_tables";
 import {
    connectionStoredIdentity,
@@ -151,6 +164,8 @@ function publishedOf(opened: Opened): BuildPlanPackage {
 async function loadPlanOf(opened: Opened): Promise<PackagePlan> {
    return (await computeLoadPlan(publishedOf(opened))).packagePlan;
 }
+
+const nameOf = (sourceID: string) => sourceID.split("@")[0]!;
 
 /** The version's file, as read back from disk. */
 async function versionFileOf(
@@ -291,8 +306,76 @@ function addressesOf(
    );
 }
 
+/** The plan the file gives under the settings of `opened`, less what only a load has. */
+function atSettings<T = ReturnType<typeof comparable>>(
+   tables: StoredTables,
+   { connections }: Opened,
+   as: (plan: ReturnType<typeof planAtSettings>) => T = (plan) =>
+      comparable(plan) as T,
+): T {
+   const types = resolveConnectionTypes(connections);
+   const managed = resolveManagedConnections(connections);
+   const compiles = spyOn(Malloy, "compile");
+   const plan = planAtSettings(tables, {
+      ...NAMES,
+      connection: (name) => {
+         const connection = connections.get(name);
+         return (
+            connection && {
+               identity: connectionStoredIdentity(
+                  name,
+                  connection,
+                  unknownKeys,
+               ),
+               type: types[name]!,
+               managed: managed.includes(name),
+            }
+         );
+      },
+   });
+   expect(compiles).not.toHaveBeenCalled();
+   compiles.mockRestore();
+   return as(plan);
+}
+
+/**
+ * `plan` as both give it: without its build ids and the digests of its
+ * connections, of which the file's has none.
+ */
+function comparable({
+   compilerKeys: _keys,
+   connectionDigests,
+   addresses,
+   databaseSourceEligibility: { eligibleEntityIds, refused },
+   ...plan
+}: PackagePlan) {
+   return {
+      ...plan,
+      // A load names the table of a refused source by its id here.
+      ...(plan.freshnessFacts && {
+         freshnessFacts: {
+            ...plan.freshnessFacts,
+            extensions: plan.freshnessFacts.extensions.map((one) => ({
+               ...one,
+               table: nameOf(one.table),
+            })),
+         },
+      }),
+      resolved: Object.keys(connectionDigests).sort(),
+      addresses: Object.fromEntries(
+         Object.entries(addresses).map(([id, address]) => [
+            id,
+            typeof address === "string" ? address : address.code,
+         ]),
+      ),
+      eligible: [...eligibleEntityIds].sort(),
+      refused,
+   };
+}
+
 /** Hold the file to the load's plan. Answers the file's part and the addresses. */
 async function proven(opened: Opened) {
+   const loadPlan = await loadPlanOf(opened);
    const {
       connectionDigests: _digests,
       connectionTypes,
@@ -303,8 +386,12 @@ async function proven(opened: Opened) {
       missingContainers: _missing,
       databaseSourceEligibility: { eligibleEntityIds, refused },
       ...rest
-   } = await loadPlanOf(opened);
+   } = loadPlan;
    const { tables } = await versionFileOf(opened);
+   expect(atSettings(tables, opened)).toEqual({
+      ...comparable(loadPlan),
+      ...(Object.keys(tables.tables).length === 0 && { accessReads: [] }),
+   });
    const made = named(
       { plan: tables.plan, ...tables.eligibility },
       tables.plan as Planned,
@@ -377,6 +464,251 @@ describe("a version's file holds the plan a load makes", () => {
    }
 });
 
+describe("what the settings decide of the plan, as a load decides it", () => {
+   const MODELS = {
+      "shop.malloy": `source: orders is wh.table('orders')
+#(materialize)
+source: by_hand is wh.sql("SELECT 1 AS id, 'x' AS category")
+#(materialize)
+source: over_it is by_hand -> { group_by: id; aggregate: n is count() }
+#(materialize)
+source: over_that is over_it -> { aggregate: m is n.sum() }
+#(materialize)
+source: beside_it is orders extend { join_one: by_hand on id = by_hand.id } -> {
+  group_by: id
+}
+#(materialize)
+source: alone is orders -> { group_by: category }
+source: rolled is by_hand extend {
+  #(rollup) grain=["id"]
+  measure: total is id.sum()
+}
+`,
+   };
+   const reasonsOf = ({ plan }: Pick<PackagePlan, "plan">) =>
+      Object.fromEntries(
+         Object.entries(plan?.refusedSources ?? {}).map(([id, { reason }]) => [
+            nameOf(id),
+            reason,
+         ]),
+      );
+
+   it("refuses SQL that its author wrote on a managed connection, and what is built over it", async () => {
+      const opened = await open(MODELS, { dialect: "postgres" });
+      const { tables } = await versionFileOf(opened);
+      expect(reasonsOf(tables.plan)).toEqual({});
+      const wh = opened.connections.get("wh")!;
+      recordConnectionType(wh, "postgres", { managed: true });
+      const made = atSettings(tables, opened);
+      expect(made).toEqual(comparable(await loadPlanOf(opened)));
+      expect(reasonsOf(made)).toMatchObject({
+         by_hand: "managed_author_sql",
+         over_it: "upstream_table_unusable",
+         over_that: "upstream_table_unusable",
+      });
+      expect(Object.keys(made.plan!.sources!).map(nameOf)).toContain("alone");
+   }, 60_000);
+
+   it("warns of a schema that is not there, and of reads in two locations, as a load does", async () => {
+      const opened = await open(
+         {
+            "m.malloy": `source: here is wh.table('us.orders')
+source: there is wh.table('eu.items')
+#(materialize) name="gone.across"
+source: across is here extend { join_one: there on id = there.item_id } -> {
+  group_by: id, there.price
+}
+#(materialize) name="us.fine"
+source: fine is here -> { group_by: id }
+`,
+         },
+         { dialect: "standardsql" },
+      );
+      const { tables } = await versionFileOf(opened);
+      const asked: string[][] = [];
+      const read = async (containers: TargetContainer[]) => {
+         asked.push(containers.map(targetContainerKey).sort());
+         return Object.fromEntries(
+            containers.map((one) => [
+               targetContainerKey(one),
+               one.container === "gone"
+                  ? { notFound: true as const }
+                  : { found: true as const, location: one.container },
+            ]),
+         );
+      };
+      const { packagePlan } = await computeLoadPlan({
+         ...publishedOf(opened),
+         readTargetContainers: read,
+      });
+      const warned = containerWarnings(
+         atSettings(tables, opened, (plan) => plan),
+         tables,
+         await read(containersToRead(tables)),
+      );
+      expect(asked[1]).toEqual(asked[0]!);
+      expect(warned.map(({ reason }) => reason)).toEqual([
+         "container_not_found",
+         "cross_connection_location",
+      ]);
+      expect(warned).toEqual(
+         packagePlan.annotationFindings.filter(({ reason }) => reason),
+      );
+   }, 60_000);
+
+   // On a connection managed or not, with its tables' types read or not.
+   describe("is the load's plan for models that refuse some tables and keep others", () => {
+      const KINDS: Record<string, string> = {
+         "every table of a connection": `source: orders is wh.table('orders')
+#(materialize) name="s.same"
+source: one is orders -> { group_by: category }
+#(materialize) name="s.same"
+source: two is orders -> { group_by: id }
+source: here is duckdb.sql("SELECT 1 AS id")
+#(materialize)
+source: good is here -> { group_by: id }
+`,
+         "a table and its readers": `source: orders is wh.table('orders')
+#(materialize)
+source: by_hand is wh.sql("SELECT 1 AS id, 'x' AS category")
+#(materialize) freshness.fallback=refuse
+source: mixed is by_hand extend { join_one: orders on id = orders.id } -> { group_by: id, orders.amount }
+#(materialize)
+source: over_mixed is mixed -> { group_by: id }
+`,
+         "one of two of a name": `#(materialize) name="s.same"
+source: one is wh.sql("SELECT 1 AS id, 'x' AS category")
+#(materialize) name="s.same"
+source: two is wh.sql("SELECT 2 AS id")
+#(materialize)
+source: twin is wh.sql("SELECT 1 AS id, 'x' AS category")
+#(materialize)
+source: over_twin is twin -> { group_by: id }
+`,
+         "a rollup that follows its base": `#(materialize) freshness.window="1h" freshness.fallback=refuse
+source: by_hand is wh.sql("SELECT 1 AS id, 'x' AS category")
+#(materialize) freshness.window="2h" freshness.fallback=refuse
+source: over_it is by_hand -> { group_by: id; aggregate: n is count() } extend {
+  primary_key: id
+  #(rollup) grain=["id"]
+  measure: s is n.sum()
+}
+source: joined is wh.table('orders') extend {
+  join_one: over_it on id = over_it.id
+  #(rollup) grain=["over_it.id"]
+  measure: c is count()
+  #(materialize)
+  view: v is { group_by: over_it.id }
+}
+`,
+      };
+      for (const managed of [false, true])
+         for (const withTypes of [true, false])
+            for (const [kind, text] of Object.entries(KINDS)) {
+               const how = `${managed ? "managed" : "not managed"}, types ${withTypes ? "read" : "not read"}`;
+               it(`${kind}: ${how}`, async () => {
+                  const opened = await open(
+                     { "m.malloy": text },
+                     { dialect: "postgres" },
+                  );
+                  const { tables } = await versionFileOf(opened, { withTypes });
+                  recordConnectionType(
+                     opened.connections.get("wh")!,
+                     "postgres",
+                     { managed },
+                  );
+                  const { packagePlan } = await computeLoadPlan({
+                     ...publishedOf(opened),
+                     // A reader that gives no types leaves the table out.
+                     ...(!withTypes && {
+                        readUpstreamSchemas: async () => ({}),
+                     }),
+                  });
+                  expect(atSettings(tables, opened)).toEqual({
+                     ...comparable(packagePlan),
+                     // The file leaves out a table whose types it lacks.
+                     ...(!withTypes && { upstreamSchemas: {} }),
+                  });
+               }, 60_000);
+            }
+   });
+
+   it("keeps an access rule's own reason over author SQL on a managed connection, and is the load's plan otherwise", async () => {
+      const opened = await open(
+         {
+            "m.malloy": `##! experimental.givens
+given: TEAMS :: string[]
+source: orders is wh.table('orders')
+#(materialize)
+source: by_hand is wh.sql("SELECT 1 AS id, 'x' AS category")
+#(access_filter) category in $TEAMS
+source: rows is by_hand extend { dimension: again is category }
+#(materialize)
+source: over_rows is rows -> { group_by: again }
+#(authorize) 'a' in $TEAMS
+source: gated is by_hand extend {
+  dimension: twice is id * 2
+  #(materialize)
+  view: v is { group_by: twice }
+}
+#(materialize)
+source: alone is orders -> { group_by: category }
+`,
+         },
+         { dialect: "postgres" },
+      );
+      const { tables } = await versionFileOf(opened);
+      const refusedByRule = Object.keys(tables.plan.plan!.refusedSources!);
+      expect(refusedByRule).toHaveLength(2);
+      recordConnectionType(opened.connections.get("wh")!, "postgres", {
+         managed: true,
+      });
+      const made = atSettings(tables, opened);
+      const loaded = comparable(await loadPlanOf(opened));
+      expect(Object.keys(made.plan!.sources!).map(nameOf)).toEqual(["alone"]);
+      const refusedOf = (plan: typeof made) => plan.plan!.refusedSources!;
+      expect(refusedByRule.map((id) => refusedOf(made)[id])).toEqual(
+         refusedByRule.map((id) => tables.plan.plan!.refusedSources![id]),
+      );
+      // A load names the SQL under it instead, which is no fault of its own.
+      expect(refusedByRule.map((id) => refusedOf(loaded)[id]!.reason)).toEqual([
+         "upstream_table_unusable",
+         "upstream_table_unusable",
+      ]);
+      const others = (plan: typeof made) => ({
+         ...plan,
+         plan: {
+            ...plan.plan,
+            refusedSources: Object.fromEntries(
+               Object.entries(refusedOf(plan)).filter(
+                  ([id]) => !refusedByRule.includes(id),
+               ),
+            ),
+         },
+         eligibilityRefused: undefined,
+         refusalNotices: undefined,
+         refused: undefined,
+      });
+      expect(others(made)).toEqual(others(loaded));
+   }, 60_000);
+
+   it("leaves out the tables of a connection that does not resolve", async () => {
+      const opened = await open(MODELS, { dialect: "postgres" });
+      const { tables } = await versionFileOf(opened);
+      const { duckdb } = opened;
+      const made = atSettings(tables, {
+         ...opened,
+         connections: new Map([["duckdb", duckdb]]),
+      });
+      expect(made.plan!.sources).toEqual({});
+      expect(made.eligible).toEqual([]);
+      expect(made.plan!.omittedSources!.length).toBeGreaterThanOrEqual(5);
+      expect(new Set(Object.values(made.addresses))).toEqual(
+         new Set(["connection_unresolved"]),
+      );
+   }, 60_000);
+});
+
 const SHOP = `source: orders is duckdb.sql("SELECT 1 AS id, 'CA' AS state, 2.5 AS amount") extend {
   measure: n is count()
 }
@@ -407,7 +739,6 @@ const MODELS = {
    "stores.malloy": STORES,
    "reads.malloy": READS,
 };
-const nameOf = (sourceID: string) => sourceID.split("@")[0]!;
 
 describe("on each dialect that stores a table, the same", () => {
    for (const dialect of Object.keys(WAREHOUSES) as StoredDialect[]) {
@@ -584,6 +915,49 @@ source: good is orders -> { aggregate: n }
       for (const name of ["joined", "more", "sales"]) {
          expect(reads[name]).toContain("sales");
       }
+   });
+
+   it("name what a file reads, exported or not, and the other names of a source with rollups", async () => {
+      const { tables } = await versionFileOf(
+         await open({
+            "base.malloy": `source: raw is duckdb.sql("SELECT 'CA' AS state, 1 AS n")
+#(materialize)
+source: hidden is raw -> { group_by: state }
+source: sold is raw extend {
+   #(rollup) grain=["state"]
+   measure: total is n.sum()
+}
+source: renamed is sold
+source: longer is sold extend { dimension: twice is state }
+`,
+            "index.malloy": `import { hidden, first is sold } from "base.malloy"
+source: other is first
+source: joins is first extend { join_one: hidden on state = hidden.state }
+export { other }
+`,
+            "plain.malloy": `source: raw is duckdb.sql("SELECT 'CA' AS state")`,
+         }),
+      );
+      const readers = tables.readers.map(({ modelPath, name }) => [
+         modelPath,
+         name,
+      ]);
+      expect(readers.sort()).toEqual([
+         ["base.malloy", "renamed"],
+         ["base.malloy", "sold"],
+         ["index.malloy", "first"],
+         ["index.malloy", "other"],
+      ]);
+      const reached = Object.fromEntries(
+         Object.entries(tables.reached).map(([path, ids]) => [
+            path,
+            ids.map(nameOf),
+         ]),
+      );
+      expect(reached).toEqual({
+         "base.malloy": ["hidden", "sold"],
+         "index.malloy": ["hidden", "sold"],
+      });
    });
 
    it("name the tables that a build reads, and not one that only a read joins", async () => {

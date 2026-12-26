@@ -78,6 +78,8 @@ import {
    ContractLocationNotAllowedError,
    ExtractCatalogUnreadableError,
    InputCheckPendingError,
+   PackageManifestUnavailableError,
+   StoredTableUnavailableError,
    ExtractDeclarationsUnreadableError,
    ExtractDeclarationsRefusedError,
    ExtractDescribeOriginRefusedError,
@@ -666,6 +668,14 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    ["InputCheckPendingError", () => new InputCheckPendingError("orders")],
+   [
+      "StoredTableUnavailableError",
+      () => new StoredTableUnavailableError("orders"),
+   ],
+   [
+      "PackageManifestUnavailableError",
+      () => new PackageManifestUnavailableError("orders"),
+   ],
    [
       "ExtractCatalogUnreadableError",
       () =>

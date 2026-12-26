@@ -159,6 +159,12 @@ export type ErrorReason =
    // 503 (with Retry-After): a query reads an input that no check has judged
    // yet, and its check did not finish in the time a query waits; retry.
    | "INPUT_CHECK_PENDING"
+   // 503 (with Retry-After): a stored table is expired or not where its
+   // connection points, and the query may not run live; a rebuild repairs it.
+   | "STORED_TABLE_UNAVAILABLE"
+   // 503 (with Retry-After): this server cannot read the manifest that names the
+   // version's stored tables, and the query may not run live; try another server.
+   | "PACKAGE_MANIFEST_UNAVAILABLE"
    // 503 (no Retry-After): the package's #(extract) declarations could not be
    // read, so a managed connection's routes are refused; a retry fails the
    // same way until the package reloads.
@@ -3804,6 +3810,48 @@ export class InputCheckPendingError extends ServiceUnavailableError {
 }
 
 /**
+ * A query needs a stored table that is past its freshness bound, or no longer where
+ * its connection points, and a source it reads must not be answered
+ * live. A rebuild repairs it, so a 503 to retry, never a final refusal. It names the
+ * source whose table must be rebuilt, and not where that table was.
+ */
+export class StoredTableUnavailableError extends ServiceUnavailableError {
+   override get kind(): "stored_table_unavailable" {
+      return "stored_table_unavailable";
+   }
+
+   readonly retryAfterSeconds = 60;
+
+   constructor(sourceName?: string) {
+      super(
+         `${sourceName ? `The stored table of source ${sourceName}` : "A stored table that this query reads"} must be rebuilt: it is past its freshness bound, or was built where its connection no longer points, and this query reads a source that must not be answered live. Try again after the rebuild.`,
+      );
+      this.name = "StoredTableUnavailableError";
+   }
+}
+
+/**
+ * A query needs a source that must not be answered live, and this server could not
+ * read the manifest that names the version's stored tables, nor has a record of what
+ * it named. The manifest is read again every minute, and another server may have it.
+ * It names the source, and not where the manifest is.
+ */
+export class PackageManifestUnavailableError extends ServiceUnavailableError {
+   override get kind(): "package_manifest_unavailable" {
+      return "package_manifest_unavailable";
+   }
+
+   readonly retryAfterSeconds = 60;
+
+   constructor(sourceName?: string) {
+      super(
+         `${sourceName ? `Source ${sourceName}` : "A source that this query reads"} cannot answer on this server now: the manifest that says where the version's stored tables are could not be read, and this query must not be answered live. Another server may have it. This one reads it again every minute.`,
+      );
+      this.name = "PackageManifestUnavailableError";
+   }
+}
+
+/**
  * A route on a managed connection was refused because the package's
  * `#(extract)` declarations could not be read: unread is never "none", so
  * nothing is admitted. A 503 with no Retry-After: a retry fails the same
@@ -4360,6 +4408,8 @@ type ServiceUnavailableKind =
    | "extract_catalog_unreadable"
    | "extract_declarations_unreadable"
    | "input_check_pending"
+   | "stored_table_unavailable"
+   | "package_manifest_unavailable"
    | PackageAdmissionKind;
 type PayloadTooLargeKind =
    | "payload_too_large"
@@ -4472,6 +4522,8 @@ interface ErrorByKind {
    extract_catalog_unreadable: ExtractCatalogUnreadableError;
    extract_declarations_unreadable: ExtractDeclarationsUnreadableError;
    input_check_pending: InputCheckPendingError;
+   stored_table_unavailable: StoredTableUnavailableError;
+   package_manifest_unavailable: PackageManifestUnavailableError;
    package_admission_refused: PackageAdmissionRefusedError;
    dry_run_capacity: DryRunCapacityError;
    payload_too_large: PayloadTooLargeError;
@@ -4616,6 +4668,8 @@ const ERROR_CLASSES: {
    extract_catalog_unreadable: ExtractCatalogUnreadableError,
    extract_declarations_unreadable: ExtractDeclarationsUnreadableError,
    input_check_pending: InputCheckPendingError,
+   stored_table_unavailable: StoredTableUnavailableError,
+   package_manifest_unavailable: PackageManifestUnavailableError,
    package_admission_refused: PackageAdmissionRefusedError,
    dry_run_capacity: DryRunCapacityError,
    payload_too_large: PayloadTooLargeError,
@@ -6013,6 +6067,34 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          suggestions: [
             "Retry the same query in a few seconds: a check of what the source reads is under way, and nothing is known to be wrong with the source.",
             "If it repeats, the check cannot reach the source's database: ask the operator to look at its connection.",
+         ],
+      },
+   },
+   stored_table_unavailable: {
+      retry: "same_target",
+      scope: "all",
+      status: 503,
+      reason: "STORED_TABLE_UNAVAILABLE",
+      headers: (error) => ({ "Retry-After": String(error.retryAfterSeconds) }),
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "The query is fine, and changing it does not help: a stored table that it reads must be rebuilt first. Tell the user which one, where the message names its source.",
+            "Retry the same query after the rebuild.",
+         ],
+      },
+   },
+   package_manifest_unavailable: {
+      retry: "other_replica",
+      scope: "copy",
+      status: 503,
+      reason: "PACKAGE_MANIFEST_UNAVAILABLE",
+      headers: (error) => ({ "Retry-After": String(error.retryAfterSeconds) }),
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "The query is fine, and changing it does not help: this server cannot read the list of the package's stored tables now.",
+            "Retry the same query in a minute. If it repeats, ask the operator to look at the package's manifest location.",
          ],
       },
    },

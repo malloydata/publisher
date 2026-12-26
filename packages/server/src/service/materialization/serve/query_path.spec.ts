@@ -1173,6 +1173,47 @@ describe("buildQueryPath, reading the serve verdicts", () => {
       expect(hidden.warnings).toEqual([]);
    });
 
+   it("lists a rollup that the query reaches off its chain, and never names a hidden source", () => {
+      const rollup = planned("orders_rollup", "rollup");
+      const considered = (reach?: "join", visible = ["orders"]) =>
+         buildQueryPathWithOrigins(
+            input({
+               chain: ["other@file:///m.malloy"],
+               catalog: catalog([rollup], { id_orders_rollup: "rollup_t" }),
+               rollups: [
+                  {
+                     rollupSourceName: "orders_rollup",
+                     baseSourceName: "orders",
+                     baseSourceID: "orders@file:///m.malloy",
+                     grain: ["region"],
+                     reach,
+                  },
+               ],
+               rollupQuery: { viewCount: 0, ownMeasure: false },
+               considered: [
+                  {
+                     kind: "rollup",
+                     outcome: "skipped",
+                     reason: "does_not_answer",
+                  },
+               ],
+               isVisibleSource: (name) => visible.includes(name),
+            }),
+         ).considered.map(({ sourceName, grain, queryKind }) => ({
+            sourceName,
+            grain,
+            queryKind,
+         }));
+      const queryKind = "through_join";
+      expect(considered("join")).toEqual([
+         { sourceName: "orders", grain: ["region"], queryKind },
+      ]);
+      expect(considered("join", [])).toEqual([
+         { sourceName: undefined, grain: undefined, queryKind },
+      ]);
+      expect(considered()).toEqual([]);
+   });
+
    it("reads the queried source's own verdict when the table it shares serves another source", () => {
       // The served copy: a gated extension shares its base's table. The table serves
       // the base (no table verdict), but the extension's own verdict says the

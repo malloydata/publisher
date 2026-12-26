@@ -1325,6 +1325,36 @@ query: flip_extract is pg.table('main.src_orders') -> { select: id }
       }
    });
 
+   it("an extract with no generation waits for a manifest that could not be read, and is not called unbuilt", async () => {
+      const { read, late } = await pinnedSetUp("pinned_unread");
+      const none = pinnedOver([]);
+      const unread = {
+         ...none,
+         snapshot: { ...none.snapshot, manifestUnread: true as const },
+      };
+      const error = await withPinnedExtracts(unread, () =>
+         failureOf(read(late)),
+      );
+      const { status, json, headers } = internalErrorToHttpError(
+         error as Error,
+         { log: false },
+      );
+      expect([status, json.reason, json.retry, json.scope, headers]).toEqual([
+         503,
+         "PACKAGE_MANIFEST_UNAVAILABLE",
+         "other_replica",
+         "copy",
+         { "Retry-After": "60" },
+      ]);
+      expect(
+         findingOf(
+            await withPinnedExtracts(pinnedOver([]), () =>
+               failureOf(read(late)),
+            ),
+         ),
+      ).toBe("load-table-unbuilt");
+   });
+
    it("K-D: every statement of one query reads the generation its first statement read, though the last-served fallback flips mid-query", async () => {
       const { manifest, flip, read } = await pinnedSetUp("pinned_flip");
       // Generation 1 serves while the manifest names a generation 2 the

@@ -14,7 +14,10 @@ import {
    type UpstreamSchemaReading,
    type UpstreamTable,
 } from "../../materialization/domain/upstream_schemas";
-import type { StoredTables } from "../../materialization/plan/stored_tables";
+import type {
+   RefusingDeclaration,
+   StoredTables,
+} from "../../materialization/plan/stored_tables";
 import type { storedAddressFilesOf } from "../../package/stored_address_files";
 import type { GivenInput } from "./given_schemas";
 
@@ -42,7 +45,9 @@ export interface StoredTablesJob {
 }
 
 /** `failed`: they could not be planned, though every model compiled. */
-export type PlannedTables = StoredTables | { failed: string };
+export type PlannedTables =
+   | StoredTables
+   | { failed: string; refusing: RefusingDeclaration[] };
 
 /**
  * What of a reading an address holds. Not what an earlier read stood in for, nor

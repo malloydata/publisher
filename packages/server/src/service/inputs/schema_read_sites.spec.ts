@@ -121,6 +121,8 @@ const COMPILE_SITES: Record<
       ["extends", "a model with access conditions put in"],
    "service/governance/surface_view.ts#surfaceMaterializer _loadModelFromModelDef":
       ["extends", "a model cut to its published surface"],
+   "service/materialization/serve/saved_copy.ts#openedModel _loadModelFromModelDef":
+      ["extends", "a saved model over stored tables, for a query"],
    "service/materialization/serve/served_copy_serve.ts#ServedCopyServe.passLoader _loadModelFromModelDef":
       ["extends", "a served copy just compiled"],
    "service/model/model_runtime.ts#createModelRuntime new Runtime": [

@@ -120,6 +120,7 @@ function host(
       authorizeReferencedGivenNames: new Set<string>(),
    };
    const h = {
+      factsFor: () => undefined,
       packageName: "p",
       modelPath: "m.malloy",
       governor,

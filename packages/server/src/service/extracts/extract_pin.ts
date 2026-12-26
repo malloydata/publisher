@@ -28,6 +28,8 @@ import type { ManifestEntry } from "../materialization/domain/types";
 
 interface ExtractPin {
    readonly entries: readonly ManifestEntry[];
+   /** Whether the manifest that names them could not be read (`Snapshot.manifestUnread`). */
+   readonly manifestUnread: boolean;
    /** When the query began (its pin): an extract's expiry is measured here. */
    readonly at: Date;
    /** The pin's relation map, where each extract's decision is kept. */
@@ -50,7 +52,12 @@ export function withPinnedExtracts<T>(
    return entries === undefined
       ? fn()
       : pinnedExtracts.run(
-           { entries, at: pinned.asOf, relations: pinned.store.relations },
+           {
+              entries,
+              manifestUnread: pinned.snapshot.manifestUnread === true,
+              at: pinned.asOf,
+              relations: pinned.store.relations,
+           },
            fn,
         );
 }
@@ -58,6 +65,11 @@ export function withPinnedExtracts<T>(
 /** The extract generations the current query pinned; undefined outside one. */
 export function pinnedExtractEntries(): readonly ManifestEntry[] | undefined {
    return pinnedExtracts.getStore()?.entries;
+}
+
+/** Whether the current query's version has a manifest that could not be read. */
+export function pinnedManifestUnread(): boolean {
+   return pinnedExtracts.getStore()?.manifestUnread === true;
 }
 
 /** When the current query began (its pin); undefined outside one. */

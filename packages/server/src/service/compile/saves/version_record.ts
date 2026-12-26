@@ -12,6 +12,8 @@
 
 import { compileURL } from "../../core/compile_root";
 import { servedRevisionKey } from "../../address/compiled_model_key";
+import type { WrittenModel } from "../../materialization";
+import type { WrittenSaves } from "../../materialization/domain/binding";
 import type { SavedFile } from "./models_in_memory";
 import type { VersionFile } from "./version_file";
 import {
@@ -37,6 +39,8 @@ interface CompiledVersion {
 interface VersionBinding<A> {
    /** The stored tables, by `sourceEntityId`. */
    tables: Readonly<Record<string, object>>;
+   /** The models that answer from them, all saved or found to give none. */
+   written?: readonly WrittenModel[];
    /** Of the manifest they come from. Absent: they come from the server's own runs. */
    manifestDigest?: string;
    /** The stored identity of each connection that `answers` was asked on. */
@@ -113,6 +117,43 @@ class ServedVersion<A> {
       return {
          state: "saved",
          file: { key, make, lost: (error) => void this.lost.set(key, error) },
+      };
+   }
+
+   /**
+    * What answers from the bound tables, each undefined where nothing was written
+    * for it. `read` gives what the save of a key holds, undefined where there is
+    * none, which throws.
+    */
+   writtenSaves(
+      read: (key: string) => Promise<object | undefined>,
+   ): WrittenSaves {
+      const { written = [] } = this.binding;
+      const saveOf = async (key: string | undefined) => {
+         if (key === undefined) return undefined;
+         const value = await read(key);
+         if (!value) throw new Error("A saved model is missing.");
+         return { key, value };
+      };
+      return {
+         form: (path, block) =>
+            saveOf(
+               written.find(
+                  (one) =>
+                     one.kind === "form" &&
+                     one.modelPath === path &&
+                     one.block === block,
+               )?.key,
+            ),
+         small: (path, sourceID) =>
+            saveOf(
+               written.find(
+                  (one) =>
+                     one.kind !== "form" &&
+                     one.modelPath === path &&
+                     one.table.sourceID === sourceID,
+               )?.key,
+            ),
       };
    }
 

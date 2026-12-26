@@ -15,7 +15,7 @@ import {
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { runSavesJob, writeVersionFile } from "./whole_saves";
+import { runSavesJob, savesAnswerOf, writeVersionFile } from "./whole_saves";
 import { VersionFiles } from "./version_file";
 import { describeOutputTypes } from "../../extracts/describe_extract";
 import { installSettings } from "../../../test_helpers/settings_env";
@@ -70,13 +70,13 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(folder, { recursive: true, force: true }));
 
 const pool = {
-   makeSaves: ({
+   makeSaves: async ({
       job,
       read,
    }: {
       job: unknown;
       read(missing: unknown): Promise<unknown>;
-   }) => runSavesJob(structuredClone(job), read),
+   }) => savesAnswerOf(await runSavesJob(structuredClone(job), read)),
 };
 
 /** `db`, its table reads made by `read`. */

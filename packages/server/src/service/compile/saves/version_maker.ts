@@ -21,10 +21,14 @@ import type {
 } from "../../package/load/package_load_pool";
 import type { SavesJob } from "./make_saves";
 import type { MissingInput } from "./model_keys";
+import { SaveStore } from "./save_store";
 import { type VersionFile, VersionFiles } from "./version_file";
+import type { WrittenModel } from "../../materialization";
+import type { WrittenJob, WrittenSave } from "./written_saves";
 import {
    savesAnswerOf,
    writeVersionFile,
+   writtenAnswerOf,
    type Read,
    type ReadInputs,
    type WholeSaves,
@@ -74,6 +78,46 @@ export class VersionMaker {
          if (this.last.get(name) === made) this.last.delete(name);
       });
       return made;
+   }
+
+   /**
+    * Makes, in one job, those of `written` that have no save, once the version has
+    * its own. Answers what could not be made. `rest` is asked only when one is
+    * missing.
+    */
+   async write(
+      {
+         packageName,
+         directory,
+         background,
+         signal,
+      }: Pick<VersionToMake, "packageName" | "background" | "signal"> &
+         Pick<WrittenJob, "directory">,
+      written: readonly WrittenModel[],
+      rest: () => Promise<Omit<WrittenJob, "directory" | "written">>,
+   ): Promise<Extract<WrittenSave, { state: "unsaved" }>[]> {
+      const store = new SaveStore(directory);
+      const missing: WrittenModel[] = [];
+      for (const one of written) {
+         if (!(await store.has(one.key))) missing.push(one);
+      }
+      if (missing.length === 0) return [];
+      const job: WrittenJob = {
+         ...(await rest()),
+         directory,
+         written: missing,
+      };
+      const made = writtenAnswerOf(
+         await this.pool.makeSaves({
+            packageName,
+            packagePath: job.folder,
+            job,
+            read: async () => ({ inputs: [], connections: [] }),
+            background,
+            signal,
+         }),
+      );
+      return made.filter((one) => one.state === "unsaved");
    }
 
    private async makeNow({

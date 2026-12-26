@@ -166,11 +166,15 @@ One row per file, grouped by what it serves.
 | `build_plan.ts`                        | package plan      | Collects `TablePlan`s model by model, finishes the package, derives the wire and package plans                                          |
 | `build_plan_compile.ts`                | package plan      | The plan compiled on the main thread against live connections, for a run or an unfinished load                                          |
 | `stored_tables.ts`                     | package plan      | A version's plan over connections that are only a name and a dialect, for the version's own file                                        |
+| `refusing_declarations.ts`             | package plan      | The sources declared never to be answered live, for a version whose stored tables cannot be planned                                     |
+| `plan_at_settings.ts`                  | package plan      | The plan of a version's stored tables under the connections of this moment, from its file and with no compile                           |
+| `container_warnings.ts`                | package plan      | Which schemas and datasets a version's tables need, and a warning for each that is not there                                            |
 | `extract_plan.ts`                      | package plan      | Extracts in the plan, levelled after what they read                                                                                     |
 | `plan_diagnostics.ts`                  | package plan      | Findings returned to the caller instead of logged                                                                                       |
 | `leg_containment.ts`                   | package plan      | A leg's throw costs only its own sources in that file, reported as omitted                                                              |
 | `addressing.ts`                        | addresses         | Build order, build targets, and the address a table is keyed by                                                                         |
 | `text_addresses.ts`                    | addresses         | Records what each table's text address reads, and computes the address (`publisher-stored/1`)                                           |
+| `table_build.ts`                       | addresses         | Which build of a compiled model holds a source's table, for the key that Malloy gives it                                                |
 | `table_reads.ts`                       | addresses         | What a table's definition reads; narrows and adds plan edges                                                                            |
 | `index_upstreams.ts`                   | addresses         | The planned tables each `#(index)` dimension may read                                                                                   |
 | `eligibility_collect.ts`               | eligibility       | Which planned sources may build and serve; shared tables                                                                                |

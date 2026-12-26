@@ -456,12 +456,24 @@ source: three is wh.sql("""${chain("%{ two -> { select: * } }")}""")`,
          const finish = spyOn(StoredTablesPlanner.prototype, "finish");
          try {
             finish.mockRejectedValue(new Error("the planner is broken"));
-            const saves = await planned(FILES);
+            const saves = await planned({
+               ...FILES,
+               "never_live.malloy": `${VIRTUAL}
+#(materialize) freshness.fallback=refuse
+source: never_live is v -> { select: * }
+`,
+            });
             expect(saves.made.map(({ state }) => state)).not.toContain(
                "unsaved",
             );
             expect(saves.storedTables?.facts).toEqual({
                failed: "the planner is broken",
+               refusing: [
+                  {
+                     sourceID: expect.stringContaining("never_live"),
+                     name: "never_live",
+                  },
+               ],
             });
             // These may pass at another time, so the job fails with them.
             for (const error of [

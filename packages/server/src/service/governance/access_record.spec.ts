@@ -769,6 +769,21 @@ describe("accessPathOf", () => {
       ]);
    });
 
+   it("keeps the kind of query that met a rollup, from its closed list only", () => {
+      const rollup = { tableId: "abc", kind: "rollup", outcome: "used" };
+      const path = accessPathOf({
+         servedBy: { kind: "rollup" },
+         considered: [
+            { ...rollup, queryKind: "extension", viewCount: 2 },
+            { ...rollup, queryKind: "by_customer", viewCount: 0.5 },
+         ],
+      });
+      expect(path?.considered).toEqual([
+         { ...rollup, queryKind: "extension", viewCount: 2 },
+         rollup,
+      ]);
+   });
+
    it("keeps a skip's decline code and comparison, coded values and a field path only", () => {
       const skipped = {
          tableId: "abc",

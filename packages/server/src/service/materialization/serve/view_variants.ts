@@ -47,7 +47,10 @@ import { compileFacts, type CompileFacts } from "../../model/compile_facts";
 import { activeName } from "../../model/ir/fields";
 import { parseSourceID } from "../../core/source_identity";
 import { VIEW_AUTHOR_COPY_SUFFIX } from "../../core/variant_copy";
-import { VariantCompileCache } from "./variant_compile_cache";
+import {
+   type CompiledVariant,
+   VariantCompileCache,
+} from "./variant_compile_cache";
 import { surfaceOf } from "../../governance/surface_view";
 import { runTargetName } from "./run_target";
 import type {
@@ -58,10 +61,7 @@ import type {
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { logger } from "../../../logger";
-import type {
-   GraftRuntime,
-   GraftScope,
-} from "../../governance/gate_classification";
+import type { GraftScope } from "../../governance/gate_classification";
 import {
    readPreparedQuery,
    resolveStructRefSource,
@@ -89,6 +89,7 @@ import {
 } from "../domain/table_plans";
 import { SourceMap } from "../text/source_map";
 import { COMPILED_TEXTS, type ModelFacts } from "../../model/version_facts";
+import { SavedVariants, UNREAD_DETAIL } from "./saved_copy";
 import { compileDeclaringFileVariant } from "./declaring_file_variant";
 import {
    type Binding,
@@ -204,17 +205,6 @@ export interface ResolvedTable extends ViewTable {
    asOfBuild?: true;
 }
 
-export interface CompiledVariant {
-   materializer?: ModelMaterializer;
-   /** This compile's own graft cache scope (`VariantCompileCache`). */
-   cacheScope?: string;
-   modelDef?: ModelDef;
-   runtime?: GraftRuntime;
-   error?: string;
-   /** Why the stored rows cannot answer the view with live's columns, by design. */
-   refusal?: string;
-}
-
 /**
  * What the view leg and the query leg keep alike: the package context, the
  * compiled variants (by key: a graft cache scope per generation) and the
@@ -222,11 +212,15 @@ export interface CompiledVariant {
  */
 export abstract class PersistedResultLeg<
    Plan,
-   Host extends { modelDef(): ModelDef | undefined },
+   Host extends {
+      modelPath(): string;
+      modelDef(): ModelDef | undefined;
+   },
 > {
    protected packagePath?: string;
    protected packageConfig?: ModelConnectionInput;
    protected readonly compiled = new VariantCompileCache<CompiledVariant>();
+   private readonly saved = new SavedVariants();
    private planMemo?: { modelDef: unknown; plans: Plan[] };
 
    constructor(protected readonly host: Host) {}
@@ -242,6 +236,7 @@ export abstract class PersistedResultLeg<
 
    invalidate(): void {
       this.compiled.invalidate();
+      this.saved.invalidate();
    }
 
    /** Every persisted result of the leg's kind this model can see. */
@@ -263,13 +258,22 @@ export abstract class PersistedResultLeg<
     * (its held binding, or the database table), its graft cache scope
     * named from the cache's own by `scoped`.
     */
-   protected compiledVariantOf(
+   protected async compiledVariantOf(
       leg: ResultLeg,
-      key: readonly string[],
+      key: readonly [buildSourceID: string, ...string[]],
       table: ResolvedTable,
+      pinned: Pinned,
       compile: () => Promise<CompiledVariant>,
       scoped: (scope: string) => string,
    ): Promise<CompiledVariant> {
+      if (pinned.snapshot.models) {
+         return this.saved.of(
+            pinned.snapshot.models,
+            this.host.modelPath(),
+            key[0],
+            { packagePath: this.packagePath!, config: this.packageConfig! },
+         );
+      }
       const read = table.binding
          ? `${table.binding.connectionName}/${table.binding.virtualHandle}`
          : "database";
@@ -453,7 +457,12 @@ export class PersistedViewServe extends PersistedResultLeg<
          "view",
          call.view,
       );
-      const variant = await this.compiledVariant(plan, localName, table);
+      const variant = await this.compiledVariant(
+         plan,
+         localName,
+         table,
+         args.pinned,
+      );
       if (variant.refusal) {
          throw missingFieldDecline("view", call.view, variant.refusal);
       }
@@ -464,7 +473,8 @@ export class PersistedViewServe extends PersistedResultLeg<
          modelPath: this.host.modelPath(),
          subject: viewSubject(plan),
          cacheScope: variant.cacheScope,
-         compilerKey: this.compilerKeyOf(plan.buildSourceID),
+         compilerKey:
+            variant.compilerKey ?? this.compilerKeyOf(plan.buildSourceID),
       });
    }
 
@@ -548,15 +558,28 @@ export class PersistedViewServe extends PersistedResultLeg<
            };
    }
 
+   /** The model of the view that `buildSourceID` names, over `table`, to be saved. */
+   async compileOne(
+      buildSourceID: string,
+      table: Pick<ResolvedTable, "binding">,
+   ): Promise<CompiledVariant> {
+      const plan = this.plans().find((p) => p.buildSourceID === buildSourceID);
+      const name = plan && namesOf(this.host.modelDef(), plan.sourceID)[0];
+      if (name === undefined) return { error: "no such view" };
+      return this.compile(plan!, name, { built: true, stale: false, ...table });
+   }
+
    private compiledVariant(
       plan: PersistedViewPlan,
       localName: string,
       table: ResolvedTable,
+      pinned: Pinned,
    ): Promise<CompiledVariant> {
       return this.compiledVariantOf(
          "view",
          [plan.buildSourceID, localName],
          table,
+         pinned,
          () => this.compile(plan, localName, table),
          (scope) =>
             `persisted_view\u0000${scope}\u0000${plan.buildSourceID}\u0000${localName}`,
@@ -630,6 +653,16 @@ ${viewBody}
          },
       });
    }
+}
+
+/** The names `modelDef` gives the source that `sourceID` names. */
+export function namesOf(modelDef: unknown, sourceID: string): string[] {
+   const { contents = {} } = (modelDef ?? {}) as {
+      contents?: Record<string, { sourceID?: string }>;
+   };
+   return Object.keys(contents).filter(
+      (name) => contents[name]!.sourceID === sourceID,
+   );
 }
 
 /**
@@ -814,16 +847,21 @@ export async function readStoredVariant(args: {
          // text (compileFailureLogFields).
          ...compileFailureLogFields(variant.error),
       };
+      const message = variant.unread
+         ? "The saved model over a stored result could not be read"
+         : "A persisted-view variant did not compile";
       if (warnedFailures.has(variant)) {
-         logger.debug("A persisted-view variant did not compile", fields);
+         logger.debug(message, fields);
       } else {
          warnedFailures.add(variant);
-         logger.warn("A persisted-view variant did not compile", fields);
+         logger.warn(message, fields);
       }
-      throw new LegDecline(
-         "view_missing_field",
-         "the query does not compile against the stored view",
-      );
+      throw variant.unread
+         ? new LegDecline("view_not_served", UNREAD_DETAIL)
+         : new LegDecline(
+              "view_missing_field",
+              "the query does not compile against the stored view",
+           );
    }
    if (!args.cacheScope) {
       throw new Error("a compiled variant has no graft cache scope of its own");

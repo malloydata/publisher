@@ -95,6 +95,13 @@ import { surfaceOf } from "../../governance/surface_view";
 import { activeName, fieldNameOf } from "../../model/ir/fields";
 import { mkSourceID, parseSourceID } from "../../core/source_identity";
 import type { RollupQuery } from "./rollup_gates";
+import type { QueryReads } from "../text/refined_sources";
+import {
+   type ReachingQuery,
+   rollupQueryFacts,
+   type RollupReach,
+   rollupReaches,
+} from "./rollup_query_kind";
 import type {
    DerivedMeasure,
    ExtensionDimension,
@@ -133,6 +140,8 @@ import {
    fieldNameReads,
    sourceDelta,
    type SourceDelta,
+   addsNothing,
+   sourceRenamed,
 } from "../../model/ir/source_graph";
 import {
    definitionTextAt,
@@ -194,7 +203,8 @@ import type {
 import { type EnforcedGates } from "../../governance/access_record";
 import { sameGateSet } from "../../governance/query_governor";
 import { type ColumnCast } from "./stored_typed_source";
-import { alteredColumnsDetail } from "./view_variants";
+import { alteredColumnsDetail, namesOf } from "./view_variants";
+import { SavedVariants, UNREAD_DETAIL } from "./saved_copy";
 import {
    canonicalStoredSchema,
    isZonedTimestamp,
@@ -214,6 +224,7 @@ import {
 import {
    isDeclineOf,
    LegDecline,
+   LOST_DETAIL,
    withMemberDeclines,
 } from "../domain/leg_decline";
 import type { MaterializedTableCatalog } from "./query_path";
@@ -336,6 +347,10 @@ interface CompiledVariant {
     * stored columns it leaves out, which no read gives live's values.
     */
    unreadDetail?: string;
+   /** Of one that was saved: the key Malloy substitutes its database table under. */
+   compilerKey?: string;
+   /** Its save could not be read: {@link error} says why. */
+   unread?: true;
 }
 
 /** One model's rollup variants. */
@@ -375,6 +390,9 @@ export class RollupVariantServe {
    private packageConfig?: ModelConnectionInput;
    /** The compiled variants, by key: a graft cache scope per generation. */
    private readonly compiled = new VariantCompileCache<CompiledVariant>();
+   private readonly saved = new SavedVariants();
+   /** Of each saved model, what {@link graftedAs} gives for each name. */
+   private readonly grafted = new WeakMap<ModelDef, Map<string, ModelDef>>();
    /**
     * Compiled variants whose failure was warned about: each is cached for its
     * binding, so every later attempt would repeat the same warning.
@@ -385,6 +403,8 @@ export class RollupVariantServe {
       byBase: Map<string, RollupVariantPlan[]>;
       /** Each source's join branches, by its `sourceID`. */
       joinBranches?: Map<string, ReturnType<typeof joinRollupBranches>>;
+      /** What each source the model declares is built on ({@link reaches}). */
+      builtOn?: Map<string, ReadonlySet<string>>;
       /**
        * The pre-filtered rollup list: each source a rollup can answer
        * (its own, one through its extends and renames, or one through a
@@ -411,6 +431,7 @@ export class RollupVariantServe {
 
    invalidate(): void {
       this.compiled.invalidate();
+      this.saved.invalidate();
    }
 
    /** Every rollup a source this model can see declares, by base `sourceID`. */
@@ -476,6 +497,30 @@ export class RollupVariantServe {
       if (list !== undefined) return list.get(sourceID) ?? NONE;
       reportQueryWalk("rollup_candidates");
       return this.walkCandidates(sourceID);
+   }
+
+   /**
+    * {@link candidatesFor} under the tables of `pinned`. A model that was saved is
+    * of the source that declares the rollup: it answers for that source by any of
+    * its names, and for no source that extends or joins it.
+    */
+   private candidatesOver(
+      { snapshot }: Pinned,
+      sourceID: string,
+   ): AskedCandidates {
+      const candidates = this.candidatesFor(sourceID);
+      const { target } = candidates;
+      if (!snapshot.models) return candidates;
+      if (!target?.extension) return { ...candidates, branches: [] };
+      const asked = target.plans[0]?.baseSourceID;
+      if (asked !== undefined && this.renames(sourceID, asked)) {
+         return { target: { plans: target.plans }, branches: [], asked };
+      }
+      const decline = new LegDecline(
+         "rollup_missing_field",
+         "a rollup answers the queries on the source that declares it, not those on a source that extends it",
+      );
+      return { target, branches: [], decline };
    }
 
    /**
@@ -561,7 +606,9 @@ export class RollupVariantServe {
       // plans were read with: its own, through its bases, or through a join
       // whose joined source has rollups.
       const candidates =
-         localName && sourceID ? this.candidatesFor(sourceID) : NONE;
+         localName && sourceID
+            ? this.candidatesOver(args.pinned, sourceID)
+            : NONE;
       const target = candidates.target;
       const branches = candidates.branches;
       if (
@@ -610,16 +657,17 @@ export class RollupVariantServe {
       const declined =
          verdict && "decline" in verdict
             ? verdict.decline
-            : plans.length > 0
-              ? boundArgumentsDecline(
-                   SourceMap.of(modelDef).definitionsAbove(
-                      struct,
-                      plans[0].baseSourceID,
-                   ),
-                   SourceMap.of(modelDef).node(plans[0].baseSourceID)?.def,
-                   plans[0].baseSourceName,
-                )
-              : undefined;
+            : (candidates.decline ??
+              (plans.length > 0
+                 ? boundArgumentsDecline(
+                      SourceMap.of(modelDef).definitionsAbove(
+                         struct,
+                         plans[0].baseSourceID,
+                      ),
+                      SourceMap.of(modelDef).node(plans[0].baseSourceID)?.def,
+                      plans[0].baseSourceName,
+                   )
+                 : undefined));
       if (declined) {
          first = declined;
          ownPlans = [];
@@ -642,7 +690,7 @@ export class RollupVariantServe {
       );
       const query: RollupQuery = {
          localName,
-         sourceID,
+         sourceID: candidates.asked ?? sourceID,
          struct,
          shape,
          views,
@@ -755,6 +803,51 @@ export class RollupVariantServe {
       return undefined;
    }
 
+   /** Whether the source at `sourceID` is only another name for the one at `baseID`. */
+   private renames(sourceID: string, baseID: string): boolean {
+      const modelDef = this.host.modelDef() as ModelDef;
+      const def = SourceMap.of(modelDef).node(sourceID)?.def;
+      return def !== undefined && sourceRenamed(def, modelDef) === baseID;
+   }
+
+   /** What a query says of itself, for the path report. */
+   readonly queryFacts = rollupQueryFacts;
+
+   /**
+    * How a query reaches the source of each rollup, for the path report.
+    * What a declared source is built on is read once, from its file's text,
+    * and kept with the plans.
+    */
+   reaches(
+      query: ReachingQuery,
+      readBuiltOn: (reads: QueryReads) => ReadonlySet<string>,
+   ): ReadonlyMap<string, RollupReach> {
+      const modelDef = this.host.modelDef() as ModelDef;
+      const map = SourceMap.of(modelDef);
+      const bases = this.plansByBase().keys();
+      const kept = (this.planMemo!.builtOn ??= new Map());
+      const builtOn = (reads: QueryReads) => {
+         const isDeclared = (id: string) => map.node(id) !== undefined;
+         const out = new Set(readBuiltOn({ ...reads, answered: isDeclared }));
+         for (const id of [...out].filter(isDeclared)) {
+            let under = kept.get(id);
+            if (!under) {
+               under = readBuiltOn({ ids: [id], sources: [] });
+               kept.set(id, under);
+            }
+            for (const up of under) out.add(up);
+         }
+         return out;
+      };
+      const { struct, chain } = query;
+      const own = map.node(chain[0] ?? "")?.def;
+      return rollupReaches(bases, query, builtOn, (baseID) => {
+         if (own) return sourceRenamed(own, modelDef) === baseID;
+         const base = map.node(baseID)?.def as Record<string, unknown>;
+         return addsNothing(struct as Record<string, unknown>, base, query);
+      });
+   }
+
    /**
     * The join branches the joins of source `sourceID` offer, each with why it
     * cannot be used, if it cannot. Read through the source map's join
@@ -785,32 +878,6 @@ export class RollupVariantServe {
          memo.joinBranches.set(sourceID, branches);
       }
       return branches;
-   }
-
-   /**
-    * The base `sourceID`s of the rollups a query on `struct` could read
-    * through one of its joins, for the path report.
-    */
-   joinedRollupBaseIDs(
-      struct: unknown,
-      prepared: Parameters<typeof queryFieldUsagePaths>[0],
-   ): Set<string> {
-      const sourceID = (struct as { sourceID?: unknown } | undefined)?.sourceID;
-      if (typeof sourceID !== "string" || !this.hasRollups()) return new Set();
-      const branches = this.joinBranchesOf(sourceID);
-      if (branches.length === 0) return new Set();
-      // Only the joins the query reads (every one, when its reads are
-      // unreadable): the leg never tries a join the query does not read.
-      const usage = queryFieldUsagePaths(prepared);
-      return new Set(
-         branches
-            .filter(
-               ({ branch }) =>
-                  usage === undefined ||
-                  usage.some((p) => p[0] === branch.join.name),
-            )
-            .map(({ branch }) => branch.plan.baseSourceID),
-      );
    }
 
    /**
@@ -1083,6 +1150,7 @@ export class RollupVariantServe {
             ...(q.gates ? { gated: { sourceID: q.sourceID } } : {}),
          },
          table,
+         q.args.pinned,
          this.calledQueryURL(q.args.queryString),
       );
       if (!variant.materializer) {
@@ -1240,10 +1308,17 @@ export class RollupVariantServe {
          await readPreparedQuery(args.authorRunnable),
       );
       const table = this.tableOf(plan, args.pinned);
-      if (!table) {
+      // A database rollup is read through the build manifest: built and
+      // fresh only when the manifest holds its entry.
+      const databaseTable =
+         table?.sourceEntityId !== undefined
+            ? args.pinned.compilerManifest.entries[table.sourceEntityId]
+                 ?.tableName
+            : undefined;
+      if (!table || (!table.virtualMap && !databaseTable)) {
          throw (
             coverageDeclineOf(plan, levels, read.declared) ??
-            this.noFreshTable(plan, args.pinned)
+            this.noFreshTable(plan, args.pinned, table?.sourceEntityId)
          );
       }
       // A gate that reads a stored column no read gives live's values (the
@@ -1271,6 +1346,7 @@ export class RollupVariantServe {
             dimensions,
          },
          table,
+         args.pinned,
       );
       if (variant.refusal) throw storedReadSkip(variant.refusal);
       if (!variant.materializer) {
@@ -1278,34 +1354,32 @@ export class RollupVariantServe {
          // reads what the rollup does not keep: the query answers live.
          this.warnCompileFailure(
             variant,
-            "A #(rollup) rollup variant did not compile; the query is answered live",
+            variant.unread
+               ? "The saved model over a rollup could not be read; the query is answered live"
+               : "A #(rollup) rollup variant did not compile; the query is answered live",
             {
                modelPath: this.host.modelPath(),
                rollup: plan.rollupSourceName,
                error: variant.error,
             },
          );
-         throw new LegDecline(
-            "rollup_missing_field",
-            "the query does not compile against the rollup",
-         );
+         throw variant.unread
+            ? new LegDecline("rollup_not_served", UNREAD_DETAIL)
+            : new LegDecline(
+                 "rollup_missing_field",
+                 "the query does not compile against the rollup",
+              );
       }
+      const keyedTable =
+         variant.compilerKey && table.sourceEntityId
+            ? {
+                 tableId: table.sourceEntityId,
+                 compilerKey: variant.compilerKey,
+              }
+            : table.keyedTable;
       const runnable = (
          await surfaceOf(variant.materializer)
       ).loadRestrictedQuery(args.queryString);
-      // A database rollup is read through the build manifest: built and
-      // fresh only when the manifest holds its entry.
-      const databaseTable =
-         table.sourceEntityId !== undefined
-            ? args.pinned.compilerManifest.entries[table.sourceEntityId]
-                 ?.tableName
-            : undefined;
-      if (!table.virtualMap && !databaseTable) {
-         throw (
-            coverageDeclineOf(plan, levels, read.declared) ??
-            this.noFreshTable(plan, args.pinned, table.sourceEntityId)
-         );
-      }
       let result;
       try {
          result = await compileFacts(runnable, {
@@ -1318,7 +1392,7 @@ export class RollupVariantServe {
                ? EMPTY_BUILD_MANIFEST
                : manifestUnderCompilerKey(
                     args.pinned.store.file(args.pinned.compilerManifest),
-                    table.keyedTable,
+                    keyedTable,
                  ),
          } as never);
       } catch {
@@ -1357,19 +1431,8 @@ export class RollupVariantServe {
                  databaseTableId: table.sourceEntityId,
               }
             : {}),
-         ...(!table.virtualMap && table.keyedTable
-            ? { keyedTable: table.keyedTable }
-            : {}),
-         ...(variant.modelDef && variant.cacheScope
-            ? {
-                 graftScope: {
-                    modelDef: variant.modelDef,
-                    materializer: variant.materializer,
-                    cacheScope: variant.cacheScope,
-                    ...(variant.runtime ? { runtime: variant.runtime } : {}),
-                 },
-              }
-            : {}),
+         ...(!table.virtualMap && keyedTable ? { keyedTable } : {}),
+         ...this.graftScopeOf(query, variant, !!args.pinned.snapshot.models),
       };
    }
 
@@ -1518,7 +1581,9 @@ export class RollupVariantServe {
       return expiredId !== undefined
          ? new LegDecline(
               "rollup_stale",
-              "the rollup's table is past its freshness bound",
+              pinned.store.lost(expiredId)
+                 ? LOST_DETAIL
+                 : "the rollup's table is past its freshness bound",
               // Which table expired: its fallback decides whether the
               // query it would have answered is refused (model_serving.ts).
               { tableIds: [expiredId] },
@@ -1596,6 +1661,63 @@ export class RollupVariantServe {
       };
    }
 
+   /** Where a gate is grafted for `query`, which `variant` answers, when it is a model. */
+   private graftScopeOf(
+      query: RollupQuery,
+      { modelDef, cacheScope, materializer, runtime }: CompiledVariant,
+      saved: boolean,
+   ): { graftScope?: GraftScope } {
+      if (!modelDef || !cacheScope || !materializer) return {};
+      return {
+         graftScope: {
+            ...(saved
+               ? this.graftedAs(query, modelDef, cacheScope)
+               : { modelDef, cacheScope }),
+            materializer,
+            ...(runtime ? { runtime } : {}),
+         },
+      };
+   }
+
+   /**
+    * Where a gate is grafted for a query on `struct`, which its model names
+    * `localName`. A saved model holds each name of its source as that one source,
+    * and a gate is grafted onto the source that has the ID: here, the one queried
+    * alone. The others keep the IDs that the file gives them, for the query's text may
+    * name them too.
+    */
+   private graftedAs(
+      { localName, struct }: RollupQuery,
+      modelDef: ModelDef,
+      cacheScope: string,
+   ): { modelDef: ModelDef; cacheScope: string } {
+      const byName = this.grafted.get(modelDef) ?? new Map<string, ModelDef>();
+      this.grafted.set(modelDef, byName);
+      let alone = byName.get(localName);
+      if (!alone) {
+         const idOf = (def: unknown) => (def as { sourceID?: string }).sourceID;
+         const { contents: own = {} } = (this.host.modelDef() ??
+            {}) as Partial<ModelDef>;
+         const { [localName]: asked, ...others } = modelDef.contents;
+         const queried = idOf(asked);
+         const contents = Object.fromEntries(
+            // The first of an ID is the one that a gate is grafted onto.
+            Object.entries({ [localName]: asked, ...others }).map(
+               ([name, def]) => {
+                  if (idOf(def) !== queried) return [name, def];
+                  const sourceID = idOf(
+                     name === localName ? struct : own[name],
+                  );
+                  return [name, { ...def, sourceID }];
+               },
+            ),
+         ) as ModelDef["contents"];
+         alone = { ...modelDef, contents };
+         byName.set(localName, alone);
+      }
+      return { modelDef: alone, cacheScope: `${cacheScope}\u0000${localName}` };
+   }
+
    /** Warn once per compiled variant that failed, then log at debug. */
    private warnCompileFailure(
       variant: CompiledVariant,
@@ -1637,12 +1759,62 @@ export class RollupVariantServe {
       return typeof url === "string" ? url : undefined;
    }
 
-   private compiledVariant(
+   /** The model of the rollup that `buildSourceID` names, over `table`, to be saved. */
+   async compileOne(
+      buildSourceID: string,
+      table: { binding?: Binding; leftOut?: readonly string[] },
+   ): Promise<CompiledVariant> {
+      const modelDef = this.host.modelDef() as ModelDef | undefined;
+      const plan = [...this.plansByBase().values()]
+         .flat()
+         .find((p) => rollupSourceID(p) === buildSourceID);
+      if (!plan || !modelDef) return { error: "no such rollup" };
+      const otherNames = Object.entries(modelDef.contents).flatMap(
+         ([name, def]) =>
+            sourceRenamed(def, modelDef) === plan.baseSourceID ? [name] : [],
+      );
+      const names = [...namesOf(modelDef, plan.baseSourceID), ...otherNames];
+      const localName = names[0];
+      if (localName === undefined) return { error: "no source reads it" };
+      const struct =
+         SourceMap.of(modelDef).node(plan.baseSourceID)?.def ??
+         modelDef.contents[localName]!;
+      const variant = await this.compile(
+         plan,
+         {
+            kind: "base",
+            localName,
+            sourceID: plan.baseSourceID,
+            struct,
+            dimensions: [],
+            otherNames: new Set(otherNames),
+         },
+         table,
+         undefined,
+      );
+      for (const name of variant.modelDef ? names : []) {
+         carryJoinedFieldAnnotations(variant.modelDef!.contents[name], struct);
+      }
+      const unreadDetail = this.unreadDetailOf(plan, table);
+      return { ...variant, ...(unreadDetail ? { unreadDetail } : {}) };
+   }
+
+   private async compiledVariant(
       plan: RollupVariantPlan,
       use: VariantUse,
       table: NonNullable<ReturnType<RollupVariantServe["tableOf"]>>,
+      pinned: Pinned,
       calledQueryURL?: string,
    ): Promise<CompiledVariant> {
+      const { models } = pinned.snapshot;
+      if (models) {
+         return this.saved.of(
+            models,
+            this.host.modelPath(),
+            rollupSourceID(plan) ?? "",
+            { packagePath: this.packagePath!, config: this.packageConfig! },
+         );
+      }
       const key = [
          plan.rollupSourceName,
          use.localName,
@@ -2046,6 +2218,7 @@ ${gateText}${overRollup}`;
          modelDef,
          compiledTexts: this.host.facts()?.get(COMPILED_TEXTS),
          sourceID: use.sourceID,
+         ...(use.otherNames && { otherNames: use.otherNames }),
          copySuffix: ROLLUP_AUTHOR_COPY_SUFFIX,
          queryModelURL: ctx.queryModelURL,
          flags: flagLine(modelDef),
@@ -3463,7 +3636,15 @@ interface RollupCandidates {
    readonly branches: ReturnType<typeof joinRollupBranches>;
 }
 
-const NONE: RollupCandidates = { branches: [] };
+/** {@link RollupCandidates} for one query. */
+interface AskedCandidates extends RollupCandidates {
+   /** The source that declares the rollups, where the query names it by another name. */
+   readonly asked?: string;
+   /** Why no rollup of `target` answers it. */
+   readonly decline?: LegDecline;
+}
+
+const NONE: AskedCandidates = { branches: [] };
 
 /**
  * What a query on one candidate source declines by, or carries, before its

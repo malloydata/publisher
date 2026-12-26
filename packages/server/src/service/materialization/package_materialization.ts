@@ -75,7 +75,7 @@ import type { PersistNameProblem } from "./domain/package_plan";
 import type { PlannedExtract } from "./domain/extract_generation";
 import { entryGeneration } from "./domain/generation";
 import { type Snapshot } from "./domain/binding";
-import { type ServeVerdict } from "./serve/serve_verdict";
+import { manifestUnreadWhy, type ServeVerdict } from "./serve/serve_verdict";
 import { withDeclaredFreshness } from "./domain/freshness";
 import type { FreshnessFacts } from "./domain/freshness_facts";
 import { tableFreshnessStatus } from "./freshness_status";
@@ -1310,6 +1310,7 @@ export class PackageMaterialization {
       if (extracts.length === 0) return verdicts;
       const judged = new Set(verdicts.map((v) => v.sourceID));
       const bound = this.boundExtracts(extracts);
+      const { manifestUnread } = this.binding.snapshot();
       const added: ServeVerdict[] = [];
       for (const p of extracts) {
          if (p.refusal || judged.has(p.sourceID)) continue;
@@ -1321,9 +1322,13 @@ export class PackageMaterialization {
             origin: "extract",
             tier: "extract",
             verdict: serves ? "serves" : "awaiting_build",
-            message: serves
-               ? `A generation of ${p.target} is bound: queries on it read that copy, never its origin.`
-               : `No generation of ${p.target} serves yet: queries on it fail 409 SOURCE_REFUSED (load-table-unbuilt; load-table-expired past its bound) until a build binds one, and are never answered live.`,
+            ...(!serves && manifestUnread
+               ? manifestUnreadWhy(`The copy ${p.target}`, true)
+               : {
+                    message: serves
+                       ? `A generation of ${p.target} is bound: queries on it read that copy, never its origin.`
+                       : `No generation of ${p.target} serves yet: queries on it fail 409 SOURCE_REFUSED (load-table-unbuilt; load-table-expired past its bound) until a build binds one, and are never answered live.`,
+                 }),
          });
       }
       return added.length > 0 ? [...verdicts, ...added] : verdicts;

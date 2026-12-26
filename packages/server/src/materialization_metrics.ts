@@ -539,7 +539,8 @@ const servedCopyBindCounter = lazyCounter(
       "compute, so every database source reverts to live; 'refused'; " +
       "'missing_table'; 'unquotable_name'; 'connection_mismatch' when the " +
       "table was built on another connection than its sources read; " +
-      "'address_moved' when its entry's builtAddress is not its key). The " +
+      "'address_moved' when its entry's builtAddress is not its key; " +
+      "'bind_failed' when a step of the bind failed on that table alone). The " +
       "served copy's own outcomes " +
       "are publisher_served_copy_outcome_total.",
 );
@@ -742,7 +743,8 @@ export function recordScheduledFire(
  * extract's state (`awaiting_build`, `refused`, `expired`, the 409s: an
  * extract past its bound answers `SOURCE_REFUSED`), what
  * the query asked of the copy (`refinement`, `timezone`, the 400s), or a
- * destination catalog that could not be read (`catalog_unreadable`, a 503).
+ * destination catalog, or a version's manifest, that could not be read
+ * (`catalog_unreadable`, `manifest_unread`, the 503s).
  */
 export const EXTRACT_REFUSAL_REASONS = [
    "awaiting_build",
@@ -751,6 +753,7 @@ export const EXTRACT_REFUSAL_REASONS = [
    "refinement",
    "timezone",
    "catalog_unreadable",
+   "manifest_unread",
 ] as const;
 export type ExtractRefusalReason = (typeof EXTRACT_REFUSAL_REASONS)[number];
 
@@ -760,7 +763,7 @@ const extractRefusalsCounter = lazyCounter(
       "('awaiting_build'|'expired'|'refused': the extract's state, a 409; " +
       "'refinement'|'timezone': what the query asked of the copy, " +
       "a 400; 'catalog_unreadable': the destination's catalog could not " +
-      "be read, a 503).",
+      "be read, a 503; 'manifest_unread': nor the version's manifest, a 503).",
 );
 
 /** Record a query an extract would answer, refused at serve time. */

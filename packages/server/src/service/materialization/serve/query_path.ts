@@ -38,7 +38,13 @@ import type { ConsideredVariant } from "../../query/query_router";
 import type { FreshnessManifest } from "../domain/types";
 import type { TableOrigin } from "../domain/table_plans";
 import { forEachFieldPath } from "../../model/ir/array_query";
-import { declineOfCode } from "../domain/leg_decline";
+import { declineOfCode, LOST_DETAIL } from "../domain/leg_decline";
+import {
+   rollupQueryKind,
+   type RollupQueryFacts,
+   type RollupQueryKind,
+   type RollupReach,
+} from "./rollup_query_kind";
 
 export type ApiQueryPath = components["schemas"]["QueryPath"];
 type ApiQueryShape = components["schemas"]["QueryShape"];
@@ -146,6 +152,8 @@ interface ModelRollup {
    rollupSourceName: string;
    baseSourceName: string;
    baseSourceID?: string;
+   /** How the query reaches it; absent when it does not. */
+   reach?: RollupReach;
    /** The grain dimensions a query may name (none `private` or `internal`). */
    grain?: readonly string[];
    /** A `#(rollup)` rollup, which the router's rollup leg answers. */
@@ -182,6 +190,8 @@ interface TableState {
    sourceName?: string;
    /** For a rollup: its grain dimensions a query may name. */
    grain?: readonly string[];
+   /** For a rollup: what kind of query met it. */
+   queryKind?: RollupQueryKind;
 }
 
 /** What happened to the query, as the model saw it. */
@@ -203,17 +213,16 @@ export interface QueryPathInput {
     * marked `stale` on `servedBy`.
     */
    staleTables?: ReadonlySet<string>;
+   /** Whether the table at an address is not where its connection points, at the pin. */
+   isLost?(address: string): boolean;
    /** This model's served copy bindings, and the fresh subset of them. */
    storage: {
       all: readonly ServedCopyTable[];
       fresh: readonly ServedCopyTable[];
    };
    rollups: readonly ModelRollup[];
-   /**
-    * The bases of the rollups the query could read through one of its
-    * source's joins (join-to-rollup): named as the query's own rollups.
-    */
-   joinedRollupBases?: ReadonlySet<string>;
+   /** What the query says of itself, for each rollup it met. */
+   rollupQuery?: RollupQueryFacts;
    /** The router's decision; empty when no candidate existed. */
    considered: readonly ConsideredVariant[];
    /** For a served copy answer: the bindings whose tables the routed query read. */
@@ -296,8 +305,8 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
    const rollupDecision = decided.get("rollup");
    // Computed once per report.
    const freshStorage = new Set(input.storage.fresh.map((b) => b.tablePath));
-   const tables = tablesFor(input, onChain, freshStorage, !!storageDecision);
-   const tally = pathTally(input.staleTables, input.isVisibleSource);
+   const tables = tablesFor(input, onChain, freshStorage, storageDecision);
+   const tally = pathTally(input);
 
    const viewAnswer = viewTableDecision(input, tally, decided, onChain);
    if (viewAnswer) return viewAnswer;
@@ -507,10 +516,19 @@ function nameFields(
  * An empty tally: nothing considered, the query answered live. A table of
  * `staleTables` that answers is marked `stale`.
  */
-function pathTally(
-   staleTables?: ReadonlySet<string>,
-   isVisibleSource?: QueryPathInput["isVisibleSource"],
-): PathTally {
+function pathTally({
+   staleTables,
+   isVisibleSource,
+   isLost,
+   rollupQuery,
+}: Pick<
+   QueryPathInput,
+   "staleTables" | "isVisibleSource" | "isLost" | "rollupQuery"
+>): PathTally {
+   const metBy = ({ queryKind }: TableState) =>
+      queryKind && rollupQuery
+         ? { queryKind, viewCount: rollupQuery.viewCount }
+         : {};
    const considered: ApiCandidate[] = [];
    // The candidates skip() recorded, whose table's serve verdict is read.
    const skipped = new Set<ApiCandidate>();
@@ -523,6 +541,7 @@ function pathTally(
             kind: t.kind,
             ...originField(t),
             ...nameFields(t, isVisibleSource),
+            ...metBy(t),
             outcome: "used",
          });
       }
@@ -550,11 +569,14 @@ function pathTally(
       declined?: Declined,
    ) => {
       if (!t.tableId) return;
+      // It counts as past its bound, whatever its age.
+      if (reason === "STALE" && isLost?.(t.tableId)) detail = LOST_DETAIL;
       const candidate: ApiCandidate = {
          tableId: t.tableId,
          kind: t.kind,
          ...originField(t),
          ...nameFields(t, isVisibleSource),
+         ...metBy(t),
          outcome: "skipped",
          reason,
          ...(code ? { code } : {}),
@@ -990,14 +1012,15 @@ function readByRun(input: QueryPathInput, t: TableState): boolean {
 
 /**
  * The tables that could answer a query on the chain, nearest first: a persist
- * table whose source is on the chain, and a rollup whose base is.
+ * table whose source is on the chain, and a rollup whose base is. A table that
+ * the query joins is one only where it kept the served copy from answering.
  */
 function tablesFor(
    input: QueryPathInput,
    onChain: ReadonlySet<string>,
    fresh: ReadonlySet<string>,
-   /** The router tried the served copy for this query. */
-   storageCandidate: boolean,
+   /** What the served copy decided, where the router tried it for this query. */
+   storageDecision: ConsideredVariant | undefined,
 ): TableState[] {
    const out: TableState[] = [];
    const seen = new Set<string>();
@@ -1025,8 +1048,11 @@ function tablesFor(
          ...(variant ? { variant } : {}),
          ...(sourceName ? { sourceName } : {}),
          ...(rollup?.grain ? { grain: rollup.grain } : {}),
+         ...(rollup?.reach && input.rollupQuery
+            ? { queryKind: rollupQueryKind(input.rollupQuery, rollup.reach) }
+            : {}),
       };
-      if (binding && storageCandidate) {
+      if (binding && storageDecision) {
          add({ ...storageState(binding, plan, kind, fresh), ...named });
          return;
       }
@@ -1048,12 +1074,22 @@ function tablesFor(
       );
    }
 
-   // Rollups of a source on the chain.
+   if (storageDecision?.code === "served_copy_stale") {
+      for (const binding of input.storage.all) {
+         if (binding.origin === "rollup") continue;
+         const id = binding.sourceIDs?.find((s) => planned?.has(s));
+         const plan = id === undefined ? undefined : planned?.get(id);
+         const { tableId } = storageState(binding, plan, "materialized", fresh);
+         if (tableId && storageDecision.tableIds?.includes(tableId)) {
+            addSource(binding, plan, "materialized");
+         }
+      }
+   }
+
+   // Rollups of a source on the chain, or that the query reaches otherwise.
    for (const rollup of input.rollups) {
       const baseOnChain = rollup.baseSourceID
-         ? onChain.has(rollup.baseSourceID) ||
-           (rollup.variant === true &&
-              !!input.joinedRollupBases?.has(rollup.baseSourceID))
+         ? rollup.reach !== undefined || onChain.has(rollup.baseSourceID)
          : input.chain.some((id) => nameOf(id) === rollup.baseSourceName);
       if (!baseOnChain) continue;
       const binding = input.storage.all.find(

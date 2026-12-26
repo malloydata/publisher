@@ -123,6 +123,10 @@ const VERDICT_REASONS: Readonly<
       callerMessage:
          "This table carries no column contract, so its queries are answered live until a build rebuilds it in full.",
    },
+   manifest_unread: {
+      callerMessage:
+         "This server could not read the manifest that names this table, so nothing is answered from it until it can.",
+   },
 };
 
 /** A verdict reason's {@link VerdictReasonFacts}, undefined for one it does not know. */
@@ -136,6 +140,11 @@ export function verdictReasonFacts(
 
 /** Why a materialized source's table answers no query. Open: see the module doc. */
 type ServeVerdictReason =
+   /**
+    * The manifest that may name its table could not be read, so whether it is built
+    * is not known here (`awaiting_build`, until it is read).
+    */
+   | "manifest_unread"
    /** The plan refused to build it (the eligibility gate). */
    | "refused"
    /** Nothing on the package's published surface reaches it. */
@@ -342,6 +351,8 @@ export interface ServeVerdictFacts {
       sourceID: string,
       source: PersistSourcePlan,
    ): string | undefined;
+   /** Whether the manifest that names the tables could not be read (`Snapshot.manifestUnread`). */
+   manifestUnread?: boolean;
    /** Database: the plan's sourceEntityIds the bound manifest has a table for. */
    boundEntityIds: ReadonlySet<string>;
    /**
@@ -787,6 +798,26 @@ function notServedWording(
    return { message, fixes };
 }
 
+/** What the verdict says of `subject`, which an unread manifest may name a table for. */
+export function manifestUnreadWhy(
+   subject: string,
+   neverLive: boolean,
+): Pick<ServeVerdict, "reason" | "message" | "fixes"> {
+   return {
+      reason: "manifest_unread",
+      message:
+         `${subject} may be built, but this server could not read the manifest ` +
+         `that names the version's tables. It reads it again every minute; until ` +
+         `then its queries are ` +
+         (neverLive
+            ? "refused (503 PACKAGE_MANIFEST_UNAVAILABLE), never answered live."
+            : "answered live."),
+      fixes: [
+         "Check that the manifest is where the version says, and that this server may read it.",
+      ],
+   };
+}
+
 /**
  * The verdict of a source no deployment fact, reach, gate or
  * refusal sends live: served from its bound table, not built yet, or live
@@ -851,6 +882,16 @@ function boundVerdict(
    const contractVerdict = () => contractLiveVerdict(s);
 
    if (!facts.boundEntityIds.has(source.sourceEntityId)) {
+      if (facts.manifestUnread) {
+         return {
+            ...s.base,
+            verdict: "awaiting_build",
+            ...manifestUnreadWhy(
+               subject,
+               refusesPastBound(source.freshness?.fallback),
+            ),
+         };
+      }
       return {
          ...s.base,
          verdict: "awaiting_build",

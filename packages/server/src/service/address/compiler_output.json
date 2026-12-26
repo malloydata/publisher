@@ -24,6 +24,8 @@
    },
    "models": "acdf9d0478d324aa0b1f2dee01f86e3c63dbf222e3aa29e6d0b0717c3e731b4c",
    "changes": ["The first saved models."],
-   "storedTables": "7c523d9af26de589ab6869c41447e03ca47e8faf462992767e2d7eba70c05e00",
-   "planChanges": []
+   "storedTables": "4fa44ce8516eea83e7d645677c390790e1cd3bab5ed3361211e37d0dc1291af3",
+   "planChanges": [],
+   "written": "d4221314dc421c9de63ca81bee481138682dbfa0e45c9ca7a40aa5b1a7ad084e",
+   "writtenChanges": []
 }
