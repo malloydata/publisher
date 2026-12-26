@@ -1497,7 +1497,7 @@ export class MaterializationService {
          // table, so a version is built before it is promoted.
          throw new PackageVersionError(
             "VERSION_NOT_LATEST",
-            `Version ${version} of package ${packageName} is not its latest, and the package's materialization scope is "package": its versions share the package's tables, so an auto-run of this version would rebuild what latest serves. Build latest, give each version tables of its own with "materialization": { "scope": "version" } in publisher.json, or pass buildInstructions to build into tables you name.`,
+            `Version ${version} of package ${packageName} is not its latest, and its materialization scope is "package": it shares the package's tables, which an auto-run builds only for the latest version. Make it latest and build it, publish a version with tables of its own ("materialization": { "scope": "version" } in publisher.json), or pass buildInstructions to build into tables you name.`,
          );
       }
       // The one plan, extracts included. One whose extracts are still being

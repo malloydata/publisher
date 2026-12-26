@@ -40,7 +40,7 @@ export interface RunRecord {
 
 /**
  * Who owns the tables a published version's materializations build, decided
- * by the package's `materialization.scope`:
+ * by the `materialization.scope` that version was published with:
  *
  *  - `scope: "version"`: each version owns its tables. A self-assigned name
  *    shows the version (domain/table_name.ts), reuse and the serve binding
@@ -66,8 +66,8 @@ interface ScopedPackage {
 
 /**
  * The version whose own runs a loaded package builds and serves from: its
- * version, for a published version of a `scope: version` package; undefined
- * when it reads the package's shared runs (`scope: package`, or unversioned).
+ * version, for a version published with `scope: version`; undefined when it
+ * reads the package's shared runs (`scope: package`, or unversioned).
  */
 export function ownedVersionOf(pkg: ScopedPackage): string | undefined {
    const version = pkg.getVersionId();
@@ -455,7 +455,11 @@ export function tableNamesIn(
 
 /** Whether `reader` serves from what run `m` built. */
 export function readsRun(m: RunRecord, reader: ServingReader): boolean {
-   if (reader.owned !== undefined) return m.version === reader.owned;
+   // A version's id is not enough: a deleted version of that id may have built
+   // the package's shared tables, which its successor does not own.
+   if (reader.owned !== undefined) {
+      return m.version === reader.owned && isVersionOwnedRun(m);
+   }
    if (isVersionOwnedRun(m)) return false;
    // A run with instructions built the tables its caller named for its own
    // version: another version never serves them, nor counts it as the newest.

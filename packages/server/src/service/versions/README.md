@@ -120,8 +120,7 @@ own (a 503, a transient database error, a timeout), and are not reported.
 One per environment. `resolve` maps a request's `versionId` (absent, `""` and
 `latest` mean the package's `latest`; a non-semver is a 400,
 `requestedVersionId`) to a row and its loaded copy. `publish` stages, hashes,
-refuses a scope change (`PACKAGE_SCOPE_CONFLICT`) and a watch-mounted
-package, places the folder, commits the row, and promotes `latest`
+refuses a watch-mounted package, places the folder, commits the row, and promotes `latest`
 (`promoteOnPublish`). `setLatest`, `setArchived`, `deleteVersion`,
 `setManifest` (a host's manifest bind, with its binding record and contract
 location) and `reloadBeside` are the other writes. Reads are answered from

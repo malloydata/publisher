@@ -66,7 +66,6 @@ function host(): VersionHost<Loaded> {
       ...slots,
       withPackageLock: (_packageName, fn) => fn(),
       assertNoPackageCaseConflict: async () => {},
-      notePackageScope: () => {},
       isWatchMounted: async () => false,
       holdingUnversionedReads: (_packageName, fn) => fn(),
       retireUnversioned: () => {},

@@ -1301,9 +1301,9 @@ function dropRefusalOf(
 /**
  * Every reader that may serve from a package's runs: its unversioned slot,
  * and each version the runs name, read as a `scope: package` version and as
- * a `scope: version` one (which it is is the package's setting, not the
- * run's). Over-wide on purpose: a reader that does not exist only keeps a
- * table.
+ * a `scope: version` one (which it is is the version's setting, and a version
+ * published again under the id may have the other). Over-wide on purpose: a
+ * reader that does not exist only keeps a table.
  */
 /**
  * Every reader the registry says may serve from a package's runs, loaded or

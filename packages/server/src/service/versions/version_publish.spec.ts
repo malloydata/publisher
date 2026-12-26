@@ -87,7 +87,6 @@ function host(): VersionHost<Loaded> {
       assertNoPackageCaseConflict: async () => {},
       isWatchMounted: async () => watchMounted,
       holdingUnversionedReads: (_packageName, fn) => fn(),
-      notePackageScope: () => {},
       retireUnversioned: (packageName) =>
          log.push(`retire unversioned ${packageName}`),
    };
