@@ -32,7 +32,9 @@ describe("the compile folder", () => {
       expect(read("../../2.0.0/x.malloy")).toBe(
          path.join(folder, "../2.0.0/x.malloy"),
       );
-      expect(read("../../../../../x.malloy")).toBe(path.resolve("/x.malloy"));
+      expect(read("../../../../../x.malloy")).toBe(
+         path.resolve(COMPILE_ROOT, "/x.malloy"),
+      );
       expect(diskFile(folder, compileFile("m.malloy"))).toBe(
          path.join(folder, "m.malloy"),
       );

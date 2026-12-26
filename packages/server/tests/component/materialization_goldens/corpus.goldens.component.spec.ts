@@ -78,7 +78,9 @@ async function planModel(model: CorpusModel, root: string): Promise<Planned> {
    const packageName = model.label.split("/")[2];
    const normalizer = new Normalizer()
       .addRoot(root, "<hammer>")
-      .addRoot(COMPILE_ROOT, `<hammer>/${packageName}`);
+      .addRoot(COMPILE_ROOT, `<hammer>/${packageName}`)
+      // The normalizer writes a Windows `\` as `/` only right after `<hammer>`.
+      .addReplacement(COMPILE_ROOT + path.sep, `<hammer>/${packageName}/`);
    const generated = new GeneratedFiles();
    let compiled: FinishedBuildPlan;
    try {
