@@ -23,8 +23,6 @@ import { databaseRefusedRead } from "../../../errors";
 import { errorCodeOf } from "../../../error_code";
 import { backoffDelayMs } from "../../../http_retry";
 import { logger } from "../../../logger";
-import { extractScopeOf } from "../../connections/connection_type";
-import { renameCatalog } from "../../connections/managed_catalog_scope";
 import { errMessage } from "../../../utils";
 import {
    affirmativeUnreadCode,
@@ -38,7 +36,10 @@ import {
    type LiveRelation,
    type SqlRead,
 } from "../../inputs/binding_check";
-import { REFUSED_STAND_IN_COLUMN } from "../../extracts/extract_binding";
+import {
+   REFUSED_STAND_IN_COLUMN,
+   sqlAsModelWrites,
+} from "../../extracts/extract_binding";
 import { checkFileOf } from "../../inputs/check_file";
 import {
    alignDuckdbTypes,
@@ -236,12 +237,9 @@ async function readLiveInputs(
             key,
             connectionName,
             read: async (conn) => {
-               // As a model writes it: an extract-bound view gives the text with
-               // its tables at the storage destination's name, and takes it
-               // only with the connection's own.
-               const written = await renameCatalog(
+               const written = await sqlAsModelWrites(
                   selectStr,
-                  extractScopeOf(conn)?.catalog,
+                  conn,
                   connectionName,
                );
                if ("refused" in written) return { error: written.refused };

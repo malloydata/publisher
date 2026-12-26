@@ -142,6 +142,7 @@ import {
 } from "../../errors";
 import {
    connectionConfigOf,
+   extractScopeOf,
    isManagedConnection,
    managedSchemas,
    managedSchemasOf,
@@ -160,6 +161,7 @@ import {
    managedCatalogMessage,
    managedTablePathRefusal,
    moveTableReferences,
+   renameCatalog,
    type TableMove,
 } from "../connections/managed_catalog_scope";
 import {
@@ -3088,6 +3090,24 @@ function readsRecorded(
       sql: async (sentence, options) =>
          recorded(readSqlSchema(connection, sentence, options)),
    });
+}
+
+/**
+ * `sql`, a `.sql()` text `connection` gave for a source, as a model writes it:
+ * an extract-bound view gives the text with its tables at the storage
+ * destination's name, and takes it only with `connectionName`, its own. The
+ * text of any other connection is as given.
+ */
+export function sqlAsModelWrites(
+   sql: string,
+   connection: object,
+   connectionName: string,
+): Promise<{ sql: string } | { refused: string }> {
+   return renameCatalog(
+      sql,
+      extractScopeOf(connection)?.catalog,
+      connectionName,
+   );
 }
 
 /**
