@@ -7,12 +7,7 @@ import {
    lazyHistogram,
    REQUEST_DURATION_BUCKETS_MS,
 } from "../telemetry";
-import {
-   Connection,
-   getDialect,
-   RunSQLOptions,
-   TableSourceDef,
-} from "@malloydata/malloy";
+import { Connection, getDialect, RunSQLOptions } from "@malloydata/malloy";
 import { PersistSQLResults } from "@malloydata/malloy/connection";
 import { components } from "../api";
 import {
@@ -52,6 +47,7 @@ import {
    runWithQueryTimeout,
 } from "../service/query/query_timeout";
 import { raceStatementAbort } from "../service/connections/statement_cancel";
+import { describeSelect, describeTable } from "../service/inputs/schema_reader";
 import {
    type AccessIdentity,
    withAccessRecord,
@@ -1103,14 +1099,11 @@ export class ConnectionController {
       resource: string = tablePath,
    ): Promise<ApiTable> {
       try {
-         const source = await (
-            malloyConnection as Connection & {
-               fetchTableSchema: (
-                  tableKey: string,
-                  tablePath: string,
-               ) => Promise<TableSourceDef | string | undefined>;
-            }
-         ).fetchTableSchema(tableKey, tablePath);
+         const source = await describeTable(
+            malloyConnection,
+            tableKey,
+            tablePath,
+         );
          if (!source) {
             throw new TableNotFoundError(`Table ${tablePath} not found`);
          }
@@ -1337,14 +1330,7 @@ export class ConnectionController {
                raceStatementAbort(
                   signal,
                   () =>
-                     (
-                        malloyConnection as Connection & {
-                           fetchSelectSchema: (params: {
-                              connection: string;
-                              selectStr: string;
-                           }) => Promise<unknown>;
-                        }
-                     ).fetchSelectSchema({
+                     describeSelect(malloyConnection, {
                         connection: connectionName,
                         selectStr: sqlStatement,
                      }),

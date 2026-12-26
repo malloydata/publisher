@@ -89,6 +89,7 @@ import {
    deserializeError,
 } from "./load/package_load_pool";
 import { contractConfig } from "../inputs/contract_config";
+import { READ_LIVE_UNRECORDED } from "../inputs/schema_source";
 import { compileServedCopyOnWorker } from "./load/served_copy_compile";
 import type { SerializedModel } from "./load/protocol";
 import { decodeSerializedModel } from "./load/protocol_decode";
@@ -3400,7 +3401,10 @@ export class Model {
          },
          contractConfig: (config) => {
             const contract = this.policy.inputContract?.();
-            return contract && contractConfig(config, contract);
+            return (
+               contract &&
+               contractConfig(config, contract, READ_LIVE_UNRECORDED)
+            );
          },
       });
    }

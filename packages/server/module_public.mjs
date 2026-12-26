@@ -57,6 +57,8 @@ export const MODULE_PUBLIC = {
       "check_state",
       "duckdb_contract_types",
       "duckdb_release_reads",
+      "schema_reader",
+      "schema_source",
       "uncached_schema_read",
    ],
    "service/entities": ["plan", "extract", "to_api"],

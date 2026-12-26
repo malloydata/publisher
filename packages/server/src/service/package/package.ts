@@ -35,6 +35,7 @@ import {
    type LoadFinding,
 } from "../inputs/binding_check";
 import { contractAnswers, contractConfig } from "../inputs/contract_config";
+import { READ_LIVE_UNRECORDED } from "../inputs/schema_source";
 import {
    contractIdentity,
    ownVerdictOf,
@@ -6119,7 +6120,7 @@ export class Package implements LoadGatedPackage {
    public getCompileConfig(): MalloyConfig {
       const contract = this.getInputContract();
       return contract
-         ? contractConfig(this.malloyConfig, contract)
+         ? contractConfig(this.malloyConfig, contract, READ_LIVE_UNRECORDED)
          : this.malloyConfig;
    }
 
@@ -8392,7 +8393,9 @@ function withVersionExtracts(
    const { contract } = inputs;
    const version: ExtractEnvironment = {
       ...extracts,
-      ...(contract ? { answered: contractAnswers(contract) } : {}),
+      ...(contract
+         ? { answered: contractAnswers(contract, READ_LIVE_UNRECORDED) }
+         : {}),
       ...(inputs.check === "later"
          ? { lastOriginFindings: inputs.lastCheck?.extracts ?? {} }
          : {}),

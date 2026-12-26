@@ -205,6 +205,7 @@ import {
 import { getDialect } from "@malloydata/malloy";
 import { errorCodeOf } from "../../../error_code";
 import { ContractSchemas } from "../../inputs/contract_schemas";
+import { READ_LIVE_UNRECORDED } from "../../inputs/schema_source";
 import { currentRelease } from "../../inputs/release";
 
 /** The `contractLargeColumns` default, for a job that names none. */
@@ -1035,6 +1036,16 @@ function makeUnrewrittenReader(
 // ──────────────────────────────────────────────────────────────────────
 
 /**
+ * A stored contract as a job's connections answer from it. `onMiss` is not
+ * read: it marks the site for schema_read_sites.spec.ts, and the job's
+ * connections always read what the contract lacks from the database.
+ */
+interface JobContract {
+   schemas: ContractSchemas;
+   onMiss: typeof READ_LIVE_UNRECORDED;
+}
+
+/**
  * Build the package's MalloyConfig in the worker. Every connection name,
  * `"duckdb"` included, resolves to a {@link ProxyConnection}. Concurrent
  * lookups of one name share one metadata RPC, since a compile fans out many
@@ -1047,7 +1058,7 @@ function buildWorkerMalloyConfig(
    >,
    refresh?: SchemaRefresh,
    inputs?: JobInputs,
-   contract?: ContractSchemas,
+   contract?: JobContract,
 ): MalloyConfig {
    const proxies = new Map<string, ProxyConnection>();
    const inflight = new Map<string, Promise<ProxyConnection>>();
@@ -1085,7 +1096,7 @@ function buildWorkerMalloyConfig(
                         job.environmentName,
                         refresh,
                         inputs,
-                        contract,
+                        contract?.schemas,
                      ),
                      response.metadata.connectionType,
                      {
@@ -2038,8 +2049,11 @@ async function loadPackage(
    // A version with a contract (docs/inputs.md, §8) compiles each input the
    // contract holds from it. The binding check then reads each input fresh,
    // its own read.
-   const contractSchemas = job.inputs?.contract
-      ? new ContractSchemas(job.inputs.contract)
+   const contractSchemas: JobContract | undefined = job.inputs?.contract
+      ? {
+           schemas: new ContractSchemas(job.inputs.contract),
+           onMiss: READ_LIVE_UNRECORDED,
+        }
       : undefined;
    const malloyConfig = buildWorkerMalloyConfig(
       job,
@@ -2763,7 +2777,12 @@ async function compileServedCopy(
             job,
             undefined,
             undefined,
-            job.contract ? new ContractSchemas(job.contract) : undefined,
+            job.contract
+               ? {
+                    schemas: new ContractSchemas(job.contract),
+                    onMiss: READ_LIVE_UNRECORDED,
+                 }
+               : undefined,
          ),
       });
       // Not a `file://` template, which parses host=`D:` on Windows.

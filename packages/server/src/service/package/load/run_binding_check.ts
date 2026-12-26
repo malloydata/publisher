@@ -13,12 +13,11 @@ import "../../core/native_type_names";
 import "../../core/annotations/tag_copies";
 import {
    getDialect,
-   MalloyConfig,
    Runtime,
-   type Connection,
    type InfoConnection,
    type LookupConnection,
    type SQLSourceRequest,
+   type TableSourceDef,
 } from "@malloydata/malloy";
 import { databaseRefusedRead } from "../../../errors";
 import { errorCodeOf } from "../../../error_code";
@@ -44,6 +43,7 @@ import {
    ranDuckdb1,
 } from "../../inputs/duckdb_contract_types";
 import { inputKey } from "../../model/ir/column_reads";
+import { SchemaSource } from "../../inputs/schema_source";
 import { columnsRetypedByRelease } from "../../inputs/duckdb_release_reads";
 import type {
    ContractRelease,
@@ -424,7 +424,7 @@ async function checkDeclared(
             throw new Error(`not readable: ${u.toString()}`);
          },
       },
-      config: answeringConfig(job, declared, live),
+      connections: schemasRead(job, declared, live).connections,
    });
    let problems: { code?: string; message: string; line?: number }[];
    try {
@@ -477,48 +477,38 @@ function asCompiled(conn: InfoConnection, handle: string): string | undefined {
    return written.ok ? written.canonical : undefined;
 }
 
-/** Connections that answer each declared handle with what this check read of it. */
-function answeringConfig(
+/**
+ * The compile's schemas: each declared handle as this check read it. Any
+ * other table is answered as unread, and nothing is read from a database.
+ */
+function schemasRead(
    job: BindingCheckJob,
    declared: readonly InputContract[],
    live: ReadonlyMap<string, LiveRelation>,
-): MalloyConfig {
-   const config = new MalloyConfig({ connections: {} });
-   config.wrapConnections(() => ({
-      lookupConnection: async (name?: string) => {
-         const conn = await job.connections.lookupConnection(name);
-         const fetchSchemaForTables = async (
-            tables: Record<string, string>,
-         ) => {
-            const schemas: Record<string, unknown> = {};
-            const errors: Record<string, string> = {};
-            for (const [key, path] of Object.entries(tables)) {
-               const input = declared.find(
-                  (i) =>
-                     i.connectionName === conn.name &&
-                     (i.handle === path || asCompiled(conn, i.handle) === path),
-               );
-               const relation = input && live.get(keyOf(input));
-               // A copy: the compile may annotate what it is answered.
-               if (input && relation?.schema) {
-                  schemas[key] = structuredClone(
-                     alignDuckdbTypes(input, relation, job.contract.capturedBy)
-                        .live.schema,
-                  );
-               } else errors[key] = relation?.error ?? "not read by this check";
+): SchemaSource {
+   return new SchemaSource(
+      (name) => job.connections.lookupConnection(name),
+      (conn) => ({
+         table: (path) => {
+            const input = declared.find(
+               (i) =>
+                  i.connectionName === conn.name &&
+                  (i.handle === path || asCompiled(conn, i.handle) === path),
+            );
+            const relation = input && live.get(keyOf(input));
+            if (!input || !relation?.schema) {
+               return { refused: relation?.error ?? "not read by this check" };
             }
-            return { schemas, errors };
-         };
-         return new Proxy(conn as Connection, {
-            get(target, prop) {
-               if (prop === "fetchSchemaForTables") return fetchSchemaForTables;
-               const value = Reflect.get(target, prop, target) as unknown;
-               return typeof value === "function"
-                  ? (value as (...a: unknown[]) => unknown).bind(target)
-                  : value;
-            },
-         });
-      },
-   }));
-   return config;
+            // A copy: the compile may annotate what it is answered.
+            return {
+               schema: structuredClone(
+                  alignDuckdbTypes(input, relation, job.contract.capturedBy)
+                     .live.schema,
+               ) as TableSourceDef,
+            };
+         },
+         sql: () => undefined,
+      }),
+      "error",
+   );
 }
