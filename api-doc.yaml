@@ -49,7 +49,8 @@ info:
     `PATCH /environments/{environmentName}` and
     `POST /environments/{environmentName}/packages`. Every other operation that is not a GET
     refuses it with a 400, `POST /connections/test` and the query operations included, and does
-    nothing, so a caller that believes it is testing never writes. `dryRun=false` is accepted
+    nothing, so a caller that believes it is testing never writes. A GET ignores `dryRun`, and
+    one GET acts: reading a package with `?reload=true` reloads it. `dryRun=false` is accepted
     everywhere.
 
     ## Audience
