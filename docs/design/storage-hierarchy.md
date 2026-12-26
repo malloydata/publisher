@@ -47,7 +47,8 @@ to read a stored table gives another.
 2. **A save that is missing or damaged** is made again when a query needs it. Saves may be deleted at any time, so this
    cannot be ruled out.
 3. **A build run, and a request for a build plan,** compile the generated models of the stored tables on the worker, each
-   time ([part 8](#the-build-plan)). Until row S4e of the release plan lands, this works as in 0.30.0.
+   time ([part 8](#the-build-plan)). This is planned for 0.32.0. In 0.31.0 a build run still compiles its plan on the main
+   thread, as in 0.30.0.
 
 There is no other. Nothing is retried by a compile after ready, no kind of package has a path of its own, and no setting
 turns saving off.
@@ -207,9 +208,8 @@ first. It and its imports compile again in each round that finds a new SQL text.
 model is not served: the version reports `loaded: false` with the reason.
 
 **A guard keeps it so.** A lint rule allows two places to build a Malloy runtime: the maker, and the query compiler, which
-compiles a caller's own query text over saved models and can read no database. Until row S4e of the release plan lands, the
-rule also names one call that serves nothing: the compile of a build run's plan on the main thread. S4e deletes that call and
-its place in the rule. A test makes Malloy's translator throw for any text but a caller's query, then starts, lists, queries
+compiles a caller's own query text over saved models and can read no database. In 0.31.0 the rule also names one call that
+serves nothing: the compile of a build run's plan on the main thread. 0.32.0 is to delete that call and its place in the rule. A test makes Malloy's translator throw for any text but a caller's query, then starts, lists, queries
 and binds the test packages, all but one that does not compile. It lets through only what its preload `no_translation.ts`
 names. As the server starts, that is one made-up query that warms the translator, and the texts of notebooks and reports,
 which are parsed and not compiled. While it serves, it is queries over a saved model and never a model file: whether a
@@ -257,8 +257,10 @@ that was never captured sends none.
    tried again at the next start. A job that runs out of time (`packageLoad.jobTimeoutMs`) fails. It is never finished on the
    main thread, and a result cut short is never saved.
 4. **Bind.** Read each manifest, all within 30 seconds. Work out the keys of the forms and small models, and make those that
-   have no save. If a manifest cannot be read, use the binding row, and read the manifest again soon, then down to every minute. With neither,
-   bind nothing. A version with no manifest takes its tables from this server's own run records.
+   have no save. If a manifest's location does not answer, use the binding row; with no row, bind nothing. A location that
+   answers but holds no manifest binds nothing, and the row is not used: the log says that the host has to put it right. In
+   each of these cases the manifest is read again soon, then less often, down to every minute. A version with no manifest
+   takes its tables from this server's own run records.
 5. **Remove** the files in `.compiled/` that no version file, binding row or record lists. This never runs beside a maker job.
    It waits until the server has tried to capture every version that lacks a contract, so that such a version keeps its saves.
 6. **Warm the process up.** Translate one tiny query over a made-up table, on the thread that answers queries. This loads
@@ -394,6 +396,9 @@ that were not tried because another table answered.
 
 ### The build plan
 
+**A build run that compiles nothing on the main thread is planned for 0.32.0,** so that 0.31.0 can keep its date. The next
+paragraph and the list describe it. In 0.31.0 a build run works as in 0.30.0: it compiles its plan on the main thread.
+
 A build plan comes from the version file and the settings of that moment, as a bind's does. So a build run and a load have
 one plan by construction, and neither a run nor a request for the plan compiles anything on the main thread.
 
@@ -406,8 +411,6 @@ one plan by construction, and neither a run nor a request for the plan compiles 
   table replaces the old one stop the run. It does not make another plan.
 - **If the worker cannot make its part,** the run fails and says so. It can be tried again when the cause is a timeout or a
   worker that died. The last good tables stay. There is no second path on the main thread.
-
-This is row S4e of the [release plan](../plans/0.31.0-plan.md). Until it lands, a run works as in 0.30.0.
 
 **Serving reads no plan.** 0.30.0 keeps one for each loaded version, and compiles it again after an edit of a connection
 it uses. In 0.31.0, the maker makes the plan once, together with a version's saves, and writes the facts that serving
@@ -476,8 +479,8 @@ each part. The store, the maker and the cache call no hash function themselves, 
 
 No release ships two paths.
 
-**Not in 0.31.0:** sharing the common parts of two saves, a saved build plan, a formula for the number of workers, a second
-form for a file, and saved models for combinations of rollups.
+**Not in 0.31.0:** a build run that compiles nothing on the main thread ([part 8](#the-build-plan)), sharing the common
+parts of two saves, a saved build plan, a formula for the number of workers, a second form for a file, and saved models for combinations of rollups.
 
 ## 12. The tests
 
