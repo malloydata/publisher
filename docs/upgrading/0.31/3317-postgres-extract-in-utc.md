@@ -6,7 +6,7 @@ before: the build runs in the zone of the server, the database or the role, and 
 after: the build runs in UTC, as the live query does. A build whose sessions cannot be opened in UTC fails and says so, and the copy built before stays
 action: rebuild the extracts of such a connection in full, once, after the upgrade
 check: Run `SHOW timezone` in `psql` as the user of each Postgres connection that an `#(extract)` reads. Any answer but UTC or GMT means that its extracts can hold wrong rows.
-rollback: An earlier release builds in the zone of the server, the database or the role again. Set `ALTER ROLE <role> SET timezone = 'UTC'` before you roll back.
+rollback: An earlier release builds in the zone of the server, the database or the role again. Set `ALTER USER <user> SET timezone = 'UTC'` before you roll back.
 ---
 
 ### Extracts from a Postgres that is not in UTC
@@ -38,16 +38,20 @@ A row can fall in another day, so counts per day differ, or be missing. Nothing 
 `malloy-pub materialize --environment <env> --package <package> --force-refresh --reseed`. Without `--reseed`,
 an incremental extract keeps the old rows and adds right ones to them. A host that orders the builds itself orders a `full` generation of each such extract.
 
-**Before you upgrade,** `ALTER ROLE <role> SET timezone = 'UTC'` for the connection's role has the same effect on
-builds. It also changes that role's other sessions. `PGTZ=UTC` in Publisher's environment has the effect too, for every
+**Before you upgrade,** `ALTER USER <user> SET timezone = 'UTC'` for the connection's user has the same effect on
+builds. It also changes that user's other sessions. `PGTZ=UTC` in Publisher's environment has the effect too, for every
 Postgres connection. Then rebuild in the same way.
+
+**If the log has `postgres_build_time_zone_unread`,** a build could not read the time zone of the named connection's
+sessions, and it ran as in earlier releases. If those sessions are in UTC, the copy is right. If they are not, it can hold
+the wrong rows listed above. Set the zone with the same `ALTER USER`, then rebuild in full.
 
 **If a build fails and names a time zone,** its sessions could not be opened in UTC, and the copy built before stays.
 The error says why:
 
-- A connection pooler can refuse the `options` startup parameter. Set the zone with the same `ALTER ROLE`.
+- A connection pooler can refuse the `options` startup parameter. Set the zone with the same `ALTER USER`.
 - `PGTZ` in Publisher's environment names another zone, which Postgres takes over every other setting. Unset it, or set
   it to `UTC`.
-- The connection names a libpq service file, whose own `options` would be lost. Set the zone with the same `ALTER ROLE`.
+- The connection names a libpq service file, whose own `options` would be lost. Set the zone with the same `ALTER USER`.
 
 Then build again.

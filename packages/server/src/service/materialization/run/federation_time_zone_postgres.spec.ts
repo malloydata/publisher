@@ -170,4 +170,63 @@ describe.skipIf(!PG_URL)("a build's read of a Postgres not in UTC", () => {
          }
       }, 60_000);
    }
+
+   it("keeps the options that a connection string inside dbname sets", async () => {
+      const { session, dispose } = createIsolatedBuildSession("zone_nested");
+      const nested = `${urlOf()}?options=${encodeURIComponent("-c work_mem=7MB")}`;
+      const federated = await federateSourceForPassthrough(
+         session,
+         "postgres",
+         {
+            name: "src",
+            postgresConnection: { connectionString: `dbname='${nested}'` },
+         },
+      );
+      try {
+         const { rows } = await runInternalSQL(
+            session,
+            wrapPassthrough(
+               "postgres",
+               federated.handle,
+               "SELECT current_setting('work_mem') AS mem, current_setting('TimeZone') AS zone",
+            ),
+         );
+         expect(rows).toEqual([{ mem: "7MB", zone: "UTC" }]);
+      } finally {
+         await federated.close?.();
+         await dispose();
+      }
+   });
+
+   it("goes on where the zone cannot be read", async () => {
+      const seed = new Client({ connectionString: urlOf() });
+      await seed.connect();
+      await seed.query(
+         "REVOKE EXECUTE ON FUNCTION current_setting(text) FROM PUBLIC",
+      );
+      await seed.end();
+      const { session, dispose } = createIsolatedBuildSession("zone_unread");
+      const federated = await federateSourceForPassthrough(
+         session,
+         "postgres",
+         {
+            name: "src",
+            postgresConnection: { connectionString: urlOf(role) },
+         },
+      );
+      try {
+         const { rows } = await runInternalSQL(
+            session,
+            wrapPassthrough(
+               "postgres",
+               federated.handle,
+               "SELECT count(*)::int AS n FROM public.t",
+            ),
+         );
+         expect(rows).toEqual([{ n: 7 }]);
+      } finally {
+         await federated.close?.();
+         await dispose();
+      }
+   });
 });
