@@ -25,6 +25,8 @@ const RAW = {
 """)`,
    "a table": "duckdb.table('rows.csv')",
 };
+/** Each part of the queries is a case of its own: all of them take minutes on Windows. */
+const PARTS = [1, 2, 3, 4, 5, 6];
 const ROWS = { "rows.csv": "id,category,spare\n1,A,0\n2,A,0\n3,B,0\n4,C,0\n" };
 
 for (const [over, raw] of Object.entries(RAW)) {
@@ -55,55 +57,81 @@ for (const [over, raw] of Object.entries(RAW)) {
          await freshLoadPool();
       });
 
-      it("answers each query, or refuses it, as live does", async () => {
-         const read = async (on: Pick<typeof loader, "run">) => {
-            const out = new Map<string, { answer: string; servedBy: string }>();
-            for (const [file, query] of QUERIES) {
-               const o = await on.run(file, query);
-               out.set(
-                  `${file} ${query}`,
-                  "error" in o
-                     ? { answer: String(o.error), servedBy: "error" }
-                     : {
-                          answer: o.answer.rows
-                             .map((r) =>
-                                JSON.stringify(r, (_, v) =>
-                                   typeof v === "bigint" ? String(v) : v,
-                                ),
-                             )
-                             .sort()
-                             .join(),
-                          servedBy: o.answer.servedBy,
-                       },
-               );
-            }
-            return out;
-         };
-         const live = await read(loader);
-         const bound = await read(await loader.bind());
-         const servedBy = new Map<string, number>();
-         const different: unknown[] = [];
-         for (const [query, { answer }] of live) {
-            const after = bound.get(query)!;
-            servedBy.set(
-               after.servedBy,
-               (servedBy.get(after.servedBy) ?? 0) + 1,
+      type Answers = Map<string, { answer: string; servedBy: string }>;
+      const read = async (on: Pick<typeof loader, "run">, part: number) => {
+         const out: Answers = new Map();
+         for (const [i, [file, query]] of QUERIES.entries()) {
+            if ((i % PARTS.length) + 1 !== part) continue;
+            const o = await on.run(file, query);
+            out.set(
+               `${file} ${query}`,
+               "error" in o
+                  ? { answer: String(o.error), servedBy: "error" }
+                  : {
+                       answer: o.answer.rows
+                          .map((r) =>
+                             JSON.stringify(r, (_, v) =>
+                                typeof v === "bigint" ? String(v) : v,
+                             ),
+                          )
+                          .sort()
+                          .join(),
+                       servedBy: o.answer.servedBy,
+                    },
             );
-            if (after.answer !== answer) {
-               different.push({ query, live: answer, bound: after });
-            }
          }
-         expect(different).toEqual([]);
+         return out;
+      };
+
+      // Read before the bind below, so these cases run first, in order.
+      const live = new Map<number, Answers>();
+      it.each(PARTS)(
+         "reads part %d of the queries live",
+         async (part) => {
+            live.set(part, await read(loader, part));
+         },
+         100_000,
+      );
+
+      describe("with the tables bound", () => {
+         let bound: Awaited<ReturnType<typeof loader.bind>>;
+         const servedBy = new Set<string>();
+         let compared = 0;
+
+         beforeAll(async () => {
+            bound = await loader.bind();
+         }, 100_000);
+
+         it.each(PARTS)(
+            "answers each query of part %d, or refuses it, as live does",
+            async (part) => {
+               const before = live.get(part)!;
+               const different: unknown[] = [];
+               for (const [query, after] of await read(bound, part)) {
+                  compared++;
+                  servedBy.add(after.servedBy);
+                  const { answer } = before.get(query)!;
+                  if (after.answer !== answer) {
+                     different.push({ query, live: answer, bound: after });
+                  }
+               }
+               expect(different).toEqual([]);
+            },
+            100_000,
+         );
+
          // Both tables answered some, and live answered some. It refuses every
          // chain of two definitions or more over the call that declares no
          // parameter of the name: the compiler keeps no argument that far.
-         expect([...servedBy.keys()].sort()).toEqual([
-            "error",
-            "live",
-            "materialized",
-            "view",
-         ]);
-         // Windows runners have needed over 200 s; about 100 s of CPU on a Mac.
-      }, 400_000);
+         it("reads both tables, and live, across all the queries", () => {
+            expect(compared).toBe(QUERIES.length);
+            expect([...servedBy].sort()).toEqual([
+               "error",
+               "live",
+               "materialized",
+               "view",
+            ]);
+         });
+      });
    });
 }
