@@ -646,6 +646,26 @@ describe("a load whose describes record a finding", () => {
    }, 30_000);
 });
 
+/** Overwrites what earlier calls left on the stack, which the collector reads as references. */
+function overwriteStack(depth: number): number {
+   return depth === 0 ? 0 : overwriteStack(depth - 1) + 1;
+}
+
+/**
+ * Whether `done()` holds after one of many forced collections. One is not
+ * enough to show that nothing holds an object: the collector keeps whatever a
+ * stale word on the stack happens to name. An object a live one references
+ * outlasts them all.
+ */
+async function collectedUntil(done: () => boolean): Promise<boolean> {
+   for (let i = 0; i < 300 && !done(); i++) {
+      overwriteStack(2_000);
+      Bun.gc(true);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+   }
+   return done();
+}
+
 describe("an operation that leaves an async resource running", () => {
    it("keeps none of its translations: the resource keeps its context, which is emptied", async () => {
       // A describe that leaves a timer running, as a connection's keep-alive
@@ -658,7 +678,10 @@ describe("an operation that leaves an async resource running", () => {
             return { columns: [], notices: [], findings: [] };
          },
       });
-      const translations: WeakRef<object>[] = [];
+      // Counted by a registry: reading a WeakRef holds its target again.
+      let translations = 0;
+      let collected = 0;
+      const registry = new FinalizationRegistry<void>(() => collected++);
       const original = Runtime.prototype.loadModel;
       Runtime.prototype.loadModel = function (
          this: Runtime,
@@ -666,20 +689,18 @@ describe("an operation that leaves an async resource running", () => {
       ) {
          const model = original.apply(this, args);
          if (String(args[0]).includes("source: spine is")) {
-            translations.push(new WeakRef(model));
+            translations++;
+            registry.register(model, undefined);
          }
          return model;
       };
       try {
          binder.adopt(await binder.scan());
-         expect(translations.length).toBeGreaterThan(0);
-         for (let i = 0; i < 5; i++) {
-            Bun.gc(true);
-            await new Promise((resolve) => setTimeout(resolve, 20));
-         }
-         expect(translations.filter((t) => t.deref() !== undefined)).toEqual(
-            [],
-         );
+         expect(translations).toBeGreaterThan(0);
+         await collectedUntil(() => collected === translations);
+         expect(collected).toBe(translations);
+         // Still running, so its context is still held.
+         expect(leaked).toBeDefined();
       } finally {
          Runtime.prototype.loadModel = original;
          clearInterval(leaked);
