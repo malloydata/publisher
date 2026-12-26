@@ -99,6 +99,7 @@ import {
    type StorageRewriteContext,
 } from "./storage_rewrite";
 import { sha256Hex } from "../address/digest";
+import { compileURL, diskFile, isCompileFile } from "../core/compile_root";
 
 /** The route an extract is declared on: `#(extract)`. */
 const EXTRACT_ROUTE = "extract";
@@ -1219,7 +1220,7 @@ export async function scanExtracts(
          parsed.set(
             abs,
             statementsOfText(
-               pathToFileURL(abs).toString(),
+               compileURL(path.relative(root, abs)).href,
                path.relative(root, abs).replace(/\\/g, "/"),
                text,
             ) ?? null,
@@ -1237,7 +1238,7 @@ export async function scanExtracts(
       [...text.matchAll(IMPORT_STRING)].flatMap(([, quoted]) => {
          try {
             const importPath = path.resolve(
-               fileURLToPath(new URL(stringValue(quoted), url)),
+               diskFile(root, new URL(stringValue(quoted), url)),
             );
             return importPath.startsWith(root + path.sep) ? [importPath] : [];
          } catch {
@@ -1253,7 +1254,10 @@ export async function scanExtracts(
       reached.add(abs);
       const text = await read(abs);
       if (text === undefined) return;
-      for (const imported of importsIn(pathToFileURL(abs).toString(), text)) {
+      for (const imported of importsIn(
+         compileURL(path.relative(root, abs)).href,
+         text,
+      )) {
          await reach(imported);
       }
    };
@@ -1264,7 +1268,7 @@ export async function scanExtracts(
    for (const file of tree.filter((f) => f.endsWith(NOTEBOOK_FILE_SUFFIX))) {
       const text = await readIfPresent(root, file);
       if (text === undefined) continue;
-      const url = pathToFileURL(path.resolve(file)).toString();
+      const url = compileURL(path.relative(root, file)).href;
       const modelPath = path.relative(root, file).replace(/\\/g, "/");
       const cells = notebookCells(text, file);
       if (cells.some(declaresExtract)) {
@@ -1324,7 +1328,7 @@ export async function scanExtracts(
          declaring.length > 0 && input.storage.sourceRoots
             ? await input.storage.sourceRoots(declaring, async (url) => {
                  try {
-                    const abs = path.resolve(fileURLToPath(url));
+                    const abs = path.resolve(diskFile(root, url));
                     return abs.startsWith(root + path.sep)
                        ? await read(abs)
                        : undefined;
@@ -1373,6 +1377,7 @@ export async function scanExtracts(
    // In a stable order, whichever file a load finished reading first: by
    // file, then line, in the order each file's findings were found.
    const files = [...parsed.values()].filter((s): s is FileStatements => !!s);
+   const refused = new Set(filesRefused(files).map((f) => f.file.modelPath));
    const findings = [
       ...notebooks,
       ...(storage ?? []),
@@ -1380,6 +1385,7 @@ export async function scanExtracts(
       // One finding per source: its query-shape pass already said why.
       ...scan.findings.filter(
          (f) =>
+            !(refused.has(f.modelPath) && f.code === "extract-refined") &&
             !queryRooted?.findings.some(
                (q) => q.modelPath === f.modelPath && q.line === f.line,
             ),
@@ -1621,6 +1627,31 @@ async function readIfPresent(
 
 /** A package's files by URL. */
 type StatementsByUrl = Pick<ReadonlyMap<string, FileStatements>, "get">;
+
+/**
+ * The files that no compile accepts, because their import statements, or those
+ * of a file they import, lead out of the compile folder: the package's reader
+ * refuses that import and says why, so a target one of them does not find is
+ * left to that message. A file nothing compiles counts for itself alone.
+ */
+function filesRefused(files: readonly FileStatements[]): FileStatements[] {
+   const byUrl = new Map(files.map((f) => [f.file.url, f]));
+   const leadsOut = (url: string) => {
+      try {
+         return !isCompileFile(fileURLToPath(url));
+      } catch {
+         return false;
+      }
+   };
+   const refused = (file: FileStatements, seen: Set<FileStatements>): boolean =>
+      !seen.has(file) &&
+      !!seen.add(file) &&
+      file.imports.some(({ url }) => {
+         const imported = byUrl.get(url);
+         return leadsOut(url) || (!!imported && refused(imported, seen));
+      });
+   return files.filter((file) => refused(file, new Set()));
+}
 
 /** The definitions a file names, by the name it reads each by. */
 type Scope = Map<string, { file: FileStatements; def: Definition }>;
@@ -3695,7 +3726,7 @@ export async function storedDeclarationTexts(
       reached.add(abs);
       const text = overlay.get(abs) ?? (await readIfPresent(root, abs));
       if (text === undefined) return;
-      const url = pathToFileURL(abs).toString();
+      const url = compileURL(path.relative(root, abs)).href;
       texts.set(url, {
          modelPath: path.relative(root, abs).replace(/\\/g, "/"),
          text,
@@ -3704,7 +3735,7 @@ export async function storedDeclarationTexts(
          let imported: string;
          try {
             imported = path.resolve(
-               fileURLToPath(new URL(stringValue(quoted), url)),
+               diskFile(root, new URL(stringValue(quoted), url)),
             );
          } catch {
             // Not a package file: its compile reports it.
@@ -3730,11 +3761,7 @@ export async function storedDeclarationTexts(
       },
    };
    const yielder = createEventLoopYielder();
-   const ahead = new Set(
-      (input.models ?? []).map((m) =>
-         pathToFileURL(path.resolve(root, m)).toString(),
-      ),
-   );
+   const ahead = new Set((input.models ?? []).map((m) => compileURL(m).href));
    // The set grows as it is walked: each file's imports follow it.
    for (const url of ahead) {
       for (const imported of byUrl.get(url)?.imports ?? []) {

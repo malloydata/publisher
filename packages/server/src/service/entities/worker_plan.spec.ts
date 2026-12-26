@@ -125,6 +125,7 @@ describe("entities planned in the load worker", () => {
             unprovisional.set(
                file.relativePath,
                await planModelFileEntities(file, {
+                  texts: new Map(),
                   packageRoot: root,
                   connections,
                   provisional: false,

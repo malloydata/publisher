@@ -29,6 +29,7 @@ import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 import { unrecordedAudit } from "../../governance/access_record";
+import { diskFile } from "../../core/compile_root";
 import { Package } from "../package";
 import { memoryDuckdbConfig } from "../../../test_helpers/memory_duckdb";
 import {
@@ -96,7 +97,9 @@ function rowsOf(compactResult: unknown): unknown {
 function problemFile(problem: unknown, packagePath: string): string {
    const url = (problem as { at?: { url?: string } }).at?.url;
    if (!url) return "";
-   return path.relative(packagePath, fileURLToPath(url)).replace(/\\/g, "/");
+   return path
+      .relative(packagePath, diskFile(packagePath, url))
+      .replace(/\\/g, "/");
 }
 
 describe("the load-shapes fixture", () => {

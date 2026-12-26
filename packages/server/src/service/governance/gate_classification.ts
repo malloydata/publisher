@@ -44,10 +44,7 @@ import {
 import {
    assertAuthorizeGrammarTermsCoherent,
    AuthorizeGrammarError,
-   containsRetiredRouteTag,
    parseAuthorizeGrammarBody,
-   reachesRetiredRouteTagBelow,
-   RETIRED_ROUTES,
    type AuthorizeGrammarRoutedTerm,
 } from "./authorize_grammar";
 import { AUTHORIZE_ROUTE } from "./authorize_routes";
@@ -59,6 +56,11 @@ import {
    modelDefGateGraph,
 } from "./gate_plan";
 import { resolveDeclaredSource } from "../model/ir/source_graph";
+import {
+   containsRetiredRouteTag,
+   reachesRetiredRouteTagBelow,
+   RETIRED_ROUTES,
+} from "./retired_routes";
 import { gateGivens } from "./gate";
 
 /** One reachable authorize gate found by {@link collectEntryPointGates}. */

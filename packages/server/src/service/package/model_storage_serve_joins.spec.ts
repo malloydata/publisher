@@ -25,7 +25,7 @@ import { afterAll, afterEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { pathToFileURL } from "url";
+import { compileURL } from "../core/compile_root";
 import { Model } from "./model";
 import { recordModelCapabilities } from "../../test_helpers/string_capability";
 import type { Binding } from "../materialization/domain/binding";
@@ -101,7 +101,7 @@ async function buildModel(src: string = MODEL_SRC): Promise<Model> {
    tmpDirs.push(dir);
    const file = join(dir, "m.malloy");
    writeFileSync(file, src);
-   const fileUrl = pathToFileURL(file).toString();
+   const fileUrl = compileURL("m.malloy").href;
 
    const duckdb = new DuckDBConnection("duckdb", ":memory:");
    // Materialized tables carry distinct values (region_name 'STORE', amount 99)
@@ -114,7 +114,7 @@ async function buildModel(src: string = MODEL_SRC): Promise<Model> {
    );
    const connMap = new Map<string, DuckDBConnection>([["duckdb", duckdb]]);
 
-   // Register the source under its real file:// URL so the compiled modelDef's
+   // Register the source under the URL a package compiles it under, so the compiled modelDef's
    // locations point at the file liftText reads back from disk.
    const urlReader = new InMemoryURLReader(new Map([[fileUrl, src]]));
    const runtime = new Runtime({

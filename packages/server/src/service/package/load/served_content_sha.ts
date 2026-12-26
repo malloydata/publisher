@@ -1,8 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import * as path from "path";
-import { pathToFileURL } from "url";
+import { compileURL } from "../../core/compile_root";
 import {
    computeSourceContentSha,
    UNREADABLE_SHA,
@@ -21,7 +20,6 @@ export interface Walked {
 
 /** The source content sha of what the package serves: each model's text and each file the walk read, by the shas read at load, so nothing is read again. */
 export function servedContentSha(
-   packagePath: string,
    models: readonly { modelPath: string }[],
    fileDigests: Readonly<Record<string, string>>,
    notebookShas: ReadonlyMap<string, string>,
@@ -29,7 +27,7 @@ export function servedContentSha(
 ): string {
    return computeSourceContentSha(
       new Map([
-         ...modelContentShas(packagePath, models, fileDigests, notebookShas),
+         ...modelContentShas(models, fileDigests, notebookShas),
          ...servedContentShas(walked.walk),
       ]),
       // The declaration is hashed whole, so an edit to a refused set or workflow moves it too.
@@ -39,16 +37,13 @@ export function servedContentSha(
 
 /** The sha256 of the text each model's compile read, `UNREADABLE_SHA` for a model whose file was never read. */
 function modelContentShas(
-   packagePath: string,
    models: readonly { modelPath: string }[],
    fileDigests: Readonly<Record<string, string>>,
    notebookShas: ReadonlyMap<string, string>,
 ): Map<string, string> {
    return new Map(
       models.map(({ modelPath }) => {
-         const key = urlKey(
-            pathToFileURL(path.join(packagePath, modelPath)).href,
-         );
+         const key = urlKey(compileURL(modelPath).href);
          return [
             modelPath,
             fileDigests[key] ?? notebookShas.get(key) ?? UNREADABLE_SHA,

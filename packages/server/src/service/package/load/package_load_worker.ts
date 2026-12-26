@@ -116,6 +116,7 @@ import {
    listPackageTree,
    packageRelativePath,
    readPackageURL,
+   refuseOwnFolderImport,
 } from "../../../utils";
 import {
    declaresExtract,
@@ -232,6 +233,7 @@ import {
    modelAnnotationFactsOf,
 } from "../../core/annotations/annotation_facts";
 import { sha256Hex } from "../../address/digest";
+import { compileFile, compileURL, diskFile } from "../../core/compile_root";
 import { countModelCompiles } from "../../../model_compiles";
 
 if (!parentPort) {
@@ -1025,7 +1027,8 @@ function makeUnrewrittenReader(
    return {
       readURL: async (url: URL): Promise<string> => {
          if (url.protocol === "file:") {
-            const filePath = fileURLToPath(url);
+            await refuseOwnFolderImport(job.packagePath, url);
+            const filePath = diskFile(job.packagePath, url);
             const held = inMemory.get(path.resolve(filePath));
             if (held !== undefined) return held;
             return readPackageURL(job.packagePath, url);
@@ -1546,9 +1549,7 @@ async function compileMalloyModel(
    files: JobFiles,
 ): Promise<SerializedModel> {
    const compileStart = performance.now();
-   const fullPath = path.join(job.packagePath, modelPath);
-   // Not a `file://` template, which parses host=`D:` on Windows.
-   const modelURL = pathToFileURL(fullPath);
+   const modelURL = compileURL(modelPath);
    const importBaseURL = new URL(".", modelURL);
 
    const shared = sharedRuntimeForModel(job, malloyConfig, files, modelURL);
@@ -1585,7 +1586,7 @@ async function compileMalloyModel(
       });
    const entities = await planEntitiesForMainThread(job, malloyConfig, load, {
       relativePath: modelPath,
-      absolutePath: fullPath,
+      absolutePath: compileFile(modelPath),
       model: compiled,
       texts: fileTexts(modelDef.dependencies),
    });
@@ -1853,8 +1854,7 @@ async function compileNotebookModel(
    load?: LoadContext,
 ): Promise<SerializedModel> {
    const compileStart = performance.now();
-   const fullPath = path.join(job.packagePath, modelPath);
-   const modelURL = pathToFileURL(fullPath);
+   const modelURL = compileURL(modelPath);
    const importBaseURL = new URL(".", modelURL);
 
    const { runtime, urlReader } = buildRuntimeForModel(job, malloyConfig);
@@ -2252,7 +2252,6 @@ async function loadPackage(
       ...(walked
          ? {
               sourceContentSha: servedContentSha(
-                 job.packagePath,
                  models,
                  fileDigests,
                  files.notebookShas,
@@ -2798,8 +2797,7 @@ async function compileServedCopy(
                : undefined,
          ),
       });
-      // Not a `file://` template, which parses host=`D:` on Windows.
-      const modelURL = pathToFileURL(path.join(job.packagePath, job.modelPath));
+      const modelURL = compileURL(job.modelPath);
       const virtualMap = job.virtualMap
          ? new Map(
               job.virtualMap.map(

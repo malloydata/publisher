@@ -5,9 +5,8 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { FixedConnectionMap, MalloyConfig } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
-import * as path from "path";
-import { pathToFileURL } from "url";
 import { writeTempPackage } from "../../../test_helpers/temp_package";
+import { compileURL } from "../../core/compile_root";
 import { packageFiles } from "./package_files";
 
 /**
@@ -45,9 +44,7 @@ describe("GeneratedFiles.load", () => {
    });
 
    it("resolves a generated file's imports from its own folder, not the runtime's model's", async () => {
-      const companion = pathToFileURL(
-         path.join(dir, "latency", "turns.malloy.materialize.malloy"),
-      );
+      const companion = compileURL("latency/turns.malloy.materialize.malloy");
       const files = packageFiles(dir, "joined/turn_activity.malloy", config);
       const { model } = await files.compile(
          companion,

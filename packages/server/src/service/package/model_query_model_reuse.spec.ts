@@ -24,11 +24,11 @@ import {
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
-import { pathToFileURL } from "url";
 
 import { AccessDeniedError } from "../../errors";
 import { logger } from "../../logger";
 import { Environment } from "../environment/environment";
+import { compileURL } from "../core/compile_root";
 import { Model } from "./model";
 import type { Package } from "./package";
 import { installSettings } from "../../test_helpers/settings_env";
@@ -359,7 +359,7 @@ source: X is duckdb.sql("SELECT 'org1' AS org_id, 1 AS id UNION ALL SELECT 'org2
          dirs.push(dir);
          const file = path.join(dir, "m.malloy");
          await fs.writeFile(file, text);
-         const fileUrl = pathToFileURL(file).toString();
+         const fileUrl = compileURL("m.malloy").href;
          const duckdb = new DuckDBConnection("duckdb", ":memory:");
          try {
             // The stored table answers 99 where the live source answers 10.

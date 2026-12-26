@@ -7,7 +7,8 @@ import type { DataStyles } from "@malloydata/render";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { fileURLToPath, pathToFileURL } from "url";
+import { pathToFileURL } from "url";
+import { compileURL, diskFile } from "../../core/compile_root";
 import {
    compileOrder,
    dataStylesForModel,
@@ -304,13 +305,13 @@ describe("a load's translations, through a real compile", () => {
          );
          const disk = {
             readURL: async (url: URL) =>
-               fs.promises.readFile(fileURLToPath(url), "utf8"),
+               fs.promises.readFile(diskFile(dir, url), "utf8"),
          };
          const files = jobFiles(disk);
          const modelPaths = ["a.malloy", "b.malloy", "my models/bäse.malloy"];
          await compileOrder(dir, modelPaths, files.reader, files.imported);
          const compile = async (rel: string, cached: boolean) => {
-            const url = pathToFileURL(path.join(dir, rel));
+            const url = compileURL(rel);
             const runtime = new Runtime({
                urlReader: cached ? files.reader : disk,
                config: malloyConfig,
@@ -355,7 +356,7 @@ describe("compileOrder", () => {
 
    const reader = {
       readURL: async (url: URL) =>
-         fs.promises.readFile(fileURLToPath(url), "utf8"),
+         fs.promises.readFile(diskFile(dir, url), "utf8"),
    };
 
    /** Following the waits from any model ends: no model waits on itself. */
@@ -485,7 +486,7 @@ describe("compileOrder", () => {
    });
 
    it("keeps an unreadable file's place for its compile to report", async () => {
-      const url = pathToFileURL(path.join(dir, "gone.malloy"));
+      const url = compileURL("gone.malloy");
       await expect(reader.readURL(url)).rejects.toThrow();
       expect((await compileOrder(dir, ["gone.malloy"], reader)).levels).toEqual(
          [["gone.malloy"]],

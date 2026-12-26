@@ -19,9 +19,9 @@
 import { spyOn } from "bun:test";
 import { PackageLoadPool } from "../../../src/service/package/load/package_load_pool";
 import * as fs from "fs";
-import { fileURLToPath } from "url";
 import { type CompiledBuildPlan } from "../../../src/service/materialization/plan/build_plan";
 import { materializePlansOf } from "../../../src/service/materialization/domain/compiled_build_plan";
+import { diskFile } from "../../../src/service/core/compile_root";
 import * as modelRuntime from "../../../src/service/model/model_runtime";
 import type { Normalizer } from "./normalize";
 import {
@@ -44,15 +44,21 @@ export {
 export class GeneratedFiles {
    private readonly files = new Map<string, string[]>();
 
-   add(url: string, text: string): void {
-      if (onDisk(url) === text) return;
+   add(url: string, text: string, packagePath?: string): void {
+      if (packagePath && onDisk(packagePath, url) === text) return;
       const texts = this.files.get(url) ?? [];
       if (!texts.includes(text)) texts.push(text);
       this.files.set(url, texts);
    }
 
-   addAll(overlay: ReadonlyMap<string, string> | undefined): void {
-      for (const [url, text] of overlay ?? []) this.add(url, text);
+   /** `packagePath` is the package's folder, when its files are on disk. */
+   addAll(
+      overlay: ReadonlyMap<string, string> | undefined,
+      packagePath?: string,
+   ): void {
+      for (const [url, text] of overlay ?? []) {
+         this.add(url, text, packagePath);
+      }
    }
 
    get size(): number {
@@ -87,9 +93,9 @@ export class GeneratedFiles {
    }
 }
 
-function onDisk(url: string): string | undefined {
+function onDisk(packagePath: string, url: string): string | undefined {
    try {
-      return fs.readFileSync(fileURLToPath(url), "utf8");
+      return fs.readFileSync(diskFile(packagePath, url), "utf8");
    } catch {
       return undefined;
    }
@@ -109,7 +115,7 @@ export async function recordingOverlays<T>(
    const original = modelRuntime.createModelRuntime;
    const spy = spyOn(modelRuntime, "createModelRuntime").mockImplementation(
       (...args: Parameters<typeof original>) => {
-         into.addAll(args[3]?.overlay);
+         into.addAll(args[3]?.overlay, args[0]);
          return original(...args);
       },
    );
@@ -122,7 +128,7 @@ export async function recordingOverlays<T>(
       ...args: Parameters<typeof offered>
    ) {
       const taken = offered.apply(this, args);
-      if (taken) into.addAll(args[0].files);
+      if (taken) into.addAll(args[0].files, args[0].packagePath);
       return taken;
    });
    try {

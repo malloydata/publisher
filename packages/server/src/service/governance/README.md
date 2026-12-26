@@ -156,7 +156,9 @@ caller-dependent.
   ([`authorize.ts`](./authorize.ts),
   [`gate_classification.ts`](./gate_classification.ts),
   [`gate_dimension.ts`](./gate_dimension.ts)), `sql()` sources that embed a
-  gated source ([`sql_embed_gates.ts`](./sql_embed_gates.ts)), and
+  gated source ([`sql_embed_gates.ts`](./sql_embed_gates.ts)), the one walk
+  that says which whole-model checks have anything to look at
+  ([`load_walk.ts`](./load_walk.ts)), and
   `#(access_filter)` on a composite
   ([`composite_row_filter.ts`](./composite_row_filter.ts)).
 - The surface ([`surface_view.ts`](./surface_view.ts)): caller text compiles

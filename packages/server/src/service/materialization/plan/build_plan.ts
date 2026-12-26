@@ -317,6 +317,7 @@ import {
    type StoredAddressInputs,
    textAddressesOf,
 } from "./text_addresses";
+import { COMPILE_ROOT, diskFile } from "../../core/compile_root";
 
 // What importers outside plan/ read through this module, the one plan/
 // module the import-direction rule admits them to (run_plan.ts, model.ts
@@ -1544,7 +1545,10 @@ export async function collectModelBuildPlan(
    parts: BuildPlanParts,
    args: {
       modelPath: string;
+      /** The folder the package's URLs are under. */
       packagePath: string;
+      /** The folder its files are in, when that is another one. */
+      folder?: string;
       materializer: ModelMaterializer;
       malloyModel: MalloyModel;
       runtime: Runtime;
@@ -1692,6 +1696,9 @@ export function modelPlanArgs(
    return {
       ...model,
       ...shared,
+      // The files the plan generates are named beside the compiled ones.
+      packagePath: COMPILE_ROOT,
+      folder: model.packagePath,
       boundTableContract: ports.boundTableContract,
    };
 }
@@ -1704,16 +1711,21 @@ function authorModelHref(
 }
 
 /**
- * Whether two `file:` URLs name one file, however the path was spelled (a
- * symlinked directory, such as macOS's `/var` for `/private/var`); a URL that
- * is not a readable local file compares as text.
+ * Whether two `file:` URLs name one file of the package in `folder`, however
+ * the path was spelled (a symlinked directory, such as macOS's `/var` for
+ * `/private/var`); a URL that is not a readable local file compares as text.
  */
-function sameFile(a: string | undefined, b: string): boolean {
+function sameFile(
+   a: string | undefined,
+   b: string,
+   folder: string = COMPILE_ROOT,
+): boolean {
    if (a === undefined) return false;
    if (a === b) return true;
    try {
       return (
-         fs.realpathSync(fileURLToPath(a)) === fs.realpathSync(fileURLToPath(b))
+         fs.realpathSync(diskFile(folder, a)) ===
+         fs.realpathSync(diskFile(folder, b))
       );
    } catch {
       return false;
@@ -1826,7 +1838,7 @@ function collectPersistLines(parts: BuildPlanParts, args: CollectArgs): void {
    const authorDef = modelDefOf(args.malloyModel);
    const contents = (authorDef.contents ?? {}) as Record<string, unknown>;
    for (const view of persistDirectiveViews(authorDef, (url) =>
-      sameFile(url, href),
+      sameFile(url, href, args.folder),
    )) {
       const finding = persistRetired("view", view.at);
       addAnnotationFinding(parts, {
@@ -1838,7 +1850,7 @@ function collectPersistLines(parts: BuildPlanParts, args: CollectArgs): void {
    }
    for (const finding of persistLineFindings(
       contents,
-      (url) => sameFile(url, href),
+      (url) => sameFile(url, href, args.folder),
       args.modelPath,
    )) {
       // Reported at debug: the finding is what an operator sees.
@@ -1870,7 +1882,7 @@ function collectPersistLines(parts: BuildPlanParts, args: CollectArgs): void {
  */
 function recordServedThroughFreshness(
    parts: BuildPlanParts,
-   args: Pick<CollectArgs, "modelPath" | "malloyModel">,
+   args: Pick<CollectArgs, "modelPath" | "malloyModel" | "folder">,
    href: string,
    authorDef: unknown,
    contents: Readonly<Record<string, unknown>>,
@@ -1885,7 +1897,8 @@ function recordServedThroughFreshness(
       const sourceID = def.sourceID;
       if (typeof sourceID !== "string" || def.type === "query") continue;
       const at = parseSourceID(sourceID);
-      if (!at || at.name !== name || !sameFile(at.url, href)) continue;
+      if (!at || at.name !== name || !sameFile(at.url, href, args.folder))
+         continue;
       if (only && !only.has(sourceID)) continue;
       let owner: string | undefined;
       try {
@@ -2219,7 +2232,10 @@ function maxField(max: number | undefined): { freshnessMaxSeconds?: number } {
  */
 async function dotDirectoryFindings(
    parts: BuildPlanParts,
-   args: Pick<CollectArgs, "malloyModel" | "packagePath" | "getRuntime">,
+   args: Pick<
+      CollectArgs,
+      "malloyModel" | "packagePath" | "getRuntime" | "folder"
+   >,
 ): Promise<void> {
    const authorDef = modelDefOf(args.malloyModel);
    const files = new Map<string, { modelPath: string; ids: Set<string> }>();
@@ -2270,7 +2286,7 @@ async function dotDirectoryFindings(
       }
       for (const finding of persistLineFindings(
          contents,
-         (url) => sameFile(url, href),
+         (url) => sameFile(url, href, args.folder),
          file.modelPath,
          reached,
       )) {
@@ -2280,7 +2296,7 @@ async function dotDirectoryFindings(
       // their freshness into it, as a model's own do.
       recordServedThroughFreshness(
          parts,
-         { modelPath: file.modelPath, malloyModel: model },
+         { modelPath: file.modelPath, malloyModel: model, folder: args.folder },
          href,
          def,
          contents,
@@ -2288,7 +2304,7 @@ async function dotDirectoryFindings(
       );
       const declared = planModelMaterialize(
          contents,
-         (url) => sameFile(url, href),
+         (url) => sameFile(url, href, args.folder),
          (def.givens ?? {}) as Record<string, unknown>,
       );
       const malformed = new Set<string>();
@@ -2303,7 +2319,7 @@ async function dotDirectoryFindings(
       // extension), warns once.
       for (const id of reached) {
          const at = parseSourceID(id);
-         if (!at || !sameFile(at.url, href)) continue;
+         if (!at || !sameFile(at.url, href, args.folder)) continue;
          const source = map.node(id)?.def as
             | Parameters<typeof tableOwnerOf>[0]
             | undefined;

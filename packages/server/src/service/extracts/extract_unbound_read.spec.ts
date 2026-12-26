@@ -11,7 +11,6 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
-import { pathToFileURL } from "url";
 import { MalloyConfig } from "@malloydata/malloy";
 import {
    internalErrorToHttpError,
@@ -19,6 +18,7 @@ import {
 } from "../../errors";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { testImportOf } from "../../test_helpers/test_file_url";
+import { compileURL } from "../core/compile_root";
 import { Environment } from "../environment/environment";
 import { snapshotsChangingTables } from "../materialization/run/extract_catalog";
 import {
@@ -31,6 +31,9 @@ import { NO_EXTRACTS, type ExtractScan } from "./extract_scan";
 const DECLARING = `#(extract) into="duckdb.x"\nquery: q is duckdb.sql("SELECT 1 AS a") -> { select: * }\n`;
 const REFUSED =
    "i.txt: [extract-invalid] declares an extract the package's load did not bind, so it is never compiled";
+
+/** An import by the package's own folder is refused whatever its file holds. */
+const OWN_FOLDER = "the import names the package's own folder";
 
 describe("a file holding an extract note the load did not bind", () => {
    let realDir: string;
@@ -82,7 +85,7 @@ describe("a file holding an extract note the load did not bind", () => {
          "i.txt": DECLARING,
       });
       expect(answer.status).toBe(424);
-      expect(answer.json.message).toContain(REFUSED);
+      expect(answer.json.message).toContain(OWN_FOLDER);
    });
 
    it("fails the load for any declaration the scan missed, however it was reached", async () => {
@@ -198,10 +201,11 @@ describe("a file holding an extract note the load did not bind", () => {
       }
    });
 
-   it("refuses it in a model compiled on the main thread, reached through the package's realpath", async () => {
+   it("refuses it in a model compiled on the main thread, by its path or through the package's realpath", async () => {
       const pkgDir = path.join(linkDir, "pkg");
       writePackageFiles(pkgDir, {
-         "m.malloy": `${testImportOf(path.join(realDir, "pkg", "i.txt"))}\nsource: t is q\n`,
+         "m.malloy": `import "i.txt"\nsource: t is q\n`,
+         "real.malloy": `${testImportOf(path.join(realDir, "pkg", "i.txt"))}\nsource: t is q\n`,
          "i.txt": DECLARING,
       });
       const config = new MalloyConfig({ connections: {} });
@@ -217,14 +221,19 @@ describe("a file holding an extract note the load did not bind", () => {
             throw new UnconfiguredConnectionError(name ?? "");
          },
       ).register(config);
-      const { runtime, modelURL } = await createModelRuntime(
-         pkgDir,
-         "m.malloy",
-         config,
-      );
-      await expect(runtime.loadModel(modelURL).getModel()).rejects.toThrow(
-         "i.txt: [extract-invalid] declares an extract the package's load did not bind",
-      );
+      for (const [modelPath, message] of [
+         ["m.malloy", REFUSED],
+         ["real.malloy", OWN_FOLDER],
+      ]) {
+         const { runtime, modelURL } = await createModelRuntime(
+            pkgDir,
+            modelPath,
+            config,
+         );
+         await expect(runtime.loadModel(modelURL).getModel()).rejects.toThrow(
+            message,
+         );
+      }
    });
 
    it("refuses it in an unrestricted compile on a hydrated model's runtime", async () => {
@@ -250,7 +259,7 @@ describe("a file holding an extract note the load did not bind", () => {
       await expect(
          runtime
             .loadModel(`import "i.txt"\nsource: u is q\n`, {
-               importBaseURL: pathToFileURL(`${pkgDir}/`),
+               importBaseURL: new URL("./", compileURL("m.malloy")),
             })
             .getModel(),
       ).rejects.toThrow(REFUSED);

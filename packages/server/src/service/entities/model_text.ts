@@ -15,6 +15,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { fileURLToPath, pathToFileURL } from "url";
 import { logger } from "../../logger";
 import { readPackageURLSync } from "../../utils";
+import { diskFile } from "../core/compile_root";
 import { lexAll, statementStarts, type Token } from "../core/malloy_lexer_core";
 
 const modelLines = new AsyncLocalStorage<{
@@ -63,6 +64,12 @@ function readModelLines(filePath: string): string[] {
    return lines;
 }
 
+/** `filePath` in the folder of the package the run names, for a log. */
+function onDisk(filePath: string): string {
+   const root = modelLines.getStore()?.packageRoot;
+   return root === undefined ? filePath : diskFile(root, filePath);
+}
+
 /**
  * The model file at `url` as the run compiled it, lexed once per run;
  * undefined when that file cannot be read or lexed.
@@ -81,7 +88,7 @@ export function modelCode(url: string): ModelCode | undefined {
    const model = modelCodeOf(lines.join("\n"));
    if (!model) {
       logger.warn("Model file does not lex; reading its notes by line", {
-         filePath,
+         filePath: onDisk(filePath),
       });
    }
    store?.code.set(filePath, model);
@@ -142,7 +149,7 @@ export function extractCodeFromEntity(
          lines = readModelLines(filePath);
       } catch (error) {
          logger.warn(
-            `Failed to read file for entity ${entity.name}: ${filePath}`,
+            `Failed to read file for entity ${entity.name}: ${onDisk(filePath)}`,
             error,
          );
          return "";

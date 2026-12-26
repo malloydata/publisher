@@ -7,6 +7,7 @@ import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { stepsOutside } from "./path_safety";
 import { sha256Hex } from "./service/address/digest";
+import { diskFile, isCompileFile } from "./service/core/compile_root";
 
 /**
  * What a package's model is told when it reads a file outside the package.
@@ -212,8 +213,8 @@ function resolveLikeKernelSync(
    }
 }
 
-/** A `file:` URL's path, or the refusal for any other scheme. */
-function filePathOf(url: URL | string): string {
+/** The file on disk a `file:` URL of the package names, or the refusal for any other scheme. */
+function filePathOf(packageRoot: string, url: URL | string): string {
    let parsed: URL;
    try {
       parsed = typeof url === "string" ? new URL(url) : url;
@@ -221,7 +222,7 @@ function filePathOf(url: URL | string): string {
       throw new ImportOutsidePackageError();
    }
    if (parsed.protocol !== "file:") throw new ImportOutsidePackageError();
-   return fileURLToPath(parsed);
+   return diskFile(packageRoot, parsed);
 }
 
 /**
@@ -232,8 +233,9 @@ function filePathOf(url: URL | string): string {
  */
 export function packageRelativePath(
    packageRoot: string,
-   filePath: string,
+   named: string,
 ): string | undefined {
+   const filePath = diskFile(packageRoot, named);
    const inside = (rel: string) =>
       rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel)
          ? rel.split(path.sep).join("/")
@@ -279,7 +281,7 @@ export async function confinedPackagePath(
    packageRoot: string,
    url: URL | string,
 ): Promise<string> {
-   const filePath = filePathOf(url);
+   const filePath = filePathOf(packageRoot, url);
    let realRoot: string;
    try {
       realRoot = await fs.promises.realpath(packageRoot);
@@ -321,7 +323,7 @@ export function confinedPackagePathSync(
    packageRoot: string,
    url: URL | string,
 ): string {
-   const filePath = filePathOf(url);
+   const filePath = filePathOf(packageRoot, url);
    let realRoot: string;
    try {
       realRoot = fs.realpathSync(packageRoot);
@@ -527,9 +529,34 @@ export function compiledTextsOf(
       : undefined;
 }
 
+/**
+ * Refuses the import of a package file by the package's own folder (its
+ * absolute path, or `../<its folder>/x.malloy`), which would give the file a
+ * second URL in the compiled model. Every import that keeps to paths inside
+ * the package leads into the compile folder. One that leads out of the package
+ * gets that refusal instead, so this message is only ever about its own files.
+ */
+export async function refuseOwnFolderImport(
+   packageRoot: string,
+   url: URL,
+): Promise<void> {
+   if (url.protocol !== "file:" || isCompileFile(fileURLToPath(url))) return;
+   await confinedPackagePath(packageRoot, url);
+   const named = packageRelativePath(packageRoot, fileURLToPath(url));
+   throw new Error(
+      "the import names the package's own folder: write the path from the importing file instead" +
+         (named ? ` (from the package's top folder, "${named}")` : ""),
+   );
+}
+
 /** The URL reader for the models of the package at `packageRoot`; see {@link readPackageURL}. */
 export function packageURLReader(packageRoot: string): URLReader {
-   return { readURL: (url: URL) => readPackageURL(packageRoot, url) };
+   return {
+      readURL: async (url: URL) => {
+         await refuseOwnFolderImport(packageRoot, url);
+         return readPackageURL(packageRoot, url);
+      },
+   };
 }
 
 /**

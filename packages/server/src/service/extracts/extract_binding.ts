@@ -114,7 +114,7 @@ import {
 import { constants as fsConstants, promises as fsp } from "fs";
 import type { FileHandle } from "fs/promises";
 import * as nodePath from "path";
-import { fileURLToPath, pathToFileURL } from "url";
+import { pathToFileURL } from "url";
 import { URL_SCHEME, urlIdentity, urlRefusal } from "./extract_url_identity";
 import { errorCodeOf } from "../../error_code";
 import { redactSecrets } from "../../redaction";
@@ -289,6 +289,7 @@ import {
    sha256Stream,
    short,
 } from "../address/digest";
+import { compileURL, diskFile } from "../core/compile_root";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -3726,12 +3727,8 @@ export class ExtractBinder {
                d.viewAt,
          )
          .map((d) => {
-            // The URL the package's compile names the file by: its path
-            // under the package as configured, which a scan of the real
-            // directory (a watched package's link) need not spell alike.
-            const url = pathToFileURL(
-               nodePath.join(this.pkg.packagePath, d.modelPath),
-            ).href;
+            // The URL the package's compile names the file by.
+            const url = compileURL(d.modelPath).href;
             return {
                sourceName: d.sourceName!,
                viewName: d.viewName!,
@@ -5854,7 +5851,7 @@ export class ExtractBinder {
          runtime: new Runtime({
             urlReader: {
                readURL: async (url: URL) => {
-                  const abs = nodePath.resolve(fileURLToPath(url));
+                  const abs = nodePath.resolve(diskFile(root, url));
                   if (!abs.startsWith(root + nodePath.sep)) {
                      throw new Error(`${url} is not a package file`);
                   }
@@ -5884,7 +5881,7 @@ export class ExtractBinder {
       };
       const { runtime, files } = held.asWritten;
       const model = keptModel(files, d.modelPath, () =>
-         runtime.loadModel(pathToFileURL(nodePath.join(root, d.modelPath))),
+         runtime.loadModel(compileURL(d.modelPath)),
       );
       try {
          const prepared = await compileFacts(model.loadQuery(run));

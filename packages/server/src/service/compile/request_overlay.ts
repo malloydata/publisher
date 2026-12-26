@@ -13,7 +13,6 @@
  * must therefore offer `files` only to callers who may edit the package.
  */
 
-import * as path from "path";
 import {
    MAX_OVERLAY_BYTES,
    MAX_OVERLAY_FILES,
@@ -23,7 +22,8 @@ import {
 import { BadRequestError, PayloadTooLargeError } from "../../errors";
 import { assertSafeRelativeModelPath } from "../../path_safety";
 import { lazyCounter } from "../../telemetry";
-import { overlayKeyOfPath } from "../core/overlay_key";
+import { compileURL } from "../core/compile_root";
+import { overlayKey } from "../core/overlay_key";
 
 /** One overlaid file: its package-relative path and its whole text. */
 export interface OverlayFile {
@@ -118,19 +118,15 @@ function checkOverlayFiles(input: unknown): OverlayFile[] {
 }
 
 /**
- * The overlay keyed as the compiler asks for files: each file's absolute
- * `file://` URL (`href`) under `packagePath`.
+ * The overlay keyed as the compiler asks for files: each file's `file://`
+ * URL (`href`) in the compile folder.
  */
 export function overlayByUrl(
-   packagePath: string,
    files: readonly OverlayFile[] | undefined,
 ): Map<string, string> {
    const byUrl = new Map<string, string>();
    for (const file of files ?? []) {
-      byUrl.set(
-         overlayKeyOfPath(path.join(packagePath, file.path)),
-         file.content,
-      );
+      byUrl.set(overlayKey(compileURL(file.path)), file.content);
    }
    return byUrl;
 }

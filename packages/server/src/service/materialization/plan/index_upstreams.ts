@@ -45,7 +45,6 @@ import { overlayKey } from "../../core/overlay_key";
 import { parseSourceID } from "../../core/source_identity";
 import type { ModelDef } from "@malloydata/malloy";
 import path from "path";
-import { fileURLToPath } from "url";
 import { resolveStructRefSource } from "../../model/ir/prepared_query";
 import type {
    IndexedDimension,
@@ -59,6 +58,7 @@ import type { BuildPlan } from "../domain/types";
 import { buildIdOf, scanStruct } from "../text/persist_build_ids";
 import { reachableSourceIDs } from "../text/source_map";
 import { yieldToEventLoop } from "../../core/event_loop_yield";
+import { diskFile } from "../../core/compile_root";
 
 type WireIndexUpstreams = NonNullable<BuildPlan["indexes"]>[number];
 
@@ -144,7 +144,10 @@ export function declaredSourceIn(
    let modelPath: string;
    try {
       modelPath = path
-         .relative(path.resolve(packagePath), fileURLToPath(at.url))
+         .relative(
+            path.resolve(packagePath),
+            path.resolve(diskFile(packagePath, at.url)),
+         )
          .split(path.sep)
          .join("/");
    } catch {

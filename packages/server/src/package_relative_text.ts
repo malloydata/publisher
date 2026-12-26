@@ -26,6 +26,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { pathToFileURL } from "url";
 import { ExtractDeclarationsRefusedError } from "./errors";
+import { inPackageFolder } from "./service/core/compile_root";
 
 /** The parts of a path module this reads; `path.win32` in a test. */
 type PathModule = Pick<
@@ -40,6 +41,7 @@ export function packageRelativeText(
    pathModule: PathModule = path,
 ): string {
    if (!text || !packagePath) return text;
+   text = inPackageFolder(text, packagePath);
    const windows = pathModule.sep === "\\";
    const roots = new Set<string>();
    const addRoot = (root: string) => {

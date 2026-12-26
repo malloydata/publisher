@@ -10,11 +10,11 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
-import { pathToFileURL } from "url";
 import { MalloyConfig } from "@malloydata/malloy";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { registerExtractRerooter } from "../extracts/extract_rerooter";
 import { createModelRuntime } from "./model_runtime";
+import { compileURL } from "../core/compile_root";
 import { overlayKey } from "../core/overlay_key";
 
 const DISK = "source: on_disk is duckdb.sql('SELECT 1 AS a')\n";
@@ -54,13 +54,13 @@ describe("a runtime's written overlay keys", () => {
          overlay,
          written,
       });
-      const url = pathToFileURL(path.join(pkgDir, file));
+      const url = compileURL(file);
       const contents = await runtime.urlReader.readURL(url);
       return typeof contents === "string" ? contents : contents.contents;
    }
 
    it("reads an overlay entry it names as written, without asking the rerooter", async () => {
-      const key = overlayKey(pathToFileURL(path.join(pkgDir, "d.malloy")));
+      const key = overlayKey(compileURL("d.malloy"));
       expect(
          await read("d.malloy", new Map([[key, GENERATED]]), new Set([key])),
       ).toBe(GENERATED);
@@ -68,7 +68,7 @@ describe("a runtime's written overlay keys", () => {
    });
 
    it("re-roots an overlay entry it does not name", async () => {
-      const key = overlayKey(pathToFileURL(path.join(pkgDir, "d.malloy")));
+      const key = overlayKey(compileURL("d.malloy"));
       expect(
          await read("d.malloy", new Map([[key, GENERATED]]), new Set()),
       ).toBe(`-- rerooted\n${GENERATED}`);
@@ -76,7 +76,7 @@ describe("a runtime's written overlay keys", () => {
    });
 
    it("re-roots the disk text of a key it names that the overlay does not hold", async () => {
-      const key = overlayKey(pathToFileURL(path.join(pkgDir, "d.malloy")));
+      const key = overlayKey(compileURL("d.malloy"));
       expect(await read("d.malloy", new Map(), new Set([key]))).toBe(
          `-- rerooted\n${DISK}`,
       );

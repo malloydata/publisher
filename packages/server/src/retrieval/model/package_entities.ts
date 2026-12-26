@@ -14,7 +14,6 @@ import {
 } from "../../service/core/annotations/motly";
 import "../../service/core/annotations/tag_copies";
 import path from "path";
-import { fileURLToPath } from "url";
 import { parseAnnotation } from "@malloydata/malloy-tag";
 import type { Relationship } from "@malloydata/malloy-interfaces";
 import type { ModelDef } from "@malloydata/malloy";
@@ -49,6 +48,7 @@ import {
    parseEnvironmentName,
    parsePackageName,
 } from "../../service/core/identity";
+import { diskFile } from "../../service/core/compile_root";
 
 /**
  * Caps on doc text carried as CONTEXT alongside a field hit, where the point
@@ -278,10 +278,9 @@ function makeSourceTextReader(
       let text: string | undefined;
       try {
          if (url.startsWith("file:") && packagePath) {
-            // The loader built the IR's URL as packagePath + modelPath, so the
-            // same join inverts it. A path outside the package has no snapshot.
+            // A path outside the package has no snapshot.
             const relative = path
-               .relative(packagePath, fileURLToPath(url))
+               .relative(packagePath, diskFile(packagePath, url))
                .split(path.sep)
                .join("/");
             const model =

@@ -34,7 +34,6 @@ import { mkSourceID, parseSourceID } from "../core/source_identity";
 import type { SimulatedBuild } from "./simulated_build";
 import { packageRelativeSourceID } from "./text/read_text";
 import * as path from "path";
-import { fileURLToPath } from "url";
 import {
    type TargetContainer,
    targetContainerKey,
@@ -140,6 +139,7 @@ import {
    simulatedColumns,
    warehouseColumns,
 } from "./binding_lifecycle";
+import { diskFile } from "../core/compile_root";
 
 export { toTableNameManifest } from "./binding_lifecycle";
 
@@ -1214,7 +1214,7 @@ export class PackageMaterialization {
             if (url?.startsWith("file:")) {
                try {
                   file = path
-                     .relative(root, fileURLToPath(url))
+                     .relative(root, diskFile(root, url))
                      .split(path.sep)
                      .join("/");
                } catch {

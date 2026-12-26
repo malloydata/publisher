@@ -4,7 +4,7 @@
 import { createHash } from "crypto";
 import fs from "fs";
 import path from "path";
-import { pathToFileURL } from "url";
+import { compileURL } from "../service/core/compile_root";
 import { urlKey } from "../service/package/load/job_files";
 import type { LoadPackageOutcome } from "../service/package/load/package_load_pool";
 import { servedContentSha } from "../service/package/load/served_content_sha";
@@ -38,9 +38,7 @@ export function servingIdentityOutcome(
    const fileDigests: Record<string, string> = {};
    for (const modelPath of modelPaths) {
       try {
-         fileDigests[
-            urlKey(pathToFileURL(path.join(packagePath, modelPath)).href)
-         ] = createHash("sha256")
+         fileDigests[urlKey(compileURL(modelPath).href)] = createHash("sha256")
             .update(fs.readFileSync(path.join(packagePath, modelPath)))
             .digest("hex");
       } catch {
@@ -56,7 +54,6 @@ export function servingIdentityOutcome(
          modelType: "model" as const,
       })),
       sourceContentSha: servedContentSha(
-         packagePath,
          modelPaths.map((modelPath) => ({ modelPath })),
          fileDigests,
          new Map(),

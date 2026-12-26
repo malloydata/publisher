@@ -18,7 +18,6 @@ import {
 } from "@malloydata/malloy";
 import * as fs from "fs";
 import * as path from "path";
-import { pathToFileURL } from "url";
 import { UnknownConnectionKeys } from "../service/address/stored_identity";
 import type { StoredAddressPort } from "../service/materialization/domain/plan_input";
 import {
@@ -40,6 +39,7 @@ import {
    type FinishedBuildPlan,
 } from "../service/materialization/plan/build_plan";
 import { newCrossFileCompanions } from "../service/materialization/plan/materialize_compile";
+import { compileURL } from "../service/core/compile_root";
 import { overlayKey } from "../service/core/overlay_key";
 import { type CorpusModel, HAMMER_URL } from "./persist_corpus";
 
@@ -244,8 +244,7 @@ const packagePlans = new WeakMap<
  * every `.malloy` file of the model's package directory is planned as a
  * model, into one plan, so a source is planned from the file that declares
  * it whichever model imports it. Its files are rehomed from the corpus's
- * `HAMMER_URL` URLs to real paths, so the companion URLs the planner derives
- * from a package path agree on every platform. `onOverlay` sees every
+ * `HAMMER_URL` URLs to the ones a package compiles under. `onOverlay` sees every
  * generated file set handed to a compile. The models of one scenario share
  * one plan. Throws when a model does not compile.
  */
@@ -277,15 +276,20 @@ async function planCorpusPackage(
    onOverlay: (overlay: ReadonlyMap<string, string>) => void,
    entryOnly = false,
 ): Promise<FinishedBuildPlan> {
-   const rehome = (url: string) =>
-      pathToFileURL(path.join(root, ...url.slice(HAMMER_URL.length).split("/")))
-         .href;
-   const files = new Map(
-      [...model.files].map(([url, text]) => [rehome(url), text] as const),
-   );
    const relative = model.entry.slice(HAMMER_URL.length).split("/");
    const packagePath = path.join(root, relative[0]);
    const prefix = `${HAMMER_URL}${relative[0]}/`;
+   // The package under the folder every package compiles in, the scenario's
+   // others beside it.
+   const rehome = (url: string) =>
+      compileURL(
+         url.startsWith(prefix)
+            ? url.slice(prefix.length)
+            : `../${url.slice(HAMMER_URL.length)}`,
+      ).href;
+   const files = new Map(
+      [...model.files].map(([url, text]) => [rehome(url), text] as const),
+   );
    const modelPaths = [...model.files.keys()]
       .filter((url) => url.startsWith(prefix) && url.endsWith(".malloy"))
       .map((url) => url.slice(prefix.length))

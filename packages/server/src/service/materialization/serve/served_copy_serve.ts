@@ -201,6 +201,7 @@ import {
    pairsReadPerTable,
 } from "./served_copy_pairs";
 import { sha256Stream } from "../../address/digest";
+import { COMPILE_ROOT } from "../../core/compile_root";
 
 export type { ServedCopyProblem } from "./served_copy_types";
 
@@ -404,8 +405,9 @@ function rerootFailureKey(
 
 /**
  * Each re-rooted file of a package, keyed by its overlay key under every
- * spelling of the package's directory a compile may read it by (as
- * configured, and its realpath, which the package's reader also accepts),
+ * spelling of the package's directory a compile may read it by (the compile
+ * folder, and for an absolute import the package's own as configured and its
+ * realpath, which the package's reader also accepts),
  * so an import through either reads the re-rooted text.
  */
 export function rerootedOverlay(
@@ -2202,7 +2204,11 @@ export class ServedCopyServe {
       const texts = await extractRerooterOf(packageConfig)?.rerootedTexts?.();
       if (!texts || texts.size === 0) return new Map();
       return rerootedOverlay(
-         [packagePath, await realpath(packagePath).catch(() => packagePath)],
+         [
+            COMPILE_ROOT,
+            packagePath,
+            await realpath(packagePath).catch(() => packagePath),
+         ],
          texts,
       );
    }

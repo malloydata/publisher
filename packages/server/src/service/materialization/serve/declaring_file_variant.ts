@@ -43,6 +43,7 @@ import type { GeneratedFiles } from "../text/generated_files";
 import { servedPackageFiles } from "../text/package_files";
 import { compiledTextsOf } from "../../../utils";
 import { authorNameImports, relativeImport } from "./author_imports";
+import { compileFile } from "../../core/compile_root";
 
 /** A variant compiled over the author's declaring file. */
 interface CompiledDeclaringFileVariant {
@@ -139,7 +140,7 @@ export async function compileDeclaringFileVariant(args: {
            : { error: "no declaring file" };
    if ("error" in declared) return declared;
    const { declaringURL, copyURL, copyName } = declared;
-   const modelFile = path.join(packagePath, modelPath);
+   const modelFile = compileFile(modelPath);
    // As the served model read its files (a broken save since is not read).
    const authorFiles = servedPackageFiles(
       packagePath,

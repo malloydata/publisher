@@ -9,7 +9,6 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
-import * as path from "path";
 import { pathToFileURL } from "url";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
@@ -24,6 +23,7 @@ import {
 } from "./served_copy_compile";
 import { serializeError } from "./error_wire";
 import { packageFiles } from "../../materialization/text/package_files";
+import { compileFile } from "../../core/compile_root";
 import { overlayKeyOfPath } from "../../core/overlay_key";
 import { writeTempPackage } from "../../../test_helpers/temp_package";
 
@@ -61,7 +61,7 @@ describe("a served copy's pass on the load worker", () => {
       packagePath: dir,
       modelPath: "m.malloy",
       config,
-      files: new Map([[overlayKeyOfPath(path.join(dir, "m.malloy")), text]]),
+      files: new Map([[overlayKeyOfPath(compileFile("m.malloy")), text]]),
    });
 
    it("is not taken while no worker is ready, and never spawns one", async () => {
@@ -192,11 +192,11 @@ describe("a served copy's pass on the load worker", () => {
          );
          const files = new Map([
             [
-               overlayKeyOfPath(path.join(dir, "a.malloy")),
+               overlayKeyOfPath(compileFile("a.malloy")),
                `source: a is duckdb.table("after_busy_t")`,
             ],
             [
-               overlayKeyOfPath(path.join(dir, "m.malloy")),
+               overlayKeyOfPath(compileFile("m.malloy")),
                `import "a.malloy"\nsource: mine is duckdb.table("busy_root_t")`,
             ],
          ]);
