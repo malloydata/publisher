@@ -42,6 +42,11 @@
 // had, and no newer marker that is not a pass. The record counts only when
 // verifyBatch finds all this and the branch as it says; otherwise it covers no
 // PR and is itself a gap.
+// PRs landed as a group (merge-group.mjs) have one marker for their checks, on
+// the last of them. The report shows it for each when the branch landed as it
+// says, and for the PRs a stopped group landed when the next group starts
+// straight after them (coverGroups). On a branch that takes groups, a PR whose
+// own marker names no checks and that no group covers is a gap.
 // Main arrives on a release branch only through a sync PR (a
 // `sync/<minor>-<main sha10>` head, markers.mjs SYNC_BRANCH, whose minor is
 // the branch's; one commit of its own, a merge whose second parent is that
@@ -89,6 +94,7 @@ import { ARTIFACT } from "./gate-reuse.mjs";
 import { appsOn, prComments } from "./identities.mjs";
 import {
   formatMarker,
+  groupMarkers,
   MARKER_KINDS,
   markerAtHead,
   newestBatchRecord,
@@ -98,6 +104,7 @@ import {
   releaseMinor,
   syncBranch,
 } from "./markers.mjs";
+import { GROUP_BASES } from "./merge-group.mjs";
 import { deriveChecks, gitRepo } from "./review-tier.mjs";
 import { ALL_SECURITY_PATHS } from "./security-paths.mjs";
 import { GATES } from "./statuses.mjs";
@@ -504,6 +511,75 @@ function verifyBatch({
   return { problems, files };
 }
 
+/**
+ * What landed of a group's marker: `{ landed, problem }`, the first of its PRs
+ * that are on the branch at the heads it names, one straight after another from
+ * the commit it was tested on; and why that is not the whole tested version, or
+ * null.
+ */
+function groupLanding({ marker, branch, prs, firstParent, io }) {
+  const landed = [];
+  let at = marker.base;
+  const but = (problem) => ({ landed, problem });
+  if (marker.branch !== branch) return but(`it is for ${marker.branch}`);
+  for (const { pr: number, head } of marker.prs) {
+    const pr = prs.find((p) => p.number === number);
+    if (!pr) return but(`#${number} is not a PR squashed into ${branch}`);
+    if (pr.head !== head) return but(`#${number} landed at ${short(pr.head)}, not ${short(head)}`);
+    if (firstParent.find((c) => c.sha === pr.squash)?.parents.join() !== at) {
+      return but(`#${number} did not land straight after ${short(at)}`);
+    }
+    landed.push(pr);
+    at = pr.squash;
+  }
+  const tree = io.git(["rev-parse", `${at}^{tree}`]).trim();
+  return but(tree === marker.tree ? null : `the branch's tree after it is ${short(tree)}, not the tested ${short(marker.tree)}`);
+}
+
+/**
+ * The PRs landed as groups (merge-group.mjs), each given `group`, or
+ * `groupProblem`, why the marker naming it is not of what landed. A group that
+ * landed whole counts by the newest marker on its last PR. One that stopped
+ * covers the first PRs it landed when a covered group starts straight after
+ * them, since that one's tested tree holds them. `trees` lists the tested trees
+ * that hold a PR, each with the PR its markers are on: its own group's, then
+ * those of the groups that followed; the last one landed.
+ */
+function coverGroups({ prs, canWrite, env, ...on }) {
+  const stopped = [];
+  const starts = new Map();
+  const cover = ({ marker, last, landed }, next = null) => {
+    const trees = [{ on: last, tree: marker.tree }, ...(next ?? [])];
+    for (const pr of landed) {
+      pr.group ??= {
+        on: last, prs: marker.prs.map((p) => p.pr), tree: marker.tree, checks: markerChecks(marker), next: next?.[0].on ?? null, trees,
+      };
+    }
+    starts.set(marker.base, trees);
+  };
+  for (const { number: last, comments } of prs) {
+    const markers = groupMarkers({ comments, canWrite, env });
+    markers.forEach((marker, i) => {
+      if (marker.verdict !== "pass" || marker.prs.at(-1).pr !== last) return;
+      const { landed, problem } = groupLanding({ marker, prs, ...on });
+      if (!problem && i === markers.length - 1) return cover({ marker, last, landed });
+      // The rest may have landed at the same heads, in a group of their own.
+      stopped.push({ marker, last, landed: landed.slice(0, marker.prs.length - 1) });
+      for (const { pr } of marker.prs) {
+        const named = prs.find((p) => p.number === pr);
+        if (named) named.groupProblem = `the group marker on #${last} is not of what landed: ${problem ?? "a newer one voids it"}`;
+      }
+    });
+  }
+  // One stopped group may be followed by another.
+  for (let i = 0; i < stopped.length; i++) {
+    for (const group of stopped) {
+      const n = group.landed.findIndex((pr) => starts.has(pr.squash)) + 1;
+      if (n) cover({ ...group, landed: group.landed.slice(0, n) }, starts.get(group.landed[n - 1].squash));
+    }
+  }
+}
+
 /** Read everything the report needs. `io.git` and `io.gh` take an argument list and return stdout. */
 export function collect(opts, io) {
   const fullRepo = io.repo ?? repo();
@@ -767,6 +843,9 @@ export function collect(opts, io) {
       };
     }
   }
+
+  // PRs landed as a group (merge-group.mjs): their checks are in one marker, on the last of them.
+  if (branch !== "main") coverGroups({ prs, canWrite, env, branch, firstParent, io });
 
   const changed = diffPaths(io, ["--name-only", base, tip]);
   const added = (prefix) =>
@@ -1160,6 +1239,29 @@ export function assess(data) {
       );
     }
   }
+  // Where groups land, a PR's own marker may leave its checks to a group's.
+  for (const pr of GROUP_BASES.includes(data.branch) ? prs : []) {
+    if (!pr.reviewed || pr.checks.length || pr.batch || pr.group) continue;
+    gaps.push(
+      `#${pr.number}: its review marker names no checks, and ${pr.groupProblem ?? "no group marker names it"}; run its checks at its merged head and post the marker with them`,
+    );
+  }
+  // More than one PR of a group on a security path: merge-group.mjs needs one security review of the tree tested.
+  // After a stop, one of a later tree that holds them counts too, and the latest tree reviewed decides.
+  const secure = new Map();
+  for (const pr of prs.filter((p) => p.group && p.securityFiles.length)) {
+    secure.set(pr.group.tree, [...(secure.get(pr.group.tree) ?? []), pr]);
+  }
+  for (const [first, ...rest] of secure.values()) {
+    const { trees } = first.group;
+    const verdicts = trees.map((t) =>
+      marker("security-review", { head: t.tree, comments: prs.find((p) => p.number === t.on).comments })?.verdict);
+    if (!rest.length || verdicts.findLast(Boolean) === "pass") continue;
+    const { on, tree } = trees.at(-1);
+    gaps.push(
+      `${[first, ...rest].map((p) => `#${p.number}`).join(", ")}: each changes a security path, and #${on} has no passing security-review marker of their combined version (${formatMarker({ kind: "security-review", sha: tree })})`,
+    );
+  }
   // A clean sync needs no review; a conflicted one needs a review of its
   // resolutions, at its head.
   const syncs = data.syncs.map((x) => ({
@@ -1248,6 +1350,12 @@ function prLine(pr) {
   return `- [#${pr.number}](${pr.url}) ${mdText(pr.title)} (head \`${short(pr.head)}\`)`;
 }
 
+/** The specs among `checks` (`name=result`) that ran no test, for the end of a line; "" for none. */
+function noTests(checks) {
+  const specs = checks.filter((c) => /^spec:.*=skipped$/.test(c)).map((c) => c.slice("spec:".length, -"=skipped".length));
+  return specs.length ? `; ran no test: ${specs.join(", ")}` : "";
+}
+
 /** A PR's review marker at its head: verdict, tier and the checks it names; or its batch record. */
 function reviewLine(p) {
   if (!p.reviewed && p.batch) {
@@ -1256,8 +1364,12 @@ function reviewLine(p) {
   }
   if (!p.review) return "missing";
   const tier = p.review.tier ? `, tier ${p.review.tier}` : "";
-  const checks = p.checks.length ? `; checks: ${p.checks.join(", ")}` : "";
-  return `${p.review.verdict} at \`${short(p.head)}\`${tier}${checks}`;
+  const checks = p.checks.length ? `; checks: ${p.checks.join(", ")}${noTests(p.checks)}` : "";
+  const next = p.group?.next ? `, which stopped after landing it; the group on #${p.group.next} was tested on top of it` : "";
+  const group = p.group
+    ? `; checked once as a group (${p.group.prs.map((n) => `#${n}`).join(", ")}; marker on #${p.group.on}, tree \`${short(p.group.tree)}\`${next}): ${p.group.checks.join(", ")}${noTests(p.group.checks)}`
+    : "";
+  return `${p.review.verdict} at \`${short(p.head)}\`${tier}${checks}${group}`;
 }
 
 function securityLine(p) {
@@ -1492,6 +1604,7 @@ export function run(argv, io) {
             checks: p.checks,
             securityReview: p.securityReviewed,
             batch: p.batch ?? null,
+            group: p.group ?? null,
           })),
           migrations: report.migrations,
           changesets: report.changesets,

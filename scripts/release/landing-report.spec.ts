@@ -4,7 +4,7 @@
 import { describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { formatBatchRecord, formatMarker } from "./markers.mjs";
+import { formatBatchRecord, formatGroupMarker, formatMarker } from "./markers.mjs";
 import { globToRegex, markerChecks, run } from "./landing-report.mjs";
 
 const FIXTURES = path.join(import.meta.dir, "fixtures", "landing-report");
@@ -1547,6 +1547,154 @@ describe("landing-report", () => {
     expect(conflict.err).toBe(
       "landing blocked: the tip does not merge cleanly into main (a.ts)",
     );
+  });
+
+  describe("a group's marker", () => {
+    const sha = (c: string) => c.repeat(40);
+    const [C1, C2] = ["c1000000000000", "c2000000000000"];
+    const by = (body: string) => ({ ...OWNER, body });
+    const GROUP = {
+      verdict: "pass", branch: "release/0.31", base: sha("0"), tree: sha("d"),
+      prs: [{ pr: 101, head: sha("1") }, { pr: 102, head: sha("2") }],
+      results: { drift: "pass", "spec:a/live.spec.ts": "skipped" },
+    };
+    const world = (over: object = {}, extra: Partial<World> = {}): World => ({
+      base: "release/0.31",
+      tipOffMain: true,
+      commits: [
+        { ...squash(102, "c2"), parents: [C1] },
+        { ...squash(101, "c1"), parents: [sha("0")] },
+      ],
+      prs: [101, 102],
+      changed: ["packages/server/src/x.ts"],
+      heads: { 101: sha("1"), 102: sha("2") },
+      comments: {
+        101: [by(formatMarker({ kind: "review", sha: sha("1"), tier: "low" }))],
+        102: [by(formatMarker({ kind: "review", sha: sha("2"), tier: "low" })), by(formatGroupMarker({ ...GROUP, ...over }))],
+      },
+      trees: { [C2]: sha("d") },
+      ...extra,
+    });
+    const report = (w: World) => run(["0.31"], io(w).io);
+
+    it("is shown for each PR of the group, with its checks and the specs that ran no test", () => {
+      const r = report(world());
+      const said =
+        "tier low; checked once as a group (#101, #102; marker on #102, tree `dddddddddd`): drift=pass, spec:a/live.spec.ts=skipped; ran no test: a/live.spec.ts";
+      expect(r.out.split(said)).toHaveLength(3);
+      expect(r.err).not.toContain("group marker");
+      const json = JSON.parse(run(["0.31", "--json"], io(world()).io).out);
+      expect(json.prs.map((p: { group: { on: number } }) => p.group.on)).toEqual([102, 102]);
+    });
+
+    it("needs one security review of the tested tree when two PRs of it change a security path", () => {
+      const other = (file: string): World => {
+        const w = world({ prs: [{ pr: 201, head: sha("1") }, GROUP.prs[1]] }, {
+          prs: [201, 102],
+          commits: [{ ...squash(102, "c2"), parents: [C1] }, { ...squash(101, "c1"), subject: "fix: other (#201)", parents: [sha("0")] }],
+          extraPrs: {
+            201: {
+              number: 201, title: "fix: other", url: "https://github.com/owner/repo/pull/201", state: "MERGED", labels: [],
+              headRefOid: sha("1"), mergeCommit: { oid: C1 }, files: [{ path: file }],
+            },
+          },
+        });
+        w.comments![201] = [by(formatMarker({ kind: "review", sha: sha("1"), tier: "low" }))];
+        return w;
+      };
+      const need = `#102, #201: each changes a security path, and #102 has no passing security-review marker of their combined version (<!-- security-review: pass @${sha("d")} -->)`;
+      const two = other("packages/server/src/config.ts");
+      expect(report(two).err).toContain(need);
+      two.comments![102].push(by(`<!-- security-review: pass @${sha("d")} -->`));
+      expect(report(two).err).not.toContain("each changes a security path");
+      expect(report(other("docs/a.md")).err).not.toContain("each changes a security path");
+    });
+
+    it("that stopped on a failed security review takes one of the next group's tree, which holds what landed", () => {
+      const [c1, c2, c3] = ["1", "2", "3"].map((n) => `c${n}`.padEnd(40, "0"));
+      const prs = [{ pr: 201, head: sha("1") }, { pr: 102, head: sha("2") }, { pr: 103, head: sha("4") }];
+      const review = (c: string) => by(formatMarker({ kind: "review", sha: sha(c), tier: "low" }));
+      const look = (verdict: string, tree: string) => by(`<!-- security-review: ${verdict} @${sha(tree)} -->`);
+      const said = (...looks: unknown[]) => report(world({}, {
+        commits: [
+          { ...squash(103, "c3"), sha: c3, parents: [c2] },
+          { ...squash(102, "c2"), sha: c2, parents: [c1] },
+          { ...squash(101, "c1"), sha: c1, subject: "fix: other (#201)", parents: [sha("0")] },
+        ],
+        prs: [201, 102, 103], heads: { 102: sha("2"), 103: sha("3") }, mergeCommits: { 102: c2, 103: c3 }, trees: { [c3]: sha("b") },
+        extraPrs: {
+          201: {
+            number: 201, title: "fix: other", url: "https://github.com/owner/repo/pull/201", state: "MERGED", labels: [],
+            headRefOid: sha("1"), mergeCommit: { oid: c1 }, files: [{ path: "packages/server/src/config.ts" }],
+          },
+        },
+        comments: {
+          201: [review("1")], 102: [review("2")],
+          103: [
+            review("3"), by(formatGroupMarker({ ...GROUP, prs, tree: sha("a") })),
+            by(formatGroupMarker({ ...GROUP, base: c2, prs: [{ pr: 103, head: sha("3") }], tree: sha("b") })), ...looks,
+          ],
+        },
+      })).err;
+      const gap = `#102, #201: each changes a security path, and #103 has no passing security-review marker of their combined version (<!-- security-review: pass @${sha("b")} -->)`;
+      expect(said()).toContain(gap);
+      expect(said(look("pass", "a"), look("fail", "a"))).toContain(gap);
+      expect(said(look("pass", "a"), look("fail", "b"))).toContain(gap);
+      expect(said(look("pass", "a"))).not.toContain("each changes a security path");
+      expect(said(look("fail", "a"), look("pass", "b"))).not.toContain("each changes a security path");
+    });
+
+    it("that is not of what landed leaves a gap for a PR with no checks of its own", () => {
+      const all: [string, World][] = [
+        ["it is for release/0.29", world({ branch: "release/0.29" })],
+        ["#101 did not land straight after", world({ base: sha("9") })],
+        ["not the tested eeeeeeeeee", world({ tree: sha("e") })],
+        ["#101 landed at 1111111111, not 3333333333", world({ prs: [{ pr: 101, head: sha("3") }, GROUP.prs[1]] })],
+        ["#103 is not a PR squashed into", world({ prs: [{ pr: 103, head: sha("3") }, GROUP.prs[1]] })],
+        ["no group marker names it", world({ verdict: "fail" })],
+      ];
+      for (const [why, w] of all) {
+        const r = report(w);
+        expect([why, r.code]).toEqual([why, 1]);
+        expect(r.err).toContain("#102: its review marker names no checks, and ");
+        expect(r.err).toContain(why);
+        expect(r.out).not.toContain("checked once as a group");
+      }
+      const voided = world();
+      voided.comments![102].push(by(formatGroupMarker({ ...GROUP, verdict: "fail" })));
+      expect(report(voided).err).toContain("a newer one voids it");
+    });
+
+    it("of a group that stopped covers what it landed when the next group starts there, in either order", () => {
+      const [C1, C2, C3] = ["c1000000000000", "c2000000000000", "c3000000000000"];
+      const review = (c: string) => by(formatMarker({ kind: "review", sha: sha(c), tier: "low" }));
+      const pr = (n: number) => ({ pr: n, head: sha(String(n - 100)) });
+      const first = by(formatGroupMarker({ ...GROUP, prs: [101, 102, 103].map(pr), tree: sha("a") }));
+      const after = (order: number[], rest = true): World => {
+        const next = by(formatGroupMarker({ ...GROUP, base: C1.padEnd(40, "0"), prs: order.map(pr), tree: sha("b") }));
+        const comments: Record<number, unknown[]> = { 101: [review("1")], 102: [review("2")], 103: [review("3"), first] };
+        if (rest) comments[order[1]].push(next);
+        const c1 = C1.padEnd(40, "0");
+        return world({}, {
+          commits: [
+            { ...squash(order[1], "c3"), sha: C3, parents: [C2] },
+            { ...squash(order[0], "c2"), sha: C2, parents: [c1] },
+            { ...squash(101, "c1"), sha: c1, parents: [sha("0")] },
+          ],
+          prs: [101, 102, 103], heads: { 101: sha("1"), 102: sha("2"), 103: sha("3") }, comments,
+          mergeCommits: { 101: c1, [order[0]]: C2, [order[1]]: C3 },
+          trees: { [C3]: sha("b") },
+        });
+      };
+      for (const order of [[102, 103], [103, 102]]) {
+        const r = report(after(order));
+        expect(r.err).not.toContain("names no checks");
+        expect(r.out).toContain(`which stopped after landing it; the group on #${order[1]} was tested on top of it`);
+        expect(r.out.split("checked once as a group")).toHaveLength(4);
+      }
+      // The rest landed with no group of their own.
+      expect(report(after([103, 102], false)).err).toContain("#101: its review marker names no checks, and the group marker on #103");
+    });
   });
 
   describe("a batch record", () => {

@@ -13,6 +13,8 @@
 //                                          <!-- review|security-review: pass|fail @<full sha>[ tier: t][ checks: a=pass,...][ plan: p][ design: id,...] -->
 //   formatMarker                           the same, written
 //   newestBatchRecord, formatBatchRecord   Batch record (release/<minor>): ..., one record for PRs checked together
+//   newestGroupMarker, formatGroupMarker   <!-- group-checks: pass|fail base: ... prs: ... tree: ... checks: ... -->,
+//                                          the one check run of PRs landed as a group (merge-group.mjs)
 //   maintainerStatement, maintainerLine    Maintainer review (YYYY-MM-DD): approved at head <full sha>
 //   designStatement, designApprovalLinks   Maintainer design approval (YYYY-MM-DD): <what changes>, and a PR's
 //                                          "Design approved: <comment link>" lines
@@ -114,6 +116,15 @@ function* gateComments({ comments, canWrite, env }) {
 /** Why a marker naming only a prefix of the head does not count. */
 export const SHORT_SHA = "marker names a short sha; post the full sha";
 
+/** A marker's `a=pass,b=fail` list as an object, or null when it names a check twice: which result holds is not said. */
+function checkResults(list) {
+  const items = list.split(",").map((x) => x.trim()).filter(Boolean).map((x) => {
+    const at = x.lastIndexOf("=");
+    return [x.slice(0, at), x.slice(at + 1)];
+  });
+  return new Set(items.map(([c]) => c)).size === items.length ? Object.fromEntries(items) : null;
+}
+
 /**
  * The newest marker of `kind` naming `head`, not hidden, by a trusted author
  * (markerAuthorTrusted): `{ verdict, tier?, plan?, design?, checks, results, why? }`, or null.
@@ -121,7 +132,7 @@ export const SHORT_SHA = "marker names a short sha; post the full sha";
  * equality: a prefix names every commit that shares it. Anything that looks
  * like a marker of the kind and names the head counts, whatever surrounds the
  * sha; one that is not exactly a pass reads as a fail, so a malformed fail
- * never leaves an earlier pass standing. That covers a near miss of the form
+ * never leaves an earlier pass standing. That covers a check named twice, and a near miss of the form
  * too: a space before the colon, no `@`, no closing `-->`, a verdict like
  * `pass-ish`, and a sha of 7 to 39 characters that begins the head, which
  * reads as a fail with `why` SHORT_SHA. With the agent Apps on, an edited
@@ -174,25 +185,17 @@ function readMarkers({
       }
       const m = near[0].match(strict);
       const rest = m?.[3].match(checksRe);
-      const verdict = m && rest ? "pass" : "fail";
-      const results = Object.fromEntries(
-        (rest?.[2] ?? "")
-          .split(",")
-          .map((x) => x.trim())
-          .filter(Boolean)
-          .map((x) => {
-            const at = x.lastIndexOf("=");
-            return [x.slice(0, at), x.slice(at + 1)];
-          }),
-      );
+      const results = checkResults(rest?.[2] ?? "");
+      const verdict = m && rest && results ? "pass" : "fail";
       found = {
         verdict,
         ...(head === null ? { head: named } : {}),
         ...(rest?.[1] ? { tier: rest[1] } : {}),
         ...(rest?.[3] ? { plan: rest[3] } : {}),
         ...(rest?.[4] ? { design: rest[4].split(",") } : {}),
-        checks: Object.keys(results),
-        results,
+        checks: Object.keys(results ?? {}),
+        results: results ?? {},
+        ...(results ? {} : { why: "marker names a check twice" }),
       };
     }
   }
@@ -202,6 +205,11 @@ function readMarkers({
 /** Whether a comment was ever edited: its author may not have written what it says. */
 const edited = (c) => Boolean(c.includesCreatedEdit || c.lastEditedAt || c.editor);
 
+/** Whether a comment is the maintainer's account's or the reviewer App's. */
+const ours = ({ author }, env) =>
+  trustedMarkerAuthor(author) ||
+  (!appsOn(env) && IDENTITIES.maintainers.some((m) => login(m.login) === login(author?.login)));
+
 /**
  * newestMarker, and, when that is a pass, the newest one in an unedited comment
  * from the maintainer's account or the reviewer App. It is what stands in for
@@ -210,10 +218,7 @@ const edited = (c) => Boolean(c.includesCreatedEdit || c.lastEditedAt || c.edito
 export function maintainerMarker(opts) {
   const newest = newestMarker(opts);
   if (newest?.verdict !== "pass") return newest;
-  const ours = ({ author }) =>
-    trustedMarkerAuthor(author) ||
-    (!appsOn(opts.env) && IDENTITIES.maintainers.some((m) => login(m.login) === login(author?.login)));
-  return newestMarker({ ...opts, comments: opts.comments.filter((c) => !edited(c) && ours(c)) });
+  return newestMarker({ ...opts, comments: opts.comments.filter((c) => !edited(c) && ours(c, opts.env)) });
 }
 
 /** Whether the newest marker of `kind` naming `head` says pass. */
@@ -252,14 +257,16 @@ function parseBatchRecord(body) {
   const tree = lines[2].match(/^tree ([0-9a-f]{40})$/)?.[1];
   const checks = lines.at(-1).match(/^checks (\S+)$/)?.[1].split(",");
   if (!header || releaseMinor(header[1]) === null || header[2] !== BATCH_CLAIM) return null;
-  if (!commit || !tree || !checks?.every((c) => /^[^\s,=]+=pass$/.test(c))) return null;
+  // As in a review marker, a spec file that ran no test is `skipped`: shown, not a failure.
+  if (!commit || !tree || !checks?.every((c) => /^(?:[^\s,=]+=pass|spec:[^\s,=]+=skipped)$/.test(c))) return null;
   const rows = lines.slice(3, -1).map((l) => l.match(BATCH_PR));
   if (rows.length < 2 || rows.includes(null)) return null;
   const prs = rows.map((m) => ({ number: Number(m[1]), reviewed: m[2], merged: m[3], security: m[4] }));
   if (new Set(prs.map((p) => p.number)).size !== prs.length) return null;
-  const names = checks.map((c) => c.slice(0, -"=pass".length));
+  const results = checks.map((c) => c.split("="));
+  const names = results.map(([c]) => c);
   if (new Set(names).size !== names.length) return null;
-  return { branch: header[1], commit, tree, prs, results: Object.fromEntries(names.map((c) => [c, "pass"])) };
+  return { branch: header[1], commit, tree, prs, results: Object.fromEntries(results) };
 }
 
 /**
@@ -276,6 +283,51 @@ export function newestBatchRecord({ comments, canWrite = () => true, env = proce
   }
   return found;
 }
+
+// ---- Group checks ----------------------------------------------------------
+
+// The one check run of a group of PRs, on their combined version, before any
+// of them lands: a comment on the group's last PR. merge-group.mjs writes it,
+// and makes the combined version again before it takes the marker's word.
+const GROUP_NEAR = /<!--\s*group-checks[\s\S]*?(?:-->|$)/gi;
+const GROUP_MARKER =
+  /^<!-- group-checks: (pass|fail) base: (release\/[\d.]+)@([0-9a-f]{40}) prs: (#[1-9]\d*@[0-9a-f]{40}(?:,#[1-9]\d*@[0-9a-f]{40})*) tree: ([0-9a-f]{40}) checks: ([^\s,=]+=[a-z]+(?:,[^\s,=]+=[a-z]+)*) -->$/;
+
+/** A group's marker, written: `{ verdict, branch, base, prs: [{ pr, head }], tree, results }`. */
+export function formatGroupMarker({ verdict, branch, base, prs, tree, results }) {
+  const checks = Object.entries(results).map(([c, r]) => `${c}=${r}`);
+  return `<!-- group-checks: ${verdict} base: ${branch}@${base} prs: ${prs.map((p) => `#${p.pr}@${p.head}`).join(",")} tree: ${tree} checks: ${checks.join(",")} -->`;
+}
+
+/**
+ * The group markers among a PR's comments, oldest first, each as
+ * formatGroupMarker takes it, or `{ why }` when it does not count. It counts only from an author maintainerMarker takes, in an unedited
+ * comment.
+ */
+export function groupMarkers({ comments, canWrite = () => true, env = process.env }) {
+  const all = [];
+  for (const c of gateComments({ comments, canWrite, env })) {
+    for (const [near] of String(c.body ?? "").matchAll(GROUP_NEAR)) {
+      const m = near.match(GROUP_MARKER);
+      const results = m && checkResults(m[6]);
+      if (!ours(c, env)) all.push({ why: "the newest one is not from the maintainer's account or the reviewer App" });
+      else if (edited(c)) all.push({ why: "the newest one is in an edited comment" });
+      else if (!results) all.push({ why: "the newest one is not in the exact form, or names a check twice" });
+      else {
+        all.push({
+          verdict: m[1], branch: m[2], base: m[3],
+          prs: m[4].split(",").map((p) => ({ pr: Number(p.slice(1).split("@")[0]), head: p.split("@")[1] })),
+          tree: m[5],
+          results,
+        });
+      }
+    }
+  }
+  return all;
+}
+
+/** The newest group marker, or null. It decides, whatever it holds, so one that does not count never leaves an older one standing. */
+export const newestGroupMarker = (opts) => groupMarkers(opts).at(-1) ?? null;
 
 // ---- Maintainer statements -------------------------------------------------
 

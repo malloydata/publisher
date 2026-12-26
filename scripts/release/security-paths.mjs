@@ -92,6 +92,7 @@ export const SECURITY_PATHS = [
   "/.github/actions/", // composite actions used by workflows
   "/.github/CODEOWNERS", // owner-approval rules
   "/scripts/release/merge-when-green.mjs", // merges PRs
+  "/scripts/release/merge-group.mjs", // merges PRs tested together
   "/scripts/release/train.mjs", // merge train
   "/scripts/release/statuses.mjs", // requires marks from a named creator
   "/scripts/release/gate-reuse.mjs", // marks a commit from an earlier gate run
@@ -213,6 +214,7 @@ export const ASK_PATHS = [
   "/docs/process-decisions/older-lines/", // lets one commit off main be released
   "/scripts/release/older-line.mjs", // holds that release to its conditions
   "/scripts/release/merge-when-green.mjs",
+  "/scripts/release/merge-group.mjs",
   "/scripts/release/security-paths.mjs", // this list
   "/scripts/release/markers.mjs",
   "/scripts/release/titles.mjs", // what counts as breaking
