@@ -252,6 +252,14 @@ describe("batch records", () => {
     expect(newest([by(`${text.replaceAll("\n", "\r\n")}\r\n`)])).toEqual(record);
   });
 
+  it("takes a spec that ran no test as skipped, and no other check", () => {
+    const at = (s: string) => newest([by(s)]);
+    expect(at(text.replace("b.spec.ts=pass", "b.spec.ts=skipped")).results).toEqual({
+      drift: "pass", "spec:a/b.spec.ts": "skipped",
+    });
+    expect(at(text.replace("drift=pass", "drift=skipped"))).toEqual({ malformed: true });
+  });
+
   it("counts only from a member with write access, on a comment not hidden", () => {
     expect(newest([by(text, { authorAssociation: "CONTRIBUTOR" })])).toBeNull();
     expect(newest([by(text)], { canWrite: () => false })).toBeNull();

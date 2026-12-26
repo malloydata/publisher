@@ -63,7 +63,7 @@
 //        `<!-- review: pass @<full sha> tier: <tier> checks: drift=pass,typecheck=pass,lint=pass,spec:<path>=pass -->`,
 //        whose tier is not below what review-tier.mjs computes from the diff
 //        and whose checks are exactly the ones it derives at that sha, each
-//        passed, run by the REVIEWER on a scratch worktree of that head (an
+//        passed (a spec file that ran no test is `skipped`: named, not held), run by the REVIEWER on a scratch worktree of that head (an
 //        author's own run counts for nothing: every agent pushes as the
 //        maintainer; a low-tier PR merges on the block alone); and when a changed
 //        file is on the SECURITY_PATHS list (security-paths.mjs) an agent
@@ -112,6 +112,7 @@
 // with exit 2, naming what is still pending. `--dry-run` prints each decision once and merges nothing.
 // `--base` names the branch the PRs target (default `main`); a PR into another
 // branch is refused. There is no other merge logic: no labels, no release steps.
+// merge-group.mjs lands PRs tested together, each decided by decide() here.
 //
 // `--poller` (or `--poller-dir <dir>`) waits on the shared PR poller's state
 // (pr-poller.mjs) instead of reading GitHub every round; every decision it acts
@@ -130,10 +131,13 @@ import {
   TransientError,
 } from "./required-checks.mjs";
 import {
+  acceptable,
   below,
+  cannotSkip,
   computeTier,
   deriveChecks,
   gitRepo,
+  ranNoTest,
 } from "./review-tier.mjs";
 import { parseChangeset } from "./changesets.mjs";
 import { appsOn, IDENTITIES, isAppBot, isMaintainer, prComments } from "./identities.mjs";
@@ -449,7 +453,8 @@ function maintainerAsk({ gh, rules, pr, pinned, pull, changes, comments, env, tr
 
 /**
  * How a marker's checks differ from the derived list: `{ missing, extra,
- * failed }`, each a list of check names; all empty when they match.
+ * failed }`, each a list of check names; all empty when they match. A spec that
+ * ran no test (`skipped`) is not a failure: noTestNote names it.
  */
 export function checksDiff(marker, wanted = LOCAL_CHECKS) {
   const results = marker?.results ?? {};
@@ -457,9 +462,19 @@ export function checksDiff(marker, wanted = LOCAL_CHECKS) {
   return {
     missing: wanted.filter((c) => !(c in results)),
     extra: have.filter((c) => !wanted.includes(c)),
-    failed: have.filter((c) => results[c] !== "pass"),
+    failed: have.filter((c) => !acceptable(c, results[c])),
   };
 }
+
+/** The specs a marker says ran no test, for the line a merge prints; "" for none. */
+export function noTestNote(marker) {
+  const specs = Object.entries(marker?.results ?? {}).filter(([c, r]) => ranNoTest(c, r));
+  return specs.length ? `; ran no test: ${specs.map(([c]) => c.slice("spec:".length)).join(", ")}` : "";
+}
+
+/** What a merge needs when a marker says specs ran no test that cannot have (cannotSkip). */
+export const noSkipReason = (specs) =>
+  `a run of ${specs.join(", ")}, which the marker says ran no test, though it holds one and nothing in it can skip`;
 
 /** The tree at a pinned sha, fetched into the clone this runs in on first read. */
 function defaultRepoAt(sha) {
@@ -476,13 +491,10 @@ function defaultRepoAt(sha) {
     }
     return repo;
   };
-  return {
-    exists: (f) => at().exists(f),
-    read: (f) => at().read(f),
-    grep: (w) => at().grep(w),
-    files: () => at().files(),
-  };
+  // Every method, with every argument: one left out would derive another list than --run did.
+  return Object.fromEntries(Object.keys(gitRepo(sha)).map((name) => [name, (...args) => at()[name](...args)]));
 }
+export { defaultRepoAt };
 
 /**
  * The members who approved `head` by a review and are not in `authors`: each
@@ -658,7 +670,7 @@ export function securityChecksVerdict(checks, names = SECURITY_CHECKS) {
 }
 
 /** A cached check that a login has write access to the repository. */
-function writeAccess(gh) {
+export function writeAccess(gh) {
   const cache = new Map();
   return (who) => {
     if (!who) return false;
@@ -675,7 +687,7 @@ function writeAccess(gh) {
  * (PUBLISHER_AGENT_IDENTITY=apps), read with the author types and ids that
  * markers.mjs's author check needs.
  */
-function markerSource(gh, pr, env) {
+export function markerSource(gh, pr, env) {
   if (!appsOn(env)) return view(gh, pr, "comments").comments;
   return prComments((args) => ghCall(gh, args), pr);
 }
@@ -683,7 +695,7 @@ function markerSource(gh, pr, env) {
 // ---- gh --------------------------------------------------------------------
 
 /** Run `gh`, throwing TransientError for an outage. */
-function ghCall(gh, args) {
+export function ghCall(gh, args) {
   const r = gh(args);
   if (isTransient(r)) {
     throw new TransientError(`gh ${args.slice(0, 2).join(" ")}: ${r.stderr.trim().split("\n").pop()}`);
@@ -703,7 +715,7 @@ function ghJson(gh, args, { okStatuses = [0] } = {}) {
   }
 }
 
-const view = (gh, pr, fields) =>
+export const view = (gh, pr, fields) =>
   ghJson(gh, ["pr", "view", String(pr), "--json", fields]);
 
 /**
@@ -757,14 +769,15 @@ const names = (runs) => [...new Set(runs.map((r) => r.name))].join("; ");
  * One PR's decision at its pinned head: `{ action, why }` where action is
  * "merge", "merged" (it already was, at the pin), "wait", "timeout" or "skip".
  * `since` is when waiting began and `now` the time, in milliseconds;
- * `waitTimeout` is in seconds.
+ * `waitTimeout` is in seconds. `group` (merge-group.mjs) is `{ base }`, the
+ * commit a group of PRs was tested on: see decideIntoRelease.
  */
 export function decide({
   gh, rules, pr, pinned, base = "main", required,
   since = Date.now(), now: clock = Date.now(), waitTimeout = 5400,
   branchState = defaultBranchState(gh), repoAt = defaultRepoAt, env = process.env, mergeExtra = defaultMergeExtra,
   platformMatch = defaultPlatformMatch, landingTree = defaultLandingTree,
-  snap = null, derived = new Map(),
+  snap = null, derived = new Map(), group = null,
 }) {
   // With the poller's entry (`snap`), the PR, its runs and its checks are read
   // from it, and a PR whose checks pass is "ready": the caller decides it again
@@ -845,7 +858,7 @@ export function decide({
   const files = changes.flatMap(rowPaths);
   // Into a release branch its rules require DCO only; the reviews are the reviewer's markers.
   if (isReleaseBranch(now.baseRefName)) {
-    return decideIntoRelease({ gh, rules, pr, pinned, now, files, changes, branchState, clock, repoAt, env, mergeExtra, derived });
+    return decideIntoRelease({ gh, rules, pr, pinned, now, files, changes, branchState, clock, repoAt, env, mergeExtra, derived, group });
   }
   if (isLanding(now)) return decideLanding({ gh, rules, pr, pinned, now, changes, env, landingTree });
   const pull = readPull(gh, pr, now);
@@ -1073,14 +1086,22 @@ function defaultBranchState(gh) {
  * A PR into release/<minor>: DCO, the independent reviewer's marker with its
  * clean local run, and a branch that is not red. No CI, and the maintainer's
  * approval only for a PR of ours they are asked about (maintainerAsk).
+ *
+ * In a `group` one thing differs: the derived checks ran once, on the combined
+ * version, and merge-group.mjs holds them to its marker. So the PR's own marker
+ * may name no checks; one that names any is held to all of them, as outside a
+ * group. And what the head lacks is read against the commit the group was tested on, not the
+ * branch, which by then holds the group's earlier PRs.
  */
-function decideIntoRelease({ gh, rules, pr, pinned, now, files, changes, branchState, clock, repoAt, env, mergeExtra, derived = new Map() }) {
+function decideIntoRelease({ gh, rules, pr, pinned, now, files, changes, branchState, clock, repoAt, env, mergeExtra, derived = new Map(), group = null }) {
+  if (group && isSyncMerge(now)) return { action: "skip", why: "a sync merge lands as a merge commit, never in a group; refused" };
+  const base = group?.base ?? now.baseRefName;
   // The reviewer's checks ran on the head's tree; a squash onto a base tip the
   // head lacks lands another tree. `behind_by` counts the base's commits the
   // head lacks. A sync merge must sit on the tip; any other PR is refused only
   // when what it lacks could change what it was checked against (behindRefusal).
   const behind = ghCall(gh, [
-    "api", `repos/{owner}/{repo}/compare/${encodeURIComponent(now.baseRefName)}...${pinned}`, "--jq", ".behind_by",
+    "api", `repos/{owner}/{repo}/compare/${encodeURIComponent(base)}...${pinned}`, "--jq", ".behind_by",
   ]);
   if (behind.status !== 0) {
     return { action: "skip", why: `could not compare the head with ${now.baseRefName} (gh exited ${behind.status}); refused` };
@@ -1142,15 +1163,19 @@ function decideIntoRelease({ gh, rules, pr, pinned, now, files, changes, branchS
     derived.set(key, { tier, wanted });
   }
   if (lacking > 0) {
-    const why = behindRefusal({ gh, pinned, base: now.baseRefName, changes, mergeable: now.mergeable });
+    // A group was merged with git before it was tested, so it is known not to conflict.
+    const why = behindRefusal({ gh, pinned, base, changes, mergeable: group ? "MERGEABLE" : now.mergeable });
     if (why) return rebase(why);
   }
   // With the agent Apps on, the block counts only from the reviewer identity (markerSource).
   const review = newestMarker({ kind: "review", head: pinned, comments, canWrite, env });
   const want =
-    `"<!-- review: pass @${pinned}${tier ? ` tier: ${tier.tier}` : ""} checks: ${wanted.map((c) => `${c}=pass`).join(",")} -->"` +
-    ` (review-tier.mjs --run's result block${tier?.tier === "low" ? "; no agent review" : ""})`;
-  const diffs = checksDiff(review, wanted);
+    group
+      ? `"<!-- review: pass @${pinned} tier: ${tier.tier} -->"`
+      : `"<!-- review: pass @${pinned}${tier ? ` tier: ${tier.tier}` : ""} checks: ${wanted.map((c) => `${c}=pass`).join(",")} -->"` +
+        ` (review-tier.mjs --run's result block${tier?.tier === "low" ? "; no agent review" : ""})`;
+  const unnamed = group && !Object.keys(review?.results ?? {}).length;
+  const diffs = checksDiff(review, unnamed ? [] : wanted);
   if (review?.verdict !== "pass") {
     missing.push(`the marker ${want}${review?.why ? ` (${review.why})` : ""}`);
   } else if (tier && !review.tier) {
@@ -1167,6 +1192,8 @@ function decideIntoRelease({ gh, rules, pr, pinned, now, files, changes, branchS
     ].filter(Boolean).join("; ");
     missing.push(`a result block matching the checks derived at this sha (the marker ${why}); the form is ${want}`);
   }
+  const claimed = cannotSkip(review?.results, repoAt(pinned));
+  if (claimed.length) missing.push(noSkipReason(claimed));
   // A sync merge's difference from a clean merge can undo a file to its base
   // state, which the PR's own file list no longer shows.
   const secure = securityFiles([...new Set([...files, ...extra.flatMap((f) => [f.file, f.previous].filter(Boolean))])]);
@@ -1220,8 +1247,9 @@ function decideIntoRelease({ gh, rules, pr, pinned, now, files, changes, branchS
     action: "merge",
     method: sync ? "merge" : "squash",
     title: pull?.title,
-    why: `required checks (${DCO_CHECK}) pass; ${cleanSync ? "clean sync merge, " : `${sync ? "sync merge, its difference from a clean merge at " : ""}${tier.tier} tier, `}reviewed with a clean local run at this head` +
-      (secure.length ? "; security review passed" : ""),
+    why: `required checks (${DCO_CHECK}) pass; ${cleanSync ? "clean sync merge, " : `${sync ? "sync merge, its difference from a clean merge at " : ""}${tier.tier} tier, `}${group ? "reviewed at this head" : "reviewed with a clean local run at this head"}` +
+      (secure.length ? "; security review passed" : "") + noTestNote(review),
+    note: noTestNote(review),
   };
 }
 
@@ -1513,6 +1541,18 @@ export function methodRefused(base, d) {
   return `a --${d.method} into main is only for a release branch's landing; refused`;
 }
 
+/**
+ * The one command a PR is merged with. A squash lands under the title that was
+ * checked: GitHub's default for a PR of one commit is that commit's.
+ */
+export function mergeArgs({ pr, head, method = "squash", title }) {
+  const subject = method === "squash" ? ["--subject", `${title} (#${pr})`] : [];
+  return ["pr", "merge", String(pr), `--${method}`, "--admin", ...subject, "--match-head-commit", head];
+}
+
+/** The repository's CODEOWNERS rules. */
+export const ownerRules = () => parseCodeowners(readFileSync(CODEOWNERS, "utf8"));
+
 /** A release branch: `release/<minor>`. */
 export const isReleaseBase = (base) => /^release\/[^/]+$/.test(base);
 
@@ -1784,13 +1824,9 @@ export async function mergeWhenGreen({
         } else if (dryRun) {
           log(`${pr} would merge (--${d.method ?? "squash"}) at ${pinned.get(pr).slice(0, 10)}: ${d.why}`);
         } else {
-          // The squash lands under the title that was checked: GitHub's default for a PR of one commit is that commit's.
-          const subject = (d.method ?? "squash") === "squash" ? ["--subject", `${d.title} (#${pr})`] : [];
-          const m = gh([
-            "pr", "merge", String(pr), `--${d.method ?? "squash"}`, "--admin", ...subject, "--match-head-commit", pinned.get(pr),
-          ]);
+          const m = gh(mergeArgs({ pr, head: pinned.get(pr), method: d.method, title: d.title }));
           if (m.status === 0) {
-            log(`${pr} MERGED at ${pinned.get(pr).slice(0, 10)}`);
+            log(`${pr} MERGED at ${pinned.get(pr).slice(0, 10)}${d.note ?? ""}`);
             result.merged.push(pr);
             // A merge moves its branch: the next PR this round reads it again.
             read.clear();
@@ -1817,8 +1853,7 @@ export async function mergeWhenGreen({
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     const args = parseArgs(process.argv.slice(2));
-    const rules = parseCodeowners(readFileSync(CODEOWNERS, "utf8"));
-    const r = await mergeWhenGreen({ ...args, rules });
+    const r = await mergeWhenGreen({ ...args, rules: ownerRules() });
     process.exit(r.timedOut.length ? 2 : r.held.length ? 1 : 0);
   } catch (e) {
     console.error(e.message);
