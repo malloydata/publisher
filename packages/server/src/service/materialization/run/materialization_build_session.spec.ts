@@ -37,6 +37,7 @@ import {
    removeStaleBuildDirs,
    wrapPassthrough,
 } from "./materialization_build_session";
+import { classifyBuildError } from "./build_failure_class";
 import { applyDeltaScript } from "./incremental_apply";
 import { dropStorageTable, dropStorageTableSql } from "./storage_admin";
 
@@ -209,13 +210,17 @@ describe("buildGeneration closes a federated source's tunnel", () => {
    function harness(read: BuildSessionDeps["read"]) {
       let closed = 0;
       const deps: BuildSessionDeps = {
-         federate: async () => ({
-            handle: "wh",
-            sourceType: "postgres" as const,
-            close: async () => {
-               closed += 1;
-            },
-         }),
+         federate: async (_session, _type, _config, given) => {
+            // How it tells a refused read of the zone from a lost connection.
+            expect(given?.classifyBuildError).toBe(classifyBuildError);
+            return {
+               handle: "wh",
+               sourceType: "postgres" as const,
+               close: async () => {
+                  closed += 1;
+               },
+            };
+         },
          read,
          numericColumns: async () => ({ columns: [], numeric: [] }),
       };

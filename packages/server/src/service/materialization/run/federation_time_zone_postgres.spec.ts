@@ -11,9 +11,12 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { SingleConnectionRuntime } from "@malloydata/malloy";
 import { PostgresConnection } from "@malloydata/db-postgres";
+import * as net from "net";
 import { Client } from "pg";
+import { ConnectionError } from "../../../errors";
 import { federateSourceForPassthrough } from "../../connections/types";
 import { runInternalSQL } from "../../duckdb/duckdb_lockdown";
+import { classifyBuildError } from "./build_failure_class";
 import {
    createIsolatedBuildSession,
    wrapPassthrough,
@@ -198,7 +201,47 @@ describe.skipIf(!PG_URL)("a build's read of a Postgres not in UTC", () => {
       }
    });
 
-   it("goes on where the zone cannot be read", async () => {
+   it("fails, to be tried again, where the connection is lost as the zone is read", async () => {
+      const url = new URL(urlOf());
+      const upstream = { host: url.hostname, port: Number(url.port || 5432) };
+      const proxy = net.createServer((client) => {
+         const server = net.connect(upstream.port, upstream.host);
+         client.on("error", () => server.destroy());
+         server.on("error", () => client.destroy());
+         client.on("close", () => server.destroy());
+         server.on("close", () => client.destroy());
+         server.on("data", (data) => client.write(data));
+         client.on("data", (data) => {
+            if (data.includes("current_setting")) client.destroy();
+            else server.write(data);
+         });
+      });
+      await new Promise<void>((resolve) =>
+         proxy.listen(0, "127.0.0.1", resolve),
+      );
+      url.hostname = "127.0.0.1";
+      url.port = String((proxy.address() as net.AddressInfo).port);
+      url.searchParams.set("sslmode", "disable");
+      const { session, dispose } = createIsolatedBuildSession("zone_lost");
+      try {
+         const error = await federateSourceForPassthrough(
+            session,
+            "postgres",
+            {
+               name: "src",
+               postgresConnection: { connectionString: url.toString() },
+            },
+            { classifyBuildError },
+         ).catch((e: unknown) => e);
+         expect(error).toBeInstanceOf(ConnectionError);
+         expect(classifyBuildError(error)).toBe(true);
+      } finally {
+         await dispose();
+         await new Promise((resolve) => proxy.close(resolve));
+      }
+   });
+
+   it("goes on where the server refuses the read of the zone", async () => {
       const seed = new Client({ connectionString: urlOf() });
       await seed.connect();
       await seed.query(
@@ -213,6 +256,7 @@ describe.skipIf(!PG_URL)("a build's read of a Postgres not in UTC", () => {
             name: "src",
             postgresConnection: { connectionString: urlOf(role) },
          },
+         { classifyBuildError },
       );
       try {
          const { rows } = await runInternalSQL(

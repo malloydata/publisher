@@ -26,7 +26,9 @@ import {
    withUtcSessions,
    pgConninfoParams,
 } from "./postgres_conninfo";
+import { ConnectionError } from "../../errors";
 import { logger } from "../../logger";
+import { classifyBuildError } from "../materialization/run/build_failure_class";
 import { installSettings } from "../../test_helpers/settings_env";
 import { allowedFilesForLockdown } from "../duckdb/duckdb_lockdown";
 
@@ -372,33 +374,78 @@ describe("federateSourceForPassthrough", () => {
       expect(rest).toEqual([]);
    });
 
-   it("postgres: warns and builds as before where the zone cannot be read", async () => {
+   /** Federates a Postgres whose first read of the zone fails with `message`. */
+   async function federateUnread(message: string) {
       const { conn, sql } = stubbedConnection([undefined]);
+      const run = conn.runSQL.bind(conn);
+      conn.runSQL = (async (q: string) => {
+         if (q.includes("current_setting")) throw new Error(message);
+         return run(q);
+      }) as typeof run;
       const warn = sinon.stub(logger, "warn");
       try {
-         await federateSourceForPassthrough(conn, "postgres", {
-            name: "src_pg",
-            postgresConnection: {
-               host: "h",
-               port: 5432,
-               databaseName: "d",
-            } as components["schemas"]["PostgresConnection"],
-         });
-         expect((warn.args as unknown[][]).map(([, fields]) => fields)).toEqual(
-            [
-               {
-                  code: "postgres_build_time_zone_unread",
-                  connection: "src_pg",
-                  error: "permission denied",
-               },
-            ],
+         const error = await federateSourceForPassthrough(
+            conn,
+            "postgres",
+            {
+               name: "src_pg",
+               postgresConnection: {
+                  host: "h",
+                  port: 5432,
+                  databaseName: "d",
+               } as components["schemas"]["PostgresConnection"],
+            },
+            { classifyBuildError },
+         ).then(
+            () => undefined,
+            (e: unknown) => e as Error,
          );
+         const warned = (warn.args as unknown[][]).map(([, fields]) => fields);
+         return { error, warned, sql };
       } finally {
          warn.restore();
       }
-      expect(sql.filter((q) => q.startsWith("ATTACH"))).toHaveLength(1);
-      expect(sql.filter((q) => q.startsWith("DETACH"))).toEqual([]);
-   });
+   }
+
+   for (const message of [
+      "Invalid Error: Failed to prepare COPY: ERROR:  permission denied for function current_setting",
+      "Binder Error: Failed to prepare query: ERROR:  function current_setting(unknown) does not exist",
+      'IO Error: Failed to fetch header for COPY: ERROR:  unrecognized configuration parameter "TimeZone"',
+   ]) {
+      it(`postgres: warns and builds as before where the server refuses the read of the zone: ${message}`, async () => {
+         const { error, warned, sql } = await federateUnread(message);
+         expect(error).toBeUndefined();
+         expect(warned).toEqual([
+            {
+               code: "postgres_build_time_zone_unread",
+               connection: "src_pg",
+               error: message,
+            },
+         ]);
+         expect(sql.filter((q) => q.startsWith("ATTACH"))).toHaveLength(1);
+         expect(sql.filter((q) => q.startsWith("DETACH"))).toEqual([]);
+      });
+   }
+
+   for (const message of [
+      "Binder Error: Failed to prepare query: server closed the connection unexpectedly",
+      'IO Error: Unable to connect to Postgres at "host=h password=hidden": connection to server at "h", port 5432 failed: server closed the connection unexpectedly',
+      'IO Error: Unable to connect to Postgres at "host=h": connection to server at "h", port 5432 failed: Connection refused',
+      'IO Error: Unable to connect to Postgres at "host=h": connection to server at "h", port 5432 failed: ERROR:  no more connections allowed',
+      "Binder Error: Failed to prepare query: ERROR:  canceling statement due to statement timeout",
+      "Binder Error: Failed to prepare query: FEHLER:  keine Berechtigung",
+      "a wording nobody knows",
+   ]) {
+      it(`postgres: fails the build, to be tried again, where the read of the zone fails otherwise: ${message}`, async () => {
+         const { error, warned, sql } = await federateUnread(message);
+         expect(error).toBeInstanceOf(ConnectionError);
+         expect(classifyBuildError(error)).toBe(true);
+         expect(error?.message).toContain("'src_pg'");
+         expect(error?.message).not.toContain("hidden");
+         expect(warned).toEqual([]);
+         expect(sql.filter((q) => q.startsWith("DETACH"))).toHaveLength(1);
+      });
+   }
 
    it("postgres: refuses sessions that cannot be opened in UTC, naming what to set", async () => {
       const config = {

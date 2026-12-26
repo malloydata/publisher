@@ -18,6 +18,7 @@ import { logger } from "../../../logger";
 import { redactSecrets } from "../../../redaction";
 import { externalEnv } from "../../../settings/external";
 import { errMessage } from "../../../utils";
+import { ConnectionError } from "../../../errors";
 import {
    escapeSQL,
    installAndLoadExtension,
@@ -308,13 +309,19 @@ async function federatePostgres(
       try {
          zone = await attachedTimeZone(connection, alias);
       } catch (error) {
+         const said = redactSecrets(errMessage(error), "operator");
+         if (!isRefusedRead(error, deps)) {
+            throw new ConnectionError(
+               `Could not read the time zone of the sessions of Postgres connection '${config.name}': ${said}`,
+            );
+         }
          // A build that worked before its zone was read goes on as it did.
          logger.warn(
             "Could not read the time zone of a build's Postgres sessions; if it is not UTC, the copy can hold other rows than the live query",
             {
                code: "postgres_build_time_zone_unread",
                connection: config.name,
-               error: redactSecrets(errMessage(error), "operator"),
+               error: said,
             },
          );
       }
@@ -387,6 +394,17 @@ async function attachedTimeZone(
    );
    return String(rows[0]?.zone ?? "");
 }
+
+/**
+ * Whether Postgres received a build's read of its zone and refused it (a
+ * permission, an unknown function or setting), which DuckDB words
+ * `Failed to …: ERROR: …`. Any other failure, one of unknown wording
+ * included, may be a lost connection: going on could build in another zone.
+ */
+const isRefusedRead = (error: unknown, deps: FederationDeps) =>
+   /^(\w+ Error: )?Failed to [^\n]*: ERROR: /.test(errMessage(error)) &&
+   deps.classifyBuildError !== undefined &&
+   deps.classifyBuildError(error) !== true;
 
 /** Whether `zone` is UTC by one of the names Postgres knows it by. */
 const isUtc = (zone: string) =>
