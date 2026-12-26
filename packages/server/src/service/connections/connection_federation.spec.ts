@@ -23,18 +23,28 @@ import {
    buildProxiedPgAttachString,
    pgAttachSecretName,
    pgConninfoPair,
+   withUtcSessions,
 } from "./postgres_conninfo";
 import { installSettings } from "../../test_helpers/settings_env";
 import { allowedFilesForLockdown } from "../duckdb/duckdb_lockdown";
 
-/** A real in-memory DuckDB connection with runSQL stubbed to capture SQL. */
-function stubbedConnection(): { conn: DuckDBConnection; sql: string[] } {
+/**
+ * A real in-memory DuckDB connection with runSQL stubbed to capture SQL. A
+ * Postgres attach's sessions report `zones`, one for each attach.
+ */
+function stubbedConnection(zones = ["UTC"]): {
+   conn: DuckDBConnection;
+   sql: string[];
+} {
    const conn = new DuckDBConnection("build", ":memory:");
    const sql: string[] = [];
    sinon.stub(conn, "runSQL").callsFake(async (q: string) => {
       sql.push(q);
+      const rows = q.includes("current_setting")
+         ? [{ zone: zones.shift() }]
+         : [];
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      return { rows: [], totalRows: 0, runStats: {} } as any;
+      return { rows, totalRows: rows.length, runStats: {} } as any;
    });
    return { conn, sql };
 }
@@ -312,6 +322,104 @@ describe("federateSourceForPassthrough", () => {
       expect(sql).toContain(
          `CREATE OR REPLACE TEMPORARY SECRET ${pgAttachSecretName(result.handle)} (TYPE postgres, USER 'u', PASSWORD 'pw');`,
       );
+   });
+
+   it("postgres: attaches again in UTC only where the sessions are in another zone", async () => {
+      const postgresConnection = {
+         host: "h",
+         port: 5432,
+         databaseName: "d",
+         statementTimeoutMilliseconds: 5000,
+      } as components["schemas"]["PostgresConnection"];
+      const attaches = async (zones: string[]) => {
+         const { conn, sql } = stubbedConnection(zones);
+         const { close } = await federateSourceForPassthrough(
+            conn,
+            "postgres",
+            {
+               name: "src_pg",
+               postgresConnection,
+            },
+         );
+         // One build at a time on a database: give its sessions back.
+         await close?.();
+         return sql.filter((s) => /^(ATTACH|DETACH)/.test(s));
+      };
+      for (const zone of ["UTC", "Etc/UTC", "GMT", "UCT"]) {
+         const [attach, ...rest] = await attaches([zone]);
+         expect(attach).toContain("-c statement_timeout=5000");
+         expect(attach).not.toContain("TimeZone");
+         expect(rest).toEqual([]);
+      }
+      const [first, detach, second, ...rest] = await attaches([
+         "America/Denver",
+         "UTC",
+      ]);
+      expect(first).not.toContain("TimeZone");
+      expect(detach).toStartWith("DETACH DATABASE ");
+      expect(second).toContain("-c statement_timeout=5000 -c TimeZone=UTC");
+      expect(rest).toEqual([]);
+   });
+
+   it("postgres: refuses sessions that cannot be opened in UTC, naming what to set", async () => {
+      const config = {
+         name: "src_pg",
+         postgresConnection: {
+            host: "h",
+            port: 5432,
+            databaseName: "d",
+         } as components["schemas"]["PostgresConnection"],
+      };
+      const still = stubbedConnection(["America/Denver", "America/Denver"]);
+      const refused = stubbedConnection(["America/Denver"]);
+      const run = refused.conn.runSQL.bind(refused.conn);
+      refused.conn.runSQL = (async (q: string) => {
+         if (q.startsWith("ATTACH") && q.includes("TimeZone")) {
+            throw new Error("unsupported startup parameter: options");
+         }
+         return run(q);
+      }) as typeof run;
+      const unread = stubbedConnection(["", ""]);
+      for (const [{ conn }, why] of [
+         [still, "asked for UTC, they are in America/Denver"],
+         [refused, "unsupported startup parameter: options"],
+         [unread, "asked for UTC, they are in (not reported)"],
+      ] as const) {
+         const error = (await federateSourceForPassthrough(
+            conn,
+            "postgres",
+            config,
+         ).catch((e: unknown) => e)) as Error;
+         expect(error.message).toContain("'src_pg'");
+         expect(error.message).toContain(why);
+         expect(error.message).toContain(
+            "ALTER ROLE <role> SET timezone = 'UTC'",
+         );
+      }
+   });
+
+   it("adds UTC to a connection string's own options, last", () => {
+      expect(withUtcSessions("host=h")).toBe(
+         "host=h options='-c TimeZone=UTC'",
+      );
+      expect(withUtcSessions("host=h options='-c a.b=c' port=1")).toBe(
+         "host=h options='-c a.b=c -c TimeZone=UTC' port=1",
+      );
+      expect(
+         withUtcSessions("postgres://h/d?options=-c%20timezone%3DJapan"),
+      ).toBe(
+         `postgres://h/d?options=${encodeURIComponent("-c timezone=Japan -c TimeZone=UTC")}`,
+      );
+      const before = process.env.PGOPTIONS;
+      process.env.PGOPTIONS = "-c a.b=c";
+      try {
+         expect(withUtcSessions("host=h")).toBe(
+            "host=h options='-c a.b=c -c TimeZone=UTC'",
+         );
+      } finally {
+         if (before === undefined) delete process.env.PGOPTIONS;
+         else process.env.PGOPTIONS = before;
+      }
    });
 
    it("postgres: no federated alias equals a destination or connection name", async () => {

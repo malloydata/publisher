@@ -629,6 +629,37 @@ measures are answered from the source's own table, when it has one, or live.
 | (0.30.1) A published version with an `#(extract)` whose query reads a table that no other source of the package reads | the version's contract does not hold the table. When a column of it changes type, nothing is reported, and a build can store other rows | a version published on 0.30.1 holds the table, and every extract that reads it stops building once a column it holds changes type or is gone; readers keep the last good copy. A version published earlier builds as before, with the package warning `load-extract-unchecked` for each such extract. A version published on 0.30.1 while the table could not be read gets the same warning, and that extract's builds fail with `code: source_refused`. An extract over a table with a column whose type a contract cannot store builds as before, in every version, with the same warning naming the table | publish each version that has the warning again, as a new version, while the extract's database answers |
 | (0.30.1) A run of a published version that builds a stored table, view, query, rollup or extract over an input that no longer holds what the version was published with (a table or column gone, or a column of another type), also when the build only joins that input or never uses the changed column | the build reads the input as it is now and replaces the table, unless DuckDB 2.0 itself made the new type | the run checks the version's inputs before it builds. Each build that reads such an input fails with the `code` `source_refused` and `retryable: false`, and writes nothing. The input is refused for the whole source, not for a column: a build that extends or joins it, at any depth, fails even if it uses no changed column. The table built before stays in the run's manifest and goes on answering, as old as it is. The run's other tables build. An input that only gained columns or widened, or that could not be read, stops nothing | repair the input, or publish a new version that reads it as it is now; the next run builds again. To build over changed inputs as before, set `refuseOnDrift` to `false` (`PUBLISHER_REFUSE_ON_DRIFT=false`), which also stops refusing queries over them |
 | (0.30.1) A standalone run of named sources (`sourceNames`), in a package whose other stored tables declare a freshness window | the run's manifest gives each table it does not touch the time of the run, so an old table counts as fresh | each table it does not touch keeps the time its data is as of. Some tables newly count as stale, and one past its limit answers live, or 409 `SOURCE_REFUSED` under `freshness.fallback="refuse"`, until it is built again. A time an earlier run already moved stays until then | schedule or run the builds of every source that declares a window, not only the ones you name |
+| (0.30.1) An `#(extract)` from a Postgres or Redshift connection whose sessions are not in UTC ([what to do](#extracts-from-a-postgres-that-is-not-in-utc)) | the build runs in the zone of the server, the database or the role, and the copy can hold other rows than the live query | the build runs in UTC, as the live query does. A build whose sessions cannot be opened in UTC fails and says so, and the copy built before stays | rebuild the extracts of such a connection in full, once, after the upgrade |
+
+### Extracts from a Postgres that is not in UTC
+
+This comes with 0.30.1, and earlier releases have the fault. A live query on Postgres always runs in UTC, but the
+build of an extract ran in the time zone that the server, the database or the connection's role sets.
+
+**Who is affected.** Extracts from a Postgres connection where `SHOW timezone`, run in `psql` as the connection's
+user, answers something other than UTC or GMT. From 0.30.1, each build from such a connection also logs
+`postgres_build_session_in_utc` with the connection's name. A Postgres in UTC is not affected, and neither are the
+tables that `#(materialize)` and `#(rollup)` make in Postgres itself.
+
+**Which rows can be wrong.** Those of an extract that has one of these:
+
+- a day, week, month, quarter, year, date or hour of a `timestamp`, in a query with a `timezone:` other than UTC, and a
+  filter on such a `timestamp`;
+- a filter that compares a `timestamptz` with a date or a time, with no `timezone:` or with UTC;
+- a `timestamptz` compared with a `timestamp`, or cast to text;
+- SQL in a `.sql()` source that reads the session's zone, such as `now()::date`.
+
+A row can fall in another day, so counts per day differ, or be missing. Nothing reports it.
+
+**What to do.** After the upgrade, rebuild once in full:
+`malloy-pub materialize --environment <env> --package <package> --force-refresh --reseed`. An incremental refresh alone
+keeps the old rows. A host that orders the builds itself orders a `full` generation of each such extract.
+
+**Before you upgrade,** `ALTER ROLE <role> SET timezone = 'UTC'` for the connection's role has the same effect on
+builds. It also changes that role's other sessions. Then rebuild in the same way.
+
+**If a build fails and names a time zone,** its sessions could not be opened in UTC. A connection pooler that refuses
+the `options` startup parameter can cause this. Set the zone with the same `ALTER ROLE`, and build again.
 
 ### Rolling back
 
@@ -648,6 +679,7 @@ Roll back to the newest 0.29.x, with the exceptions below.
 - 0.29.x ignores the stored checks, and each load checks before it answers.
 - An earlier 0.30 reads the new contract, warns of nothing, and builds such an extract without the check when its contract lacks the table.
 - An earlier 0.30 builds over a changed input again and replaces the table that was kept.
+- An earlier release builds in the zone of the server, the database or the role again. Set `ALTER ROLE <role> SET timezone = 'UTC'` before you roll back.
 
 ## 4. Check before you upgrade
 
@@ -714,6 +746,7 @@ Then read the rows above that apply to you, and check:
 - Look for packages that declare `#(extract)` and were published before 0.30.1.
 - Look in `/status` and in each version's `inputFindings` for refused inputs that a scheduled run builds over.
 - Look for runs that name some sources of a package whose other sources declare `freshness.window`.
+- Run `SHOW timezone` in `psql` as the user of each Postgres connection that an `#(extract)` reads. Any answer but UTC or GMT means that its extracts can hold wrong rows.
 
 ## 5. Known problems
 
