@@ -779,3 +779,7 @@ tenth, and checked the seventh and the eighth only by reading the code.
   for an incremental one. To keep comparing numbers, cast the columns in the SQL text of a `.sql()` source, such as
   `CAST(qty AS integer) AS qty`. We ran this on Postgres with its catalog lookup made to find nothing, not on
   BigQuery. ([#3267](https://github.com/malloydata/publisher/issues/3267))
+- **In watch mode, a data file saved alone keeps its old column types.** When a number column becomes text, a query
+  answers null for each text that is not a number, with no error. After you change a data file's columns, save a model
+  file of the package too, or reload the package with `?reload=true`. Published versions are not affected: their files
+  do not change. ([#3293](https://github.com/malloydata/publisher/issues/3293))
