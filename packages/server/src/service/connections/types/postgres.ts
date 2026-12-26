@@ -9,17 +9,21 @@ import {
    buildProxiedPgAttachString,
    capPostgresAttachPool,
    createPgAttachSecret,
+   withUtcSessions,
 } from "../postgres_conninfo";
 import { randomBytes } from "crypto";
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import { errorCodeOf } from "../../../error_code";
 import { logger } from "../../../logger";
 import { redactSecrets } from "../../../redaction";
+import { externalEnv } from "../../../settings/external";
+import { errMessage } from "../../../utils";
 import {
    escapeSQL,
    installAndLoadExtension,
 } from "../../duckdb/duckdb_session_setup";
 import { openProxy, type ProxyEndpoint } from "../proxy";
+import { runSQLBounded } from "../../core/bounded_sql";
 import { quoteIdentifier } from "../../core/quoting";
 import type { Connection } from "@malloydata/malloy";
 import { standardizeRunSQLResult } from "../gcs_s3_utils";
@@ -285,17 +289,39 @@ async function federatePostgres(
       // Isolation between builds and tenants comes from each build's private
       // DuckDB instance (createIsolatedBuildSession), which also scopes the
       // bigquery/snowflake secrets.
-      const { path: attachPath, secret } = await createPgAttachSecret(
-         connection,
-         alias,
-         attachString,
-         `Connection '${config.name}'`,
-      );
-      await connection.runSQL(
-         `ATTACH '${escapeSQL(attachPath)}' AS ${quoteIdentifier(alias, "duckdb")} (TYPE postgres, READ_ONLY${secret ? `, SECRET ${secret}` : ""});`,
-      );
-      federated = true;
-      await capPostgresAttachPool(connection, alias, reservation.sessions);
+      const { sessions } = reservation;
+      const attach = async (conninfo: string) => {
+         const { path: attachPath, secret } = await createPgAttachSecret(
+            connection,
+            alias,
+            conninfo,
+            `Connection '${config.name}'`,
+         );
+         await connection.runSQL(
+            `ATTACH '${escapeSQL(attachPath)}' AS ${quoteIdentifier(alias, "duckdb")} (TYPE postgres, READ_ONLY${secret ? `, SECRET ${secret}` : ""});`,
+         );
+         federated = true;
+         await capPostgresAttachPool(connection, alias, sessions);
+         return attachedTimeZone(connection, alias);
+      };
+      const zone = await attach(attachString);
+      if (!isUtc(zone)) {
+         logger.info(
+            "A build reads Postgres in UTC, which is not its sessions' own time zone",
+            {
+               code: "postgres_build_session_in_utc",
+               connection: config.name,
+               timeZone: zone,
+            },
+         );
+         await connection.runSQL(
+            `DETACH DATABASE ${quoteIdentifier(alias, "duckdb")};`,
+         );
+         federated = false;
+         await attachInUtc(zone, config.name, async () =>
+            attach(withUtcSessions(attachString)),
+         );
+      }
    } catch (e) {
       // Attached but not capped: its catalog is detached before its session
       // is given back, so no statement is admitted into a session DuckDB
@@ -334,6 +360,60 @@ async function federatePostgres(
          await endpoint?.close();
       },
    };
+}
+
+/** The time zone of the sessions that `alias`'s attach opens. */
+async function attachedTimeZone(
+   connection: DuckDBConnection,
+   alias: string,
+): Promise<string> {
+   const { rows } = await runSQLBounded(
+      connection,
+      wrapPostgres(alias, "SELECT current_setting('TimeZone') AS zone"),
+   );
+   return String(rows[0]?.zone ?? "");
+}
+
+/** Whether `zone` is UTC by one of the names Postgres knows it by. */
+const isUtc = (zone: string) =>
+   /^(etc\/)?(utc|uct|zulu|universal|greenwich|gmt([+-]?0)?)$/i.test(zone);
+
+/**
+ * Attach again with sessions in UTC, as every session of Malloy's own Postgres
+ * connection is: its SQL casts between `timestamp` and `timestamptz` in the
+ * session's zone, so in `zone` a day, or a filter, would hold other rows than
+ * the live query's. Asked for only where the sessions are not in UTC already,
+ * since a connection pooler may refuse a session that starts with options.
+ */
+async function attachInUtc(
+   zone: string,
+   name: string,
+   attach: () => Promise<string>,
+): Promise<void> {
+   // libpq sends PGTZ as a setting of its own, which Postgres takes over the
+   // options and over the role's zone.
+   const remedy = externalEnv("PGTZ")
+      ? "Unset PGTZ in Publisher's environment, or set it to UTC"
+      : "Set it for the connection's role: ALTER ROLE <role> SET timezone = 'UTC'";
+   const refusal = (why: string, cause?: unknown) =>
+      new Error(
+         `The sessions of Postgres connection '${name}' are in the time zone ${zone || "(not reported)"}, and a build needs them in UTC, as the live query's are: ${why}. ${remedy}`,
+         { cause },
+      );
+   let now: string;
+   try {
+      now = await attach();
+   } catch (error) {
+      // The options may hold what the environment's PGOPTIONS does.
+      const said = errMessage(error).replace(
+         /\boptions=('(?:\\.|[^'\\])*'|[^\s&"']*)/g,
+         "options=…",
+      );
+      throw refusal(`opening them in UTC failed (${said.trim()})`, error);
+   }
+   if (!isUtc(now)) {
+      throw refusal(`asked for UTC, they are in ${now || "(not reported)"}`);
+   }
 }
 
 /** A SELECT as a postgres_query call: the ATTACH alias, then the SQL. */

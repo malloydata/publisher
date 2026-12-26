@@ -592,6 +592,8 @@ Origin rules the type mapping and the collation reads carry:
   which a very large read pays for. Dates and timestamps are read from year 1 to 9999: a build that
   meets one outside that range, at the top of a column or inside an array or a struct, fails with
   `extract-precision-lost`, since the text's year is the year of the era (2 BC would read as 0002).
+- **A Postgres origin** is read in UTC, as the live query is, whatever time zone the server, the
+  database or the connection's role sets. A build whose sessions cannot be opened in UTC fails.
 - **Local DuckDB and DuckLake origins** are described by Publisher's lockdown single-SELECT parse (`assertDuckdbOneSelect`), then `DESCRIBE <sql>` on the environment's shared connection; nothing is prepared. A describe past its budget (`timeoutMs`) waits for the statement to finish, with no upper bound, then reports the timeout: it is never interrupted, since the shared connection may be running another caller's statement.
 - **MySQL.** The extract query is described by one prepared statement on a session of its own
   (`multipleStatements: false`, `NO_BACKSLASH_ESCAPES` cleared as on Malloy's own MySQL sessions,

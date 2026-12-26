@@ -372,10 +372,22 @@ function libpqConnectionString(
       return value;
    };
 
-   if (isUriConnectionString(connectionString)) {
+   return withLibpqOptions(connectionString, merged);
+}
+
+/**
+ * `conninfo`, in either libpq form, with its `options` (the server settings a
+ * session starts with) as `merged` gives them from the ones it has. libpq
+ * honors only the last `options`, so that one is replaced.
+ */
+function withLibpqOptions(
+   conninfo: string,
+   merged: (existing: string | undefined) => string,
+): string {
+   if (isUriConnectionString(conninfo)) {
       const isOptions = (param: string) =>
          decodeUriComponentOrRaw(param.split("=", 1)[0]) === "options";
-      return mapUriQuery(connectionString, (params) => {
+      return mapUriQuery(conninfo, (params) => {
          const last = params.map(isOptions).lastIndexOf(true);
          if (last === -1) {
             return [
@@ -391,17 +403,53 @@ function libpqConnectionString(
       });
    }
 
-   const existing = conninfoPairs(connectionString)
+   const existing = conninfoPairs(conninfo)
       .filter((pair) => pair.key === "options")
       .pop();
    if (!existing) {
-      return `${connectionString} ${pgConninfoPair("options", merged(undefined))}`;
+      return `${conninfo} ${pgConninfoPair("options", merged(undefined))}`;
    }
    return (
-      connectionString.slice(0, existing.start) +
+      conninfo.slice(0, existing.start) +
       pgConninfoPair("options", merged(existing.value)) +
-      connectionString.slice(existing.end)
+      conninfo.slice(existing.end)
    );
+}
+
+/**
+ * `conninfo` whose sessions start in UTC, whatever zone the server, the
+ * database or the role sets: Postgres takes a session's `options` over all
+ * three, and the last of one setting. Its other options stay, those of
+ * `PGOPTIONS` too, which libpq reads only where the string has none. Throws
+ * where a libpq service may set options, which the string's would hide.
+ */
+export function withUtcSessions(conninfo: string): string {
+   return withLibpqOptions(conninfo, (existing) => {
+      const inherited = existing ?? externalEnv("PGOPTIONS");
+      if (inherited === undefined && namesLibpqService(conninfo)) {
+         throw new Error(
+            "the connection names a libpq service, whose own options would be lost",
+         );
+      }
+      return [inherited, "-c TimeZone=UTC"].filter(Boolean).join(" ");
+   });
+}
+
+/** Whether libpq reads a service file for `conninfo`. */
+function namesLibpqService(conninfo: string): boolean {
+   if (externalEnv("PGSERVICE")) return true;
+   if (!isUriConnectionString(conninfo)) {
+      return conninfoPairs(conninfo).some((pair) => pair.key === "service");
+   }
+   let named = false;
+   mapUriQuery(conninfo, (params) => {
+      named = params.some(
+         (param) =>
+            decodeUriComponentOrRaw(param.split("=", 1)[0]) === "service",
+      );
+      return params;
+   });
+   return named;
 }
 
 /** A raw connectionString with no `application_name`, in either libpq form. */
