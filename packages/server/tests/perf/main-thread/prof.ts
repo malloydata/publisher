@@ -69,11 +69,19 @@ export function totals(p: Profile): ProfileTotals {
    return { totalMs, self, inclusive };
 }
 
-if (import.meta.main) {
-   const argv = process.argv.slice(2);
+/** The profiles named, and how many functions to list. */
+export function readArgs(argv: string[]): { files: string[]; top: number } {
    const i = argv.indexOf("--top");
-   const top = i >= 0 ? Number(argv[i + 1]) : 25;
-   const files = argv.filter((a, k) => !a.startsWith("--") && k !== i + 1);
+   return {
+      files: argv.filter(
+         (a, k) => !a.startsWith("--") && (i < 0 || k !== i + 1),
+      ),
+      top: i < 0 ? 25 : Number(argv[i + 1]),
+   };
+}
+
+if (import.meta.main) {
+   const { files, top } = readArgs(process.argv.slice(2));
    if (files.length !== 2) {
       console.error(
          "usage: bun prof.ts <baseline.cpuprofile> <candidate.cpuprofile> [--top N]",
