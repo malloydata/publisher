@@ -13,6 +13,8 @@
 //                                          <!-- review|security-review: pass|fail @<full sha>[ tier: t][ checks: a=pass,...][ plan: p][ design: id,...] -->
 //   formatMarker                           the same, written
 //   newestBatchRecord, formatBatchRecord   Batch record (release/<minor>): ..., one record for PRs checked together
+//   newestGroupMarker, formatGroupMarker   <!-- group-checks: pass|fail base: ... prs: ... tree: ... checks: ... -->,
+//                                          the one check run of PRs landed as a group (merge-group.mjs)
 //   maintainerStatement, maintainerLine    Maintainer review (YYYY-MM-DD): approved at head <full sha>
 //   designStatement, designApprovalLinks   Maintainer design approval (YYYY-MM-DD): <what changes>, and a PR's
 //                                          "Design approved: <comment link>" lines
@@ -202,6 +204,11 @@ function readMarkers({
 /** Whether a comment was ever edited: its author may not have written what it says. */
 const edited = (c) => Boolean(c.includesCreatedEdit || c.lastEditedAt || c.editor);
 
+/** Whether a comment is the maintainer's account's or the reviewer App's. */
+const ours = ({ author }, env) =>
+  trustedMarkerAuthor(author) ||
+  (!appsOn(env) && IDENTITIES.maintainers.some((m) => login(m.login) === login(author?.login)));
+
 /**
  * newestMarker, and, when that is a pass, the newest one in an unedited comment
  * from the maintainer's account or the reviewer App. It is what stands in for
@@ -210,10 +217,7 @@ const edited = (c) => Boolean(c.includesCreatedEdit || c.lastEditedAt || c.edito
 export function maintainerMarker(opts) {
   const newest = newestMarker(opts);
   if (newest?.verdict !== "pass") return newest;
-  const ours = ({ author }) =>
-    trustedMarkerAuthor(author) ||
-    (!appsOn(opts.env) && IDENTITIES.maintainers.some((m) => login(m.login) === login(author?.login)));
-  return newestMarker({ ...opts, comments: opts.comments.filter((c) => !edited(c) && ours(c)) });
+  return newestMarker({ ...opts, comments: opts.comments.filter((c) => !edited(c) && ours(c, opts.env)) });
 }
 
 /** Whether the newest marker of `kind` naming `head` says pass. */
@@ -275,6 +279,49 @@ export function newestBatchRecord({ comments, canWrite = () => true, env = proce
   for (const c of gateComments({ comments, canWrite, env })) {
     const body = String(c.body ?? "");
     if (BATCH_NEAR.test(body)) found = parseBatchRecord(body) ?? { malformed: true };
+  }
+  return found;
+}
+
+// ---- Group checks ----------------------------------------------------------
+
+// The one check run of a group of PRs, on their combined version, before any
+// of them lands: a comment on the group's last PR. merge-group.mjs writes it,
+// and makes the combined version again before it takes the marker's word.
+const GROUP_NEAR = /<!--\s*group-checks[\s\S]*?(?:-->|$)/gi;
+const GROUP_MARKER =
+  /^<!-- group-checks: (pass|fail) base: (release\/[\d.]+)@([0-9a-f]{40}) prs: (#[1-9]\d*@[0-9a-f]{40}(?:,#[1-9]\d*@[0-9a-f]{40})*) tree: ([0-9a-f]{40}) checks: ([^\s,=]+=[a-z]+(?:,[^\s,=]+=[a-z]+)*) -->$/;
+
+/** A group's marker, written: `{ verdict, branch, base, prs: [{ pr, head }], tree, results }`. */
+export function formatGroupMarker({ verdict, branch, base, prs, tree, results }) {
+  const checks = Object.entries(results).map(([c, r]) => `${c}=${r}`);
+  return `<!-- group-checks: ${verdict} base: ${branch}@${base} prs: ${prs.map((p) => `#${p.pr}@${p.head}`).join(",")} tree: ${tree} checks: ${checks.join(",")} -->`;
+}
+
+/**
+ * The newest group marker among a PR's comments, as formatGroupMarker takes it,
+ * or null. It counts only from an author maintainerMarker takes, in an unedited
+ * comment. The newest one a gate would read decides, whatever it holds: one from
+ * another member, edited, or not in the exact form is `{ why }`, so it never
+ * leaves an older one standing.
+ */
+export function newestGroupMarker({ comments, canWrite = () => true, env = process.env }) {
+  let found = null;
+  for (const c of gateComments({ comments, canWrite, env })) {
+    for (const [near] of String(c.body ?? "").matchAll(GROUP_NEAR)) {
+      const m = near.match(GROUP_MARKER);
+      if (!ours(c, env)) found = { why: "the newest one is not from the maintainer's account or the reviewer App" };
+      else if (edited(c)) found = { why: "the newest one is in an edited comment" };
+      else if (!m) found = { why: "the newest one is not in the exact form" };
+      else {
+        found = {
+          verdict: m[1], branch: m[2], base: m[3],
+          prs: m[4].split(",").map((p) => ({ pr: Number(p.slice(1).split("@")[0]), head: p.split("@")[1] })),
+          tree: m[5],
+          results: Object.fromEntries(m[6].split(",").map((x) => x.split("="))),
+        };
+      }
+    }
   }
   return found;
 }
