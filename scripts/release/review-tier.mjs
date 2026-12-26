@@ -302,6 +302,9 @@ export function derive(files, repo) {
 /** `git grep` with the output the user's own settings (grep.lineNumber, color.grep) would change. */
 const GREP = ["grep", "--no-line-number", "--no-column", "--no-color", "--full-name"];
 
+/** Whether git grep found nothing: exit code 1, as execFileSync's `status` or a `git` here words it. Any other is a failure. */
+const noMatch = (e) => e.status === 1 || /^git(?: grep:)? exited 1$/.test(e.message);
+
 /** The tree at `rev`, through git: the shape deriveChecks reads. */
 export function gitRepo(rev, git = defaultGit) {
   const loaded = new Map();
@@ -320,10 +323,11 @@ export function gitRepo(rev, git = defaultGit) {
       const files = paths.filter((f) => !loaded.has(f));
       if (!files.length) return;
       const at = `${rev}:`;
-      for (const row of git([...GREP, "--null", "-a", "-e", "", rev, "--", ...files]).split("\n")) {
+      const asked = new Set(files);
+      for (const row of git(["--literal-pathspecs", ...GREP, "--null", "-a", "-e", "", rev, "--", ...files]).split("\n")) {
         const [name, line] = row.split("\0");
-        if (line === undefined) continue;
         const f = name.slice(at.length);
+        if (line === undefined || !name.startsWith(at) || !asked.has(f)) continue;
         loaded.set(f, `${loaded.get(f) ?? ""}${line}\n`);
       }
     },
@@ -337,6 +341,7 @@ export function gitRepo(rev, git = defaultGit) {
           ...GREP,
           "-l",
           "-F",
+          "-e",
           word,
           rev,
           "--",
@@ -345,8 +350,9 @@ export function gitRepo(rev, git = defaultGit) {
           .split(/\r?\n/)
           .filter(Boolean)
           .map((l) => l.slice(rev.length + 1));
-      } catch {
-        return []; // no match: git grep exits 1
+      } catch (e) {
+        if (noMatch(e)) return [];
+        throw e;
       }
     },
   };

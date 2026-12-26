@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { readSpecs, RULES_FILE, stringsOf } from "./read-specs.mjs";
-import { ALWAYS, derive, deriveChecks } from "./review-tier.mjs";
+import { ALWAYS, derive, deriveChecks, gitRepo } from "./review-tier.mjs";
 
 const S = "packages/server/src";
 const TREE: Record<string, string> = {
@@ -165,4 +165,57 @@ it("derives one list for --run and for the merge, whatever the user's git grep s
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+describe("the reader of a commit", () => {
+  const REV = "a".repeat(40);
+
+  it("searches a file name that starts with a dash as text, and derives its specs", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "read-specs-"));
+    try {
+      const git = (args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+      const files: Record<string, string> = {
+        [RULES_FILE]: "",
+        "docs/-page.md": "",
+        "src/-mod.ts": "",
+        "src/a.spec.ts": 'read(ROOT, "docs/-page.md");\n',
+        "src/b.spec.ts": 'import { m } from "./-mod";\n',
+      };
+      for (const [f, text] of Object.entries(files)) {
+        mkdirSync(path.dirname(path.join(dir, f)), { recursive: true });
+        writeFileSync(path.join(dir, f), text);
+      }
+      git(["init", "-q"]);
+      git(["add", "-A"]);
+      git(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "a"]);
+      const repo = gitRepo("HEAD", git);
+      expect(deriveChecks([modified("docs/-page.md"), modified("src/-mod.ts")], repo)).toEqual([...ALWAYS, "spec:src/a.spec.ts", "spec:src/b.spec.ts"]);
+      expect(repo.grep("-absent")).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reads exit code 1 as no match, and any other failure as an error", () => {
+    const failing = (error: Error) => gitRepo(REV, () => { throw error; });
+    for (const none of [Object.assign(new Error("Command failed"), { status: 1 }), new Error("git exited 1"), new Error("git grep: exited 1")]) {
+      expect(failing(none).grep("a")).toEqual([]);
+    }
+    for (const failure of [Object.assign(new Error("Command failed"), { status: 128 }), new Error("git exited 128"), new Error("fatal: exited 1")]) {
+      expect(() => failing(failure).grep("a")).toThrow(failure.message);
+    }
+  });
+
+  it("keeps only the rows of the files it asked for, at that commit", () => {
+    const asked: string[][] = [];
+    const repo = gitRepo(REV, (args: string[]) => {
+      asked.push(args);
+      if (args[0] === "show") return "read alone";
+      return [`${REV}:a.ts\0one`, `${REV}:a.ts\0two`, `${REV}:b.ts\0not asked for`, "c.ts\0another commit", ""].join("\n");
+    });
+    repo.load(["a.ts", "c.ts"]);
+    expect(repo.read("a.ts")).toBe("one\ntwo\n");
+    expect([repo.read("b.ts"), repo.read("c.ts")]).toEqual(["read alone", "read alone"]);
+    expect(asked[0][0]).toBe("--literal-pathspecs");
+  });
 });
