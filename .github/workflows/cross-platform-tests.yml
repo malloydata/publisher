@@ -229,6 +229,7 @@ jobs:
           quarantined=$(bun scripts/ci/quarantine.mjs ignore-args)
           # shellcheck disable=SC2086 # $quarantined is spliced unquoted on purpose: one --path-ignore-patterns per listed file (quarantine.mjs checks each path is safe to split)
           bun run --cwd packages/server test:integration --serial $quarantined \
+            --timings="$RUNNER_TEMP/shard-timings.json" --update-timings \
             --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit/integration.xml"
         shell: bash
       - uses: ./.github/actions/test-report
@@ -236,6 +237,15 @@ jobs:
         with:
           name: server-integration
           expect: integration
+      # Not sharded here, but the macOS and Windows jobs shard it. It holds only
+      # what ran here: without `--shard`, bun would keep a given file's other entries.
+      - name: Upload measured shard timings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: shard-timings-integration
+          path: ${{ runner.temp }}/shard-timings.json
+          if-no-files-found: ignore
 
   # The flake quarantine (CONTEXT.md, Flake quarantine): the server specs
   # listed in packages/server/tests/quarantine.json, which the jobs above skip.
@@ -593,10 +603,10 @@ jobs:
       # processes: unit specs under src/, component specs (tests/component:
       # real DuckDB, compiler and worker pool, but no fixed ports), and
       # integration specs (tests/integration: real servers and sockets, run
-      # serially). Every layer is split the same way with bun's `--shard`; unit
-      # and component are balanced by the per-file durations Linux measured
-      # (packages/server/tests/shard-timings.json, which lists no integration
-      # spec), integration by file.
+      # serially). Every layer is split the same way with bun's `--shard`,
+      # balanced by the per-file durations Linux measured
+      # (packages/server/tests/shard-timings.json). Balanced by time, not by
+      # test count: a shard of many quick tests holds more of them.
       #
       # The three processes run at the same time. They share no state: the
       # integration servers own packages/server's publisher.db and
@@ -638,7 +648,8 @@ jobs:
           component_pid=$!
 
           # shellcheck disable=SC2086 # $quarantined is spliced unquoted on purpose: one --path-ignore-patterns per listed file (quarantine.mjs checks each path is safe to split)
-          if bun run --cwd packages/server test:integration --serial $quarantined --shard="$SHARD" \
+          if bun run --cwd packages/server test:integration --serial $quarantined \
+            --shard="$SHARD" --timings="$timings" \
             --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit/integration.xml"; then
             integration_status=0
           else
