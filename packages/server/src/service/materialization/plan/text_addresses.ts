@@ -13,12 +13,6 @@
  */
 
 import {
-   objectsOf,
-   tableColumnsOf,
-   untypedRead,
-   untypedText,
-} from "../../inputs/untyped_reads";
-import {
    materializeContent,
    type MaterializeContent,
 } from "../../address/annotation_key_classes";
@@ -46,8 +40,8 @@ import type {
    PersistedViewName,
 } from "../domain/package_plan";
 import { readsOriginals, type TablePlan } from "../domain/table_plans";
+import { isFailedRead } from "../domain/types";
 import {
-   isUnreadTable,
    sqlOutputColumns,
    type UpstreamSchemaReadings,
    upstreamTableKey,
@@ -70,11 +64,6 @@ export interface AddressReads {
       string,
       { columns: UpstreamColumns; dialect?: string; selectStr?: string }
    >;
-   /**
-    * The columns of each table read whole (`all`), as the compile has them, by
-    * the read's place in `reads`: a catalog may hide one.
-    */
-   tableColumns?: Record<number, readonly string[]>;
 }
 
 /** Which compiled source a table's build reads, and which definition its text is. */
@@ -138,6 +127,22 @@ function declaredOf(
          return name === undefined ? undefined : { reads: name, text: name };
       }
    }
+}
+
+/** Every object under `value` (cycle-safe), for a `.sql()` read's struct. */
+function* objectsOf(
+   value: unknown,
+   seen = new Set<object>(),
+): Generator<Record<string, unknown>> {
+   if (!value || typeof value !== "object" || seen.has(value)) return;
+   seen.add(value);
+   if (Array.isArray(value)) {
+      for (const v of value) yield* objectsOf(v, seen);
+      return;
+   }
+   const obj = value as Record<string, unknown>;
+   yield obj;
+   for (const v of Object.values(obj)) yield* objectsOf(v, seen);
 }
 
 /**
@@ -205,19 +210,11 @@ export function collectAddressReads(
             sqlOutputOf(contents, read.handle);
          if (output) sqlOutputs[read.handle] = output;
       }
-      const tableColumns = Object.fromEntries(
-         reads.flatMap((read, i) =>
-            read.kind === "table" && read.columns === "all"
-               ? [[i, tableColumnsOf(contents, read)]]
-               : [],
-         ),
-      );
       const input = SourceMap.of(model).queryInputSourceID(sourceID);
       const inputName = input && parseSourceID(input)?.name;
       into[sourceID] = {
          reads,
          sqlOutputs,
-         ...(Object.keys(tableColumns).length > 0 ? { tableColumns } : {}),
          ...(inputName ? { input: inputName } : {}),
       };
    }
@@ -288,7 +285,7 @@ function packageFilesRead(
    return [...files.values()];
 }
 
-import { askedTablesOf, type Untextable } from "./addressing";
+import type { Untextable } from "./addressing";
 
 /**
  * The text of a view its source re-annotates through `include:` (`source: s2
@@ -326,10 +323,6 @@ export function textAddressesOf(
       persistedViews?: Readonly<Record<string, PersistedViewName>>;
       persistedQueries?: Readonly<Record<string, PersistedQueryName>>;
       tableFolds?: Readonly<Record<string, string>>;
-      /**
-       * Absent: the plan was made with no reader, and no table counts as
-       * unread. A plan over a contract that holds no reading gives `{}`.
-       */
       upstreamSchemas?: UpstreamSchemaReadings;
       connectionTypes?: Readonly<Record<string, string>>;
       addressReads?: Readonly<Record<string, AddressReads>>;
@@ -341,15 +334,6 @@ export function textAddressesOf(
       persistedViews: plan.persistedViews ?? {},
       persistedQueries: plan.persistedQueries ?? {},
    };
-   const asked = new Set(
-      Object.entries(plan.tables).flatMap(([id, { source }]) =>
-         askedTablesOf(
-            source,
-            plan.addressReads?.[id],
-            inputs.port.keepsUntyped,
-         ).map(upstreamTableKey),
-      ),
-   );
    for (const [sourceID, table] of Object.entries(plan.tables)) {
       const declared = declaredOf(sourceID, table, names);
       const connectionName = table.source.connectionName;
@@ -409,26 +393,22 @@ export function textAddressesOf(
          };
          continue;
       }
-      const readingOf = ({ connectionName, handle }: SourceColumnRead) =>
-         plan.upstreamSchemas?.[
-            upstreamTableKey({ connectionName, table: handle })
-         ];
-      // A table whose catalog read failed, or was not made, has no columns to
-      // fold: its address is not known until a read succeeds
-      // (`upstream_unread` refuses it), never one folded over the failure.
-      const { upstreamSchemas } = plan;
+      // A table whose catalog read failed has no columns to fold: its
+      // address is not known until a read succeeds (`upstream_unread`
+      // refuses it), never one folded over the failure.
       const failed = reads.reads.find((read) => {
-         if (read.kind !== "table" || !upstreamSchemas) return false;
-         const { connectionName, handle: table } = read;
-         const key = upstreamTableKey({ connectionName, table });
-         // A version from before 0.31.0 keeps the address it has.
+         if (read.kind !== "table") return false;
+         const reading =
+            plan.upstreamSchemas?.[
+               upstreamTableKey({
+                  connectionName: read.connectionName,
+                  table: read.handle,
+               })
+            ];
          return (
-            (asked.has(key) || key in upstreamSchemas) &&
-            isUnreadTable(
-               { connectionName, table },
-               upstreamSchemas,
-               inputs.packageFiles,
-            )
+            reading !== undefined &&
+            "unread" in reading &&
+            isFailedRead(reading.unread)
          );
       });
       if (failed) {
@@ -437,34 +417,17 @@ export function textAddressesOf(
          };
          continue;
       }
-      // A package's file needs no types: its address holds the file.
-      const untyped = reads.reads.flatMap((read, i) => {
-         const file = JSON.stringify([read.connectionName, read.handle]);
-         if (
-            read.kind !== "table" ||
-            inputs.port.keepsUntyped ||
-            inputs.packageFiles.get(file)?.length
-         ) {
-            return [];
-         }
-         const found = untypedRead(
-            read.columns,
-            readingOf(read),
-            reads.tableColumns?.[i],
-         );
-         if (!found) return [];
-         const { connectionName, handle: table } = read;
-         return [untypedText("the build", { connectionName, table }, found)];
-      });
-      if (untyped.length > 0) {
-         out[sourceID] = { untextable: untyped[0].detail };
-         continue;
-      }
       const upstream = upstreamFold(reads.reads, (read) => {
          if (read.kind === "sql") {
             return reads.sqlOutputs[read.handle];
          }
-         const reading = readingOf(read);
+         const reading =
+            plan.upstreamSchemas?.[
+               upstreamTableKey({
+                  connectionName: read.connectionName,
+                  table: read.handle,
+               })
+            ];
          return reading && "columns" in reading
             ? { columns: reading.columns, dialect: reading.dialect }
             : undefined;

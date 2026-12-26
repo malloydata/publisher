@@ -259,14 +259,14 @@ describe("a type that Publisher cannot name", () => {
       );
       expect(failed).toBeUndefined();
       expect(JSON.stringify(model?._modelDef)).not.toContain("weird");
-      // With no describe, Malloy's types are what is watched.
+      // With no describe, the text that the schema had is what is watched.
       const { inputs } = await finish({
          output: async () => ({ unsupported: true }),
       });
-      expect(inputs[0].columns).toEqual([
-         { name: "l", type: "array" },
-         { name: "r", type: "record" },
-      ]);
+      expect(inputs[0].columns.map((c) => c.name)).toEqual(["l", "r"]);
+      for (const column of inputs[0].columns) {
+         expect(column.nativeText).toContain(TEXT);
+      }
    });
 });
 
@@ -296,7 +296,7 @@ describe("a capture that is not whole", () => {
       ]);
    });
 
-   it("names a table whose column types were not read now", async () => {
+   it("names a table whose column types cannot be listed, or not now", async () => {
       const { finish } = await capture(SOURCE);
       const key = upstreamTableKey({ connectionName: "duckdb", table: "t" });
       const reasons = async (
@@ -305,11 +305,15 @@ describe("a capture that is not whole", () => {
          (await finish({ tables: async () => readings })).missing.map(
             (m) => m.reason,
          );
+      const notListable = ["columns_not_listable" as const];
+      expect(await reasons({ [key]: { unread: "not_found" } })).toEqual(
+         notListable,
+      );
+      const some = { columns: [{ name: "id", nativeType: "INTEGER" }] };
+      expect(await reasons({ [key]: some })).toEqual(notListable);
       expect(await reasons({ [key]: { unread: "timed_out" } })).toEqual([
          "not_finished",
       ]);
-      const failed = { unread: "catalog_query_failed" as const };
-      expect(await reasons({ [key]: failed })).toEqual(["not_finished"]);
       expect(await reasons({})).toEqual(["not_finished"]);
    });
 
@@ -350,29 +354,9 @@ describe("a capture that is not whole", () => {
       expect(inputs[0].columns.slice(-3)).toEqual(
          added.map(({ name, type }) => ({ name, type })),
       );
-   });
-
-   it("keeps Malloy's type of a column that the catalog hides, and refuses a text whose describe lacks one", async () => {
-      const id = [{ name: "id", nativeType: "INTEGER" }];
-      const table = await capture("source: s is duckdb.table('t')");
-      const key = upstreamTableKey({ connectionName: "duckdb", table: "t" });
-      const { inputs, missing } = await table.finish({
-         tables: async () => ({ [key]: { columns: id } }),
-      });
-      expect(missing).toEqual([]);
-      const [listed, ...hidden] = inputs[0].columns;
-      expect(listed).toMatchObject(id[0]);
-      expect(hidden.length).toBeGreaterThan(0);
-      for (const column of hidden) {
-         expect(column).not.toHaveProperty("nativeType");
-      }
-      const text = await capture(
-         'source: q is duckdb.sql("SELECT 1 AS id, 2 AS two")',
-      );
-      expect(
-         (await text.finish({ output: async () => ({ columns: id }) })).missing,
-      ).toMatchObject([
-         { reason: "sql_refused", detail: expect.stringContaining('"two"') },
+      const other = await capture(all, on("duckdb"));
+      expect((await other.finish(typesOf(connection))).missing).toMatchObject([
+         { reason: "columns_not_listable" },
       ]);
    });
 
@@ -393,59 +377,6 @@ describe("a capture that is not whole", () => {
       expect(none.inputs[0].columns).toEqual([
          { name: "one", type: "number", numberKind: "integer" },
       ]);
-   });
-
-   it("names the grant to give for a table that the database may hide", async () => {
-      const detailOf = async (dialectName: string, refused: string) => {
-         const on = withSchemas({
-            dialectName,
-            fetchSchemaForTables: async (tables) => ({
-               schemas: {},
-               errors: Object.fromEntries(
-                  Object.keys(tables).map((key) => [key, refused]),
-               ),
-            }),
-         } as Partial<InfoConnection>);
-         const { finish } = await capture(SOURCE, on);
-         const [{ asked, reason, detail }] = (await finish()).missing;
-         expect([asked, reason]).toEqual(["t", "table_unreadable"]);
-         return detail;
-      };
-      expect(
-         await detailOf("standardsql", "Access Denied: Table p:d.t: no"),
-      ).toEndWith(
-         "grant the connection's login bigquery.tables.get (as roles/bigquery.dataViewer has) on t.",
-      );
-      expect(await detailOf("postgres", "permission denied for t")).toEndWith(
-         "grant the connection's login SELECT on t.",
-      );
-      // A file has no such right, and its link no place here.
-      const file = "permission denied: https://h/f?X-Amz-Signature=SEAL";
-      const detail = await detailOf("duckdb", file);
-      expect(detail).toStartWith("permission denied");
-      expect(detail).not.toMatch(/grant|SEAL/);
-      expect(await detailOf("duckdb", "timed out")).toBe("timed out");
-   });
-
-   it("keeps Malloy's types of a table that no catalog lists, or none that the login may read", async () => {
-      const { finish } = await capture(SOURCE);
-      const key = upstreamTableKey({ connectionName: "duckdb", table: "t" });
-      for (const reading of [
-         { unread: "unparseable" },
-         { unread: "ambiguous" },
-         { unread: "not_found" },
-         { unread: "catalog_query_failed", refused: true },
-      ] as const) {
-         const { inputs, missing } = await finish({
-            tables: async () => ({ [key]: reading }),
-         });
-         expect(missing).toEqual([]);
-         expect(inputs[0].columns).toContainEqual({
-            name: "id",
-            type: "number",
-            numberKind: "integer",
-         });
-      }
    });
 
    it("counts a table that is still being read", async () => {

@@ -241,7 +241,6 @@ const ENTRY_EXPORTS = [
    "./plan_lifecycle:BUILD_PLAN_REFRESH_WAIT_MS",
    "./plan_lifecycle:reportRefusedLoadPlan",
    "./run/cron_evaluator:CronEvaluator",
-   "./run/database_column_read:readTableColumns",
    "./run/ducklake_table_stats:readDuckLakeTableStats",
    "./run/extract_catalog:snapshotsChangingTables",
    "./run/manifest_loader:fetchManifestEntries",

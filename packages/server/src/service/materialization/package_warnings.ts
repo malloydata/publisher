@@ -903,7 +903,6 @@ export function extractRefusalWarnings(
       const refusal = e.refusal;
       if (!refusal) return [];
       const why = refusal.why ? ` (${refusal.why})` : "";
-      const which = refusal.detail ? `. For its author: ${refusal.detail}` : "";
       return [
          {
             model: e.modelPath,
@@ -916,7 +915,7 @@ export function extractRefusalWarnings(
             message:
                `${e.modelPath}:${e.line + 1}: [${EXTRACT_REFUSED_WARNING_CODE}] ` +
                `${e.label ?? e.queryName} (into="${e.target}") is refused at load: ` +
-               `${refusal.code}: ${refusal.message}${why}${which}`,
+               `${refusal.code}: ${refusal.message}${why}`,
          },
       ];
    });

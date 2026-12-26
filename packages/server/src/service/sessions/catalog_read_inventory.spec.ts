@@ -116,7 +116,6 @@ const INVENTORY: Record<string, string> = {
    "controller/connection.controller.ts": `${ROUTE} (an extract origin's describe, through describeExtractColumns)`,
    "service/environment/environment.ts": `${ROUTE} (an extract origin's describe, through describeExtractColumns)`,
    "service/package/package.ts": `${ROUTE} (an extract origin's describe, through describeExtractColumns)`,
-   "service/inputs/read_inputs.ts": `${ROUTE} (the columns of a version's inputs, through readTableColumns)`,
    "service/materialization/binding_lifecycle.ts": `${ROUTE} (a bind's column reads, through observedDatabaseColumns)`,
    "service/materialization/index.ts": `${ROUTE} (re-exports readUpstreamSchemas, which routes)`,
    "service/compile/compile_source.ts": `${ROUTE} (hands the load pool readUpstreamSchemas and readTargetContainers, through the materialization facade; each routes itself)`,

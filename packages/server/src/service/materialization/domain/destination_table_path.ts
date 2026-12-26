@@ -44,30 +44,6 @@ export function destinationTablePath(
 }
 
 /**
- * {@link destinationTableParts} undone: the parts of `path`, at catalog
- * `destination`, as the managed connection `connection`, which attaches that
- * catalog under its own name, reads them. The connection's name may not be
- * plain, so the caller quotes it. Undefined for any other path.
- */
-export function managedTableParts(
-   path: string,
-   {
-      connection,
-      destination,
-   }: Pick<DestinationMove, "connection" | "destination">,
-): [connection: string, schema: string, table: string] | undefined {
-   const parts = path.split(".");
-   if (parts.length !== 3 || !parts.slice(1).every((p) => PLAIN.test(p))) {
-      return undefined;
-   }
-   const [catalog, schema, table] = parts;
-   return catalog.toLowerCase() === destination.toLowerCase() &&
-      catalog.toLowerCase() !== connection.toLowerCase()
-      ? [connection, schema, table]
-      : undefined;
-}
-
-/**
  * {@link destinationTablePath} over a path's parts as the catalog stores them,
  * never joined and split again: a part that is not plain, one holding a `.`
  * among them (`"main.secret"`, one table), has no place, so the result is

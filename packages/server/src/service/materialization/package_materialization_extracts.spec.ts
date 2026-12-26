@@ -373,69 +373,6 @@ describe("a package whose only stored sources are extracts", () => {
    });
 });
 
-describe("an extract over a stored table the plan refused", () => {
-   it("is refused with a generation bound too, and never reads it", async () => {
-      const m = facade();
-      const refused = {
-         name: "g",
-         sourceID: "g@a.malloy",
-         modelPath: "a.malloy",
-         tier: "database",
-         reason: "address_unresolved",
-         message: "no database gives the column types of its table",
-         origin: "materialize",
-      };
-      await m.plan.load(
-         okWorkerPlan(
-            makePlanOutcome({
-               plan: makeBuildPlan({
-                  sources: {},
-                  refusedSources: { [refused.sourceID]: refused } as never,
-               }),
-            }),
-         ),
-      );
-      const destination = { name: "lake_dest", schema: "extracts" };
-      await m.plan.refreshExtractPlan(async () => [
-         {
-            ...extract("orders"),
-            destination,
-            queryExpression: "g -> { group_by: id }",
-            reads: [
-               { name: "g", modelPath: "a.malloy", text: "source: g is x" },
-            ],
-         } as PlannedExtract,
-      ]);
-      const states = () =>
-         m
-            .materializationSummary()
-            ?.items.filter((i) => i.kind === "extract")
-            .map((i) => i.state);
-      expect(states()).toEqual(["refused"]);
-      (
-         m as unknown as {
-            binding: { extractEntries: Record<string, unknown> };
-         }
-      ).binding.extractEntries = {
-         a: {
-            physicalTableName: "orders__x0123456789abcdef__g1",
-            destination: "lake_dest",
-            dataAsOf: "2026-12-01T00:00:00Z",
-            generation: 1,
-            extract: {
-               target: "lake.orders",
-               address: "orders__x0123456789abcdef",
-               snapshot: 1,
-            },
-         },
-      };
-      expect(states()).toEqual(["refused"]);
-      expect(
-         m.warnings([]).find((w) => w.code === "extract-refused")?.message,
-      ).toContain("the build plan refused g (address_unresolved)");
-   });
-});
-
 describe("an extract's recorded build failure", () => {
    const destination = { name: "lake_dest", schema: "extracts" };
    const generation = (g: number) => ({

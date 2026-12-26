@@ -141,7 +141,6 @@ export interface CompiledBuildPlan<Finding = unknown> {
                >
             >;
             input?: string;
-            tableColumns?: Readonly<Record<number, readonly string[]>>;
          }
       >
    >;

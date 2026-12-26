@@ -444,20 +444,6 @@ export function extractScopeOf(
    return connection ? boundScopes.get(connection)?.() : undefined;
 }
 
-/**
- * What Publisher's own reads of `connection`'s tables need to know when it is
- * a package's extract-bound view of a managed connection: `catalog`, the
- * storage destination's name for the catalog, which the view's table paths
- * carry. Undefined for any other connection.
- */
-export function extractBoundView(
-   connection: object,
-): { catalog?: string } | undefined {
-   if (!isExtractBound(connection)) return undefined;
-   const catalog = extractScopeOf(connection)?.catalog;
-   return catalog === undefined ? {} : { catalog };
-}
-
 /** Whether `connection` is a package's extract-bound view of a managed connection. */
 export function isExtractBound(connection: object): boolean {
    return identities.has(connection);

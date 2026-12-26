@@ -17,7 +17,6 @@ const THROUGH_THE_DRIVER = [
    "duckdb/ConnectionRepository.ts",
    "duckdb/DuckDBRepository.ts",
    "duckdb/EnvironmentRepository.ts",
-   "duckdb/InputObservationRepository.ts",
    "duckdb/MaterializationRepository.ts",
    "duckdb/PackageRepository.ts",
    "duckdb/StorageDestinationRepository.ts",

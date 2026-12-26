@@ -28,9 +28,9 @@ import {
    nothingServable,
    setInputCheckModeForTests,
    statusFinding,
+   nativeChange,
    type LoadFinding,
 } from "./binding_check";
-import { nativeChange } from "./native_relation";
 import type { PackageLoadInputs, VersionContract } from "./contract";
 import { typeDeclaration } from "../materialization";
 import { withSettings } from "../../test_helpers/settings_env";

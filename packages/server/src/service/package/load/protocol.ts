@@ -345,12 +345,7 @@ export interface LoadPackageRequest {
     * read (`storedAddressPortOf`), as a run's plan folds them. Absent:
     * unversioned, whose files fold by path.
     */
-   version?: {
-      versionId: string;
-      files?: VersionFiles;
-      /** See `StoredAddressPort.keepsUntyped`. */
-      keepsUntyped?: boolean;
-   };
+   version?: { versionId: string; files?: VersionFiles };
    /**
     * Plan each `publisher` proxy as the host connection it stands for
     * (`CompiledBuildPlan.proxiedConnections`). Decided on the main thread

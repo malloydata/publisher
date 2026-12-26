@@ -21,7 +21,7 @@
 
 import type { Connection } from "@malloydata/malloy";
 import type { components } from "../../../api";
-import { isFailedRead, type UnreadReason } from "./types";
+import type { UnreadReason } from "./types";
 
 /** One table's columns as its warehouse's catalog names their types. */
 export type UpstreamTableSchema = components["schemas"]["UpstreamTableSchema"];
@@ -46,12 +46,11 @@ export type UpstreamSchemaReading =
      }
    | {
         /**
-         * Why there are no columns. The catalog's own answer: `unparseable`
-         * (the dialect gives the table no catalog to read), `not_found` (the
-         * catalog holds no such table: one not created yet, or one behind a
-         * proxy that lists it nowhere), `ambiguous` (an unqualified name the
-         * catalog holds in more than one schema). No change of a column's type
-         * would show, so a source that reads one has no address. A failed read
+         * Why there are no columns. Permanent, folded into the address as a
+         * stable value: `unparseable` (the dialect gives the table no catalog
+         * to read), `not_found` (the catalog holds no such table: a BigQuery
+         * wildcard table, a table not created yet), `ambiguous` (an unqualified
+         * name the catalog holds in more than one schema). A failed read
          * ({@link isFailedRead}: the connection, the catalog query or its
          * time bound failed, or the table was not read) is transient, so the
          * plan refuses each source that reads it until a read succeeds.
@@ -71,12 +70,6 @@ export type UpstreamSchemaReading =
          * an address.
          */
         brokerRefused?: true;
-        /**
-         * With a failed read made for a version's inputs: reading again
-         * would be refused again, by Publisher, or by the database for want
-         * of a right to its catalog. Never folded into an address.
-         */
-        refused?: true;
      };
 
 /** Every table a plan's sources read, by {@link upstreamTableKey}. */
@@ -256,23 +249,6 @@ export function upstreamTableKey(table: UpstreamTable): string {
 }
 
 /**
- * Whether the plan does not know the columns of `table`: its read failed, or
- * `readings` hold nothing of it, since a load takes what the version's contract
- * holds and reads no database for the rest. A file of the package needs no
- * reading, as an address holds the file.
- */
-export function isUnreadTable(
-   table: UpstreamTable,
-   readings: UpstreamSchemaReadings,
-   packageFiles?: ReadonlyMap<string, readonly unknown[]>,
-): boolean {
-   const key = upstreamTableKey(table);
-   const reading = readings[key];
-   if (!reading) return !packageFiles?.get(key)?.length;
-   return "unread" in reading && isFailedRead(reading.unread);
-}
-
-/**
  * The tables a build of a source reading `reads` read, with their readings,
  * as a manifest entry records them (`ManifestEntry.upstreamSchemas`).
  * Undefined when none of them has a reading.
@@ -338,17 +314,6 @@ export type UpstreamReadConnection = Pick<
    getDigest?(): string | Promise<string>;
 };
 
-/** A package's extract-bound view of a managed connection. */
-export interface ExtractBoundView {
-   /** The storage destination's name for the catalog, which the view's table paths carry; absent with no destination. */
-   catalog?: string;
-}
-
-/** The view that connection `connectionName` is; undefined when it is none. */
-export type ExtractBoundLookup = (
-   connectionName: string,
-) => Promise<ExtractBoundView | undefined>;
-
 /**
  * Reads upstream tables' catalog types on the main thread
  * (run/upstream_schema_read.ts). The package-load pool answers a worker's
@@ -377,6 +342,6 @@ export type UpstreamSchemaReader = (args: {
     * read's bound (`readUpstreamSchemas`).
     */
    deadline?: number;
-   /** A connection that is a package's extract-bound view (`readUpstreamSchemas`). */
-   extractBound?: ExtractBoundLookup;
+   /** Whether a connection is a package's extract-bound view (`readUpstreamSchemas`). */
+   extractBound?: (connectionName: string) => Promise<boolean>;
 }) => Promise<Record<string, UpstreamSchemaReading>>;

@@ -2572,7 +2572,6 @@ async function workerStoredAddressPort(
       packageName: job.packageName,
       versionId: job.version?.versionId,
       ...(job.version?.files ? { files: job.version.files } : {}),
-      keepsUntyped: job.version?.keepsUntyped,
       ...(draft.size > 0 ? { overlay: draft } : {}),
    });
    return {

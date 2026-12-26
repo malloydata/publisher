@@ -10,14 +10,9 @@ import { describe, expect, it } from "bun:test";
 import type { BuildPlan } from "../materialization/domain/types";
 import type { PlannedExtract } from "../materialization/domain/extract_generation";
 import {
-   type UpstreamSchemaReading,
-   upstreamTableKey,
-} from "../materialization/domain/upstream_schemas";
-import {
    EXTRACT_UPSTREAM_REFUSED,
    storedUpstreamsOf,
    withStoredUpstreams,
-   withUntypedReads,
 } from "./extract_stored_upstreams";
 
 type Source = NonNullable<BuildPlan["sources"]>[string];
@@ -724,100 +719,5 @@ describe("an extract that reads a stored source with another argument", () => {
       expect(out[0]?.message).toContain(
          "credible.a reads the extract credible.b, which is refused",
       );
-   });
-});
-
-describe("an extract that reads a table directly", () => {
-   const planned = (over: Partial<PlannedExtract>) =>
-      ({ target: "lake.x", ...over }) as PlannedExtract;
-   const read = (columns: string[] | "all", table = "t") => ({
-      connectionName: "wh",
-      table,
-      columns,
-      ...(columns === "all" ? { tableColumns: ["h", "id"] } : {}),
-   });
-   const refusalOver = (
-      reads: PlannedExtract["tableReads"],
-      reading: UpstreamSchemaReading,
-      table = "t",
-   ) =>
-      withUntypedReads([planned({ tableReads: reads })], {
-         [upstreamTableKey({ connectionName: "wh", table })]: reading,
-      })[0].refusal;
-   const hides = { columns: [{ name: "id", nativeType: "INTEGER" }] };
-
-   // The same for every case: it tells of no column that the login may not see.
-   const message =
-      "Something that lake.x reads has a type that no database gives, so a change of it would go unseen: no table is built for it. Read only tables whose columns the database lists in full, by their full name and through a connection to the database itself, and publish again";
-
-   it("is refused where no database gives the types of the table's columns", () => {
-      for (const unread of ["not_found", "ambiguous", "unparseable"] as const) {
-         expect(refusalOver([read(["id"])], { unread })).toEqual({
-            code: EXTRACT_UPSTREAM_REFUSED,
-            message,
-            detail:
-               'no database gives the column types of "t" on connection wh, so a change of one would go unseen. Read the table by its full name, with its schema, through a connection to the database itself, or read a table that the database lists, and publish again',
-            why: "an extract is built only from columns whose types a database gives",
-            fix: [],
-         });
-      }
-   });
-
-   it("is refused where the catalog hides a column that it reads", () => {
-      for (const columns of [["id", "h"], "all"] as const) {
-         expect(
-            refusalOver([read(columns as string[] | "all")], hides),
-         ).toMatchObject({
-            message,
-            detail:
-               'the type of column h of "t" on connection wh is not in the database\'s catalog, so a change of it would go unseen. Let the login see every column there, or read a table that the database lists, and publish again',
-         });
-      }
-   });
-
-   it("is not refused over columns with types, over none, or after a failed read", () => {
-      expect(refusalOver([read(["id"])], hides)).toBeUndefined();
-      expect(refusalOver([read([])], { unread: "not_found" })).toBeUndefined();
-      for (const unread of ["catalog_query_failed", "not_read"] as const) {
-         expect(refusalOver([read(["id"])], { unread })).toBeUndefined();
-      }
-      expect(withUntypedReads([planned({})], {})[0].refusal).toBeUndefined();
-   });
-
-   it("is refused where nobody read the table, but for a file of the package", () => {
-      const over = (columns: string[], packageFiles?: string[], table = "t") =>
-         withUntypedReads(
-            [planned({ tableReads: [read(columns, table)], packageFiles })],
-            {},
-         )[0].refusal;
-      expect(over(["id"])).toMatchObject({
-         message,
-         detail:
-            'the columns of "t" on connection wh were not read when this version was published, so a change of a type would go unseen. Publish again when the database answers',
-      });
-      expect(over(["id"], ["other.csv"])).toBeDefined();
-      expect(over(["id"], ["t"])).toBeUndefined();
-      for (const written of ["./d/t.csv", "d/x/../t.csv"]) {
-         expect(over(["id"], ["d/t.csv"], written)).toBeUndefined();
-      }
-      expect(over([])).toBeUndefined();
-   });
-
-   it("keeps a refusal that it has, and names no signature of a link", () => {
-      const refusal = { code: "extract-unnamed-column", message: "m", fix: [] };
-      expect(
-         withUntypedReads([planned({ refusal, tableReads: [read(["id"])] })], {
-            [upstreamTableKey(read([]))]: { unread: "not_found" },
-         })[0].refusal,
-      ).toBe(refusal as never);
-      const link = "https://h/f.csv?X-Amz-Signature=SEAL";
-      const found = refusalOver(
-         [read(["id"], link)],
-         { unread: "not_found" },
-         link,
-      );
-      expect(found?.message).not.toContain("h/f.csv");
-      expect(found?.detail).toContain("<storage path>");
-      expect(JSON.stringify(found)).not.toContain("SEAL");
    });
 });

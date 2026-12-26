@@ -792,14 +792,9 @@ refused alone, with reason `upstream_unread` and a `*-not-built` warning naming 
 answers live, no run builds it, and a host's instruction for it is refused, until a reload (or a
 connection change's plan refresh) reads the catalog and plans it at its address, where a table
 already built for it serves again. A table the dialect gives no catalog to read reads `unparseable`,
-one the catalog does not hold `not_found`, and an unqualified name the catalog holds in more than one
-schema `ambiguous`. A BigQuery wildcard table such as `events_*`, which no catalog lists, takes its
-types from a dry run; behind a `publisher` proxy it has none. From 0.31.0, a source that reads a column
-whose type no database gives, in a table read so or in one whose catalog leaves that column out, has no
-address, since a change of the type would go unseen: it is refused alone, with reason
-`address_unresolved` and a `*-not-built` warning naming the table or the column, and answers live. A
-file of the package needs no types, since the address holds the file. A version published on an earlier
-release keeps its addresses, and its extracts, until it is published again. A manifest entry's `upstreamSchemas` records each
+one the catalog does not hold (a BigQuery wildcard table such as `events_*`) `not_found`, and an
+unqualified name the catalog holds in more than one schema `ambiguous`: each a stable value folded into
+the address, so such a source is planned and built. A manifest entry's `upstreamSchemas` records each
 table's reading, `unread` one of the `UnreadReason` values (the same set a
 `database-table-unreadable` warning's `reason` takes): `not_found`, `ambiguous`, `unparseable`, or
 the failed read, `connection_failed`, `timed_out`, `catalog_query_failed` or `not_read`. An `.sql()`

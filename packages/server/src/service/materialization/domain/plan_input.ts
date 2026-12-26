@@ -116,12 +116,6 @@ export interface StoredAddressPort {
     */
    manifestFiles?: readonly PackageFileData[];
    /**
-    * A table over a column whose type no database gives
-    * (inputs/untyped_reads.ts) has an address all the same: a version published
-    * before 0.31.0, until it is published again (`keepsUntyped`).
-    */
-   keepsUntyped?: true;
-   /**
     * A published version whose files exceed the caps, or were published
     * before their hashes were kept: its id, folded in place of the hashes
     * by every source that reads a package file.

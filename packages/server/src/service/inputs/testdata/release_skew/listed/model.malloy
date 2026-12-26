@@ -1,4 +1,0 @@
-source: plain is db.table('plain')
-source: seen is db.table('seen')
-source: file is db.table('$DIR/file.parquet')
-source: lake is db.table('lk.main.plain')

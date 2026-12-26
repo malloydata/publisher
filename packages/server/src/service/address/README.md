@@ -38,12 +38,6 @@ naming is called from `service/extracts/extract_binding.ts`
   `STORED_IDENTITY_VERSION`, `DIGEST_IDENTITY_PREFIX`, `UnknownConnectionKeys`.
   Called by `service/package/` (`package.ts`, `stored_address_port.ts`,
   `load/package_load_pool.ts`).
-- [`connection_identity.ts`](./connection_identity.ts): `connectionIdentity`,
-  where a connection points and who logs in, as one digest; `destinationPlace`
-  and `sameDestination`, which settings make a storage destination the same
-  one. Nothing calls them yet.
-- [`input_key.ts`](./input_key.ts): `inputKey`, the key of a model's input in
-  the store. Called by `service/inputs/observations.ts`.
 - [`source_column_reads.ts`](./source_column_reads.ts): `sourceColumnReads`,
   the upstream columns one compiled source reads. The IR walk is passed in
   (`SourceReadWalker`), so this module imports nothing above it. Called by
@@ -84,10 +78,6 @@ The directory has no entry in `MODULE_PUBLIC`
   `connectionDefaults/1`) are dropped. A key the schema does not class is
   dropped and logged once. A connection with no identity of its own is
   identified by its driver's secret-free digest, prefixed `digest:`.
-- **Connection identity** (`connectionIdentity/1`): the stored identity's fields
-  and those that name the login (`principal`), as a digest. Never a secret or
-  a key's id. Where only a secret says who logs in, or the stored identity is
-  a `digest:` one, it holds in one process alone and is not stored.
 - **Annotation key class** (`AnnotationKeyClass`: `content`, `placement`,
   `non-content`): which annotation keys an address reads. Only `content` keys
   are hashed (`MaterializeContent`).
@@ -96,8 +86,8 @@ The directory has no entry in `MODULE_PUBLIC`
 - **Extract name input** (`ExtractNameInput`): the declaration, connection
   identities and package files an extract's table name hashes.
 - **Version constants**: `addressSpelling/1`, `connectionDefaults/1`,
-  `storedIdentity/1`, `connectionIdentity/1`, `publisher-stored/1`,
-  `publisher-extract/1` (private to `extract_name.ts`), and `DIALECT_EPOCHS`.
+  `storedIdentity/1`, `publisher-stored/1`, `publisher-extract/1`
+  (private to `extract_name.ts`), and `DIALECT_EPOCHS`.
 
 ## Architecture
 

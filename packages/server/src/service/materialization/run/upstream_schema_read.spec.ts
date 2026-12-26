@@ -7,7 +7,6 @@
 // never read reads what failed (`catalog_query_failed`, …), stable until a read succeeds.
 
 import { openTempDuckDB } from "../../../test_helpers/temp_storage";
-import { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { Connection } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
@@ -15,10 +14,7 @@ import * as path from "path";
 import { BadRequestError } from "../../../errors";
 import { logger } from "../../../logger";
 import { upstreamTableKey } from "../domain/upstream_schemas";
-import {
-   type DescribeUnlisted,
-   readUpstreamSchemas,
-} from "./upstream_schema_read";
+import { readUpstreamSchemas } from "./upstream_schema_read";
 
 const temp = openTempDuckDB("upstream-read-", "duckdb", {
    file: "duckdb.db",
@@ -69,7 +65,7 @@ const read = (
       refresh,
       timeoutMs: 5_000,
       ...(extractBound !== undefined
-         ? { extractBound: async () => (extractBound ? {} : undefined) }
+         ? { extractBound: async () => extractBound }
          : {}),
    });
 
@@ -143,47 +139,6 @@ describe("R-13: reading the upstream tables' column types", () => {
             )
          )[key("orders__x0123456789abcdef")];
          expect(reading).not.toHaveProperty("unread");
-      }
-   });
-
-   it("reads a table that an extract-bound view names at its storage destination's name under the managed connection's own", async () => {
-      const lake = new DuckDBConnection("lake", ":memory:");
-      await lake.runSQL("ATTACH ':memory:' AS \"my lake\"");
-      await lake.runSQL(
-         'CREATE TABLE "my lake".main.t AS SELECT 1::DECIMAL(10,2) AS amt',
-      );
-      const table = { connectionName: "my lake", table: "Store.main.t" };
-      const readAs = async (movesBack: boolean, catalog?: string) =>
-         Object.values(
-            await readUpstreamSchemas({
-               tables: [table],
-               connection: async () => lake,
-               refresh: true,
-               timeoutMs: 5_000,
-               extractBound: async () => (catalog ? { catalog } : {}),
-               movesBack,
-            }),
-         );
-      try {
-         expect(await readAs(true, "store")).toEqual([
-            {
-               columns: [{ name: "amt", nativeType: "DECIMAL(10,2)" }],
-               dialect: "duckdb",
-            },
-         ]);
-         // Another catalog's table is not this one; nor is any moved back for
-         // a version that keeps what 0.30.x read.
-         for (const read of [
-            await readAs(true, "other"),
-            await readAs(true),
-            await readAs(false, "store"),
-         ]) {
-            expect(read).toEqual([
-               expect.objectContaining({ unread: "not_found" }),
-            ]);
-         }
-      } finally {
-         await lake.close();
       }
    });
 
@@ -438,54 +393,6 @@ describe("R-13: what the catalog holds, read as a stable reading", () => {
       );
       expect(reading).toEqual({ unread: "not_found" });
       expect(calls).toBe(1);
-   });
-
-   it("takes from the caller's describe a table that no catalog lists", async () => {
-      const read = async (
-         said: Awaited<NonNullable<ReturnType<DescribeUnlisted>>>,
-      ) => {
-         const connection = {
-            dialectName: "standardsql",
-            runSQL: async () => ({ rows: [], totalRows: 0 }),
-         } as unknown as Connection;
-         const readings = await readUpstreamSchemas({
-            tables: ["w_*", "t"].map((table) => ({
-               connectionName: "w",
-               table: `p.d.${table}`,
-            })),
-            connection: async () => connection,
-            refresh: true,
-            timeoutMs: 500,
-            describeUnlisted: (_connection, table) =>
-               table.endsWith("*") ? Promise.resolve(said) : undefined,
-         });
-         return ["w_*", "t"].map(
-            (table) =>
-               readings[
-                  upstreamTableKey({
-                     connectionName: "w",
-                     table: `p.d.${table}`,
-                  })
-               ],
-         );
-      };
-      const listed = { unread: "not_found" } as const;
-      const columns = [{ name: "id", nativeType: "INT64" }];
-      expect(await read({ columns })).toEqual([
-         { columns, dialect: "standardsql" },
-         listed,
-      ]);
-      expect(await read({ unsupported: true })).toEqual([
-         { unread: "unparseable" },
-         listed,
-      ]);
-      expect(
-         await read({
-            failed: "Not found: Table p:d.w_*",
-         }),
-      ).toEqual([listed, listed]);
-      const [failed] = await read({ failed: "socket hang up" });
-      expect(failed).toMatchObject({ unread: "catalog_query_failed" });
    });
 
    it("reads an unqualified Snowflake name held in two schemas as ambiguous", async () => {

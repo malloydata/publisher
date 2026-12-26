@@ -36,10 +36,7 @@ import {
    type LiveRelation,
    type SqlRead,
 } from "../../inputs/binding_check";
-import {
-   REFUSED_STAND_IN_COLUMN,
-   sqlAsModelWrites,
-} from "../../extracts/extract_binding";
+import { REFUSED_STAND_IN_COLUMN } from "../../extracts/extract_binding";
 import { checkFileOf } from "../../inputs/check_file";
 import {
    alignDuckdbTypes,
@@ -237,15 +234,9 @@ async function readLiveInputs(
             key,
             connectionName,
             read: async (conn) => {
-               const written = await sqlAsModelWrites(
-                  selectStr,
-                  conn,
-                  connectionName,
-               );
-               if ("refused" in written) return { error: written.refused };
                const answer = await diagnosticSqlRead(conn, {
                   connection: connectionName,
-                  selectStr: written.sql,
+                  selectStr,
                } as SQLSourceRequest);
                return answer.structDef
                   ? { schema: answer.structDef }

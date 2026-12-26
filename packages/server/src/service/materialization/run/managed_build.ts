@@ -42,7 +42,7 @@ import { managedSearchPathSql } from "../../connections/types/ducklake";
 import {
    managedCatalogRefusal,
    modelTextOutOfScope,
-   renameCatalog,
+   moveTableReferences,
 } from "../../connections/managed_catalog_scope";
 import { runInternalSQL } from "../../duckdb/duckdb_lockdown";
 import { duckdbLiteral, quoteIdentifier, TablePath } from "../../core/quoting";
@@ -294,7 +294,19 @@ export async function renameDestinationCatalog(
    alias: string,
    sourceName: string,
 ): Promise<string> {
-   const moved = await renameCatalog(buildSQL, compiledAs, alias);
+   if (!compiledAs || compiledAs.toLowerCase() === alias.toLowerCase()) {
+      return buildSQL;
+   }
+   const from = compiledAs.toLowerCase();
+   const moved = await moveTableReferences(buildSQL, (parts) =>
+      parts.length === 3 && parts[0] === from
+         ? {
+              to: [alias, parts[1], parts[2]]
+                 .map((p) => quoteIdentifier(p, STORAGE_DIALECT))
+                 .join("."),
+           }
+         : { keep: true },
+   );
    if ("refused" in moved) {
       throw new BadRequestError(
          `Cannot materialize source '${sourceName}' on managed connection ` +

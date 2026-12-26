@@ -28,7 +28,7 @@ import { parseSourceID } from "../../core/source_identity";
 import type { ExtractReaderStoredSource } from "../domain/plan_input";
 import { namesExtractAddress } from "../domain/extract_generation";
 import { refusalKey } from "./refusal";
-import type { RefusedReason } from "../domain/types";
+import { isFailedRead, type RefusedReason } from "../domain/types";
 import { errorCodeOf } from "../../../error_code";
 import { stepsOutside } from "../../../path_safety";
 import type { KeyCheckCompiler } from "../domain/key_check";
@@ -229,7 +229,6 @@ import {
    withoutSourceIDs,
    sourceBuildsOf,
    upstreamSchemasOfSource,
-   askedTablesOf,
    upstreamTablesOf,
    UNTEXTABLE,
    type PlanAddresses,
@@ -239,7 +238,6 @@ import {
    columnOriginsOf,
    type UpstreamSchemaReadings,
    type UpstreamTable,
-   isUnreadTable,
    upstreamTableKey,
 } from "../domain/upstream_schemas";
 import {
@@ -2105,13 +2103,14 @@ function markNeverLive(
  */
 function withRefusedFreshness(
    refusedSources: Record<string, WireRefusedSource> | undefined,
-   plan: Pick<FinishedBuildPlan, "tables" | "addressReads" | "upstreamSchemas">,
+   tables: Readonly<Record<string, TablePlan>>,
    packageMaterialization: WirePackageMaterialization | null,
+   readings: UpstreamSchemaReadings | undefined,
    declared: Readonly<Record<string, RefusedDeclaration>>,
 ): Set<string> {
    const unknown = new Set<string>();
    for (const [id, refused] of Object.entries(refusedSources ?? {})) {
-      const table = plan.tables[id];
+      const table = tables[id];
       if (refused.freshness !== undefined) continue;
       if (!table) {
          const own = declared[id];
@@ -2134,8 +2133,8 @@ function withRefusedFreshness(
       // answered from the extract, as in 0.27.
       if (
          refused.reason === "upstream_unread" &&
-         plan.upstreamSchemas &&
-         unreadOverExtract(unreadTablesOf(id, plan, plan.upstreamSchemas))
+         readings &&
+         unreadOverExtract(unreadTablesOf(table.source, readings))
       ) {
          unknown.add(id);
          continue;
@@ -3099,7 +3098,7 @@ export function finishBuildPlan(
       rewrittenNames,
       collidingMaterialize,
       (p) => extractReaderStored(p, ctx.extractReaderStored ?? []),
-      (p) => upstreamUnread(p, ctx.storedAddress),
+      upstreamUnread,
       (p) => missingContainers(p, refusingTargets),
       (p) => spanningLocations(p, refusingTargets),
       ...(ctx.keepIncrementalUnbuildable ? [] : [incrementalUnbuildable]),
@@ -3518,9 +3517,7 @@ export async function finishPackagePlan(
          ),
    );
    const upstreamSchemas = readUpstreamSchemas
-      ? await readUpstreamSchemas(
-           planUpstreamTables(parts, storedAddressPort?.keepsUntyped),
-        )
+      ? await readUpstreamSchemas(planUpstreamTables(parts.tables))
       : undefined;
    const containers = planTargetContainers(parts.tables);
    const targetContainers =
@@ -3639,20 +3636,15 @@ function planTargetContainers(
 }
 
 /**
- * Every table the plan's sources read ({@link askedTablesOf}), distinct, in a
- * stable order: what a load reads the catalog for.
+ * Every table the plan's sources read (their `reads`), distinct, in a stable
+ * order: what a load reads the catalog for.
  */
 function planUpstreamTables(
-   { tables, addressReads }: Pick<BuildPlanParts, "tables" | "addressReads">,
-   keepsUntyped: boolean | undefined,
+   tables: Readonly<Record<string, { source: PersistSource }>>,
 ): UpstreamTable[] {
    const out = new Map<string, UpstreamTable>();
-   for (const [sourceID, { source }] of Object.entries(tables)) {
-      for (const read of askedTablesOf(
-         source,
-         addressReads[sourceID],
-         keepsUntyped,
-      )) {
+   for (const { source } of Object.values(tables)) {
+      for (const read of upstreamTablesOf(source) ?? []) {
          out.set(upstreamTableKey(read), read);
       }
    }
@@ -3697,8 +3689,9 @@ export function derivePackagePlan(
    const plannedTables = { ...compiled.refusedTables, ...compiled.tables };
    const neverLiveUnknown = withRefusedFreshness(
       projected.plan?.refusedSources,
-      { ...compiled, tables: plannedTables },
+      plannedTables,
       materializationConfig,
+      compiled.upstreamSchemas,
       compiled.refusedDeclarations ?? {},
    );
    refusedRollupsFollowBases(
@@ -4046,18 +4039,17 @@ export function notBuiltOfMechanism(
    return { route, code: notBuilt };
 }
 
-/** The tables asked for `sourceID`'s build whose columns are not known ({@link isUnreadTable}). */
+/** The tables `source`'s build reads that have a failed reading ({@link isFailedRead}). */
 function unreadTablesOf(
-   sourceID: string,
-   { tables, addressReads }: Pick<FinishedBuildPlan, "tables" | "addressReads">,
+   source: TablePlan["source"],
    readings: UpstreamSchemaReadings,
-   storedAddress?: StoredAddressInputs,
 ) {
-   return askedTablesOf(
-      tables[sourceID].source,
-      addressReads?.[sourceID],
-      storedAddress?.port.keepsUntyped,
-   ).filter((t) => isUnreadTable(t, readings, storedAddress?.packageFiles));
+   return (upstreamTablesOf(source) ?? []).filter((t) => {
+      const reading = readings[upstreamTableKey(t)];
+      return reading !== undefined && "unread" in reading
+         ? isFailedRead(reading.unread)
+         : false;
+   });
 }
 
 /** Whether an unread table is an extract's address, which no build writes. */
@@ -4072,9 +4064,8 @@ const ANSWERED_FROM_EXTRACT =
 
 /**
  * The compiled plan less every source a table of whose `reads` has no
- * reading ({@link isUnreadTable}: its catalog read failed, after the reader's
- * retries, and this process holds no earlier reading of it, or none was made
- * and it is not one of the package's files), each
+ * reading (an `unread` failed read, {@link isFailedRead}: its catalog read failed, after the
+ * reader's retries, and this process holds no earlier reading of it), each
  * refused alone as `upstream_unread` under its mechanism's `*-not-built`
  * warning naming the table. Its content address would fold an unknown
  * schema, which a later successful read moves, so it is neither built nor
@@ -4088,20 +4079,14 @@ const ANSWERED_FROM_EXTRACT =
  */
 function upstreamUnread(
    compiled: Omit<FinishedBuildPlan, "connections">,
-   storedAddress?: StoredAddressInputs,
 ): Refusals {
    const readings = compiled.upstreamSchemas;
    if (!readings) return NO_REFUSALS;
    const findings: PackageAnnotationFinding[] = [];
    const dropped = new Set<string>();
    const omitted = new Map<string, string>();
-   for (const sourceID of Object.keys(compiled.tables)) {
-      const unread = unreadTablesOf(
-         sourceID,
-         compiled,
-         readings,
-         storedAddress,
-      );
+   for (const [sourceID, { source }] of Object.entries(compiled.tables)) {
+      const unread = unreadTablesOf(source, readings);
       if (unread.length === 0) continue;
       dropped.add(sourceID);
       // Every read this server's session broker turned away: the check did

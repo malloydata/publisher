@@ -131,7 +131,7 @@ import {
 import {
    catalogConnection,
    connectionAsConfigured,
-   extractBoundView,
+   isExtractBound,
    connectionTypeOf,
    managedSchemasOf,
    remoteConnectionTypeOf,
@@ -2180,11 +2180,10 @@ export class PackageLoadPool {
                   name,
                ) as unknown as Promise<Connection>,
             );
-         // An extract's address is skipped, and a table named at the storage
-         // destination's name moved back, only on a package's extract-bound
-         // view, whose readers compile to them.
+         // An extract's address is skipped only on a package's extract-bound
+         // view, whose readers compile to it.
          const extractBound = async (name: string) =>
-            extractBoundView(
+            isExtractBound(
                (await ctx.connections.lookupConnection(name)) as object,
             );
          // A plan's ask for a table a capture read unrecorded: the reading

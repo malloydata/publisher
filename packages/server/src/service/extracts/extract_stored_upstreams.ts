@@ -37,21 +37,14 @@
  * Pure.
  */
 
-import { posix } from "path";
 import type {
    PlannedExtract,
    StoredUpstreamPlan,
 } from "../materialization/domain/extract_generation";
 import type { BuildPlan } from "../materialization/domain/types";
-import { untypedRead, untypedText } from "../inputs/untyped_reads";
-import {
-   isUnreadTable,
-   upstreamTableKey,
-   type UpstreamSchemaReadings,
-} from "../materialization/domain/upstream_schemas";
 import { queryNameOfBuildName } from "../materialization/domain/table_name";
 
-/** The code of an extract that reads a stored table the build plan refused, or a column no database types. */
+/** The code an extract is refused with when the build plan refused a stored table it reads. */
 export const EXTRACT_UPSTREAM_REFUSED = "extract-upstream-refused";
 
 type PlanSource = NonNullable<BuildPlan["sources"]>[string];
@@ -67,63 +60,6 @@ interface PlanNames {
       Record<string, { sourceName: string; viewName: string }>
    >;
    refusedRollups?: Readonly<Record<string, { baseSourceName: string }>>;
-}
-
-/**
- * Whether `planned` reads columns of a table that `readings` say nothing of.
- * A read that failed is no such case: the next load reads again, and an outage
- * takes no built copy away.
- */
-function isNeverRead(
-   planned: PlannedExtract,
-   read: NonNullable<PlannedExtract["tableReads"]>[number],
-   readings: UpstreamSchemaReadings,
-): boolean {
-   const files = (planned.packageFiles ?? []).map(
-      (path) => [upstreamTableKey({ ...read, table: path }), [path]] as const,
-   );
-   if (read.columns.length === 0 || readings[upstreamTableKey(read)]) {
-      return false;
-   }
-   // `packageFiles` has a file by its path from the package's folder.
-   const table = posix.normalize(read.table.replace(/\\/g, "/"));
-   return isUnreadTable({ ...read, table }, readings, new Map(files));
-}
-
-/**
- * `planned` with each extract refused alone that reads a column of a table
- * whose type no database gives, by the tables' `readings`: nothing would show
- * that the type changed. One already refused keeps its refusal.
- */
-export function withUntypedReads(
-   planned: readonly PlannedExtract[],
-   readings: UpstreamSchemaReadings,
-): PlannedExtract[] {
-   return planned.map((p) => {
-      if (p.refusal) return p;
-      for (const read of p.tableReads ?? []) {
-         const found = isNeverRead(p, read, readings)
-            ? { neverRead: true as const }
-            : untypedRead(
-                 read.columns,
-                 readings[upstreamTableKey(read)],
-                 read.tableColumns,
-              );
-         if (!found) continue;
-         const { message, detail } = untypedText(p.target, read, found);
-         return {
-            ...p,
-            refusal: {
-               code: EXTRACT_UPSTREAM_REFUSED,
-               message,
-               detail,
-               why: "an extract is built only from columns whose types a database gives",
-               fix: [],
-            },
-         };
-      }
-      return p;
-   });
 }
 
 /** The origins a stored table an extract may read is planned under. */

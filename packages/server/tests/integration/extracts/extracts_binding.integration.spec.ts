@@ -138,35 +138,6 @@ source: kept_x is kept extend {
 `;
 
 /**
- * What a package that extracts into a managed database stores of that
- * database's own tables: a source, and an incremental one, and a
- * `.sql()` source over one, which is never stored. Its extract is built over a stored source of another database: one
- * over a managed database's own table fails the load.
- */
-const MOVED = `##! experimental.persistence
-#(materialize)
-source: mv_kept is credible.table('mv_customers') extend { primary_key: id }
-
-#(materialize)
-source: mv_orders is pg.table('public.orders') extend { measure: orders is count() }
-
-#(extract) into="credible.mv_copy" freshness.window="1h"
-query: mv_copy_extract is mv_orders -> { select: id, name }
-source: mv_copy is credible.table('mv_copy') extend { measure: n is count() }
-
-#(materialize) refresh="incremental" watermark="id"
-source: mv_events is credible.table('mv_events') -> { select: id, amount }
-
-source: mv_sql is credible.sql("SELECT id FROM credible.main.mv_events")
-`;
-
-/** The managed database's own tables that {@link MOVED} reads. */
-const MOVED_TABLES = [
-   "CREATE OR REPLACE TABLE credible.main.mv_customers AS SELECT * FROM (VALUES (1, 'Acme Corp'), (2, 'Globex Inc')) t(id, customer_name)",
-   "CREATE OR REPLACE TABLE credible.main.mv_events AS SELECT 1::BIGINT AS id, 1::INTEGER AS amount",
-];
-
-/**
  * Readers built on the targets themselves: on a named query target, on a
  * named query that calls a view target, and the primary form, a
  * query-shaped source target whose extension adds measures, a view and a
@@ -509,7 +480,6 @@ describe.skipIf(!url)("extracts, bound at load", () => {
       packages: string[],
       env: Record<string, string> = {},
       destination?: string,
-      serverRoot?: string,
    ): Promise<SpawnedServer> {
       await server?.stop();
       // The cases read hidden entities over REST, which the server refuses
@@ -520,7 +490,6 @@ describe.skipIf(!url)("extracts, bound at load", () => {
             PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES: "true",
             ...env,
          },
-         ...(serverRoot ? { serverRoot } : {}),
       });
       await server.waitUntilServing(150_000);
       return server;
@@ -769,7 +738,6 @@ describe.skipIf(!url)("extracts, bound at load", () => {
          // The same served copy, on a server whose storage destination is
          // named apart from the managed connection.
          served_apart: { "served.malloy": SERVED },
-         moved: { "moved.malloy": MOVED },
          // Stored sources in a file that reads an extract's readers: one
          // joining a reader in an extension, one stored over a reader.
          stored: {
@@ -2727,166 +2695,6 @@ source: probe is credible.table('customers') extend {
          expect(rows(joined).map((r) => r.name)).toContain("Acme");
       });
    });
-
-   describe.each(["credible", "store"])(
-      "a managed database's own tables, with the storage destination named %s",
-      (destination) => {
-         const pkgUrl = () =>
-            `${server!.baseUrl}/api/v0/environments/${ENV}/packages/moved`;
-
-         /** One run of the package, which fails nothing; the incremental table's ledger entry. */
-         async function build() {
-            const started = (await (
-               await fetch(`${pkgUrl()}/materializations`, {
-                  method: "POST",
-                  headers: { "content-type": "application/json" },
-                  body: "{}",
-               })
-            ).json()) as { id: string };
-            let done!: {
-               status: string;
-               manifest?: {
-                  failures?: unknown;
-                  entries: Record<
-                     string,
-                     { sourceName?: string; ledger?: unknown }
-                  >;
-               };
-            };
-            await pollUntil(async () => {
-               done = (await (
-                  await fetch(`${pkgUrl()}/materializations/${started.id}`)
-               ).json()) as typeof done;
-               return ["MANIFEST_FILE_READY", "FAILED"].includes(done.status);
-            }, 120_000);
-            expect([done.status, done.manifest?.failures ?? {}]).toEqual([
-               "MANIFEST_FILE_READY",
-               {},
-            ]);
-            return Object.values(done.manifest!.entries).find(
-               (e) => e.sourceName === "mv_events",
-            )?.ledger;
-         }
-         /** Each source answers from storage, never live; the count of each. */
-         async function counts() {
-            const found: Record<string, unknown> = {};
-            for (const source of ["mv_kept", "mv_events", "mv_copy"]) {
-               const answer = await run(
-                  "moved",
-                  "moved.malloy",
-                  `run: ${source} -> { aggregate: c is count() }`,
-               );
-               const { servedBy } = answer.body.path as {
-                  servedBy: { kind: string };
-               };
-               expect([source, servedBy.kind]).toEqual([
-                  source,
-                  source === "mv_copy" ? "extract" : "materialized",
-               ]);
-               found[source] = rows(answer)[0].c;
-            }
-            return found;
-         }
-
-         /** The version's inputs that are the managed database's own tables, checked now: each one's verdict. */
-         async function checked() {
-            const res = await fetch(`${pkgUrl()}/versions/1.0.0/checks`, {
-               method: "POST",
-               headers: { "content-type": "application/json" },
-               body: JSON.stringify({ mode: "refused" }),
-            });
-            const body = (await res.json()) as {
-               inputs: {
-                  handle: string;
-                  verdict?: string;
-                  findings: { code?: string }[];
-               }[];
-            };
-            expect(res.status).toBe(200);
-            // Each check read every input to its end, the `.sql()` one too.
-            expect(body.inputs.map((i) => i.handle)).toContainEqual(
-               expect.stringMatching(/^sql:/),
-            );
-            expect(
-               body.inputs.flatMap((i) => i.findings.map((f) => f.code)),
-            ).not.toContain("load-check-incomplete");
-            return Object.fromEntries(
-               body.inputs
-                  .filter((i) => i.handle.includes(".main.mv_"))
-                  .map((i) => [i.handle.split(".").at(-1), i.verdict]),
-            );
-         }
-
-         it("keeps a published version's tables bound by every check that finds them, and refuses one that is gone", async () => {
-            await asHost(MOVED_TABLES);
-            const root = tempDir("extracts-moved-");
-            cleanups.push(root.cleanup);
-            const boot = () => start(["moved"], {}, destination, root.dir);
-            await boot();
-            const bound = { mv_customers: "bound", mv_events: "bound" };
-            const all = { mv_kept: 2, mv_events: 1, mv_copy: 3 };
-            await build();
-            expect(await counts()).toEqual(all);
-            expect(await checked()).toEqual(bound);
-            expect(await counts()).toEqual(all);
-            expect(await reload("moved")).toBe(200);
-            expect(await checked()).toEqual(bound);
-            // The check before a build, and the one of a load after a restart.
-            await build();
-            expect(await counts()).toEqual(all);
-            await boot();
-            expect(await checked()).toEqual(bound);
-            expect(await counts()).toEqual(all);
-            await build();
-            await asHost(["DROP TABLE credible.main.mv_customers"]);
-            expect(await checked()).toEqual({
-               ...bound,
-               mv_customers: "refused",
-            });
-         });
-
-         it("stores a source, an extract and an incremental source, whose refresh sees a column retyped", async () => {
-            await asHost(MOVED_TABLES);
-            await start(["moved"], { PUBLISHER_WATCH: ENV }, destination);
-            // The full build of the incremental source, then a delta.
-            expect(await build()).toMatchObject({
-               seededGeneration: 1,
-               builtGeneration: 1,
-            });
-            expect(await counts()).toEqual({
-               mv_kept: 2,
-               mv_events: 1,
-               mv_copy: 3,
-            });
-            await asHost(["INSERT INTO credible.main.mv_events VALUES (2, 2)"]);
-            expect(await build()).toMatchObject({
-               seededGeneration: 1,
-               builtGeneration: 2,
-            });
-            expect(await counts()).toMatchObject({ mv_events: 2 });
-            // A retyped column: built in full again.
-            await asHost([
-               "ALTER TABLE credible.main.mv_events ALTER amount TYPE BIGINT",
-            ]);
-            expect(await build()).toMatchObject({
-               seededGeneration: 3,
-               builtGeneration: 3,
-               upstreamTypes: [
-                  [
-                     "credible",
-                     "table",
-                     `${destination}.main.mv_events`,
-                     [
-                        ["amount", "BIGINT"],
-                        ["id", "BIGINT"],
-                     ],
-                  ],
-               ],
-            });
-            expect(await counts()).toMatchObject({ mv_events: 2 });
-         });
-      },
-   );
 
    it("check mode passes a package whose extract is unbuilt, and reports only its real errors", async () => {
       const broken = tempDir("extracts-broken-");
