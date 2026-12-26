@@ -338,6 +338,17 @@ export type UpstreamReadConnection = Pick<
    getDigest?(): string | Promise<string>;
 };
 
+/** A package's extract-bound view of a managed connection. */
+export interface ExtractBoundView {
+   /** The storage destination's name for the catalog, which the view's table paths carry; absent with no destination. */
+   catalog?: string;
+}
+
+/** The view that connection `connectionName` is; undefined when it is none. */
+export type ExtractBoundLookup = (
+   connectionName: string,
+) => Promise<ExtractBoundView | undefined>;
+
 /**
  * Reads upstream tables' catalog types on the main thread
  * (run/upstream_schema_read.ts). The package-load pool answers a worker's
@@ -366,6 +377,6 @@ export type UpstreamSchemaReader = (args: {
     * read's bound (`readUpstreamSchemas`).
     */
    deadline?: number;
-   /** Whether a connection is a package's extract-bound view (`readUpstreamSchemas`). */
-   extractBound?: (connectionName: string) => Promise<boolean>;
+   /** A connection that is a package's extract-bound view (`readUpstreamSchemas`). */
+   extractBound?: ExtractBoundLookup;
 }) => Promise<Record<string, UpstreamSchemaReading>>;

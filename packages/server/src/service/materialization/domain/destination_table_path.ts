@@ -13,6 +13,9 @@
  * is undefined, and the caller does not move it.
  */
 
+import { quoteIdentifier } from "../../core/quoting";
+import { STORAGE_DIALECT } from "./dialect";
+
 /** A plain SQL identifier, as a managed connection's scope check admits one. */
 const PLAIN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -41,6 +44,27 @@ export function destinationTablePath(
    move: DestinationMove,
 ): string | undefined {
    return destinationTableParts(path.split("."), move)?.join(".");
+}
+
+/**
+ * {@link destinationTablePath} undone: `path` at catalog `destination`, as the
+ * managed connection `connection`, which attaches that catalog under its own
+ * name, reads it. Any other path is as given.
+ */
+export function managedTablePath(
+   path: string,
+   {
+      connection,
+      destination,
+   }: Pick<DestinationMove, "connection" | "destination">,
+): string {
+   const [catalog, ...rest] = path.split(".");
+   return rest.length === 2 &&
+      rest.every((p) => PLAIN.test(p)) &&
+      catalog.toLowerCase() === destination.toLowerCase() &&
+      catalog.toLowerCase() !== connection.toLowerCase()
+      ? [quoteIdentifier(connection, STORAGE_DIALECT), ...rest].join(".")
+      : path;
 }
 
 /**

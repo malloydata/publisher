@@ -13,5 +13,6 @@ From the next publish on 0.31.0, such a source gets no stored table (`address_un
 - **To keep a stored table or an extract,** read a table whose column types its database's catalog lists: through a connection to that database itself, by its full name with the schema, with a login that may see the columns.
 - **A version published on 0.30.x** keeps its stored tables and extracts, and with them the problem above, until it is published again. A package under development, which is never published, follows the rule from its next load.
 - **A BigQuery wildcard on a direct connection** keeps a stored table, under a new address from the next publish on. Plan one full build for each; until then its queries are answered live.
+- **A package with an `#(extract)` into a managed database** that also stores something (`#(materialize)` or `#(rollup)`) that reads one of that database's own tables, on a server whose storage destination has another name than the managed connection, gets a new address for that stored table from the next publish on: its old one held no column types. Plan one full build for each; until then its queries are answered live.
 
 See [docs/materialization.md](docs/materialization.md) and [docs/extracts.md](docs/extracts.md).

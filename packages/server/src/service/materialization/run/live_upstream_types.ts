@@ -37,6 +37,7 @@ import { inMetadataLane } from "../../sessions/scope";
 import type { PlannedReads } from "../domain/compiled_build_plan";
 import { isFailedRead } from "../domain/types";
 import {
+   type ExtractBoundLookup,
    sqlOutputColumns,
    type UpstreamReadConnection,
    type UpstreamSchemaReading,
@@ -66,8 +67,9 @@ type LiveConnection = UpstreamReadConnection & Partial<SqlSchemaReader>;
 export async function readLiveUpstreamTypes(args: {
    planned: PlannedReads;
    connection: (connectionName: string) => Promise<LiveConnection>;
-   extractBound?: (connectionName: string) => Promise<boolean>;
+   extractBound?: ExtractBoundLookup;
    describeUnlisted?: DescribeUnlisted;
+   movesBack?: boolean;
    packageName?: string;
 }): Promise<UpstreamTypes> {
    const { planned, connection } = args;
@@ -89,6 +91,7 @@ export async function readLiveUpstreamTypes(args: {
       ...(args.describeUnlisted
          ? { describeUnlisted: args.describeUnlisted }
          : {}),
+      ...(args.movesBack ? { movesBack: true } : {}),
       ...(args.packageName ? { packageName: args.packageName } : {}),
    });
    for (const table of tables) {

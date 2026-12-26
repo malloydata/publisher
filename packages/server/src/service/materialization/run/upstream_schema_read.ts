@@ -41,9 +41,12 @@ import {
    isTransientDatabaseError,
    isTransientDatabaseMessage,
 } from "../../../transient_database_errors";
+import { managedTablePath } from "../domain/destination_table_path";
 import { namesExtractAddress } from "../domain/extract_generation";
 import { isFailedRead } from "../domain/types";
 import {
+   type ExtractBoundLookup,
+   type ExtractBoundView,
    type UpstreamSchemaReading,
    type UpstreamTable,
    upstreamTableKey,
@@ -131,15 +134,15 @@ async function openConnections(args: {
    return { connections, connectionFailures, digests };
 }
 
-/** The connections `args.tables` read on that are a package's extract-bound view. */
+/** Each connection `args.tables` read on that is a package's extract-bound view. */
 async function extractBoundConnections(args: {
    tables: readonly UpstreamTable[];
-   extractBound?: (connectionName: string) => Promise<boolean>;
-}): Promise<Set<string>> {
-   const bound = new Set<string>();
+   extractBound?: ExtractBoundLookup;
+}): Promise<Map<string, ExtractBoundView>> {
+   const bound = new Map<string, ExtractBoundView>();
    if (!args.extractBound) return bound;
    for (const name of new Set(args.tables.map((t) => t.connectionName))) {
-      const isBound = await args.extractBound(name).catch((err: unknown) => {
+      const view = await args.extractBound(name).catch((err: unknown) => {
          // Masked as every other log line's text is.
          const masked = redactSecrets(
             err instanceof Error ? err.message : String(err),
@@ -149,9 +152,9 @@ async function extractBoundConnections(args: {
             "Could not read whether a connection is extract-bound; read as not bound",
             { connectionName: name, code: errorCodeOf(err), message: masked },
          );
-         return false;
+         return undefined;
       });
-      if (isBound) bound.add(name);
+      if (view) bound.set(name, view);
    }
    return bound;
 }
@@ -224,11 +227,17 @@ interface UpstreamSchemaReadArgs {
    /** The package whose tables these are, named on what the read logs. */
    packageName?: string;
    /**
-    * Whether connection `connectionName` is a package's extract-bound view of
-    * a managed connection, whose extracts' readers compile to an address no
-    * build writes. Absent: none is.
+    * Connection `connectionName`, where it is a package's extract-bound view
+    * of a managed connection, whose extracts' readers compile to an address
+    * no build writes. Absent: none is.
     */
-   extractBound?: (connectionName: string) => Promise<boolean>;
+   extractBound?: ExtractBoundLookup;
+   /**
+    * Whether a table that such a view names at its storage destination's name
+    * is read under the name `connection` has for it. Default false, as 0.30.x
+    * read it, so it was never found.
+    */
+   movesBack?: boolean;
 }
 
 /**
@@ -245,18 +254,26 @@ export async function readUpstreamSchemas(
       await openConnections(args);
    const extractBound = await extractBoundConnections(args);
    const toRead: { key: string; table: UpstreamTable; cached: string }[] = [];
-   for (const table of args.tables) {
-      const key = upstreamTableKey(table);
+   for (const asked of args.tables) {
+      const key = upstreamTableKey(asked);
+      const view = extractBound.get(asked.connectionName);
+      const table =
+         args.movesBack && view?.catalog !== undefined
+            ? {
+                 ...asked,
+                 table: managedTablePath(asked.table, {
+                    connection: asked.connectionName,
+                    destination: view.catalog,
+                 }),
+              }
+            : asked;
       // An extract's address on an extract-bound connection is never read:
       // no build writes it (a reader reads the extract's bound generation),
       // so whatever the catalog says of it, it has no columns to fold, and a
       // source over it is refused (`upstream_unread`) and answered from the
       // extract it reads. On any other connection a table so named is an
       // ordinary table, and is read.
-      if (
-         extractBound.has(table.connectionName) &&
-         namesExtractAddress(table.table)
-      ) {
+      if (view && namesExtractAddress(asked.table)) {
          out[key] = {
             unread: "not_read",
             detail: "an extract's address, which no build writes",

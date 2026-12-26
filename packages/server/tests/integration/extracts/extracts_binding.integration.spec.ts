@@ -138,6 +138,26 @@ source: kept_x is kept extend {
 `;
 
 /**
+ * What a package that extracts into a managed database stores of that
+ * database's own tables: a source, and an incremental one. Its extract is built over a stored source of another database: one
+ * over a managed database's own table fails the load.
+ */
+const MOVED = `##! experimental.persistence
+#(materialize)
+source: mv_kept is credible.table('mv_customers') extend { primary_key: id }
+
+#(materialize)
+source: mv_orders is pg.table('public.orders') extend { measure: orders is count() }
+
+#(extract) into="credible.mv_copy" freshness.window="1h"
+query: mv_copy_extract is mv_orders -> { select: id, name }
+source: mv_copy is credible.table('mv_copy') extend { measure: n is count() }
+
+#(materialize) refresh="incremental" watermark="id"
+source: mv_events is credible.table('mv_events') -> { select: id, amount }
+`;
+
+/**
  * Readers built on the targets themselves: on a named query target, on a
  * named query that calls a view target, and the primary form, a
  * query-shaped source target whose extension adds measures, a view and a
@@ -738,6 +758,7 @@ describe.skipIf(!url)("extracts, bound at load", () => {
          // The same served copy, on a server whose storage destination is
          // named apart from the managed connection.
          served_apart: { "served.malloy": SERVED },
+         moved: { "moved.malloy": MOVED },
          // Stored sources in a file that reads an extract's readers: one
          // joining a reader in an extension, one stored over a reader.
          stored: {
@@ -2695,6 +2716,112 @@ source: probe is credible.table('customers') extend {
          expect(rows(joined).map((r) => r.name)).toContain("Acme");
       });
    });
+
+   describe.each(["credible", "store"])(
+      "a managed database's own tables, with the storage destination named %s",
+      (destination) => {
+         const pkgUrl = () =>
+            `${server!.baseUrl}/api/v0/environments/${ENV}/packages/moved`;
+
+         /** One run of the package, which fails nothing; the incremental table's ledger entry. */
+         async function build() {
+            const started = (await (
+               await fetch(`${pkgUrl()}/materializations`, {
+                  method: "POST",
+                  headers: { "content-type": "application/json" },
+                  body: "{}",
+               })
+            ).json()) as { id: string };
+            let done!: {
+               status: string;
+               manifest?: {
+                  failures?: unknown;
+                  entries: Record<
+                     string,
+                     { sourceName?: string; ledger?: unknown }
+                  >;
+               };
+            };
+            await pollUntil(async () => {
+               done = (await (
+                  await fetch(`${pkgUrl()}/materializations/${started.id}`)
+               ).json()) as typeof done;
+               return ["MANIFEST_FILE_READY", "FAILED"].includes(done.status);
+            }, 120_000);
+            expect([done.status, done.manifest?.failures ?? {}]).toEqual([
+               "MANIFEST_FILE_READY",
+               {},
+            ]);
+            return Object.values(done.manifest!.entries).find(
+               (e) => e.sourceName === "mv_events",
+            )?.ledger;
+         }
+         /** Each source answers from storage, never live; the count of each. */
+         async function counts() {
+            const found: Record<string, unknown> = {};
+            for (const source of ["mv_kept", "mv_events", "mv_copy"]) {
+               const answer = await run(
+                  "moved",
+                  "moved.malloy",
+                  `run: ${source} -> { aggregate: c is count() }`,
+               );
+               const { servedBy } = answer.body.path as {
+                  servedBy: { kind: string };
+               };
+               expect([source, servedBy.kind]).toEqual([
+                  source,
+                  source === "mv_copy" ? "extract" : "materialized",
+               ]);
+               found[source] = rows(answer)[0].c;
+            }
+            return found;
+         }
+
+         it("stores a source, an extract and an incremental source, whose refresh sees a column retyped", async () => {
+            await asHost([
+               "CREATE OR REPLACE TABLE credible.main.mv_customers AS SELECT * FROM (VALUES (1, 'Acme Corp'), (2, 'Globex Inc')) t(id, customer_name)",
+               "CREATE OR REPLACE TABLE credible.main.mv_events AS SELECT 1::BIGINT AS id, 1::INTEGER AS amount",
+            ]);
+            await start(["moved"], { PUBLISHER_WATCH: ENV }, destination);
+            // The full build of the incremental source, then a delta.
+            expect(await build()).toMatchObject({
+               seededGeneration: 1,
+               builtGeneration: 1,
+            });
+            expect(await counts()).toEqual({
+               mv_kept: 2,
+               mv_events: 1,
+               mv_copy: 3,
+            });
+            await asHost(["INSERT INTO credible.main.mv_events VALUES (2, 2)"]);
+            expect(await build()).toMatchObject({
+               seededGeneration: 1,
+               builtGeneration: 2,
+            });
+            expect(await counts()).toMatchObject({ mv_events: 2 });
+            // A retyped column: built in full again.
+            await asHost([
+               "ALTER TABLE credible.main.mv_events ALTER amount TYPE BIGINT",
+            ]);
+            expect(await build()).toMatchObject({
+               seededGeneration: 3,
+               builtGeneration: 3,
+               upstreamTypes: [
+                  [
+                     "credible",
+                     "table",
+                     `${destination}.main.mv_events`,
+                     [
+                        ["amount", "BIGINT"],
+                        ["id", "BIGINT"],
+                     ],
+                  ],
+               ],
+            });
+            expect(await counts()).toMatchObject({ mv_events: 2 });
+         });
+      },
+   );
 
    it("check mode passes a package whose extract is unbuilt, and reports only its real errors", async () => {
       const broken = tempDir("extracts-broken-");

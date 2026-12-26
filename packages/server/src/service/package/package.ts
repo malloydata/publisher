@@ -134,7 +134,7 @@ import {
    catalogConnection,
    connectionAsConfigured,
    inheritConnectionConfigs,
-   isExtractBound,
+   extractBoundView,
    managedSchemas,
    managedSchemasOf,
    publisherSchemasOf,
@@ -844,14 +844,17 @@ function checkedInputsOf(
 }
 
 /**
- * How the read of upstream types describes a BigQuery wildcard table, which no
- * catalog lists: as an extract does. Not for a package that keeps what 0.30.x
- * read of it ({@link keepsUntyped}).
+ * How the read of upstream types reads two kinds of table that 0.30.x found no
+ * types of: a BigQuery wildcard table, which no catalog lists, is described as
+ * an extract describes it, and a table that an extract-bound view names at its
+ * storage destination's name is read under the managed connection's own. Not
+ * for a package that keeps what 0.30.x read ({@link keepsUntyped}).
  */
-const describing = (keeps: boolean) =>
+const readingTypes = (keeps: boolean) =>
    keeps
       ? {}
       : {
+           movesBack: true,
            describeUnlisted: (
               connection: Connection,
               table: string,
@@ -869,7 +872,7 @@ const describing = (keeps: boolean) =>
 const upstreamSchemaReader =
    (keeps: boolean): typeof readUpstreamSchemas =>
    (args) =>
-      readUpstreamSchemas({ ...args, ...describing(keeps) });
+      readUpstreamSchemas({ ...args, ...readingTypes(keeps) });
 
 /**
  * Whether a load checks its version's inputs before it answers: one held to a
@@ -5952,7 +5955,7 @@ export class Package implements LoadGatedPackage {
       const connection = (name: string) =>
          catalogConnection(this.getMalloyConnection(name));
       const extractBound = async (name: string) =>
-         isExtractBound(await this.getMalloyConnection(name));
+         extractBoundView(await this.getMalloyConnection(name));
       if (use === "load") {
          // What the version's contract holds is never read again.
          return readingsThroughContract(
@@ -6004,7 +6007,7 @@ export class Package implements LoadGatedPackage {
          keepLastOnFailure: false,
          recordReading: false,
          extractBound: async (name) =>
-            isExtractBound(await this.getMalloyConnection(name)),
+            extractBoundView(await this.getMalloyConnection(name)),
          packageName: this.packageName,
       });
    }
@@ -6012,12 +6015,12 @@ export class Package implements LoadGatedPackage {
    /** See {@link MaterializationPackage.readLiveUpstreamTypes}. */
    public readLiveUpstreamTypes(planned: PlannedReads): Promise<UpstreamTypes> {
       return readLiveUpstreamTypes({
-         ...describing(this.keepsUntyped),
+         ...readingTypes(this.keepsUntyped),
          planned,
          connection: (name) =>
             catalogConnection(this.getMalloyConnection(name)),
          extractBound: async (name) =>
-            isExtractBound(await this.getMalloyConnection(name)),
+            extractBoundView(await this.getMalloyConnection(name)),
          packageName: this.packageName,
       });
    }
