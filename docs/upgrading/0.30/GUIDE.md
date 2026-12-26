@@ -408,8 +408,8 @@ Then read the rows above that apply to you, and check:
 
 ## 5. Known problems
 
-These problems are in earlier releases too. We have not checked earlier releases for the fourth, the ninth and the
-tenth, and checked the seventh and the eighth only by reading the code.
+These problems are in earlier releases too. We have not checked earlier releases for the fourth, the ninth, the
+tenth and the eleventh, and checked the seventh, the eighth and the twelfth only by reading the code.
 
 - **A power loss can cut short the files of packages created with an environment.** If the machine loses power
   within seconds of `POST /environments`, or of a reload of such a package from its location, a CSV can come
@@ -475,3 +475,13 @@ tenth, and checked the seventh and the eighth only by reading the code.
   for an incremental one. To keep comparing numbers, cast the columns in the SQL text of a `.sql()` source, such as
   `CAST(qty AS integer) AS qty`. We ran this on Postgres with its catalog lookup made to find nothing, not on
   BigQuery. ([#3267](https://github.com/malloydata/publisher/issues/3267))
+- **A stored source that also uses SQL text can keep its old table after a column's type changes.** This happens
+  when it joins a table to a `.sql()` source, or holds a SQL expression such as `sql_number()`, and no other stored
+  source in the package reads that table without either. Nothing is reported, and a new version with the same text
+  answers from the old table. Publish the package again, then run `malloy-pub materialize --force-refresh` once.
+  ([#3275](https://github.com/malloydata/publisher/issues/3275))
+- **An `#(extract)` can look newer than its data.** This happens when a standalone run of named sources builds an
+  extract over a stored table and does not build that table again. The extract's `dataAsOf` is then the time of the
+  run, not the age of the table, and its freshness limit is measured from that time. The rows are those of the stored
+  table. Run the whole package instead of naming the extract alone.
+  ([#3276](https://github.com/malloydata/publisher/issues/3276))
