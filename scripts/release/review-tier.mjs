@@ -49,9 +49,15 @@
 // pinned sha, and refuses a marker that claims a lower tier, lists other
 // checks, or records a check that did not pass. A low-tier PR merges on that
 // block alone, with no agent review.
+//
+// A spec file that ran no test (every one skipped, or none in the file) is
+// `spec:<path>=skipped`, never `pass`. It does not hold the merge: a spec that
+// needs a warehouse's credentials skips on every reviewer's machine, so holding
+// would leave such a PR no way in. Both scripts name the file instead.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -395,9 +401,17 @@ export function missingBuild(exists = existsSync) {
   );
 }
 
+/** Whether a check is a spec file that ran no test: shown, not a failure. */
+export const ranNoTest = (check, result) =>
+  result === "skipped" && check.startsWith("spec:");
+
+/** Whether a check's result lets the change merge. */
+export const acceptable = (check, result) =>
+  result === "pass" || ranNoTest(check, result);
+
 /** The result block: the marker the reviewer posts. */
 export function resultBlock({ sha, tier, results }) {
-  const pass = results.every((r) => r.result === "pass");
+  const pass = results.every((r) => acceptable(r.check, r.result));
   return formatMarker({
     kind: "review",
     verdict: pass ? "pass" : "fail",
@@ -407,12 +421,47 @@ export function resultBlock({ sha, tier, results }) {
   });
 }
 
-/** Runs each check; `{ check, result }` each, `pass` or `fail`. */
+/**
+ * Runs each check; `{ check, result }` each, `pass`, `fail`, or `skipped` for a
+ * spec file that ran no test. `run` returns the exit status.
+ */
 export function runChecks(checks, run = defaultRun) {
   return checks.map((check) => ({
     check,
-    result: run(...commandOf(check)) === 0 ? "pass" : "fail",
+    result: check.startsWith("spec:")
+      ? specResult(check, run)
+      : run(...commandOf(check)) === 0
+        ? "pass"
+        : "fail",
   }));
+}
+
+/**
+ * One spec's result. `bun test` exits 0 when every test was skipped and when
+ * the file has none, so the count comes from its JUnit report. bun 1.4 writes
+ * no report when it ran no test; one that cannot be read is a failure.
+ */
+function specResult(check, run) {
+  const [cwd, cmd, args, env] = commandOf(check);
+  const dir = mkdtempSync(path.join(tmpdir(), "review-tier-"));
+  const report = path.join(dir, "junit.xml");
+  try {
+    const status = run(
+      cwd,
+      cmd,
+      [...args, "--reporter=junit", `--reporter-outfile=${report}`],
+      env,
+    );
+    if (status !== 0) return "fail";
+    if (!existsSync(report)) return "skipped";
+    const total = readFileSync(report, "utf8").match(/<testsuites\b[^>]*>/)?.[0];
+    const tests = total?.match(/\btests="(\d+)"/)?.[1];
+    const skipped = total?.match(/\bskipped="(\d+)"/)?.[1];
+    if (!tests || !skipped) return "fail";
+    return Number(tests) > Number(skipped) ? "pass" : "skipped";
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 function defaultRun(cwd, cmd, args, env) {
@@ -527,8 +576,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   };
   if (args.includes("--run")) {
     const results = runChecks(r.checks);
+    for (const x of results.filter((y) => ranNoTest(y.check, y.result)))
+      console.error(`ran no test: ${x.check.slice("spec:".length)}`);
     console.log(resultBlock({ sha: head, tier: r.tier, results }));
-    process.exit(results.every((x) => x.result === "pass") ? 0 : 1);
+    process.exit(results.every((x) => acceptable(x.check, x.result)) ? 0 : 1);
   }
   console.log(
     args.includes("--json")

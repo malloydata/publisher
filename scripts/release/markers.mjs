@@ -252,14 +252,16 @@ function parseBatchRecord(body) {
   const tree = lines[2].match(/^tree ([0-9a-f]{40})$/)?.[1];
   const checks = lines.at(-1).match(/^checks (\S+)$/)?.[1].split(",");
   if (!header || releaseMinor(header[1]) === null || header[2] !== BATCH_CLAIM) return null;
-  if (!commit || !tree || !checks?.every((c) => /^[^\s,=]+=pass$/.test(c))) return null;
+  // As in a review marker, a spec file that ran no test is `skipped`: shown, not a failure.
+  if (!commit || !tree || !checks?.every((c) => /^(?:[^\s,=]+=pass|spec:[^\s,=]+=skipped)$/.test(c))) return null;
   const rows = lines.slice(3, -1).map((l) => l.match(BATCH_PR));
   if (rows.length < 2 || rows.includes(null)) return null;
   const prs = rows.map((m) => ({ number: Number(m[1]), reviewed: m[2], merged: m[3], security: m[4] }));
   if (new Set(prs.map((p) => p.number)).size !== prs.length) return null;
-  const names = checks.map((c) => c.slice(0, -"=pass".length));
+  const results = checks.map((c) => c.split("="));
+  const names = results.map(([c]) => c);
   if (new Set(names).size !== names.length) return null;
-  return { branch: header[1], commit, tree, prs, results: Object.fromEntries(names.map((c) => [c, "pass"])) };
+  return { branch: header[1], commit, tree, prs, results: Object.fromEntries(results) };
 }
 
 /**

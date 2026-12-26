@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import {
   ALWAYS,
   areaOf,
@@ -352,6 +356,7 @@ describe("the local checks a diff derives", () => {
   });
   it("runs each check and writes the result block", () => {
     const ran: string[][] = [];
+    const junit = report('tests="1" skipped="0"');
     const results = runChecks(
       [
         ...ALWAYS,
@@ -359,7 +364,8 @@ describe("the local checks a diff derives", () => {
         "spec:scripts/x.spec.ts",
       ],
       (cwd: string, cmd: string, args: string[]) => {
-        ran.push([cwd, cmd, ...args]);
+        ran.push([cwd, cmd, ...args.filter((a) => !a.startsWith("--reporter"))]);
+        junit(args);
         return args.includes("lint") ? 1 : 0;
       },
     );
@@ -382,6 +388,53 @@ describe("the local checks a diff derives", () => {
     expect(resultBlock({ sha: "abc", tier: "low", results })).toBe(
       "<!-- review: fail @abc tier: low checks: drift=pass,typecheck=pass,lint=fail,spec:packages/server/src/a.spec.ts=pass,spec:scripts/x.spec.ts=pass -->",
     );
+  });
+});
+
+/** A run that writes bun's JUnit report, with these totals, where its arguments ask for it. */
+const report = (totals: string) => (args: string[]) => {
+  const out = args.find((a) => a.startsWith("--reporter-outfile="))?.split("=")[1];
+  if (out) writeFileSync(out, `<?xml version="1.0"?>\n<testsuites name="bun test" ${totals} time="0.1">`);
+  return 0;
+};
+
+describe("a spec file that ran no test", () => {
+  const SPEC = "spec:scripts/x.spec.ts";
+  const resultOf = (run: (args: string[]) => number) =>
+    runChecks([SPEC], (_cwd: string, _cmd: string, args: string[]) => run(args))[0].result;
+
+  it("is skipped, by name, when all its tests were skipped or it has none", () => {
+    expect(resultOf(report('tests="3" failures="0" skipped="3"'))).toBe("skipped");
+    expect(resultOf(report('tests="0" failures="0" skipped="0"'))).toBe("skipped");
+    expect(resultOf(() => 0)).toBe("skipped"); // bun 1.4 writes no report for a file with no test
+    expect(resultOf(report('tests="3" failures="0" skipped="2"'))).toBe("pass");
+  });
+  it("fails on a failed run, and on a report it cannot read", () => {
+    expect(resultOf((args) => { report('tests="3" skipped="3"')(args); return 1; })).toBe("fail");
+    expect(resultOf(report(""))).toBe("fail");
+  });
+  it("leaves the block a pass that says so; no other check may be skipped", () => {
+    const block = (check: string) => resultBlock({ sha: "abc", tier: "low", results: [{ check, result: "skipped" }] });
+    expect(block(SPEC)).toBe(`<!-- review: pass @abc tier: low checks: ${SPEC}=skipped -->`);
+    expect(block("drift")).toContain("review: fail");
+  });
+  it("reads the report the installed bun writes", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "review-tier-spec-"));
+    try {
+      const body = {
+        skipped: 'import { describe, it } from "bun:test";\ndescribe.skipIf(true)("a", () => { it("b", () => {}); });\n',
+        none: "export {};\n",
+        ran: 'import { it } from "bun:test";\nit("a", () => {});\nit.skip("b", () => {});\n',
+      };
+      for (const [name, text] of Object.entries(body)) writeFileSync(path.join(dir, `${name}.spec.ts`), text);
+      const results = runChecks(
+        Object.keys(body).map((n) => `spec:${n}.spec.ts`),
+        (_cwd: string, _cmd: string, args: string[]) => spawnSync(process.execPath, args, { cwd: dir }).status ?? 1,
+      );
+      expect(results.map((r: { result: string }) => r.result)).toEqual(["skipped", "skipped", "pass"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

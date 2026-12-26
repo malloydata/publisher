@@ -63,7 +63,7 @@
 //        `<!-- review: pass @<full sha> tier: <tier> checks: drift=pass,typecheck=pass,lint=pass,spec:<path>=pass -->`,
 //        whose tier is not below what review-tier.mjs computes from the diff
 //        and whose checks are exactly the ones it derives at that sha, each
-//        passed, run by the REVIEWER on a scratch worktree of that head (an
+//        passed (a spec file that ran no test is `skipped`: named, not held), run by the REVIEWER on a scratch worktree of that head (an
 //        author's own run counts for nothing: every agent pushes as the
 //        maintainer; a low-tier PR merges on the block alone); and when a changed
 //        file is on the SECURITY_PATHS list (security-paths.mjs) an agent
@@ -130,10 +130,12 @@ import {
   TransientError,
 } from "./required-checks.mjs";
 import {
+  acceptable,
   below,
   computeTier,
   deriveChecks,
   gitRepo,
+  ranNoTest,
 } from "./review-tier.mjs";
 import { parseChangeset } from "./changesets.mjs";
 import { appsOn, IDENTITIES, isAppBot, isMaintainer, prComments } from "./identities.mjs";
@@ -449,7 +451,8 @@ function maintainerAsk({ gh, rules, pr, pinned, pull, changes, comments, env, tr
 
 /**
  * How a marker's checks differ from the derived list: `{ missing, extra,
- * failed }`, each a list of check names; all empty when they match.
+ * failed }`, each a list of check names; all empty when they match. A spec that
+ * ran no test (`skipped`) is not a failure: noTestNote names it.
  */
 export function checksDiff(marker, wanted = LOCAL_CHECKS) {
   const results = marker?.results ?? {};
@@ -457,8 +460,14 @@ export function checksDiff(marker, wanted = LOCAL_CHECKS) {
   return {
     missing: wanted.filter((c) => !(c in results)),
     extra: have.filter((c) => !wanted.includes(c)),
-    failed: have.filter((c) => results[c] !== "pass"),
+    failed: have.filter((c) => !acceptable(c, results[c])),
   };
+}
+
+/** The specs a marker says ran no test, for the line a merge prints; "" for none. */
+export function noTestNote(marker) {
+  const specs = Object.entries(marker?.results ?? {}).filter(([c, r]) => ranNoTest(c, r));
+  return specs.length ? `; ran no test: ${specs.map(([c]) => c.slice("spec:".length)).join(", ")}` : "";
 }
 
 /** The tree at a pinned sha, fetched into the clone this runs in on first read. */
@@ -1221,7 +1230,8 @@ function decideIntoRelease({ gh, rules, pr, pinned, now, files, changes, branchS
     method: sync ? "merge" : "squash",
     title: pull?.title,
     why: `required checks (${DCO_CHECK}) pass; ${cleanSync ? "clean sync merge, " : `${sync ? "sync merge, its difference from a clean merge at " : ""}${tier.tier} tier, `}reviewed with a clean local run at this head` +
-      (secure.length ? "; security review passed" : ""),
+      (secure.length ? "; security review passed" : "") + noTestNote(review),
+    note: noTestNote(review),
   };
 }
 
@@ -1790,7 +1800,7 @@ export async function mergeWhenGreen({
             "pr", "merge", String(pr), `--${d.method ?? "squash"}`, "--admin", ...subject, "--match-head-commit", pinned.get(pr),
           ]);
           if (m.status === 0) {
-            log(`${pr} MERGED at ${pinned.get(pr).slice(0, 10)}`);
+            log(`${pr} MERGED at ${pinned.get(pr).slice(0, 10)}${d.note ?? ""}`);
             result.merged.push(pr);
             // A merge moves its branch: the next PR this round reads it again.
             read.clear();

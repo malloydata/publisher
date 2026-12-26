@@ -349,7 +349,10 @@ release (section 3).
    Posting it also marks the PR ready (`gh pr ready <pr>`), in the same step, so a marked PR is
    never left as a draft.
    The merge check derives the list again at the pinned sha and refuses a marker whose checks differ
-   from it or whose results are not all `pass`. The block is the reviewer's run, from its own
+   from it or whose results are not all `pass`. A spec file that ran no test (all skipped, or none in
+   it) is `spec:<path>=skipped`, never `pass`. It does not hold the merge, since a spec that needs a
+   warehouse's credentials skips on every reviewer's machine; the merge check prints its name, and the
+   reviewer says in the report what covers it. The block is the reviewer's run, from its own
    scratch worktree, never the author's, so a low-tier PR, which merges on the block alone, still
    merges on someone else's run. No agent posts a marker: not the author, the reviewer or the
    coordinator. With the agent Apps on (`PUBLISHER_AGENT_IDENTITY=apps`), the merge check takes a
@@ -988,7 +991,8 @@ holds, read from git and GitHub:
   that the PR had that head.
 - Each PR whose squash changes a [security path](#security-paths) says `security pass`, and has its own
   passing security-review marker at the reviewed head.
-- The checks include every one the batch's whole diff derives (`review-tier.mjs`), and all passed.
+- The checks include every one the batch's whole diff derives (`review-tier.mjs`), and all passed; a
+  spec file that ran no test says `skipped`.
 - No review or security-review marker at a reviewed or merged head, or at the tested commit, says
   anything but pass, and neither does a PR's newest marker of each kind, whatever head it names.
 
