@@ -8,6 +8,8 @@ import {
    isDuckDBSqlRefused,
    isDuckDBRelationMissing,
    isMissingRelation,
+   isAccessDenied,
+   isGone,
    isTableAbsent,
    isTypeRejection,
    startsInputRecheck,
@@ -411,6 +413,107 @@ describe("isDuckDBCatalogMissing", () => {
          'Binder Error: Referenced column "x" not found in FROM clause!',
       ]) {
          expect(isDuckDBCatalogMissing(message)).toBe(false);
+      }
+   });
+});
+
+describe("isGone", () => {
+   it("is true for an object that does not exist, in each database's words", () => {
+      for (const message of [
+         "Catalog Error: Table with name orders does not exist!",
+         "Not found: Table p:d.t",
+         "Not found: Dataset p:d",
+         "SQL compilation error: Object 'D.S.T' does not exist or not authorized.",
+         'schema "sales" does not exist',
+         "[TABLE_OR_VIEW_NOT_FOUND] The table or view cannot be found",
+         "Table 'db.t' doesn't exist",
+         "Table 'warehouse.t' doesn't exist",
+      ]) {
+         expect(`${message}: ${isGone(message, "table")}`).toBe(
+            `${message}: true`,
+         );
+      }
+   });
+
+   it("is false for the connection, the login, a right denied and what it does not know", () => {
+      for (const message of [
+         "Access Denied: Table p:d.t: User does not have permission to query table p:d.t, or perhaps it does not exist.",
+         "permission denied for schema sales",
+         "PERMISSION_DENIED: unable to impersonate: Permission 'iam.serviceAccounts.getAccessToken' denied on resource (or it may not exist).",
+         "Access Denied: Cannot execute query",
+         "Access Denied: User a cannot impersonate user b",
+         "HTTP Error: HTTP GET error on 's3://b/x.parquet' (HTTP 403 Access Denied)",
+         "Object does not exist, or operation cannot be performed.",
+         "The SQL warehouse 12ab does not exist",
+         'password authentication failed for user "u"',
+         "Access denied for user 'u'@'h' (using password: YES)",
+         'permission denied for database "d"',
+         "Access Denied: Project p: User does not have bigquery.jobs.create permission in project p.",
+         "Insufficient privileges to operate on warehouse 'W'",
+         "The requested warehouse does not exist or not authorized.",
+         "Not found: Dataset p:d was not found in location EU",
+         "Authentication token has expired",
+         "ECONNREFUSED",
+      ]) {
+         for (const read of ["table", "sql"] as const) {
+            expect(`${message}: ${isGone(message, read)}`).toBe(
+               `${message}: false`,
+            );
+         }
+      }
+   });
+});
+
+describe("isAccessDenied", () => {
+   const error = (message: string, fields: object = {}) =>
+      Object.assign(new Error(message), fields);
+
+   it("goes by the driver's code where it keeps one", () => {
+      for (const [fields, denied] of [
+         [{ code: "42501" }, true],
+         [{ code: "003001", sqlState: "42501" }, true],
+         [{ code: 403, errors: [{ reason: "accessDenied" }] }, true],
+         [{ number: 229 }, true],
+         [{ code: "42P01" }, false],
+         [{ code: "002003", sqlState: "02000" }, false],
+         [{ code: 403, errors: [{ reason: "quotaExceeded" }] }, false],
+         [{ number: 208 }, false],
+      ] as const) {
+         // Words that say the opposite of the code do not count.
+         const message = denied ? "no" : "permission denied";
+         expect({
+            fields,
+            denied: isAccessDenied(error(message, fields)),
+         }).toEqual({ fields, denied });
+      }
+   });
+
+   it("goes by the words of a driver that keeps no code", () => {
+      expect(
+         isAccessDenied(
+            error("Error: SELECT command denied to user 'u'@'h' for table 't'"),
+         ),
+      ).toBe(true);
+      expect(
+         isAccessDenied(error("Access Denied: Cannot select from table x.y")),
+      ).toBe(true);
+      expect(isAccessDenied(error("line 1:1: mismatched input"))).toBe(false);
+   });
+
+   it("is false for the login, and for the right to run a statement", () => {
+      for (const err of [
+         error("Access denied for user 'u'@'h' (using password: YES)"),
+         error(
+            "PERMISSION_DENIED: unable to impersonate: Permission 'iam.serviceAccounts.getAccessToken' denied on resource (or it may not exist).",
+         ),
+         error("Access Denied: Cannot execute query"),
+         error("Access Denied: User a cannot impersonate user b"),
+         error("User does not have bigquery.jobs.create permission", {
+            code: 403,
+            errors: [{ reason: "accessDenied" }],
+         }),
+      ]) {
+         expect(isAccessDenied(err)).toBe(false);
       }
    });
 });

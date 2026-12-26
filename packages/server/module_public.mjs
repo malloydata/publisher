@@ -61,6 +61,7 @@ export const MODULE_PUBLIC = {
       "schema_reader",
       "schema_source",
       "uncached_schema_read",
+      "untyped_reads",
    ],
    "service/entities": ["plan", "extract", "to_api"],
    "service/versions": ["version_service"],

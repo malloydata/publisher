@@ -142,6 +142,7 @@ import {
 } from "../../errors";
 import {
    connectionConfigOf,
+   extractScopeOf,
    isManagedConnection,
    managedSchemas,
    managedSchemasOf,
@@ -160,6 +161,7 @@ import {
    managedCatalogMessage,
    managedTablePathRefusal,
    moveTableReferences,
+   renameCatalog,
    type TableMove,
 } from "../connections/managed_catalog_scope";
 import {
@@ -253,6 +255,9 @@ import {
    WHAT_IF_DESCRIBE_TIMEOUT_MS,
 } from "./describe_timeout";
 import { argumentReadsOf, viewReadsOf } from "../model/ir/extract_view_reads";
+import { ColumnReads } from "../model/ir/column_reads";
+import { sourceColumnReads } from "../address/source_column_reads";
+import { tableColumnsOf } from "../inputs/untyped_reads";
 import {
    type PreparedQueryView,
    readPreparedQuery,
@@ -3088,6 +3093,24 @@ function readsRecorded(
 }
 
 /**
+ * `sql`, a `.sql()` text `connection` gave for a source, as a model writes it:
+ * an extract-bound view gives the text with its tables at the storage
+ * destination's name, and takes it only with `connectionName`, its own. The
+ * text of any other connection is as given.
+ */
+export function sqlAsModelWrites(
+   sql: string,
+   connection: object,
+   connectionName: string,
+): Promise<{ sql: string } | { refused: string }> {
+   return renameCatalog(
+      sql,
+      extractScopeOf(connection)?.catalog,
+      connectionName,
+   );
+}
+
+/**
  * How `connection` moves an ordinary table to its storage destination, when
  * it is a package's extract-bound connection with one
  * ({@link ExtractBoundConnection.moves}).
@@ -5674,22 +5697,37 @@ export class ExtractBinder {
 
    /** The extract query compiled on its own, from its declaration's text. */
    /**
-    * The views an extract's compiled query reaches, by declaring source and
-    * file (model/ir/extract_view_reads.ts); none when its model cannot be read here.
+    * The tables an extract's compiled query reads, and the views it reaches, by
+    * declaring source and file (model/ir/extract_view_reads.ts); none when its model cannot be read here.
     */
    private async viewReadsOf(
       d: ExtractDeclaration,
       scan: ExtractScan,
-   ): Promise<Pick<PlannedExtract, "viewReads">> {
+   ): Promise<Pick<PlannedExtract, "viewReads" | "tableReads">> {
       try {
-         const model = await this.ownTextModel(d, scan).getModel();
+         const model = modelDefOf(await this.ownTextModel(d, scan).getModel());
+         const tableReads = sourceColumnReads(
+            new ColumnReads(),
+            model,
+            d.compileQueryName,
+         )
+            .filter((read) => read.kind === "table")
+            .map((read) => ({
+               connectionName: read.connectionName,
+               table: read.handle,
+               columns: read.columns,
+               ...(read.columns === "all"
+                  ? { tableColumns: tableColumnsOf(model.contents, read) }
+                  : {}),
+            }));
          const reads = viewReadsOf(
-            modelDefOf(model).contents as Record<string, unknown>,
+            model.contents as Record<string, unknown>,
             d.compileQueryName,
          );
-         if (!reads) return {};
+         if (!reads) return { tableReads };
          const fileOf = new Map(d.ancestors.map((a) => [a.name, a.modelPath]));
          return {
+            tableReads,
             viewReads: reads.flatMap((r) => {
                const modelPath = fileOf.get(r.source);
                return modelPath === undefined ? [] : [{ ...r, modelPath }];

@@ -45,6 +45,7 @@ import { canonicalJson } from "./digest";
 import {
    CONNECTION_CLASSES,
    type ClassTable,
+   type FieldClass,
    HASHED_CLASSES,
    isFieldClass,
    TYPE_CONFIG_FIELD,
@@ -117,6 +118,32 @@ export function storedIdentity(
    config: ApiConnection,
    inputs: StoredIdentityInputs,
 ): string {
+   const fields = locatingFields(config, inputs.unknownKeys, (fieldClass) =>
+      HASHED_CLASSES.has(fieldClass),
+   );
+   if (fields === undefined) {
+      return `${DIGEST_IDENTITY_PREFIX}${inputs.driverDigest()}`;
+   }
+   return canonicalJson([
+      STORED_IDENTITY_VERSION,
+      CONNECTION_DEFAULTS_VERSION,
+      fields,
+   ]);
+}
+
+/** Whether to keep a field, by its class and its path in the `Connection` schema. */
+type KeepField = (fieldClass: FieldClass, path: string) => boolean;
+
+/**
+ * The fields of `config` that `keep` keeps, normalised, defaults dropped;
+ * undefined for a D3 connection, whose settings do not locate its data.
+ * `keep` keeps at least the hashed classes.
+ */
+export function locatingFields(
+   config: ApiConnection,
+   unknownKeys: UnknownConnectionKeys,
+   keep: KeepField,
+): Record<string, unknown> | undefined {
    const type = String(config.type ?? "");
    const own = Object.hasOwn(TYPE_CONFIG_FIELD, type)
       ? (TYPE_CONFIG_FIELD as Record<string, string>)[type]
@@ -133,19 +160,13 @@ export function storedIdentity(
       CONNECTION_CLASSES,
       "",
       type,
-      inputs.unknownKeys,
+      unknownKeys,
+      keep,
    );
-   if (
-      own === undefined ||
-      !hasIdentity(type as ClassedConnectionType, config, fields)
-   ) {
-      return `${DIGEST_IDENTITY_PREFIX}${inputs.driverDigest()}`;
-   }
-   return canonicalJson([
-      STORED_IDENTITY_VERSION,
-      CONNECTION_DEFAULTS_VERSION,
-      fields ?? {},
-   ]);
+   return own !== undefined &&
+      hasIdentity(type as ClassedConnectionType, config, fields)
+      ? (fields ?? {})
+      : undefined;
 }
 
 /**
@@ -198,7 +219,7 @@ function hasText(value: unknown): boolean {
 }
 
 /**
- * The hashed fields of `value` under `table`, normalised, defaults dropped;
+ * The fields of `value` under `table` that `keep` keeps, normalised, defaults dropped;
  * undefined when none is left. Logs each key `table` does not define.
  */
 function keptFields(
@@ -207,6 +228,7 @@ function keptFields(
    path: string,
    type: string,
    unknownKeys: UnknownConnectionKeys,
+   keep: KeepField,
 ): Record<string, unknown> | undefined {
    if (!isPlainObject(value)) return undefined;
    const object = rewrite(path, value);
@@ -221,7 +243,7 @@ function keptFields(
          continue;
       }
       if (isFieldClass(field)) {
-         if (!HASHED_CLASSES.has(field)) continue;
+         if (!keep(field, at)) continue;
          if (typeof raw === "object" && raw !== null) {
             unknownKeys.note(type, at, true);
             continue;
@@ -239,7 +261,14 @@ function keptFields(
          if (!Array.isArray(raw)) continue;
          const elements = raw
             .map((element) =>
-               keptFields(element, field[0], `${at}[]`, type, unknownKeys),
+               keptFields(
+                  element,
+                  field[0],
+                  `${at}[]`,
+                  type,
+                  unknownKeys,
+                  keep,
+               ),
             )
             .filter((element) => element !== undefined);
          if (elements.length > 0) out[key] = elements;
@@ -250,6 +279,7 @@ function keptFields(
             at,
             type,
             unknownKeys,
+            keep,
          );
          if (nested !== undefined) out[key] = nested;
       }
@@ -268,9 +298,9 @@ function lastSegment(path: string): string {
 
 /**
  * `object` with the fields one setting spells together read apart: a
- * Postgres connection string's host, port and database as those fields, as
+ * Postgres connection string's host, port, database and user as those fields, as
  * the driver that opens it resolves them ({@link nodePostgresTarget},
- * {@link libpqTarget}); a Trino server URL's port as its port; a
+ * {@link libpqTarget}); a Trino server URL's port and user as its own; a
  * BigQuery key's `project_id` as the data project when none is set, and its
  * billing project dropped where it is the data project.
  */
@@ -290,7 +320,11 @@ function rewrite(
       case "trinoConnection": {
          if (typeof object.server !== "string") return object;
          const coordinator = trinoCoordinator(object.server, object.port);
-         return { ...object, ...coordinator };
+         return {
+            ...object,
+            ...coordinator,
+            user: hasText(object.user) ? object.user : urlUser(object.server),
+         };
       }
       case "bigqueryConnection": {
          const project = hasText(object.defaultProjectId)
@@ -519,6 +553,7 @@ function nodePostgresTarget(
       host,
       port: Number.parseInt(String(merged.port || 5432), 10),
       databaseName: merged.database ? String(merged.database) : undefined,
+      userName: parsed.user ? String(parsed.user) : object.userName,
       connectionString: keptParameters(Object.entries(parsed)),
    };
 }
@@ -533,19 +568,26 @@ function libpqTarget(
    object: Record<string, unknown>,
    connectionString: string,
 ): Record<string, unknown> {
-   const target: { host?: string; port?: string; database?: string } = {};
+   const target: {
+      host?: string;
+      port?: string;
+      database?: string;
+      user?: string;
+   } = {};
    const pairs: [string, string][] = [];
    const read = (name: string, value: string) => {
       const text = value.trim() || undefined;
       if (name === "host" || name === "hostaddr") target.host = text;
       else if (name === "port") target.port = text;
       else if (name === "dbname") target.database = text;
+      else if (name === "user") target.user = text;
       else pairs.push([name, value]);
    };
    if (SCHEME.test(connectionString.trim())) {
       try {
          const url = new URL(connectionString.trim());
          target.host = url.hostname || undefined;
+         target.user = urlUser(connectionString);
          target.port = url.port || undefined;
          target.database =
             decodeURIComponent(url.pathname.replace(/^\//, "")) || undefined;
@@ -563,8 +605,19 @@ function libpqTarget(
       host: target.host ?? object.host,
       port: target.port ?? object.port,
       databaseName: target.database ?? object.databaseName,
+      userName: target.user ?? object.userName,
       connectionString: keptParameters(pairs),
    };
+}
+
+/** The user `url` names before its host, never the password beside it. */
+function urlUser(url: string): string | undefined {
+   try {
+      const { username } = new URL(url.trim());
+      return username === "" ? undefined : decodeURIComponent(username);
+   } catch {
+      return undefined;
+   }
 }
 
 /** A service account key's `project_id`, never its secret. */

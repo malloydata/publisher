@@ -378,6 +378,12 @@ export type ObservedColumns = (
          * Internal, never on the API.
          */
         refused?: true;
+        /**
+         * The database denied the login the catalog the read asks
+         * (`isAccessDenied`); it may still read the table itself. Internal,
+         * never on the API.
+         */
+        denied?: true;
      }
 ) & {
    /**

@@ -155,6 +155,8 @@ hash function, and is listed under [exceptions](#deliberate-exceptions).
 | Extract address, `publisher-extract/1` (`address/extract_name.ts`)                                               | `short(digest, 16)`, over primitives 2 and 4       |
 | Readable table name, `publisher-table/1` (`materialization/domain/table_name.ts`)                                | `short(digest, 8)`                                 |
 | Stored identity, `storedIdentity/1`                                                                              | `canonicalJson`                                    |
+| Connection identity, `connectionIdentity/1` (`address/connection_identity.ts`)                                   | `digest`, over primitive 3's fields and the login  |
+| Input key, `inputKey/1` (`address/input_key.ts`)                                                                 | `digest`                                           |
 | `sourceContentSha` (`package_revision.ts`)                                                                       | `sha256Stream`, own framing                        |
 | The skill catalog's per-file digests, the bundled skills' digests                                                | `sha256Hex(bytes)` with `sha256:`                  |
 | Skill set `digest`, workflow `definitionSha`, the manifest declaration sha (`canonicalSha`)                      | `sha256Hex(canonicalJson(...))`, no scheme tag     |

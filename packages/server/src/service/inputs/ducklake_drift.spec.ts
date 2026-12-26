@@ -31,6 +31,7 @@ import { buildEnvironmentMalloyConfig } from "../connections/connection";
 import { DUCKLAKE } from "../connections/types/ducklake";
 import { recordManagedScope } from "../connections/types/ducklake_catalog";
 import { snapshotsChangingTables } from "../materialization";
+import * as schemaReads from "../materialization/run/upstream_schema_read";
 import * as lockdown from "../duckdb/duckdb_lockdown";
 import {
    ExtractBinder,
@@ -75,6 +76,32 @@ ${SOURCES}`,
    },
    { name: "lakeshop" },
 );
+/** A stored source, and an extract that reads a table directly. */
+const untyped = writeTempPackage(
+   {
+      "lake.malloy": `##! experimental.persistence
+#(materialize)
+source: stored is lake.table('orders') -> { group_by: id, amount }
+#(extract) into="lake.direct_x"
+query: direct_extract is duckdb.table('customers.csv') -> { select: name }
+source: direct_x is lake.table('direct_x')
+`,
+      "customers.csv": "id,name\n7,ann\n",
+   },
+   { name: "lakeshop" },
+);
+/** A stored source over a managed database's own table, in a package that extracts into it. */
+const stores = writeTempPackage(
+   {
+      "lake.malloy": `##! experimental.persistence
+#(materialize)
+source: stored is lake.table('orders') -> { group_by: id, amount }
+#(extract) into="lake.orders_x"
+query: orders_extract is duckdb.sql("SELECT 1 AS id") -> { select: id }
+`,
+   },
+   { name: "lakeshop" },
+);
 /** The storage destination over the managed connection's own catalog. */
 const destinationConnection = {
    ...lakeConnection,
@@ -96,6 +123,8 @@ let contract: VersionContract;
 let connection = lakeConnection;
 /** Whether each load is of the package that extracts, over a destination. */
 let withDestination = false;
+/** The storage destination's name: the managed connection's own, or another. */
+let destinationName = "lake";
 let attachSpy: { mockRestore(): void };
 
 /**
@@ -141,9 +170,16 @@ async function releaseAll(): Promise<void> {
    for (const { release } of loaded.splice(0)) await release();
 }
 
-async function load(inputs?: PackageLoadInputs): Promise<Package> {
-   const dir = withDestination ? extracting.dir : temp.dir;
-   const destinations = withDestination ? [destinationConnection] : [];
+async function load(
+   inputs?: PackageLoadInputs,
+   {
+      dir = withDestination ? extracting.dir : temp.dir,
+      versionId = "1.0.0" as string | undefined,
+   } = {},
+): Promise<Package> {
+   const destinations = withDestination
+      ? [{ ...destinationConnection, name: destinationName }]
+      : [];
    const env = buildEnvironmentMalloyConfig([connection], dir, false, {
       destinations,
    });
@@ -160,7 +196,7 @@ async function load(inputs?: PackageLoadInputs): Promise<Package> {
       env.malloyConfig,
       false,
       {
-         versionId: "1.0.0",
+         ...(versionId ? { versionId } : {}),
          ...(inputs ? { inputs } : {}),
          ...(withDestination
             ? {
@@ -240,6 +276,7 @@ afterAll(async () => {
    attachSpy.mockRestore();
    temp.cleanup();
    extracting.cleanup();
+   untyped.cleanup();
 });
 
 describe.each([
@@ -529,3 +566,209 @@ describe("a package that extracts into a managed DuckLake connection with a stor
       expect(Object.values(containers)).toEqual([{ found: true }]);
    });
 });
+
+describe("a table whose column types the catalog does not give", () => {
+   beforeAll(() => {
+      connection = { ...lakeConnection, managed: true };
+      withDestination = true;
+   });
+   afterAll(() => {
+      withDestination = false;
+      connection = lakeConnection;
+   });
+
+   const real = schemaReads.readUpstreamSchemas;
+   type Reading = Awaited<ReturnType<typeof real>>[string];
+   const absent = { unread: "not_found" } as const;
+   const types = (reading: Reading) =>
+      "columns" in reading ? reading.columns : [];
+
+   for (const [what, seen, typed] of [
+      ["no catalog finds", () => absent, false],
+      [
+         "hides a column",
+         (reading: Reading) => ({
+            ...reading,
+            columns: types(reading).filter(
+               (c) => c.name !== "amount" && c.name !== "name",
+            ),
+         }),
+         false,
+      ],
+      [
+         "is a wildcard, typed only by a describe",
+         (reading: Reading, describes: boolean) =>
+            describes ? reading : absent,
+         true,
+      ],
+   ] as const) {
+      it(`(${what}) stores nothing in a new publish, and changes nothing in a version published before`, async () => {
+         const asked: string[] = [];
+         const read = spyOn(
+            schemaReads,
+            "readUpstreamSchemas",
+         ).mockImplementation(async (args) => {
+            asked.push(...args.tables.map((t) => t.table));
+            return Object.fromEntries(
+               Object.entries(await real(args)).map(([key, reading]) => [
+                  key,
+                  /orders|customers/.test(key)
+                     ? (seen(
+                          reading,
+                          args.describeUnlisted !== undefined,
+                       ) as Reading)
+                     : reading,
+               ]),
+            );
+         });
+         const state = async (
+            inputs?: PackageLoadInputs,
+            versionId: string | undefined = "1.0.0",
+         ) => {
+            asked.length = 0;
+            const pkg = await load(inputs, { dir: untyped.dir, versionId });
+            const refused = pkg
+               .getPackageMetadata()
+               .warnings?.filter((w) => w.code === "extract-refused")
+               .map((w) => w.message);
+            const out = {
+               address: Object.values(
+                  pkg.getBuildPlan({ mechanism: "stored" })?.sources ?? {},
+               ).map((s) => s.sourceEntityId),
+               refused: refused ?? [],
+               contract: pkg.getInputContract()!,
+               asked: [...asked],
+            };
+            await releaseAll();
+            return out;
+         };
+         try {
+            // Published before 0.31.0, and captured only now.
+            const first = await state();
+            expect(first.address).toEqual([expect.any(String)]);
+            expect(first.refused).toEqual([]);
+            expect(first.contract.needsTypes).toBeUndefined();
+            // One that 0.30.x captured, over the same readings.
+            const later = await state({
+               contract: {
+                  ...first.contract,
+                  capturedBy: { publisher: "0.30.1" },
+               },
+            });
+            expect(later.address).toEqual(first.address);
+            expect(later.refused).toEqual([]);
+
+            const published = await state({ isNewPublish: true });
+            expect(published.contract.needsTypes).toBe(true);
+            const unversioned = await state(undefined, "");
+            const again = await state({ contract: published.contract });
+            for (const { address, refused } of [
+               published,
+               unversioned,
+               again,
+            ]) {
+               expect(address).toHaveLength(typed ? 1 : 0);
+               expect(refused).toHaveLength(typed ? 0 : 1);
+               if (typed) continue;
+               expect(refused.join()).toMatch(
+                  what === "hides a column"
+                     ? /Something that lake\.direct_x reads .* For its author: the type of column name of "customers.csv" on connection duckdb/
+                     : /Something that lake\.direct_x reads .* For its author: no database gives the column types of "customers.csv" on connection duckdb/,
+               );
+            }
+            // What the capture read of the extract's table answers a later load.
+            expect(published.asked).toContain("customers.csv");
+            expect(again.asked).not.toContain("customers.csv");
+         } finally {
+            read.mockRestore();
+         }
+      });
+   }
+});
+
+describe.each(["lake", "store"])(
+   "a stored table of a managed database, with the storage destination named %s",
+   (named) => {
+      const retype = (type: string) =>
+         onLake(
+            "CREATE OR REPLACE TABLE lake.main.orders AS " +
+               `SELECT 1 AS id, 10::${type} AS amount`,
+         );
+      beforeAll(() => {
+         connection = { ...lakeConnection, managed: true };
+         withDestination = true;
+         destinationName = named;
+      });
+      afterAll(async () => {
+         await releaseAll();
+         withDestination = false;
+         connection = lakeConnection;
+         destinationName = "lake";
+      });
+
+      /** What a load of the package plans, and the types a refresh then reads. */
+      async function planned(inputs?: PackageLoadInputs, versionId = "1.0.0") {
+         const pkg = await load(inputs, { dir: stores.dir, versionId });
+         const connectionName = "lake";
+         const handle = `${named}.main.orders`;
+         const live = await pkg.readLiveUpstreamTypes({
+            reads: [
+               { connectionName, kind: "table", handle, columns: ["amount"] },
+            ],
+            sqlOutputs: {},
+         });
+         const out = {
+            address: Object.values(
+               pkg.getBuildPlan({ mechanism: "stored" })?.sources ?? {},
+            ).map((s) => s.sourceEntityId),
+            warnings: (pkg.getPackageMetadata().warnings ?? [])
+               .map((w) => w.code)
+               .filter((c) => c !== undefined && /not-built|refused/.test(c)),
+            contract: pkg.getInputContract()!,
+            live: JSON.stringify(live),
+         };
+         await releaseAll();
+         return out;
+      }
+
+      it("has an address that moves with a column's type, and a refresh that reads the type", async () => {
+         await retype("DECIMAL(10,2)");
+         const first = await planned(undefined, "");
+         expect(first.warnings).toEqual([]);
+         expect(first.address).toEqual([expect.any(String)]);
+         expect(first.live).toMatch(/DECIMAL\(10,2\)/);
+         const published = await planned({ isNewPublish: true });
+         expect(published.address).toEqual(first.address);
+         expect(published.warnings).toEqual([]);
+
+         await retype("DECIMAL(12,4)");
+         const retyped = await planned(undefined, "");
+         expect(retyped.address).toEqual([expect.any(String)]);
+         expect(retyped.address).not.toEqual(first.address);
+         expect(retyped.live).toMatch(/DECIMAL\(12,4\)/);
+      });
+
+      it("keeps the address of a version published on 0.30.x", async () => {
+         await retype("DECIMAL(10,2)");
+         // Captured by a release that read the table at the destination's name.
+         const old = await planned();
+         expect(old.contract.needsTypes).toBeUndefined();
+         const kept = Object.values(old.contract.upstreamSchemas ?? {});
+         expect(kept).toEqual([
+            named === "lake"
+               ? expect.objectContaining({ columns: expect.any(Array) })
+               : expect.objectContaining({ unread: "not_found" }),
+         ]);
+         const later = await planned({
+            contract: { ...old.contract, capturedBy: { publisher: "0.30.1" } },
+         });
+         expect(later.address).toEqual(old.address);
+         expect(later.warnings).toEqual([]);
+         const again = await planned({ isNewPublish: true });
+         expect(again.address).toEqual(
+            named === "lake" ? old.address : [expect.any(String)],
+         );
+         if (named !== "lake") expect(again.address).not.toEqual(old.address);
+      });
+   },
+);

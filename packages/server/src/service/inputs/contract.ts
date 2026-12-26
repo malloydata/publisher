@@ -131,7 +131,26 @@ export interface VersionContract {
     * ({@link withUpstreamReadings}).
     */
    upstreamSchemas?: UpstreamSchemaReadings;
+   /**
+    * Captured for a publish on 0.31.0 or later: nothing is stored over a column
+    * whose type no database gives, and {@link upstreamSchemas} covers every
+    * table that a planned address holds ({@link keepsUntyped}).
+    */
+   needsTypes?: true;
 }
+
+/**
+ * Whether a load keeps what is stored over a column whose type no database
+ * gives, and reads types as 0.30.x did, so no address moves at an upgrade: a
+ * version published before 0.31.0 does, also when it is captured only now,
+ * until it is published again. A package with no version never does.
+ */
+export const keepsUntyped = (
+   versionId: string | undefined,
+   inputs: Pick<PackageLoadInputs, "contract" | "isNewPublish"> | undefined,
+): boolean =>
+   versionId !== undefined &&
+   !(inputs?.contract ? inputs.contract.needsTypes : inputs?.isNewPublish);
 
 /** One field of a Malloy schema, as far as this module reads it. */
 interface SchemaField {
@@ -208,6 +227,13 @@ export const isPseudoColumn = (
 ): boolean =>
    dialect === "standardsql" &&
    ["_TABLE_SUFFIX", "_PARTITIONTIME", "_PARTITIONDATE"].includes(name);
+
+/**
+ * Whether `path` is a BigQuery wildcard table, by the rule Malloy's driver has:
+ * no catalog lists one, and a dry run of a read gives its types.
+ */
+export const isWildcardTable = (path: string, dialect: string): boolean =>
+   dialect === "standardsql" && /\*`?$/.test(path);
 
 /** What a capture read, for {@link buildContract}. */
 export interface CapturedSchemas {
@@ -791,6 +817,7 @@ export function decodeContractInputs(raw: unknown): DecodedContract {
       if (release) r.capturedBy = release;
       else delete r.capturedBy;
    }
+   if (r.needsTypes !== true) delete r.needsTypes;
    if (r.upstreamSchemas !== undefined) {
       const readings = upstreamReadingsOf(r.upstreamSchemas);
       if (readings) r.upstreamSchemas = readings;
@@ -1167,6 +1194,11 @@ export interface PackageLoadInputs {
    completes?: true;
    /** False: capture none (a host's version with no contract). */
    capture?: boolean;
+   /**
+    * The version is being published now, so its contract is captured with
+    * {@link VersionContract.needsTypes}. Absent for one published before.
+    */
+   isNewPublish?: true;
    /**
     * `later`: the load of a version this server already accepted. It checks
     * no input and describes no extract; its caller starts the check once the

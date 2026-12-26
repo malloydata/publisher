@@ -160,6 +160,17 @@ export interface PlannedExtract {
       within: { modelPath: string; source: string }[];
    }[];
    /**
+    * The tables its compiled query reads, with the columns of each and, for one
+    * read whole, all of its columns (`tableColumnsOf`): what decides whether a
+    * database types them all. Never on the wire.
+    */
+   tableReads?: {
+      connectionName: string;
+      table: string;
+      columns: readonly string[] | "all";
+      tableColumns?: string[];
+   }[];
+   /**
     * Its query passes an argument and does not compile, so which rows it asks
     * for is not known. It is planned only to be refused, when it reads a
     * stored table; one that reads none is left out of the plan.
@@ -201,6 +212,8 @@ export interface PlannedExtract {
       code: string;
       message: string;
       why?: string;
+      /** For the author and the operator: what the message leaves out. */
+      detail?: string;
       fix?: ExtractFinding["fix"];
    };
 }
@@ -583,6 +596,7 @@ export function extractFindingOf(
       },
       message: refusal.message,
       why: refusal.why ?? "",
+      ...(refusal.detail !== undefined ? { detail: refusal.detail } : {}),
       fix: refusal.fix ?? [],
       into: extractIntoOf(planned),
    };

@@ -28,6 +28,7 @@ import type { Connection } from "@malloydata/malloy";
 import { isTransientDatabaseError } from "../../../transient_database_errors";
 import { BadRequestError, sessionBrokerRefusal } from "../../../errors";
 import { causeChain } from "../../../driver_errors";
+import { isAccessDenied } from "../../../relation_errors";
 import { packageLoadDeadlineEpochMs } from "../../sessions/package_load_deadline";
 import { errMessage } from "../../../utils";
 import { TablePath } from "../../core/quoting";
@@ -777,6 +778,9 @@ async function readBatch(
             ...transient,
             ...(brokerRefused ? { brokerRefused: true as const } : {}),
             ...(isRefusedRead(err) ? { refused: true as const } : {}),
+            ...([...causeChain(err)].some(isAccessDenied)
+               ? { denied: true as const }
+               : {}),
          });
       }
       return;

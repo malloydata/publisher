@@ -38,6 +38,7 @@
 
 import { MAIN_ONLY, type BoundCatalogScope } from "./connection_type";
 import { judgeSQL } from "../duckdb/single_select";
+import { quoteIdentifier } from "../core/quoting";
 
 /**
  * The prefixes every relation in DuckDB's `system` catalog (its `main` and
@@ -461,6 +462,29 @@ export async function boundCatalogReads(
 
 /** Where one table reference moves, that it stays as written, or why it may not. */
 export type TableMove = { to: string } | { keep: true } | { refused: string };
+
+/**
+ * `sql` with each table it names in full in catalog `from` named in catalog
+ * `to` instead, any other reference as written: one catalog, attached under two
+ * names. Refused as {@link moveTableReferences} refuses.
+ */
+export async function renameCatalog(
+   sql: string,
+   from: string | undefined,
+   to: string,
+): Promise<{ sql: string } | { refused: string }> {
+   const catalog = from?.toLowerCase();
+   if (!catalog || catalog === to.toLowerCase()) return { sql };
+   return moveTableReferences(sql, (parts) =>
+      parts.length === 3 && parts[0] === catalog
+         ? {
+              to: [to, parts[1], parts[2]]
+                 .map((p) => quoteIdentifier(p, "duckdb"))
+                 .join("."),
+           }
+         : { keep: true },
+   );
+}
 
 /**
  * `sql`, one SELECT, with each table it names rewritten where `place` puts

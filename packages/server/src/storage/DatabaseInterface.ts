@@ -119,7 +119,38 @@ export interface VersionContractStore {
    ): Promise<void>;
 }
 
-export interface ResourceRepository extends Partial<VersionContractStore> {
+/**
+ * What checks found of one input of a connection, as `input_observations`
+ * keeps it. `checkedAt` equal to `lastAttempt` says that the last check
+ * finished; finished with no schema, that it found no table.
+ */
+export interface StoredInputObservation {
+   environmentId: string;
+   connectionName: string;
+   /** A digest (service/address/input_key.ts), never a path or an SQL text. */
+   inputKey: string;
+   connectionIdentity: string;
+   readerVersion: number;
+   lastAttempt: Date;
+   checkedAt: Date | null;
+   /** JSON: column names and types, and nothing else. */
+   observedSchema: string | null;
+   changedAt: Date | null;
+}
+
+/** The store of input observations; a repository without one keeps none. */
+export interface InputObservationStore {
+   listInputObservations(): Promise<StoredInputObservation[]>;
+   /**
+    * Written together, each over the row before it unless that one has a
+    * later `lastAttempt`; not for an environment that is gone.
+    */
+   putInputObservations(rows: readonly StoredInputObservation[]): Promise<void>;
+}
+
+export interface ResourceRepository
+   extends Partial<VersionContractStore>,
+      Partial<InputObservationStore> {
    // Environments
    listEnvironments(): Promise<EnvironmentRecord[]>;
    getEnvironmentById(id: string): Promise<EnvironmentRecord | null>;

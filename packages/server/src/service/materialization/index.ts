@@ -85,6 +85,8 @@ export {
    readUpstreamSchemas,
    type UpstreamReadFailure,
 } from "./run/upstream_schema_read";
+// The read of a version's inputs asks the catalogs as a load's plan does.
+export { readTableColumns } from "./run/database_column_read";
 export { readLiveUpstreamTypes } from "./run/live_upstream_types";
 export { readTargetContainers } from "./run/target_container_read";
 export type * from "./host";
