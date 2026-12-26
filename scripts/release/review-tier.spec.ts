@@ -10,6 +10,7 @@ import {
   ALWAYS,
   areaOf,
   below,
+  cannotSkip,
   commandOf,
   computeTier,
   deriveChecks,
@@ -19,6 +20,7 @@ import {
   importsOf,
   isDoc,
   missingBuild,
+  noTestLine,
   parseRange,
   resultBlock,
   runChecks,
@@ -417,6 +419,24 @@ describe("a spec file that ran no test", () => {
     const block = (check: string) => resultBlock({ sha: "abc", tier: "low", results: [{ check, result: "skipped" }] });
     expect(block(SPEC)).toBe(`<!-- review: pass @abc tier: low checks: ${SPEC}=skipped -->`);
     expect(block("drift")).toContain("review: fail");
+  });
+  it("cannot be claimed of a file that holds a test and has nothing that skips", () => {
+    const repo = (files: Record<string, string>) => ({ exists: (f: string) => f in files, read: (f: string) => files[f] });
+    const claims = (text: string) => cannotSkip({ [SPEC]: "skipped", drift: "skipped" }, repo({ "scripts/x.spec.ts": text }));
+    for (const text of [
+      'it("a", () => {});', 'test.each([1])("a", () => {});', '// describe.skipIf(!URL)\nit("a", () => {});',
+      '/* it.skip */ test("a", () => {});', 'it("a", () => { page.skip(); });',
+    ]) expect([text, claims(text)]).toEqual([text, ["scripts/x.spec.ts"]]);
+    for (const text of [
+      'describe.skipIf(!URL)("a", () => { it("b", () => {}); });', 'const d = URL ? describe : describe.skip; it("a", () => {});',
+      'test.todo("a");', 'it.if(URL)("a", () => {});', 'describe.concurrent.skipIf(!URL)("a", () => { it("b", () => {}); });', "export {};",
+    ]) expect([text, claims(text)]).toEqual([text, []]);
+    expect(cannotSkip({ [SPEC]: "skipped" }, repo({}))).toEqual(["scripts/x.spec.ts"]);
+    expect(cannotSkip({ [SPEC]: "pass" }, repo({ "scripts/x.spec.ts": 'it("a", () => {});' }))).toEqual([]);
+  });
+  it("is named above the marker", () => {
+    expect(noTestLine([{ check: SPEC, result: "skipped" }, { check: "lint", result: "pass" }])).toBe("Ran no test: `scripts/x.spec.ts`");
+    expect(noTestLine([{ check: SPEC, result: "pass" }])).toBeNull();
   });
   it("reads the report the installed bun writes", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "review-tier-spec-"));

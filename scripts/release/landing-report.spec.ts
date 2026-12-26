@@ -4,7 +4,7 @@
 import { describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { formatBatchRecord, formatMarker } from "./markers.mjs";
+import { formatBatchRecord, formatGroupMarker, formatMarker } from "./markers.mjs";
 import { globToRegex, markerChecks, run } from "./landing-report.mjs";
 
 const FIXTURES = path.join(import.meta.dir, "fixtures", "landing-report");
@@ -1547,6 +1547,62 @@ describe("landing-report", () => {
     expect(conflict.err).toBe(
       "landing blocked: the tip does not merge cleanly into main (a.ts)",
     );
+  });
+
+  describe("a group's marker", () => {
+    const sha = (c: string) => c.repeat(40);
+    const [C1, C2] = ["c1000000000000", "c2000000000000"];
+    const by = (body: string) => ({ ...OWNER, body });
+    const GROUP = {
+      verdict: "pass", branch: "release/0.30", base: sha("0"), tree: sha("d"),
+      prs: [{ pr: 101, head: sha("1") }, { pr: 102, head: sha("2") }],
+      results: { drift: "pass", "spec:a/live.spec.ts": "skipped" },
+    };
+    const world = (over: object = {}, extra: Partial<World> = {}): World => ({
+      base: "release/0.30",
+      tipOffMain: true,
+      commits: [
+        { ...squash(102, "c2"), parents: [C1] },
+        { ...squash(101, "c1"), parents: [sha("0")] },
+      ],
+      prs: [101, 102],
+      changed: ["packages/server/src/x.ts"],
+      heads: { 101: sha("1"), 102: sha("2") },
+      comments: {
+        101: [by(formatMarker({ kind: "review", sha: sha("1"), tier: "low" }))],
+        102: [by(formatMarker({ kind: "review", sha: sha("2"), tier: "low" })), by(formatGroupMarker({ ...GROUP, ...over }))],
+      },
+      trees: { [C2]: sha("d") },
+      ...extra,
+    });
+    const report = (w: World) => run(["0.30"], io(w).io);
+
+    it("is shown for each PR of the group, with its checks and the specs that ran no test", () => {
+      const r = report(world());
+      const said =
+        "tier low; checked once as a group (#101, #102; marker on #102, tree `dddddddddd`): drift=pass, spec:a/live.spec.ts=skipped; ran no test: a/live.spec.ts";
+      expect(r.out.split(said)).toHaveLength(3);
+      expect(r.err).not.toContain("group marker");
+      const json = JSON.parse(run(["0.30", "--json"], io(world()).io).out);
+      expect(json.prs.map((p: { group: { on: number } }) => p.group.on)).toEqual([102, 102]);
+    });
+
+    it("that is not of what landed is a gap, and shows no checks", () => {
+      const all: [string, World][] = [
+        ["it is for release/0.31", world({ branch: "release/0.31" })],
+        ["#101 did not land straight after", world({ base: sha("9") })],
+        ["not the tested eeeeeeeeee", world({ tree: sha("e") })],
+        ["#101 landed at 1111111111, not 3333333333", world({ prs: [{ pr: 101, head: sha("3") }, GROUP.prs[1]] })],
+        ["#103 is not a PR squashed into", world({ prs: [{ pr: 103, head: sha("3") }, GROUP.prs[1]] })],
+      ];
+      for (const [why, w] of all) {
+        const r = report(w);
+        expect([why, r.code]).toEqual([why, 1]);
+        expect(r.err).toContain("#102: its review marker names no checks, and the group marker on #102 is not of what landed");
+        expect(r.err).toContain(why);
+        expect(r.out).not.toContain("checked once as a group");
+      }
+    });
   });
 
   describe("a batch record", () => {

@@ -30,7 +30,8 @@ checks (drift, typecheck and lint, the specs the diff touches, each changed modu
 the specs importing a changed module, one hop out, or for a golden spec through its test helpers),
 and `--run` runs them and prints the result block the review marker carries (`tier: <tier> checks: <check>=pass,...`). The merge check
 recomputes both at the pinned sha, and refuses a lower tier, a different check list, or a check
-that did not pass; a low-tier PR merges on the block alone
+that did not pass (a PR landed in [a group](docs/release-process.md#groups-tested-once) may leave the checks to
+the group's one marker); a low-tier PR merges on the block alone
 ([docs/release-process.md](docs/release-process.md#review-depth)).
 
 **Before a finding is posted**, check it: find the code that produces the input or state it needs,

@@ -27,6 +27,8 @@ const by = (body: string, over: Comment = {}): Comment => ({
   author: { login: "kylenesbit" }, authorAssociation: "OWNER", body, ...over,
 });
 
+const LONG = "a\nb\nc\nd\ne\nf\ng\n";
+
 const roots: string[] = [];
 afterEach(() => { for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true }); });
 
@@ -59,7 +61,7 @@ function world() {
     git(work, "add", "-A");
   };
   git(work, "checkout", "-q", "-b", BASE);
-  write({ "docs/a.md": "one\ntwo\nthree\nfour\nfive\nsix\nseven\n", "scripts/m.mjs": "export const m = 1;\n", "scripts/old.spec.ts": "old\n" });
+  write({ "docs/a.md": "one\ntwo\nthree\nfour\nfive\nsix\nseven\n", "scripts/m.mjs": "export const m = 1;\n", "scripts/old.spec.ts": "old\n", "scripts/long.mjs": LONG });
   git(work, "commit", "-q", "-m", "base");
   git(work, "push", "-q", "origin", BASE);
   const start = git(work, "rev-parse", "HEAD");
@@ -88,7 +90,7 @@ function world() {
   };
 
   const merges: string[][] = [];
-  const hooks: { beforeMerge?: (n: number) => void; answer?: (n: number) => { status: number; stderr: string } | null } = {};
+  const hooks: { beforeMerge?: (n: number) => void; afterMerge?: (n: number) => void; required?: string; answer?: (n: number) => { status: number; stderr: string } | null } = {};
   const squash = (n: number, subject: string) => {
     const p = pulls.get(n)!;
     const tree = git(origin, "merge-tree", "--write-tree", BASE, p.head).split("\n")[0];
@@ -111,6 +113,7 @@ function world() {
         if (refused && refused.stderr.startsWith("refused")) return { stdout: "", ...refused };
         if (args[args.indexOf("--match-head-commit") + 1] !== p.head) return { status: 1, stdout: "", stderr: "head moved" };
         squash(n, args[args.indexOf("--subject") + 1]);
+        hooks.afterMerge?.(n);
         return refused ? { stdout: "", ...refused } : ok("");
       }
       if (args[1] === "checks") return json(args.includes("--required") ? p.checks.filter((c) => c.name === "DCO") : p.checks);
@@ -125,7 +128,7 @@ function world() {
       const p = pulls.get(Number(args.find((a) => a.startsWith("number="))!.slice(7)))!;
       return json({ headRefOid: p.head, title: p.title, viewerMergeBodyText: p.body });
     }
-    if (url.includes("/rules/branches/")) return ok("DCO\n");
+    if (url.includes("/rules/branches/")) return ok(hooks.required ?? "DCO\n");
     if (url.includes("/check-runs") || url.includes("/actions/runs")) return ok("");
     if (url.endsWith("/permission")) return ok("write\n");
     if (url.includes("/git/ref/heads/")) return ok(`${git(origin, "rev-parse", url.split("/git/ref/heads/")[1])}\n`);
@@ -389,6 +392,43 @@ describe("landing a group", () => {
     w.pulls.get(4)!.comments.push(by(`Maintainer review (2026-12-26): approved at head ${head}`));
     expect((await w.merge([3, 4])).landed).toEqual([3, 4]);
   });
+  it("lands PRs that change one code file, which would refuse the later one on its own", async () => {
+    const w = world();
+    w.open(1, { "scripts/long.mjs": LONG.replace("a", "A") }, {}, "medium");
+    w.open(2, { "scripts/long.mjs": LONG.replace("g", "G") }, {}, "medium");
+    w.tested([1, 2]);
+    expect(await w.merge([1, 2])).toMatchObject({ landed: [1, 2], why: null });
+  });
+  it("asks for one security review of the combined version when two PRs change the same security path", async () => {
+    const w = world();
+    const tool = (n: number, file: string) => {
+      const head = w.open(n, { [file]: `${n}\n` }, {}, "high");
+      w.pulls.get(n)!.comments.push(by(`<!-- security-review: pass @${head} -->`));
+    };
+    tool(1, "packages/server/src/settings/a.ts");
+    tool(2, "packages/server/src/settings/b.ts"); // the same entry, a folder
+    tool(3, "packages/server/src/config.ts");
+    const [, last] = w.tested([1, 2]);
+    await refused(w, [1, 2], `"<!-- security-review: pass @${last.tree} -->"`);
+    w.pulls.get(2)!.comments.push(by(`<!-- security-review: fail @${last.tree} -->`));
+    await refused(w, [1, 2], "more than one of the PRs changes /packages/server/src/settings/");
+    w.tested([1, 3]);
+    expect((await w.merge([1, 3], { dryRun: true })).why).toBeNull();
+    w.pulls.get(2)!.comments.push(by(`<!-- security-review: pass @${last.tree} -->`));
+    expect((await w.merge([1, 2])).landed).toEqual([1, 2]);
+  });
+  it("refuses skipped for a spec that holds a test and cannot skip", async () => {
+    const w = three();
+    w.open(4, { "scripts/new.spec.ts": 'it("a", () => {});\n' });
+    w.tested([3, 4], { results: { ...ALWAYS, "spec:scripts/new.spec.ts": "skipped" } });
+    await refused(w, [3, 4], "a run of scripts/new.spec.ts, which the marker says ran no test");
+  });
+  it("refuses a branch whose rules require no check", async () => {
+    const w = three();
+    w.tested([1, 2, 3]);
+    w.hooks.required = "";
+    await refused(w, [1, 2, 3], "require no status checks");
+  });
   it("still asks for a rebase when a PR lacks a commit of the tested tip that it may not", async () => {
     const w = three();
     w.push({ "package.json": "{}\n" });
@@ -439,6 +479,16 @@ describe("a group that stops in the middle", () => {
       expect(r.why).toMatch(/#2 landed as \w+ on \w+, not straight after \w+, with the tree \w+, not the tested \w+/);
     }
     expect(w.merges).toHaveLength(2);
+  });
+  it("stops when a PR landed at another head or into another branch", async () => {
+    for (const [over, why] of [[{ head: "f".repeat(40) }, "at head ffffffffff, not the tested"], [{ base: "main" }, "into main"]] as [Partial<Pull>, string][]) {
+      const w = three();
+      w.tested([1, 2, 3]);
+      w.hooks.afterMerge = (n) => { Object.assign(w.pulls.get(n)!, over); };
+      const r = await w.merge([1, 2, 3]);
+      expect(r).toMatchObject({ landed: [1], left: [2, 3] });
+      expect(r.why).toContain(why);
+    }
   });
   it("does not go on when a later PR landed on its own first", async () => {
     const w = three();

@@ -19,6 +19,9 @@
 // 2. --run, in that worktree, runs those checks once and prints the group's
 //    marker (markers.mjs, formatGroupMarker): the tip, the PRs and their heads
 //    in order, the tree and the results. It is posted on the group's last PR.
+//    When two PRs of the group change the same security path, each security
+//    review saw its own half: a security-review marker naming the combined
+//    version's tree goes beside it.
 // 3. --merge makes the combined version again from what the marker names, and
 //    lands nothing unless the PRs, heads, tree and checks are the same, every
 //    check passed, and the branch is still at that tip. Then each PR goes
@@ -36,7 +39,7 @@
 import { spawnSync } from "node:child_process";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import { formatGroupMarker, newestGroupMarker } from "./markers.mjs";
+import { formatGroupMarker, formatMarker, newestGroupMarker, newestMarker } from "./markers.mjs";
 import {
   checksDiff,
   decide,
@@ -44,20 +47,25 @@ import {
   ghRun,
   markerSource,
   mergeArgs,
+  noSkipReason,
   noTestNote,
   ownerRules,
+  securityFiles,
   view,
   writeAccess,
 } from "./merge-when-green.mjs";
 import { checksVerdict, requiredCheckNames } from "./required-checks.mjs";
 import {
   acceptable,
+  cannotSkip,
   deriveChecks,
   filesFromGit,
   gitRepo,
   missingBuild,
+  noTestLine,
   runChecks,
 } from "./review-tier.mjs";
+import { ALL_SECURITY_PATHS } from "./security-paths.mjs";
 
 /** The branches a group may land on. The maintainer adds each one. */
 export const GROUP_BASES = ["release/0.31"];
@@ -166,6 +174,18 @@ export function groupChecks(steps, git = defaultGit) {
   return deriveChecks(files, repo).filter((c) => !c.startsWith("spec:") || repo.exists(c.slice("spec:".length)));
 }
 
+/** The security paths (security-paths.mjs entries) that more than one step changes. */
+export function sharedSecurityPaths(steps, git = defaultGit) {
+  const changed = steps.map((s) =>
+    git(["diff", "--no-renames", "--name-only", "-z", s.from, s.commit]).split("\0").filter(Boolean));
+  return ALL_SECURITY_PATHS.filter((p) => changed.filter((files) => securityFiles(files, [p]).length).length > 1);
+}
+
+/** What the group needs for `shared`, the security paths its PRs share. */
+const securityLook = (shared, tree) =>
+  `more than one of the PRs changes ${shared.join(", ")}: the group needs one security review of the combined version, ` +
+  `"${formatMarker({ kind: "security-review", sha: tree })}", which names its tree, beside the group's marker`;
+
 /** Why the current directory is not the clean combined version, or null. */
 function notCheckedOut(last, git) {
   if (git(["rev-parse", "HEAD"]).trim() !== last.commit) {
@@ -210,7 +230,9 @@ function resultsProblem(marker, steps, git) {
   const { missing, extra, failed } = checksDiff(marker, groupChecks(steps, git));
   const parts = [["lacks", missing], ["lists, though the group does not derive them,", extra], ["records as not passed", failed]];
   const wrong = parts.filter(([, c]) => c.length).map(([what, c]) => `${what} ${c.join(", ")}`);
-  return wrong.length ? `the marker ${wrong.join("; ")}` : null;
+  if (wrong.length) return `the marker ${wrong.join("; ")}`;
+  const claimed = cannotSkip(marker.results, gitRepo(steps.at(-1).commit, git));
+  return claimed.length ? `the group needs ${noSkipReason(claimed)}` : null;
 }
 
 /**
@@ -276,12 +298,17 @@ export async function mergeGroup({
 
   async function land() {
     const pulls = readPulls(gh, prs);
-    const marker = newestGroupMarker({ comments: markerSource(gh, prs.at(-1), env), canWrite: writeAccess(gh), env });
+    const posted = { comments: markerSource(gh, prs.at(-1), env), canWrite: writeAccess(gh), env };
+    const marker = newestGroupMarker(posted);
     const wrong = markerProblem(marker, { branch, pulls });
     if (wrong) return wrong;
     left = combine({ base: marker.base, pulls, git });
     const untested = resultsProblem(marker, left, git);
     if (untested) return untested;
+    const shared = sharedSecurityPaths(left, git);
+    if (shared.length && newestMarker({ ...posted, kind: "security-review", head: marker.tree })?.verdict !== "pass") {
+      return securityLook(shared, marker.tree);
+    }
 
     // An earlier run may have landed the first of them: each must be its tested step.
     let tip = marker.base;
@@ -371,13 +398,16 @@ async function main(argv) {
     const unbuilt = missingBuild();
     if (unbuilt) throw new Error(unbuilt);
     const marker = runGroup({ branch, base, steps });
-    if (noTestNote(marker)) console.error(noTestNote(marker).slice(2));
+    const skipped = noTestLine(Object.entries(marker.results).map(([check, result]) => ({ check, result })));
+    if (skipped) console.log(`${skipped}\n`);
     console.log(formatGroupMarker(marker));
     return marker.verdict === "pass" ? 0 : 1;
   }
   console.log(`${branch} at ${base}`);
   for (const s of steps) console.log(`#${s.pr} at ${s.head}: commit ${s.commit}, tree ${s.tree}`);
   console.log(`checks: ${groupChecks(steps).join(", ")}`);
+  const shared = sharedSecurityPaths(steps);
+  if (shared.length) console.log(securityLook(shared, steps.at(-1).tree));
   console.log(`next, in a scratch worktree: git checkout --detach ${steps.at(-1).commit}, build it, and run this again with --run`);
   return 0;
 }

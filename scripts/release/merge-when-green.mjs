@@ -133,6 +133,7 @@ import {
 import {
   acceptable,
   below,
+  cannotSkip,
   computeTier,
   deriveChecks,
   gitRepo,
@@ -470,6 +471,10 @@ export function noTestNote(marker) {
   const specs = Object.entries(marker?.results ?? {}).filter(([c, r]) => ranNoTest(c, r));
   return specs.length ? `; ran no test: ${specs.map(([c]) => c.slice("spec:".length)).join(", ")}` : "";
 }
+
+/** What a merge needs when a marker says specs ran no test that cannot have (cannotSkip). */
+export const noSkipReason = (specs) =>
+  `a run of ${specs.join(", ")}, which the marker says ran no test, though it holds one and nothing in it can skip`;
 
 /** The tree at a pinned sha, fetched into the clone this runs in on first read. */
 function defaultRepoAt(sha) {
@@ -1189,6 +1194,8 @@ function decideIntoRelease({ gh, rules, pr, pinned, now, files, changes, branchS
     ].filter(Boolean).join("; ");
     missing.push(`a result block matching the checks derived at this sha (the marker ${why}); the form is ${want}`);
   }
+  const claimed = cannotSkip(review?.results, repoAt(pinned));
+  if (claimed.length) missing.push(noSkipReason(claimed));
   // A sync merge's difference from a clean merge can undo a file to its base
   // state, which the PR's own file list no longer shows.
   const secure = securityFiles([...new Set([...files, ...extra.flatMap((f) => [f.file, f.previous].filter(Boolean))])]);

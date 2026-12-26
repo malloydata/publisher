@@ -53,7 +53,8 @@
 // A spec file that ran no test (every one skipped, or none in the file) is
 // `spec:<path>=skipped`, never `pass`. It does not hold the merge: a spec that
 // needs a warehouse's credentials skips on every reviewer's machine, so holding
-// would leave such a PR no way in. Both scripts name the file instead.
+// would leave such a PR no way in. Both scripts name the file instead, and the
+// merge refuses the word for a file in which nothing can skip (cannotSkip).
 
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -405,6 +406,39 @@ export function missingBuild(exists = existsSync) {
 export const ranNoTest = (check, result) =>
   result === "skipped" && check.startsWith("spec:");
 
+const MAY_SKIP =
+  /\b(?:describe|it|test)(?:\.[a-z]+)*\.(?:skip|skipIf|todo|todoIf|if)\b|\bx(?:describe|it|test)\s*\(/;
+const HOLDS_TEST = /\b(?:it|test)\s*[.(]/;
+
+/**
+ * The specs among a marker's `results` that say they ran no test and cannot
+ * have: at the commit `repo` reads, the file holds a test and nothing outside
+ * its comments skips one. Only its own text is read, since no helper in the
+ * tree skips for a spec; one that starts to is refused until the spec says so.
+ * A file that can skip is taken at the marker's word, as a pass is.
+ */
+export function cannotSkip(results, repo) {
+  return Object.keys(results ?? {})
+    .filter((c) => ranNoTest(c, results[c]))
+    .map((c) => c.slice("spec:".length))
+    .filter((f) => {
+      if (!repo.exists(f)) return true;
+      const text = repo
+        .read(f)
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/\/\/.*$/gm, "");
+      return HOLDS_TEST.test(text) && !MAY_SKIP.test(text);
+    });
+}
+
+/** The line a run prints above its marker, for the comment: the specs that ran no test, or null. */
+export function noTestLine(results) {
+  const specs = results.filter((r) => ranNoTest(r.check, r.result));
+  return specs.length
+    ? `Ran no test: ${specs.map((r) => `\`${r.check.slice("spec:".length)}\``).join(", ")}`
+    : null;
+}
+
 /** Whether a check's result lets the change merge. */
 export const acceptable = (check, result) =>
   result === "pass" || ranNoTest(check, result);
@@ -576,8 +610,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   };
   if (args.includes("--run")) {
     const results = runChecks(r.checks);
-    for (const x of results.filter((y) => ranNoTest(y.check, y.result)))
-      console.error(`ran no test: ${x.check.slice("spec:".length)}`);
+    if (noTestLine(results)) console.log(`${noTestLine(results)}\n`);
     console.log(resultBlock({ sha: head, tier: r.tier, results }));
     process.exit(results.every((x) => acceptable(x.check, x.result)) ? 0 : 1);
   }

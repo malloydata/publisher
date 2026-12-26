@@ -42,6 +42,9 @@
 // had, and no newer marker that is not a pass. The record counts only when
 // verifyBatch finds all this and the branch as it says; otherwise it covers no
 // PR and is itself a gap.
+// PRs landed as a group (merge-group.mjs) have one marker for their checks, on
+// the last of them. The report shows it for each when the branch landed as it
+// says. When it did not, a PR of it whose own marker names no checks is a gap.
 // Main arrives on a release branch only through a sync PR (a
 // `sync/<minor>-<main sha10>` head, markers.mjs SYNC_BRANCH, whose minor is
 // the branch's; one commit of its own, a merge whose second parent is that
@@ -92,6 +95,7 @@ import {
   MARKER_KINDS,
   markerAtHead,
   newestBatchRecord,
+  newestGroupMarker,
   newestMarker,
   newestMarkerAnywhere,
   PLATFORM_CHECK,
@@ -504,6 +508,27 @@ function verifyBatch({
   return { problems, files };
 }
 
+/**
+ * Why a group's marker is not of what landed, or null: its PRs are on the
+ * branch at the heads it names, one straight after another from the commit it
+ * was tested on, and the last left the tested tree.
+ */
+function groupProblem({ marker, branch, prs, firstParent, io }) {
+  if (marker.branch !== branch) return `it is for ${marker.branch}`;
+  let at = marker.base;
+  for (const { pr: number, head } of marker.prs) {
+    const pr = prs.find((p) => p.number === number);
+    if (!pr) return `#${number} is not a PR squashed into ${branch}`;
+    if (pr.head !== head) return `#${number} landed at ${short(pr.head)}, not ${short(head)}`;
+    if (firstParent.find((c) => c.sha === pr.squash)?.parents.join() !== at) {
+      return `#${number} did not land straight after ${short(at)}`;
+    }
+    at = pr.squash;
+  }
+  const tree = io.git(["rev-parse", `${at}^{tree}`]).trim();
+  return tree === marker.tree ? null : `the branch's tree after it is ${short(tree)}, not the tested ${short(marker.tree)}`;
+}
+
 /** Read everything the report needs. `io.git` and `io.gh` take an argument list and return stdout. */
 export function collect(opts, io) {
   const fullRepo = io.repo ?? repo();
@@ -764,6 +789,21 @@ export function collect(opts, io) {
         commit: record.commit,
         tree: record.tree,
         checks: markerChecks(record),
+      };
+    }
+  }
+
+  // PRs landed as a group (merge-group.mjs): their checks are in one marker, on the last of them.
+  for (const { number: on, comments } of branch === "main" ? [] : [...prs]) {
+    const marker = newestGroupMarker({ comments, canWrite, env });
+    if (marker?.verdict !== "pass" || marker.prs.at(-1).pr !== on) continue;
+    const problem = groupProblem({ marker, branch, prs, firstParent, io });
+    for (const { pr: number, head } of marker.prs) {
+      const pr = prs.find((p) => p.number === number && p.head === head);
+      if (!pr || (pr.group && problem)) continue;
+      pr.group = {
+        on, prs: marker.prs.map((p) => p.pr), tree: marker.tree, checks: markerChecks(marker),
+        ...(problem ? { problem } : {}),
       };
     }
   }
@@ -1160,6 +1200,11 @@ export function assess(data) {
       );
     }
   }
+  for (const pr of prs.filter((p) => p.group?.problem && p.reviewed && !p.checks.length && !p.batch)) {
+    gaps.push(
+      `#${pr.number}: its review marker names no checks, and the group marker on #${pr.group.on} is not of what landed: ${pr.group.problem}`,
+    );
+  }
   // A clean sync needs no review; a conflicted one needs a review of its
   // resolutions, at its head.
   const syncs = data.syncs.map((x) => ({
@@ -1248,6 +1293,12 @@ function prLine(pr) {
   return `- [#${pr.number}](${pr.url}) ${mdText(pr.title)} (head \`${short(pr.head)}\`)`;
 }
 
+/** The specs among `checks` (`name=result`) that ran no test, for the end of a line; "" for none. */
+function noTests(checks) {
+  const specs = checks.filter((c) => /^spec:.*=skipped$/.test(c)).map((c) => c.slice("spec:".length, -"=skipped".length));
+  return specs.length ? `; ran no test: ${specs.join(", ")}` : "";
+}
+
 /** A PR's review marker at its head: verdict, tier and the checks it names; or its batch record. */
 function reviewLine(p) {
   if (!p.reviewed && p.batch) {
@@ -1256,8 +1307,11 @@ function reviewLine(p) {
   }
   if (!p.review) return "missing";
   const tier = p.review.tier ? `, tier ${p.review.tier}` : "";
-  const checks = p.checks.length ? `; checks: ${p.checks.join(", ")}` : "";
-  return `${p.review.verdict} at \`${short(p.head)}\`${tier}${checks}`;
+  const checks = p.checks.length ? `; checks: ${p.checks.join(", ")}${noTests(p.checks)}` : "";
+  const group = p.group && !p.group.problem
+    ? `; checked once as a group (${p.group.prs.map((n) => `#${n}`).join(", ")}; marker on #${p.group.on}, tree \`${short(p.group.tree)}\`): ${p.group.checks.join(", ")}${noTests(p.group.checks)}`
+    : "";
+  return `${p.review.verdict} at \`${short(p.head)}\`${tier}${checks}${group}`;
 }
 
 function securityLine(p) {
@@ -1492,6 +1546,7 @@ export function run(argv, io) {
             checks: p.checks,
             securityReview: p.securityReviewed,
             batch: p.batch ?? null,
+            group: p.group ?? null,
           })),
           migrations: report.migrations,
           changesets: report.changesets,
