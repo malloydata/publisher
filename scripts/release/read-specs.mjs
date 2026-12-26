@@ -5,16 +5,21 @@
 // (review-tier.mjs, deriveChecks): a contract spec that parses api-doc.yaml, a
 // golden, a page of docs, a fixture. Only for files that are not modules.
 //
-// It reads the strings of each spec and test helper, never its comments:
+// A snapshot is read by the spec beside its folder. For the rest, it reads the
+// strings of each spec and test helper, never its comments:
 //
 // - `named`: one names the file, by its path or its last part. A name that
 //   other files share (`README.md`) counts only beside the file's folder, or
-//   beside a `../` when the file is at the root;
+//   beside a path up to the root (`../../..`) when the file is there;
 // - `undecided`: it reads the disk and builds the path, and one names a folder
 //   the file is in, or is a template the path fits; or it lists folders and
 //   one is the file's shared name. These run too, and the output lists them.
 //
 // A helper counts for every spec that imports it, through other helpers too.
+//
+// What it misses: a path no string hints at, such as every `.malloy` file of
+// `git ls-files`, or a folder handed to code that is no test helper. The full
+// suites run on the branch.
 //
 // As with golden-specs.mjs, this applies only to a head whose tree has this
 // file, so a head reviewed before it landed still derives the list its marker
@@ -28,7 +33,7 @@ const SPECS = ["*.spec.*", "*.test.*"];
 const HELPERS = ["*/tests/*", "*/__fixtures__/*", "*/test_helpers/*", "*/testing/*", "tests/*", "e2e/*"];
 /** What a file that lists a folder holds, and one that reads the disk. */
 const LISTS = ["readdir", "opendir", "Glob", "ls-files"];
-const READS = [...LISTS, "readFile", "Bun.file"];
+const READS = [...LISTS, "readFile", "Bun.file", "cpSync", "fs.cp("];
 /** Folders that hold most of the repository: a string of these alone says nothing about which file is read. */
 const LAYOUT = new Set(["packages", "server", "src", "tests"]);
 
@@ -36,11 +41,32 @@ const withoutComments = (text) =>
   text.replace(/(^|\s)\/\*[\s\S]*?\*\//g, "$1").replace(/(^|\s)\/\/.*$/gm, "$1");
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** The strings of a file with no white space, without a leading `./` or `../`; `up` is whether it had a `../`, `then` whether another string follows, as in `join(root, "docs", "a.md")`. */
+/** Whether `at` is directly in an array, not in a call's arguments. */
+function inArray(code, at) {
+  let closed = 0;
+  for (let i = at - 1; i >= 0; i--) {
+    if (")]}".includes(code[i])) closed++;
+    else if ("([{".includes(code[i]) && closed-- === 0) return code[i] === "[";
+  }
+  return false;
+}
+
+/**
+ * The strings of a file with no white space, without a leading `./` or `../`:
+ * `up` is whether one is only a path up (`../../..`) or one to a file there
+ * (`../../a.md`), `then` whether another string follows it as an argument, as
+ * in `join(root, "docs", "a.md")`.
+ */
 export function stringsOf(text) {
+  const code = withoutComments(text);
   const out = [];
-  for (const m of withoutComments(text).matchAll(/(["'`])((?:\\.|(?!\1)[^\\\s])+)\1(?=(\s*,\s*["'`])?)/g))
-    out.push({ value: m[2].replace(/^(?:\.{1,2}\/)+/, "").replace(/^\/|\/$/g, ""), up: m[2].startsWith(".."), then: Boolean(m[3]) });
+  for (const m of code.matchAll(/(["'`])((?:\\.|(?!\1)[^\\\s])+)\1(?=(\s*,\s*["'`])?)/g)) {
+    out.push({
+      value: m[2].replace(/^(?:\.{1,2}\/)+/, "").replace(/^\/|\/$/g, ""),
+      up: /^(?:\.\.\/)*\.\.(?:\/[^/]+\.\w+)?\/?$/.test(m[2]),
+      then: Boolean(m[3]) && !inArray(code, m.index),
+    });
+  }
   return out;
 }
 
@@ -56,13 +82,13 @@ function names(strings, file, shared) {
       : value !== "" && endsWith(file, value));
 }
 
-/** Whether a string names a folder `file` is in, or is a template its path fits. */
+/** Whether a string names a folder `file` is in, or is a template or glob its path fits. */
 function mayRead(strings, file) {
   const folders = [];
   for (let d = path.posix.dirname(file); d !== "."; d = path.posix.dirname(d)) folders.push(d);
   return strings.some(({ value, then }) => {
-    if (value.includes("${")) {
-      const parts = value.replace(/^\$\{[^}]*\}\//, "").split(/\$\{[^}]*\}/);
+    if (/\$\{|\*/.test(value)) {
+      const parts = value.replace(/^\$\{[^}]*\}\//, "").split(/\$\{[^}]*\}|\*+/);
       const fixed = parts.join("");
       return /[\w-]{2}/.test(fixed.replace(/\.\w+$/, "")) &&
         (fixed.includes("/") || fixed.endsWith(path.posix.extname(file) || " ")) &&
@@ -86,19 +112,25 @@ export function readSpecs(files, repo) {
     if (!strings.has(f)) strings.set(f, stringsOf(repo.read(f)));
     return strings.get(f);
   };
+  const load = (found) => {
+    repo.load?.(found);
+    return found;
+  };
   const find = (word) => repo.grep(word, [...SPECS, ...HELPERS]).filter((f) => MODULE.test(f) && !isPlaywright(f));
 
-  const named = new Set();
+  // A snapshot's spec: `a/__snapshots__/b.spec.ts.snap` is a/b.spec.ts's.
+  const named = new Set(
+    changed.filter((f) => f.endsWith(".snap")).map((f) => path.posix.join(f, "../..", path.posix.basename(f, ".snap"))).filter(repo.exists),
+  );
   for (const file of changed) {
     const base = path.posix.basename(file);
-    for (const f of find(base)) if (names(of(f), file, count.get(base) > 1)) named.add(f);
+    for (const f of load(find(base))) if (names(of(f), file, count.get(base) > 1)) named.add(f);
   }
   const undecided = new Set();
   // One that makes a folder of its own lists that one, not the repository's.
   const own = new Set(find("mkdtemp"));
   const lists = new Set(LISTS.flatMap(find).filter((f) => !own.has(f)));
-  const readers = [...new Set(READS.flatMap(find))].filter((f) => !named.has(f));
-  repo.load?.(readers);
+  const readers = load([...new Set(READS.flatMap(find))].filter((f) => !named.has(f)));
   for (const f of readers) {
     const strings = of(f);
     const listed = (file) => lists.has(f) && strings.some((s) => s.value === path.posix.basename(file));
@@ -110,7 +142,7 @@ export function readSpecs(files, repo) {
     const seen = new Set(found);
     for (const f of seen) {
       if (isSpec(f)) continue;
-      for (const by of find(path.posix.basename(stripExt(f))))
+      for (const by of load(find(path.posix.basename(stripExt(f)))))
         if (imports(by, repo.read(by), stripExt(f))) seen.add(by);
     }
     return [...seen].filter(isSpec);

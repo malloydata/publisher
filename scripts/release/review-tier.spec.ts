@@ -422,6 +422,7 @@ describe("--run needs a built SDK", () => {
     const msg = missingBuild(() => false);
     expect(msg).toContain("scripts/dev/worktree-bootstrap.sh --build");
     expect(msg).toContain("@malloy-publisher/sdk");
+    expect(missingBuild((f: string) => f.includes("sdk"))).toContain("the server is not built here");
     expect(missingBuild(() => true)).toBeNull();
   });
 });

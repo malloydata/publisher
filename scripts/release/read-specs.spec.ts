@@ -2,8 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { readSpecs, RULES_FILE, stringsOf } from "./read-specs.mjs";
-import { ALWAYS, derive, deriveChecks, gitRepo } from "./review-tier.mjs";
+import { ALWAYS, derive, deriveChecks } from "./review-tier.mjs";
 
 const S = "packages/server/src";
 const TREE: Record<string, string> = {
@@ -71,6 +76,18 @@ describe("the specs that read a changed file from disk", () => {
     for (const [file, text, want] of cases) expect([file, text, one(file, text)]).toEqual([file, text, want]);
   });
 
+  it("are undecided for a glob, a copied folder, and a list of folders, and a snapshot's is its own", () => {
+    expect(one("docs/sample.md", 'new Glob("docs/*.md")')).toBe("undecided");
+    expect(one("docs/sample.md", 'cpSync(join(ROOT, "docs"), tmp)')).toBe("undecided");
+    expect(one("docs/sample.md", 'for (const d of ["docs", "examples"]) readdirSync(d)')).toBe("undecided");
+    expect(one(`${S}/__snapshots__/a.spec.ts.snap`, "")).toBe("named");
+    expect(one(`${S}/__snapshots__/b.spec.ts.snap`, "")).toBeNull();
+  });
+
+  it("are not the ones that climb only to import, for a shared name at the root", () => {
+    expect(one("api-doc.yaml", 'import { x } from "../x"; write(tmp, "api-doc.yaml")')).toBeNull();
+  });
+
   it("are found through the helpers that read it", () => {
     expect(
       read("api-doc.yaml", {
@@ -104,16 +121,48 @@ describe("the specs that read a changed file from disk", () => {
 });
 
 it("reads the strings, not the comments, and what follows one", () => {
-  expect(stringsOf('// "a.md"\n/* "b.md" */ join("../docs", "c.md"); it("has spaces")')).toEqual([
-    { value: "docs", up: true, then: true },
+  expect(stringsOf('// "a.md"\n/* "b.md" */ join("../..", "c.md"); it("has spaces"); ["d", "../e/f.md"]')).toEqual([
+    { value: "..", up: true, then: true },
     { value: "c.md", up: false, then: false },
+    { value: "d", up: false, then: false },
+    { value: "e/f.md", up: false, then: false },
   ]);
 });
 
-it("reads many files of a commit at once as it reads one", () => {
-  const files = ["scripts/release/read-specs.spec.ts", "scripts/release/golden-specs.mjs"];
-  const [one, many] = [gitRepo("HEAD"), gitRepo("HEAD")];
-  const there = files.filter((f) => one.exists(f));
-  many.load(there);
-  for (const f of there) expect(many.read(f)).toBe(one.read(f));
+it("derives one list for --run and for the merge, whatever the user's git grep settings", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "read-specs-"));
+  try {
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false", ...args], { cwd, encoding: "utf8" }).trim();
+    const origin = path.join(dir, "origin");
+    const files: Record<string, string> = {
+      [RULES_FILE]: "",
+      "docs/sample.md": "a\n",
+      [`${S}/test_helpers/page.ts`]: 'export const page = read(ROOT, "docs/sample.md");\n',
+      [`${S}/a.spec.ts`]: 'import { page } from "./test_helpers/page";\n',
+      [`${S}/b.spec.ts`]: 'readdirSync(join(ROOT, "docs"));\n',
+    };
+    for (const [f, text] of Object.entries(files)) {
+      mkdirSync(path.dirname(path.join(origin, f)), { recursive: true });
+      writeFileSync(path.join(origin, f), text);
+    }
+    git(origin, "init", "-q");
+    git(origin, "add", "-A");
+    git(origin, "commit", "-q", "-m", "a");
+    const sha = git(origin, "rev-parse", "HEAD");
+    const clone = path.join(dir, "clone");
+    git(dir, "clone", "-q", origin, clone);
+    for (const [k, v] of [["grep.lineNumber", "true"], ["grep.column", "true"], ["color.grep", "always"], ["color.ui", "always"]]) git(clone, "config", k, v);
+    const at = (f: string) => JSON.stringify(pathToFileURL(path.join(import.meta.dir, f)).href);
+    const script = `
+      const { deriveChecks, gitRepo } = await import(${at("review-tier.mjs")});
+      const { defaultRepoAt } = await import(${at("merge-when-green.mjs")});
+      const files = [{ file: "docs/sample.md", status: "modified" }];
+      console.log(JSON.stringify([gitRepo, defaultRepoAt].map((of) => deriveChecks(files, of("${sha}")))));`;
+    const lists = JSON.parse(execFileSync("node", ["--input-type=module", "-e", script], { cwd: clone, encoding: "utf8" }));
+    const want = [...ALWAYS, `spec:${S}/a.spec.ts`, `spec:${S}/b.spec.ts`];
+    expect(lists).toEqual([want, want]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

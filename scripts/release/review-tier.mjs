@@ -299,6 +299,9 @@ export function derive(files, repo) {
   };
 }
 
+/** `git grep` with the output the user's own settings (grep.lineNumber, color.grep) would change. */
+const GREP = ["grep", "--no-line-number", "--no-column", "--no-color", "--full-name"];
+
 /** The tree at `rev`, through git: the shape deriveChecks reads. */
 export function gitRepo(rev, git = defaultGit) {
   const loaded = new Map();
@@ -313,10 +316,11 @@ export function gitRepo(rev, git = defaultGit) {
     },
     read: (f) => loaded.get(f) ?? git(["show", `${rev}:${f}`]),
     /** Reads many text files at once, for later `read`s: one process, not one each. */
-    load: (files) => {
+    load: (paths) => {
+      const files = paths.filter((f) => !loaded.has(f));
       if (!files.length) return;
       const at = `${rev}:`;
-      for (const row of git(["grep", "--null", "-a", "-e", "", rev, "--", ...files]).split("\n")) {
+      for (const row of git([...GREP, "--null", "-a", "-e", "", rev, "--", ...files]).split("\n")) {
         const [name, line] = row.split("\0");
         if (line === undefined) continue;
         const f = name.slice(at.length);
@@ -330,7 +334,7 @@ export function gitRepo(rev, git = defaultGit) {
     grep: (word, paths = ["*.spec.*", "*.test.*"]) => {
       try {
         return git([
-          "grep",
+          ...GREP,
           "-l",
           "-F",
           word,
@@ -406,12 +410,19 @@ export function commandOf(check, scripts = scriptsOf) {
 }
 
 /**
- * Why --run cannot typecheck this tree, or null: the SDK's build
+ * Why --run cannot check this tree, or null: the SDK's build
  * (packages/sdk/dist), which the app and the server's specs import as
- * `@malloy-publisher/sdk`, is missing, and typecheck would fail with TS2307.
+ * `@malloy-publisher/sdk`, is missing, and typecheck would fail with TS2307; or
+ * the server's (packages/server/dist), which the scaffold e2e spec starts.
  */
 export function missingBuild(exists = existsSync) {
-  if (exists(path.join("packages", "sdk", "dist", "index.d.ts"))) return null;
+  if (exists(path.join("packages", "sdk", "dist", "index.d.ts"))) {
+    if (exists(path.join("packages", "server", "dist", "server.mjs"))) return null;
+    return (
+      "review-tier --run: the server is not built here (packages/server/dist/server.mjs is missing), so a spec that starts it " +
+      "would fail. Run scripts/dev/worktree-bootstrap.sh --build in this worktree, then run again."
+    );
+  }
   return (
     "review-tier --run: @malloy-publisher/sdk is not built here (packages/sdk/dist/index.d.ts is missing), " +
     "so typecheck would fail with TS2307. Run scripts/dev/worktree-bootstrap.sh --build in this worktree, then run again."
