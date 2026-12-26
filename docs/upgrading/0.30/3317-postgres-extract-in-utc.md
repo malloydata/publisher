@@ -20,6 +20,8 @@ user, answers something other than UTC or GMT. From 0.30.1, each build from such
 `postgres_build_session_in_utc` with the connection's name. A Postgres in UTC is not affected, and neither are the
 tables that `#(materialize)` and `#(rollup)` make in Postgres itself.
 
+A Redshift connection is read by the same code; the fix has not been tested on Redshift.
+
 **Which rows can be wrong.** Those of an extract that has one of these:
 
 - `now`, or a relative filter such as "last 7 days", on a column of any date or time type;
