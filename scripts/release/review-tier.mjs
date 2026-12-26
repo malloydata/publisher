@@ -25,7 +25,9 @@
 // typecheck and lint, always; the specs among the changed files; each changed
 // module's own spec (`x.ts` -> `x.spec.ts`); and the specs that import a
 // changed module, one hop out, found by a static scan of their imports. Golden
-// specs are followed further (golden-specs.mjs).
+// specs are followed further (golden-specs.mjs). For a changed file that is no
+// module, the specs that read it from disk (read-specs.mjs); the output lists
+// the ones it included without being sure.
 //
 //   node scripts/release/review-tier.mjs <base>..<head> [--json] [--run]
 //
@@ -62,6 +64,7 @@ import {
 } from "./merge-when-green.mjs";
 import { goldenSpecs } from "./golden-specs.mjs";
 import { formatMarker } from "./markers.mjs";
+import { readSpecs } from "./read-specs.mjs";
 import { ALL_SECURITY_PATHS as SECURITY_PATHS } from "./security-paths.mjs";
 
 export const TIERS = ["low", "medium", "high"];
@@ -255,12 +258,17 @@ export const isPlaywright = (f) =>
 /**
  * The local checks a change needs, in a stable order: ALWAYS, then
  * `spec:<path>` for each spec it touches, each changed module's own spec, and
- * each spec importing a changed module (one hop), and goldenSpecs. `repo`
- * reads the tree at the head: `exists(path)`, `read(path)`, `grep(word)` (the
- * spec files whose text holds `word`), `files()` (every path).
+ * each spec importing a changed module (one hop), goldenSpecs, and readSpecs.
+ * `repo` reads the tree at the head: `exists(path)`, `read(path)`,
+ * `grep(word, paths)` (the files whose text holds `word`, by default among the
+ * specs), `files()` (every path).
  */
-export function deriveChecks(files, repo) {
-  const specs = new Set(goldenSpecs(files, repo));
+export const deriveChecks = (files, repo) => derive(files, repo).checks;
+
+/** deriveChecks's `checks`, and `undecided`: the specs among them that may read a changed file. */
+export function derive(files, repo) {
+  const reads = readSpecs(files, repo);
+  const specs = new Set([...goldenSpecs(files, repo), ...reads.named]);
   for (const f of files) {
     if (f.status === "removed") continue;
     if (isSpec(f.file)) {
@@ -284,11 +292,16 @@ export function deriveChecks(files, repo) {
         specs.add(spec);
     }
   }
-  return [...ALWAYS, ...[...specs].sort().map((x) => `spec:${x}`)];
+  const undecided = reads.undecided.filter((f) => !specs.has(f));
+  return {
+    checks: [...ALWAYS, ...[...specs, ...undecided].sort().map((x) => `spec:${x}`)],
+    undecided,
+  };
 }
 
 /** The tree at `rev`, through git: the shape deriveChecks reads. */
 export function gitRepo(rev, git = defaultGit) {
+  const loaded = new Map();
   return {
     exists: (f) => {
       try {
@@ -298,12 +311,23 @@ export function gitRepo(rev, git = defaultGit) {
         return false;
       }
     },
-    read: (f) => git(["show", `${rev}:${f}`]),
+    read: (f) => loaded.get(f) ?? git(["show", `${rev}:${f}`]),
+    /** Reads many text files at once, for later `read`s: one process, not one each. */
+    load: (files) => {
+      if (!files.length) return;
+      const at = `${rev}:`;
+      for (const row of git(["grep", "--null", "-a", "-e", "", rev, "--", ...files]).split("\n")) {
+        const [name, line] = row.split("\0");
+        if (line === undefined) continue;
+        const f = name.slice(at.length);
+        loaded.set(f, `${loaded.get(f) ?? ""}${line}\n`);
+      }
+    },
     files: () =>
       git(["ls-tree", "-r", "-z", "--name-only", rev])
         .split("\0")
         .filter(Boolean),
-    grep: (word) => {
+    grep: (word, paths = ["*.spec.*", "*.test.*"]) => {
       try {
         return git([
           "grep",
@@ -312,8 +336,7 @@ export function gitRepo(rev, git = defaultGit) {
           word,
           rev,
           "--",
-          "*.spec.*",
-          "*.test.*",
+          ...paths,
         ])
           .split(/\r?\n/)
           .filter(Boolean)
@@ -523,8 +546,12 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const head = defaultGit(["rev-parse", parsed.head]).trim();
   const r = {
     ...computeTier(files),
-    checks: deriveChecks(files, gitRepo(head)),
+    ...derive(files, gitRepo(head)),
   };
+  // On stderr, apart from --run's result block.
+  if (r.undecided.length) {
+    console.error(`undecided, so included: these may read a changed file, by a path built when they run: ${r.undecided.join(", ")}`);
+  }
   if (args.includes("--run")) {
     const results = runChecks(r.checks);
     console.log(resultBlock({ sha: head, tier: r.tier, results }));
