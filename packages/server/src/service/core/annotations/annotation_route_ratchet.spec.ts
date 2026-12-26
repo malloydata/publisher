@@ -257,7 +257,7 @@ function groupReads(file: string): number {
 const KEPT_PARSES: Record<string, number> = {
    // The registry, and the MOTLY layer it reads routes through.
    "service/core/annotations/annotation_reader.ts": 6,
-   "service/core/annotations/motly.ts": 8,
+   "service/core/annotations/motly.ts": 9,
    // One note's payload, read alone by its own route's check: the route is
    // decided by the registry first.
    "service/core/annotations/annotation_placement.ts": 2,
@@ -277,7 +277,6 @@ const KEPT_PARSES: Record<string, number> = {
    "service/core/annotations/retired_preaggregate.ts": 1,
    // The `#` route read with the bare-filter-literal rescue (`motlyTag`),
    // its groups read through `routeGroup`.
-   "service/entities/field_helpers.ts": 1,
    "service/governance/given.ts": 1,
    "service/package/model.ts": 3,
    "service/reports/notebook_lint.ts": 3,

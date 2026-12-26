@@ -117,6 +117,7 @@ export function withUntypedReads(
                code: EXTRACT_UPSTREAM_REFUSED,
                message,
                detail,
+               fixedBy: "author",
                why: "an extract is built only from columns whose types a database gives",
                fix: [],
             },

@@ -112,6 +112,13 @@ The other outside imports below are ratchet entries in
 - [`read_inputs.ts`](./read_inputs.ts): `readInputs`, what many inputs hold now,
   read outside any compile: their columns, or gone, or not finished; and
   `nativeTypes`, the read of the types themselves. Nothing calls them yet.
+- [`explanation.ts`](./explanation.ts): what is said of an input the judge finds
+  broken, in two parts: `operatorFinding`, with the connection, table and
+  columns; `callerFinding`, with the source's fields that the caller may list,
+  or only the source, and a column's type only where the caller may list that
+  column. Pure. Nothing calls it yet.
+- [`affected_fields.ts`](./affected_fields.ts): which of those fields read a
+  column.
 - [`native_relation.ts`](./native_relation.ts): how two native types of one
   column relate, for `binding_check.ts` and `judge.ts`.
 - [`inputs_metrics.ts`](./inputs_metrics.ts): used by `environment/`,

@@ -10,7 +10,7 @@ import {
    modelOffset,
    type ModelCode,
 } from "./model_text";
-import { motlyTag } from "../core/annotations/motly";
+import { hiddenByTag } from "../core/annotations/motly";
 import { statementHead } from "../core/malloy_lexer_core";
 import type {
    AtomicField,
@@ -451,26 +451,8 @@ export function getDescriptionFromTags(tags: string[]): string | undefined {
 }
 
 export function isFieldHidden(field: Field): boolean {
-   const { name, parentExplore } = field;
-   // Through motlyTag, which drops a line that reads the server's environment:
-   // `tagParse()` would hydrate `# hidden.pattern=@env.X` into a RegExp, and
-   // which fields come back hidden would then tell a caller about the secret.
-   const tag = motlyTag(parentExplore.getTaglines() ?? []);
-   if (!tag) return false;
-   const strings =
-      tag
-         .array("hidden")
-         ?.map((tag) => tag.text())
-         .filter(isStringTag) || [];
-
-   const patternText = tag.text("hidden", "pattern");
-   const pattern = patternText ? new RegExp(patternText) : undefined;
-
-   return !!(pattern?.test(name) || strings.includes(name));
+   return hiddenByTag(field.parentExplore.getTaglines() ?? [])(field.name);
 }
-
-const isStringTag = (tag: string | undefined): tag is string =>
-   typeof tag === "string";
 
 function isFieldAggregate(field: Field) {
    return field.isAtomicField() && field.isCalculation();

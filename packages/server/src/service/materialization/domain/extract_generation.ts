@@ -214,6 +214,8 @@ export interface PlannedExtract {
       why?: string;
       /** For the author and the operator: what the message leaves out. */
       detail?: string;
+      /** Who can repair it, for the 409 of its readers, where that is known. */
+      fixedBy?: components["schemas"]["LoadFinding"]["fixedBy"];
       fix?: ExtractFinding["fix"];
    };
 }
