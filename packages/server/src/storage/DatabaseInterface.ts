@@ -70,17 +70,22 @@ export interface CapturedVersionContract {
 
 /** A version's whole contract: every input its compiles read, written once for its content. */
 export interface WholeVersionContract {
-   /** The exact text. */
+   /** The contract, JSON. */
    text: string;
    /** The `compileInputsHash` of every schema the version's compiles were given. */
    inputsHash: string;
    /** When it was captured; null for a text that a 0.30.x server wrote, which says it itself. */
    capturedAt: Date | null;
+   /** What its capture asked for beside its inputs, JSON (service/inputs/capture_requests.ts). */
+   requests?: string;
 }
 
 /** A {@link WholeVersionContract} as the store holds it. */
-export interface KeptVersionContract extends WholeVersionContract {
-   /** The text's `sha256Hex`. */
+export interface KeptVersionContract
+   extends Pick<WholeVersionContract, "inputsHash" | "capturedAt"> {
+   /** The contract file, byte for byte (service/address/contract_file.ts). */
+   file: string;
+   /** The file's hash. */
    hash: string;
    /** Whether the version's host named it; false: this server captured it. */
    named: boolean;
@@ -141,6 +146,23 @@ export interface VersionContractStore {
       contentHash: string,
       contract: WholeVersionContract,
    ): Promise<KeptVersionContract | null>;
+   /** What a version's last capture asked for, JSON; null when none is kept for its content. */
+   getCaptureRequests?(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+   ): Promise<string | null>;
+   /**
+    * Keep them for a version with no whole contract. Nothing is written for any
+    * other. A file that its host named, and that is not whole, stays.
+    */
+   putCaptureRequests?(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+      contentHash: string,
+      requests: string,
+   ): Promise<void>;
    getVersionInputChecks(
       environmentId: string,
       packageName: string,
@@ -357,6 +379,8 @@ export interface ResourceRepository
          capturedContract?: CapturedVersionContract;
          /** The version's whole contract, written in the same transaction. */
          wholeContract?: WholeVersionContract;
+         /** Of a version published with no whole contract, in the same transaction. */
+         captureRequests?: string;
       },
    ): Promise<{ version: Version; promoted: boolean }>;
    /**

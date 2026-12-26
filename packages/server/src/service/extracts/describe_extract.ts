@@ -70,6 +70,7 @@ import { describeTrinoColumns, TRINO_CAST_TYPES } from "./trino_describe";
 import {
    describeSqlServerColumns,
    SQLSERVER_CAST_TYPES,
+   UnnamedColumnsError,
 } from "./sqlserver_describe";
 import {
    describeThroughProxy,
@@ -174,6 +175,9 @@ export const describesOutput = (
  * The columns of `sql` as `connection`'s database types them, in its own
  * words, by the describe its extracts use, which runs nothing. `unsupported`:
  * it has none ({@link describesOutput}). `failed`: it did not answer this time.
+ *
+ * DuckDB describes a subquery of `sql`, as Malloy does: only there does it name
+ * two columns of one name apart (`id`, `id_1`).
  */
 export async function describeOutputTypes(
    connection: Connection,
@@ -185,21 +189,21 @@ export async function describeOutputTypes(
       | { type?: string }
       | undefined;
    if (!describesOutput(config?.type, dialect)) return { unsupported: true };
+   const typed = (columns: readonly OriginColumn[]) =>
+      columns.map(({ name, type }) => ({ name, nativeType: type.origin }));
    try {
       const columns = await describeAtOrigin(
          ORIGIN_DESCRIBERS[dialect],
          connection,
-         sql,
+         dialect === "duckdb" ? `SELECT * FROM (\n${sql}\n)` : sql,
          new Map(),
          new DescribeDeadline(timeoutMs),
       );
-      return {
-         columns: columns.map(({ name, type }) => ({
-            name,
-            nativeType: type.origin,
-         })),
-      };
+      return { columns: typed(columns) };
    } catch (err) {
+      if (err instanceof UnnamedColumnsError) {
+         return { columns: typed(err.named), unnamed: err.positions };
+      }
       return { failed: err instanceof Error ? err.message : String(err) };
    }
 }

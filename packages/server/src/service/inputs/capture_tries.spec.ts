@@ -35,6 +35,7 @@ describe("what a refused file answers", () => {
       connectionName: "wh",
       kind: "table" as const,
       asked: "hidden_place.orders",
+      lacks: "schema" as const,
    };
    const said = (tries: CaptureTries) => tries.refusedFile("m.malloy", table);
 

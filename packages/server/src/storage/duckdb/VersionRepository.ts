@@ -25,7 +25,10 @@ import {
    forgetFailedFirstPublish,
 } from "./PackageListRepository";
 import { pruneOrphanTargets } from "./MaterializationTargetRepository";
-import { keepWholeContract } from "./VersionContractRepository";
+import {
+   keepWholeContract,
+   putCaptureRequests,
+} from "./VersionContractRepository";
 
 type Row = Record<string, unknown>;
 
@@ -148,6 +151,7 @@ export class VersionRepository {
          contractLocation?: string;
          capturedContract?: CapturedVersionContract;
          wholeContract?: WholeVersionContract;
+         captureRequests?: string;
       } = {},
    ): Promise<{ version: Version; promoted: boolean }> {
       const { environmentId, packageName, versionId } = version;
@@ -285,6 +289,14 @@ export class VersionRepository {
                [environmentId, packageName, versionId],
                version.contentHash,
                options.wholeContract,
+            );
+         }
+         if (options.captureRequests !== undefined) {
+            await putCaptureRequests(
+               tx,
+               [environmentId, packageName, versionId],
+               version.contentHash,
+               options.captureRequests,
             );
          }
          // One write of the package's row, so its revision moves once per

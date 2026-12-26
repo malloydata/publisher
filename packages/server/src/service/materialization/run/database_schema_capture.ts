@@ -16,6 +16,7 @@ import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";
 import { TablePath } from "../../core/quoting";
 import {
+   nextRefreshTimestamp,
    readTableSchemas,
    type TableSchemaReader,
 } from "../../inputs/schema_reader";
@@ -50,7 +51,7 @@ export async function capturedDatabaseSchema(args: {
       const read = await readTableSchemas(
          args.connection,
          { [key]: tablePath },
-         { refreshTimestamp: Date.now() },
+         { refreshTimestamp: nextRefreshTimestamp() },
       );
       const fields = read.schemas[key]?.fields;
       if (!fields?.length) {

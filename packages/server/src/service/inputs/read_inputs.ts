@@ -30,6 +30,7 @@ import {
    type UpstreamTable,
    upstreamTableKey,
 } from "../materialization/domain/upstream_schemas";
+import { readUpstreamSchemas } from "../materialization";
 import { isTableHandle } from "../duckdb/duckdb_file_names";
 import { inMetadataLane } from "../sessions/scope";
 import { within } from "../core/deadline";
@@ -352,7 +353,7 @@ type Unlisted = {
 };
 
 /** Each column that Malloy reads or the catalog lists, with the types that they give. */
-const withListed = (
+export const withListed = (
    columns: readonly ObservedColumn[],
    listed: readonly ObservedColumn[],
 ): ObservedColumn[] => [
@@ -421,3 +422,26 @@ function failedReading(why: string, kind: InputName["kind"]): Reading {
 
 const messageOf = (error: unknown): string =>
    error instanceof Error ? error.message : String(error);
+
+/**
+ * {@link nativeTypes} for a version published before 0.31.0: a table's types
+ * are read as 0.30.x read them. The addresses of its stored tables hold them,
+ * and those do not move.
+ */
+export function typesBefore031(
+   connection: (name: string) => Promise<Connection>,
+   describe: DescribeOutput,
+): InputReader {
+   return {
+      ...nativeTypes(connection, describe),
+      tables: (tables) =>
+         readUpstreamSchemas({
+            tables,
+            connection,
+            refresh: true,
+            // What is read now or nothing, and no plan learns of it.
+            keepLastOnFailure: false,
+            recordReading: false,
+         }),
+   };
+}

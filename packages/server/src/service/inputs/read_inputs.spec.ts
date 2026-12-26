@@ -19,6 +19,7 @@ import {
    nativeTypes,
    type Reading,
    readInputs,
+   typesBefore031,
 } from "./read_inputs";
 import { foundBy } from "./observations";
 
@@ -66,6 +67,53 @@ function answering(answers: {
 const failed = (detail: string): Tables => ({
    unread: "catalog_query_failed",
    detail,
+});
+
+describe("typesBefore031", () => {
+   const none = async (): Promise<never> => {
+      throw new Error("described a text");
+   };
+   const tables = (names: string[]) =>
+      names.map((table) => ({ connectionName: "db", table }));
+
+   it("reads DuckDB's tables, files and gone tables as 0.30.x did", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "before-031-"));
+      const db = new DuckDBConnection("db", path.join(dir, "db.duckdb"));
+      try {
+         const file = `'${path.join(dir, "f.parquet").replace(/'/g, "''")}'`;
+         await db.runSQL("CREATE TABLE t (id INT, amount DECIMAL(12,2))");
+         await db.runSQL(`COPY t TO ${file} (FORMAT PARQUET)`);
+         const asked = tables(["t", file, "gone"]);
+         const read = await typesBefore031(async () => db, none).tables(asked);
+         const columns = [
+            { name: "id", nativeType: "INTEGER" },
+            { name: "amount", nativeType: "DECIMAL(12,2)" },
+         ];
+         expect(asked.map((t) => read[upstreamTableKey(t)])).toMatchObject([
+            { columns },
+            { columns },
+            // Not a failed read, so a capture ends.
+            { unread: "not_found" },
+         ]);
+      } finally {
+         await db.close();
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   it("gives a BigQuery wildcard no columns: it asks the catalog, which lists none", async () => {
+      const bigquery = {
+         name: "db",
+         dialectName: "standardsql",
+         getDigest: () => "d",
+         runSQL: async () => ({ rows: [], totalRows: 0 }),
+      } as unknown as Connection;
+      const [table] = tables(["p.d.events_*"]);
+      const read = await typesBefore031(async () => bigquery, none).tables([
+         table,
+      ]);
+      expect(read[upstreamTableKey(table)]).toEqual({ unread: "not_found" });
+   });
 });
 
 describe("readInputs", () => {
