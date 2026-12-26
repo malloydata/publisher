@@ -13,7 +13,7 @@
 import { getDialect } from "@malloydata/malloy";
 import { redactSecrets } from "../../redaction";
 import { affectedFields, columnKey } from "./affected_fields";
-import type { FindingDraft } from "./binding_check";
+import { type FindingDraft, ONE_NAME_WHY } from "./binding_check";
 import type { InputContract } from "./contract";
 import type { BrokenColumn, Finding } from "./judge";
 
@@ -134,10 +134,13 @@ export function callerFinding(
 function differences(finding: Finding): string[] {
    switch (finding.kind) {
       case "columns":
-         return finding.columns.map(({ name, expected, found, unlisted }) =>
-            found === undefined
-               ? `Column ${name}, of type ${expected}, is ${unlisted ? "no longer listed by the database's catalog" : "gone"}.`
-               : `Column ${name} was ${expected} and is ${found} now.`,
+         return finding.columns.map(
+            ({ name, expected, found, unlisted, shared }) =>
+               shared
+                  ? `The input had several columns named ${name}, and has fewer now.`
+                  : found === undefined
+                    ? `Column ${name}, of type ${expected}, is ${unlisted ? "no longer listed by the database's catalog" : "gone"}.`
+                    : `Column ${name} was ${expected} and is ${found} now.`,
          );
       case "dialect_changed":
          return [
@@ -192,6 +195,16 @@ function saidOf(
                fixedBy: "operator",
                message: `Something that source ${sourceName} reads has changed: the database's catalog no longer lists a column of its input.`,
                why: "If the connection's login may no longer see the column, give it that right back, or publish a new version of the package, which accepts the column as it is. If the column was dropped, put it back, or publish a new version that does not read it.",
+            };
+         }
+         if (columns.some((c) => c.shared)) {
+            return {
+               ...said,
+               cause: "origin",
+               code: "load-type-field-missing",
+               fixedBy: "author",
+               message: `Something that source ${sourceName} reads has changed: one of several columns of one name is gone from its input.`,
+               why: ONE_NAME_WHY,
             };
          }
          const gone = columns.some((c) => c.found === undefined);

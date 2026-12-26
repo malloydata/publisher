@@ -37,7 +37,6 @@ import type { FindingDraft } from "../../inputs/binding_check";
 import {
    type Capture,
    contractText,
-   malloyColumn,
    type MissingInput,
    type NativeTypeReader,
    type RefusedInput,
@@ -45,7 +44,9 @@ import {
 import { type InputContract, isPseudoColumn } from "../../inputs/contract";
 import {
    type InputName,
+   malloyColumns,
    type Reading,
+   textReading,
    withListed,
 } from "../../inputs/read_inputs";
 import { currentRelease } from "../../inputs/release";
@@ -321,10 +322,10 @@ export async function captureVersion(
             ? {}
             : { over: request.namedFile }),
       }),
-      readings: readNow.flatMap((input) => {
-         const reading = readingOf(input, found.readings);
-         return reading ? [{ ...reading, startedAt }] : [];
-      }),
+      readings: readNow.map((input) => ({
+         ...readingOf(input, found.readings),
+         startedAt,
+      })),
    };
 }
 
@@ -345,29 +346,25 @@ function plannedAs(
 function readingOf(
    input: InputContract,
    readings: UpstreamSchemaReadings,
-): Pick<CapturedReading, "input" | "reading"> | undefined {
+): Pick<CapturedReading, "input" | "reading"> {
    const { connectionName, handle, selectStr } = input;
+   const { dialect } = input.schema as { dialect: string };
+   const columns = malloyColumns(
+      input.schema,
+      selectStr === undefined ? "table" : "sql",
+   ).filter((c) => !isPseudoColumn(dialect, c.name));
    if (selectStr !== undefined) {
-      const columns = input.columns.flatMap(
+      const described = input.columns.flatMap(
          ({ name, nativeType, nativeText }) => {
             const type = nativeType ?? nativeText;
             return type === undefined ? [] : [{ name, nativeType: type }];
          },
       );
-      // Its database describes no text, so no check reads it.
-      if (columns.length < input.columns.length) return undefined;
       return {
          input: { connectionName, kind: "sql", asked: selectStr },
-         reading: { columns },
+         reading: textReading(dialect, columns, described),
       };
    }
-   const { fields, dialect } = input.schema as {
-      fields: Parameters<typeof malloyColumn>[0][];
-      dialect: string;
-   };
-   const columns = fields
-      .map(malloyColumn)
-      .filter((c) => !isPseudoColumn(dialect, c.name));
    const listed = readings[upstreamTableKey({ connectionName, table: handle })];
    let reading: Reading = { columns };
    if (listed && "columns" in listed) {
@@ -375,7 +372,7 @@ function readingOf(
    } else if (listed?.unread === "not_found" && !listed.refused) {
       reading = { columns, notInCatalog: true };
    } else if (listed?.detail !== undefined) {
-      reading = { columns, unread: redactSecrets(listed.detail) };
+      reading = { columns, refused: redactSecrets(listed.detail) };
    }
    return { input: { connectionName, kind: "table", asked: handle }, reading };
 }
@@ -410,7 +407,8 @@ function noteTexts(
       };
       const url = location?.url;
       const isDerived = (of.extends ?? of.referenceID) !== undefined;
-      const isImported = !url?.endsWith(`/${path}`);
+      const isImported =
+         url === undefined || !decodeURIComponent(url).endsWith(`/${path}`);
       const seen = new Set<unknown>();
       const visit = (value: unknown, isNested: boolean): void => {
          if (typeof value !== "object" || value === null || seen.has(value)) {

@@ -3131,14 +3131,15 @@ export class Package implements LoadGatedPackage {
    /**
     * `load-type-field-widened` for each stored table the last bind kept
     * whose columns read now as a lossless widening of what its build
-    * recorded (docs/materialization.md): it serves as built, and reports the
-    * widening as an input's check does.
+    * recorded (docs/materialization.md), and `load-type-field-narrowed` where
+    * they hold less: it serves as built, and reports it as an input's check
+    * does.
     */
    private storedWidenedFindings(): LoadFinding[] {
       const tables = this.mz?.binding.widenedTables() ?? [];
       return tables.map((t) =>
          finishFinding(
-            storedTableWidened(t.tableName, t.columns, t.sourceName),
+            storedTableWidened(t),
             {
                environment: this.environmentName,
                package: this.packageName,

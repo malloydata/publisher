@@ -92,12 +92,17 @@ function wordingFor(
       case "load-type-field-mismatch":
          return {
             message: `${s.it} reads a column whose type changed in its input.`,
-            why: "A column in the version's contract has another type, a narrower native type or another number kind in the table it is bound to. Restore the type, or republish the version to adopt it.",
+            why: "A column in the version's contract has another type, a native type that does not hold every value it held, or another number kind in the table it is bound to. Restore the type, or republish the version to adopt it.",
          };
       case "load-type-field-widened":
          return {
             message: `${s.it} reads a column its input widened.`,
             why: "A column in the version's inferred contract widened in the table it is bound to; every value it held is still one it holds. Nothing is refused; republish the version to adopt the wider type.",
+         };
+      case "load-type-field-narrowed":
+         return {
+            message: `${s.it} reads a column whose type became narrower in its input.`,
+            why: "A column in the version's inferred contract has a narrower type in the table it is bound to, so the table may no longer hold every value that it held before. Nothing is refused; republish the version to adopt the type.",
          };
       case "load-type-field-remapped":
          return {

@@ -441,6 +441,26 @@ describe("the operator's part of a broken input", () => {
       ).toEndWith("The connection was duckdb and is postgres now.");
    });
 
+   it("says to name each column, where another has the name of one that is gone", async () => {
+      const broken = columns(ORDERS, {
+         name: "c_amount",
+         expected: "INTEGER",
+         shared: true,
+      });
+      const said = callerFinding(
+         [broken],
+         await sourceOf("source: s is wh.table('t_orders')"),
+      );
+      expect(said).toMatchObject({
+         code: "load-type-field-missing",
+         fixedBy: "author",
+      });
+      expect(said.why).toContain("`AS <name>` in the SQL text, and publish");
+      expect(operatorFinding(broken, "s").why).toEndWith(
+         "The input had several columns named c_amount, and has fewer now.",
+      );
+   });
+
    it("names a raw SQL input by its handle, and no table", () => {
       const input: InputContract = { ...ORDERS, handle: "sql:q", kind: "sql" };
       const { detail } = operatorFinding(

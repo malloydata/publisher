@@ -38,23 +38,12 @@ const stateOf = (
    observed: Seen,
    input = TABLE,
    now: Parameters<typeof inputStateOf>[3] = NOW,
-   notRechecked = false,
-   capturedBy: Parameters<typeof inputStateOf>[6] = RELEASE,
-) =>
-   inputStateOf(
-      input,
-      ["s"],
-      observed,
-      now,
-      notRechecked,
-      OVERDUE_BEFORE,
-      capturedBy,
-   );
+   capturedBy: Parameters<typeof inputStateOf>[5] = RELEASE,
+) => inputStateOf(input, ["s"], observed, now, OVERDUE_BEFORE, capturedBy);
 
 const BOUND: ReturnType<typeof inputStateOf> = {
    state: "bound",
    overdue: false,
-   notRechecked: false,
    findings: [],
 };
 
@@ -84,7 +73,6 @@ describe("the state of an input", () => {
             catalog: [{ name: "id", nativeType: "text" }],
          },
          NOW,
-         false,
          OVERDUE_BEFORE,
          RELEASE,
       );
@@ -115,7 +103,7 @@ describe("the state of an input", () => {
       };
       expect(stateOf(hidden, input).state).toBe("broken");
       const before = { publisher: "0.30.0" };
-      expect(stateOf(hidden, input, NOW, false, before).state).toBe("bound");
+      expect(stateOf(hidden, input, NOW, before).state).toBe("bound");
    });
 
    it("is broken by a removed connection, whatever a check saw", () => {
@@ -126,19 +114,14 @@ describe("the state of an input", () => {
       expect(findings).toMatchObject([{ cause: "connection" }]);
    });
 
-   it("is bound and not rechecked for a .sql() text that no check reads", () => {
-      const NONE = { ...BOUND, notRechecked: true };
-      expect(stateOf(undefined, SQL, NOW, true)).toEqual(NONE);
-      // The types its capture had from the database say nothing of a check.
-      const typed = { ...SQL, columns: TABLE.columns };
-      expect(stateOf(undefined, typed, NOW, true)).toEqual(NONE);
-   });
-
    it("waits for the check of a .sql() text that has no native type, as 0.30.x wrote it", () => {
       const WAITING = { ...BOUND, state: "waiting" as const };
       expect(stateOf(undefined, SQL)).toEqual(WAITING);
       expect(stateOf(seen, SQL, { ...NOW, identity: "two" })).toEqual(WAITING);
-      expect(stateOf(seen, SQL)).toEqual({
+      // A check made for a contract that had one did not read all this one needs.
+      expect(stateOf(seen, SQL).state).toBe("waiting");
+      const read = { ...seen, malloy: [{ name: "id", type: "number" }] };
+      expect(stateOf(read, SQL)).toEqual({
          ...BOUND,
          checkedAt: "2026-01-01T12:00:00.000Z",
       });

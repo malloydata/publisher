@@ -133,39 +133,9 @@ describe("readInputs", () => {
          { columns: COLUMNS },
          { columns: COLUMNS },
          { columns: [] },
-         { notRechecked: true },
+         { notFinished: "no answer" },
       ]);
       expect(asked).toEqual([2]);
-   });
-
-   it("believes that a table is gone only when a second read says so", async () => {
-      const read = async (second: Tables) => {
-         const { types } = answering({
-            tables: [{ unread: "not_found" }, second],
-         });
-         return (await readInputs(types, [ORDERS], 0))[0];
-      };
-      const gone: Reading = {
-         gone: true,
-         byCatalogOnly: { malloyAnswered: false },
-      };
-      expect(await read({ unread: "not_found" })).toEqual(gone);
-      expect(await read({ columns: COLUMNS })).toEqual({ columns: COLUMNS });
-      expect(await read({ unread: "timed_out" })).toEqual({
-         notFinished: "timed_out",
-      });
-   });
-
-   it("reads again only what read as gone", async () => {
-      const { types, asked } = answering({
-         tables: [
-            { columns: COLUMNS },
-            { unread: "not_found" },
-            { unread: "not_found" },
-         ],
-      });
-      await readInputs(types, [ORDERS, { ...ORDERS, asked: "b" }], 0);
-      expect(asked).toEqual([2, 1]);
    });
 
    it("knows nothing of a table whose read failed for another reason", async () => {
@@ -175,7 +145,7 @@ describe("readInputs", () => {
          { unread: "connection_failed", detail: ABSENT },
       ] satisfies Tables[]) {
          const { types } = answering({ tables: [reading] });
-         const [read] = await readInputs(types, [ORDERS], 0);
+         const [read] = await readInputs(types, [ORDERS]);
          expect(read).toHaveProperty("notFinished");
       }
    });
@@ -183,7 +153,7 @@ describe("readInputs", () => {
    it("reads the schema of a table that no catalog lists, and of no other", async () => {
       const read = async (reading: Tables, schema: Reading) => {
          const { types } = answering({ tables: [reading, reading], schema });
-         return (await readInputs(types, [ORDERS], 0))[0];
+         return (await readInputs(types, [ORDERS]))[0];
       };
       const columns = { columns: [{ name: "id", type: "number" }] };
       const late = { notFinished: "late" };
@@ -196,45 +166,50 @@ describe("readInputs", () => {
          ...columns,
          notInCatalog: true,
       });
-      for (const [schema, malloyAnswered] of [
-         [late, false],
-         [{ notFinished: "no", answered: true }, true],
-      ] as [Reading, boolean][]) {
-         expect(await read({ unread: "not_found" }, schema)).toEqual({
-            gone: true,
-            byCatalogOnly: { malloyAnswered },
-         });
-      }
+      expect(await read({ unread: "not_found" }, { gone: true })).toEqual({
+         gone: true,
+      });
+      // The catalog did answer.
+      expect(await read({ unread: "not_found" }, late)).toEqual({
+         ...late,
+         listed: null,
+      });
       const refused = { ...failed("no"), refused: true } as Tables;
       expect(await read(refused, columns)).toEqual({
          ...columns,
-         unread: "no",
+         refused: "no",
       });
       expect(await read(refused, late)).toEqual(late);
       expect(await read(failed("no"), columns)).toEqual({ notFinished: "no" });
    });
 
-   it("reads the schema too where the catalog lacks a column that is looked for", async () => {
-      const read = async (columns: string[] | undefined, schema: Reading) => {
+   it("reads the schema too where the catalog does not tell how a column stands", async () => {
+      const read = async (columns: InputName["columns"], schema: Reading) => {
          const reading = { columns: COLUMNS, dialect: "standardsql" };
          const { types } = answering({ tables: [reading], schema });
-         return (await readInputs(types, [{ ...ORDERS, columns }], 0))[0];
+         return (await readInputs(types, [{ ...ORDERS, columns }]))[0];
       };
       const id = { name: "id", type: "number" };
       const hidden = { name: "hidden", type: "string" };
       const schema = { columns: [id, hidden] };
-      expect(await read(["id", "hidden"], schema)).toEqual({
-         columns: [{ ...id, ...COLUMNS[0] }, hidden],
-      });
+      const both = { columns: [{ ...id, ...COLUMNS[0] }, hidden] };
+      const { nativeType } = COLUMNS[0];
+      for (const needed of [
+         [{ name: "id", nativeType }, { name: "hidden" }],
+         [{ name: "id" }],
+         [{ name: "id", nativeType }, { name: "id" }],
+      ]) {
+         expect(await read(needed, schema)).toEqual(both);
+      }
       // Of one that Malloy lacks too, its types say that it did read.
-      expect(await read(["hidden"], { columns: [id] })).toEqual({
+      expect(await read([{ name: "hidden" }], { columns: [id] })).toEqual({
          columns: [{ ...id, ...COLUMNS[0] }],
       });
-      expect(await read(["hidden"], { notFinished: "late" })).toEqual({
-         columns: COLUMNS,
-         unread: "late",
+      expect(await read([{ name: "id" }], { notFinished: "late" })).toEqual({
+         notFinished: "late",
+         listed: COLUMNS,
       });
-      for (const needed of [undefined, ["ID"], ["_PARTITIONTIME"]]) {
+      for (const needed of [undefined, [{ name: "ID", nativeType }]]) {
          expect(await read(needed, schema)).toEqual({ columns: COLUMNS });
       }
    });
@@ -244,8 +219,8 @@ describe("readInputs", () => {
          failed:
             'Binder Error: Referenced column "a" not found in FROM clause!',
       };
-      const { types } = answering({ output: [wrong, wrong] });
-      expect(await readInputs(types, [TEXT], 0)).toEqual([
+      const { types } = answering({ output: [wrong] });
+      expect(await readInputs(types, [TEXT])).toEqual([
          { gone: true, detail: wrong.failed },
       ]);
    });
@@ -264,15 +239,11 @@ describe("nativeTypes", () => {
    it("reads a table and a text that DuckDB describes, and finds one gone", async () => {
       const types = nativeTypes(async () => duckdb, describeOutputTypes);
       expect(
-         await readInputs(
-            types,
-            [
-               ORDERS,
-               { ...TEXT, asked: "SELECT sum(id) AS n FROM orders" },
-               { ...ORDERS, asked: "nothing" },
-            ],
-            0,
-         ),
+         await readInputs(types, [
+            ORDERS,
+            { ...TEXT, asked: "SELECT sum(id) AS n FROM orders" },
+            { ...ORDERS, asked: "nothing" },
+         ]),
       ).toEqual([
          {
             columns: [
@@ -309,11 +280,9 @@ describe("nativeTypes", () => {
          "VARCHAR[]",
       ]);
       const state = async () => {
-         const [read] = await readInputs(
-            types,
-            [{ ...ORDERS, asked: input.handle }],
-            0,
-         );
+         const [read] = await readInputs(types, [
+            { ...ORDERS, asked: input.handle },
+         ]);
          const seen = {
             connectionIdentity: "a",
             readerVersion: 1,
@@ -325,7 +294,7 @@ describe("nativeTypes", () => {
       };
       expect(await state()).toBe("bound");
       await duckdb.runSQL(
-         "ALTER TABLE moods ALTER mood TYPE ENUM('it''s', 'b', 'c')",
+         "ALTER TABLE moods ALTER tags TYPE INTEGER[] USING NULL",
       );
       expect(await state()).toBe("broken");
    });
@@ -353,7 +322,7 @@ describe("nativeTypes", () => {
          );
          expect(missing).toEqual([]);
          const read = () =>
-            readInputs(types, [{ ...ORDERS, asked: inputs[0].handle }], 0);
+            readInputs(types, [{ ...ORDERS, asked: inputs[0].handle }]);
          const state = async () => {
             const [reading] = await read();
             const seen = {
@@ -404,19 +373,18 @@ describe("nativeTypes", () => {
       };
       const input = { ...ORDERS, connectionName: "sf" };
       expect(
-         await readInputs(
-            types,
-            [
-               { ...input, asked: "waited", mayWakeCompute: true },
-               { ...input, asked: "aged" },
-               { ...input, asked: "gone" },
-            ],
-            0,
-         ),
+         await readInputs(types, [
+            { ...input, asked: "waited", mayWakeCompute: true },
+            { ...input, asked: "aged" },
+            { ...input, asked: "gone" },
+         ]),
       ).toEqual([
          { columns: [{ name: "ID", type: "string" }] },
          { notFinished: expect.stringContaining("can start a warehouse") },
-         { gone: true, byCatalogOnly: { malloyAnswered: false } },
+         {
+            notFinished: expect.stringContaining("can start a warehouse"),
+            listed: null,
+         },
       ]);
       expect(read).toEqual(["waited"]);
    });
@@ -438,7 +406,6 @@ describe("nativeTypes", () => {
             ...ORDERS,
             asked,
          })),
-         0,
       );
       expect(read.map((r) => Object.keys(r)[0])).toEqual([
          "columns",
@@ -503,11 +470,11 @@ describe("nativeTypes", () => {
       } as unknown as Connection;
       const types = nativeTypes(async () => bigquery, describeOutputTypes);
       const input = { ...ORDERS, connectionName: "bq", asked: "p.d.t" };
-      expect(await readInputs(types, [input], 0)).toEqual([
-         { notFinished: table, answered: true },
+      expect(await readInputs(types, [input])).toEqual([
+         { notFinished: table },
       ]);
       table = "Not found: Table p:d.t";
-      expect(await readInputs(types, [input], 0)).toEqual([
+      expect(await readInputs(types, [input])).toEqual([
          { gone: true, detail: table },
       ]);
    });
@@ -519,7 +486,7 @@ describe("nativeTypes", () => {
             'no answer from postgres://u:hunter2@h/d: Cannot open file "w.duckdb": No such file or directory',
          );
       }, describeOutputTypes);
-      const read = await readInputs(types, [ORDERS, TEXT], 0);
+      const read = await readInputs(types, [ORDERS, TEXT]);
       expect(read.map((r) => Object.keys(r))).toEqual([
          ["notFinished"],
          ["notFinished"],

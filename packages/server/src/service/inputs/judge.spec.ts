@@ -6,6 +6,7 @@ import type { ContractColumn, InputContract } from "./contract";
 import {
    type ConnectionNow,
    judge as judgeBy,
+   neededColumns,
    type Observation,
    type ObservedColumn,
 } from "./judge";
@@ -78,16 +79,167 @@ describe("judge", () => {
    });
 
    it("names each column that is gone or has another type", () => {
-      expect(judge(inputOf(ID, DAY), seen({ day: "TIMESTAMP" }), NOW)).toEqual({
+      expect(
+         judge(
+            inputOf(ID, DAY),
+            over(
+               { name: "id2", type: "number" },
+               { name: "day", nativeType: "TIMESTAMP" },
+            ),
+            NOW,
+         ),
+      ).toEqual({
          state: "broken",
          finding: {
             kind: "columns",
             columns: [
-               { name: "id", expected: "INTEGER", unlisted: true },
+               { name: "id", expected: "INTEGER" },
                { name: "day", expected: "DATE", found: "TIMESTAMP" },
             ],
          },
       });
+   });
+
+   describe("of an input with several columns of one name", () => {
+      const sqlOn = (dialect: string, ...columns: ContractColumn[]) => ({
+         ...inputOf(...columns),
+         handle: "sql:s",
+         kind: "sql" as const,
+         schema: {
+            dialect,
+            fields: columns.map(({ name, type }) => ({ name, type })),
+         },
+      });
+      const col = (name: string) => ({
+         name,
+         type: "number",
+         numberKind: "integer" as const,
+         nativeType: "integer",
+      });
+      const stateOn = (
+         dialect: string,
+         had: ContractColumn[],
+         now: ObservedColumn[],
+      ) => judge(sqlOn(dialect, ...had), over(...now), { ...NOW, dialect });
+      const ID_GONE = (...names: string[]): ReturnType<typeof judge> => ({
+         state: "broken",
+         finding: {
+            kind: "columns",
+            columns: names.map((name) => ({
+               name,
+               expected: "integer",
+               shared: true,
+            })),
+         },
+      });
+
+      it("binds it while all are there, and is broken, told once, when one is gone", () => {
+         const [k, id] = [col("k"), col("id")];
+         expect(stateOn("postgres", [k, id, id], [k, id, id])).toEqual(BOUND);
+         expect(stateOn("postgres", [k, id, id], [k, id])).toEqual(
+            ID_GONE("id"),
+         );
+         expect(stateOn("postgres", [id, id, id], [id, id])).toEqual(
+            ID_GONE("id"),
+         );
+         expect(stateOn("postgres", [id, id], [k])).toEqual(ID_GONE("id"));
+         expect(stateOn("postgres", [k, id], [k, id, id])).toEqual(BOUND);
+      });
+
+      it("goes by their number and not their types, by which no contract tells them apart", () => {
+         const [id, day] = [
+            col("id"),
+            { name: "id", type: "date", nativeType: "date" },
+         ];
+         expect(stateOn("postgres", [id, day], [day, id])).toEqual(BOUND);
+         const { nativeType: _, ...bareId } = id;
+         const { nativeType: __, ...bareDay } = day;
+         const inWords = [bareId, bareDay];
+         const input = sqlOn("postgres", bareId, bareDay);
+         const now = { ...NOW, dialect: "postgres" };
+         for (const publisher of ["0.30.0", "0.31.0"]) {
+            expect(
+               judgeBy(input, over(...inWords), now, { publisher }),
+            ).toEqual(BOUND);
+            expect(
+               judgeBy(input, over(inWords[0]), now, { publisher }).state,
+            ).toBe("broken");
+         }
+      });
+
+      it("takes names that differ by case for one where the database does", () => {
+         const [id, ID] = [col("id"), col("ID")];
+         expect(stateOn("postgres", [id, ID], [id, ID])).toEqual(BOUND);
+         expect(stateOn("postgres", [id, id], [id, ID])).toEqual(ID_GONE("id"));
+         expect(stateOn("trino", [id, ID], [id, ID])).toEqual(BOUND);
+         expect(stateOn("trino", [id, ID], [id])).toEqual(ID_GONE("id", "ID"));
+      });
+
+      it("counts what the catalog alone said since, and none where nothing was read", () => {
+         const id = col("id");
+         const input = sqlOn("postgres", id, id);
+         const now = { ...NOW, dialect: "postgres" };
+         const listed = [{ name: "id", nativeType: "integer" }];
+         expect(judge(input, { ...over(id, id), later: listed }, now)).toEqual(
+            ID_GONE("id"),
+         );
+         expect(judge(input, undefined, now)).toEqual(WAITING);
+         expect(judge(input, { ...over(), malloy: null }, now)).toEqual({
+            state: "broken",
+            finding: { kind: "gone" },
+         });
+      });
+   });
+
+   it("refuses a contract with the database's type for a column no longer listed", () => {
+      const pg = { ...NOW, dialect: "postgres" } as ConnectionNow;
+      const on = (...columns: ContractColumn[]) => ({
+         ...inputOf(...columns),
+         schema: { dialect: "postgres" },
+      });
+      const whole = { type: "number", numberKind: "integer" } as const;
+      const id = { name: "id", nativeType: "integer", ...whole };
+      const day = { name: "day", type: "date" };
+      const typed = { ...day, nativeType: "date" };
+      const refused = (unlisted?: true) => ({
+         state: "broken",
+         finding: {
+            kind: "columns",
+            columns: [
+               { name: "day", expected: "date", ...(unlisted && { unlisted }) },
+            ],
+         },
+      });
+      const input = on(id, typed);
+      expect(judge(input, over(id, day), pg)).toEqual(refused(true) as never);
+      // Also where Malloy was not asked.
+      expect(judge(input, seen({ id: "integer" }), pg)).toEqual(
+         refused(true) as never,
+      );
+      // Where Malloy lacks it too, it was dropped.
+      expect(judge(input, over(id), pg)).toEqual(refused() as never);
+      expect(judge(on(id), over(id, day), pg)).toEqual(BOUND);
+      // Captured while the catalog hid it, or of a text, which has none.
+      expect(judge(on(id, day), over(id, day), pg)).toEqual(BOUND);
+      const text = { ...input, kind: "sql" } as const;
+      expect(judge(text, over(id, day), pg)).toEqual(BOUND);
+      // Nor is a column of the database's own that no catalog lists missed.
+      const added = {
+         ...inputOf({
+            name: "_PARTITIONTIME",
+            type: "timestamp",
+            nativeType: "TIMESTAMP",
+         }),
+         schema: { dialect: "standardsql" },
+      };
+      const bigquery = { ...NOW, dialect: "standardsql" } as ConnectionNow;
+      expect(
+         judge(
+            added,
+            over({ name: "_PARTITIONTIME", type: "timestamp" }),
+            bigquery,
+         ),
+      ).toEqual(BOUND);
    });
 
    it("binds a wider type that loses nothing, and names it", () => {
@@ -136,37 +288,6 @@ describe("judge", () => {
       });
    });
 
-   it("compares as text a type whose text is no type name", () => {
-      const nativeText = "ENUM('it''s', 'b')";
-      const mood = inputOf({ name: "mood", type: "string", nativeText });
-      const found = "ENUM('it''s', 'B')";
-      expect(judge(mood, seen({ mood: nativeText }), NOW)).toEqual(BOUND);
-      expect(judge(mood, seen({ mood: found }), NOW)).toEqual({
-         state: "broken",
-         finding: {
-            kind: "columns",
-            columns: [{ name: "mood", expected: nativeText, found }],
-         },
-      });
-   });
-
-   it("misses no column that Malloy adds to a BigQuery table", () => {
-      const added = ["_TABLE_SUFFIX", "_PARTITIONTIME", "_PARTITIONDATE"].map(
-         (name) => ({ name, type: "string" }),
-      );
-      const on = (dialect: string) =>
-         judge(
-            {
-               ...inputOf({ name: "id", type: "number" }, ...added),
-               schema: { dialect },
-            },
-            seen({ id: "INT64" }),
-            { ...NOW, dialect },
-         );
-      expect(on("standardsql")).toEqual(BOUND);
-      expect(on("duckdb").state).toBe("waiting");
-   });
-
    it("compares Malloy's types where the contract has no native one", () => {
       const total = (numberKind: "integer" | "float") =>
          inputOf({ name: "total", type: "number", numberKind });
@@ -186,91 +307,140 @@ describe("judge", () => {
       });
    });
 
-   it("compares Malloy's types where only those were read, and says so", () => {
+   it("compares Malloy's words where the database lists no type of its own", () => {
+      const on = { ...NOW, dialect: "postgres" };
       const id = (numberKind: "integer" | "bigint" | "float") =>
          over({ name: "id", type: "number", numberKind });
-      for (const native of [
-         { nativeType: "INTEGER" },
-         { nativeType: undefined },
-         { nativeType: undefined, nativeText: "ENUM('a')" },
-      ]) {
-         const input = inputOf({ ...ID, ...native });
-         expect(judge(input, id("integer"), NOW)).toEqual(BOUND);
-         expect(judge(input, id("bigint"), NOW)).toEqual({
+      for (const nativeType of ["integer", undefined]) {
+         const input = {
+            ...inputOf({ ...ID, nativeType }),
+            schema: { dialect: "postgres" },
+         };
+         expect(judge(input, id("integer"), on)).toEqual(BOUND);
+         expect(judge(input, id("bigint"), on)).toEqual({
             ...BOUND,
             widened: ["id"],
          });
-         expect(judge(input, id("float"), NOW)).toEqual({
-            state: "broken",
-            finding: {
-               kind: "columns",
-               columns: [{ name: "id", expected: "integer", found: "float" }],
-            },
+         expect(judge(input, id("float"), on)).toMatchObject({
+            finding: { columns: [{ name: "id", found: "float" }] },
          });
       }
       // Of another login, it counts for nothing.
       expect(
          judge(inputOf(ID), id("integer"), { ...NOW, identity: "b" }),
       ).toEqual(WAITING);
-      expect(judge(inputOf(ID, DAY), id("integer"), NOW)).toMatchObject({
-         finding: { columns: [{ name: "day", expected: "DATE" }] },
-      });
    });
 
-   it("waits for a column that the catalog hid at the publish, until Malloy looked for it", () => {
-      const hidden = { name: "hidden", type: "string" };
-      const input = inputOf(ID, hidden);
+   it("waits for a column that the last check did not look for", () => {
+      const input = inputOf(ID, { name: "hidden", type: "string" });
       const id = { name: "id", nativeType: "INTEGER" };
-      const by = (seen: Observation) => judge(input, seen, NOW);
-      const waits = { state: "waiting", notLookedFor: true } as const;
-      expect(by(over(id))).toEqual(waits);
-      expect(by(over({ ...id, type: "number" }, hidden))).toEqual(BOUND);
-      const gone = {
+      const by = (...columns: ObservedColumn[]) =>
+         judge(input, over(...columns), NOW);
+      expect(by(id)).toEqual({ state: "waiting", notLookedFor: true });
+      expect(by(id, { name: "hidden", type: "string" })).toEqual(BOUND);
+      expect(by({ ...id, type: "number" })).toEqual({
          state: "broken",
          finding: {
             kind: "columns",
             columns: [{ name: "hidden", expected: "string" }],
          },
-      };
-      expect(by(over({ ...id, type: "number" }))).toEqual(gone as never);
-      // What is left of an earlier read by Malloy says nothing of another.
-      const other = over(id, { name: "other", type: "string" });
-      expect(by({ ...other, old: "malloy" })).toEqual(waits);
-      expect(by(other)).toEqual(gone as never);
-      // Once its right is given, by the catalog, with no read by Malloy.
-      expect(by(over(id, { name: "hidden", nativeType: "VARCHAR" }))).toEqual(
-         BOUND,
-      );
-      expect(
-         by(over(id, { name: "hidden", nativeType: "DATE" })),
-      ).toMatchObject({ finding: { columns: [{ found: "DATE" }] } });
-      // What is surely gone comes first, and a describe hides nothing.
-      expect(by(over({ ...id, nativeType: "DATE" })).state).toBe("broken");
-      expect(
-         judge({ ...input, kind: "sql" }, seen({ id: "INTEGER" }), NOW),
-      ).toEqual(gone as never);
+      });
+      // Once its right is given, by the catalog alone.
+      expect(by(id, { name: "hidden", nativeType: "VARCHAR" })).toEqual(BOUND);
+      expect(by(id, { name: "hidden", nativeType: "DATE" })).toMatchObject({
+         finding: { columns: [{ found: "DATE" }] },
+      });
    });
 
-   it("refuses a contract with the database's type for a column no longer listed", () => {
-      const id = { name: "id", nativeType: "INTEGER", type: "number" };
-      const day = { name: "day", type: "date" };
-      const refused = (unlisted?: true) => ({
-         state: "broken",
-         finding: {
-            kind: "columns",
-            columns: [
-               { name: "day", expected: "DATE", ...(unlisted && { unlisted }) },
-            ],
-         },
+   it("compares the members of a list or a record that the catalog does not spell", () => {
+      const fields = (type: string) => [
+         { name: "city", type },
+         { name: "zip", type: "string" },
+      ];
+      const address = (type: string) => ({
+         name: "address",
+         type: "record",
+         fields: fields(type),
       });
-      const input = inputOf(ID, DAY);
-      expect(judge(input, over(id, day), NOW)).toEqual(refused(true) as never);
-      expect(judge(input, seen({ id: "INTEGER" }), NOW)).toEqual(
-         refused(true) as never,
-      );
-      // Where Malloy lacks it too, it was dropped.
-      expect(judge(input, over(id), NOW)).toEqual(refused() as never);
-      expect(judge(inputOf(ID), over(id, day), NOW)).toEqual(BOUND);
+      const input: InputContract = {
+         ...inputOf({ name: "address", type: "record", nativeType: "STRUCT" }),
+         schema: { dialect: "databricks", fields: [address("string")] },
+      };
+      const on = { ...NOW, dialect: "databricks" };
+      const by = (type: string) =>
+         judge(input, over({ ...address(type), nativeType: "STRUCT" }), on);
+      expect(by("string")).toEqual(BOUND);
+      expect(by("date")).toMatchObject({
+         finding: { columns: [{ name: "address", found: "another record" }] },
+      });
+      expect(
+         judge(input, over({ name: "address", nativeType: "STRUCT" }), on),
+      ).toEqual({ state: "waiting", notLookedFor: true });
+   });
+
+   it("needs Malloy's read where the same type in the catalog does not say all", () => {
+      const needed = (
+         dialect: string,
+         column: ContractColumn,
+         more: Partial<InputContract> = {},
+         publisher = "0.31.0",
+      ) =>
+         neededColumns(
+            { ...inputOf(column), schema: { dialect }, ...more },
+            { publisher },
+         )[0].nativeType === undefined;
+      const list = (nativeType: string): ContractColumn => ({
+         name: "l",
+         type: "array",
+         nativeType,
+      });
+      expect(needed("postgres", ID)).toBe(false);
+      expect(needed("snowflake", ID)).toBe(false);
+      expect(needed("postgres", list("integer[]"))).toBe(false);
+      expect(needed("postgres", list("address[]"))).toBe(true);
+      expect(needed("snowflake", list("ARRAY"))).toBe(false);
+      expect(needed("databricks", ID)).toBe(true);
+      expect(needed("postgres", ID, { origin: "declared" })).toBe(true);
+      expect(needed("postgres", ID, {}, "0.30.4")).toBe(true);
+   });
+
+   it("takes no other sample of a Snowflake VARIANT, OBJECT or ARRAY for a change", () => {
+      const now = { ...NOW, dialect: "snowflake" };
+      const member = (name: string, type: string) => ({ name, type });
+      const readings: Omit<ObservedColumn, "name" | "nativeType">[] = [
+         { type: "record", fields: [member("a", "number")] },
+         { type: "record", fields: [member("a", "string")] },
+         {
+            type: "record",
+            fields: [member("a", "number"), member("b", "date")],
+         },
+         { type: "sql native", rawType: "variant" },
+         { type: "string" },
+      ] as never;
+      for (const nativeType of ["VARIANT", "OBJECT", "ARRAY"]) {
+         const v = { name: "v", type: "record", nativeType };
+         const input = {
+            ...inputOf(v),
+            schema: {
+               dialect: "snowflake",
+               fields: [{ ...readings[0], name: "v" }],
+            },
+         };
+         for (const publisher of ["0.30.0", "0.31.0"]) {
+            const stateOver = (...columns: ObservedColumn[]) =>
+               judgeBy(input, over(...columns), now, { publisher }).state;
+            for (const reading of readings) {
+               expect(
+                  stateOver({ ...reading, name: "v", nativeType } as never),
+               ).toBe("bound");
+            }
+            expect(
+               stateOver({ name: "v", type: "string", nativeType: "VARCHAR" }),
+            ).toBe("broken");
+         }
+         // So the catalog tells it, and nothing is sampled.
+         expect(judge(input, seen({ v: nativeType }), now).state).toBe("bound");
+      }
    });
 
    it("keeps a decimal's own kind where only Malloy reads it now", () => {
@@ -291,30 +461,6 @@ describe("judge", () => {
             ).state;
          expect(state("integer")).toBe("bound");
          expect(state("float")).toBe("broken");
-      }
-   });
-
-   it("takes no kind from a whole decimal's text where the contract has no native type", () => {
-      const state = (
-         kind: "sql" | "table",
-         numberKind: "integer" | "float",
-         nativeType: string,
-      ) =>
-         judge(
-            {
-               ...inputOf({ name: "total", type: "number", numberKind }),
-               kind,
-               schema: { dialect: "databricks" },
-            },
-            seen({ total: nativeType }),
-            { ...NOW, dialect: "databricks" },
-         ).state;
-      for (const kind of ["sql", "table"] as const) {
-         expect(state(kind, "integer", "decimal(10,0)")).toBe("bound");
-         expect(state(kind, "integer", "decimal(38,0)")).toBe("bound");
-         expect(state(kind, "float", "decimal(10,2)")).toBe("bound");
-         expect(state(kind, "integer", "decimal(10,2)")).toBe("broken");
-         expect(state(kind, "integer", "string")).toBe("broken");
       }
    });
 
@@ -339,60 +485,5 @@ describe("judge", () => {
          ).state;
       expect(state("int")).toBe("bound");
       expect(state("decimal(5,0)")).toBe("broken");
-   });
-
-   it("takes no other sample of a Snowflake VARIANT for a change", () => {
-      const state = (
-         want: string,
-         type: string,
-         dialect: string,
-         nativeType: string | undefined = "VARIANT",
-      ) =>
-         judge(
-            {
-               ...inputOf({ name: "v", type: want, nativeType }),
-               schema: { dialect },
-            },
-            over({ name: "v", type }),
-            { ...NOW, dialect },
-         ).state;
-      expect(state("record", "sql native", "snowflake")).toBe("bound");
-      expect(state("string", "date", "snowflake")).toBe("bound");
-      for (const now of ["date", "record"]) {
-         expect(state("string", now, "snowflake", "VARCHAR")).toBe("broken");
-      }
-      expect(state("record", "sql native", "duckdb")).toBe("broken");
-   });
-
-   it("does not compare Malloy's own word for a text's type with the database's", () => {
-      // As 0.30.x captured it: Malloy keeps no size.
-      const code = {
-         name: "code",
-         type: "sql native",
-         nativeType: "varbinary",
-      };
-      const input = (kind: "sql" | "table"): InputContract => ({
-         ...inputOf(code),
-         kind,
-         schema: {
-            dialect: "mysql",
-            fields: [
-               { name: "code", type: "sql native", rawType: "varbinary" },
-            ],
-         },
-      });
-      const state = (kind: "sql" | "table", type: string) =>
-         judge(input(kind), seen({ code: type }), { ...NOW, dialect: "mysql" })
-            .state;
-      expect(state("sql", "varbinary(16)")).toBe("bound");
-      expect(state("sql", "int")).toBe("broken");
-      expect(state("table", "blob")).toBe("broken");
-   });
-
-   it("lets a type that Malloy cannot name from its text pass there", () => {
-      const tags = inputOf({ name: "tags", type: "array" });
-      for (const type of ["VARCHAR[]", "STRUCT(a INTEGER)", "UUID"]) {
-         expect(judge(tags, seen({ tags: type }), NOW)).toEqual(BOUND);
-      }
    });
 });

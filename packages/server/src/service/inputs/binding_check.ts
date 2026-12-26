@@ -36,6 +36,7 @@ import type {
 import type { InputKind } from "../model/ir/column_reads";
 // The leaf modules, not the barrel: the barrel imports this module's callers.
 import type { UnplannedReason } from "../materialization/domain/binding";
+import { capabilitiesOf } from "../materialization/domain/dialect";
 import { releaseSpelling } from "../materialization/domain/native_synonyms";
 import { nativeRelation } from "./native_relation";
 import { currentRelease, releaseText } from "./release";
@@ -495,6 +496,75 @@ function drafts(
 }
 
 /**
+ * Whether Malloy has the members of a column of native type `nativeType` from
+ * sampled rows, so that another sample gives others, or none: Snowflake does
+ * not say what these hold.
+ */
+export const isSampledType = (
+   nativeType: string,
+   dialect: string | undefined,
+): boolean =>
+   dialect === "snowflake" && /^(variant|object|array)\b/i.test(nativeType);
+
+/** What to do about a column that {@link fewerOfOneName} names. */
+export const ONE_NAME_WHY =
+   "Its SQL text gave several columns this name, and gives fewer now, so the name may read another column than the version was published on. Give each such column a name of its own with `AS <name>` in the SQL text, and publish again; or put back what was dropped.";
+
+/**
+ * `input` without the columns that share their name with another. While all of
+ * them are there no query can read one, so their types say nothing, and
+ * {@link fewerOfOneName} tells when one is gone.
+ */
+export function withoutSharedNames(input: InputContract): InputContract {
+   const seen = new Set<string>();
+   const shared = new Set<string>();
+   for (const { name } of input.columns) {
+      if (seen.has(name)) shared.add(name);
+      seen.add(name);
+   }
+   return shared.size === 0
+      ? input
+      : {
+           ...input,
+           columns: input.columns.filter((c) => !shared.has(c.name)),
+        };
+}
+
+/**
+ * The names that more columns of `input` have than of `found`, each once. A
+ * column of the contract is gone then, and one that is left has its name: the
+ * contract has the first one's native type for all of them, and the compiled
+ * model the last one's, so their types do not tell. Names that differ by case
+ * alone are one name where the database takes them for one.
+ */
+export function fewerOfOneName(
+   input: InputContract,
+   found: readonly { name?: unknown }[],
+): string[] {
+   const dialect = dialectOf(input.schema) ?? "";
+   const isCaseBlind = capabilitiesOf(dialect).caseBlindColumnNames;
+   const counted = (columns: readonly { name?: unknown }[]) => {
+      const counts = new Map<string, number>();
+      for (const { name } of columns) {
+         if (typeof name !== "string") continue;
+         const key = isCaseBlind ? name.toLowerCase() : name;
+         counts.set(key, (counts.get(key) ?? 0) + 1);
+      }
+      return counts;
+   };
+   const now = counted(found);
+   const fewer = new Set(
+      [...counted(input.columns)]
+         .filter(([key, n]) => n > 1 && (now.get(key) ?? 0) < n)
+         .map(([key]) => key),
+   );
+   const names = input.columns.map((c) => c.name);
+   return [...new Set(names)].filter((name) =>
+      fewer.has(isCaseBlind ? name.toLowerCase() : name),
+   );
+}
+
+/**
  * The findings of an inferred contract's input against what the check read
  * of its bound relation, one per source that reads it and code. A column the
  * relation gained is reported to `addedSources` only (by default every
@@ -555,9 +625,12 @@ export function checkInferred(
    // A live column another contract column names exactly is that column's,
    // never a case-folded stand-in for this one ("unmatched").
    const diff = diffColumns(
-      input.columns,
+      withoutSharedNames(input).columns,
       liveColumns,
-      (want, got): "changed" | "widened" | "remapped" | undefined => {
+      (
+         want,
+         got,
+      ): "changed" | "widened" | "narrowed" | "remapped" | undefined => {
          const gotNative = liveNative.get(got.name) ?? got.nativeType;
          // The native type on both sides, and how they relate: the evidence
          // that a difference in Malloy's reading is the release's, not the
@@ -567,6 +640,9 @@ export function checkInferred(
                ? nativeRelation(want.nativeType, gotNative, dialect)
                : undefined;
          const oneNativeType = native === "same" || native === "remapped";
+         if (oneNativeType && isSampledType(want.nativeType!, dialect)) {
+            return undefined;
+         }
          // One native type on both sides that shows everything Malloy reads
          // of it: on a dialect whose read is exact, and, for a nested type,
          // one that spells its members.
@@ -615,7 +691,7 @@ export function checkInferred(
                release = true;
             }
          }
-         let change: "same" | "widened" | "changed" = "same";
+         let change: "same" | "widened" | "narrowed" | "changed" = "same";
          if (want.numberKind !== got.numberKind) {
             if (wholeNative) {
                // One native type read as another number kind: the release's.
@@ -628,24 +704,28 @@ export function checkInferred(
             }
          }
          if (change !== "changed" && native !== undefined) {
-            if (native === "changed") change = "changed";
-            else if (native === "widened") change = "widened";
+            if (native !== "same" && native !== "remapped") change = native;
          }
          if (change !== "same") return change;
          return release ? "remapped" : undefined;
       },
       "unmatched",
    );
-   const missing = namesOf(diff, "gone");
+   const fewer = fewerOfOneName(input, liveColumns);
+   const missing = [...new Set([...namesOf(diff, "gone"), ...fewer])];
    const mismatched = namesOf(diff, "changed");
    const widened = namesOf(diff, "widened");
+   const narrowed = namesOf(diff, "narrowed");
    const remapped = namesOf(diff, "remapped");
    const added = columnsAdded(input, liveColumns);
    return [
       ...(missing.length
          ? drafts(input, sources, "load-type-field-missing", "error", {
               columns: missing,
-              why: missingWhy(input, missing, capturedBy),
+              why:
+                 fewer.length > 0
+                    ? `${findingWording("load-type-field-missing", "").why} ${ONE_NAME_WHY}`
+                    : missingWhy(input, missing, capturedBy),
            })
          : []),
       ...(mismatched.length
@@ -656,6 +736,11 @@ export function checkInferred(
       ...(widened.length
          ? drafts(input, sources, "load-type-field-widened", "warn", {
               columns: widened,
+           })
+         : []),
+      ...(narrowed.length
+         ? drafts(input, sources, "load-type-field-narrowed", "warn", {
+              columns: narrowed,
            })
          : []),
       ...(remapped.length
@@ -777,23 +862,39 @@ export function bindingRecordPassedOver(generation: number): FindingDraft {
 /**
  * `load-type-field-widened` for a stored table whose columns read now as a
  * lossless widening of the types its build recorded: it holds every value
- * it was built with, so it serves as built. A warning, as for an input.
+ * it was built with, so it serves as built. A warning, as for an input;
+ * `load-type-field-narrowed` where the type holds less now.
  */
-export function storedTableWidened(
-   tableName: string,
-   columns: readonly string[],
+export function storedTableWidened({
+   tableName,
+   columns,
+   sourceName,
+   narrowed,
+}: {
+   tableName: string;
+   columns: readonly string[];
    /** The source the table serves: the finding's subject, so each table's id is its own. */
-   sourceName?: string,
-): FindingDraft {
+   sourceName?: string;
+   narrowed?: true;
+}): FindingDraft {
    return {
       scope: sourceName ? "source" : "package",
       ...(sourceName ? { location: { sourceName } } : {}),
       cause: "origin",
-      code: "load-type-field-widened",
       severity: "warn",
-      message:
-         "A stored table of the version reads a column its build widened.",
-      why: "A column of a stored table reads now as a wider type than its build recorded; every value it held is still one it holds, so the table serves as built. Nothing is refused; the next build records the wider type.",
+      ...(narrowed
+         ? {
+              code: "load-type-field-narrowed",
+              message:
+                 "A stored table of the version reads a column as a narrower type than its build recorded.",
+              why: "A column of a stored table reads now as a type that holds less than the one its build recorded, and that Malloy reads as the same kind of number, so the table serves as built. Nothing is refused; the next build records the narrower type.",
+           }
+         : {
+              code: "load-type-field-widened",
+              message:
+                 "A stored table of the version reads a column its build widened.",
+              why: "A column of a stored table reads now as a wider type than its build recorded; every value it held is still one it holds, so the table serves as built. Nothing is refused; the next build records the wider type.",
+           }),
       detail: { tableName, tableColumns: [...columns] },
    } as FindingDraft;
 }

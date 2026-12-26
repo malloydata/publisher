@@ -113,12 +113,37 @@ The other outside imports below are ratchet entries in
   `extracts/` and `materialization/`.
 - [`judge.ts`](./judge.ts): `judge`, a pure function: an input's contract, the
   last observation of its table and its connection's settings in; bound,
-  waiting or broken out. Nothing calls it yet.
+  waiting or broken out. Called by `checker.ts` and `input_state.ts`.
 - [`observations.ts`](./observations.ts): `InputObservations`, what checks found of
-  each input, read from memory and kept over a restart. Nothing calls it yet.
+  each input, read from memory and kept over a restart. Read and written by
+  `checker.ts`; nothing opens it yet.
 - [`read_inputs.ts`](./read_inputs.ts): `readInputs`, what many inputs hold now,
-  read outside any compile: their columns, or gone, or not finished; and
-  `nativeTypes`, the read of the types themselves. Nothing calls them yet.
+  by one read outside any compile: their columns, or gone, or not finished; and
+  `nativeTypes`, the read of the types themselves. Called for `checker.ts`.
+- [`checker.ts`](./checker.ts): `InputChecker`, how a version's inputs stand
+  for a query, a build or a request, after the check that it needs.
+  `recordReadings` takes what a capture read as a check of its own. Nothing
+  calls it yet; the files below are its parts.
+- [`own_files.ts`](./own_files.ts): the one check of a version's own files, where
+  a contract holds the types that DuckDB 1.x read.
+- [`check_ages.ts`](./check_ages.ts): `checkAges`, how old a connection's checks
+  may be, and `checkNeed`, whether a read of an input goes on, starts a check
+  beside it or waits for one; pure, with the time given.
+- [`connection_checks.ts`](./connection_checks.ts): `ConnectionChecks`, the
+  checks of one connection, one at a time and shared by their callers, over
+  the inputs [`check_round.ts`](./check_round.ts) puts in order, each with the
+  columns that all who read it need, with the
+  second read of one that newly lacks something; `endedInTime`, the one wait of a read.
+- [`second_read.ts`](./second_read.ts): `lacksMore`, whether a reading is the
+  first that misses the table or a column, so has to be made again before it
+  is recorded; pure.
+- [`text_schema_reads.ts`](./text_schema_reads.ts): on which databases Malloy's
+  read of a `.sql()` text's schema runs nothing, each with what it sends, and
+  what a describe alone tells on the others; pure.
+- [`check_statements.ts`](./check_statements.ts): `toldNativeTypes`, the read of
+  types with a log line for each statement, by connection and with no name.
+- [`check_failures.ts`](./check_failures.ts): `logUnread`, the log line that says
+  why a check could not read some inputs.
 - [`explanation.ts`](./explanation.ts): what is said of an input the judge finds
   broken, in two parts: `operatorFinding`, with the connection, table and
   columns; `callerFinding`, with the source's fields that the caller may list,
@@ -130,6 +155,34 @@ The other outside imports below are ratchet entries in
   column relate, for `binding_check.ts` and `judge.ts`.
 - [`inputs_metrics.ts`](./inputs_metrics.ts): used by `environment/`,
   `package/`, `query/` and `server_root/environment_store.ts`.
+
+**A check never runs a `.sql()` text.** Every describe only analyzes it. Where
+Malloy's own read of its schema would run it (MySQL, and Snowflake for a
+`VARIANT`, an `OBJECT` or an `ARRAY`), that read is not made: the described
+types decide, and a column that they do not tell stands as it did.
+
+**What refuses, and what lifts it.** A table's catalog that answers and no
+longer lists the table, or a column that the contract has the database's type
+of, refuses the input, though the login may still query it. A catalog that does
+not answer the login changes nothing. What was found refused stays so until a
+check has read the input again, also over an edit of its connection.
+
+**When a check may start a warehouse.** Where the catalog does not tell how a
+column stands, only Malloy's own read does, and on Snowflake that read can start a
+warehouse. These may:
+
+- a build, or a request to check;
+- a query on an input that no finished check vouches for yet;
+- a query that waits for an overdue check (an hour, or twice the interval
+  where that is longer) and will itself run SQL on that connection
+  (`runsSqlOn`, which the caller of `beforeQuery` gives);
+- a query on a refused input, once an hour, to see it repaired.
+
+A check that runs beside a query never may. So where an extract or a stored
+table in another database answers, a changed type of a hidden column is found
+at the next build, or at the next query that runs on the input's connection
+once the check is overdue. The columns that the catalog lists are compared in
+each check, and a change of one refuses the input though the rest was not read.
 
 ## Domain model
 
@@ -201,7 +254,7 @@ new). Healed when a check passes or a host's record says so.
 the version slot, which also carries the slot's locks (server-domain.md
 §1.5 says which guards what). This directory
 holds no state beyond `verdict.ts`'s `WeakMap` of verdicts set by a binding
-record, and test seams. What a version's last check found is stored per
+record, a `ConnectionChecks`'s running check and inputs in use, and test seams. What a version's last check found is stored per
 version and content (`version_input_checks`); a host's refusals are not.
 
 **Layering rules.** `verdict.ts` imports nothing of this directory, so the
