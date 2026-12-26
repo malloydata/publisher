@@ -133,7 +133,8 @@ export interface VersionContract {
    upstreamSchemas?: UpstreamSchemaReadings;
    /**
     * Captured for a publish on 0.31.0 or later: nothing is stored over a column
-    * whose type no database gives ({@link keepsUntyped}).
+    * whose type no database gives, and {@link upstreamSchemas} covers every
+    * table that a planned address holds ({@link keepsUntyped}).
     */
    needsTypes?: true;
 }

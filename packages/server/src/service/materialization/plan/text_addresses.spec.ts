@@ -140,6 +140,25 @@ describe("textAddressesOf", () => {
       }
    });
 
+   it("gives no address to a table that nobody read, but for a package's file", () => {
+      const at = (inputs: typeof INPUTS) =>
+         textAddressesOf(
+            { tables: TABLES, addressReads: READS, upstreamSchemas: {} },
+            inputs,
+         )[ID];
+      const none = {
+         untextable:
+            'the columns of "o" on connection duckdb, which its build reads, could not be read',
+      };
+      expect(at(INPUTS)).toEqual(none);
+      // Nobody asks for it in a version published before 0.31.0.
+      const keepsUntyped = { ...INPUTS.port, keepsUntyped: true as const };
+      expect(at({ ...INPUTS, port: keepsUntyped })).toMatch(/^[0-9a-f]{64}$/);
+      const file = [{ path: "o", hash: "h" }] as never;
+      const packageFiles = new Map([[JSON.stringify(["duckdb", "o"]), file]]);
+      expect(at({ ...INPUTS, packageFiles })).toMatch(/^[0-9a-f]{64}$/);
+   });
+
    it("gives no address to a table that reads a column the catalog hides", () => {
       const key = JSON.stringify(["duckdb", "o"]);
       const at = (

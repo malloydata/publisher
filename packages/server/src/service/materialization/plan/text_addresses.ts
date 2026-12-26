@@ -46,8 +46,8 @@ import type {
    PersistedViewName,
 } from "../domain/package_plan";
 import { readsOriginals, type TablePlan } from "../domain/table_plans";
-import { isFailedRead } from "../domain/types";
 import {
+   isUnreadTable,
    sqlOutputColumns,
    type UpstreamSchemaReadings,
    upstreamTableKey,
@@ -288,7 +288,7 @@ function packageFilesRead(
    return [...files.values()];
 }
 
-import type { Untextable } from "./addressing";
+import { askedTablesOf, type Untextable } from "./addressing";
 
 /**
  * The text of a view its source re-annotates through `include:` (`source: s2
@@ -326,6 +326,10 @@ export function textAddressesOf(
       persistedViews?: Readonly<Record<string, PersistedViewName>>;
       persistedQueries?: Readonly<Record<string, PersistedQueryName>>;
       tableFolds?: Readonly<Record<string, string>>;
+      /**
+       * Absent: the plan was made with no reader, and no table counts as
+       * unread. A plan over a contract that holds no reading gives `{}`.
+       */
       upstreamSchemas?: UpstreamSchemaReadings;
       connectionTypes?: Readonly<Record<string, string>>;
       addressReads?: Readonly<Record<string, AddressReads>>;
@@ -337,6 +341,15 @@ export function textAddressesOf(
       persistedViews: plan.persistedViews ?? {},
       persistedQueries: plan.persistedQueries ?? {},
    };
+   const asked = new Set(
+      Object.entries(plan.tables).flatMap(([id, { source }]) =>
+         askedTablesOf(
+            source,
+            plan.addressReads?.[id],
+            inputs.port.keepsUntyped,
+         ).map(upstreamTableKey),
+      ),
+   );
    for (const [sourceID, table] of Object.entries(plan.tables)) {
       const declared = declaredOf(sourceID, table, names);
       const connectionName = table.source.connectionName;
@@ -400,16 +413,22 @@ export function textAddressesOf(
          plan.upstreamSchemas?.[
             upstreamTableKey({ connectionName, table: handle })
          ];
-      // A table whose catalog read failed has no columns to fold: its
-      // address is not known until a read succeeds (`upstream_unread`
-      // refuses it), never one folded over the failure.
+      // A table whose catalog read failed, or was not made, has no columns to
+      // fold: its address is not known until a read succeeds
+      // (`upstream_unread` refuses it), never one folded over the failure.
+      const { upstreamSchemas } = plan;
       const failed = reads.reads.find((read) => {
-         if (read.kind !== "table") return false;
-         const reading = readingOf(read);
+         if (read.kind !== "table" || !upstreamSchemas) return false;
+         const { connectionName, handle: table } = read;
+         const key = upstreamTableKey({ connectionName, table });
+         // A version from before 0.31.0 keeps the address it has.
          return (
-            reading !== undefined &&
-            "unread" in reading &&
-            isFailedRead(reading.unread)
+            (asked.has(key) || key in upstreamSchemas) &&
+            isUnreadTable(
+               { connectionName, table },
+               upstreamSchemas,
+               inputs.packageFiles,
+            )
          );
       });
       if (failed) {

@@ -27,13 +27,15 @@ import { errorCodeOf } from "../../../error_code";
 import { tableNamesFoldCase } from "../domain/storage_table_path";
 import { tableNamesMeet } from "../domain/table_name";
 import { deriveAnnotationFields } from "./persist_source_fields";
-import type { SourceBuild } from "../domain/compiled_build_plan";
+import type { PlannedReads, SourceBuild } from "../domain/compiled_build_plan";
 import { targetUpstreams } from "./table_reads";
 import { sourceReads } from "../../model/ir/source_reads";
 import {
    type UpstreamSchemaReadings,
+   type UpstreamTable,
    type UpstreamTableSchema,
    upstreamSchemasOf,
+   upstreamTableKey,
 } from "../domain/upstream_schemas";
 import { assertTestSeam } from "../../../test_seam";
 
@@ -448,6 +450,28 @@ export function upstreamTablesOf(
       readsBySource.set(source, known);
    }
    return known.reads;
+}
+
+/**
+ * The tables whose columns the plan of `source` asks for: those its build is
+ * known to read, and those its address holds (`reads`). The second are left
+ * out for a version published before 0.31.0 (`keepsUntyped`), whose address
+ * must not move.
+ */
+export function askedTablesOf(
+   source: PersistSource,
+   reads: PlannedReads | undefined,
+   keepsUntyped: boolean | undefined,
+): UpstreamTable[] {
+   const known = upstreamTablesOf(source) ?? [];
+   if (keepsUntyped) return known;
+   const held = (reads?.reads ?? []).flatMap((read) =>
+      read.kind === "table"
+         ? [{ connectionName: read.connectionName, table: read.handle }]
+         : [],
+   );
+   const all = [...known, ...held];
+   return [...new Map(all.map((t) => [upstreamTableKey(t), t])).values()];
 }
 
 /**
