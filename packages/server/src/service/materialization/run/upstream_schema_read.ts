@@ -41,7 +41,9 @@ import {
    isTransientDatabaseError,
    isTransientDatabaseMessage,
 } from "../../../transient_database_errors";
-import { managedTablePath } from "../domain/destination_table_path";
+import { quoteIdentifier } from "../../core/quoting";
+import { managedTableParts } from "../domain/destination_table_path";
+import { STORAGE_DIALECT } from "../domain/dialect";
 import { namesExtractAddress } from "../domain/extract_generation";
 import { isFailedRead } from "../domain/types";
 import {
@@ -240,6 +242,18 @@ interface UpstreamSchemaReadArgs {
    movesBack?: boolean;
 }
 
+/** `path` at catalog `destination` as `connection` reads it; else as given. */
+function managedTablePath(
+   path: string,
+   connection: string,
+   destination: string,
+): string {
+   const parts = managedTableParts(path, { connection, destination });
+   if (!parts) return path;
+   const [catalog, ...rest] = parts;
+   return [quoteIdentifier(catalog, STORAGE_DIALECT), ...rest].join(".");
+}
+
 /**
  * The reading of each of `tables`, by `upstreamTableKey`. `refresh` reads
  * every table from its catalog again (an explicit reload or publish);
@@ -261,10 +275,11 @@ export async function readUpstreamSchemas(
          args.movesBack && view?.catalog !== undefined
             ? {
                  ...asked,
-                 table: managedTablePath(asked.table, {
-                    connection: asked.connectionName,
-                    destination: view.catalog,
-                 }),
+                 table: managedTablePath(
+                    asked.table,
+                    asked.connectionName,
+                    view.catalog,
+                 ),
               }
             : asked;
       // An extract's address on an extract-bound connection is never read:

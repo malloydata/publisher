@@ -13,9 +13,6 @@
  * is undefined, and the caller does not move it.
  */
 
-import { quoteIdentifier } from "../../core/quoting";
-import { STORAGE_DIALECT } from "./dialect";
-
 /** A plain SQL identifier, as a managed connection's scope check admits one. */
 const PLAIN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -47,24 +44,27 @@ export function destinationTablePath(
 }
 
 /**
- * {@link destinationTablePath} undone: `path` at catalog `destination`, as the
- * managed connection `connection`, which attaches that catalog under its own
- * name, reads it. Any other path is as given.
+ * {@link destinationTableParts} undone: the parts of `path`, at catalog
+ * `destination`, as the managed connection `connection`, which attaches that
+ * catalog under its own name, reads them. The connection's name may not be
+ * plain, so the caller quotes it. Undefined for any other path.
  */
-export function managedTablePath(
+export function managedTableParts(
    path: string,
    {
       connection,
       destination,
    }: Pick<DestinationMove, "connection" | "destination">,
-): string {
-   const [catalog, ...rest] = path.split(".");
-   return rest.length === 2 &&
-      rest.every((p) => PLAIN.test(p)) &&
-      catalog.toLowerCase() === destination.toLowerCase() &&
+): [connection: string, schema: string, table: string] | undefined {
+   const parts = path.split(".");
+   if (parts.length !== 3 || !parts.slice(1).every((p) => PLAIN.test(p))) {
+      return undefined;
+   }
+   const [catalog, schema, table] = parts;
+   return catalog.toLowerCase() === destination.toLowerCase() &&
       catalog.toLowerCase() !== connection.toLowerCase()
-      ? [quoteIdentifier(connection, STORAGE_DIALECT), ...rest].join(".")
-      : path;
+      ? [connection, schema, table]
+      : undefined;
 }
 
 /**
