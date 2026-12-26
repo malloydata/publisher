@@ -4401,6 +4401,48 @@
       ]
     }
   },
+  "InputCheckPendingError": {
+    "class": "InputCheckPendingError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "Source orders cannot answer yet: a table or a SQL source it reads has not been checked since the version was loaded or its connection was edited, and the check has not finished. Retry shortly.",
+        "reason": "INPUT_CHECK_PENDING",
+        "retry": "same_target",
+        "scope": "copy"
+      },
+      "headers": {
+        "Retry-After": "5"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Source orders cannot answer yet: a table or a SQL source it reads has not been checked since the version was loaded or its connection was edited, and the check has not finished. Retry shortly.",
+      "suggestions": [
+        "Retry the same query in a few seconds: a check of what the source reads is under way, and nothing is known to be wrong with the source.",
+        "If it repeats, the check cannot reach the source's database: ask the operator to look at its connection."
+      ],
+      "reason": "INPUT_CHECK_PENDING",
+      "retry": "same_target",
+      "scope": "copy",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Source orders cannot answer yet: a table or a SQL source it reads has not been checked since the version was loaded or its connection was edited, and the check has not finished. Retry shortly.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
   "ExtractCatalogUnreadableError": {
     "class": "ExtractCatalogUnreadableError",
     "http": {

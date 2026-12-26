@@ -166,7 +166,9 @@ export interface ExtractBuildContext {
     */
    packageFilesChanged?(planned: PlannedExtract): Promise<string | undefined>;
    /** Why `planned` may not read its inputs (`MaterializationPackage.extractBuildRefusal`), if it may not. */
-   refusedInput?(planned: PlannedExtract): Error | undefined;
+   refusedInput?(
+      planned: PlannedExtract,
+   ): Error | undefined | Promise<Error | undefined>;
    signal?: AbortSignal;
    now?: () => Date;
    /** Test seam for the passthrough (`buildGeneration`). */
@@ -292,7 +294,7 @@ export function extractBuilder(
                `its upstream ${blocked} failed to build in this run`,
             );
          }
-         const refused = context.refusedInput?.(planned);
+         const refused = await context.refusedInput?.(planned);
          if (refused) throw refused;
          let outcome: ExtractBuildOutcome;
          building = true;
