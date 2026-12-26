@@ -24,6 +24,8 @@ import { stepsOutside } from "../../path_safety";
 
 const TOP = path.resolve(path.sep === "\\" ? "C:\\" : "/", ".compile-root");
 
+const TOP_NAME = path.basename(TOP);
+
 /**
  * Three folders below {@link TOP}, as a published version is below the server
  * root's data folder, so an import that climbs out of the package
@@ -78,38 +80,45 @@ const escaped = (file: string) => JSON.stringify(file).slice(1, -1);
 /** A URL with its length before it, as Malloy spells one in a given's ID. */
 const COUNTED_URL = /(\d+):(file:[^\s"]+)/g;
 
-/** `text` with every file of the compile folder named in `packagePath`. */
-export function inPackageFolder(text: string, packagePath: string): string {
-   if (!text.includes(path.basename(TOP))) return text;
-   const pairs = folders(packagePath);
+/** What names every file of the compile folder in `packagePath`, for the many texts of one value. */
+export function packageFolderNamer(
+   packagePath: string,
+): (text: string) => string {
+   let pairs: [compile: string, disk: string][] | undefined;
    const turned = (part: string) =>
-      pairs.reduce(
+      (pairs ??= folders(packagePath)).reduce(
          (named, [compile, disk]) => named.replaceAll(compile, () => disk),
          part,
       );
-   return turned(
-      text.replace(COUNTED_URL, (whole, count: string, url: string) => {
-         const named = turned(url);
-         return Number(count) === url.length
-            ? `${named.length}:${named}`
-            : whole;
-      }),
-   );
+   return (text) =>
+      text.includes(TOP_NAME)
+         ? turned(
+              text.replace(COUNTED_URL, (whole, count: string, url: string) => {
+                 const named = turned(url);
+                 return Number(count) === url.length
+                    ? `${named.length}:${named}`
+                    : whole;
+              }),
+           )
+         : text;
+}
+
+/** `text` with every file of the compile folder named in `packagePath`. */
+export function inPackageFolder(text: string, packagePath: string): string {
+   return packageFolderNamer(packagePath)(text);
 }
 
 /** `value`, its strings and keys read by {@link inPackageFolder}; `value` itself is not written. */
 export function valueInPackageFolder<T>(value: T, packagePath: string): T {
+   const named = packageFolderNamer(packagePath);
    const read = (node: unknown): unknown => {
-      if (typeof node === "string") return inPackageFolder(node, packagePath);
+      if (typeof node === "string") return named(node);
       if (Array.isArray(node)) return node.map(read);
       if (!node || typeof node !== "object") return node;
       const proto = Object.getPrototypeOf(node);
       if (proto !== Object.prototype && proto !== null) return node;
       return Object.fromEntries(
-         Object.entries(node).map(([k, v]) => [
-            inPackageFolder(k, packagePath),
-            read(v),
-         ]),
+         Object.entries(node).map(([k, v]) => [named(k), read(v)]),
       );
    };
    return read(value) as T;
