@@ -17,7 +17,8 @@ import {
    __setPackageLoadPoolForTests,
    PackageLoadPool,
 } from "../package/load/package_load_pool";
-import { Package } from "../package/package";
+import { packageFromFolder } from "../package/load_package";
+import type { Package } from "../package/package";
 
 let metrics: MetricsHarness;
 
@@ -54,13 +55,12 @@ it("names the file the load worker could not plan, in the log, the metric and th
    const error = spyOn(logger, "error").mockImplementation(() => logger);
    let pkg: Package | undefined;
    try {
-      pkg = await Package.create(
-         "env",
-         "shop",
-         temp.dir,
-         new MalloyConfig({ connections: {} }),
-         false,
-      );
+      pkg = await packageFromFolder({
+         environmentName: "env",
+         packageName: "shop",
+         packagePath: temp.dir,
+         connections: new MalloyConfig({ connections: {} }),
+      });
       // This thread could plan the file, so the failure is the worker's.
       expect(pkg.isBuildPlanUnavailable()).toBe(true);
       expect(

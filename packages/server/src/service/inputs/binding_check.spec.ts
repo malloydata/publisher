@@ -10,7 +10,8 @@ import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import { logger } from "../../logger";
-import { Package } from "../package/package";
+import { packageFromFolder } from "../package/load_package";
+import type { Package } from "../package/package";
 import {
    usePackageLoadPool,
    writeTempPackage,
@@ -60,14 +61,14 @@ async function parquet(name: string, select: string): Promise<void> {
 }
 
 async function load(inputs?: PackageLoadInputs): Promise<Package> {
-   const pkg = await Package.create(
-      "env",
-      "shop",
-      temp.dir,
-      new MalloyConfig({ connections: {} }),
-      false,
-      { versionId: "1.0.0", ...(inputs ? { inputs } : {}) },
-   );
+   const pkg = await packageFromFolder({
+      environmentName: "env",
+      packageName: "shop",
+      packagePath: temp.dir,
+      connections: new MalloyConfig({ connections: {} }),
+      versionId: "1.0.0",
+      ...(inputs ? { inputs } : {}),
+   });
    loaded.push(pkg);
    return pkg;
 }
@@ -213,14 +214,14 @@ source: s is wh.virtual('t')::T
          return c;
       };
       const loadWarm = async (inputs?: PackageLoadInputs) => {
-         const pkg = await Package.create(
-            "env",
-            "warm",
-            dir.dir,
-            config(),
-            false,
-            { versionId: "1.0.0", ...(inputs ? { inputs } : {}) },
-         );
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "warm",
+            packagePath: dir.dir,
+            connections: config(),
+            versionId: "1.0.0",
+            ...(inputs ? { inputs } : {}),
+         });
          loaded.push(pkg);
          return pkg;
       };
@@ -259,14 +260,13 @@ source: b is duckdb.virtual('data/events.parquet')::B
          { name: "conflict" },
       );
       try {
-         const pkg = await Package.create(
-            "env",
-            "conflict",
-            dir.dir,
-            new MalloyConfig({ connections: {} }),
-            false,
-            { versionId: "1.0.0" },
-         );
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "conflict",
+            packagePath: dir.dir,
+            connections: new MalloyConfig({ connections: {} }),
+            versionId: "1.0.0",
+         });
          loaded.push(pkg);
          const conflicts = pkg
             .getInputFindings()
@@ -349,14 +349,14 @@ source: plain is duckdb.table('data/stock.parquet')
             `COPY (${select}) TO '${path.join(dir, `${name}.parquet`)}' (FORMAT PARQUET)`,
          );
       const create = (inputs?: PackageLoadInputs) =>
-         Package.create(
-            "env",
-            "typed",
-            typed.dir,
-            new MalloyConfig({ connections: {} }),
-            false,
-            { versionId: "1.0.0", ...(inputs ? { inputs } : {}) },
-         ).then((p) => {
+         packageFromFolder({
+            environmentName: "env",
+            packageName: "typed",
+            packagePath: typed.dir,
+            connections: new MalloyConfig({ connections: {} }),
+            versionId: "1.0.0",
+            ...(inputs ? { inputs } : {}),
+         }).then((p) => {
             loaded.push(p);
             return p;
          });
@@ -404,14 +404,14 @@ source: items is duckdb.table('data/items.parquet')::ItemT
             `COPY (${select}) TO '${path.join(dir, "items.parquet")}' (FORMAT PARQUET)`,
          );
       const create = (inputs?: PackageLoadInputs) =>
-         Package.create(
-            "env",
-            "twice",
-            pkg.dir,
-            new MalloyConfig({ connections: {} }),
-            false,
-            { versionId: "1.0.0", ...(inputs ? { inputs } : {}) },
-         ).then((p) => {
+         packageFromFolder({
+            environmentName: "env",
+            packageName: "twice",
+            packagePath: pkg.dir,
+            connections: new MalloyConfig({ connections: {} }),
+            versionId: "1.0.0",
+            ...(inputs ? { inputs } : {}),
+         }).then((p) => {
             loaded.push(p);
             return p;
          });
@@ -967,14 +967,13 @@ describe("a capture the contract decoder would refuse", () => {
          { name: `nested${depth}` },
       );
       try {
-         const loaded = await Package.create(
-            "env",
-            `nested${depth}`,
-            pkg.dir,
-            new MalloyConfig({ connections: {} }),
-            false,
-            { versionId: "1.0.0" },
-         );
+         const loaded = await packageFromFolder({
+            environmentName: "env",
+            packageName: `nested${depth}`,
+            packagePath: pkg.dir,
+            connections: new MalloyConfig({ connections: {} }),
+            versionId: "1.0.0",
+         });
          await loaded.releaseConnections();
          return loaded;
       } finally {
@@ -1005,14 +1004,13 @@ describe("a capture's surface", () => {
          path.join(pkg.dir, "orders.parquet"),
       );
       try {
-         const loaded = await Package.create(
-            "env",
-            "open",
-            pkg.dir,
-            new MalloyConfig({ connections: {} }),
-            false,
-            { versionId: "1.0.0" },
-         );
+         const loaded = await packageFromFolder({
+            environmentName: "env",
+            packageName: "open",
+            packagePath: pkg.dir,
+            connections: new MalloyConfig({ connections: {} }),
+            versionId: "1.0.0",
+         });
          await loaded.releaseConnections();
          const table = loaded
             .getInputContract()

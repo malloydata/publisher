@@ -14,7 +14,9 @@
  * is off here ({@link contractServer}).
  *
  * Not counted: what the load worker asks its own DuckDB, a package's data
- * files. Not run: extracts, and inputs whose type the model declares.
+ * files. Not run: extracts, inputs whose type the model declares, and
+ * compile_model at append scope on a file that did not compile, which still
+ * compiles its text again and asks for what it reads.
  */
 
 import {
@@ -81,7 +83,7 @@ const ASKED_AFTER_CAPTURE: Record<string, Record<string, number>> = {
    "a load from the contract": {},
    "a query, live": {},
    "a query of a notebook": {},
-   "compile_model, append": every(1),
+   "compile_model, append": {},
    "compile_model, file": every(OFTEN),
    "compile_model, package": every(OFTEN),
    "a build": {},

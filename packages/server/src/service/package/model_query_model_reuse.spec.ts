@@ -30,6 +30,7 @@ import { logger } from "../../logger";
 import { Environment } from "../environment/environment";
 import { compileURL } from "../core/compile_root";
 import { Model } from "./model";
+import { modelFromFile } from "../../test_helpers/model_from_file";
 import type { Package } from "./package";
 import { installSettings } from "../../test_helpers/settings_env";
 import { parsePackageName } from "../core/identity";
@@ -256,12 +257,12 @@ describe("one QueryModel per materializer a query compiles against", () => {
       dirs.push(dir);
       await fs.writeFile(path.join(dir, "m.malloy"), text);
       const duckdb = new DuckDBConnection("duckdb", ":memory:");
-      const model = await Model.create(
-         "pkg",
-         dir,
-         "m.malloy",
-         new Map<string, Connection>([["duckdb", duckdb]]),
-      );
+      const model = await modelFromFile({
+         packageName: "pkg",
+         packagePath: dir,
+         modelPath: "m.malloy",
+         connections: new Map<string, Connection>([["duckdb", duckdb]]),
+      });
       return { model, duckdb };
    }
 

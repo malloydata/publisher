@@ -20,7 +20,7 @@ import { internalErrorToHttpError } from "../../../errors";
 import { Environment } from "../../environment/environment";
 import { parsePackageName } from "../../core/identity";
 import { packageLoadProblems } from "../../server_root/environment_store";
-import { Package } from "../package";
+import { packageFromFolder } from "../load_package";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
 import {
    PackageLoadPool,
@@ -395,12 +395,12 @@ query: by_category is orders -> { group_by: category }
       for (let run = 0; run < 9; run++) {
          for (const kind of ["refused", "valid"] as const) {
             answered = undefined;
-            const pkg = await Package.create(
-               "env",
-               "storefront",
-               dirs[kind],
-               new Map(),
-            ).catch(() => undefined);
+            const pkg = await packageFromFolder({
+               environmentName: "env",
+               packageName: "storefront",
+               packagePath: dirs[kind],
+               connections: new Map(),
+            }).catch(() => undefined);
             const used = process.threadCpuUsage(answered);
             await pkg?.releaseConnections();
             expect(pkg === undefined).toBe(kind === "refused");

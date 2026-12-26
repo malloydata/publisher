@@ -105,6 +105,7 @@ export async function persistedResultFixture(
    const host = {
       modelPath: () => "m.malloy",
       modelDef: () => modelDef,
+      facts: () => undefined,
       modelMaterializer: () => materializer,
       catalog: () => catalog,
       planModelPersistedViews,

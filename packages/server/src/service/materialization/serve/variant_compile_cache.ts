@@ -11,7 +11,7 @@
  * ({@link over}), and each clear starts a new {@link generation}, which the
  * legs put in their graft cache scopes.
  *
- * Bounded: a key can carry what varies per query (the rollup leg's views),
+ * Bounded: a key can carry what varies per query (the source it names),
  * so past `limit` entries the least recently used is dropped.
  */
 

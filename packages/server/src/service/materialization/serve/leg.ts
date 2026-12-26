@@ -42,6 +42,7 @@ import type {
 } from "@malloydata/malloy";
 import type { GraftScope } from "../../governance/gate_classification";
 import { isRuntimeGivenError } from "../../governance/givens";
+import type { ModelFacts } from "../../model/version_facts";
 import type { ConsideredVariant } from "../../query/query_router";
 import {
    type Binding,
@@ -73,6 +74,8 @@ export interface QueryFacts {
    readonly givens: Record<string, GivenValue> | undefined;
    /** The caller's own compile against the author's model. */
    readonly authorRunnable: QueryMaterializer;
+   /** What the version knows of that model; absent, admission walks it. */
+   readonly kept?: ModelFacts;
 }
 
 /** A leg that may answer a routed query from stored tables. */

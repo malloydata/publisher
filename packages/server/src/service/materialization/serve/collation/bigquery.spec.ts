@@ -24,6 +24,7 @@
  * Untested against a real BigQuery.
  */
 
+import { ModelFacts } from "../../../model/version_facts";
 import { BigQueryConnection } from "@malloydata/db-bigquery";
 import {
    type Connection,
@@ -417,8 +418,9 @@ async function refusal(
    const { connection, sent, regions } = stubBigQuery(catalog);
    const runtime = new SingleConnectionRuntime({ connection });
    const materializer = runtime.loadModel(MODEL);
+   const kept = new ModelFacts();
    recordStringCapabilities(
-      runtime,
+      kept,
       await readStringCapabilities({
          modelDef: (await materializer.getModel())._modelDef,
          load: (q) => materializer.loadQuery(q),
@@ -429,6 +431,7 @@ async function refusal(
    const why = await lookupStoredRefusal({
       tables: COPY,
       authorRunnable: materializer.loadQuery(query),
+      kept,
       reads,
       bind: boundCopy(bytewise("region")),
    });
@@ -756,8 +759,9 @@ describe("a BigQuery database table, looked up", () => {
       const { connection } = stubBigQuery(catalog);
       const runtime = new SingleConnectionRuntime({ connection });
       const materializer = runtime.loadModel(MODEL);
+      const kept = new ModelFacts();
       recordStringCapabilities(
-         runtime,
+         kept,
          await readStringCapabilities({
             modelDef: (await materializer.getModel())._modelDef,
             load: (q) => materializer.loadQuery(q),
@@ -781,6 +785,7 @@ describe("a BigQuery database table, looked up", () => {
             },
          ],
          authorRunnable: materializer.loadQuery(query),
+         kept,
          reads: STRING_READS,
          bind: makeSnapshot([], {}, undefined, new Map([["h", contract]])),
       });
@@ -1010,8 +1015,9 @@ source: authorized is bq.sql("""SELECT a.symbol, s.word FROM \`bigquery-public-d
       const materializer = runtime.loadModel(model);
       const modelDef = (await materializer.getModel())._modelDef;
       const fellBack: DryRunFallbackTold[] = [];
+      const kept = new ModelFacts();
       recordStringCapabilities(
-         runtime,
+         kept,
          await readStringCapabilities({
             modelDef,
             load: (q) => materializer.loadQuery(q),
@@ -1026,6 +1032,7 @@ source: authorized is bq.sql("""SELECT a.symbol, s.word FROM \`bigquery-public-d
       const why = await lookupStoredRefusal({
          tables: COPY,
          authorRunnable: materializer.loadQuery(query),
+         kept,
          reads,
          bind: bind
             ? bind((name) => contents[name].sourceID!)
@@ -1786,8 +1793,9 @@ source: scoped is words extend {
          const { connection } = stubBigQuery(catalog);
          const runtime = new SingleConnectionRuntime({ connection });
          const materializer = runtime.loadModel(SQL_MODEL);
+         const kept = new ModelFacts();
          recordStringCapabilities(
-            runtime,
+            kept,
             await readStringCapabilities({
                modelDef: (await materializer.getModel())._modelDef,
                load: (q) => materializer.loadQuery(q),
@@ -1803,6 +1811,7 @@ source: scoped is words extend {
                },
             ],
             authorRunnable: materializer.loadQuery(query),
+            kept,
             reads: readsOf(...path),
             bind: makeSnapshot(
                [],

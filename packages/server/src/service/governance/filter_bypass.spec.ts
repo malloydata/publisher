@@ -34,7 +34,8 @@ import fs from "fs/promises";
 import os from "os";
 import path from "path";
 import { BadRequestError } from "../../errors";
-import { Model } from "../package/model";
+import type { Model } from "../package/model";
+import { modelFromFile } from "../../test_helpers/model_from_file";
 import type { FilterParams } from "./filter";
 import { QueryPrivileges } from "../query/model_query_request";
 
@@ -186,7 +187,12 @@ function asRows(compactResult: unknown): Row[] {
 }
 
 async function makeModel(modelPath: string): Promise<Model> {
-   return Model.create("test-pkg", TEST_PKG_DIR, modelPath, getConnections());
+   return modelFromFile({
+      packageName: "test-pkg",
+      packagePath: TEST_PKG_DIR,
+      modelPath,
+      connections: getConnections(),
+   });
 }
 
 /** Run an ad-hoc query string and return the result rows. */

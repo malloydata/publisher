@@ -33,7 +33,8 @@ import {
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { Environment } from "../environment/environment";
 import { parsePackageName } from "../core/identity";
-import { Package } from "./package";
+import { packageFromFolder } from "./load_package";
+import type { Package } from "./package";
 import { formatPublishRejections } from "./publish_checks";
 import {
    PackageMaterialization,
@@ -627,14 +628,13 @@ source: other is raw extend { where: amount < 0 }
                   },
                },
             );
-            const version = await Package.create(
-               "testEnv",
-               "pkg",
-               path.join(envPath, "pkg"),
-               new Map(),
-               false,
-               { versionId: "1.0.0" },
-            );
+            const version = await packageFromFolder({
+               environmentName: "testEnv",
+               packageName: "pkg",
+               packagePath: path.join(envPath, "pkg"),
+               connections: new Map(),
+               versionId: "1.0.0",
+            });
             try {
                expect(coded(version, "materialize-not-built")).toEqual([]);
                expect(version.formatInvalidAnnotations()).toBe("");

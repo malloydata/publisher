@@ -33,8 +33,8 @@ import {
    PackageLoadPool,
    __setPackageLoadPoolForTests,
 } from "./load/package_load_pool";
-import { Model } from "./model";
-import { Package } from "./package";
+import { modelFromFile } from "../../test_helpers/model_from_file";
+import { packageFromFolder } from "./load_package";
 import { writeTempPackage } from "../../test_helpers/temp_package";
 
 const ROWS = `duckdb.sql("select * from (values (1,1),(2,2),(3,2),(4,1)) as t(id, org_id)")`;
@@ -167,12 +167,12 @@ describe("a query that bakes a default-less given loads", () => {
    for (const shape of SHAPES) {
       it(`on the worker path: ${shape.name}`, async () => {
          write(shape);
-         const pkg = await Package.create(
-            "env",
-            "pkg",
-            tempDir,
-            malloyConfig(),
-         );
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig(),
+         });
          const model = pkg.getModel(shape.file);
          expect(model).toBeDefined();
          expect(model!.getCompilationError()).toBeUndefined();
@@ -180,12 +180,12 @@ describe("a query that bakes a default-less given loads", () => {
 
       it(`on the in-process path: ${shape.name}`, async () => {
          write(shape);
-         const model = await Model.create(
-            "pkg",
-            tempDir,
-            shape.file,
-            new Map<string, Connection>([["duckdb", duckdb]]),
-         );
+         const model = await modelFromFile({
+            packageName: "pkg",
+            packagePath: tempDir,
+            modelPath: shape.file,
+            connections: new Map<string, Connection>([["duckdb", duckdb]]),
+         });
          expect(model.getCompilationError()).toBeUndefined();
       });
    }
@@ -195,12 +195,12 @@ describe("a query that bakes a default-less given loads", () => {
    describe("deprecated: .malloynb notebooks", () => {
       it("lists the legacy notebook's cell and runs it with the given", async () => {
          write(SHAPES[2]);
-         const pkg = await Package.create(
-            "env",
-            "pkg",
-            tempDir,
-            malloyConfig(),
-         );
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig(),
+         });
          const model = pkg.getModel("nb.malloynb")!;
          const notebook = await model.getNotebook();
          expect(notebook.notebookCells?.some((c) => c.type === "code")).toBe(
@@ -216,14 +216,24 @@ describe("a query that bakes a default-less given loads", () => {
 
    it("lists the layout notebook's query tile", async () => {
       write(SHAPES[1]);
-      const pkg = await Package.create("env", "pkg", tempDir, malloyConfig());
+      const pkg = await packageFromFolder({
+         environmentName: "env",
+         packageName: "pkg",
+         packagePath: tempDir,
+         connections: malloyConfig(),
+      });
       const report = await pkg.getReport("notebooks/nb.malloy");
       expect(report?.tiles?.some((t) => t.kind === "query")).toBe(true);
    });
 
    it("runs an exported query with the given, and refuses it without", async () => {
       write(SHAPES[0]);
-      const pkg = await Package.create("env", "pkg", tempDir, malloyConfig());
+      const pkg = await packageFromFolder({
+         environmentName: "env",
+         packageName: "pkg",
+         packagePath: tempDir,
+         connections: malloyConfig(),
+      });
       const model = pkg.getModel("m.malloy")!;
       const withGiven = await model.runQuery(unrecordedAudit(), {
          queryName: "for_org",
@@ -237,7 +247,12 @@ describe("a query that bakes a default-less given loads", () => {
 
    it("still applies #(access_filter) with the caller's given", async () => {
       write(SHAPES[4]);
-      const pkg = await Package.create("env", "pkg", tempDir, malloyConfig());
+      const pkg = await packageFromFolder({
+         environmentName: "env",
+         packageName: "pkg",
+         packagePath: tempDir,
+         connections: malloyConfig(),
+      });
       const model = pkg.getModel("m.malloy")!;
       const run = await model.runQuery(unrecordedAudit(), {
          queryName: "all_gated",
@@ -248,7 +263,12 @@ describe("a query that bakes a default-less given loads", () => {
 
    it("still surfaces the #(authorize) gate", async () => {
       write(SHAPES[5]);
-      const pkg = await Package.create("env", "pkg", tempDir, malloyConfig());
+      const pkg = await packageFromFolder({
+         environmentName: "env",
+         packageName: "pkg",
+         packagePath: tempDir,
+         connections: malloyConfig(),
+      });
       expect(pkg.getModel("m.malloy")!.getAuthorize("gated")).toEqual([
          "'analyst' = $ROLE",
       ]);

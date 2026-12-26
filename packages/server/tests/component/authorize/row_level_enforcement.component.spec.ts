@@ -33,7 +33,8 @@ import {
    resolveGateShape,
 } from "../../../src/service/governance/gate_classification";
 import { resolveGraftTarget } from "../../../src/service/governance/gate_classification";
-import { Model } from "../../../src/service/package/model";
+import type { Model } from "../../../src/service/package/model";
+import { modelFromFile } from "../../../src/test_helpers/model_from_file";
 import {
    boundRows,
    boundSql,
@@ -1504,12 +1505,12 @@ source: X is duckdb.table('parent') extend {
 }
 `,
          );
-         const model = await Model.create(
-            "test-pkg",
-            dir,
-            "m.malloy",
-            connectionsFor(duckdb),
-         );
+         const model = await modelFromFile({
+            packageName: "test-pkg",
+            packagePath: dir,
+            modelPath: "m.malloy",
+            connections: connectionsFor(duckdb),
+         });
          const err = (model as unknown as { compilationError?: Error })
             .compilationError;
          expect(err).toBeUndefined();
@@ -1642,12 +1643,12 @@ source: X is duckdb.table('parent') extend {
 source: W is X -> { group_by: id, val; aggregate: n is count() }
 `,
          );
-         const model = await Model.create(
-            "test-pkg",
-            dir,
-            "m.malloy",
-            connectionsFor(duckdb),
-         );
+         const model = await modelFromFile({
+            packageName: "test-pkg",
+            packagePath: dir,
+            modelPath: "m.malloy",
+            connections: connectionsFor(duckdb),
+         });
          expect(
             (model as unknown as { compilationError?: Error }).compilationError,
          ).toBeUndefined();
@@ -1712,12 +1713,12 @@ source: X is duckdb.table('parent') extend {
 source: W_except is X extend { except: org_id } -> { group_by: id, val; aggregate: n is count() }
 `,
          );
-         const model = await Model.create(
-            "test-pkg",
-            dir,
-            "m.malloy",
-            connectionsFor(duckdb),
-         );
+         const model = await modelFromFile({
+            packageName: "test-pkg",
+            packagePath: dir,
+            modelPath: "m.malloy",
+            connections: connectionsFor(duckdb),
+         });
          const err = (model as unknown as { compilationError?: Error })
             .compilationError;
          expect(err).toBeUndefined();
@@ -1831,12 +1832,12 @@ source: X is duckdb.table('parent') extend {
 }
 `,
          );
-         const model = await Model.create(
-            "test-pkg",
-            dir,
-            "m.malloy",
-            connectionsFor(duckdb),
-         );
+         const model = await modelFromFile({
+            packageName: "test-pkg",
+            packagePath: dir,
+            modelPath: "m.malloy",
+            connections: connectionsFor(duckdb),
+         });
          const err = (model as unknown as { compilationError?: Error })
             .compilationError;
          expect(err).toBeUndefined();
@@ -1898,12 +1899,12 @@ source: X is duckdb.table('parent') extend {
 }
 `,
          );
-         const model = await Model.create(
-            "test-pkg",
-            dir,
-            "m.malloy",
-            connectionsFor(duckdb),
-         );
+         const model = await modelFromFile({
+            packageName: "test-pkg",
+            packagePath: dir,
+            modelPath: "m.malloy",
+            connections: connectionsFor(duckdb),
+         });
          const err = (model as unknown as { compilationError?: Error })
             .compilationError;
          expect(err).toBeUndefined();
@@ -1988,12 +1989,12 @@ source: X is duckdb.table('parent') extend {
 }
 `,
          );
-         const model = await Model.create(
-            "test-pkg",
-            dir,
-            "m.malloy",
-            connectionsFor(duckdb),
-         );
+         const model = await modelFromFile({
+            packageName: "test-pkg",
+            packagePath: dir,
+            modelPath: "m.malloy",
+            connections: connectionsFor(duckdb),
+         });
          expect(
             (model as unknown as { compilationError?: Error }).compilationError,
          ).toBeUndefined();

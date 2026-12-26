@@ -24,8 +24,10 @@ import {
    startMetricsHarness,
    type MetricsHarness,
 } from "../../test_helpers/metrics_harness";
-import { Model, ModelPolicy } from "../package/model";
-import { Package } from "../package/package";
+import { type Model, ModelPolicy } from "../package/model";
+import { modelFromFile } from "../../test_helpers/model_from_file";
+import { packageFromFolder } from "../package/load_package";
+import type { Package } from "../package/package";
 import { attachedCells } from "../../test_helpers/attached_cells";
 
 const FIXTURE_DIR = path.resolve(
@@ -78,12 +80,12 @@ describe("served linear report cells", () => {
             ';;[ "a compiler test statement no notebook cell can hold" ]\n',
       );
       const { MalloyConfig } = await import("@malloydata/malloy");
-      pkg = await Package.create(
-         "env",
-         "notebooks-malloyyo",
-         tempDir,
-         new MalloyConfig({ connections: {} }),
-      );
+      pkg = await packageFromFolder({
+         environmentName: "env",
+         packageName: "notebooks-malloyyo",
+         packagePath: tempDir,
+         connections: new MalloyConfig({ connections: {} }),
+      });
    });
 
    afterAll(async () => {
@@ -137,22 +139,20 @@ describe("served linear report cells", () => {
       );
       try {
          for (const modelPath of [LAYOUT, SETTINGS]) {
-            const inProcess = await Model.create(
-               "notebooks-malloyyo",
-               tempDir,
+            const inProcess = await modelFromFile({
+               packageName: "notebooks-malloyyo",
+               packagePath: tempDir,
                modelPath,
-               config,
-               {
-                  policy: ModelPolicy.fixed({
-                     queryBoundary: {
-                        mode: "all",
-                        exploresDeclared: false,
-                        isQueryEntryPoint: true,
-                        layout: "linear",
-                     },
-                  }),
-               },
-            );
+               connections: config,
+               policy: ModelPolicy.fixed({
+                  queryBoundary: {
+                     mode: "all",
+                     exploresDeclared: false,
+                     isQueryEntryPoint: true,
+                     layout: "linear",
+                  },
+               }),
+            });
             expect(
                inProcess.attachServedNotebookCells(
                   inProcess.getCompiledSourceText()!,

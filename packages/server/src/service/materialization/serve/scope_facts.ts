@@ -16,7 +16,7 @@
  *   anywhere beneath it (the source's half of `queryReadsAccess`);
  * - whether its entry point reads a row filter declared on a composite.
  *
- * Kept per model runtime, for the snapshot it was recorded over: a query
+ * Kept in the version's facts of the model, for the snapshot it was recorded over: a query
  * pinned to another snapshot, on a source written inline, or reading a pair
  * of sets no recorded walk answers walks as before.
  *
@@ -51,6 +51,7 @@ import { errorCodeOf } from "../../../error_code";
 import { assertTestSeam } from "../../../test_seam";
 import { createEventLoopYielder } from "../../core/event_loop_yield";
 import { resolveStructRefSource } from "../../model/ir/prepared_query";
+import { type ModelFacts, versionFact } from "../../model/version_facts";
 import type { Binding, Snapshot } from "../domain/binding";
 import { gateReadsOfSource } from "../reads/gate_reads";
 import type { GateReads } from "../reads/gate_reads_types";
@@ -230,7 +231,7 @@ function insert(
    return false;
 }
 
-const recorded = new WeakMap<object, RecordedScope>();
+const RECORDED_SCOPE = versionFact<RecordedScope>("scope");
 
 /** Whether a source's gate reads name nothing any stored set could change. */
 function readsNothing(r: GateReads | undefined): boolean {
@@ -361,7 +362,7 @@ export interface RecordedScopeFacts {
  * otherwise one long main-thread task.
  */
 export async function recordScopeFacts(
-   runtime: object,
+   kept: ModelFacts,
    args: { modelDef: ModelDef; snapshot: Snapshot; lane?: ScopeLane },
 ): Promise<RecordedScopeFacts> {
    const { modelDef, snapshot, lane } = args;
@@ -489,7 +490,7 @@ export async function recordScopeFacts(
          failed.push({ source: name, code });
       }
    }
-   recorded.set(runtime, {
+   kept.set(RECORDED_SCOPE, {
       snapshot,
       tables: tablesOf(snapshot),
       ...(lane ? { lane } : {}),
@@ -499,13 +500,12 @@ export async function recordScopeFacts(
    return { undecided, failed };
 }
 
-/** What the last bind commit recorded for `runtime`'s model over `snapshot`. */
+/** What the last bind commit recorded in `kept`, the model's facts, over `snapshot`. */
 export function scopeFactsOf(
-   runtime: object | undefined,
+   kept: ModelFacts | undefined,
    snapshot: object | undefined,
 ): RecordedScope | undefined {
-   if (runtime === undefined) return undefined;
-   const r = recorded.get(runtime);
+   const r = kept?.get(RECORDED_SCOPE);
    if (r === undefined || snapshot === undefined) return undefined;
    if (r.snapshot === snapshot) return r;
    // A snapshot rebuilt over the same tables (a model whose bindings are

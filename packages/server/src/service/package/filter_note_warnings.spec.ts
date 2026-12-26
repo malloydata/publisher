@@ -32,7 +32,7 @@ import {
    PackageLoadPool,
    __setPackageLoadPoolForTests,
 } from "./load/package_load_pool";
-import { Package } from "./package";
+import { packageFromFolder } from "./load_package";
 import { writeTempPackage } from "../../test_helpers/temp_package";
 
 const ROWS = `duckdb.sql("select * from (values (1,'east'),(2,'west')) as t(id, region)")`;
@@ -78,7 +78,12 @@ describe("warnings for #(filter) notes the query path cannot apply", () => {
       config.wrapConnections(
          () => new FixedConnectionMap(new Map([["duckdb", duckdb]]), "duckdb"),
       );
-      const pkg = await Package.create("env", "pkg", tempDir, config);
+      const pkg = await packageFromFolder({
+         environmentName: "env",
+         packageName: "pkg",
+         packagePath: tempDir,
+         connections: config,
+      });
       return (pkg.getPackageMetadata().warnings ?? []).filter((w) =>
          w.code?.startsWith("filter-"),
       );

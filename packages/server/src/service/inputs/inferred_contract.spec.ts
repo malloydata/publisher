@@ -12,7 +12,8 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { Package } from "../package/package";
+import { packageFromFolder } from "../package/load_package";
+import type { Package } from "../package/package";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { MalloyConfig } from "@malloydata/malloy";
 import {
@@ -69,14 +70,13 @@ afterAll(async () => {
 });
 
 async function load(versionId?: string): Promise<Package> {
-   const pkg = await Package.create(
-      "env",
-      "shop",
-      temp.dir,
-      malloyConfig,
-      false,
-      versionId !== undefined ? { versionId } : {},
-   );
+   const pkg = await packageFromFolder({
+      environmentName: "env",
+      packageName: "shop",
+      packagePath: temp.dir,
+      connections: malloyConfig,
+      ...(versionId !== undefined ? { versionId } : {}),
+   });
    loaded.push(pkg);
    return pkg;
 }
@@ -218,14 +218,13 @@ source: by_id is base -> { group_by: id; aggregate: total is amount.sum() }
          { name: "built" },
       );
       try {
-         const pkg = await Package.create(
-            "env",
-            "built",
-            curated.dir,
-            malloyConfig,
-            false,
-            { versionId: "1.0.0" },
-         );
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "built",
+            packagePath: curated.dir,
+            connections: malloyConfig,
+            versionId: "1.0.0",
+         });
          loaded.push(pkg);
          const orders = pkg
             .getInputContract()!

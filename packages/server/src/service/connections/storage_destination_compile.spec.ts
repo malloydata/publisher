@@ -45,7 +45,8 @@ import {
 import { installSettings } from "../../test_helpers/settings_env";
 import { buildEnvironmentMalloyConfig } from "./connection";
 import { Environment } from "../environment/environment";
-import { Package } from "../package/package";
+import { packageFromFolder } from "../package/load_package";
+import type { Package } from "../package/package";
 import { writeTempPackage } from "../../test_helpers/temp_package";
 
 type ApiConnection = components["schemas"]["Connection"];
@@ -172,9 +173,12 @@ describe("a storage destination is not in the namespace a tenant authors in", ()
    ): Promise<string> {
       let pkg: Package;
       try {
-         pkg = await Package.create("env", "pkg", tempDir, () =>
-            environment.getEnvironmentMalloyConfig(),
-         );
+         pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: () => environment.getEnvironmentMalloyConfig(),
+         });
       } catch (error) {
          return String((error as Error).message);
       }
@@ -264,9 +268,12 @@ describe("a storage destination is not in the namespace a tenant authors in", ()
       const environment = makeEnvironment();
       writeModel("plain.malloy", `source: nums is duckdb.sql("SELECT 1 AS a")`);
 
-      const pkg = await Package.create("env", "pkg", tempDir, () =>
-         environment.getEnvironmentMalloyConfig(),
-      );
+      const pkg = await packageFromFolder({
+         environmentName: "env",
+         packageName: "pkg",
+         packagePath: tempDir,
+         connections: () => environment.getEnvironmentMalloyConfig(),
+      });
 
       await expect(
          pkg.getModel("plain.malloy")!.runQuery(unrecordedAudit(), {

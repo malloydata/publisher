@@ -29,7 +29,8 @@ import {
    BadRequestError,
    NotQueryableError,
 } from "../../errors";
-import { Package } from "../package/package";
+import { packageFromFolder } from "../package/load_package";
+import type { Package } from "../package/package";
 import { QueryPrivileges } from "./model_query_request";
 
 const EXAMPLE = path.resolve(
@@ -51,12 +52,12 @@ async function load(dir: string): Promise<{
       () => new FixedConnectionMap(new Map([["duckdb", duckdb]]), "duckdb"),
    );
    try {
-      const pkg = await Package.create(
-         "examples",
-         "clinical-records",
-         dir,
-         malloyConfig,
-      );
+      const pkg = await packageFromFolder({
+         environmentName: "examples",
+         packageName: "clinical-records",
+         packagePath: dir,
+         connections: malloyConfig,
+      });
       return { pkg, close: () => duckdb.close() };
    } catch (error) {
       await duckdb.close();

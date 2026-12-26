@@ -20,7 +20,8 @@ import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";
 import { unrecordedAudit } from "../governance/access_record";
-import { Model } from "../package/model";
+import type { Model } from "../package/model";
+import { modelFromFile } from "../../test_helpers/model_from_file";
 import { registerExtractRerooter } from "./extract_rerooter";
 import type { ExtractQueryTarget } from "./extract_query_checks";
 import type { ViewTarget } from "./extract_reroot_query";
@@ -134,7 +135,12 @@ beforeAll(async () => {
       rerootedModelPaths: () => [],
       isTargetTable: () => false,
    } as never);
-   model = await Model.create("pkg", tmp, "m.malloy", connections);
+   model = await modelFromFile({
+      packageName: "pkg",
+      packagePath: tmp,
+      modelPath: "m.malloy",
+      connections,
+   });
    model.setServedCopyContext(tmp, connections);
    spied.length = 0;
 });
