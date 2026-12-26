@@ -430,6 +430,8 @@ describe("a spec file that ran no test", () => {
     for (const text of [
       'describe.skipIf(!URL)("a", () => { it("b", () => {}); });', 'const d = URL ? describe : describe.skip; it("a", () => {});',
       'test.todo("a");', 'it.if(URL)("a", () => {});', 'describe.concurrent.skipIf(!URL)("a", () => { it("b", () => {}); });', "export {};",
+      'const g = "data/*.csv"; const u = "https://x";\ndescribe.skipIf(!URL)("a", () => { it("b", () => {}); });\n/* end */',
+      'for (const t of process.env.PUBLISHER_TEST_POSTGRES_URL ? [1] : []) it("a", () => {});',
     ]) expect([text, claims(text)]).toEqual([text, []]);
     expect(cannotSkip({ [SPEC]: "skipped" }, repo({}))).toEqual(["scripts/x.spec.ts"]);
     expect(cannotSkip({ [SPEC]: "pass" }, repo({ "scripts/x.spec.ts": 'it("a", () => {});' }))).toEqual([]);

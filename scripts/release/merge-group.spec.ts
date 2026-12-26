@@ -469,6 +469,25 @@ describe("a group that stops in the middle", () => {
     w.hooks.beforeMerge = (n) => { if (n === 1) w.pulls.get(2)!.comments.push(by(`<!-- review: fail @${w.pulls.get(2)!.head} -->`)); };
     expect(await w.merge([1, 2, 3])).toMatchObject({ landed: [1], left: [2, 3] });
   });
+  it("stops when the group's marker or its security review is voided", async () => {
+    for (const verdict of ["group", "security-review"]) {
+      const w = world();
+      for (const n of [1, 2]) {
+        const head = w.open(n, { [`packages/server/src/settings/${n}.ts`]: "x\n" }, {}, "high");
+        w.pulls.get(n)!.comments.push(by(`<!-- security-review: pass @${head} -->`));
+      }
+      const [, last] = w.tested([1, 2]);
+      const on = w.pulls.get(2)!.comments;
+      const group = on.at(-1)!.body as string;
+      on.push(by(`<!-- security-review: pass @${last.tree} -->`));
+      w.hooks.afterMerge = () => {
+        on.push(by(verdict === "group" ? group.replace(": pass", ": fail") : `<!-- security-review: fail @${last.tree} -->`));
+      };
+      const r = await w.merge([1, 2]);
+      expect(r).toMatchObject({ landed: [1], left: [2] });
+      expect(r.why).toContain(verdict === "group" ? "no longer the newest" : "one security review of the combined version");
+    }
+  });
   it("stops when another commit slips in, and at every run after it", async () => {
     const w = three();
     w.tested([1, 2, 3]);

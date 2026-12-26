@@ -575,7 +575,8 @@ exactly the version that was tested
   naming the combined version's full tree sha. Making the combined version says so, and the tool refuses the group without it.
 - **If it stops in the middle,** what landed is the first PRs of the tested version, in order, and it says which. Run
   the same command again: it checks those against their tested trees and goes on. If the rest can no longer land as tested, they
-  are a new group on the new tip, with a new check run.
+  are a new group on the new tip, with a new check run. The landing report then takes the new group for the landed ones
+  too, when it starts straight after them. Otherwise each of them is a gap there until its checks have run at its merged head.
 - **Nothing else merges into the branch meanwhile.** GitHub cannot merge on condition of the base's commit, so a merge that slips in
   between is found right after, not before: the tool stops, and the branch then holds a version no local run tested, as after
   any single merge behind the tip. The branch's own CI covers it.

@@ -298,17 +298,27 @@ export async function mergeGroup({
 
   async function land() {
     const pulls = readPulls(gh, prs);
-    const posted = { comments: markerSource(gh, prs.at(-1), env), canWrite: writeAccess(gh), env };
-    const marker = newestGroupMarker(posted);
+    const canWrite = writeAccess(gh);
+    const read = () => ({ comments: markerSource(gh, prs.at(-1), env), canWrite, env });
+    const marker = newestGroupMarker(read());
     const wrong = markerProblem(marker, { branch, pulls });
     if (wrong) return wrong;
     left = combine({ base: marker.base, pulls, git });
     const untested = resultsProblem(marker, left, git);
     if (untested) return untested;
     const shared = sharedSecurityPaths(left, git);
-    if (shared.length && newestMarker({ ...posted, kind: "security-review", head: marker.tree })?.verdict !== "pass") {
-      return securityLook(shared, marker.tree);
-    }
+    // Read again before each merge, as each PR's own markers are: a later fail stops the rest.
+    const voided = () => {
+      const posted = read();
+      const newest = newestGroupMarker(posted);
+      if (!newest || newest.why || formatGroupMarker(newest) !== formatGroupMarker(marker)) {
+        return `the group's marker on #${prs.at(-1)} is no longer the newest one`;
+      }
+      const looked = !shared.length || newestMarker({ ...posted, kind: "security-review", head: marker.tree })?.verdict === "pass";
+      return looked ? null : securityLook(shared, marker.tree);
+    };
+    const unlooked = voided();
+    if (unlooked) return unlooked;
 
     // An earlier run may have landed the first of them: each must be its tested step.
     let tip = marker.base;
@@ -359,7 +369,7 @@ export async function mergeGroup({
       const [step] = left;
       const d = decision(step);
       if (d.action !== "merge") return d.why;
-      const why = moved();
+      const why = voided() ?? moved();
       if (why) return why;
       const m = gh(mergeArgs({ pr: step.pr, head: step.head, title: d.title }));
       // The answer is no proof either way: a lost one may have merged.

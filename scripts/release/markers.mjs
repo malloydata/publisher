@@ -300,33 +300,34 @@ export function formatGroupMarker({ verdict, branch, base, prs, tree, results })
 }
 
 /**
- * The newest group marker among a PR's comments, as formatGroupMarker takes it,
- * or null. It counts only from an author maintainerMarker takes, in an unedited
- * comment. The newest one a gate would read decides, whatever it holds: one from
- * another member, edited, or not in the exact form is `{ why }`, so it never
- * leaves an older one standing.
+ * The group markers among a PR's comments, oldest first, each as
+ * formatGroupMarker takes it, or `{ why }` when it does not count. It counts only from an author maintainerMarker takes, in an unedited
+ * comment.
  */
-export function newestGroupMarker({ comments, canWrite = () => true, env = process.env }) {
-  let found = null;
+export function groupMarkers({ comments, canWrite = () => true, env = process.env }) {
+  const all = [];
   for (const c of gateComments({ comments, canWrite, env })) {
     for (const [near] of String(c.body ?? "").matchAll(GROUP_NEAR)) {
       const m = near.match(GROUP_MARKER);
       const results = m && checkResults(m[6]);
-      if (!ours(c, env)) found = { why: "the newest one is not from the maintainer's account or the reviewer App" };
-      else if (edited(c)) found = { why: "the newest one is in an edited comment" };
-      else if (!results) found = { why: "the newest one is not in the exact form, or names a check twice" };
+      if (!ours(c, env)) all.push({ why: "the newest one is not from the maintainer's account or the reviewer App" });
+      else if (edited(c)) all.push({ why: "the newest one is in an edited comment" });
+      else if (!results) all.push({ why: "the newest one is not in the exact form, or names a check twice" });
       else {
-        found = {
+        all.push({
           verdict: m[1], branch: m[2], base: m[3],
           prs: m[4].split(",").map((p) => ({ pr: Number(p.slice(1).split("@")[0]), head: p.split("@")[1] })),
           tree: m[5],
           results,
-        };
+        });
       }
     }
   }
-  return found;
+  return all;
 }
+
+/** The newest group marker, or null. It decides, whatever it holds, so one that does not count never leaves an older one standing. */
+export const newestGroupMarker = (opts) => groupMarkers(opts).at(-1) ?? null;
 
 // ---- Maintainer statements -------------------------------------------------
 

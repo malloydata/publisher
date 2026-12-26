@@ -408,12 +408,14 @@ export const ranNoTest = (check, result) =>
 
 const MAY_SKIP =
   /\b(?:describe|it|test)(?:\.[a-z]+)*\.(?:skip|skipIf|todo|todoIf|if)\b|\bx(?:describe|it|test)\s*\(/;
+/** A test database's or warehouse's variable: without it, a spec may register no test and hold no skip. */
+const TEST_VARIABLE = /\bprocess\.env\.[A-Z0-9]+_TEST_/;
 const HOLDS_TEST = /\b(?:it|test)\s*[.(]/;
 
 /**
  * The specs among a marker's `results` that say they ran no test and cannot
- * have: at the commit `repo` reads, the file holds a test and nothing outside
- * its comments skips one. Only its own text is read, since no helper in the
+ * have: at the commit `repo` reads, the file holds a test, and nothing outside
+ * its comments skips one or reads a TEST_VARIABLE. Only its own text is read, since no helper in the
  * tree skips for a spec; one that starts to is refused until the spec says so.
  * A file that can skip is taken at the marker's word, as a pass is.
  */
@@ -423,11 +425,12 @@ export function cannotSkip(results, repo) {
     .map((c) => c.slice("spec:".length))
     .filter((f) => {
       if (!repo.exists(f)) return true;
+      // A comment starts a line or follows a space, unlike "data/*.csv" and "https://x" in a string.
       const text = repo
         .read(f)
-        .replace(/\/\*[\s\S]*?\*\//g, "")
-        .replace(/\/\/.*$/gm, "");
-      return HOLDS_TEST.test(text) && !MAY_SKIP.test(text);
+        .replace(/(^|\s)\/\*[\s\S]*?\*\//g, "$1")
+        .replace(/(^|\s)\/\/.*$/gm, "$1");
+      return HOLDS_TEST.test(text) && !MAY_SKIP.test(text) && !TEST_VARIABLE.test(text);
     });
 }
 

@@ -1554,12 +1554,12 @@ describe("landing-report", () => {
     const [C1, C2] = ["c1000000000000", "c2000000000000"];
     const by = (body: string) => ({ ...OWNER, body });
     const GROUP = {
-      verdict: "pass", branch: "release/0.30", base: sha("0"), tree: sha("d"),
+      verdict: "pass", branch: "release/0.31", base: sha("0"), tree: sha("d"),
       prs: [{ pr: 101, head: sha("1") }, { pr: 102, head: sha("2") }],
       results: { drift: "pass", "spec:a/live.spec.ts": "skipped" },
     };
     const world = (over: object = {}, extra: Partial<World> = {}): World => ({
-      base: "release/0.30",
+      base: "release/0.31",
       tipOffMain: true,
       commits: [
         { ...squash(102, "c2"), parents: [C1] },
@@ -1575,7 +1575,7 @@ describe("landing-report", () => {
       trees: { [C2]: sha("d") },
       ...extra,
     });
-    const report = (w: World) => run(["0.30"], io(w).io);
+    const report = (w: World) => run(["0.31"], io(w).io);
 
     it("is shown for each PR of the group, with its checks and the specs that ran no test", () => {
       const r = report(world());
@@ -1583,25 +1583,60 @@ describe("landing-report", () => {
         "tier low; checked once as a group (#101, #102; marker on #102, tree `dddddddddd`): drift=pass, spec:a/live.spec.ts=skipped; ran no test: a/live.spec.ts";
       expect(r.out.split(said)).toHaveLength(3);
       expect(r.err).not.toContain("group marker");
-      const json = JSON.parse(run(["0.30", "--json"], io(world()).io).out);
+      const json = JSON.parse(run(["0.31", "--json"], io(world()).io).out);
       expect(json.prs.map((p: { group: { on: number } }) => p.group.on)).toEqual([102, 102]);
     });
 
-    it("that is not of what landed is a gap, and shows no checks", () => {
+    it("that is not of what landed leaves a gap for a PR with no checks of its own", () => {
       const all: [string, World][] = [
-        ["it is for release/0.31", world({ branch: "release/0.31" })],
+        ["it is for release/0.29", world({ branch: "release/0.29" })],
         ["#101 did not land straight after", world({ base: sha("9") })],
         ["not the tested eeeeeeeeee", world({ tree: sha("e") })],
         ["#101 landed at 1111111111, not 3333333333", world({ prs: [{ pr: 101, head: sha("3") }, GROUP.prs[1]] })],
         ["#103 is not a PR squashed into", world({ prs: [{ pr: 103, head: sha("3") }, GROUP.prs[1]] })],
+        ["no group marker names it", world({ verdict: "fail" })],
       ];
       for (const [why, w] of all) {
         const r = report(w);
         expect([why, r.code]).toEqual([why, 1]);
-        expect(r.err).toContain("#102: its review marker names no checks, and the group marker on #102 is not of what landed");
+        expect(r.err).toContain("#102: its review marker names no checks, and ");
         expect(r.err).toContain(why);
         expect(r.out).not.toContain("checked once as a group");
       }
+      const voided = world();
+      voided.comments![102].push(by(formatGroupMarker({ ...GROUP, verdict: "fail" })));
+      expect(report(voided).err).toContain("a newer one voids it");
+    });
+
+    it("of a group that stopped covers what it landed when the next group starts there, in either order", () => {
+      const [C1, C2, C3] = ["c1000000000000", "c2000000000000", "c3000000000000"];
+      const review = (c: string) => by(formatMarker({ kind: "review", sha: sha(c), tier: "low" }));
+      const pr = (n: number) => ({ pr: n, head: sha(String(n - 100)) });
+      const first = by(formatGroupMarker({ ...GROUP, prs: [101, 102, 103].map(pr), tree: sha("a") }));
+      const after = (order: number[], rest = true): World => {
+        const next = by(formatGroupMarker({ ...GROUP, base: C1.padEnd(40, "0"), prs: order.map(pr), tree: sha("b") }));
+        const comments: Record<number, unknown[]> = { 101: [review("1")], 102: [review("2")], 103: [review("3"), first] };
+        if (rest) comments[order[1]].push(next);
+        const c1 = C1.padEnd(40, "0");
+        return world({}, {
+          commits: [
+            { ...squash(order[1], "c3"), sha: C3, parents: [C2] },
+            { ...squash(order[0], "c2"), sha: C2, parents: [c1] },
+            { ...squash(101, "c1"), sha: c1, parents: [sha("0")] },
+          ],
+          prs: [101, 102, 103], heads: { 101: sha("1"), 102: sha("2"), 103: sha("3") }, comments,
+          mergeCommits: { 101: c1, [order[0]]: C2, [order[1]]: C3 },
+          trees: { [C3]: sha("b") },
+        });
+      };
+      for (const order of [[102, 103], [103, 102]]) {
+        const r = report(after(order));
+        expect(r.err).not.toContain("names no checks");
+        expect(r.out).toContain(`which stopped after landing it; the group on #${order[1]} was tested on top of it`);
+        expect(r.out.split("checked once as a group")).toHaveLength(4);
+      }
+      // The rest landed with no group of their own.
+      expect(report(after([103, 102], false)).err).toContain("#101: its review marker names no checks, and the group marker on #103");
     });
   });
 
