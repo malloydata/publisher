@@ -472,6 +472,8 @@ interface ExtractRefusal {
    findings?: ExtractRefusal[];
    /** For an operator: what the message leaves out, in full. */
    detail?: string;
+   /** Who can repair it, for the 409 of its readers, where that is known. */
+   fixedBy?: components["schemas"]["LoadFinding"]["fixedBy"];
    /** The finding's fixes, when it offers an edit. */
    fix?: components["schemas"]["ExtractFix"][];
 }
@@ -2231,6 +2233,7 @@ export class ExtractBoundConnection implements Connection {
                target,
                `${state.refusal.code}: ${state.refusal.message}`,
                { findingCode: state.refusal.code },
+               state.refusal.fixedBy,
             );
          }
          if (state.state === "catalog_unreadable") {
@@ -2540,6 +2543,7 @@ export class ExtractBoundConnection implements Connection {
       target: BoundTarget,
       detail?: string,
       facts?: { findingCode?: string },
+      fixedBy?: ExtractRefusal["fixedBy"],
    ): SourceRefusedError {
       return extractUnavailable(
          reason,
@@ -2554,6 +2558,7 @@ export class ExtractBoundConnection implements Connection {
                package: this.args.packageName ?? "",
             },
             new Date(),
+            fixedBy,
          ),
          detail,
          facts,

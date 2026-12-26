@@ -83,7 +83,7 @@ export const isGone = ({
    malloy === null && !catalog;
 
 /** A contract column that no longer holds; `found` is absent when it is gone. */
-interface BrokenColumn {
+export interface BrokenColumn {
    name: string;
    expected: string;
    found?: string;
@@ -96,7 +96,7 @@ interface BrokenColumn {
 }
 
 /** Why an input is broken. */
-type Finding =
+export type Finding =
    | { kind: "connection_removed" }
    | { kind: "dialect_changed"; expected: string; found: string }
    /** The table is gone, or this login may no longer read it. */

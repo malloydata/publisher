@@ -125,7 +125,7 @@ function isObj(value: unknown): value is Obj {
 const MAX_DEPTH = 200;
 
 /** The handle key of a relation struct, or undefined for anything else. */
-function relationKey(struct: Obj): string | undefined {
+export function relationKey(struct: Obj): string | undefined {
    const connection = struct.connection;
    if (typeof connection !== "string") return undefined;
    switch (struct.type) {

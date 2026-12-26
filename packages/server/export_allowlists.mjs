@@ -189,15 +189,15 @@ export const SPEC_ONLY_EXPORTS = {
    // Added before their first caller, the job that compiles a version (0.31.0, row C4).
    "service/inputs/capture.ts#Capture": SPEC_ONLY,
    // What asks the judge before a query runs calls it, and comes next.
-   "service/inputs/judge.ts#judge": SPEC_ONLY,
    "service/address/connection_identity.ts#connectionIdentity": SPEC_ONLY,
    "service/address/connection_identity.ts#sameDestination": SPEC_ONLY,
    // What starts a check calls these, and comes next.
-   "service/inputs/observations.ts#InputObservations": SPEC_ONLY,
    "service/inputs/read_inputs.ts#nativeTypes": SPEC_ONLY,
    "service/inputs/read_inputs.ts#readInputs": SPEC_ONLY,
    "service/inputs/capture.ts#contractText": SPEC_ONLY,
    "service/inputs/capture_tries.ts#CaptureTries": SPEC_ONLY,
+   "service/inputs/explanation.ts#callerFinding": SPEC_ONLY,
+   "service/inputs/input_state.ts#inputStateOf": SPEC_ONLY,
    "constants.ts#TEMP_DIR_PATH": SPEC_ONLY,
    "deprecations/deprecation_notes.ts#markDeprecated": SPEC_ONLY,
    "deprecations/expiry.ts#dueAt": SPEC_ONLY,
