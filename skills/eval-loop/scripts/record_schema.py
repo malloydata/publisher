@@ -6,6 +6,7 @@ export. The words are here because a code and what it says belong together. Noth
 """
 from __future__ import annotations
 
+import json
 import pathlib
 import re
 import sys
@@ -1348,11 +1349,54 @@ def stored_source(table: str) -> str:
     return STORED_SOURCE.format(table)
 
 
-# The stored tables a resumed workflow run and its decisions read: pull_set.py --answers fetches each one. A test
-# resumes and decides from what it fetched alone, and fails when a table that is not here is read.
+# The stored tables a resumed workflow run and its decisions read: pull_set.py --answers fetches each one, in this
+# order (a table of RESUME_NAMED comes after the tables that name its rows). A test resumes and decides from what it
+# fetched alone, and fails when a table that is not here is read.
 RESUME_TABLES = ("workflow", "workflow_event", "measurement", "check", "candidate", "decision", "golden",
-                 "log_sample", "option", "candidate_target", "scorecard", "verdict", "comparison", "comparison_item",
-                 "workload", "workload_item", "subject", "finding", "finding_item")
+                 "log_sample", "option", "candidate_target", "comparison", "comparison_item", "scorecard", "verdict",
+                 "workload", "workload_item", "subject", "finding", "finding_item", "call_field")
+# The rows of those tables that a run id alone does not find. A value of boxes/values.py is keyed by its content and
+# stored once: a later run, or a box or the model reader outside any run, that writes the same value replaces its row
+# and the run id on it. So a resume reads these rows by the ids the run's own rows name, as well as by run id:
+# {table: ((its column, ((the table that names it, the column there, a `_json` one a list of ids), ...)), ...)}.
+# Every other table's key holds the run's id, or a name made from it, so only that run writes its rows; a golden's
+# holds its revision, and a later run stores a new one.
+RESUME_NAMED = {
+    "comparison": (("comparison_id", (("decision", "comparison_id"), ("check", "comparison_id"))),),
+    "comparison_item": (("comparison_id", (("comparison", "comparison_id"),)),),
+    "scorecard": (("measurement_id", (("measurement", "measurement_id"),)),
+                  ("scorecard_id", tuple(("comparison", c) for c in (
+                      "base_scorecard_id", "candidate_scorecard_id", "base_scorecard_ids_json",
+                      "candidate_scorecard_ids_json")))),
+    "verdict": (("scorecard_id", (("scorecard", "scorecard_id"),)),),
+    "workload": (("workload_id", (("measurement", "workload_id"), ("scorecard", "workload_id"))),),
+    "workload_item": (("workload_id", (("workload", "workload_id"),)),),
+    "subject": (("subject_id", (("measurement", "subject_id"), ("scorecard", "subject_id"),
+                                ("comparison", "base_subject_id"), ("comparison", "candidate_subject_id"))),),
+    "finding": (("scorecard_id", (("scorecard", "scorecard_id"),)),),
+    "finding_item": (("finding_id", (("finding", "finding_id"),)),),
+    "call_field": (("run_id", (("measurement", "run_id"),)),),
+}
+# Of those, the values a resumed run reads by their own id: one that is named and stored nowhere refuses the resume.
+RESUME_MUST_HOLD = ("comparison", "scorecard", "workload", "subject")
+# The one kind of a shared table a resume reads, where the table's other kinds are large: the searches each try sent
+# (R show's words for a failing question), not every hit they returned.
+RESUME_KIND_OF = {"call_field": "search_target"}
+
+
+def resume_names(table: str, rows: dict[str, list[dict]]) -> dict[tuple[str, str], str]:
+    """What a run's rows name of `table` (RESUME_NAMED): {(the table's column, the id): the row that names it}.
+    `rows` holds the run's rows by table, those of the tables before it at least."""
+    out: dict[tuple[str, str], str] = {}
+    for col, sources in RESUME_NAMED[table]:
+        for by, named in sources:
+            for r in rows.get(by) or []:
+                for x in (json.loads(r.get(named) or "[]") if named.endswith("_json") else [r.get(named)]):
+                    if x:
+                        out.setdefault((col, str(x)), f"{by} {r.get(SCHEMA[by][0][0]) or ''}".strip())
+    return out
+
+
 # A table a resume reads that also holds a golden's content (golden_audit.CONTENT_COLUMNS): the columns the
 # resume reads of it, and nothing else of it is fetched. A golden: which question, which revision, its
 # status (what the run repaired, what it holds for a person), and the run that stored the row.

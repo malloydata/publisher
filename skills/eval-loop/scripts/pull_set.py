@@ -94,6 +94,7 @@ SOURCES = {t: (record_schema.stored_source(t), by) for t, by in (("case", "qid")
 # The stored routes, read the same way: each Routes value and its rows.
 ROUTE_SOURCES = {"routes": (record_schema.stored_source("routes"), "key"), "route": (record_schema.stored_source("route"), "key")}
 PAGE = 500  # under the server's default row limit (1000)
+IDS = 100  # ids named in one query
 SAFE = re.compile(r"^[A-Za-z0-9_.:|-]{1,200}$")
 
 
@@ -405,13 +406,29 @@ def cell(v: Any) -> Any:
 def write_answers(run: Callable[[str], list[dict]], target: str, workflow: str, rows_out: pathlib.Path) -> int:
     """Every stored row a resume of a workflow run and its decisions read
     (record_schema.RESUME_TABLES), as record.py's CSVs. It is all R needs of
-    a run on a machine that does not hold its folders. Of a golden only its
+    a run on a machine that does not hold its folders: the rows that carry its
+    run id, and the rows its own name by id, which another run may have
+    written again since (record_schema.RESUME_NAMED). Of a golden only its
     question, revision and status (record_schema.resume_source). Returns the
     answer runs' verdicts read."""
-    where = f"target = {literal(target)} and workflow_run_id = {literal(workflow)}"
-    # Each table's own source, rows as stored, never a derived one.
-    got = {t: paged(run, record_schema.resume_source(t), where, *(("qid", "revision") if t == "golden" else ("key",)))
-           for t in record_schema.RESUME_TABLES}
+    own = f"target = {literal(target)} and workflow_run_id = {literal(workflow)}"
+    got: dict[str, list[dict]] = {}
+    for t in record_schema.RESUME_TABLES:
+        # An id is a hash of what it names, or this run's label: its row is this run's whatever target or run it carries.
+        named = sorted(record_schema.resume_names(t, got)) if t in record_schema.RESUME_NAMED else []
+        rows: dict[tuple, dict] = {}
+        for i in range(0, max(1, len(named)), IDS):
+            some: dict[str, list[str]] = {}
+            for col, x in named[i:i + IDS]:
+                some.setdefault(col, []).append(literal(x))
+            where = " or ".join([f"({own})"] * (i == 0) + [f"({col} = {' | '.join(xs)})" for col, xs in some.items()])
+            if t in record_schema.RESUME_KIND_OF:
+                where = f"from_table = {literal(record_schema.RESUME_KIND_OF[t])} and ({where})"
+            # Each table's own source, rows as stored, never a derived one.
+            for r in paged(run, record_schema.resume_source(t), f"({where})",
+                           *(("qid", "revision") if t == "golden" else ("key",))):
+                rows[(r["qid"], r["revision"]) if t == "golden" else r["key"]] = r
+        got[t] = list(rows.values())
     rows_out.mkdir(parents=True, exist_ok=True)
     for table, rows in got.items():
         path = rows_out / f"{PREFIX}{table}__{slug(workflow)}.csv"

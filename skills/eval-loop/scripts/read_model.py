@@ -393,7 +393,8 @@ def store_reply(set_dir: pathlib.Path, record_dir: pathlib.Path, reply: dict[str
     if publisher:
         server.publisher = publisher
     s = pin.subject(server)
-    st = Store(record_dir, s.package)
+    workflow = open_workflow(record_dir)
+    st = Store(record_dir, s.package, workflow_run_id=workflow or "")
     if not st.rows("subject", subject_id=s.id):
         st.write_subject(s)
     checked = check(reply, model_text(set_dir), compiler(set_dir, publisher), runner(set_dir, publisher),
@@ -406,7 +407,6 @@ def store_reply(set_dir: pathlib.Path, record_dir: pathlib.Path, reply: dict[str
     call = call or {}
     f = reading_file(record_dir, s.id)
     f.parent.mkdir(parents=True, exist_ok=True)
-    workflow = open_workflow(record_dir)
     # A second reading of this model in the same workflow run replaces the findings and adds its cost:
     # `cost_usd` is what the run paid for readings of this model, over `calls` agent calls.
     before = next((n for n in read_in(record_dir, workflow) if n.get("subject") == s.id), {})

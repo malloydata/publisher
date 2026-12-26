@@ -311,6 +311,9 @@ class TheCall(unittest.TestCase):
         self.assertTrue((self.record / note["transcript"]).is_file())
         self.assertEqual(seen["builtins"], rm.BUILTINS)
         self.assertEqual(rm.cost_said(call), "$0.83, 9 turns")
+        # Its rows are the workflow run's: a resume on another machine finds them.
+        self.assertEqual({r["workflow_run_id"] for t in ("subject", "finding", "finding_item")
+                          for r in Store(self.record, "").rows(t)}, {"261213095612_117e4b"})
         # Read again in the same workflow run: the note keeps what both calls cost.
         rm.read(self.tmp, self.record, work=self.tmp / "work2")
         note = json.loads(rm.reading_file(self.record, fixtures.SUBJECT.id).read_text())

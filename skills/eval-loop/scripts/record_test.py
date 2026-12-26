@@ -2288,6 +2288,16 @@ class LatencyNextStepsTest(ModelRepoBase):
         """The command run before R show printed the same first step."""
         self.assertIn(f"# Next: {first}", self.said)
 
+    def test_a_base_replay_left_on_another_machine_is_replayed_before_the_options(self):
+        """R show named EVAL simulate on a folder that was gone."""
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        self.R("measure"), self.R("measure")
+        shutil.rmtree(self.work / "runs")
+        self.resume()
+        self.assertRegex(self.first_next(), r"^the base replay again .*: R measure\. l-\S+-2 is not here")
+        self.R("measure")
+        self.assertRegex(self.first_next(), r"^the options .*EVAL simulate .*-3 ")
+
     def simulation(self, name: str, fastest_kind: str = "materialized") -> pathlib.Path:
         sim = self.work / "simulations" / name
         sim.mkdir(parents=True)
@@ -12506,15 +12516,90 @@ class ResumeOnAnotherMachineTest(ModelRepoBase, SearchFirstBase):
         old, self.out, self.fetched = self.out, self.tmp / "resumed", self.tmp / "resumed-rows"
         (self.set / "eval.toml").write_text('[truth]\npublisher = "http://box"\nenvironment = "e"\n')
 
+        import pull_set
+        from pull_set_test import FakeModel
+        # The stored rows, read as a resume reads them: by the queries pull_set.py --answers sends.
+        model = FakeModel({record_schema.resume_source(t): record_io.stored_rows_of(old, t) for t in record.RESUME_TABLES})
+
         def pull(words):
             self.assertEqual(words[words.index("--rows-out") + 1], str(self.fetched.resolve()))
-            self.fetched.mkdir(exist_ok=True)
-            for f in old.glob(f"{record_schema.PREFIX}*.csv"):
-                if record_io.table_of(f) in record.RESUME_TABLES:
-                    shutil.copy(f, self.fetched / f.name)
+            pull_set.write_answers(model, words[words.index("--target") + 1], words[words.index("--answers") + 1],
+                                   self.fetched)
             return 0
         self.fake.pull = pull
         self.R("begin", "--resume", self.wf, "--target", TARGET)
+
+    def owned(self, table: str, by: str, ids: set[str] | None = None) -> set[str]:
+        """Store `table`'s rows (those of `ids`, when given) again as another writer of the same value does: their
+        run id is `by`. Returns the ids."""
+        own, done = record_schema.SCHEMA[table][0][0], set()
+        for f in self.out.glob(f"{record_schema.PREFIX}{table}__*.csv"):
+            rows = list(csv.DictReader(io.StringIO(f.read_text())))
+            for r in rows:
+                if ids is None or r[own] in ids:
+                    r["workflow_run_id"] = by
+                    done.add(r[own])
+            record_io.write_csv(f, record_schema.table_columns(table), rows)
+        self.assertTrue(done, table)
+        return done
+
+    def test_a_value_another_writer_stored_again_is_still_fetched(self):
+        """A subject the model reader stored has no run id; a later run on the same set and model stores the same
+        subject and workload under its own id. The resume said nothing, and then R show and R decide refused."""
+        self.to_the_answer_check()
+        # Round 1 of the reruns leaves the target short of tries, and R decide is killed before round 2.
+        self.answers_as(*(f"c2r1c{i}" for i in (1, 2, 3)), sha="hash-best", misses={"q2": None})
+        self.answers_as(*(f"c2r2c{i}" for i in (1, 2, 3)), sha="hash-best")
+        self.answers_as(*(f"c2r2b{i}" for i in (1, 2, 3)), misses=self.BASE_MISSES)
+        real, rounds = record.fill_reruns, []
+
+        def killed(*a):
+            rounds.append(a)
+            if len(rounds) == 2:
+                raise KeyboardInterrupt
+            return real(*a)
+        with mock.patch.object(record, "fill_reruns", killed), self.assertRaises(KeyboardInterrupt):
+            self.R("decide")
+        self.assertEqual(self.state()["candidates"]["2"]["plan"]["round"], 2)
+        shown = json.loads(self.R("show", "--json")[1])
+        from boxes import pin
+        run = json.loads((self.work / "runs" / f"q-{self.wf}-1a" / "run.json").read_text())
+        base = {r["subject_id"] for r in record_io.read_rows(self.out, "subject") if r["content_hash"] == run["modelSha"]}
+        self.assertIn(pin.subject_of_run(run).id, base)
+        self.owned("subject", "another_run")
+        self.owned("subject", "", base)
+        for table in ("workload", "workload_item", "comparison", "comparison_item", "scorecard", "verdict"):
+            self.owned(table, "another_run")
+        self.another_machine()
+        self.assertEqual(self.R("show")[0], 0, self.err)
+        again = json.loads(self.R("show", "--json")[1])
+        self.assertEqual(again["headline"]["answers"], shown["headline"]["answers"])
+        self.assertEqual(again["headline"]["search"]["start"], shown["headline"]["search"]["start"])
+        # What each failing try searched is fetched too: with no run folder it read "no search with a target".
+        self.assertIn("region q0", " ".join(shown["failing_searches"]))
+        self.assertEqual(again["failing_searches"], shown["failing_searches"])
+        # What eval.py accept refuses is R's refusal, with accept's own fix: the same command again never helps.
+        rows = {f: f.read_text() for f in self.fetched.glob("opt_subject__*.csv")}
+        for f in rows:
+            f.unlink()
+        said = self.refused("decide")
+        self.assertRegex(said, r"could not check \(exit 3\); nothing recorded. It says: no subject sb-")
+        self.assertNotIn("R decide again", said)
+        for f, text in rows.items():
+            f.write_text(text)
+        self.assertEqual(self.R("decide")[0], 0)
+        self.assertEqual(self.state()["candidates"]["2"]["last"], "kept", self.err)
+        self.assertEqual(self.R("end")[0], 0, self.err)
+
+    def test_a_value_the_run_names_and_nothing_stores_refuses_the_resume(self):
+        sid = next(r["subject_id"] for r in record_io.read_rows(self.out, "measurement") if r["subject_id"])
+        for f in self.out.glob(f"{record_schema.PREFIX}subject__*.csv"):
+            rows = [r for r in csv.DictReader(io.StringIO(f.read_text())) if r["subject_id"] != sid]
+            record_io.write_csv(f, record_schema.table_columns("subject"), rows)
+        with self.assertRaises(SystemExit) as e:
+            self.another_machine()
+        self.assertIn(f"subject {sid} (named by measurement q-{self.wf}-", str(e.exception))
+        self.assertFalse((self.out / "state.json").exists())
 
     def decided(self) -> dict:
         """The Comparison the last decision read, from its result file."""

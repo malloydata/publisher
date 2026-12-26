@@ -299,8 +299,13 @@ the set does. The rows land in `<out>-rows`, beside the out folder. Where the
 rows are on this machine already, `--rows <folder>` reads them there: R's own
 out folder, or a local store's rows folder.
 
+A value that runs share (a model version, a set's questions) is stored once, so
+its row may carry another run's id or none. The resume reads such a row by the
+id the run's own rows name.
+
 The resume refuses when the server cannot be read, when it holds no row of the
-run, or when a stored result came without all of its questions.
+run, when a stored result came without all of its questions, or when a value
+the run names is stored nowhere (it names the value).
 
 Of a golden it fetches only the question, the revision and the status, never
 its content. A verdict holds the judge's reason, which quotes the golden, so

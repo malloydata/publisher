@@ -393,6 +393,7 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       fields is served: the golden agent writes the aimed questions' routes
       again (about $0.25), once, and `R measure` then reuses them.
    5. (person-run) **Decide:** `R decide` (`../reference/keep-rule.md`).
+      Its reruns take minutes; if cut off, run it again.
       - When it asks for an explanation: read what diagnose wrote about the
         lost questions and their verdicts in `R show` (never a run's answer
         files: the golden audit counts them), then `R decide --explain "<what changed, and why

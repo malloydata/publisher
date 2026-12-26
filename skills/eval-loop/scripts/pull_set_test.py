@@ -40,13 +40,13 @@ class FakeModel:
         source = re.match(r"run: (\w+) ->", malloy)[1]
         table = {s: t for t, (s, _) in {**pull_set.SOURCES, **pull_set.ROUTE_SOURCES}.items()}.get(source, source)
         out = [r for r in self.rows.get(table, [])]
-        for col, val in re.findall(r"(\w+) = '([^']*)'", malloy):
-            out = [r for r in out if str(r.get(col)) == val]
-        after = re.search(r"(\w+) (>=?) '([^']*)'", malloy)
+        # The where as Python: `=` with its alternatives (`'a' | 'b'`), `>=` and `>`, and, or, parentheses.
+        where = re.search(r"where: (.*?); order_by", malloy)[1]
+        where = re.sub(r"(\w+) = ('[^']*'(?: \| '[^']*')*)",
+                       lambda m: f"(str(r.get('{m[1]}')) in [{m[2].replace(' |', ',')}])", where)
+        where = re.sub(r"(\w+) (>=?) ('[^']*')", r"(str(r['\1']) \2 \3)", where)
+        out = [r for r in out if eval(where, {"r": r, "str": str})]
         by = [c.strip() for c in re.search(r"order_by: ([\w, ]+?);", malloy)[1].split(",")]
-        if after:
-            out = [r for r in out if (str(r[after[1]]) >= after[3] if after[2] == ">="
-                                      else str(r[after[1]]) > after[3])]
         out.sort(key=lambda r: tuple(str(r[c]).zfill(12) if c == "revision" else str(r[c]) for c in by))
         return out[:int(re.search(r"limit: (\d+)", malloy)[1])]
 
