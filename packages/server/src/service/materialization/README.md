@@ -33,11 +33,13 @@ It does not hold the extract scan, plan, bind or re-root: those are
 Outside this directory, code imports only [`index.ts`](./index.ts) and
 [`domain/`](domain/README.md) (lint rule R10). This module declares its
 surface in `packages/server/eslint.config.mjs`, not in `module_public.mjs`.
-It holds with one exception R10 names: `service/extracts` also imports the
+It holds with two exceptions R10 names. First, `service/extracts` also imports the
 declaration reader, `plan/declaration.ts` (R10 admits only these names:
 `readRoute`, `declares` and `storageOf`). Through `index.ts` it would be an
 import cycle: `index.ts` loads modules that load `service/extracts`, which
-would read `index.ts` before it initializes.
+would read `index.ts` before it initializes. Second, `service/compile/saves`
+imports `plan/stored_tables.ts`, which plans a version's stored tables for its file:
+it runs in the load worker, and `index.ts` loads a database driver there.
 
 - **`index.ts`** re-exports the package facade (`PackageMaterialization`
   from `package_materialization.ts`), the run service, the plan and serve

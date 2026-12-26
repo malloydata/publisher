@@ -1,0 +1,601 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * The one job that compiles model files: it makes the saves a list of files
+ * needs, over the schemas it is given, and reads no database.
+ *
+ * A file whose save is there is skipped. The others compile one after another,
+ * each over the saved models of its imports, so a changed file costs its own
+ * compile and that of the files that import it. A text that does not compile is
+ * saved too, with why, and is not compiled again.
+ *
+ * Runs on the load worker, encoding and writing included.
+ */
+
+import {
+   CacheManager,
+   InMemoryModelCache,
+   Malloy,
+   Runtime,
+   type Connection,
+   type LookupConnection,
+   type ModelDef,
+} from "@malloydata/malloy";
+import { fileURLToPath } from "url";
+import { MODEL_FILE_SUFFIX, NOTEBOOK_FILE_SUFFIX } from "../../../constants";
+import "../../core/annotations/tag_copies";
+import "../../core/native_type_names";
+import { COMPILER_OUTPUT } from "../../address/compiler_output";
+import { COMPILE_ROOT, compileFile } from "../../core/compile_root";
+import { errMessage } from "../../../utils";
+import { importReadOrder } from "../../model/import_order";
+import { modelDefOfModel } from "../../model/ir/compiled_model";
+import {
+   GivenSchemas,
+   type GivenConnection,
+   type GivenInput,
+} from "./given_schemas";
+import {
+   InputsNotWholeError,
+   InputsRefusedError,
+   ModelKeys,
+   type MissingInput,
+   type ParsedTexts,
+} from "./model_keys";
+import { readReportTagOfText } from "../../reports/report";
+import { reportReadingOf } from "../../reports/report_manifest";
+import { overlayKey } from "../../core/overlay_key";
+import type { AuthorModelInput } from "../../address/compiled_model_key";
+import type { IndexedDimension } from "../../materialization/domain/index_upstreams";
+import type { PlanDiagnostic } from "../../materialization/domain/plan_diagnostic";
+import {
+   StoredTablesPlanner,
+   type AskedTable,
+   type PlannedFile,
+} from "../../materialization/plan/stored_tables";
+import { storedAddressFilesOf } from "../../package/stored_address_files";
+import { PackageFiles, type BoundExtracts } from "./package_files";
+import {
+   typesOf,
+   type PlannedTables,
+   type StoredTablesJob,
+} from "./stored_tables_job";
+import {
+   notebookOf,
+   savedFailureOf,
+   savedModelOf,
+   type SavedFailure,
+   type SavedModel,
+} from "./saved_model";
+import { SaveStore } from "./save_store";
+import type { AuthorSqlText } from "../../model/author_sql_facts";
+import { outcomeOf, type FileOutcome } from "./version_file";
+
+/** Plain data: it crosses to the worker as it is. */
+export interface SavesJob {
+   /** The package's folder on disk. */
+   folder: string;
+   /** The folder of the saves. */
+   directory: string;
+   /** The model files to have a save of, by their paths in the package. */
+   paths: string[];
+   /** Every input of the version, with the schema its compiles are given. */
+   inputs: GivenInput[];
+   /** The connections the version may use. */
+   connections: GivenConnection[];
+   /** Whether the package limits what can be queried. */
+   queriesLimited: boolean;
+   /** Absent: the package's scan bound no extract. One that a file declares is then refused. */
+   extracts?: BoundExtracts;
+   /**
+    * Edited texts, read in place of the package's files or beside them. Nothing is
+    * saved then: the answer holds what would be, whole, for every file that an edit
+    * reaches. An empty list checks the files as they are. `extracts` come from a
+    * scan of the same texts.
+    */
+   trial?: { path: string; text: string }[];
+   /** Absent: the stored tables are not planned. */
+   storedTables?: StoredTablesJob;
+}
+
+export type MadeSave = {
+   path: string;
+   /** Null: the package has no such file, or it leads out of the package. */
+   key: string | null;
+   /** Of a trial: what would be saved, unless the store has it. */
+   save?: SavedModel | SavedFailure;
+} & Outcome;
+
+type Outcome =
+   | FileOutcome<AuthorSqlText>
+   /** There is no save, and what went wrong is not known to be the text's fault. */
+   | { state: "unsaved"; reason: string };
+
+type Dialects = NonNullable<AuthorModelInput["dialects"]>;
+
+/** The saves, or what must be read first, as far as it is known. */
+export type SavesAnswer =
+   | {
+        made: MadeSave[];
+        /** The dialects in their keys of connections that no input is on: an input has its own. */
+        dialects: Dialects;
+        /** Absent too when a file is `unsaved`. */
+        storedTables?: PlannedTables;
+        /** With the job's `storedTables`: the tables whose types their plan asks for. */
+        askedTables: AskedTable[];
+        /** What the plan of the stored tables reports, to be logged. */
+        diagnostics: PlanDiagnostic[];
+     }
+   | { missing: MissingInput[] };
+
+/**
+ * Makes the saves of `job`. What the inputs lack is found first, at the least
+ * cost: a parse of every file tells the tables and the SQL texts that are written
+ * out, then the files with an SQL text built from another source compile. Every
+ * SQL text is in every key, so when one is missing, those files compile again with
+ * the next inputs, and so does each file they import. The others compile once.
+ *
+ * `parsed` keeps what was found in each text for the next call with more inputs.
+ */
+export async function makeSaves(
+   job: SavesJob,
+   parsed: ParsedTexts = new Map(),
+): Promise<SavesAnswer> {
+   const maker = new Maker(job, parsed);
+   await maker.files.checkRewrites();
+   for (const path of job.paths) await maker.parse(path);
+   if (maker.missing.size > 0) return { missing: [...maker.missing.values()] };
+   for (const hidden of [true, false]) {
+      for (const path of job.paths) {
+         if ((await maker.hidesSQL(path)) === hidden) await maker.make(path);
+      }
+      if (maker.missing.size > 0)
+         return { missing: [...maker.missing.values()] };
+   }
+   const made: MadeSave[] = [];
+   for (const path of job.paths) made.push(await maker.madeOf(path));
+   const planned =
+      job.storedTables && made.every(({ state }) => state !== "unsaved")
+         ? await maker.planTables(job.storedTables)
+         : { askedTables: [], diagnostics: [] };
+   if (maker.missing.size > 0) {
+      return { missing: [...maker.missing.values()] };
+   }
+   return { made, dialects: await maker.dialects(), ...planned };
+}
+
+class Maker {
+   readonly missing = new Map<string, MissingInput>();
+   readonly files: PackageFiles;
+   private readonly outcomes = new Map<string, Outcome>();
+   /** What the plan of the stored tables reads: each model file's save. */
+   private readonly models = new Map<string, SavedModel>();
+   /** What is not written, by key. */
+   private readonly held = new Map<string, SavedModel | SavedFailure>();
+   private readonly store: SaveStore;
+   private readonly given: GivenSchemas;
+   private readonly keys: ModelKeys;
+   /** Asked for already, so files that import each other end. */
+   private readonly asked = new Set<string>();
+
+   constructor(
+      private readonly job: SavesJob,
+      parsed: ParsedTexts,
+   ) {
+      this.store = new SaveStore(job.directory);
+      this.files = new PackageFiles(job.folder, job.extracts, job.trial);
+      this.given = new GivenSchemas(job.inputs, job.connections);
+      const { urlOf, pathOf, textOf, stylesOf, declaresUnbound } = this.files;
+      this.keys = new ModelKeys(
+         {
+            inputs: this.given.inputs,
+            dialects: this.given.dialects,
+            connections: job.connections.map(({ name }) => name),
+            queriesLimited: job.queriesLimited,
+            compilerOutput: COMPILER_OUTPUT,
+            urlOf,
+            pathOf,
+            textOf,
+            stylesOf,
+            declaresUnbound,
+         },
+         parsed,
+      );
+   }
+
+   /** Notes what the inputs lack of what the file names. */
+   async parse(path: string): Promise<void> {
+      await this.keys.ofFile(path).catch((error) => this.lacks(error));
+   }
+
+   /** Whether only a compile tells some SQL text that the file reads itself. */
+   readonly hidesSQL = (path: string) => this.keys.hidesSQL(path);
+
+   async madeOf(path: string): Promise<MadeSave> {
+      const key = (await this.keys.ofFile(path)) ?? null;
+      const outcome = this.outcomes.get(path) ?? {
+         state: "unsaved",
+         reason: "The package has no such file.",
+      };
+      const save = this.held.get(key ?? "");
+      const made = { path, key, ...(save && { save }), ...outcome };
+      if (outcome.state !== "failed" && outcome.state !== "refused") {
+         return made;
+      }
+      const report = await this.brokenReport(path);
+      return { ...made, ...(report && { report }) };
+   }
+
+   /** The report that a file with no model is listed as, with its error. */
+   private async brokenReport(
+      path: string,
+   ): Promise<FileOutcome<never>["report"]> {
+      if (!path.endsWith(MODEL_FILE_SUFFIX)) return undefined;
+      const tag = readReportTagOfText((await this.files.textOf(path)) ?? "");
+      const reading = reportReadingOf(path, tag);
+      return reading.status === "served"
+         ? { layout: reading.layout }
+         : undefined;
+   }
+
+   /** Throws any other `error`. */
+   private lacks(error: unknown): void {
+      if (!(error instanceof InputsNotWholeError)) throw error;
+      for (const input of error.missing) {
+         this.missing.set(JSON.stringify(input), input);
+      }
+   }
+
+   async make(path: string): Promise<void> {
+      const key = await this.keys.ofFile(path);
+      if (key === undefined || this.asked.has(path)) return;
+      this.asked.add(path);
+      const parse = this.keys.takeParse(path);
+      const saved = await this.store.get(key);
+      if (saved.found) {
+         this.done(path, saved.value as SavedModel | SavedFailure);
+         return;
+      }
+      if (saved.reason === "unreadable") {
+         this.unsaved(path, saved.error);
+         return;
+      }
+      const [, ...imported] = await this.keys.reachedBy(path);
+      for (const file of await this.keys.importsOf(path)) await this.make(file);
+      const compiled = this.given.over(
+         async (connections) => {
+            const url = this.files.urlOf(path);
+            const over = this.compilerOver(connections, url.href);
+            const runtime = new Runtime(over);
+            const texts = await this.files.texts([path, ...imported]);
+            const text = texts.get(compileFile(path))!;
+            const importBaseURL = new URL(".", url);
+            try {
+               // A kept parse and a notebook's cells are not asked of the reader.
+               await this.files.refuseUnbound(path);
+               const { materializer, cells, problems } = path.endsWith(
+                  NOTEBOOK_FILE_SUFFIX,
+               )
+                  ? {
+                       ...(await notebookOf(
+                          runtime,
+                          importBaseURL,
+                          path,
+                          text,
+                       )),
+                       problems: undefined,
+                    }
+                  : await modelOf(runtime, {
+                       ...over,
+                       importBaseURL,
+                       ...(parse ? { parse } : { url }),
+                    });
+               const models = [
+                  modelDefOfModel(await materializer.getModel()),
+                  ...(cells ?? []).flatMap((cell) =>
+                     cell.type === "code" ? cell.modelDef : [],
+                  ),
+               ];
+               const reached = [
+                  ...new Set(
+                     models.flatMap(({ dependencies }) =>
+                        importReadOrder(dependencies),
+                     ),
+                  ),
+               ];
+               // An import can spell a file's URL in another way.
+               for (const url of reached) {
+                  const text = await this.files.textAtURL(url);
+                  if (text !== undefined) texts.set(fileURLToPath(url), text);
+               }
+               return await savedModelOf(
+                  materializer,
+                  {
+                     path,
+                     compiledAt: {
+                        file: compileFile(path),
+                        folder: COMPILE_ROOT,
+                     },
+                     text,
+                     styles: await this.files.mergedStyles([
+                        path,
+                        ...reached.flatMap(
+                           (url) => this.files.pathOf(new URL(url)) ?? [],
+                        ),
+                     ]),
+                     texts,
+                     connections,
+                     queriesLimited: this.job.queriesLimited,
+                     problems,
+                  },
+                  cells,
+               );
+            } catch (error) {
+               return await savedFailureOf(error, {
+                  texts,
+                  textOf: (url) => this.files.textAtURL(url),
+                  connections,
+               });
+            }
+         },
+         await this.keys.dialectsHeldBy(path),
+      );
+      let save;
+      try {
+         save = await compiled;
+      } catch (error) {
+         if (error instanceof InputsNotWholeError) this.lacks(error);
+         else if (error instanceof InputsRefusedError) {
+            const inputs = [...error.refused];
+            this.outcomes.set(path, { state: "refused", inputs });
+         } else this.unsaved(path, error);
+         return;
+      }
+      // With an input missing, no key made from this list is asked for again.
+      if (this.missing.size > 0) {
+         this.held.set(key, save);
+         return;
+      }
+      if (this.job.trial) {
+         this.held.set(key, save);
+         this.done(path, save);
+         return;
+      }
+      try {
+         await this.store.put(key, save);
+         this.done(path, save);
+      } catch (error) {
+         if (ofTheDisk(error)) throw error;
+         this.unsaved(path, error);
+      }
+   }
+
+   async dialects(): Promise<Dialects> {
+      const held = new Set<string>();
+      for (const path of this.job.paths) {
+         for (const name of await this.keys.dialectsHeldBy(path))
+            held.add(name);
+      }
+      for (const { connection } of this.job.inputs) held.delete(connection);
+      return [...held]
+         .sort()
+         .map((name) => ({ name, dialect: this.given.dialects.get(name)! }));
+   }
+
+   /**
+    * The plan of the stored tables, over the models just made. What it lacks goes
+    * to `missing`.
+    */
+   async planTables(job: StoredTablesJob): Promise<{
+      storedTables?: PlannedTables;
+      askedTables: AskedTable[];
+      diagnostics: PlanDiagnostic[];
+   }> {
+      const planner = new StoredTablesPlanner();
+      const { diagnostics, asked: askedTables } = planner;
+      try {
+         for (const path of this.job.paths) {
+            if (!path.endsWith(MODEL_FILE_SUFFIX)) continue;
+            const save = this.models.get(path);
+            if (!save) planner.leaveOut(path);
+            else {
+               await this.given.over(
+                  (connections) =>
+                     planner.add(this.plannedFile(path, save, connections)),
+                  await this.keys.dialectsHeldBy(path),
+               );
+            }
+         }
+         const { version, ...rest } = job;
+         const storedTables = await planner.finish({
+            ...rest,
+            dialectOf: (name) => this.given.dialects.get(name) ?? "",
+            typesOf: typesOf(this.job.inputs),
+            holdsExtract: (this.job.extracts?.bound.length ?? 0) > 0,
+            addressFilesOf: (models) =>
+               storedAddressFilesOf({
+                  packagePath: this.job.folder,
+                  models,
+                  // No fact holds a name.
+                  environmentName: "",
+                  packageName: "",
+                  versionId: version?.id,
+                  keepsUntyped: rest.keepsUntyped,
+                  ...(version?.files ? { files: version.files } : {}),
+               }),
+         });
+         return { storedTables, askedTables, diagnostics };
+      } catch (error) {
+         if (error instanceof InputsNotWholeError) {
+            this.lacks(error);
+            return { askedTables, diagnostics };
+         }
+         if (ofTheMachine(error)) throw error;
+         // The version's file is the same wherever the version lies.
+         const failed = errMessage(error).replaceAll(this.job.folder, "");
+         return { storedTables: { failed }, askedTables, diagnostics };
+      }
+   }
+
+   private plannedFile(
+      path: string,
+      save: SavedModel,
+      connections: LookupConnection<Connection>,
+   ): PlannedFile {
+      const { model, entities, sourceInfos } = save;
+      const importBaseURL = new URL(".", this.files.urlOf(path));
+      const runtime = new Runtime(this.compilerOver(connections));
+      const materializer = runtime._loadModelFromModelDef(model);
+      return {
+         modelPath: path,
+         packagePath: this.job.folder,
+         materializer,
+         runtime,
+         getRuntime: async (written) => ({
+            runtime: new Runtime(
+               this.compilerOver(connections, undefined, written),
+            ),
+            importBaseURL,
+         }),
+         exports: model.exports,
+         sourceInfos: sourceInfos ?? [],
+         indexed:
+            entities?.status === "planned" ? indexedOf(path, entities) : [],
+      };
+   }
+
+   /**
+    * What a compile reads: the package's files, and saved models for its imports.
+    * `own`: the URL of the file it compiles. `written`: the texts that stand in
+    * for files or beside them, by URL.
+    */
+   private compilerOver(
+      connections: LookupConnection<Connection>,
+      own?: string,
+      written: ReadonlyMap<string, string> = new Map(),
+   ) {
+      const { readURL } = this.files.urlReader;
+      return {
+         urlReader: {
+            readURL: async (url: URL) =>
+               written.get(overlayKey(url)) ?? readURL(url),
+         },
+         connections,
+         cacheManager: new SavedImports(own, async (url) =>
+            (await this.readsOneOf(written, url))
+               ? undefined
+               : this.savedImport(url),
+         ),
+      };
+   }
+
+   /** Whether the file at `url`, or one it imports, is among `written`. */
+   private async readsOneOf(
+      written: ReadonlyMap<string, string>,
+      url: string,
+   ): Promise<boolean> {
+      if (written.size === 0) return false;
+      const path = this.files.pathOf(new URL(url));
+      const reached = path === undefined ? [] : await this.keys.reachedBy(path);
+      return [
+         new URL(url),
+         ...reached.map((one) => this.files.urlOf(one)),
+      ].some((one) => written.has(overlayKey(one)));
+   }
+
+   private done(path: string, save: SavedModel | SavedFailure): void {
+      if (this.job.storedTables && !("failed" in save)) {
+         this.models.set(path, save);
+      }
+      this.outcomes.set(path, outcomeOf(save, this.files.pathOf));
+   }
+
+   private unsaved(path: string, error: unknown): void {
+      this.outcomes.set(path, { state: "unsaved", reason: errMessage(error) });
+   }
+
+   /** The saved model of the import at `url`. Undefined: Malloy compiles its text. */
+   private async savedImport(url: string): Promise<ModelDef | undefined> {
+      const path = this.files.pathOf(new URL(url));
+      // Malloy asks by the decoded URL. Where that is another spelling, the
+      // saved model names its file in a way its importers do not.
+      if (path === undefined || this.files.urlOf(path).href !== url) {
+         return undefined;
+      }
+      const key = await this.keys.ofFile(path);
+      if (key === undefined) return undefined;
+      let saved = structuredClone(this.held.get(key));
+      if (!saved) {
+         const read = await this.store.get(key);
+         if (!read.found) return undefined;
+         saved = read.value as SavedModel | SavedFailure;
+      }
+      // The importer reports what is wrong with an import.
+      return "failed" in saved ? undefined : saved.model;
+   }
+}
+
+/** Its code is the system's (ENOSPC). The runtime's own codes start with ERR_. */
+function ofTheDisk(error: unknown): boolean {
+   const { code } = error as NodeJS.ErrnoException;
+   return code !== undefined && !code.startsWith("ERR_");
+}
+
+/** Out of stack, or an error of the disk: it may pass at another time. */
+const ofTheMachine = (error: unknown) =>
+   error instanceof RangeError || ofTheDisk(error);
+
+/** The `#(index)` fields of a file, with what each one's own query reads. */
+function indexedOf(
+   modelPath: string,
+   { entities }: Extract<SavedModel["entities"], { status: "planned" }>,
+): IndexedDimension[] {
+   return entities.flatMap(({ entity }) => {
+      const fingerprint = entity.dim_index_fingerprint;
+      if (!fingerprint) return [];
+      const { recorded_build_ids: recorded } = fingerprint;
+      return {
+         modelPath,
+         sourceName: entity.source ?? "",
+         fieldName: entity.name,
+         sqlHash: fingerprint.sql_fingerprint,
+         requiredFilterDimensions: fingerprint.required_filter_dimensions,
+         ...(recorded && { recorded }),
+      };
+   });
+}
+
+/** The model of one file. `Runtime.loadModel` takes no parse, so this compiles beside it. */
+async function modelOf(
+   runtime: Runtime,
+   request: Parameters<typeof Malloy.compile>[0],
+) {
+   const model = await Malloy.compile(request);
+   return {
+      materializer: runtime._loadModelFromModelDef(modelDefOfModel(model)),
+      cells: undefined,
+      problems: model.problems,
+   };
+}
+
+/** Hands a compile the saved models of its imports, never its own, and keeps nothing. */
+class SavedImports extends CacheManager {
+   constructor(
+      private readonly own: string | undefined,
+      private readonly modelOf: (url: string) => Promise<ModelDef | undefined>,
+   ) {
+      super(new InMemoryModelCache());
+   }
+
+   override async getCachedModelDef(
+      ...[, url]: Parameters<CacheManager["getCachedModelDef"]>
+   ): ReturnType<CacheManager["getCachedModelDef"]> {
+      const modelDef = url === this.own ? undefined : await this.modelOf(url);
+      return modelDef && { modelDef, invalidationKeys: {} };
+   }
+
+   override async setCachedModelDef(): Promise<boolean> {
+      return false;
+   }
+}

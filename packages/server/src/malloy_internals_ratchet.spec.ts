@@ -81,6 +81,7 @@ const ALLOWED: Record<string, number> = {
    "server/src/service/compile/compile_restriction.ts": 9,
    "server/src/service/model/compile_facts.ts": 2,
    "server/src/service/compile/compile_source.ts": 5,
+   "server/src/service/compile/saves/sql_texts.ts": 1,
    "server/src/service/query/drill_metadata.ts": 2,
    "server/src/service/entities/field_helpers.ts": 3,
    "server/src/service/extracts/extract_binding.ts": 1,

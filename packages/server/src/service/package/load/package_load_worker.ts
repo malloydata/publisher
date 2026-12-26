@@ -2,15 +2,16 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Package-load worker entry point (see protocol.ts for the boundary).
+ * The package-load worker (see protocol.ts for the boundary). A worker thread's
+ * entry is boot/package_load_worker.ts, which starts it.
  *
  * Owns no native connection state: every connection lookup, schema fetch and
  * non-file URL read is proxied to the main thread over RPC, so only the Malloy
  * compiler runs here. DuckDB in particular cannot be loaded into a second
  * isolate of one process (Bun crash 0x20131).
  *
- * Bundled separately by `build.ts` as `dist/package_load_worker.mjs` so
- * `new Worker(...)` does not load the whole server module graph.
+ * Bundled apart from the server by `build.ts`, so `new Worker(...)` does not
+ * load the whole server module graph.
  */
 import "../../core/native_type_names";
 import "../../core/annotations/tag_copies";
@@ -161,6 +162,8 @@ import {
    type WirePackageMaterialization,
 } from "../../materialization/plan/build_plan";
 import type {
+   MakeSavesRequest,
+   MakeSavesResult,
    CompileServedCopyRequest,
    CompileServedCopyResult,
    ConnectionMetadata,
@@ -170,6 +173,8 @@ import type {
    LoadPackageRequest,
    LoadPackageResult,
    MainToWorkerMessage,
+   ReadInputsRequest,
+   ReadInputsResponse,
    ReadUrlRequest,
    ReadUrlResponse,
    SchemaForSqlRequest,
@@ -293,6 +298,7 @@ function dispatchMainResponse(message: MainToWorkerMessage): void {
       message.type === "upstream-schemas-response" ||
       message.type === "target-containers-response" ||
       message.type === "read-url-response" ||
+      message.type === "read-inputs-response" ||
       message.type === "connection-metadata-response"
    ) {
       const pending = pendingRpc.get(message.requestId);
@@ -2724,40 +2730,53 @@ async function finishWorkerBuildPlan(
 let shuttingDown = false;
 const inFlightJobs = new Set<string>();
 
-port.on("message", (message: MainToWorkerMessage) => {
-   if (message.type === "shutdown") {
-      shuttingDown = true;
-      maybeExit();
-      return;
-   }
-   if (message.type === "load-package") {
-      if (shuttingDown) {
-         const errMsg: LoadPackageError = {
-            type: "load-package-error",
-            requestId: message.requestId,
-            error: {
-               name: "ShuttingDown",
-               message: "Package-load worker is shutting down",
-            },
-         };
-         port.postMessage(errMsg);
+/**
+ * Starts the worker, once its entry (boot/package_load_worker.ts) has put it
+ * together. `runSavesJob` runs the job of a {@link MakeSavesRequest}.
+ */
+export function startPackageLoadWorker(runSavesJob: RunSavesJob): void {
+   port.on("message", (message: MainToWorkerMessage) => {
+      if (message.type === "shutdown") {
+         shuttingDown = true;
+         maybeExit();
          return;
       }
-      jobStarted(message.requestId);
-      void runJob(message);
-      return;
-   }
-   if (message.type === "compile-served-copy") {
-      jobStarted(message.requestId);
-      void runServedCopyJob(message);
-      return;
-   }
-   if (message.type === "forget-schemas") {
-      deferredForgets.forget(message.keys);
-      return;
-   }
-   dispatchMainResponse(message);
-});
+      if (message.type === "load-package") {
+         if (shuttingDown) {
+            const errMsg: LoadPackageError = {
+               type: "load-package-error",
+               requestId: message.requestId,
+               error: {
+                  name: "ShuttingDown",
+                  message: "Package-load worker is shutting down",
+               },
+            };
+            port.postMessage(errMsg);
+            return;
+         }
+         jobStarted(message.requestId);
+         void runJob(message);
+         return;
+      }
+      if (message.type === "compile-served-copy") {
+         jobStarted(message.requestId);
+         void runServedCopyJob(message);
+         return;
+      }
+      if (message.type === "make-saves") {
+         jobStarted(message.requestId);
+         void runMakeSaves(message, runSavesJob);
+         return;
+      }
+      if (message.type === "forget-schemas") {
+         deferredForgets.forget(message.keys);
+         return;
+      }
+      dispatchMainResponse(message);
+   });
+   // The pool dispatches nothing to a new worker until this arrives.
+   port.postMessage({ type: "ready" });
+}
 
 /**
  * Compile one pass of a served copy (see CompileServedCopyRequest): the
@@ -2843,6 +2862,48 @@ async function runServedCopyJob(job: CompileServedCopyRequest): Promise<void> {
    }
 }
 
+type RunSavesJob = (
+   job: MakeSavesRequest["job"],
+   read: (missing: unknown) => Promise<unknown>,
+) => Promise<MakeSavesResult["answer"]>;
+
+async function runMakeSaves(
+   { requestId, packagePath, job }: MakeSavesRequest,
+   runSavesJob: RunSavesJob,
+): Promise<void> {
+   const context: JobContext = { jobId: requestId, packagePath };
+   const read = async (missing: unknown) => {
+      const response = await callMain<ReadInputsResponse>((id) => {
+         const request: ReadInputsRequest = {
+            type: "read-inputs",
+            requestId: id,
+            jobId: requestId,
+            missing,
+         };
+         port.postMessage(request);
+      });
+      return response.found;
+   };
+   try {
+      const result: MakeSavesResult = {
+         type: "make-saves-result",
+         requestId,
+         protocolVersion: PACKAGE_LOAD_PROTOCOL_VERSION,
+         answer: await jobContext.run(context, () => runSavesJob(job, read)),
+      };
+      port.postMessage(result);
+   } catch (error) {
+      const failed: LoadPackageError = {
+         type: "load-package-error",
+         requestId,
+         error: serializeError(error),
+      };
+      port.postMessage(failed);
+   } finally {
+      jobEnded(requestId);
+   }
+}
+
 async function runJob(job: LoadPackageRequest): Promise<void> {
    const context: JobContext = {
       jobId: job.requestId,
@@ -2880,6 +2941,3 @@ function maybeExit(): void {
       setImmediate(() => process.exit(0));
    }
 }
-
-// The pool dispatches nothing to a new worker until this arrives.
-port.postMessage({ type: "ready" });

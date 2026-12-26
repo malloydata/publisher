@@ -419,7 +419,8 @@ import {
    reportedByDashboardLint,
 } from "../reports/notebook_lint";
 import {
-   buildReportManifest,
+   reportReadingOf,
+   type ReportReading,
    dropGridTileLayoutFindings,
    factsReportTag,
    lintReport,
@@ -7357,25 +7358,10 @@ export class Package implements LoadGatedPackage {
             if (tag.status !== "none") taggedIndexPaths.push(modelPath);
             continue;
          }
-         if (!isReportEligiblePath(modelPath) || tag.status === "none")
-            continue;
          const name = reportName(modelPath);
-         if (tag.status !== "report") {
-            // A tag that makes no report: the lint says why.
-            files.set(modelPath, { status: "invalid", name, facts });
-            continue;
-         }
-         if (!facts && !model.getCompilationError()) {
-            // A corrupt worker payload can produce neither; do not drop silently.
-            files.set(
-               modelPath,
-               dropped(modelPath, "Report file produced no facts and no error"),
-            );
-            continue;
-         }
-         let manifest: (ServedReportManifest & { error?: string }) | undefined;
+         let reading: ReportReading;
          try {
-            manifest = facts && buildReportManifest(facts);
+            reading = reportReadingOf(modelPath, tag, facts);
          } catch (err) {
             logger.warn("Report discovery failed", {
                packageName: this.packageName,
@@ -7386,16 +7372,28 @@ export class Package implements LoadGatedPackage {
             files.set(modelPath, { status: "dropped", name });
             continue;
          }
-         if (facts && !manifest) {
-            // A grid tag with no tiles: not served, explained by the lint.
-            files.set(modelPath, { status: "tileless", name, facts });
+         if (reading.status === "none") continue;
+         if (reading.status !== "served") {
+            // The lint says why.
+            files.set(modelPath, { status: reading.status, name, facts });
             continue;
          }
-         if (!facts) {
+         if (!facts && !model.getCompilationError()) {
+            // A corrupt worker payload can produce neither; do not drop silently.
+            files.set(
+               modelPath,
+               dropped(modelPath, "Report file produced no facts and no error"),
+            );
+            continue;
+         }
+         const { layout } = reading;
+         let manifest: (ServedReportManifest & { error?: string }) | undefined =
+            reading.manifest;
+         if (!manifest) {
             // Failed to compile: listed with its error, visibly broken, not absent.
             manifest = {
                name,
-               layout: tag.layout,
+               layout,
                title: name,
                autorun: true,
                entryFile: modelPath,
@@ -7408,7 +7406,7 @@ export class Package implements LoadGatedPackage {
             status: "served",
             name,
             facts,
-            report: { path: modelPath, name, layout: tag.layout, manifest },
+            report: { path: modelPath, name, layout, manifest },
          });
       }
       // The compiled text, so derived sources and cells match the IR, never a

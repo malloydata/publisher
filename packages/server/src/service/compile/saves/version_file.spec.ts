@@ -1,0 +1,113 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import { afterAll, describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { withSettings } from "../../../test_helpers/settings_env";
+import { SaveStore } from "./save_store";
+import {
+   emptySavesIfAsked,
+   VersionFiles,
+   type VersionFile,
+} from "./version_file";
+
+const directory = fs.mkdtempSync(path.join(os.tmpdir(), "version-file-"));
+afterAll(() => fs.rmSync(directory, { recursive: true, force: true }));
+
+const key = (digit: string) => digit.repeat(64);
+const VERSION: VersionFile = {
+   contentHash: key("c"),
+   compilerOutput: key("d"),
+   files: [
+      {
+         path: "a.malloy",
+         key: key("1"),
+         state: "saved",
+         exports: {
+            sources: [
+               {
+                  name: "a",
+                  declaredAt: { path: "a.malloy", line: 0, character: 8 },
+               },
+            ],
+            queries: [],
+         },
+         authorSql: [],
+      },
+      {
+         path: "b.malloy",
+         key: key("2"),
+         state: "failed",
+         failed: { message: "it does not compile", status: 424 },
+      },
+      {
+         path: "c.malloy",
+         key: key("3"),
+         state: "refused",
+         inputs: [
+            { kind: "table", connection: "wh", dialect: "postgres", name: "t" },
+         ],
+      },
+   ],
+   warnings: [],
+};
+
+describe("the file of a version", () => {
+   it("comes back with the files whose saves are gone", async () => {
+      const files = new VersionFiles(directory);
+      expect(await files.get(key("a"))).toEqual({
+         found: false,
+         reason: "missing",
+      });
+      await files.put(key("a"), VERSION);
+      // A file that does not answer needs no save.
+      expect(await files.get(key("a"))).toEqual({
+         found: true,
+         version: VERSION,
+         gone: ["a.malloy"],
+      });
+
+      const saves = new SaveStore(directory);
+      await saves.put(key("1"), {});
+      expect(await files.get(key("a"))).toMatchObject({
+         found: true,
+         gone: [],
+      });
+      expect([...(await saves.list()).keys()]).toEqual([key("1")]);
+      expect([...(await files.store.list()).keys()]).toEqual([key("a")]);
+   });
+
+   it("goes with every save when the start is asked to make them again", async () => {
+      const own = path.join(directory, "again");
+      const files = new VersionFiles(own);
+      const saves = new SaveStore(own);
+      await files.put(key("a"), VERSION);
+      await saves.put(key("1"), {});
+      const left = async () => [
+         (await files.store.list()).size,
+         (await saves.list()).size,
+      ];
+      await emptySavesIfAsked(own);
+      expect(await left()).toEqual([1, 1]);
+      const env = { PUBLISHER_PACKAGE_LOAD_REBUILD_COMPILED_MODELS: "true" };
+      await withSettings({ env }, () => emptySavesIfAsked(own));
+      expect(await left()).toEqual([0, 0]);
+      // The first start has no folder yet.
+      await withSettings({ env }, () =>
+         emptySavesIfAsked(path.join(directory, "none")),
+      );
+   });
+
+   it("is told damaged from missing", async () => {
+      const files = new VersionFiles(directory);
+      await files.put(key("b"), VERSION);
+      const file = path.join(directory, "versions", key("b"));
+      fs.truncateSync(file, fs.statSync(file).size - 5);
+      expect(await files.get(key("b"))).toMatchObject({
+         found: false,
+         reason: "damaged",
+      });
+   });
+});

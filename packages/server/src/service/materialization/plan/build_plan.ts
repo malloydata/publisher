@@ -1526,7 +1526,10 @@ function inlineRunTarget(
 }
 
 /** Add the sources an access decision of `malloyModel` reads to `parts`. */
-function addAccessReads(parts: BuildPlanParts, malloyModel: MalloyModel): void {
+export function addAccessReads(
+   parts: BuildPlanParts,
+   malloyModel: MalloyModel,
+): void {
    const reads = new Set(parts.accessReads);
    collectAccessReads(modelDefOf(malloyModel)?.contents ?? {}, reads);
    parts.accessReads = [...reads].sort();
@@ -1572,9 +1575,11 @@ export async function collectModelBuildPlan(
        * over a pair-table parent at plan; absent, it is judged at build.
        */
       boundTableContract?: BoundTableContract;
+      /** The caller adds the access reads itself, once it knows that a table is planned. */
+      withoutAccessReads?: true;
    },
 ): Promise<void> {
-   addAccessReads(parts, args.malloyModel);
+   if (!args.withoutAccessReads) addAccessReads(parts, args.malloyModel);
    addModelFreshnessFindings(parts, args.malloyModel, args.modelPath);
    await collectGeneratedTables(parts, args);
    collectPersistLines(parts, args);
@@ -3299,6 +3304,30 @@ function buildReadsTable(
 }
 
 /**
+ * The planned tables that each table's build reads, sorted, by sourceID, as
+ * {@link overMissingUpstreams} counts them. A table whose build reads none has
+ * no entry.
+ */
+export function tablesBuildsRead(
+   compiled: Omit<FinishedBuildPlan, "connections">,
+): ReadonlyMap<string, string[]> {
+   const edges = edgesBySourceID(compiled.builds);
+   return new Map(
+      Object.entries(compiled.tables).flatMap(([sourceID, table]) => {
+         const read =
+            table.kind === "view" || table.kind === "rollup"
+               ? (table.overStoredBase?.upstreamSourceIDs ?? [])
+               : (edges.get(sourceID) ?? []).filter((id) =>
+                    buildReadsTable(compiled, table, id),
+                 );
+         return read.length > 0
+            ? [[sourceID, [...new Set(read)].sort()] as const]
+            : [];
+      }),
+   );
+}
+
+/**
  * Refuse, as `upstream_table_unusable`, each downstream planned to build over
  * an upstream's table whose upstream is not planned, or is refused (a
  * persisted view or query, or a rollup, over its `overStoredBase`; a
@@ -3549,7 +3578,7 @@ export async function finishPackagePlan(
  * digest it falls back to the driver's, recorded before any fingerprint
  * replaced `getDigest`), and each package file a read names.
  */
-async function storedAddressInputsOf(
+export async function storedAddressInputsOf(
    port: StoredAddressPort,
    parts: BuildPlanParts,
    ctx: {
@@ -3617,6 +3646,19 @@ function readContainersOfSource(source: PersistSource): TargetContainer[] {
    return readContainersOf(source, upstreamTablesOf(source) ?? []);
 }
 
+/** The container `source`'s table is placed in, and those its BigQuery build reads. */
+export function containersOfSource(source: PersistSource): {
+   target?: TargetContainer;
+   reads?: TargetContainer[];
+} {
+   const target = targetContainerOf(source);
+   const reads = readContainersOfSource(source);
+   return {
+      ...(target ? { target } : {}),
+      ...(reads.length > 0 ? { reads } : {}),
+   };
+}
+
 /**
  * Every container the plan's database tables are placed in, and every
  * dataset a BigQuery build reads, distinct, in a stable order: what a plan
@@ -3642,7 +3684,7 @@ function planTargetContainers(
  * Every table the plan's sources read ({@link askedTablesOf}), distinct, in a
  * stable order: what a load reads the catalog for.
  */
-function planUpstreamTables(
+export function planUpstreamTables(
    { tables, addressReads }: Pick<BuildPlanParts, "tables" | "addressReads">,
    keepsUntyped: boolean | undefined,
 ): UpstreamTable[] {

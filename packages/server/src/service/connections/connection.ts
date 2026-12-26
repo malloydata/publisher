@@ -3779,10 +3779,12 @@ export function connectionsAsConfigured(
               close: async () => undefined,
               onClose: () => undefined,
            })
-         : await unopenedConfig(
+         : await constructUnopened(
               assembled,
-              environmentPath,
-           ).connections.lookupConnection(name);
+              () => unopenedConfig(assembled, environmentPath),
+              name,
+              metadata,
+           );
       withConfiguredIdentity(connection, metadata);
       const digest = await connection.getDigest();
       connection.getDigest = () => digest;
@@ -3821,6 +3823,29 @@ function unopenedConfig(
          gcpImpersonation: gcpImpersonationOverlay(),
       },
    );
+}
+
+/**
+ * `name`'s connection as its lookup constructs it, with nothing opened: a SQL
+ * Server one from its own builder, since a plain lookup fills in the driver's
+ * defaults, which its digest hashes; any other from an unwrapped lookup.
+ */
+function constructUnopened(
+   assembled: ReturnType<typeof assembleEnvironmentConnections>,
+   unwrapped: () => MalloyConfig,
+   name: string,
+   metadata: EnvironmentConnectionMetadata,
+): Promise<Connection> {
+   if (metadata.apiConnection.type === SQLSERVER.type) {
+      return Promise.resolve(
+         buildEnvironmentSqlServerConnection(
+            name,
+            assembled.pojo.connections[name] as Record<string, unknown>,
+            metadata.apiConnection,
+         ),
+      );
+   }
+   return unwrapped().connections.lookupConnection(name);
 }
 
 /**
@@ -3903,8 +3928,12 @@ export function connectionDigestReaders(
             name,
             family,
             digest: async () => {
-               const connection =
-                  await constructed().connections.lookupConnection(name);
+               const connection = await constructUnopened(
+                  assembled,
+                  constructed,
+                  name,
+                  m,
+               );
                try {
                   return (
                      secretFreeDigest(connection) ??

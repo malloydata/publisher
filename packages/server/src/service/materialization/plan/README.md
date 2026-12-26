@@ -165,11 +165,12 @@ One row per file, grouped by what it serves.
 | `over_stored_proof.ts`                 | downstreams       | Plan-time proof that a downstream compiled over a stored table builds its planned table                                                 |
 | `build_plan.ts`                        | package plan      | Collects `TablePlan`s model by model, finishes the package, derives the wire and package plans                                          |
 | `build_plan_compile.ts`                | package plan      | The plan compiled on the main thread against live connections, for a run or an unfinished load                                          |
+| `stored_tables.ts`                     | package plan      | A version's plan over connections that are only a name and a dialect, for the version's own file                                        |
 | `extract_plan.ts`                      | package plan      | Extracts in the plan, levelled after what they read                                                                                     |
 | `plan_diagnostics.ts`                  | package plan      | Findings returned to the caller instead of logged                                                                                       |
 | `leg_containment.ts`                   | package plan      | A leg's throw costs only its own sources in that file, reported as omitted                                                              |
 | `addressing.ts`                        | addresses         | Build order, build targets, and the address a table is keyed by                                                                         |
-| `text_addresses.ts`                    | addresses         | Computes the text address (`publisher-stored/1`)                                                                                        |
+| `text_addresses.ts`                    | addresses         | Records what each table's text address reads, and computes the address (`publisher-stored/1`)                                           |
 | `table_reads.ts`                       | addresses         | What a table's definition reads; narrows and adds plan edges                                                                            |
 | `index_upstreams.ts`                   | addresses         | The planned tables each `#(index)` dimension may read                                                                                   |
 | `eligibility_collect.ts`               | eligibility       | Which planned sources may build and serve; shared tables                                                                                |
