@@ -157,6 +157,12 @@ source: mv_copy is credible.table('mv_copy') extend { measure: n is count() }
 source: mv_events is credible.table('mv_events') -> { select: id, amount }
 `;
 
+/** The managed database's own tables that {@link MOVED} reads. */
+const MOVED_TABLES = [
+   "CREATE OR REPLACE TABLE credible.main.mv_customers AS SELECT * FROM (VALUES (1, 'Acme Corp'), (2, 'Globex Inc')) t(id, customer_name)",
+   "CREATE OR REPLACE TABLE credible.main.mv_events AS SELECT 1::BIGINT AS id, 1::INTEGER AS amount",
+];
+
 /**
  * Readers built on the targets themselves: on a named query target, on a
  * named query that calls a view target, and the primary form, a
@@ -500,6 +506,7 @@ describe.skipIf(!url)("extracts, bound at load", () => {
       packages: string[],
       env: Record<string, string> = {},
       destination?: string,
+      serverRoot?: string,
    ): Promise<SpawnedServer> {
       await server?.stop();
       // The cases read hidden entities over REST, which the server refuses
@@ -510,6 +517,7 @@ describe.skipIf(!url)("extracts, bound at load", () => {
             PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES: "true",
             ...env,
          },
+         ...(serverRoot ? { serverRoot } : {}),
       });
       await server.waitUntilServing(150_000);
       return server;
@@ -2777,11 +2785,54 @@ source: probe is credible.table('customers') extend {
             return found;
          }
 
+         /** The version's inputs that are the managed database's own tables, checked now: each one's verdict. */
+         async function checked() {
+            const res = await fetch(`${pkgUrl()}/versions/1.0.0/checks`, {
+               method: "POST",
+               headers: { "content-type": "application/json" },
+               body: JSON.stringify({ mode: "refused" }),
+            });
+            const body = (await res.json()) as {
+               inputs: { handle: string; verdict?: string }[];
+            };
+            expect(res.status).toBe(200);
+            return Object.fromEntries(
+               body.inputs
+                  .filter((i) => i.handle.includes(".main.mv_"))
+                  .map((i) => [i.handle.split(".").at(-1), i.verdict]),
+            );
+         }
+
+         it("keeps a published version's tables bound by every check that finds them, and refuses one that is gone", async () => {
+            await asHost(MOVED_TABLES);
+            const root = tempDir("extracts-moved-");
+            cleanups.push(root.cleanup);
+            const boot = () => start(["moved"], {}, destination, root.dir);
+            await boot();
+            const bound = { mv_customers: "bound", mv_events: "bound" };
+            const all = { mv_kept: 2, mv_events: 1, mv_copy: 3 };
+            await build();
+            expect(await counts()).toEqual(all);
+            expect(await checked()).toEqual(bound);
+            expect(await counts()).toEqual(all);
+            expect(await reload("moved")).toBe(200);
+            expect(await checked()).toEqual(bound);
+            // The check before a build, and the one of a load after a restart.
+            await build();
+            expect(await counts()).toEqual(all);
+            await boot();
+            expect(await checked()).toEqual(bound);
+            expect(await counts()).toEqual(all);
+            await build();
+            await asHost(["DROP TABLE credible.main.mv_customers"]);
+            expect(await checked()).toEqual({
+               ...bound,
+               mv_customers: "refused",
+            });
+         });
+
          it("stores a source, an extract and an incremental source, whose refresh sees a column retyped", async () => {
-            await asHost([
-               "CREATE OR REPLACE TABLE credible.main.mv_customers AS SELECT * FROM (VALUES (1, 'Acme Corp'), (2, 'Globex Inc')) t(id, customer_name)",
-               "CREATE OR REPLACE TABLE credible.main.mv_events AS SELECT 1::BIGINT AS id, 1::INTEGER AS amount",
-            ]);
+            await asHost(MOVED_TABLES);
             await start(["moved"], { PUBLISHER_WATCH: ENV }, destination);
             // The full build of the incremental source, then a delta.
             expect(await build()).toMatchObject({
