@@ -124,6 +124,13 @@ describe("newestServingEntries", () => {
       ).toEqual(["t_a"]);
    });
 
+   it("reads no shared run a deleted version of the same id built", () => {
+      const runs = [run("shared", { version: "1.0.0" })];
+      expect(
+         newestServingEntries(runs, { versionId: "1.0.0", owned: "1.0.0" }),
+      ).toEqual({});
+   });
+
    it("never reads a version-owned run as one of the package's", () => {
       const runs = [owned("b", "2.0.0"), run("shared", { version: "1.0.0" })];
       expect(tablesOf(newestServingEntries(runs, {}))).toEqual(["t_shared"]);

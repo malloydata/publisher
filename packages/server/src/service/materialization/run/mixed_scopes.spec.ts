@@ -453,6 +453,52 @@ describe("versions that declare different scopes", () => {
       });
    }
 
+   it(`${V1} published again as "version" after a "package" one of that id was deleted: it reads none of the tables its predecessor shared, and drops none`, async () => {
+      await publish(V1, 1, "package");
+      const shared = await buildVersion(V1);
+      await mark(shared);
+      await publish(V2, 1, "package");
+      await env.getVersionService()!.deleteVersion(PKG, V1);
+      await Promise.all(reclaims);
+      expect(await answersOf(V2)).toEqual(all(MARK[V1]));
+
+      await publish(V1, 1, "version", "explicit");
+      expect(await answersOf(V1)).toEqual(all(1));
+      await restart();
+      expect(await answersOf(V1)).toEqual(all(1));
+
+      const own = await buildVersion(V1);
+      expect(own.status).toBe("MANIFEST_FILE_READY");
+      const tables = [...tablesOf(shared), ...tablesOf(own)].sort();
+      expect(new Set(tables).size).toBe(8);
+      expect((await warehouseTables()).sort()).toEqual(tables);
+      expect(await answersOf(V1)).toEqual(all(1));
+      expect(await answersOf(V2)).toEqual(all(MARK[V1]));
+
+      await env.getVersionService()!.setArchived(PKG, V1, true);
+      await Promise.all(reclaims);
+      await restart();
+      expect((await warehouseTables()).sort()).toEqual(tablesOf(shared));
+      expect(await answersOf(V2)).toEqual(all(MARK[V1]));
+   });
+
+   it(`${V1} published again as "package" after a "version" one of that id was deleted: it reads the package's tables`, async () => {
+      await publish(V1, 1, "version");
+      await mark(await buildVersion(V1));
+      await publish(V2, 1, "package");
+      const shared = await buildVersion(V2);
+      await mark(shared);
+      await env.getVersionService()!.deleteVersion(PKG, V1);
+      await Promise.all(reclaims);
+      await publish(V1, 1, "package", "explicit");
+      for (const again of [false, true]) {
+         if (again) await restart();
+         expect(await answersOf(V1)).toEqual(all(MARK[V2]));
+         expect(await answersOf(V2)).toEqual(all(MARK[V2]));
+      }
+      expect((await warehouseTables()).sort()).toEqual(tablesOf(shared));
+   });
+
    for (const [[s1, s2], hosted] of [
       [PACKAGE_FIRST, V1],
       [VERSION_FIRST, V1],

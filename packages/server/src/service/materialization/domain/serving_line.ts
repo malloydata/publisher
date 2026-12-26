@@ -455,7 +455,11 @@ export function tableNamesIn(
 
 /** Whether `reader` serves from what run `m` built. */
 export function readsRun(m: RunRecord, reader: ServingReader): boolean {
-   if (reader.owned !== undefined) return m.version === reader.owned;
+   // A version's id is not enough: a deleted version of that id may have built
+   // the package's shared tables, which its successor does not own.
+   if (reader.owned !== undefined) {
+      return m.version === reader.owned && isVersionOwnedRun(m);
+   }
    if (isVersionOwnedRun(m)) return false;
    // A run with instructions built the tables its caller named for its own
    // version: another version never serves them, nor counts it as the newest.
