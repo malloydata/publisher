@@ -7,7 +7,6 @@ import { BadRequestError, PackageVersionError } from "../errors";
 import { isLegacyManifestPatch } from "./legacy_package_name";
 import { assertSafePackageName } from "../path_safety";
 import { apiRoute, logRefusal, sendRouteError } from "./json_route";
-import { assertNoDryRun } from "./route_params";
 
 /**
  * The versions routes, registered on the app's route table like every other
@@ -22,11 +21,6 @@ export function registerVersionRoutes(
    const route = (run: (req: express.Request) => Promise<unknown>) =>
       apiRoute((req) => {
          assertSafePackageName(req.params.packageName);
-         return run(req);
-      });
-   const write = (run: (req: express.Request) => Promise<unknown>) =>
-      route((req) => {
-         assertNoDryRun(req);
          return run(req);
       });
 
@@ -51,7 +45,7 @@ export function registerVersionRoutes(
    );
    app.patch(
       `${pkg}/versions/:version`,
-      write((req) =>
+      route((req) =>
          controller.updateVersion(
             req.params.environmentName,
             req.params.packageName,
@@ -62,7 +56,7 @@ export function registerVersionRoutes(
    );
    app.delete(
       `${pkg}/versions/:version`,
-      write((req) =>
+      route((req) =>
          controller.deleteVersion(
             req.params.environmentName,
             req.params.packageName,
@@ -92,7 +86,7 @@ export function registerVersionRoutes(
    );
    app.put(
       `${pkg}/versions/:version/inputs`,
-      write((req) =>
+      route((req) =>
          controller.putInputs(
             req.params.environmentName,
             req.params.packageName,
@@ -130,11 +124,10 @@ export function registerVersionRoutes(
    app.use(manifestPath, refuseBadBody);
    app.put(
       manifestPath,
-      apiRoute(async (req) => {
-         try {
+      apiRoute(
+         (req) => {
             assertSafePackageName(req.params.packageName);
-            assertNoDryRun(req);
-            return await controller.setManifest(
+            return controller.setManifest(
                req.params.environmentName,
                req.params.packageName,
                req.params.version,
@@ -144,22 +137,21 @@ export function registerVersionRoutes(
                   json: Boolean(req.is("application/json")),
                },
             );
-         } catch (error) {
+         },
+         {
             // Only a plain refusal of the request: a subclass (an unreadable
             // contract, an extract declaration refusal) names its own reason.
-            if (
+            refusal: (error) =>
                error instanceof BadRequestError &&
                error.constructor === BadRequestError
-            ) {
-               throw new PackageVersionError("INVALID_REQUEST", error.message);
-            }
-            throw error;
-         }
-      }),
+                  ? new PackageVersionError("INVALID_REQUEST", error.message)
+                  : error,
+         },
+      ),
    );
    app.put(
       `${pkg}/latest`,
-      write((req) =>
+      route((req) =>
          controller.setLatest(
             req.params.environmentName,
             req.params.packageName,

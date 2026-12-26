@@ -4,7 +4,7 @@
 import type express from "express";
 import type { ReportController } from "../controller/report.controller";
 import { logger } from "../logger";
-import { versionRefOf } from "./route_params";
+import { assertNoDryRun, versionRefOf } from "./route_params";
 import { sendRouteError, wildcardParam } from "./json_route";
 
 /**
@@ -22,6 +22,7 @@ export function reportWriteRoute(
 ): express.RequestHandler {
    return async (req, res) => {
       try {
+         assertNoDryRun(req);
          const result = await controller.putReportSource(
             req.params.environmentName,
             req.params.packageName,
