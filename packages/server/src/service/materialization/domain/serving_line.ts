@@ -40,7 +40,7 @@ export interface RunRecord {
 
 /**
  * Who owns the tables a published version's materializations build, decided
- * by the package's `materialization.scope`:
+ * by the `materialization.scope` that version was published with:
  *
  *  - `scope: "version"`: each version owns its tables. A self-assigned name
  *    shows the version (domain/table_name.ts), reuse and the serve binding
@@ -66,8 +66,8 @@ interface ScopedPackage {
 
 /**
  * The version whose own runs a loaded package builds and serves from: its
- * version, for a published version of a `scope: version` package; undefined
- * when it reads the package's shared runs (`scope: package`, or unversioned).
+ * version, for a version published with `scope: version`; undefined when it
+ * reads the package's shared runs (`scope: package`, or unversioned).
  */
 export function ownedVersionOf(pkg: ScopedPackage): string | undefined {
    const version = pkg.getVersionId();

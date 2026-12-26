@@ -661,11 +661,10 @@ describe("versions that declare different scopes", () => {
             expect(runs.map((m) => m.version!).sort()).toEqual(fires);
             for (const run of runs) await mark(run);
             for (const run of runs) {
-               if (run.manifest && tablesOf(run).length === 4) {
-                  expect(await answersOf(run.version!)).toEqual(
-                     all(MARK[run.version!]),
-                  );
-               }
+               expect(tablesOf(run).length).toBe(4);
+               expect(await answersOf(run.version!)).toEqual(
+                  all(MARK[run.version!]),
+               );
             }
          }
          // An auto-run asked for by hand: refused only for the
