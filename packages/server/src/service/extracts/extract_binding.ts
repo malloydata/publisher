@@ -1639,8 +1639,11 @@ export class ExtractBoundConnection implements Connection {
    }
 
    /** The declared target a `.table()` path names, when it names one. */
-   private targetOf(path: string): BoundTarget | undefined {
-      const table = extractTargetTableOf(this.args.name, path);
+   private targetOf(
+      path: string,
+      catalog = this.args.name,
+   ): BoundTarget | undefined {
+      const table = extractTargetTableOf(catalog, path);
       return table === undefined ? undefined : this.args.targets.get(table);
    }
 
@@ -2177,8 +2180,10 @@ export class ExtractBoundConnection implements Connection {
    /**
     * `sql` with each table moved to the destination as a `.table()` path of
     * it moves: a managed table to the destination's name for it, a table of
-    * the extract schema named in full as it is. A declared target, or
-    * anything else, is refused.
+    * the extract schema named in full as it is. A table at the destination's
+    * name is one too: Malloy writes a source given in `%{ }` into the text as
+    * it compiled it, at that name. A declared target, or anything else, is
+    * refused.
     */
    private moveSql(
       sql: string,
@@ -2188,14 +2193,18 @@ export class ExtractBoundConnection implements Connection {
       return moveTableReferences(sql, (parts): TableMove => {
          const path = parts.join(".");
          const shown = `'${path}'`;
-         const target = this.targetOf(path);
+         const catalog =
+            parts.length === 3 && parts[0] === d.name.toLowerCase()
+               ? d.name
+               : this.args.name;
+         const target = this.targetOf(path, catalog);
          if (target) {
             return {
                refused: `${what} on '${this.args.name}' names ${shown}, the extract target ${target.declared}: read an extract through its target's .table()`,
             };
          }
          const placed = destinationTablePath(path, {
-            connection: this.args.name,
+            connection: catalog,
             destination: d.name,
             schemas: this.readable(),
          });
