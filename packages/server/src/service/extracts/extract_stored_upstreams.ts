@@ -42,16 +42,11 @@ import type {
    StoredUpstreamPlan,
 } from "../materialization/domain/extract_generation";
 import type { BuildPlan } from "../materialization/domain/types";
-import {
-   BY_FULL_NAME,
-   SHOW_COLUMN,
-   untypedRead,
-} from "../inputs/untyped_reads";
+import { untypedRead, untypedText } from "../inputs/untyped_reads";
 import {
    upstreamTableKey,
    type UpstreamSchemaReadings,
 } from "../materialization/domain/upstream_schemas";
-import { redactSecrets } from "../../redaction";
 import { queryNameOfBuildName } from "../materialization/domain/table_name";
 
 /** The code of an extract that reads a stored table the build plan refused, or a column no database types. */
@@ -90,15 +85,13 @@ export function withUntypedReads(
             read.tableColumns,
          );
          if (!found) continue;
-         const table = `"${redactSecrets(read.table)}" on connection ${read.connectionName}`;
+         const { message, detail } = untypedText(p.target, read, found);
          return {
             ...p,
             refusal: {
                code: EXTRACT_UPSTREAM_REFUSED,
-               message:
-                  found.column === undefined
-                     ? `${p.target} reads ${table}, and no database gives the types of its columns, so a change of one would go unseen: it is not built. Read the table ${BY_FULL_NAME}`
-                     : `${p.target} reads column ${found.column} of ${table}, whose type is not in the database's catalog, so a change of it would go unseen: it is not built. ${SHOW_COLUMN}`,
+               message,
+               detail,
                why: "an extract is built only from columns whose types a database gives",
                fix: [],
             },

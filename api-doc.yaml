@@ -19844,7 +19844,9 @@ components:
             short. It may hold the SQL sent to the warehouse, its literals and
             physical table and schema names; credentials and storage URLs are
             redacted. Publisher does not decide who reads `/status`: the
-            gateway in front of it does. Absent otherwise.
+            gateway in front of it does. On an `extract-upstream-refused` whose
+            extract reads a column of no known type: the table, the connection
+            and the column. Absent otherwise.
         fix:
           type: array
           description: The alternative fixes, first preferred. Empty when the fix is not an edit Publisher can state; advice that is only a note goes in `why` or `message`, never in a fix with no edits.

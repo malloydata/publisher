@@ -746,12 +746,17 @@ describe("an extract that reads a table directly", () => {
       })[0].refusal;
    const hides = { columns: [{ name: "id", nativeType: "INTEGER" }] };
 
+   // The same for every case: it tells of no column that the login may not see.
+   const message =
+      "Something that lake.x reads has a type that no database gives, so a change of it would go unseen: no table is built for it. Read only tables whose columns the database lists in full, by their full name and through a connection to the database itself, and publish again";
+
    it("is refused where no database gives the types of the table's columns", () => {
       for (const unread of ["not_found", "ambiguous", "unparseable"] as const) {
          expect(refusalOver([read(["id"])], { unread })).toEqual({
             code: EXTRACT_UPSTREAM_REFUSED,
-            message:
-               'lake.x reads "t" on connection wh, and no database gives the types of its columns, so a change of one would go unseen: it is not built. Read the table by its full name, with its schema, through a connection to the database itself, or read a table that the database lists',
+            message,
+            detail:
+               'no database gives the column types of "t" on connection wh, so a change of one would go unseen. Read the table by its full name, with its schema, through a connection to the database itself, or read a table that the database lists, and publish again',
             why: "an extract is built only from columns whose types a database gives",
             fix: [],
          });
@@ -761,10 +766,12 @@ describe("an extract that reads a table directly", () => {
    it("is refused where the catalog hides a column that it reads", () => {
       for (const columns of [["id", "h"], "all"] as const) {
          expect(
-            refusalOver([read(columns as string[] | "all")], hides)?.message,
-         ).toBe(
-            'lake.x reads column h of "t" on connection wh, whose type is not in the database\'s catalog, so a change of it would go unseen: it is not built. Let the login see the column in the catalog, or read a table that the database lists',
-         );
+            refusalOver([read(columns as string[] | "all")], hides),
+         ).toMatchObject({
+            message,
+            detail:
+               'the type of column h of "t" on connection wh is not in the database\'s catalog, so a change of it would go unseen. Let the login see every column there, or read a table that the database lists, and publish again',
+         });
       }
    });
 
@@ -790,7 +797,8 @@ describe("an extract that reads a table directly", () => {
          { unread: "not_found" },
          link,
       );
-      expect(found?.message).toContain("no database gives");
-      expect(found?.message).not.toContain("SEAL");
+      expect(found?.message).not.toContain("h/f.csv");
+      expect(found?.detail).toContain("<storage path>");
+      expect(JSON.stringify(found)).not.toContain("SEAL");
    });
 });

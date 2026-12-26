@@ -169,7 +169,7 @@ describe("textAddressesOf", () => {
       const address = /^[0-9a-f]{64}$/;
       const none = {
          untextable:
-            'the type of column h of "o" on connection duckdb, which its build reads, is not in the database\'s catalog, so a change of it would go unseen. Let the login see the column in the catalog, or read a table that the database lists',
+            'the type of column h of "o" on connection duckdb is not in the database\'s catalog, so a change of it would go unseen. Let the login see every column there, or read a table that the database lists, and publish again',
       };
       expect(at(["id"])).toMatch(address);
       expect(at(["h", "id"])).toEqual(none);
@@ -267,7 +267,7 @@ describe("textAddressesOf", () => {
                inputs,
             )[ID];
          const none = (table: string) => ({
-            untextable: `no database gives the column types of "${table}" on connection duckdb, which its build reads, so a change of one would go unseen. Read it by its full name, with its schema, through a connection to the database itself, or read a table that the database lists`,
+            untextable: `no database gives the column types of "${table}" on connection duckdb, so a change of one would go unseen. Read the table by its full name, with its schema, through a connection to the database itself, or read a table that the database lists, and publish again`,
          });
          expect(at("p.d.events_*", ["id"])).toEqual(none("p.d.events_*"));
          expect(at("p.d.events_*", "all")).toEqual(none("p.d.events_*"));

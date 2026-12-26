@@ -12,14 +12,11 @@
  * package supplies the rest ({@link StoredAddressPort}).
  */
 
-import { redactSecrets } from "../../../redaction";
 import {
-   BY_FULL_NAME,
    objectsOf,
-   SHOW_COLUMN,
    tableColumnsOf,
-   type UntypedRead,
    untypedRead,
+   untypedText,
 } from "../../inputs/untyped_reads";
 import {
    materializeContent,
@@ -255,14 +252,6 @@ export interface StoredAddressInputs {
    packageFiles: ReadonlyMap<string, readonly PackageFileData[]>;
 }
 
-/** Why a source that reads `read` has no address, where a column of it has no type. */
-function untypedWhy(read: SourceColumnRead, { column }: UntypedRead): string {
-   const table = `"${redactSecrets(read.handle)}" on connection ${read.connectionName}, which its build reads`;
-   return column === undefined
-      ? `no database gives the column types of ${table}, so a change of one would go unseen. Read it ${BY_FULL_NAME}`
-      : `the type of column ${column} of ${table}, is not in the database's catalog, so a change of it would go unseen. ${SHOW_COLUMN}`;
-}
-
 /**
  * The package files `reads` covers, each once: a table read's own, and, for
  * a read on the package's sandbox that is not a table read, every file of
@@ -444,10 +433,12 @@ export function textAddressesOf(
             readingOf(read),
             reads.tableColumns?.[i],
          );
-         return found ? [untypedWhy(read, found)] : [];
+         if (!found) return [];
+         const { connectionName, handle: table } = read;
+         return [untypedText("the build", { connectionName, table }, found)];
       });
       if (untyped.length > 0) {
-         out[sourceID] = { untextable: untyped[0] };
+         out[sourceID] = { untextable: untyped[0].detail };
          continue;
       }
       const upstream = upstreamFold(reads.reads, (read) => {

@@ -656,8 +656,8 @@ describe("a table whose column types the catalog does not give", () => {
                if (typed) continue;
                expect(refused.join()).toMatch(
                   what === "hides a column"
-                     ? /lake\.direct_x reads column name of "customers.csv" on connection duckdb, whose type is not in the database's catalog/
-                     : /lake\.direct_x reads "customers.csv" on connection duckdb, and no database gives the types of its columns/,
+                     ? /Something that lake\.direct_x reads .* For its author: the type of column name of "customers.csv" on connection duckdb/
+                     : /Something that lake\.direct_x reads .* For its author: no database gives the column types of "customers.csv" on connection duckdb/,
                );
             }
             // What the capture read of the extract's table answers a later load.

@@ -212,6 +212,8 @@ export interface PlannedExtract {
       code: string;
       message: string;
       why?: string;
+      /** For the author and the operator: what the message leaves out. */
+      detail?: string;
       fix?: ExtractFinding["fix"];
    };
 }
@@ -594,6 +596,7 @@ export function extractFindingOf(
       },
       message: refusal.message,
       why: refusal.why ?? "",
+      ...(refusal.detail !== undefined ? { detail: refusal.detail } : {}),
       fix: refusal.fix ?? [],
       into: extractIntoOf(planned),
    };

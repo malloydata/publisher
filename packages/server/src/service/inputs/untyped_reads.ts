@@ -7,6 +7,7 @@
  * an extract is built over it. Pure.
  */
 
+import { redactSecrets } from "../../redaction";
 import { columnNamed } from "../materialization/domain/column_diff";
 import { isFailedRead } from "../materialization/domain/types";
 import type { UpstreamSchemaReading } from "../materialization/domain/upstream_schemas";
@@ -74,7 +75,7 @@ export function tableColumnsOf(
 }
 
 /** What of a table has no type: all that is read, or `column`, which its catalog leaves out. */
-export interface UntypedRead {
+interface UntypedRead {
    column?: string;
 }
 
@@ -100,10 +101,23 @@ export function untypedRead(
    return column === undefined ? undefined : { column };
 }
 
-/** What an author does about a table that no database gives the types of, after its verb. */
-export const BY_FULL_NAME =
-   "by its full name, with its schema, through a connection to the database itself, or read a table that the database lists";
-
-/** What an author does about a column that the catalog leaves out. */
-export const SHOW_COLUMN =
-   "Let the login see the column in the catalog, or read a table that the database lists";
+/**
+ * What is said of an untyped `read` of `reader`, in two parts. `message` is
+ * for everybody and the same for each such read: it names no table, and never
+ * tells that the login may not see a column. `detail`, for the author and the
+ * operator, says which it is and what to do about it.
+ */
+export function untypedText(
+   reader: string,
+   read: { connectionName: string; table: string },
+   { column }: UntypedRead,
+): { message: string; detail: string } {
+   const table = `"${redactSecrets(read.table)}" on connection ${read.connectionName}`;
+   return {
+      message: `Something that ${reader} reads has a type that no database gives, so a change of it would go unseen: no table is built for it. Read only tables whose columns the database lists in full, by their full name and through a connection to the database itself, and publish again`,
+      detail:
+         column === undefined
+            ? `no database gives the column types of ${table}, so a change of one would go unseen. Read the table by its full name, with its schema, through a connection to the database itself, or read a table that the database lists, and publish again`
+            : `the type of column ${column} of ${table} is not in the database's catalog, so a change of it would go unseen. Let the login see every column there, or read a table that the database lists, and publish again`,
+   };
+}
