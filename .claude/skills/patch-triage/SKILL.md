@@ -1,6 +1,6 @@
 ---
 name: patch-triage
-description: Triage new Publisher issues and community PRs daily (label from the scheme in docs/release-process.md; remove duplicates; reproduce on the reported version and on main; ask once; close after 14 days without a reply), and fix reproduced issues as patch releases (patch plan, test-first fix, one PR per issue, patch gates, merge, announce, then an admin dispatches the release, hand to the rollout agent). Use when asked to triage issues, look at new bug reports or community PRs, or ship a patch fix. Not for running a minor release (release-run).
+description: Triage new Publisher issues and community PRs daily (label from the scheme in docs/release-process.md; remove duplicates; reproduce on the reported version and on main; ask once; close after 14 days without a reply), and fix reproduced issues, with a patch release only for a serious problem (patch plan, test-first fix, one PR per issue, patch gates, merge, announce, then an admin dispatches the release, hand to the rollout agent). Use when asked to triage issues, look at new bug reports or community PRs, or ship a patch fix. Not for running a minor release (release-run).
 ---
 
 <!--
@@ -33,7 +33,7 @@ Run over issues and PRs opened or updated since the last run.
      or use `--rerun-each=200`. Record the command and the pass/fail count on the issue.
    - **Find the cause** (timing, ordering, shared state, a port or a temp directory, real network,
      an unawaited promise), and say it on the issue with the evidence.
-   - **Hand it to the patch agent ahead of every other patch**, with the stress command. A flake on
+   - **Hand it to the patch agent ahead of every other fix**, with the stress command. A flake on
      a security path is never quarantined, so it is the most urgent of these.
    - A quarantine PR whose body says **Needs a security review** waits for the maintainer: never
      post `Security-review: approved` yourself (#2933). After the maintainer approves, they rerun
@@ -116,7 +116,7 @@ reproduction included. Tell the maintainer privately: a person handles it, per `
 
 | Finding                                                           | What happens                                                                        |
 | ----------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| Worth fixing, safe, and the fix passes the patch gates            | Hand it to the patch agent                                                          |
+| Worth fixing, safe, and the fix passes the patch gates            | Hand it to the patch agent, which cuts a patch only for a serious problem           |
 | Worth fixing, but the fix changes behavior or API, or is breaking | Add it to the next minor's plan                                                     |
 | Worth fixing, but the fix is not safe on a supported version      | Say what it would break, and leave it open: a person decides                        |
 | Not worth fixing, in your judgment                                | Recommend closing or holding it, with the evidence. Leave it open: a person decides |
@@ -133,6 +133,13 @@ workflows, never run a fork's code with secrets, and never merge a community PR.
 acceptance belongs to the community usher, a separate agent, not to you.
 
 ## The patch agent
+
+**First, is a patch cut at all?** [Patch releases](../../../docs/release-process.md#4-patch-releases) has
+the rules. If not, do steps 2 and 3 only, and open the fix's PR into `main`. It ships with the next
+release. When a minor is within about three days, the PR goes into the minor's branch while its scope is
+open. Once the scope is closed, only a blocker does, and any other fix merges after the minor lands. If
+the problem is serious, tell the maintainer the same day, privately if it is a security problem: they can
+ask for a patch.
 
 Start one fix agent per ready issue, in parallel, each in its own worktree
 ([Throughput](../../../docs/release-process.md#throughput-keep-work-moving)).
@@ -154,7 +161,8 @@ Start one fix agent per ready issue, in parallel, each in its own worktree
    If the spec is quarantined, run `bun scripts/ci/flake.mjs release <issue> --pr <this PR>` (it
    takes the issue off the file's entry, and the entry goes once every issue on it has closed) and
    commit the change to `packages/server/tests/quarantine.json` in the fix, and write
-   `Fixes #<issue>`. The fix needs no patch release of its own unless it changes shipped code.
+   `Fixes #<issue>`.
+   After two failed review rounds, simplify a patch's fix or move it to the minor.
 3. **Check the patch gates** against the previous release (the checks are in
    [docs/consumer-contract.md](../../../docs/consumer-contract.md)):
    - run `node scripts/release/patch-gate.mjs <previous tag> --allow <the ledger>` on the fix's
