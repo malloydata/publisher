@@ -477,3 +477,7 @@ tenth, and checked the seventh and the eighth only by reading the code.
   answers null for each text that is not a number, with no error. After you change a data file's columns, save a model
   file of the package too, or reload the package with `?reload=true`. Published versions are not affected: their files
   do not change. ([#3293](https://github.com/malloydata/publisher/issues/3293))
+- **The check of a `.sql()` source can never finish** in a package with an `#(extract)`, when the storage destination and
+  the managed database's connection have different names. `POST …/checks` answers `load-check-incomplete` each time. The
+  source answers correctly, but by the code a column that is dropped or changes type is not noticed. Give both the same
+  name, or read the table with `conn.table()`. ([#3295](https://github.com/malloydata/publisher/issues/3295))
