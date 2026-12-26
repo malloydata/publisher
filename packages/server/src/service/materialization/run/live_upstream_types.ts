@@ -48,7 +48,10 @@ import {
 import { errMessage } from "../../../utils";
 import { redactConnectionSecrets } from "./connection_redaction";
 import { NATIVE_SCHEMA_ROW_LIMIT } from "./database_native_types";
-import { readUpstreamSchemas } from "./upstream_schema_read";
+import {
+   type DescribeUnlisted,
+   readUpstreamSchemas,
+} from "./upstream_schema_read";
 import { describedNativeTypeReads } from "./warehouse_sql";
 
 /** A connection a live read runs on: its catalog and its `.sql()` describes. */
@@ -64,6 +67,7 @@ export async function readLiveUpstreamTypes(args: {
    planned: PlannedReads;
    connection: (connectionName: string) => Promise<LiveConnection>;
    extractBound?: (connectionName: string) => Promise<boolean>;
+   describeUnlisted?: DescribeUnlisted;
    packageName?: string;
 }): Promise<UpstreamTypes> {
    const { planned, connection } = args;
@@ -82,6 +86,9 @@ export async function readLiveUpstreamTypes(args: {
       keepLastOnFailure: false,
       recordReading: false,
       ...(args.extractBound ? { extractBound: args.extractBound } : {}),
+      ...(args.describeUnlisted
+         ? { describeUnlisted: args.describeUnlisted }
+         : {}),
       ...(args.packageName ? { packageName: args.packageName } : {}),
    });
    for (const table of tables) {

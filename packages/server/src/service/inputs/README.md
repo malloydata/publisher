@@ -35,7 +35,8 @@ What it does not do:
 
 **Public files:** `binding_check.ts`, `capture.ts`, `check_file.ts`, `check_state.ts`,
 `contract.ts`, `contract_config.ts`, `duckdb_contract_types.ts`,
-`duckdb_release_reads.ts`, `schema_reader.ts`, `schema_source.ts` and `uncached_schema_read.ts`.
+`duckdb_release_reads.ts`, `schema_reader.ts`, `schema_source.ts`, `uncached_schema_read.ts`
+and `untyped_reads.ts`.
 
 The other outside imports below are ratchet entries in
 `MODULE_PUBLIC_ALLOWLIST`.
@@ -100,6 +101,9 @@ The other outside imports below are ratchet entries in
 - [`uncached_schema_read.ts`](./uncached_schema_read.ts): used by
   `package/load/package_load_pool.ts`, `extracts/extract_binding.ts` and
   `materialization/run/live_upstream_types.ts`.
+- [`untyped_reads.ts`](./untyped_reads.ts): the table columns whose type no
+  database gives, over which nothing is stored. Pure. Used by `package/`,
+  `extracts/` and `materialization/`.
 - [`judge.ts`](./judge.ts): `judge`, a pure function: an input's contract, the
   last observation of its table and its connection's settings in; bound,
   waiting or broken out. Nothing calls it yet.

@@ -41,7 +41,7 @@ import {
 } from "./capture";
 import { defShape } from "./schema_shape";
 import { hasUncachedSchemaRead, uncachedReader } from "./uncached_schema_read";
-import { isPseudoColumn } from "./contract";
+import { isPseudoColumn, isWildcardTable } from "./contract";
 import type { ObservedColumn } from "./judge";
 import { columnNamed } from "../materialization/domain/column_diff";
 
@@ -94,7 +94,7 @@ export function nativeTypes(
       } catch (error) {
          return { unread: "connection_failed", detail: messageOf(error) };
       }
-      const wildcard = isWildcard(table.table, dialect);
+      const wildcard = isWildcardTable(table.table, dialect);
       if (!wildcard && dialect !== "duckdb") {
          return undefined;
       }
@@ -214,10 +214,6 @@ function malloyColumns(schema: unknown): ObservedColumn[] {
    const { fields } = defShape(schema, "table") as TableSourceDef;
    return fields.map(malloyColumn);
 }
-
-/** Whether `path` is a BigQuery wildcard table, by the rule Malloy's driver has. */
-const isWildcard = (path: string, dialect: string): boolean =>
-   dialect === "standardsql" && /\*`?$/.test(path);
 
 /** An input by what its model asks for: a table's path, or a `.sql()` text. */
 export interface InputName {

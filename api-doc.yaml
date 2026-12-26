@@ -17391,9 +17391,9 @@ components:
         Why a table's columns could not be read: an upstream table a build
         reads, at plan time (`UpstreamTableSchema.unread`), or a bound
         table, at bind (`reason` on a `database-table-unreadable`
-        warning). What the catalog holds, which is stable: `not_found` (the
-        catalog holds no such table: a BigQuery wildcard table, a table not
-        created yet), `ambiguous` (an unqualified name the catalog holds in
+        warning). What the catalog holds, which is stable, and from which a
+        source that reads the table's columns has no address: `not_found`
+        (the catalog holds no such table), `ambiguous` (an unqualified name the catalog holds in
         more than one schema), `unparseable` (the name is not one the
         catalog can read: an unqualified BigQuery name, a path the catalog
         cannot parse). A failed read, which a later read may not repeat:
@@ -19753,6 +19753,8 @@ components:
         over that table, never from its origin's raw rows, so the extract
         alone is refused, whatever generation is bound, its readers failing
         `SOURCE_REFUSED` (its own `extract-*` finding) with a message naming that upstream.
+        It is also the code of an extract that reads a column whose type no
+        database gives, in a version published on 0.31.0 or later.
 
         Five codes are a build's failure, never decided at load:
         `extract-precision-lost`, `extract-merge-key-not-unique`,

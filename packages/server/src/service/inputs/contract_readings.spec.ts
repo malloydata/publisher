@@ -218,7 +218,7 @@ describe("the upstream types a contract holds", () => {
 });
 
 describe("a column that the catalog hides", () => {
-   it("leaves a source that reads it with no plan, at its publish and later", async () => {
+   it("leaves a source that reads it with no plan, at a new publish and later", async () => {
       const hides = path.join(dir, "hides");
       fs.mkdirSync(hides);
       writePackageFiles(
@@ -277,9 +277,12 @@ source: opaque is lake.table('t') -> { group_by: x is sql_number("\${v} + 1") }
             );
             return { names, contract: pkg.getInputContract()! };
          };
-         const { names, contract } = await planned();
+         const { names, contract } = await planned({ isNewPublish: true });
          expect(names).toEqual(["other"]);
          expect((await planned({ contract })).names).toEqual(["other"]);
+         // One published before 0.31.0 keeps what it stores.
+         const all = ["named", "opaque", "other"];
+         expect((await planned()).names.sort()).toEqual(all);
       } finally {
          read.mockRestore();
       }

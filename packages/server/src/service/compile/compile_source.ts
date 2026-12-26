@@ -22,7 +22,6 @@ import { noteOpenersIn } from "../extracts/extract_scan";
 import {
    plansAnyTable as onePlanPlansAnyTable,
    readTargetContainers,
-   readUpstreamSchemas,
 } from "../materialization";
 import type {
    GivenValue,
@@ -2120,7 +2119,7 @@ async function loadPackageInWorker(ctx: CompileContext) {
    // keep their 4xx, and only an infrastructure failure reads as an outage.
    return loadOutcomeOrThrow(
       getPackageLoadPool().loadPackage({
-         upstreamSchemas: readUpstreamSchemas,
+         upstreamSchemas: ctx.pkg.upstreamSchemaReader(),
          targetContainers: readTargetContainers,
          packagePath: ctx.packagePath,
          packageName: ctx.packageName,

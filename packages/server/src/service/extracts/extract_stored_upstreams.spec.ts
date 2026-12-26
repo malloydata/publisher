@@ -10,9 +10,14 @@ import { describe, expect, it } from "bun:test";
 import type { BuildPlan } from "../materialization/domain/types";
 import type { PlannedExtract } from "../materialization/domain/extract_generation";
 import {
+   type UpstreamSchemaReading,
+   upstreamTableKey,
+} from "../materialization/domain/upstream_schemas";
+import {
    EXTRACT_UPSTREAM_REFUSED,
    storedUpstreamsOf,
    withStoredUpstreams,
+   withUntypedReads,
 } from "./extract_stored_upstreams";
 
 type Source = NonNullable<BuildPlan["sources"]>[string];
@@ -719,5 +724,73 @@ describe("an extract that reads a stored source with another argument", () => {
       expect(out[0]?.message).toContain(
          "credible.a reads the extract credible.b, which is refused",
       );
+   });
+});
+
+describe("an extract that reads a table directly", () => {
+   const planned = (over: Partial<PlannedExtract>) =>
+      ({ target: "lake.x", ...over }) as PlannedExtract;
+   const read = (columns: string[] | "all", table = "t") => ({
+      connectionName: "wh",
+      table,
+      columns,
+      ...(columns === "all" ? { tableColumns: ["h", "id"] } : {}),
+   });
+   const refusalOver = (
+      reads: PlannedExtract["tableReads"],
+      reading: UpstreamSchemaReading,
+      table = "t",
+   ) =>
+      withUntypedReads([planned({ tableReads: reads })], {
+         [upstreamTableKey({ connectionName: "wh", table })]: reading,
+      })[0].refusal;
+   const hides = { columns: [{ name: "id", nativeType: "INTEGER" }] };
+
+   it("is refused where no database gives the types of the table's columns", () => {
+      for (const unread of ["not_found", "ambiguous", "unparseable"] as const) {
+         expect(refusalOver([read(["id"])], { unread })).toEqual({
+            code: EXTRACT_UPSTREAM_REFUSED,
+            message:
+               'lake.x reads "t" on connection wh, and no database gives the types of its columns, so a change of one would go unseen: it is not built. Read the table by its full name, with its schema, through a connection to the database itself, or read a table that the database lists',
+            why: "an extract is built only from columns whose types a database gives",
+            fix: [],
+         });
+      }
+   });
+
+   it("is refused where the catalog hides a column that it reads", () => {
+      for (const columns of [["id", "h"], "all"] as const) {
+         expect(
+            refusalOver([read(columns as string[] | "all")], hides)?.message,
+         ).toBe(
+            'lake.x reads column h of "t" on connection wh, whose type is not in the database\'s catalog, so a change of it would go unseen: it is not built. Let the login see the column in the catalog, or read a table that the database lists',
+         );
+      }
+   });
+
+   it("is not refused over columns with types, over none, or after a failed read", () => {
+      expect(refusalOver([read(["id"])], hides)).toBeUndefined();
+      expect(refusalOver([read([])], { unread: "not_found" })).toBeUndefined();
+      for (const unread of ["catalog_query_failed", "not_read"] as const) {
+         expect(refusalOver([read(["id"])], { unread })).toBeUndefined();
+      }
+      expect(withUntypedReads([planned({})], {})[0].refusal).toBeUndefined();
+   });
+
+   it("keeps a refusal that it has, and names no signature of a link", () => {
+      const refusal = { code: "extract-unnamed-column", message: "m", fix: [] };
+      expect(
+         withUntypedReads([planned({ refusal, tableReads: [read(["id"])] })], {
+            [upstreamTableKey(read([]))]: { unread: "not_found" },
+         })[0].refusal,
+      ).toBe(refusal as never);
+      const link = "https://h/f.csv?X-Amz-Signature=SEAL";
+      const found = refusalOver(
+         [read(["id"], link)],
+         { unread: "not_found" },
+         link,
+      );
+      expect(found?.message).toContain("no database gives");
+      expect(found?.message).not.toContain("SEAL");
    });
 });

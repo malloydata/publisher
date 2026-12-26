@@ -71,6 +71,8 @@ export async function storedAddressFilesOf(pkg: {
    overlay?: ReadonlyMap<string, string>;
    /** The models whose definitions' texts are asked for, parsed ahead. */
    models?: readonly string[];
+   /** See {@link StoredAddressPort.keepsUntyped}. */
+   keepsUntyped?: boolean;
 }): Promise<Omit<StoredAddressPort, "connectionIdentity">> {
    const texts = await storedDeclarationTexts({
       packagePath: pkg.packagePath,
@@ -83,6 +85,7 @@ export async function storedAddressFilesOf(pkg: {
    return {
       environmentName: pkg.environmentName,
       packageName: pkg.packageName,
+      ...(pkg.keepsUntyped ? { keepsUntyped: true as const } : {}),
       texts: {
          get: (key) => {
             const t = texts.get(key);

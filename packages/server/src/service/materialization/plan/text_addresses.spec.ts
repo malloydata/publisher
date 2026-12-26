@@ -5,6 +5,7 @@ import { describe, expect, it } from "bun:test";
 import { storedTextKey } from "../../address/stored_address";
 import { testFileURL } from "../../../test_helpers/test_file_url";
 import type { TablePlan } from "../domain/table_plans";
+import type { UpstreamSchemaReading } from "../domain/upstream_schemas";
 import { type AddressReads, textAddressesOf } from "./text_addresses";
 
 const ID = `orders@${testFileURL("pkg/m.malloy")}`;
@@ -168,7 +169,7 @@ describe("textAddressesOf", () => {
       const address = /^[0-9a-f]{64}$/;
       const none = {
          untextable:
-            'the type of column h of "o" on connection duckdb, which its build reads, is not in the database\'s catalog',
+            'the type of column h of "o" on connection duckdb, which its build reads, is not in the database\'s catalog, so a change of it would go unseen. Let the login see the column in the catalog, or read a table that the database lists',
       };
       expect(at(["id"])).toMatch(address);
       expect(at(["h", "id"])).toEqual(none);
@@ -178,6 +179,44 @@ describe("textAddressesOf", () => {
       expect(at(["_TABLE_SUFFIX", "id"], { dialect: "standardsql" })).toMatch(
          address,
       );
+   });
+
+   it("keeps the address 0.30.0 gave, for a version published before 0.31.0", () => {
+      const at = (
+         handle: string,
+         columns: string[] | "all",
+         reading: UpstreamSchemaReading,
+      ) =>
+         textAddressesOf(
+            {
+               tables: TABLES,
+               addressReads: {
+                  [ID]: {
+                     ...READS[ID],
+                     reads: [{ ...READS[ID].reads[0], handle, columns }],
+                     tableColumns: { 0: ["h", "id"] },
+                  },
+               },
+               upstreamSchemas: {
+                  [JSON.stringify(["duckdb", handle])]: reading,
+               },
+            },
+            { ...INPUTS, port: { ...INPUTS.port, keepsUntyped: true } },
+         )[ID];
+      // Each address below is what release 0.30.0's own code answered.
+      const gone = { unread: "not_found" } as const;
+      expect(at("p.d.events_*", ["id"], gone)).toBe(
+         "726e84fe859ce9e403dbbfa528ecc2ccb1ca866a8d91d4c2769f043f2ca29d07",
+      );
+      expect(at("gone", "all", gone)).toBe(
+         "ae48dd34e6e53ca599353fa38e1886a8ccd6426ab27e4a2d36e0c9172fbda33c",
+      );
+      const hides = { columns: [{ name: "id", nativeType: "INTEGER" }] };
+      for (const columns of [["h", "id"], "all"] as const) {
+         expect(at("o", columns as string[] | "all", hides)).toBe(
+            "5f916c8ee53b66d0665ba0bb28c2c014714a37e08f12a921c0f612aa2007f414",
+         );
+      }
    });
 
    it("names no signature of a link whose column the catalog hides", () => {
@@ -205,21 +244,53 @@ describe("textAddressesOf", () => {
       expect(JSON.stringify(out)).not.toContain("SEAL");
    });
 
-   it("addresses a table whose upstream the catalog holds no columns for, by that answer", () => {
-      const key = JSON.stringify(["duckdb", "o"]);
-      const at = (upstreamSchemas: object) =>
-         textAddressesOf(
-            {
-               tables: TABLES,
-               addressReads: READS,
-               upstreamSchemas: upstreamSchemas as never,
-            },
-            INPUTS,
-         )[ID];
-      const notFound = at({ [key]: { unread: "not_found" } });
-      expect(notFound).toMatch(/^[0-9a-f]{64}$/);
-      expect(notFound).not.toBe(
-         at({ [key]: { columns: [{ name: "id", nativeType: "INTEGER" }] } }),
-      );
-   });
+   for (const unread of ["not_found", "ambiguous", "unparseable"] as const) {
+      it(`gives no address to a table whose columns read ${unread}, but for a package's file`, () => {
+         const at = (
+            handle: string,
+            columns: string[] | "all",
+            inputs: typeof INPUTS = INPUTS,
+         ) =>
+            textAddressesOf(
+               {
+                  tables: TABLES,
+                  addressReads: {
+                     [ID]: {
+                        ...READS[ID],
+                        reads: [{ ...READS[ID].reads[0], handle, columns }],
+                     },
+                  },
+                  upstreamSchemas: {
+                     [JSON.stringify(["duckdb", handle])]: { unread },
+                  },
+               },
+               inputs,
+            )[ID];
+         const none = (table: string) => ({
+            untextable: `no database gives the column types of "${table}" on connection duckdb, which its build reads, so a change of one would go unseen. Read it by its full name, with its schema, through a connection to the database itself, or read a table that the database lists`,
+         });
+         expect(at("p.d.events_*", ["id"])).toEqual(none("p.d.events_*"));
+         expect(at("p.d.events_*", "all")).toEqual(none("p.d.events_*"));
+         // A bare count reads no column, whose type could change.
+         expect(at("p.d.events_*", [])).toMatch(/^[0-9a-f]{64}$/);
+         expect(at("https://h/f.csv", ["id"])).toEqual(none("https://h/f.csv"));
+         expect(
+            JSON.stringify(at("https://h/f.csv?X-Amz-Signature=SEAL", "all")),
+         ).not.toContain("SEAL");
+         // Its address holds the file itself, and is what it was before.
+         const file = (inputs: object) =>
+            at("data/o.csv", "all", {
+               ...INPUTS,
+               packageFiles: new Map([
+                  [
+                     JSON.stringify(["duckdb", "data/o.csv"]),
+                     [{ path: "data/o.csv", sha256: "ab" }],
+                  ],
+               ]),
+               ...inputs,
+            });
+         expect(file({})).toMatch(/^[0-9a-f]{64}$/);
+         expect(file({ packageFiles: new Map() })).toEqual(none("data/o.csv"));
+      });
+   }
 });

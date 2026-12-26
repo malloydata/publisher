@@ -46,11 +46,12 @@ export type UpstreamSchemaReading =
      }
    | {
         /**
-         * Why there are no columns. Permanent, folded into the address as a
-         * stable value: `unparseable` (the dialect gives the table no catalog
-         * to read), `not_found` (the catalog holds no such table: a BigQuery
-         * wildcard table, a table not created yet), `ambiguous` (an unqualified
-         * name the catalog holds in more than one schema). A failed read
+         * Why there are no columns. The catalog's own answer: `unparseable`
+         * (the dialect gives the table no catalog to read), `not_found` (the
+         * catalog holds no such table: one not created yet, or one behind a
+         * proxy that lists it nowhere), `ambiguous` (an unqualified name the
+         * catalog holds in more than one schema). No change of a column's type
+         * would show, so a source that reads one has no address. A failed read
          * ({@link isFailedRead}: the connection, the catalog query or its
          * time bound failed, or the table was not read) is transient, so the
          * plan refuses each source that reads it until a read succeeds.

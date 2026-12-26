@@ -31,6 +31,7 @@ import { buildEnvironmentMalloyConfig } from "../connections/connection";
 import { DUCKLAKE } from "../connections/types/ducklake";
 import { recordManagedScope } from "../connections/types/ducklake_catalog";
 import { snapshotsChangingTables } from "../materialization";
+import * as schemaReads from "../materialization/run/upstream_schema_read";
 import * as lockdown from "../duckdb/duckdb_lockdown";
 import {
    ExtractBinder,
@@ -72,6 +73,20 @@ const extracting = writeTempPackage(
 query: orders_extract is duckdb.sql("SELECT 1 AS id") -> { select: id }
 source: orders_x is lake.table('orders_x')
 ${SOURCES}`,
+   },
+   { name: "lakeshop" },
+);
+/** A stored source, and an extract that reads a table directly. */
+const untyped = writeTempPackage(
+   {
+      "lake.malloy": `##! experimental.persistence
+#(materialize)
+source: stored is lake.table('orders') -> { group_by: id, amount }
+#(extract) into="lake.direct_x"
+query: direct_extract is duckdb.table('customers.csv') -> { select: name }
+source: direct_x is lake.table('direct_x')
+`,
+      "customers.csv": "id,name\n7,ann\n",
    },
    { name: "lakeshop" },
 );
@@ -141,8 +156,13 @@ async function releaseAll(): Promise<void> {
    for (const { release } of loaded.splice(0)) await release();
 }
 
-async function load(inputs?: PackageLoadInputs): Promise<Package> {
-   const dir = withDestination ? extracting.dir : temp.dir;
+async function load(
+   inputs?: PackageLoadInputs,
+   {
+      dir = withDestination ? extracting.dir : temp.dir,
+      versionId = "1.0.0" as string | undefined,
+   } = {},
+): Promise<Package> {
    const destinations = withDestination ? [destinationConnection] : [];
    const env = buildEnvironmentMalloyConfig([connection], dir, false, {
       destinations,
@@ -160,7 +180,7 @@ async function load(inputs?: PackageLoadInputs): Promise<Package> {
       env.malloyConfig,
       false,
       {
-         versionId: "1.0.0",
+         ...(versionId ? { versionId } : {}),
          ...(inputs ? { inputs } : {}),
          ...(withDestination
             ? {
@@ -240,6 +260,7 @@ afterAll(async () => {
    attachSpy.mockRestore();
    temp.cleanup();
    extracting.cleanup();
+   untyped.cleanup();
 });
 
 describe.each([
@@ -528,4 +549,123 @@ describe("a package that extracts into a managed DuckLake connection with a stor
       ]);
       expect(Object.values(containers)).toEqual([{ found: true }]);
    });
+});
+
+describe("a table whose column types the catalog does not give", () => {
+   beforeAll(() => {
+      connection = { ...lakeConnection, managed: true };
+      withDestination = true;
+   });
+   afterAll(() => {
+      withDestination = false;
+      connection = lakeConnection;
+   });
+
+   const real = schemaReads.readUpstreamSchemas;
+   type Reading = Awaited<ReturnType<typeof real>>[string];
+   const absent = { unread: "not_found" } as const;
+   const types = (reading: Reading) =>
+      "columns" in reading ? reading.columns : [];
+
+   for (const [what, seen, typed] of [
+      ["no catalog finds", () => absent, false],
+      [
+         "hides a column",
+         (reading: Reading) => ({
+            ...reading,
+            columns: types(reading).filter(
+               (c) => c.name !== "amount" && c.name !== "name",
+            ),
+         }),
+         false,
+      ],
+      [
+         "is a wildcard, typed only by a describe",
+         (reading: Reading, describes: boolean) =>
+            describes ? reading : absent,
+         true,
+      ],
+   ] as const) {
+      it(`(${what}) stores nothing in a new publish, and changes nothing in a version published before`, async () => {
+         const asked: string[] = [];
+         const read = spyOn(
+            schemaReads,
+            "readUpstreamSchemas",
+         ).mockImplementation(async (args) => {
+            asked.push(...args.tables.map((t) => t.table));
+            return Object.fromEntries(
+               Object.entries(await real(args)).map(([key, reading]) => [
+                  key,
+                  /orders|customers/.test(key)
+                     ? (seen(
+                          reading,
+                          args.describeUnlisted !== undefined,
+                       ) as Reading)
+                     : reading,
+               ]),
+            );
+         });
+         const state = async (
+            inputs?: PackageLoadInputs,
+            versionId: string | undefined = "1.0.0",
+         ) => {
+            asked.length = 0;
+            const pkg = await load(inputs, { dir: untyped.dir, versionId });
+            const refused = pkg
+               .getPackageMetadata()
+               .warnings?.filter((w) => w.code === "extract-refused")
+               .map((w) => w.message);
+            const out = {
+               address: Object.values(
+                  pkg.getBuildPlan({ mechanism: "stored" })?.sources ?? {},
+               ).map((s) => s.sourceEntityId),
+               refused: refused ?? [],
+               contract: pkg.getInputContract()!,
+               asked: [...asked],
+            };
+            await releaseAll();
+            return out;
+         };
+         try {
+            // Published before 0.31.0, and captured only now.
+            const first = await state();
+            expect(first.address).toEqual([expect.any(String)]);
+            expect(first.refused).toEqual([]);
+            expect(first.contract.needsTypes).toBeUndefined();
+            // One that 0.30.x captured, over the same readings.
+            const later = await state({
+               contract: {
+                  ...first.contract,
+                  capturedBy: { publisher: "0.30.1" },
+               },
+            });
+            expect(later.address).toEqual(first.address);
+            expect(later.refused).toEqual([]);
+
+            const published = await state({ isNewPublish: true });
+            expect(published.contract.needsTypes).toBe(true);
+            const unversioned = await state(undefined, "");
+            const again = await state({ contract: published.contract });
+            for (const { address, refused } of [
+               published,
+               unversioned,
+               again,
+            ]) {
+               expect(address).toHaveLength(typed ? 1 : 0);
+               expect(refused).toHaveLength(typed ? 0 : 1);
+               if (typed) continue;
+               expect(refused.join()).toMatch(
+                  what === "hides a column"
+                     ? /lake\.direct_x reads column name of "customers.csv" on connection duckdb, whose type is not in the database's catalog/
+                     : /lake\.direct_x reads "customers.csv" on connection duckdb, and no database gives the types of its columns/,
+               );
+            }
+            // What the capture read of the extract's table answers a later load.
+            expect(published.asked).toContain("customers.csv");
+            expect(again.asked).not.toContain("customers.csv");
+         } finally {
+            read.mockRestore();
+         }
+      });
+   }
 });

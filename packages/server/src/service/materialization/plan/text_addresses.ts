@@ -13,7 +13,14 @@
  */
 
 import { redactSecrets } from "../../../redaction";
-import { isPseudoColumn } from "../../inputs/contract";
+import {
+   BY_FULL_NAME,
+   objectsOf,
+   SHOW_COLUMN,
+   tableColumnsOf,
+   type UntypedRead,
+   untypedRead,
+} from "../../inputs/untyped_reads";
 import {
    materializeContent,
    type MaterializeContent,
@@ -41,7 +48,6 @@ import type {
    PersistedQueryName,
    PersistedViewName,
 } from "../domain/package_plan";
-import { columnNamed } from "../domain/column_diff";
 import { readsOriginals, type TablePlan } from "../domain/table_plans";
 import { isFailedRead } from "../domain/types";
 import {
@@ -137,22 +143,6 @@ function declaredOf(
    }
 }
 
-/** Every object under `value` (cycle-safe), for a `.sql()` read's struct. */
-function* objectsOf(
-   value: unknown,
-   seen = new Set<object>(),
-): Generator<Record<string, unknown>> {
-   if (!value || typeof value !== "object" || seen.has(value)) return;
-   seen.add(value);
-   if (Array.isArray(value)) {
-      for (const v of value) yield* objectsOf(v, seen);
-      return;
-   }
-   const obj = value as Record<string, unknown>;
-   yield obj;
-   for (const v of Object.values(obj)) yield* objectsOf(v, seen);
-}
-
 /**
  * A `.sql()` read's whole output as its compile records it: each column's
  * name and its type, `rawType` where Malloy kept the warehouse's own (read
@@ -178,48 +168,6 @@ function sqlOutputOf(
       };
    }
    return undefined;
-}
-
-/** The types of a table's own columns, as Malloy names them. */
-const COLUMN_TYPES: ReadonlySet<unknown> = new Set([
-   "string",
-   "number",
-   "boolean",
-   "date",
-   "timestamp",
-   "timestamptz",
-   "json",
-   "sql native",
-   "array",
-   "record",
-]);
-
-/**
- * The columns of the table `read` names, from every struct of it that the
- * model holds, since a source may leave some out (`except:`).
- */
-function tableColumnsOf(contents: unknown, read: SourceColumnRead): string[] {
-   const names = new Set<string>();
-   for (const obj of objectsOf(contents)) {
-      if (
-         obj.type !== "table" ||
-         obj.tablePath !== read.handle ||
-         obj.connection !== read.connectionName ||
-         !Array.isArray(obj.fields)
-      ) {
-         continue;
-      }
-      for (const f of obj.fields as Record<string, unknown>[]) {
-         if (
-            typeof f?.name === "string" &&
-            f.e === undefined &&
-            COLUMN_TYPES.has(f.type)
-         ) {
-            names.add(f.name);
-         }
-      }
-   }
-   return [...names].sort();
 }
 
 /**
@@ -305,6 +253,14 @@ export interface StoredAddressInputs {
    identities: Readonly<Record<string, string>>;
    /** The package files each read covers, by `[connection, handle]` JSON. */
    packageFiles: ReadonlyMap<string, readonly PackageFileData[]>;
+}
+
+/** Why a source that reads `read` has no address, where a column of it has no type. */
+function untypedWhy(read: SourceColumnRead, { column }: UntypedRead): string {
+   const table = `"${redactSecrets(read.handle)}" on connection ${read.connectionName}, which its build reads`;
+   return column === undefined
+      ? `no database gives the column types of ${table}, so a change of one would go unseen. Read it ${BY_FULL_NAME}`
+      : `the type of column ${column} of ${table}, is not in the database's catalog, so a change of it would go unseen. ${SHOW_COLUMN}`;
 }
 
 /**
@@ -473,27 +429,25 @@ export function textAddressesOf(
          };
          continue;
       }
-      // A column that the catalog hides would be left out of the fold, and a
-      // change of its type would move no address.
-      const hidden = reads.reads.flatMap((read, i) => {
-         const reading = read.kind === "table" ? readingOf(read) : undefined;
-         if (!reading || !("columns" in reading)) return [];
-         const names =
-            read.columns === "all"
-               ? (reads.tableColumns?.[i] ?? [])
-               : read.columns;
-         return names
-            .filter(
-               (name) =>
-                  !isPseudoColumn(reading.dialect, name) &&
-                  !columnNamed(reading.columns, name),
-            )
-            .map((column) => ({ read, column }));
-      })[0];
-      if (hidden) {
-         out[sourceID] = {
-            untextable: `the type of column ${hidden.column} of "${redactSecrets(hidden.read.handle)}" on connection ${hidden.read.connectionName}, which its build reads, is not in the database's catalog`,
-         };
+      // A package's file needs no types: its address holds the file.
+      const untyped = reads.reads.flatMap((read, i) => {
+         const file = JSON.stringify([read.connectionName, read.handle]);
+         if (
+            read.kind !== "table" ||
+            inputs.port.keepsUntyped ||
+            inputs.packageFiles.get(file)?.length
+         ) {
+            return [];
+         }
+         const found = untypedRead(
+            read.columns,
+            readingOf(read),
+            reads.tableColumns?.[i],
+         );
+         return found ? [untypedWhy(read, found)] : [];
+      });
+      if (untyped.length > 0) {
+         out[sourceID] = { untextable: untyped[0] };
          continue;
       }
       const upstream = upstreamFold(reads.reads, (read) => {

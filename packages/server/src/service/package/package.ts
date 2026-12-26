@@ -75,6 +75,8 @@ import {
    type PackageLoadInputs,
    type InferredContractWire,
    type InputRowWire,
+   isWildcardTable,
+   keepsUntyped,
    type VersionContract,
 } from "../inputs/contract";
 import { trackBackgroundWork } from "../core/background_work";
@@ -112,7 +114,10 @@ import {
    plannedExtractGenerationBound,
    type ExtractManifestEntry,
 } from "../materialization/domain/extract_resolution";
-import { describeExtractColumns } from "../extracts/describe_extract";
+import {
+   describeExtractColumns,
+   describeOutputTypes,
+} from "../extracts/describe_extract";
 import { extractRefinedLines } from "../extracts/extract_query_checks";
 import type {
    BoundTableContract,
@@ -272,7 +277,10 @@ import {
 } from "../duckdb/duckdb_instance_sharing";
 import { formatDuration, logger } from "../../logger";
 import { errorCodeOf } from "../../error_code";
-import { EXTRACT_UPSTREAM_REFUSED } from "../extracts/extract_stored_upstreams";
+import {
+   EXTRACT_UPSTREAM_REFUSED,
+   withUntypedReads,
+} from "../extracts/extract_stored_upstreams";
 import { ExtractStatusCache } from "../extracts/extract_status_cache";
 import type { PlannedExtract } from "../materialization/domain/extract_generation";
 import {
@@ -836,6 +844,34 @@ function checkedInputsOf(
 }
 
 /**
+ * How the read of upstream types describes a BigQuery wildcard table, which no
+ * catalog lists: as an extract does. Not for a package that keeps what 0.30.x
+ * read of it ({@link keepsUntyped}).
+ */
+const describing = (keeps: boolean) =>
+   keeps
+      ? {}
+      : {
+           describeUnlisted: (
+              connection: Connection,
+              table: string,
+              timeoutMs: number,
+           ) =>
+              isWildcardTable(table, connection.dialectName)
+                 ? describeOutputTypes(
+                      connection,
+                      `SELECT * FROM ${table}`,
+                      timeoutMs,
+                   )
+                 : undefined,
+        };
+
+const upstreamSchemaReader =
+   (keeps: boolean): typeof readUpstreamSchemas =>
+   (args) =>
+      readUpstreamSchemas({ ...args, ...describing(keeps) });
+
+/**
  * Whether a load checks its version's inputs before it answers: one held to a
  * contract, unless the version was accepted before (`check: later`). Such a
  * load still does when it adds the native types its contract lacks, since a
@@ -978,6 +1014,13 @@ export class Package implements LoadGatedPackage {
    private refreshesUpstreamSchemas = false;
    /** What this load captured of the version's input contracts (docs/inputs.md). */
    private inputs: LoadInputsResult | undefined;
+   /** See {@link keepsUntyped}. */
+   private keepsUntyped = false;
+
+   /** The read of upstream tables' types that this package's plans use. */
+   public upstreamSchemaReader(): ReturnType<typeof upstreamSchemaReader> {
+      return upstreamSchemaReader(this.keepsUntyped);
+   }
    /** Whether this load captured {@link inputs}' contract, rather than being handed it. */
    private capturedContract = false;
    /** Whether this load read readings the contract it was handed lacked ({@link completeInputContract}). */
@@ -2440,7 +2483,9 @@ export class Package implements LoadGatedPackage {
       // Wrapped on its own so the 503 mapping never touches readDatabases' errors.
       const workerOutcome = loadOutcomeOrThrow(
          pool.loadPackage({
-            upstreamSchemas: readUpstreamSchemas,
+            upstreamSchemas: upstreamSchemaReader(
+               keepsUntyped(versionId, inputs),
+            ),
             targetContainers: readTargetContainers,
             packagePath,
             packageName,
@@ -2459,6 +2504,7 @@ export class Package implements LoadGatedPackage {
                        ...(inputs?.versionFiles
                           ? { files: inputs.versionFiles }
                           : {}),
+                       keepsUntyped: keepsUntyped(versionId, inputs),
                     },
                  }
                : {}),
@@ -2691,7 +2737,13 @@ export class Package implements LoadGatedPackage {
       pkg.refreshesUpstreamSchemas = refreshSchemas;
       pkg.inputs = inputs?.contract
          ? { contract: inputs.contract }
-         : outcome.inputs;
+         : inputs?.isNewPublish && outcome.inputs?.contract
+           ? {
+                ...outcome.inputs,
+                contract: { ...outcome.inputs.contract, needsTypes: true },
+             }
+           : outcome.inputs;
+      pkg.keepsUntyped = keepsUntyped(versionId, inputs);
       pkg.inputReads = outcome.inputs?.reads ?? [];
       pkg.capturedContract = outcome.inputs?.contract !== undefined;
       pkg.compile = failedRead
@@ -3888,6 +3940,7 @@ export class Package implements LoadGatedPackage {
          packageName: this.packageName,
          versionId: this.getVersionId(),
          ...(this.versionFiles ? { files: this.versionFiles } : {}),
+         keepsUntyped: this.keepsUntyped,
          unknownKeys: this.unknownConnectionKeys,
       });
    }
@@ -3908,15 +3961,14 @@ export class Package implements LoadGatedPackage {
     * The version a load of it is, with its file manifest, for the load's
     * text addresses (`LoadPackageRequest.version`); none when unversioned.
     */
-   public storedAddressVersion(): {
-      version?: { versionId: string; files?: VersionFiles };
-   } {
+   public storedAddressVersion(): Pick<LoadPackageRequest, "version"> {
       const versionId = this.getVersionId();
       if (versionId === undefined) return {};
       return {
          version: {
             versionId,
             ...(this.versionFiles ? { files: this.versionFiles } : {}),
+            keepsUntyped: this.keepsUntyped,
          },
       };
    }
@@ -4191,25 +4243,56 @@ export class Package implements LoadGatedPackage {
       const binder = extractBinderOf(this.malloyConfig);
       if (!binder) return;
       await this.mz.plan.refreshExtractPlan(async () =>
-         (await binder.planExtracts()).map((planned) => {
-            // Its own file's and source's, never another's: a query against
-            // that source carries the same layers.
-            const model = this.getModel(planned.modelPath);
-            const modelQueryMetadata = model?.getDeclaredQueryMetadata();
-            const sourceName = planned.sourceName ?? planned.runTargetSource;
-            const sourceQueryMetadata = sourceName
-               ? model
-                    ?.getDeclaredSourceQueryMetadata()
-                    .find((s) => s.sourceName === sourceName)?.queryMetadata
-               : undefined;
-            return {
-               ...planned,
-               ...(modelQueryMetadata ? { modelQueryMetadata } : {}),
-               ...(sourceQueryMetadata ? { sourceQueryMetadata } : {}),
-            };
-         }),
+         (await this.withTypedReads(await binder.planExtracts())).map(
+            (planned) => {
+               // Its own file's and source's, never another's: a query against
+               // that source carries the same layers.
+               const model = this.getModel(planned.modelPath);
+               const modelQueryMetadata = model?.getDeclaredQueryMetadata();
+               const sourceName = planned.sourceName ?? planned.runTargetSource;
+               const sourceQueryMetadata = sourceName
+                  ? model
+                       ?.getDeclaredSourceQueryMetadata()
+                       .find((s) => s.sourceName === sourceName)?.queryMetadata
+                  : undefined;
+               return {
+                  ...planned,
+                  ...(modelQueryMetadata ? { modelQueryMetadata } : {}),
+                  ...(sourceQueryMetadata ? { sourceQueryMetadata } : {}),
+               };
+            },
+         ),
       );
       await this.refreshExtractStatuses();
+   }
+
+   /**
+    * `planned` with each extract refused that reads a column whose type no
+    * database gives (inputs/untyped_reads.ts). A capture keeps what it read of
+    * their tables, so a later load of the version asks no catalog.
+    */
+   private async withTypedReads(
+      planned: PlannedExtract[],
+   ): Promise<PlannedExtract[]> {
+      if (this.keepsUntyped) return planned;
+      const tables = new Map<string, UpstreamTable>();
+      for (const read of planned.flatMap((p) => p.tableReads ?? [])) {
+         const { connectionName, table } = read;
+         tables.set(upstreamTableKey(read), { connectionName, table });
+      }
+      if (tables.size === 0) return planned;
+      const readings = await this.readUpstreamSchemas(
+         [...tables.values()],
+         "load",
+      );
+      const contract = this.inputs?.contract;
+      if (contract && this.capturedContract) {
+         this.inputs = {
+            ...this.inputs,
+            contract: withUpstreamReadings(contract, readings),
+         };
+      }
+      return withUntypedReads(planned, readings);
    }
 
    /** `/status`'s extract states, made once the package binds extracts. */
@@ -4778,7 +4861,7 @@ export class Package implements LoadGatedPackage {
          const contract = this.getInputContract();
          const outcome = await loadOutcomeOrThrow(
             getPackageLoadPool().loadPackage({
-               upstreamSchemas: readUpstreamSchemas,
+               upstreamSchemas: this.upstreamSchemaReader(),
                targetContainers: readTargetContainers,
                packagePath: this.packagePath,
                packageName: this.packageName,
@@ -5876,7 +5959,7 @@ export class Package implements LoadGatedPackage {
             this.inputs?.contract,
             tables,
             (missing) =>
-               readUpstreamSchemas({
+               this.upstreamSchemaReader()({
                   tables: missing,
                   connection,
                   refresh: this.refreshesUpstreamSchemas,
@@ -5893,7 +5976,7 @@ export class Package implements LoadGatedPackage {
       };
       const unknown = tables.filter((t) => !(upstreamTableKey(t) in known));
       const read = unknown.length
-         ? await readUpstreamSchemas({
+         ? await this.upstreamSchemaReader()({
               tables: unknown,
               connection,
               refresh: false,
@@ -5913,7 +5996,7 @@ export class Package implements LoadGatedPackage {
    private readUpstreamSchemasNow(
       tables: UpstreamTable[],
    ): Promise<UpstreamSchemaReadings> {
-      return readUpstreamSchemas({
+      return this.upstreamSchemaReader()({
          tables,
          connection: (name) =>
             catalogConnection(this.getMalloyConnection(name)),
@@ -5929,6 +6012,7 @@ export class Package implements LoadGatedPackage {
    /** See {@link MaterializationPackage.readLiveUpstreamTypes}. */
    public readLiveUpstreamTypes(planned: PlannedReads): Promise<UpstreamTypes> {
       return readLiveUpstreamTypes({
+         ...describing(this.keepsUntyped),
          planned,
          connection: (name) =>
             catalogConnection(this.getMalloyConnection(name)),
@@ -6279,7 +6363,7 @@ export class Package implements LoadGatedPackage {
       try {
          outcome = await loadOutcomeOrThrow(
             getPackageLoadPool().loadPackage({
-               upstreamSchemas: readUpstreamSchemas,
+               upstreamSchemas: this.upstreamSchemaReader(),
                packagePath: this.packagePath,
                packageName: this.packageName,
                environmentName: this.environmentName,

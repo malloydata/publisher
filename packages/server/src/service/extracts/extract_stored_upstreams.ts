@@ -42,9 +42,19 @@ import type {
    StoredUpstreamPlan,
 } from "../materialization/domain/extract_generation";
 import type { BuildPlan } from "../materialization/domain/types";
+import {
+   BY_FULL_NAME,
+   SHOW_COLUMN,
+   untypedRead,
+} from "../inputs/untyped_reads";
+import {
+   upstreamTableKey,
+   type UpstreamSchemaReadings,
+} from "../materialization/domain/upstream_schemas";
+import { redactSecrets } from "../../redaction";
 import { queryNameOfBuildName } from "../materialization/domain/table_name";
 
-/** The code an extract is refused with when the build plan refused a stored table it reads. */
+/** The code of an extract that reads a stored table the build plan refused, or a column no database types. */
 export const EXTRACT_UPSTREAM_REFUSED = "extract-upstream-refused";
 
 type PlanSource = NonNullable<BuildPlan["sources"]>[string];
@@ -60,6 +70,42 @@ interface PlanNames {
       Record<string, { sourceName: string; viewName: string }>
    >;
    refusedRollups?: Readonly<Record<string, { baseSourceName: string }>>;
+}
+
+/**
+ * `planned` with each extract refused alone that reads a column of a table
+ * whose type no database gives, by the tables' `readings`: nothing would show
+ * that the type changed. One already refused keeps its refusal.
+ */
+export function withUntypedReads(
+   planned: readonly PlannedExtract[],
+   readings: UpstreamSchemaReadings,
+): PlannedExtract[] {
+   return planned.map((p) => {
+      if (p.refusal) return p;
+      for (const read of p.tableReads ?? []) {
+         const found = untypedRead(
+            read.columns,
+            readings[upstreamTableKey(read)],
+            read.tableColumns,
+         );
+         if (!found) continue;
+         const table = `"${redactSecrets(read.table)}" on connection ${read.connectionName}`;
+         return {
+            ...p,
+            refusal: {
+               code: EXTRACT_UPSTREAM_REFUSED,
+               message:
+                  found.column === undefined
+                     ? `${p.target} reads ${table}, and no database gives the types of its columns, so a change of one would go unseen: it is not built. Read the table ${BY_FULL_NAME}`
+                     : `${p.target} reads column ${found.column} of ${table}, whose type is not in the database's catalog, so a change of it would go unseen: it is not built. ${SHOW_COLUMN}`,
+               why: "an extract is built only from columns whose types a database gives",
+               fix: [],
+            },
+         };
+      }
+      return p;
+   });
 }
 
 /** The origins a stored table an extract may read is planned under. */

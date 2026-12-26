@@ -190,7 +190,6 @@ const SAVES =
 export const SPEC_ONLY_EXPORTS = {
    // Added before their first caller, the job that compiles a version (0.31.0, row C4).
    "service/inputs/capture.ts#Capture": SPEC_ONLY,
-   "service/extracts/describe_extract.ts#describeOutputTypes": SPEC_ONLY,
    // What asks the judge before a query runs calls it, and comes next.
    "service/inputs/judge.ts#judge": SPEC_ONLY,
    "service/address/connection_identity.ts#connectionIdentity": SPEC_ONLY,
