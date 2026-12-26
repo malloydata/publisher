@@ -196,6 +196,8 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "packageLoad.workers": () => getPackageLoadWorkerCount(),
    "packageLoad.jobTimeoutMs": () => settings.get("packageLoad.jobTimeoutMs"),
    "packageLoad.timeoutMs": () => settings.get("packageLoad.timeoutMs"),
+   "packageLoad.rebuildCompiledModels": () =>
+      settings.get("packageLoad.rebuildCompiledModels"),
    "packageLoad.schemaCacheBytes": () => getPackageLoadSchemaCacheBytes(),
 
    "duckdb.extensionFetchPolicy": () => getExtensionFetchPolicy(),

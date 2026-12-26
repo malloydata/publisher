@@ -21,6 +21,7 @@
 import { decodeContract } from "../../inputs/contract";
 import type {
    CompileServedCopyResult,
+   MakeSavesResult,
    LoadPackageResult,
    SerializedModel,
 } from "./protocol";
@@ -302,6 +303,16 @@ export function checkCompileServedCopyResult(
       );
    }
    return raw as unknown as CompileServedCopyResult;
+}
+
+export function checkMakeSavesResult(raw: unknown): MakeSavesResult {
+   if (!isRecord(raw) || !isRecord(raw.answer)) {
+      throw new PackageLoadProtocolError(
+         `a make-saves-result must hold an answer`,
+      );
+   }
+   checkProtocolVersion(raw);
+   return raw as unknown as MakeSavesResult;
 }
 
 export function checkLoadPackageResult(raw: unknown): LoadPackageResult {

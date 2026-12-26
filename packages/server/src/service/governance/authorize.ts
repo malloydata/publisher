@@ -1223,6 +1223,12 @@ export async function validateAuthorizeProbes(
       authorizeOwnNotes?: AuthorizeOwnNotesMap;
       onRowLevelGateRejected?: (cause: RowLevelGateRejectionCause) => void;
       /**
+       * Throw a `RangeError` for a probe that ran out of stack or memory: that
+       * says nothing of the gate. Without it, such a gate counts as one that
+       * does not compile.
+       */
+      throwWhenRanOut?: boolean;
+      /**
        * Called instead of throwing when a gate this entry point INHERITS
        * fails to resolve here — see the doc above. `detail` is the
        * underlying compile failure (Malloy already names the unresolved
@@ -1276,6 +1282,11 @@ export async function validateAuthorizeProbes(
             // typecheck this file, and utils.ts does not compile under the
             // SDK's settings.
             const detail = err instanceof Error ? err.message : String(err);
+            if (options.throwWhenRanOut && err instanceof RangeError) {
+               throw new RangeError(
+                  `The #(${route}) rule on source "${sourceName}" could not be checked: ${detail}`,
+               );
+            }
             // Own-vs-inherited is decided PER ROUTE.
             const ownNotes = ownNotesOf.get(sourceName)?.get(route) ?? [];
             if (ownNotes.length === 0) {

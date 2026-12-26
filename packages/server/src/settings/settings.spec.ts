@@ -104,6 +104,8 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "packageLoad.workers": "PUBLISHER_PACKAGE_LOAD_WORKERS",
    "packageLoad.jobTimeoutMs": "PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS",
    "packageLoad.timeoutMs": "PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS",
+   "packageLoad.rebuildCompiledModels":
+      "PUBLISHER_PACKAGE_LOAD_REBUILD_COMPILED_MODELS",
    "packageLoad.schemaCacheBytes": "PUBLISHER_PACKAGE_LOAD_SCHEMA_CACHE_BYTES",
    "sessions.queryPoolSize": "PUBLISHER_SESSIONS_QUERY_POOL_SIZE",
    "sessions.buildPoolSize": "PUBLISHER_SESSIONS_BUILD_POOL_SIZE",

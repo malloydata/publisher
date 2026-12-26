@@ -23,6 +23,14 @@ export interface AuthorSqlInventory {
       connection: string;
       what: string;
       sql: string;
+      /**
+       * The sources and named queries of the file, imports included, whose
+       * definition holds the text at any depth, a join's too. Empty: it stands
+       * for the whole file, since it is outside every definition too, as in a
+       * given's default, a `run:` or a notebook's cell. Absent where it was not
+       * asked for.
+       */
+      definitions?: string[];
    }[];
    /** Why each cast that may not be written into SQL may not, on any database. */
    invalidCasts?: string[];
@@ -58,6 +66,37 @@ export function selectOfExpression(
    argCount: number,
 ): string {
    return `SELECT ${textOfExpression(fragments, argCount, " NULL ")}`;
+}
+
+/** The author SQL that `record` itself holds, not what is in it. */
+function textOf(
+   record: Record<string, unknown>,
+): { what: string; sql: string; expression?: AuthorSqlExpression } | undefined {
+   if (record.type === "sql_select" && typeof record.selectStr === "string") {
+      return { what: "A .sql() source", sql: record.selectStr };
+   }
+   if (record.type === "table" && typeof record.tablePath === "string") {
+      return {
+         what: "A .table() source",
+         sql: `SELECT * FROM ${record.tablePath}`,
+      };
+   }
+   if (record.node === "genericSQLExpr" && Array.isArray(record.src)) {
+      // Each argument stands as its own column reference, placed where
+      // Malloy places it (between, or after, the fragments). The parse
+      // must read every one back as a column reference: an argument a
+      // fragment leaves inside a string, a dollar quote or a comment
+      // fails, since its value could end the statement at run time.
+      const args = (record.kids as { args?: unknown[] } | undefined)?.args;
+      const fragments = (record.src as unknown[]).map(String);
+      const argCount = Array.isArray(args) ? args.length : 0;
+      return {
+         what: "A raw SQL expression",
+         sql: selectOfExpression(fragments, argCount),
+         expression: { fragments, argCount },
+      };
+   }
+   return undefined;
 }
 
 /** Where author SQL runs: a source's dialect and the connection it reads. */
@@ -112,6 +151,78 @@ function placeOfQuery(
    return undefined;
 }
 
+/** A node of the model as read in one place, with the nodes it stands in. */
+interface Reading {
+   parents: Reading[];
+   /** Where it is a definition of the model: the names it has. */
+   names?: readonly string[];
+}
+
+/** `readings` and all they stand in, going on up from those that `passes`. */
+function upFrom(
+   readings: readonly Reading[],
+   passes: (reading: Reading) => boolean,
+): Set<Reading> {
+   const reached = new Set(readings);
+   // The set grows while it is walked, and the walk takes in what is added.
+   for (const reading of reached) {
+      if (!passes(reading)) continue;
+      for (const parent of reading.parents) reached.add(parent);
+   }
+   return reached;
+}
+
+/** Whether a way up from one of `readings` to the whole model passes no definition. */
+const isOutside = (readings: readonly Reading[]) =>
+   [...upFrom(readings, ({ names }) => !names)].some(
+      ({ parents, names }) => !names && parents.length === 0,
+   );
+
+/** A node that holds a text. */
+interface Holder {
+   reading: Reading;
+   sql: string;
+   /** Undefined: it runs on any connection the model reads. */
+   connection: string | undefined;
+   /** It is in a given's default. */
+   given: boolean;
+}
+
+/**
+ * The names of the definitions that hold a text, found by going up from the text.
+ * None when it is outside every definition too.
+ */
+function definitionsByText(
+   holders: readonly Holder[],
+): (text: { connection: string; sql: string }) => string[] {
+   const bySql = new Map<string, Holder[]>();
+   for (const holder of holders) {
+      const same = bySql.get(holder.sql);
+      if (same) same.push(holder);
+      else bySql.set(holder.sql, [holder]);
+   }
+   const found = new Map<string, string[]>();
+   return ({ connection, sql }) => {
+      const id = JSON.stringify([connection, sql]);
+      const known = found.get(id);
+      if (known) return known;
+      const same = bySql.get(sql) ?? [];
+      const at = same
+         .filter((one) => (one.connection ?? connection) === connection)
+         .map(({ reading }) => reading);
+      const names = new Set<string>();
+      // Any query can read a given, so its default is in no one definition.
+      if (!same.some(({ given }) => given) && !isOutside(at)) {
+         for (const { names: own } of upFrom(at, () => true)) {
+            for (const name of own ?? []) names.add(name);
+         }
+      }
+      const sorted = [...names].sort();
+      found.set(id, sorted);
+      return sorted;
+   };
+}
+
 /**
  * The author SQL in `modelDef` on sources of the DuckDB dialect: `.sql()`
  * sources, `.table()` paths, and raw SQL expressions (`sql_number()` and its
@@ -124,11 +235,13 @@ function placeOfQuery(
  * reads no connection it runs nowhere, and the model that imports it lists it.
  *
  * `cellQueries` are the queries a notebook's cells run. Its model keeps only
- * the last cell's.
+ * the last cell's. `definitionsOf`, the model and those of its cells, has it
+ * also told which of their definitions hold each text.
  */
 export function authorSqlInventory(
    modelDef: unknown,
    cellQueries: unknown = [],
+   definitionsOf?: readonly { contents: Record<string, unknown> }[],
 ): AuthorSqlInventory {
    const sqlSources = new Set<string>();
    const tablePaths = new Set<string>();
@@ -154,37 +267,19 @@ export function authorSqlInventory(
       const at = listed.get(record) ?? new Set();
       if (at.has(place)) return;
       listed.set(record, at.add(place));
-      const on = (what: string, sql: string) => {
-         if (place.connection) {
-            byConnection.push({ connection: place.connection, what, sql });
-         }
-      };
-      if (
-         record.type === "sql_select" &&
-         typeof record.selectStr === "string"
-      ) {
-         sqlSources.add(record.selectStr);
-         on("A .sql() source", record.selectStr);
-      }
-      if (record.type === "table" && typeof record.tablePath === "string") {
-         tablePaths.add(record.tablePath);
-         on("A .table() source", `SELECT * FROM ${record.tablePath}`);
-      }
-      if (record.node === "genericSQLExpr" && Array.isArray(record.src)) {
-         // Each argument stands as its own column reference, placed where
-         // Malloy places it (between, or after, the fragments). The parse
-         // must read every one back as a column reference: an argument a
-         // fragment leaves inside a string, a dollar quote or a comment
-         // fails, since its value could end the statement at run time.
-         const args = (record.kids as { args?: unknown[] } | undefined)?.args;
-         const fragments = (record.src as unknown[]).map(String);
-         const argCount = Array.isArray(args) ? args.length : 0;
+      const text = textOf(record);
+      if (!text) return;
+      const { what, sql, expression } = text;
+      if (expression) {
          if (!byRecord.has(record)) {
-            const expression = { fragments, argCount };
             byRecord.set(record, expression);
             expressions.push(expression);
          }
-         on("A raw SQL expression", selectOfExpression(fragments, argCount));
+      } else if (record.type === "table") {
+         tablePaths.add(String(record.tablePath));
+      } else sqlSources.add(sql);
+      if (place.connection) {
+         byConnection.push({ connection: place.connection, what, sql });
       }
    };
 
@@ -201,17 +296,46 @@ export function authorSqlInventory(
    // The compiler shares nodes between places, so a node is read once for each
    // place it stands in. A stack, not recursion: an expression can nest deeper
    // than a call stack should, and none of it may go unread.
-   const seen = new Map<Place | undefined, Map<unknown, Set<object>>>();
-   const firstRead = (node: object, { place, within }: Standing) => {
-      const inPlace = seen.get(place) ?? new Map<unknown, Set<object>>();
-      const read = inPlace.get(within) ?? new Set();
-      if (read.has(node)) return false;
-      seen.set(place, inPlace.set(within, read.add(node)));
-      return true;
+   const seen = new Map<
+      Place | undefined,
+      Map<unknown, Map<object, Reading | undefined>>
+   >();
+   const readingsIn = ({ place, within }: Standing) => {
+      const inPlace = seen.get(place) ?? new Map();
+      seen.set(place, inPlace);
+      const read: Map<object, Reading | undefined> =
+         inPlace.get(within) ?? new Map();
+      inPlace.set(within, read);
+      return read;
    };
+   /** The nodes that hold a text, and those that name a source: see {@link definitionsByText}. */
+   const holders: Holder[] = [];
+   const naming: { source: string; from: Reading }[] = [];
+   const definitions = new Map<string, Reading[]>();
+   const names = new Map<unknown, string[]>();
+   // Each cell's model has its own copy of the definitions before it.
+   for (const { contents } of definitionsOf ?? []) {
+      for (const [name, definition] of Object.entries(contents)) {
+         const { sourceID } = definition as { sourceID?: string };
+         for (const id of sourceID ? [definition, sourceID] : [definition]) {
+            names.set(id, [...(names.get(id) ?? []), name]);
+         }
+      }
+   }
+   // Malloy copies a source where one is used as it is, and says so. Arguments are
+   // the user's own.
+   const namesOf = (record: Record<string, unknown>) =>
+      names.get(record) ??
+      (Object.keys(record.arguments ?? {}).length === 0
+         ? names.get(record.referenceID)
+         : undefined);
    /** Every raw SQL expression, with each place it stands in. */
    const standings = new Map<Record<string, unknown>, Standing[]>();
-   const stack: { node: unknown; standing: Standing }[] = [
+   const stack: {
+      node: unknown;
+      standing: Standing;
+      parent?: Reading;
+   }[] = [
       { node: [model, cellQueries], standing: {} },
       // Read first, so each default is read as its given's.
       ...Object.values((model.givens ?? {}) as Record<string, Given>).map(
@@ -219,7 +343,7 @@ export function authorSqlInventory(
       ),
    ];
    for (let next = stack.pop(); next; next = stack.pop()) {
-      const { node, standing } = next;
+      const { node, standing, parent } = next;
       if (node === null || typeof node !== "object") continue;
       const record = node as Record<string, unknown>;
       const { place, within } = standing;
@@ -239,7 +363,30 @@ export function authorSqlInventory(
                 : "query",
          at: (record.location as DocumentLocation | undefined) ?? standing.at,
       };
-      if (!firstRead(node, here)) continue;
+      const readings = readingsIn(here);
+      const first = !readings.has(record);
+      let reading = readings.get(record);
+      if (definitionsOf) {
+         reading ??= { parents: [], names: namesOf(record) };
+         if (parent) reading.parents.push(parent);
+      }
+      if (!first) continue;
+      readings.set(record, reading);
+      if (reading) {
+         for (const name of reading.names ?? []) {
+            definitions.set(name, [...(definitions.get(name) ?? []), reading]);
+         }
+         const text = textOf(record);
+         if (text) {
+            const { connection } = here.place ?? {};
+            const given = here.given !== undefined;
+            holders.push({ reading, sql: text.sql, connection, given });
+         }
+         const { structRef } = record;
+         if (typeof structRef === "string") {
+            naming.push({ source: structRef, from: reading });
+         }
+      }
       if (here.place) list(record, here.place);
       if (record.node === "cast") {
          const message = invalidCast(record, here.place?.dialect);
@@ -252,7 +399,11 @@ export function authorSqlInventory(
       for (let index = children.length - 1; index >= 0; index--) {
          const [name, child] = children[index];
          if (record.node === "function_call" && name === "overload") continue;
-         stack.push({ node: child, standing: here });
+         stack.push({
+            node: child,
+            standing: here,
+            parent: reading,
+         });
       }
    }
 
@@ -277,6 +428,18 @@ export function authorSqlInventory(
          ),
          ...(at ? { at } : {}),
       };
+   }
+   if (definitionsOf) {
+      // A query that names a source holds what the source holds.
+      for (const { source, from } of naming) {
+         for (const reading of definitions.get(source) ?? []) {
+            reading.parents.push(from);
+         }
+      }
+      const holding = definitionsByText(holders);
+      for (const text of byConnection) {
+         text.definitions = holding(text);
+      }
    }
    return {
       sqlSources: [...sqlSources],

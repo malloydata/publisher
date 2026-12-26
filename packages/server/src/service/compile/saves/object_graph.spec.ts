@@ -11,7 +11,7 @@ import {
 } from "./object_graph";
 
 const roundTrip = (value: unknown): unknown =>
-   decodeObjectGraph(encodeObjectGraph(value));
+   decodeObjectGraph(JSON.parse(encodeObjectGraph(value)));
 
 const expectSameGraph = (value: unknown): void =>
    expect(graphDifference(value, roundTrip(value))).toBeUndefined();
@@ -149,9 +149,10 @@ describe("an object graph as text", () => {
          '[{"a": {"$": ["object"]}}]',
          '[{"a": {"$": null}}]',
       ]) {
-         expect(() => decodeObjectGraph(text)).toThrow(CorruptObjectGraphError);
+         expect(() => decodeObjectGraph(JSON.parse(text))).toThrow(
+            CorruptObjectGraphError,
+         );
       }
-      expect(() => decodeObjectGraph("[")).toThrow(SyntaxError);
    });
 });
 

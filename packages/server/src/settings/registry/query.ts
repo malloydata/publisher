@@ -199,6 +199,14 @@ export const query = [
       defaultText: "twice {packageLoad.jobTimeoutMs}",
    }),
    setting({
+      key: "packageLoad.rebuildCompiledModels",
+      type: boolean(),
+      default: false,
+      description:
+         "Delete every compiled model kept on disk at the start, and compile them all again.",
+      notes: "For a fault that may lie in a compiled model kept on disk: with `true`, a start deletes them all before it reads one, and compiles every model again, so the start takes as long as the first one did. Set it for one start and then remove it; while it is set, every start does the same. Nothing else is lost: a kept model holds only what its package's files and input contract give.",
+   }),
+   setting({
       key: "packageLoad.schemaCacheBytes",
       type: integer({ min: 0 }),
       default: DEFAULT_PACKAGE_LOAD_SCHEMA_CACHE_BYTES,

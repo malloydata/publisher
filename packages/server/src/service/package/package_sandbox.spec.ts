@@ -8,7 +8,12 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { closeMalloyConfig } from "../duckdb/duckdb_hard_close";
+import { UnknownConnectionKeys } from "../address/stored_identity";
 import { Package } from "./package";
+import {
+   configuredStoredIdentity,
+   connectionStoredIdentity,
+} from "./stored_address_port";
 
 const roots: string[] = [];
 
@@ -51,6 +56,20 @@ describe("a package's DuckDB sandbox", () => {
       await closeMalloyConfig(config);
 
       await expect(sandbox.runSQL("SELECT 1")).rejects.toThrow(/closed/);
+   });
+
+   it("has the same stored identity before it is opened", async () => {
+      const config = packageConfig();
+      const unknownKeys = new UnknownConnectionKeys(() => {});
+      const identity = await configuredStoredIdentity(config, "duckdb", {
+         unknownKeys,
+         extractBound: false,
+      });
+      const sandbox = await config.connections.lookupConnection("duckdb");
+      expect(identity).toBe(
+         connectionStoredIdentity("duckdb", sandbox, unknownKeys),
+      );
+      await closeMalloyConfig(config);
    });
 
    it("is rebuilt by a lookup after the package was released", async () => {

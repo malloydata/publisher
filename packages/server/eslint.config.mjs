@@ -228,6 +228,11 @@ const MZ_SERVE = /^service\/materialization\/serve(\/|$)/;
 const MZ_READS = /^service\/materialization\/reads(\/|$)/;
 const MZ_ENTRY = "service/materialization";
 const MZ_DECLARATION = "service/materialization/plan/declaration";
+// Plans a version's stored tables for the maker of saved models (R10's other
+// exception). The maker runs in the load worker, where index.ts would load a
+// database driver.
+const MZ_STORED_TABLES = "service/materialization/plan/stored_tables";
+const SAVES = /^service\/compile\/saves\//;
 // The names of the declaration reader service/extracts may import (R10's
 // exception): the extract scan and the storage= rewrite read a declaration
 // with them.
@@ -327,6 +332,7 @@ const SD_ROOT_ENTRY_POINTS = new Set([
    "boot/check",
    "boot/load_and_exit",
    "boot/instrumentation",
+   "boot/package_load_worker",
 ]);
 const isRootLeaf = (m) => !m.includes("/") && !SD_ROOT_ENTRY_POINTS.has(m);
 // The domain R1 and R4 hold: service/**, and the files that left it in the
@@ -442,10 +448,11 @@ export const IMPORT_DIRECTION_RULES = [
             m === MZ_DECLARATION &&
             names !== undefined &&
             names.every((n) => EXTRACTS_DECLARATION_NAMES.has(n))
-         ),
+         ) &&
+         !(SAVES.test(f) && m === MZ_STORED_TABLES),
       allowTypeImports: false,
       message:
-         "outside materialization/, import only materialization/index.ts and materialization/domain/ (and, from service/extracts, readRoute, declares and storageOf from the declaration reader plan/declaration.ts)",
+         "outside materialization/, import only materialization/index.ts and materialization/domain/ (and, from service/extracts, readRoute, declares and storageOf from the declaration reader plan/declaration.ts; from service/compile/saves, plan/stored_tables.ts)",
    },
    {
       id: "R12",

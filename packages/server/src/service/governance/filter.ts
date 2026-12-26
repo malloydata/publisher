@@ -341,7 +341,11 @@ export function sourceFilterNotes(
  * base's, override them; a malformed override leaves the base's filter in
  * place.
  */
-export function parseFilterNotes(annotations: string[]): ParsedFilterNotes {
+export function parseFilterNotes(
+   annotations: string[],
+   /** Throw when the stack or the memory ran out, which says nothing of a note. */
+   throwWhenRanOut = false,
+): ParsedFilterNotes {
    const byName = new Map<string, FilterDefinition>();
    const invalid: InvalidFilterNote[] = [];
    for (const annotation of annotations) {
@@ -349,6 +353,7 @@ export function parseFilterNotes(annotations: string[]): ParsedFilterNotes {
       try {
          parsed = parseFilterAnnotation(annotation);
       } catch (error) {
+         if (throwWhenRanOut && error instanceof RangeError) throw error;
          invalid.push(invalidNote(annotation, error));
          continue;
       }

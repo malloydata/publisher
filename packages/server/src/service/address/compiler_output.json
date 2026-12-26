@@ -1,0 +1,29 @@
+{
+   "versions": {
+      "@creditkarma/thrift-server-core": "1.0.4",
+      "@duckdb/node-api": "2.0.1-r.1",
+      "@malloydata/malloy": "0.0.442",
+      "@malloydata/malloy-filter": "0.0.442",
+      "@malloydata/malloy-interfaces": "0.0.442",
+      "@malloydata/malloy-sql": "0.0.442",
+      "@malloydata/malloy-tag": "0.0.442",
+      "@malloydata/motly-ts-parser": "0.9.1",
+      "@malloydata/render": "0.0.442",
+      "@malloydata/render-validator": "0.0.442",
+      "@noble/hashes": "1.8.0",
+      "antlr4ts": "0.5.0-alpha.4",
+      "assert": "2.1.0",
+      "jaro-winkler": "0.2.8",
+      "lodash": "4.18.1",
+      "luxon": "3.7.2",
+      "uuid": "11.1.1"
+   },
+   "patches": {
+      "@malloydata%2Fdb-duckdb@0.0.442.patch": "0e69e8e91bc9b434edfb88fa9a304ac994f6f688fdddafc7d80a443562eb0e19",
+      "@malloydata%2Frender@0.0.442.patch": "86bedc0c27a5514784805c36414f05e9ecdce45a1c22b0d91754d60fde5faff4"
+   },
+   "models": "acdf9d0478d324aa0b1f2dee01f86e3c63dbf222e3aa29e6d0b0717c3e731b4c",
+   "changes": ["The first saved models."],
+   "storedTables": "d018be42060e71013ae860faf28ee40b08c1991d82a11a1ecc0963b66796799b",
+   "planChanges": []
+}

@@ -41,8 +41,14 @@ export const MODULE_PUBLIC = {
       "resource_sampler",
    ],
    "service/admin": ["catalog_admin"],
-   "service/package": ["package", "model", "load/package_load_pool"],
-   "service/compile": ["compile_source"],
+   "service/package": [
+      "package",
+      "model",
+      "load/package_load_pool",
+      "load/package_load_worker",
+      "stored_address_files",
+   ],
+   "service/compile": ["compile_source", "saves/whole_saves"],
    "service/query": [
       "model_serving",
       "query_concurrency",
@@ -74,6 +80,7 @@ export const MODULE_PUBLIC = {
       "connection",
       "connection_config",
       "connection_type",
+      "managed_catalog_scope",
       "query_metadata",
       "types",
    ],
@@ -136,8 +143,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
    "controller/connection.controller.ts -> service/connections/connection_public_view":
       "reorg",
    "controller/connection.controller.ts -> service/connections/db_utils":
-      "reorg",
-   "controller/connection.controller.ts -> service/connections/managed_catalog_scope":
       "reorg",
    "controller/connection.controller.ts -> service/connections/statement_cancel":
       "reorg",
@@ -217,8 +222,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
    "mcp/tools/search_database_schema_tool.ts -> retrieval/index/schema_index":
       "reorg",
    "mcp/tools/search_database_schema_tool.ts -> retrieval/llm/embedding_provider":
-      "reorg",
-   "mcp/tools/search_database_schema_tool.ts -> service/connections/managed_catalog_scope":
       "reorg",
    "retrieval/index/catalog_store.ts -> storage/duckdb/DuckDBConnection":
       "reorg",
@@ -327,8 +330,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
       "reorg",
    "service/deprecated/manifest_keys.ts -> deprecations/deprecated_usage_metrics":
       "reorg",
-   "service/duckdb/duckdb_lockdown.ts -> service/connections/managed_catalog_scope":
-      "reorg",
    "service/duckdb/duckdb_statement_gate.ts -> service/connections/statement_cancel":
       "reorg",
    "service/environment/environment.ts -> service/compile/request_overlay":
@@ -388,8 +389,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
       "reorg",
    "service/extracts/duckdb_describe.ts -> service/duckdb/single_select":
       "reorg",
-   "service/extracts/extract_binding.ts -> service/connections/managed_catalog_scope":
-      "reorg",
    "service/extracts/extract_binding.ts -> service/connections/same_catalog_tables":
       "reorg",
    "service/extracts/extract_connection_identity.ts -> service/connections/connection_public_view":
@@ -432,8 +431,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
       "reorg",
    "service/materialization/run/ducklake_table_stats.ts -> service/connections/types/ducklake":
       "reorg",
-   "service/materialization/run/extract_build.ts -> service/connections/managed_catalog_scope":
-      "reorg",
    "service/materialization/run/extract_build.ts -> service/extracts/extract_rename":
       "reorg",
    "service/materialization/run/extract_origin_read.ts -> service/connections/types/databricks":
@@ -449,8 +446,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
    "service/materialization/run/extract_origin_read.ts -> service/connections/types/sqlserver":
       "reorg",
    "service/materialization/run/extract_origin_read.ts -> service/connections/types/trino":
-      "reorg",
-   "service/materialization/run/managed_build.ts -> service/connections/managed_catalog_scope":
       "reorg",
    "service/materialization/run/managed_build.ts -> service/connections/same_catalog_tables":
       "reorg",

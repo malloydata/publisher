@@ -844,6 +844,8 @@ const ERASED_ARGUMENT_PINS: Record<string, number> = {
    "service/materialization/plan/persisted_view_compile.ts#persistedQueryRefusalReason": 1,
    "service/materialization/plan/persisted_view_compile.ts#persistedViewRefusalReason": 1,
    "service/materialization/plan/rollup_compile.ts#compileOverStoredBases.compileOverStored": 1,
+   // Whether it runs SQL that its author wrote; no SQL is made of it.
+   "service/materialization/plan/stored_tables.ts#StoredTablesPlanner.finish": 1,
    // What a build reads, matched to its refused inputs; no SQL is made of it.
    "service/materialization/run/materialization_service.ts#inputRefusalsOf": 1,
    "service/materialization/serve/read_admission.ts#queryReadsAccess": 2,
