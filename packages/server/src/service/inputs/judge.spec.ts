@@ -294,6 +294,30 @@ describe("judge", () => {
       }
    });
 
+   it("takes no kind from a whole decimal's text where the contract has no native type", () => {
+      const state = (
+         kind: "sql" | "table",
+         numberKind: "integer" | "float",
+         nativeType: string,
+      ) =>
+         judge(
+            {
+               ...inputOf({ name: "total", type: "number", numberKind }),
+               kind,
+               schema: { dialect: "databricks" },
+            },
+            seen({ total: nativeType }),
+            { ...NOW, dialect: "databricks" },
+         ).state;
+      for (const kind of ["sql", "table"] as const) {
+         expect(state(kind, "integer", "decimal(10,0)")).toBe("bound");
+         expect(state(kind, "integer", "decimal(38,0)")).toBe("bound");
+         expect(state(kind, "float", "decimal(10,2)")).toBe("bound");
+         expect(state(kind, "integer", "decimal(10,2)")).toBe("broken");
+         expect(state(kind, "integer", "string")).toBe("broken");
+      }
+   });
+
    it("lets the database's type decide where both sides have it", () => {
       // The driver reads as a whole number what its text says is a decimal.
       const total: ContractColumn = {

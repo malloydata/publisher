@@ -265,10 +265,13 @@ function readChange(
 }
 
 const DECIMAL = /^(decimal|numeric|number|bignumeric|dec)\b/i;
+const WHOLE_DECIMAL = /^(decimal|numeric|number|dec)\(\d+(, *0)?\)$/i;
 
 /**
  * What Malloy makes of a native type's text, where that says all: it may read
- * a list as its element, so a nested type is told by its text.
+ * a list as its element, so a nested type is told by its text. A decimal of no
+ * scale has no kind where the text alone says float: a driver may read the
+ * scale, and say integer.
  */
 function plainType(text: string, dialect: string): MalloyType | undefined {
    const got = getDialect(dialect).sqlTypeToMalloyType(text);
@@ -276,7 +279,9 @@ function plainType(text: string, dialect: string): MalloyType | undefined {
    if (nested || !PLAIN.has(got.type)) return undefined;
    return {
       type: got.type,
-      ...(got.type === "number" && got.numberType
+      ...(got.type === "number" &&
+      got.numberType &&
+      !(got.numberType === "float" && WHOLE_DECIMAL.test(text))
          ? { numberKind: got.numberType }
          : {}),
    };
