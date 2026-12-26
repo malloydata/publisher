@@ -339,7 +339,10 @@ release (section 3).
    module's own spec; the specs that import a changed module, one hop out (a static scan of
    their imports); the golden specs that reach one through test helpers; and the specs that compare
    a changed materialization golden (`scripts/release/golden-specs.mjs`, for a head whose tree has
-   that file). The full suites run on the branch. `review-tier.mjs <base>..<head> --run` runs
+   that file). For a changed file that is no module (an API document, a page, a golden, a fixture), at every tier,
+   they are also the specs that read it from disk, by a path in their own text or a test helper's
+   (`scripts/release/read-specs.mjs`, for a head whose tree has that file). A spec that builds the path when it
+   runs is included when it may be that file, and the output names it as undecided. The full suites run on the branch. `review-tier.mjs <base>..<head> --run` runs
    them and prints the result block: the sha, the tier, and each check with its result. Every agent
    pushes as the maintainer, so an author's own run is self-reported and counts for nothing; the
    author may run them too. The reviewer's summary at that head carries the block as its marker,

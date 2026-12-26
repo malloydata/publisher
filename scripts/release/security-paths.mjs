@@ -133,6 +133,7 @@ export const SECURITY_PATHS = [
   // Factory gate: the scripts, rules and briefs that decide what merges.
   "/scripts/release/review-tier.mjs", // sets the review depth and the checks
   "/scripts/release/golden-specs.mjs", // sets the checks a golden needs
+  "/scripts/release/read-specs.mjs", // sets the checks a file read from disk needs
   "/scripts/release/security-paths.mjs", // this list
   "/scripts/release/branch-watch.mjs", // holds, bisects and reverts
   "/scripts/release/ledger.mjs", // the release run's record

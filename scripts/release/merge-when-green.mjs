@@ -476,13 +476,10 @@ function defaultRepoAt(sha) {
     }
     return repo;
   };
-  return {
-    exists: (f) => at().exists(f),
-    read: (f) => at().read(f),
-    grep: (w) => at().grep(w),
-    files: () => at().files(),
-  };
+  // Every method, with every argument: one left out would derive another list than --run did.
+  return Object.fromEntries(Object.keys(gitRepo(sha)).map((name) => [name, (...args) => at()[name](...args)]));
 }
+export { defaultRepoAt };
 
 /**
  * The members who approved `head` by a review and are not in `authors`: each

@@ -137,7 +137,7 @@ function io(world: World) {
           if (world.specs?.includes(args[2].split(":")[1])) return "";
           throw new Error("no such file");
         }
-        if (cmd === "grep") throw new Error("no match");
+        if (cmd === "grep") throw Object.assign(new Error("no match"), { status: 1 });
         if (cmd === "rev-parse")
           return `${args[1] === "v0.29.2" ? "base000000" : "tip0000000"}aaaa\n`;
         if (cmd === "merge-base" && args[1] === "--is-ancestor") {
